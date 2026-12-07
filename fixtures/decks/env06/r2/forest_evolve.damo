@@ -1,0 +1,21 @@
+damo 1
+format rotation environment:6.2
+deck-name "進化E"
+class forest
+card 10111310 count:2
+card 10113130 count:2
+card 10114110 count:2
+card 10314110 count:1
+card 10403110 count:3
+card 10404110 count:3
+card 10413110 count:3
+card 10413310 count:1
+card 10414110 count:3
+card 10513110 count:3
+card 10514120 count:3
+card 10611110 count:3
+card 10612110 count:3
+card 10612310 count:2
+card 10613310 count:2
+card 10614110 count:3
+card 10614120 count:1

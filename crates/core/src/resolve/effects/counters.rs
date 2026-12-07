@@ -1,0 +1,142 @@
+//! カウントダウン・クレスト・信仰・墓場・コンボを変える効果。
+
+use alloc::vec::Vec;
+
+use super::super::{
+    CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation, Trigger, ViewEvent,
+};
+
+impl Game {
+    /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
+    pub(in crate::resolve) fn effect_counters(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) {
+        match effect {
+            Effect::GrantFaith(ability) => {
+                // 紐づく信仰が無ければ、どの信仰にも与えない [rule:faith.linked-absent]。
+                let (Some(i), Some(card)) = (self.faith_of(db, ctx), ctx.source_card) else {
+                    return;
+                };
+                self.player_mut(ctx.controller).leader_area.faiths[i]
+                    .granted
+                    .push((card, *ability));
+            }
+            Effect::AddCombo(n) => {
+                let p = self.player_mut(ctx.controller);
+                p.combo = p.combo.saturating_add(*n);
+            }
+            Effect::AddCountdown(v) => {
+                // 「これのカウントを±Xする」のXは解決する時点の値（(card:10362210) の【アクト】）。
+                let n = self.eval_value(db, v, ctx);
+                let Some(id) = ctx.source else {
+                    return;
+                };
+                if self.find_unit(id).is_none() {
+                    return;
+                }
+                self.add_unit_countdown(id, n);
+                self.collect_deaths(db);
+            }
+            Effect::AddAllCrestCountdown(v) => {
+                // 自分のクレスト全体のカウントを±nする（(card:90064310)）。カウントを持たない（永続の）クレストは変わらない。
+                // 0になったクレストは消え、ラストワードが働く。
+                let n = self.eval_value(db, v, ctx);
+                let seat = ctx.controller;
+                let crests: Vec<(InstanceId, CardId)> = self
+                    .player(seat)
+                    .leader_area
+                    .crests
+                    .iter()
+                    .map(|c| (c.id, c.card))
+                    .collect();
+                for (id, card) in crests {
+                    if self.add_crest_countdown(seat, id, card, n) {
+                        self.queue_triggers(db, seat, id, card, Trigger::LastWords, false);
+                    }
+                }
+            }
+            Effect::AddCountdownTo(t, n) => {
+                for id in self.target_units(db, t, ctx) {
+                    self.add_unit_countdown(id, i32::from(*n));
+                }
+                self.collect_deaths(db);
+            }
+            Effect::GainCrest { crest, enemy } => {
+                let seat = if *enemy {
+                    ctx.controller.other()
+                } else {
+                    ctx.controller
+                };
+                self.gain_crest(db, seat, *crest);
+            }
+            Effect::AddCrestCountdown(card, n) => {
+                let seat = ctx.controller;
+                let found = self
+                    .player(seat)
+                    .leader_area
+                    .crests
+                    .iter()
+                    .find(|c| c.card == *card)
+                    .map(|c| c.id);
+                if let Some(id) = found
+                    && self.add_crest_countdown(seat, id, *card, i32::from(*n))
+                {
+                    self.queue_triggers(db, seat, id, *card, Trigger::LastWords, false);
+                }
+            }
+            Effect::SplitFaith => {
+                // 信仰値1点ずつを3つのどれかに別々に割り当てる [rule:faith.random-split]。
+                let value = self.faith_value(db, ctx);
+                ctx.faith_split = [0; 3];
+                for _ in 0..value {
+                    let candidates = [
+                        RandomValue::Faith(0),
+                        RandomValue::Faith(1),
+                        RandomValue::Faith(2),
+                    ];
+                    let part = self.pick_public(&candidates);
+                    ctx.faith_split[part] += 1;
+                }
+            }
+            Effect::AddCemetery(n) => {
+                let seat = ctx.controller;
+                self.player_mut(seat).cemetery += u32::from(*n);
+                self.record(|| ViewEvent::CemeteryChanged {
+                    seat,
+                    amount: i32::from(*n),
+                });
+            }
+            Effect::DestroyOwnCrest(card) => {
+                let seat = ctx.controller;
+                let p = self.player_mut(seat);
+                if let Some(i) = p.leader_area.crests.iter().position(|c| c.card == *card) {
+                    let crest = p.leader_area.crests.remove(i);
+                    self.record(|| ViewEvent::CrestLost {
+                        seat,
+                        card: crest.card,
+                    });
+                    self.queue_triggers(db, seat, crest.id, crest.card, Trigger::LastWords, false);
+                }
+            }
+            Effect::Spellboost(t, v) => {
+                let n = self.eval_value(db, v, ctx).clamp(0, i32::from(u8::MAX)) as u8;
+                let ids = self.target_units(db, t, ctx);
+                if n == 0 {
+                    return;
+                }
+                // 回数はその場で増やし、【スペルブースト時】は「手札の左から1周」をn回積む [rule:spellboost.n-times-order]。
+                // 選んだカードが手札から離れていれば何もしない（選択の仕組みでは起きない）。
+                let applied =
+                    self.mutate_targets(db, ctx, &ids, ReserveMutation::AddSpellboosts(n));
+                for _ in 0..n {
+                    self.queue_spellboosted(db, ctx.controller, &applied);
+                }
+            }
+            // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
+            _ => unreachable!("exec_step routes {effect:?} to another group"),
+        }
+    }
+}

@@ -1,0 +1,230 @@
+{
+  "packages": [
+    {
+      "name": "a",
+      "version": "0.1.0",
+      "id": "path+file:///C:/w/a#0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": ["lib"],
+          "crate_types": ["lib"],
+          "name": "a",
+          "src_path": "C:\\w\\a\\src\\lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "chosen",
+          "src_path": "C:\\w\\a\\tests\\chosen.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "other",
+          "src_path": "C:\\w\\a\\tests\\other.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "C:\\w\\a\\Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "cardsim-probe",
+      "version": "0.1.0",
+      "id": "path+file:///C:/w/probe#cardsim-probe@0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": ["lib"],
+          "crate_types": ["lib"],
+          "name": "cardsim_probe",
+          "src_path": "C:\\w\\probe\\src\\lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "fuzz",
+          "src_path": "C:\\w\\probe\\tests\\fuzz.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "C:\\w\\probe\\Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "cardsim-fetch",
+      "version": "0.1.0",
+      "id": "path+file:///C:/w/fetch#cardsim-fetch@0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": ["lib"],
+          "crate_types": ["lib"],
+          "name": "cardsim_fetch",
+          "src_path": "C:\\w\\fetch\\src\\lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "fetch_robust",
+          "src_path": "C:\\w\\fetch\\tests\\fetch_robust.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "fp",
+          "src_path": "C:\\w\\fetch\\tests\\fp.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "C:\\w\\fetch\\Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "cardsim-gui",
+      "version": "0.1.0",
+      "id": "path+file:///C:/w/gui#cardsim-gui@0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": ["lib"],
+          "crate_types": ["lib"],
+          "name": "cardsim_gui",
+          "src_path": "C:\\w\\gui\\src\\lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": false
+        },
+        {
+          "kind": ["test"],
+          "crate_types": ["bin"],
+          "name": "replay",
+          "src_path": "C:\\w\\gui\\tests\\replay.rs",
+          "edition": "2024",
+          "doc": false,
+          "doctest": false,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "C:\\w\\gui\\Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": [
+    "path+file:///C:/w/a#0.1.0",
+    "path+file:///C:/w/probe#cardsim-probe@0.1.0",
+    "path+file:///C:/w/fetch#cardsim-fetch@0.1.0",
+    "path+file:///C:/w/gui#cardsim-gui@0.1.0"
+  ],
+  "workspace_default_members": [
+    "path+file:///C:/w/a#0.1.0",
+    "path+file:///C:/w/probe#cardsim-probe@0.1.0",
+    "path+file:///C:/w/fetch#cardsim-fetch@0.1.0",
+    "path+file:///C:/w/gui#cardsim-gui@0.1.0"
+  ],
+  "resolve": null,
+  "target_directory": "C:\\w\\target",
+  "build_directory": "C:\\w\\target",
+  "version": 1,
+  "workspace_root": "C:\\w",
+  "metadata": null
+}

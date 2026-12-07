@@ -1,0 +1,28 @@
+[package]
+name = "cardsim-probe"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-belief = { path = "../belief" }
+cardsim-cards = { path = "../cards" }
+cardsim-core = { path = "../core" }
+cardsim-eumenides = { path = "../eumenides" }
+
+[dev-dependencies]
+cardsim-data = { path = "../data" }
+cardsim-deckcheck = { path = "../deckcheck" }
+cardsim-describe = { path = "../describe" }
+cardsim-encode = { path = "../encode" }
+cardsim-files = { path = "../files" }
+cardsim-kamo = { path = "../kamo" }
+cardsim-loadout = { path = "../loadout" }
+cardsim-locale = { path = "../locale" }
+cardsim-record = { path = "../record" }
+cardsim-runner = { path = "../runner" }
+cardsim-testcards = { path = "../testcards" }
+clap.workspace = true
+
+[lints]
+workspace = true

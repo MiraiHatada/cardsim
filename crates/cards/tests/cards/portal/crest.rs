@@ -1,0 +1,339 @@
+//! クレスト。
+
+use super::*;
+use crate::common;
+use crate::common::card_db;
+use crate::common::test_id;
+
+/// 《文面:10974110》
+///
+/// 進化で【必殺】持ちを引き、デッキに重複がなければクレストを得る。
+#[test]
+fn cutthroat_evolve_draws_a_bane_portal_follower_and_gains_the_crest_on_a_highlander_deck() {
+    let db = common::card_db();
+    for (rest, crest) in [
+        (vec![common::QUICKBLADER], true),
+        (vec![common::QUICKBLADER, common::QUICKBLADER], false),
+    ] {
+        let mut g = setup(&db, &Setup::new(&[], 5));
+        let mut d = deck_from(&mut g, &rest);
+        d.insert(0, common::deck_card(&mut g, IRON_BEAST));
+        let me = common::player_mut(&mut g, Seat::First);
+        me.board = vec![unit(600, CUTTHROAT, 1, 1, 0)];
+        me.deck = d.into();
+        g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        let me = g.player(Seat::First);
+        assert!(me.hand.iter().any(|h| h.card == CardId::new(IRON_BEAST)));
+        assert_eq!(
+            me.leader_area
+                .crests
+                .iter()
+                .any(|c| c.card == CardId::new(CUTTHROAT_CREST)),
+            crest,
+            "deck left: {rest:?}"
+        );
+    }
+}
+
+/// 《文面:10974110》
+///
+/// `PATCH_9_1` の変更前の版。同名を消してから重複を判定し、カードは引かない。
+#[test]
+fn cutthroat_before_the_patch_banishes_its_namesakes_and_then_checks_the_deck() {
+    let mut db = common::card_db();
+    cardsim_cards::install_at(&mut db, &[cardsim_cards::PATCH_9_1]).expect("the old version");
+    for (rest, crest) in [
+        (vec![CUTTHROAT, CUTTHROAT, IRON_BEAST], true),
+        (
+            vec![CUTTHROAT, common::QUICKBLADER, common::QUICKBLADER],
+            false,
+        ),
+    ] {
+        let mut g = setup(&db, &Setup::new(&[], 5));
+        let d = deck_from(&mut g, &rest);
+        let me = common::player_mut(&mut g, Seat::First);
+        me.board = vec![unit(600, CUTTHROAT, 2, 2, 0)];
+        me.deck = d.into();
+        g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        let me = g.player(Seat::First);
+        assert!(me.deck.iter().all(|c| c.card != CardId::new(CUTTHROAT)));
+        assert_eq!(
+            me.deck.len(),
+            rest.len() - rest.iter().filter(|&&c| c == CUTTHROAT).count()
+        );
+        assert!(me.hand.is_empty(), "the old version draws nothing");
+        assert_eq!(
+            me.banished
+                .iter()
+                .filter(|&&c| c == CardId::new(CUTTHROAT))
+                .count(),
+            rest.iter().filter(|&&c| c == CUTTHROAT).count()
+        );
+        assert_eq!(
+            me.leader_area
+                .crests
+                .iter()
+                .any(|c| c.card == CardId::new(CUTTHROAT_CREST)),
+            crest,
+            "deck: {rest:?}"
+        );
+    }
+}
+
+/// 《文面:10974112》
+///
+/// (card:10414122) も、自分のターンに1回だけ、プレイしたフォロワーを進化させる。
+#[test]
+fn played_follower_crest_evolves_once_per_turn() {
+    let db = common::card_db();
+    for crest in [CUTTHROAT_CREST, YUEL_SOCIE_CREST] {
+        let mut g = setup(
+            &db,
+            &Setup::new(&[common::QUICKBLADER, common::QUICKBLADER], 2),
+        );
+        common::player_mut(&mut g, Seat::First).leader_area.crests = vec![Crest {
+            id: test_id(800),
+            card: CardId::new(crest),
+            countdown: db.get(CardId::new(crest)).countdown,
+            once_used: false,
+            options_used: 0,
+        }];
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let board = &g.player(Seat::First).board;
+        assert_eq!(board[0].evolution, Evolution::Evolved, "crest {crest}");
+        assert_eq!(board[1].evolution, Evolution::None, "once per turn");
+    }
+}
+
+/// 《文面:10414120》
+///
+/// 相手の場のフォロワーが1枚だけなら、その1枚に4ダメージが2回。クレストは【カウントダウン_4】。
+#[test]
+fn yuel_socie_hits_twice_and_the_crest_counts_down() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::new(&[YUEL_SOCIE], 5));
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, common::QUICKBLADER, 1, 9, 0)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(
+        g.player(Seat::Second).board[0].life,
+        1,
+        "4 + 4 on the only target"
+    );
+    assert_eq!(db.get(CardId::new(YUEL_SOCIE_CREST)).countdown, Some(4));
+}
+
+/// 《文面:10174110》
+///
+/// すでに持っていれば2つ目は持たない。《カードQ&A:10174110》。
+#[test]
+fn ace_gains_the_crest_only_once() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[MAIDEN_ACE], 3));
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(ACE_CREST, 2)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).hand.len(), 1, "the fanfare draws one");
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.leader_area.crests.len(), 1, "does not gain a second");
+    assert_eq!(
+        me.leader_area.crests[0].countdown,
+        Some(2),
+        "the countdown is unchanged"
+    );
+}
+
+/// 《文面:10174110》
+///
+/// 持っていなければ【カウントダウン_3】で得る。
+#[test]
+fn ace_gains_the_crest_with_three_counters() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[MAIDEN_ACE], 3));
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.leader_area.crests.len(), 1);
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(ACE_CREST));
+    assert_eq!(me.leader_area.crests[0].countdown, Some(3), "countdown 3");
+}
+
+/// 《文面:10174112》
+///
+/// 手札が5枚以下でドローになる場合と6枚以上で回復になる場合の両方。
+#[test]
+fn ace_crest_draws_or_heals_at_turn_end() {
+    let db = common::card_db();
+
+    let mut g = setup(&db, &Setup::evolvable(&[common::QUICKBLADER; 6], 0));
+    common::player_mut(&mut g, Seat::First).life = 15;
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(ACE_CREST, 3)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.life, 16, "six cards in hand, so heal 1");
+    assert_eq!(me.hand.len(), 6, "no draw");
+
+    let mut g = setup(&db, &Setup::evolvable(&[common::QUICKBLADER; 3], 0));
+    common::player_mut(&mut g, Seat::First).life = 15;
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(ACE_CREST, 3)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.life, 15, "three cards in hand, so no heal");
+    assert_eq!(me.hand.len(), 4, "draw one from the deck");
+}
+
+/// (card:10174112) の【カウントダウン_3】。
+/// 3回の自分のターン開始でカウントダウンが0になり、クレストを失う。
+#[test]
+fn ace_crest_counts_down_and_leaves() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[], 0));
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(ACE_CREST, 3)];
+    for _ in 0..3 {
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+    }
+    assert!(
+        g.player(Seat::First).leader_area.crests.is_empty(),
+        "the crest leaves at zero"
+    );
+}
+
+/// 《文面:10474112》
+///
+/// 攻撃するフォロワーの【攻撃時】と同じく、リーダーへのダメージより前に働く。
+#[test]
+fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    push_crest(&mut g, Seat::First, LO_CREST, Some(2));
+    end_turn(&mut g, &db); // 相手（Second）のターン
+    {
+        let mut u = unit(9002, common::QUICKBLADER, 6, 6, 1);
+        u.keywords = Keywords::STORM;
+        u.entered_turn = 0;
+        common::player_mut(&mut g, Seat::Second).board = vec![u];
+    }
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Leader,
+        },
+    );
+    let a = &g.player(Seat::Second).board[0];
+    assert_eq!(a.atk, 3, "-3/-0 until end of turn");
+    assert_eq!(a.temp_atk, -3);
+    assert_eq!(
+        g.player(Seat::First).life,
+        17,
+        "attacks the leader with the lowered attack (3)"
+    );
+}
+
+/// 進化後なら自分のターン終了時に相手プレイヤーにクレストを渡し、このカードは消滅する。
+#[test]
+fn slow_evolved_grants_the_crest_and_is_banished() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        let mut u = unit(9001, SLOW, 2, 2, 1);
+        u.evolution = Evolution::Evolved;
+        me.board = vec![u];
+    }
+    let before = g.player(Seat::First).cards_sent_to_cemetery;
+    end_turn(&mut g, &db);
+    assert_eq!(
+        g.player(Seat::Second).leader_area.crests[0].card,
+        CardId::new(SLOW_CREST),
+        "the opponent (Second) has the crest"
+    );
+    assert!(
+        g.player(Seat::First).banished.contains(&CardId::new(SLOW)),
+        "banished, not in the cemetery"
+    );
+    assert_eq!(
+        g.player(Seat::First).cards_sent_to_cemetery,
+        before,
+        "the banished card does not fill the cemetery"
+    );
+}
+
+/// 《文面:10574112》
+///
+/// クレストのターン開始時の能力は、ターン開始時のドローより先に働く [rule:turn-start.crests-first]。
+/// そのため、あとで引いたカードにはコスト+1がかからない。《FAQ:uv26oo1h1els》。
+#[test]
+fn slow_crest_works_before_the_turn_start_draw() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    {
+        let deck = common::deck_cards(&mut g, common::QUICKBLADER, 5);
+        let me = common::player_mut(&mut g, Seat::First);
+        me.deck = deck.into();
+    }
+    push_crest(&mut g, Seat::First, SLOW_CREST, Some(3));
+    // 働いていない選択肢が（1）だけになるように、ほかの2つを働いたことにする。
+    common::player_mut(&mut g, Seat::First).leader_area.crests[0].options_used = 0b110;
+    end_turn(&mut g, &db); // 相手のターン
+    end_turn(&mut g, &db); // 自分のターン開始: クレスト（1）→ ドロー
+
+    let p = g.player(Seat::First);
+    assert_eq!(p.hand.len(), 2, "one original plus one drawn");
+    assert_eq!(
+        p.hand[0].state.temp_cost_mod, 1,
+        "the card already in hand gets +1"
+    );
+    assert_eq!(
+        p.hand[1].state.temp_cost_mod, 0,
+        "the card drawn at turn start does not get +1"
+    );
+}
+
+/// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働き、働いていない選択肢から選ぶ [rule:crest.countdown-last-turn]。
+#[test]
+fn slow_crest_works_on_the_turn_its_countdown_reaches_zero() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    push_crest(&mut g, Seat::First, SLOW_CREST, Some(1));
+    // 働いていない選択肢が（3）だけになるように、ほかの2つを働いたことにする。
+    common::player_mut(&mut g, Seat::First).leader_area.crests[0].options_used = 0b011;
+    common::player_mut(&mut g, Seat::First).life = 20;
+    end_turn(&mut g, &db); // 相手のターン
+    end_turn(&mut g, &db); // 自分のターン開始: クレスト（3）
+    let p = g.player(Seat::First);
+    assert!(
+        p.leader_area.crests.is_empty(),
+        "countdown 0 loses the crest"
+    );
+    assert_eq!(p.life, 17, "the remaining option works on the last turn");
+}
+
+/// クレストの働いた選択肢も、詳細のグレーアウトで相手に見える [rule:visible.random-option]。
+#[test]
+fn slow_crest_reveals_the_worked_option_to_the_opponent() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    push_crest(&mut g, Seat::First, SLOW_CREST, Some(3));
+    let start = g.trace().expect("the test game is sealed").len();
+    end_turn(&mut g, &db); // 相手のターン
+    end_turn(&mut g, &db); // 自分のターン開始（選択肢が1つ働く）
+    common::assert_options_revealed_to_both(&g, start);
+}

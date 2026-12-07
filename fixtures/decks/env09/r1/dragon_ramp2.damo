@@ -1,0 +1,18 @@
+damo 1
+format rotation environment:9.1
+deck-name "ドラゴン（ランプ除去・新カード入り）"
+class dragon
+card 10041120 count:3
+card 10041310 count:3
+card 10042110 count:3
+card 10042120 count:3
+card 10042310 count:3
+card 10441110 count:3
+card 10541110 count:3
+card 10541310 count:2
+card 10542110 count:3
+card 10542310 count:2
+card 10741120 count:3
+card 10743310 count:3
+card 10841110 count:3
+card 10841120 count:3

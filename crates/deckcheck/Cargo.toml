@@ -1,0 +1,17 @@
+[package]
+name = "cardsim-deckcheck"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-cards = { path = "../cards" }
+cardsim-core = { path = "../core" }
+cardsim-loadout = { path = "../loadout" }
+
+[dev-dependencies]
+cardsim-kamo = { path = "../kamo" }
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

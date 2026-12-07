@@ -1,0 +1,18 @@
+[package]
+name = "cardsim-record"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-kamo = { path = "../kamo" }
+cardsim-loadout = { path = "../loadout" }
+
+[dev-dependencies]
+cardsim-eumenides = { path = "../eumenides" }
+cardsim-kamo = { path = "../kamo" }
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

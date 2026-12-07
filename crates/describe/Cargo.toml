@@ -1,0 +1,16 @@
+[package]
+name = "cardsim-describe"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-data = { path = "../data" }
+cardsim-locale = { path = "../locale" }
+
+[dev-dependencies]
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

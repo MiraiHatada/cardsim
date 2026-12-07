@@ -1,0 +1,1170 @@
+//! ルールの fuzz：ランダムなデッキと `Agent` でゲームをプレイし、各手の後にエンジンの不変条件を確かめる。
+//! 短い実行は `tests/fuzz.rs` で毎回のテストに入れ、カードやルールに触れない変更でも破れに気づけるようにする。
+//! 長い実行は `examples/fuzz.rs`。
+//!
+//! 確かめること：
+//! - 合法手：ゲームが終わるまで空でなく、重複がなく、行動空間の中にあり、`Action::from_index(a.index()) == a` を満たす。
+//! - 一覧に無い行動IDは `step` が拒否し、状態を変えない。
+//! - カードの数：プレイヤーごとに、デッキ・手札・場・墓場・消滅にあるカード（プレイ中のカードを含む）が、デッキの枚数と `Player::cards_created` の和に等しい。
+//! - 状態の形：場と手札の上限、PPと体力の上限、死んだユニットが場に残らないこと。
+//!   カウントダウン0のカードが残らないこと（0になったカードは同じ行動で破壊される）。
+//!   印アミュレットは種類ごとに片側1枚までで印が1以上、`pending` は選択中だけ立つ。
+//! - 処理待ち：対局が終わっていなければ、行動と行動の間で `Game::is_resolving` が偽。
+//! - 個体のID：両プレイヤーの手札・デッキ・場・クレストを通して重複しない（`Game::check_instance_ids`） [arch:reserve-state.instance-id]。
+//! - リーダーエリア：クレストと【信仰】を合わせて `LeaderArea::SLOTS` まで（`check_leader_area`） [rule:crest.leader-area-limit]。
+//! - ターンの数：通しの `Game::turn` が両者の `turns_taken` の和で、先攻と後攻が交互（`check_turn_counts`）。
+//! - 手札かデッキの、フォロワーでないカードにステータス変更が無いこと。スペル・アミュレットは攻撃力も体力も持たない（`check_reserve_stats`）。
+//! - 隠れた領域の記録：封をした対局では、真の値で `Trace` をたどり直した手札・デッキが実際と一致する [arch:trace.replay]。
+//! - 探索のルート：手番のプレイヤーの決定点で観測者の知識がいつも作れ、真のリストから作った候補の合法手が真の盤面の合法手と順まで一致する [arch:belief.search]。
+//!   MCTSどうしの全局が、panic せず不変条件を保って終局する。
+//! - ゲームが `max_steps` 以内に終わる。
+//! - 同じ seed をもう一度プレイすると、同じ行動と同じ最終状態になる。
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use cardsim_core::state::{LeaderArea, MAX_BOARD, MAX_HAND, MAX_PP};
+use cardsim_core::{
+    ACTION_SPACE, Action, Activation, CardDb, CardId, CardKind, Class, Game, InstanceId, Moment,
+    Pending, Phase, Rng, Seat, SigilKind,
+};
+use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, RandomAgent};
+
+pub const DECK_SIZE: usize = 40;
+pub const MAX_COPIES: usize = 3;
+
+/// スクリプトのあるカードを持つクラス。
+pub const CLASSES: [Class; 7] = [
+    Class::Sword,
+    Class::Dragon,
+    Class::Forest,
+    Class::Portal,
+    Class::Haven,
+    Class::Abyss,
+    Class::Rune,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    Random,
+    Greedy,
+    /// 小さい反復のMCTS。
+    Mcts,
+}
+
+#[derive(Clone, Debug)]
+pub struct FuzzOptions {
+    pub max_steps: usize,
+    /// 各手の後に合法手の一覧に無い行動IDすべてで `step` を試す。
+    pub check_illegal: bool,
+    /// 各ゲームを2回プレイして比べる。
+    pub check_replay: bool,
+}
+
+impl Default for FuzzOptions {
+    fn default() -> Self {
+        Self {
+            max_steps: 5000,
+            check_illegal: true,
+            check_replay: true,
+        }
+    }
+}
+
+/// `class` とニュートラルの、スクリプトがありデッキに入れられるカード。並びは昇順。
+///
+/// 親から作る形（【結晶】のアミュレット・【アクセラレート】のスペル）は親の `alt_forms` に載る。
+/// デッキには親だけを入れ、形は `Game::played_form` が親からプレイする。
+pub fn card_pool(db: &CardDb, class: Class) -> Vec<CardId> {
+    let alt_forms: HashSet<CardId> = db
+        .iter()
+        .flat_map(|def| def.alt_forms.iter().copied())
+        .collect();
+    let mut pool: Vec<CardId> = cardsim_cards::scripted()
+        .into_iter()
+        .filter(|&id| db.contains(id))
+        .filter(|&id| !id.is_token_set() && db.get(id).kind != CardKind::Crest)
+        .filter(|&id| !alt_forms.contains(&id))
+        .filter(|&id| matches!(db.get(id).class, c if c == class || c == Class::Neutral))
+        .collect();
+    pool.sort();
+    pool.dedup();
+    pool
+}
+
+/// `random_deck` が `--set` で指定した弾のカードを引く重み（ほかのカードの `n` 倍）。
+pub const SET_WEIGHT: usize = 8;
+
+/// `pool` のうち `favored` に入るカードの重みを `weight` 倍にする。並びは元の順で、入力は変えない。
+///
+/// `random_deck` は元を一様に引くので、重みは同じIDを並べて表す。
+pub fn weight_pool(pool: &[CardId], favored: &BTreeSet<CardId>, weight: usize) -> Vec<CardId> {
+    let weight = weight.max(1);
+    let mut weighted = Vec::with_capacity(pool.len() * weight);
+    for &id in pool {
+        let copies = if favored.contains(&id) { weight } else { 1 };
+        for _ in 0..copies {
+            weighted.push(id);
+        }
+    }
+    weighted
+}
+
+/// `pool` から作る40枚のデッキ。同じ名前のカードは3枚まで（交換スタイルは名前を共有する）。
+pub fn random_deck(db: &CardDb, pool: &[CardId], rng: &mut Rng) -> Vec<CardId> {
+    let names: std::collections::HashSet<&str> =
+        pool.iter().map(|&id| db.get(id).name.as_str()).collect();
+    assert!(
+        names.len() * MAX_COPIES >= DECK_SIZE,
+        "card pool too small for a deck ({} names)",
+        names.len()
+    );
+    let mut copies: HashMap<&str, usize> = HashMap::new();
+    let mut deck = Vec::with_capacity(DECK_SIZE);
+    while deck.len() < DECK_SIZE {
+        let id = pool[rng.below(pool.len())];
+        let n = copies.entry(db.get(id).name.as_str()).or_default();
+        if *n < MAX_COPIES {
+            *n += 1;
+            deck.push(id);
+        }
+    }
+    deck
+}
+
+/// fuzz の1ゲーム。クラス・デッキ・`Agent` はすべて `seed` から決まる。
+#[derive(Clone, Debug)]
+pub struct Setup {
+    pub seed: u64,
+    pub classes: [Class; 2],
+    pub decks: [Vec<CardId>; 2],
+    pub policies: [Policy; 2],
+}
+
+impl Setup {
+    pub fn from_seed(db: &CardDb, seed: u64) -> Self {
+        let mut rng = Rng::new(seed ^ 0xF022_F022);
+        let classes = [0, 1].map(|_| CLASSES[rng.below(CLASSES.len())]);
+        let decks = classes.map(|c| random_deck(db, &card_pool(db, c), &mut rng));
+        let policies = [0, 1].map(|_| {
+            if rng.below(2) == 0 {
+                Policy::Random
+            } else {
+                Policy::Greedy
+            }
+        });
+        Self {
+            seed,
+            classes,
+            decks,
+            policies,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub seed: u64,
+    pub step: usize,
+    pub message: String,
+    /// 失敗するまでの最後の行動。古い順。
+    pub recent: Vec<Action>,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "seed {} step {}: {} (last actions: {:?})",
+            self.seed, self.step, self.message, self.recent
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    pub steps: usize,
+    pub turns: u32,
+    /// たどり直しの不変条件を確かめた回数（行動の後の盤面ごとに1回）。
+    pub replay_checks: usize,
+    /// 記録に積まれた出来事の数（最後の盤面）。
+    pub events: usize,
+}
+
+fn agent(policy: Policy, seed: u64) -> Box<dyn Agent> {
+    match policy {
+        Policy::Random => Box::new(RandomAgent::new(seed)),
+        Policy::Greedy => Box::new(GreedyAgent::new(seed)),
+        Policy::Mcts => Box::new(MctsAgent::new(
+            seed,
+            MctsConfig {
+                candidates: 2,
+                iterations: 8,
+                ..MctsConfig::default()
+            },
+        )),
+    }
+}
+
+impl Setup {
+    /// `from_seed` と同じクラスとデッキで、両者がMCTSの1ゲーム。
+    pub fn mcts_from_seed(db: &CardDb, seed: u64) -> Self {
+        Self {
+            policies: [Policy::Mcts; 2],
+            ..Self::from_seed(db, seed)
+        }
+    }
+}
+
+/// [`run`]。エンジン内の panic や `Agent` の失敗も失敗として返す。
+pub fn run_catching(db: &CardDb, setup: &Setup, opts: &FuzzOptions) -> Result<Summary, Failure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(db, setup, opts))).unwrap_or_else(
+        |e| {
+            let message = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| {
+                    e.downcast_ref::<&str>()
+                        .map(std::string::ToString::to_string)
+                })
+                .unwrap_or_default();
+            Err(Failure {
+                seed: setup.seed,
+                step: 0,
+                message: format!("panic: {message}"),
+                recent: Vec::new(),
+            })
+        },
+    )
+}
+
+/// 1ゲームをプレイし、各手の後に不変条件を確かめる。
+pub fn run(db: &CardDb, setup: &Setup, opts: &FuzzOptions) -> Result<Summary, Failure> {
+    let (game, actions, checked) = play_checked(db, setup, opts)?;
+    if opts.check_replay {
+        let quiet = FuzzOptions {
+            check_illegal: false,
+            check_replay: false,
+            ..opts.clone()
+        };
+        let (again, actions_again, _) = play_checked(db, setup, &quiet)?;
+        if actions != actions_again || game != again {
+            let step = actions
+                .iter()
+                .zip(&actions_again)
+                .position(|(a, b)| a != b)
+                .unwrap_or(actions.len().min(actions_again.len()));
+            return Err(Failure {
+                seed: setup.seed,
+                step,
+                message: "replay with the same seeds differs".into(),
+                recent: actions[step.saturating_sub(10)..step.min(actions.len())].to_vec(),
+            });
+        }
+    }
+    Ok(Summary {
+        steps: actions.len(),
+        turns: game.turn,
+        replay_checks: checked,
+        events: game.trace().map_or(0, cardsim_core::Trace::len),
+    })
+}
+
+fn play_checked(
+    db: &CardDb,
+    setup: &Setup,
+    opts: &FuzzOptions,
+) -> Result<(Game, Vec<Action>, usize), Failure> {
+    let mut game = Game::new(db, setup.decks.clone(), setup.seed).map_err(|e| Failure {
+        seed: setup.seed,
+        step: 0,
+        message: format!("setup: {e:?}"),
+        recent: Vec::new(),
+    })?;
+    // 記録の当て先が真の当て先と一致するかを、毎手（release でも）確かめる。
+    game.set_trace_verification(true);
+    let deck_sizes = setup.decks.each_ref().map(Vec::len);
+    let mut agents = [0u64, 1].map(|i| agent(setup.policies[i as usize], setup.seed * 2 + i));
+    let mut actions: Vec<Action> = Vec::new();
+    let fail = |actions: &[Action], message: String| Failure {
+        seed: setup.seed,
+        step: actions.len(),
+        message,
+        recent: actions[actions.len().saturating_sub(10)..].to_vec(),
+    };
+    check_state(db, &game, deck_sizes).map_err(|m| fail(&actions, m))?;
+    let mut checked = 0;
+    check_trace(db, &game, deck_sizes, setup.seed).map_err(|m| fail(&actions, m))?;
+    checked += 1;
+    while !game.is_over() {
+        if actions.len() >= opts.max_steps {
+            return Err(fail(&actions, "game does not end".into()));
+        }
+        let legal = game.legal_actions(db);
+        check_legal(&legal).map_err(|m| fail(&actions, m))?;
+        if opts.check_illegal {
+            check_illegal(db, &game, &legal).map_err(|m| fail(&actions, m))?;
+        }
+        let seat = game.deciding_seat().expect("the game is not over");
+        let a = agents[seat.index()].act(db, &game);
+        if !legal.contains(&a) {
+            return Err(fail(&actions, format!("agent picked unlisted {a:?}")));
+        }
+        actions.push(a);
+        let before = game.clone();
+        let moments = game
+            .step_recording(db, a)
+            .map_err(|e| fail(&actions, format!("{a:?} rejected: {e:?}")))?;
+        check_moments(&before, &game, &moments).map_err(|m| fail(&actions, m))?;
+        check_state(db, &game, deck_sizes).map_err(|m| fail(&actions, m))?;
+        check_trace(db, &game, deck_sizes, setup.seed + actions.len() as u64)
+            .map_err(|m| fail(&actions, m))?;
+        checked += 1;
+    }
+    Ok((game, actions, checked))
+}
+
+/// 隠れた領域の記録の不変条件。
+/// 真の値で Trace をたどり直した各プレイヤーの手札（並び・ID・CardId・ReserveState）とデッキ（IDの集まりと各カードの CardId・ReserveState）が、実際の盤面と一致する [arch:trace.replay]。
+fn check_trace(db: &CardDb, game: &Game, deck_sizes: [usize; 2], salt: u64) -> Result<(), String> {
+    let Some(trace) = game.trace() else {
+        return Ok(());
+    };
+
+    let reserves = cardsim_belief::replay_truth(db, trace).map_err(|e| format!("replay: {e}"))?;
+    for seat in [Seat::First, Seat::Second] {
+        let actual = game.player(seat);
+        let replayed = &reserves[seat.index()];
+        if replayed.hand != actual.hand {
+            return Err(format!(
+                "{seat:?}: the replayed hand differs{}",
+                describe_difference(&actual.hand, &replayed.hand)
+            ));
+        }
+        let mut actual_deck = actual.deck.cards().to_vec();
+        actual_deck.sort_by_key(|h| h.id.0);
+        let mut replayed_deck = replayed.deck.clone();
+        replayed_deck.sort_by_key(|h| h.id.0);
+        if replayed_deck != actual_deck {
+            return Err(format!(
+                "{seat:?}: the replayed deck differs{}",
+                describe_difference(&actual_deck, &replayed_deck)
+            ));
+        }
+    }
+    check_assembly(db, game, deck_sizes, salt)
+}
+
+/// 組み立ての往復：観測者に見える盤面と、観測者と相手の真の隠れた値から組み立てた `Game` が、真の `Game` と等しい（乱数の状態を除く）。
+/// 山札は順の無い集まりで、`Game` の等値比較はその並びによらない [arch:belief.assembly] [arch:random.deck]。
+/// 公開の盤面に入れ忘れた欄がここで落ちる。
+fn check_assembly(
+    db: &CardDb,
+    game: &Game,
+    deck_sizes: [usize; 2],
+    salt: u64,
+) -> Result<(), String> {
+    use cardsim_belief::{KnowledgeError, OpponentHidden, PlayerKnowledge};
+    for seat in [Seat::First, Seat::Second] {
+        for unit in &game.player(seat).board {
+            if usize::from(unit.hand_granted) > unit.granted.len() {
+                return Err(format!(
+                    "unit {:?} has {} hand texts among {} texts",
+                    unit.id,
+                    unit.hand_granted,
+                    unit.granted.len()
+                ));
+            }
+        }
+    }
+    let actor = game.deciding_seat();
+    for seat in [Seat::First, Seat::Second] {
+        let knowledge = match PlayerKnowledge::observe(game, seat) {
+            Ok(knowledge) => knowledge,
+            // 手番のプレイヤーの決定点では、いつも作れる [arch:belief.search]。
+            Err(e) if actor == Some(seat) => {
+                return Err(format!("{seat:?}: observe at its own decision point: {e}"));
+            }
+            // 相手が選んでいる間は観測者の境界ではない。
+            Err(KnowledgeError::OpponentChoosing | KnowledgeError::Busy) => continue,
+            Err(e) => return Err(format!("{seat:?}: observe: {e}")),
+        };
+        // 真の仮説は、検査で1つも落ちない。落ちたら検査器の誤り [arch:belief.check]。
+        let truth = cardsim_belief::Hypothesis::from_truth(game, seat).expect("a sealed game");
+        let report = cardsim_belief::check(db, &knowledge, &truth);
+        if let Some(failure) = report.failures.first() {
+            return Err(format!(
+                "{seat:?}: the true hypothesis fails the check {:?} at event {}",
+                failure.kind, failure.at
+            ));
+        }
+        // 知識だけから作った候補は、公開の盤面と観測者本人の手札・デッキが知識と一致し、相手の手札とデッキの枚数も合う [arch:belief.generate]。
+        let prior = cardsim_belief::KnownList::new(truth.opponent_deck.clone());
+        match cardsim_belief::generate(db, &knowledge, &prior, u64::from(game.turn)) {
+            Ok(candidate) => {
+                let (board, own) = cardsim_belief::PublicBoard::from_game(&candidate.game, seat)
+                    .ok_or_else(|| format!("{seat:?}: the candidate is not at the observer"))?;
+                if &board != knowledge.board() || &own != knowledge.own() {
+                    return Err(format!(
+                        "{seat:?}: the candidate differs from the knowledge in the public board"
+                    ));
+                }
+                // 手番のプレイヤーの決定点では、候補の合法手が真の盤面の合法手と順まで一致する [arch:belief.search]。
+                if actor == Some(seat) {
+                    let (truth_legal, candidate_legal) =
+                        (game.legal_actions(db), candidate.game.legal_actions(db));
+                    if truth_legal != candidate_legal {
+                        return Err(format!(
+                            "{seat:?}: the candidate's legal actions differ from the true \
+                             board's: true {truth_legal:?}, candidate {candidate_legal:?}"
+                        ));
+                    }
+                }
+                // 候補の枚数の勘定は、ルールの fuzz と同じ。
+                check_state(db, &candidate.game, deck_sizes)
+                    .map_err(|m| format!("{seat:?}: the candidate breaks an invariant: {m}"))?;
+                // 候補を動かす検査：局と手数を8手に1回に間引き、候補から合法手をランダムに選んで終局か60手まで進める。
+                // 毎手、ルールの fuzz の不変条件を確かめる [arch:belief.generate]。
+                if salt.is_multiple_of(8) {
+                    play_candidate(db, candidate.game, deck_sizes, salt)
+                        .map_err(|m| format!("{seat:?}: playing a candidate: {m}"))?;
+                }
+            }
+            // 真のリストを事前分布にしたとき、事前分布は見えたカードを含められる。
+            Err(e) => return Err(format!("{seat:?}: generate: {e}")),
+        }
+        let hidden = OpponentHidden::from_truth(game, seat);
+        let mut assembled = knowledge
+            .board()
+            .assemble(seat, knowledge.own(), &hidden, 0);
+        let mut truth = game.clone();
+        let own = &mut truth.players[seat.index()];
+        own.banished.sort_unstable();
+        truth.detach_with_seed(0);
+        assembled.detach_with_seed(0);
+        if assembled != truth {
+            return Err(format!(
+                "{seat:?}: the assembled board differs from the true board"
+            ));
+        }
+        if assembled.state_hash() != truth.state_hash() {
+            return Err(format!("{seat:?}: the assembled state hash differs"));
+        }
+    }
+    Ok(())
+}
+
+/// 候補の `Game` を、合法手のランダムな手で終局か60手まで進める。
+fn play_candidate(
+    db: &CardDb,
+    mut game: Game,
+    deck_sizes: [usize; 2],
+    salt: u64,
+) -> Result<(), String> {
+    let mut rng = Rng::new(salt ^ 0xCAFE_F00D);
+    for step in 0..60 {
+        if game.is_over() {
+            break;
+        }
+        let legal = game.legal_actions(db);
+        if legal.is_empty() {
+            return Err(format!("step {step}: no legal action"));
+        }
+        let action = legal[rng.below(legal.len())];
+        game.step(db, action)
+            .map_err(|e| format!("step {step}: {action:?} rejected: {e:?}"))?;
+        check_state(db, &game, deck_sizes).map_err(|m| format!("step {step}: {m}"))?;
+    }
+    Ok(())
+}
+
+/// 手札かデッキの違い。並び・ID・`CardId` が同じで状態だけが違うときは、その状態も出す。
+fn describe_difference(
+    actual: &[cardsim_core::ReserveCard],
+    replayed: &[cardsim_core::ReserveCard],
+) -> String {
+    let ids = |cards: &[cardsim_core::ReserveCard]| {
+        cards.iter().map(|h| (h.id, h.card)).collect::<Vec<_>>()
+    };
+    let mut out = format!(
+        "\n  actual:   {:?}\n  replayed: {:?}",
+        ids(actual),
+        ids(replayed)
+    );
+    for (a, b) in actual.iter().zip(replayed) {
+        if a != b && a.id == b.id && a.card == b.card {
+            out.push_str(&format!(
+                "\n  {:?} state: actual {:?}, replayed {:?}",
+                a.id, a.state, b.state
+            ));
+        }
+    }
+    out
+}
+
+/// 経過の漏れの検査 [arch:moments.record-points]。
+/// 期待値は出来事からではなく、手の前後の真の盤面から作る。
+///
+/// - 各 `Moment` の盤面は、直前の盤面（最初は `before`）から、その出来事の分だけ変わっている。
+/// - `after` にあって `before` に無いユニットのIDは、`Entered` か `Transformed` の新しい個体にある。
+/// - `before` にあって `after` に無いIDは、`Destroyed`・`Banished`・`ReturnedToHand`・`SentToCemetery`・`Transformed` の元の個体にある。
+/// - `Destroyed`・`Banished`・`ReturnedToHand`・`SentToCemetery` の `seat` は、直前の盤面でその個体がいた側。
+/// - リーダーの体力の差は、`LeaderDamaged`・`LeaderHealed`・`LeaderLifeSet` から計算した値と等しい。
+/// - 手札の枚数の差は、手札を増減させる出来事の合計と等しい。
+/// - 墓場の数の差は、墓場へカードを送る出来事と「墓場を+n」・【ネクロマンス】の合計と等しい。
+///   墓場へ送る出来事は、破壊・捨てる・スペルのプレイと、手札に戻す・引く・手札に加える・コピーでのあふれ。
+/// - 進化していなかったユニットが `after` で進化していれば、`Evolved` がある。
+/// - 手の前後で同じIDのユニットの攻撃力・体力・キーワードか、カウントダウンが違えば、そのIDの出来事がある。
+///   クレストの集まりが違えば、獲得か喪失の出来事がある。
+pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<(), String> {
+    use cardsim_core::{Evolution, ViewEvent};
+    use std::collections::HashSet;
+
+    // 出来事ごとの盤面。直前の盤面と積んだ盤面を1つずつ比べる。
+    let mut previous = before;
+    for (index, moment) in moments.iter().enumerate() {
+        check_moment_board(previous, &moment.game, moment.event)
+            .map_err(|message| format!("moment {index}: {message}"))?;
+        previous = &moment.game;
+    }
+
+    let board_ids = |game: &Game| -> HashSet<InstanceId> {
+        game.players
+            .iter()
+            .flat_map(|p| p.board.iter().map(|u| u.id))
+            .collect()
+    };
+    let before_ids = board_ids(before);
+    let after_ids = board_ids(after);
+    let mut arrived = HashSet::new();
+    let mut left = HashSet::new();
+    let mut evolved = HashSet::new();
+    for moment in moments {
+        match moment.event {
+            ViewEvent::Entered { unit, .. } => {
+                arrived.insert(unit);
+            }
+            ViewEvent::Transformed { from, to, .. } => {
+                left.insert(from);
+                arrived.insert(to);
+            }
+            ViewEvent::Destroyed { unit, .. }
+            | ViewEvent::Banished { unit, .. }
+            | ViewEvent::ReturnedToHand { unit, .. }
+            | ViewEvent::SentToCemetery { unit, .. } => {
+                left.insert(unit);
+            }
+            ViewEvent::Evolved { unit, .. } => {
+                evolved.insert(unit);
+            }
+            _ => {}
+        }
+    }
+    for &id in after_ids.difference(&before_ids) {
+        if !arrived.contains(&id) {
+            return Err(format!("unit {id:?} arrived without an Entered moment"));
+        }
+    }
+    for &id in before_ids.difference(&after_ids) {
+        if !left.contains(&id) {
+            return Err(format!("unit {id:?} left the board without a moment"));
+        }
+    }
+
+    // リーダーの体力：出来事を順に当てた値と、手の後の盤面を比べる。
+    let mut life = [
+        before.player(Seat::First).life,
+        before.player(Seat::Second).life,
+    ];
+    // 手札の枚数：増減させる出来事の合計と、手の後の盤面を比べる。
+    let hand = |game: &Game, seat: Seat| game.player(seat).hand.len() as i64;
+    let mut hand_delta = [0i64, 0];
+    // 墓場の数：カードを送る出来事と「墓場を+n」・【ネクロマンス】の合計と、手の後の盤面を比べる。
+    let mut cemetery = [
+        i64::from(before.player(Seat::First).cemetery),
+        i64::from(before.player(Seat::Second).cemetery),
+    ];
+    for (at, moment) in moments.iter().enumerate() {
+        // 能力の出来事が指す個体は、この手のどこかで場にあった公開の個体 [arch:moments.private]。
+        if let ViewEvent::AbilityFired {
+            source: Some(source),
+            ..
+        } = moment.event
+            && !on_board_or_crest(before, source)
+            && !moments[..=at]
+                .iter()
+                .any(|seen| on_board_or_crest(&seen.game, source))
+        {
+            return Err(format!("the ability of {source:?} names a hidden card"));
+        }
+        match moment.event {
+            ViewEvent::LeaderDamaged { seat, amount } => life[seat.index()] -= amount,
+            ViewEvent::LeaderHealed { seat, amount } => life[seat.index()] += amount,
+            ViewEvent::LeaderLifeSet { seat, life: set } => life[seat.index()] = set,
+            ViewEvent::Drawn { seat, .. } | ViewEvent::AddedToHand { seat, .. } => {
+                hand_delta[seat.index()] += 1;
+            }
+            ViewEvent::ReturnedToHand { seat, .. } => {
+                hand_delta[seat.index()] += 1;
+            }
+            ViewEvent::Played { seat, .. } => {
+                hand_delta[seat.index()] -= 1;
+            }
+            ViewEvent::Discarded { seat, .. } => {
+                hand_delta[seat.index()] -= 1;
+                cemetery[seat.index()] += 1;
+            }
+            ViewEvent::Burned { seat, .. } => {
+                cemetery[seat.index()] += 1;
+            }
+            ViewEvent::HandReduced { seat, count } => {
+                hand_delta[seat.index()] -= count as i64;
+            }
+            // 手札からの消滅は、カードを公開せずに枚数だけを記録する [rule:leave.banish-hand-hidden]。
+            ViewEvent::BanishedFromHand { seat, count } => {
+                hand_delta[seat.index()] -= count as i64;
+            }
+            ViewEvent::Destroyed { seat, .. } | ViewEvent::SentToCemetery { seat, .. } => {
+                cemetery[seat.index()] += 1;
+            }
+            ViewEvent::PutInCemetery { seat, .. } => {
+                cemetery[seat.index()] += 1;
+            }
+            ViewEvent::CemeteryChanged { seat, amount } => {
+                cemetery[seat.index()] += i64::from(amount);
+            }
+            _ => {}
+        }
+    }
+    for seat in [Seat::First, Seat::Second] {
+        if after.player(seat).life != life[seat.index()] {
+            return Err(format!(
+                "{seat:?}: life {} after the step, the moments say {}",
+                after.player(seat).life,
+                life[seat.index()]
+            ));
+        }
+        let expected = hand(before, seat) + hand_delta[seat.index()];
+        if hand(after, seat) != expected {
+            return Err(format!(
+                "{seat:?}: {} cards in hand after the step, the moments say {expected}",
+                hand(after, seat)
+            ));
+        }
+        if i64::from(after.player(seat).cemetery) != cemetery[seat.index()] {
+            return Err(format!(
+                "{seat:?}: {} cards in the cemetery after the step, the moments say {}",
+                after.player(seat).cemetery,
+                cemetery[seat.index()]
+            ));
+        }
+    }
+
+    // 進化：手の前後でユニットのIDが同じまま進化したなら、進化の出来事がある。
+    for seat in [Seat::First, Seat::Second] {
+        for unit in &after.player(seat).board {
+            if unit.evolution == Evolution::None || !before_ids.contains(&unit.id) {
+                continue;
+            }
+            let was_none = before
+                .find_unit(unit.id)
+                .is_some_and(|(s, i)| before.player(s).board[i].evolution == Evolution::None);
+            if was_none && !evolved.contains(&unit.id) {
+                return Err(format!(
+                    "unit {:?} evolved without an Evolved moment",
+                    unit.id
+                ));
+            }
+        }
+    }
+
+    // 手の前後で値の変わったユニットには、その値の出来事がある。
+    for seat in [Seat::First, Seat::Second] {
+        for unit in &after.player(seat).board {
+            let Some((was_seat, at)) = before.find_unit(unit.id) else {
+                continue;
+            };
+            let was = &before.player(was_seat).board[at];
+            let changed = (was.atk, was.life, was.keywords) != (unit.atk, unit.life, unit.keywords);
+            let has_event = moments.iter().any(|moment| match moment.event {
+                ViewEvent::StatsChanged { unit: id }
+                | ViewEvent::KeywordsChanged { unit: id }
+                | ViewEvent::UnitDamaged { unit: id, .. }
+                | ViewEvent::Evolved { unit: id, .. } => id == unit.id,
+                _ => false,
+            });
+            if changed && !has_event {
+                return Err(format!(
+                    "unit {:?} changed its stats or keywords without a moment",
+                    unit.id
+                ));
+            }
+            if was.countdown != unit.countdown
+                && !moments
+                    .iter()
+                    .any(|moment| matches!(moment.event, ViewEvent::CountdownChanged { unit: id } if id == unit.id))
+            {
+                return Err(format!(
+                    "unit {:?} changed its countdown without a moment",
+                    unit.id
+                ));
+            }
+            if was.sigils != unit.sigils
+                && !moments
+                    .iter()
+                    .any(|moment| matches!(moment.event, ViewEvent::SigilsChanged { unit: id } if id == unit.id))
+            {
+                return Err(format!(
+                    "unit {:?} changed its sigils without a moment",
+                    unit.id
+                ));
+            }
+        }
+    }
+
+    // クレストの集まりが変わったなら、獲得か喪失の出来事がある。
+    let crests = |game: &Game, seat: Seat| {
+        let mut cards: Vec<CardId> = game
+            .player(seat)
+            .leader_area
+            .crests
+            .iter()
+            .map(|c| c.card)
+            .collect();
+        cards.sort_unstable();
+        cards
+    };
+    for seat in [Seat::First, Seat::Second] {
+        if crests(before, seat) == crests(after, seat) {
+            continue;
+        }
+        let has_event = moments.iter().any(|moment| {
+            matches!(
+                moment.event,
+                ViewEvent::CrestGained { seat: s, .. } | ViewEvent::CrestLost { seat: s, .. }
+                    if s == seat
+            )
+        });
+        if !has_event {
+            return Err(format!("{seat:?}: the crests changed without a moment"));
+        }
+    }
+
+    // 信仰値が変わったなら、その信仰の最後の出来事が行動後の値を持つ。
+    for seat in [Seat::First, Seat::Second] {
+        for faith in &after.player(seat).leader_area.faiths {
+            let was = before
+                .player(seat)
+                .leader_area
+                .faiths
+                .iter()
+                .find(|f| f.source == faith.source)
+                .map(|f| f.value);
+            let last = moments.iter().rev().find_map(|moment| match moment.event {
+                ViewEvent::FaithChanged {
+                    seat: s,
+                    faith: card,
+                    value,
+                } if s == seat && card == faith.source => Some(value),
+                _ => None,
+            });
+            if was != Some(faith.value) && last != Some(faith.value) {
+                return Err(format!(
+                    "{seat:?}: the faith of {:?} is {}, the moments say {last:?}",
+                    faith.source, faith.value
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 1つの出来事の直後の盤面が、直前の盤面からその出来事の分だけ変わっていること [arch:moments.definition]。
+fn check_moment_board(
+    previous: &Game,
+    current: &Game,
+    event: cardsim_core::ViewEvent,
+) -> Result<(), String> {
+    use cardsim_core::ViewEvent;
+    let hand = |game: &Game, seat: Seat| game.player(seat).hand.len() as i64;
+    // 場を離れる出来事の `seat` は、離れる直前にいた側。
+    let was_on_seat =
+        |seat: Seat, unit: InstanceId| previous.find_unit(unit).map(|(was, _)| was) == Some(seat);
+    match event {
+        ViewEvent::LeaderDamaged { seat, amount } => {
+            let delta = previous.player(seat).life - current.player(seat).life;
+            if delta != amount {
+                return Err(format!("{seat:?}: life fell by {delta}, not {amount}"));
+            }
+        }
+        ViewEvent::LeaderHealed { seat, amount } => {
+            let delta = current.player(seat).life - previous.player(seat).life;
+            if delta != amount {
+                return Err(format!("{seat:?}: life rose by {delta}, not {amount}"));
+            }
+        }
+        ViewEvent::LeaderLifeSet { seat, life } => {
+            let now = current.player(seat).life;
+            if now != life {
+                return Err(format!("{seat:?}: life is {now}, not {life}"));
+            }
+        }
+        ViewEvent::Entered { unit, .. } => {
+            if previous.find_unit(unit).is_some() || current.find_unit(unit).is_none() {
+                return Err(format!("unit {unit:?} is not new on the board"));
+            }
+        }
+        ViewEvent::Transformed { from, to, .. } => {
+            if previous.find_unit(from).is_none() || current.find_unit(from).is_some() {
+                return Err(format!("unit {from:?} did not leave the board"));
+            }
+            if previous.find_unit(to).is_some() || current.find_unit(to).is_none() {
+                return Err(format!("unit {to:?} is not new on the board"));
+            }
+        }
+        ViewEvent::Destroyed { seat, unit, .. } => {
+            if !was_on_seat(seat, unit) {
+                return Err(format!("unit {unit:?} was not on {seat:?}'s board"));
+            }
+            if current.find_unit(unit).is_some() {
+                return Err(format!("destroyed unit {unit:?} is still on the board"));
+            }
+            if current.player(seat).cemetery != previous.player(seat).cemetery + 1 {
+                return Err(format!("{seat:?}: the cemetery did not grow by one"));
+            }
+        }
+        ViewEvent::Banished { seat, unit, .. } | ViewEvent::SentToCemetery { seat, unit, .. } => {
+            if !was_on_seat(seat, unit) {
+                return Err(format!("unit {unit:?} was not on {seat:?}'s board"));
+            }
+            if current.find_unit(unit).is_some() {
+                return Err(format!("unit {unit:?} did not leave the board"));
+            }
+            if let ViewEvent::SentToCemetery { .. } = event
+                && current.player(seat).cemetery != previous.player(seat).cemetery + 1
+            {
+                return Err(format!("{seat:?}: the cemetery did not grow by one"));
+            }
+        }
+        ViewEvent::ReturnedToHand { seat, unit, .. } => {
+            if !was_on_seat(seat, unit) {
+                return Err(format!("unit {unit:?} was not on {seat:?}'s board"));
+            }
+            if current.find_unit(unit).is_some() {
+                return Err(format!("unit {unit:?} is still on the board"));
+            }
+            if hand(current, seat) != hand(previous, seat) + 1 {
+                return Err(format!("{seat:?}: the hand did not grow by one"));
+            }
+        }
+        ViewEvent::TurnStarted { seat } => {
+            let units = &current.player(seat).board;
+            if units.iter().any(|u| u.attacks != 0) {
+                return Err(format!("{seat:?}: the turn started with spent attacks"));
+            }
+        }
+        ViewEvent::SigilsChanged { unit } => {
+            let sigils = |game: &Game| {
+                game.find_unit(unit)
+                    .map(|(seat, at)| game.player(seat).board[at].sigils)
+            };
+            if sigils(current).is_none() || sigils(previous) == sigils(current) {
+                return Err(format!("unit {unit:?}: the sigils did not change"));
+            }
+        }
+        ViewEvent::FaithChanged { seat, faith, value } => {
+            let now = current
+                .player(seat)
+                .leader_area
+                .faiths
+                .iter()
+                .find(|f| f.source == faith)
+                .map(|f| f.value);
+            if now != Some(value) {
+                return Err(format!(
+                    "{seat:?}: the faith of {faith:?} is {now:?}, not {value}"
+                ));
+            }
+        }
+        ViewEvent::CountdownChanged { unit } => {
+            if !on_board_or_crest(current, unit) {
+                return Err(format!("{unit:?} is not on the board"));
+            }
+        }
+        ViewEvent::Drawn { seat, .. } | ViewEvent::AddedToHand { seat, .. } => {
+            if hand(current, seat) != hand(previous, seat) + 1 {
+                return Err(format!("{seat:?}: the hand did not grow by one"));
+            }
+        }
+        ViewEvent::Discarded { seat, .. }
+        | ViewEvent::Burned { seat, .. }
+        | ViewEvent::PutInCemetery { seat, .. } => {
+            if current.player(seat).cemetery != previous.player(seat).cemetery + 1 {
+                return Err(format!("{seat:?}: the cemetery did not grow by one"));
+            }
+        }
+        ViewEvent::CemeteryChanged { seat, amount } => {
+            let now = i64::from(current.player(seat).cemetery);
+            let was = i64::from(previous.player(seat).cemetery);
+            if now != was + i64::from(amount) {
+                return Err(format!(
+                    "{seat:?}: the cemetery changed by {}, not {amount}",
+                    now - was
+                ));
+            }
+        }
+        ViewEvent::Played { seat, .. } => {
+            if hand(current, seat) != hand(previous, seat) - 1 {
+                return Err(format!("{seat:?}: the hand did not shrink by one"));
+            }
+        }
+        ViewEvent::HandReduced { seat, count }
+            if hand(current, seat) != hand(previous, seat) - count as i64 =>
+        {
+            return Err(format!("{seat:?}: the hand did not shrink by {count}"));
+        }
+        ViewEvent::BanishedFromHand { seat, count }
+            if hand(current, seat) != hand(previous, seat) - count as i64 =>
+        {
+            return Err(format!("{seat:?}: the hand did not shrink by {count}"));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `id` が場のユニットか、リーダーエリアのクレスト。
+fn on_board_or_crest(game: &Game, id: InstanceId) -> bool {
+    game.find_unit(id).is_some()
+        || [Seat::First, Seat::Second].into_iter().any(|seat| {
+            game.player(seat)
+                .leader_area
+                .crests
+                .iter()
+                .any(|crest| crest.id == id)
+        })
+}
+
+fn check_legal(legal: &[Action]) -> Result<(), String> {
+    if legal.is_empty() {
+        return Err("no legal action".into());
+    }
+    let mut seen = [false; ACTION_SPACE];
+    for &a in legal {
+        let i = a.index();
+        if i >= ACTION_SPACE {
+            return Err(format!("{a:?} has index {i} outside the action space"));
+        }
+        if seen[i] {
+            return Err(format!("{a:?} listed twice (index {i})"));
+        }
+        seen[i] = true;
+        if Action::from_index(i) != Some(a) {
+            return Err(format!("{a:?} does not round-trip through index {i}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_illegal(db: &CardDb, game: &Game, legal: &[Action]) -> Result<(), String> {
+    let mut listed = [false; ACTION_SPACE];
+    for a in legal {
+        listed[a.index()] = true;
+    }
+    for i in (0..ACTION_SPACE).filter(|&i| !listed[i]) {
+        let a = Action::from_index(i).expect("index inside the action space");
+        let mut g = game.clone();
+        if g.step(db, a).is_ok() {
+            return Err(format!("unlisted {a:?} accepted"));
+        }
+        if g != *game {
+            return Err(format!("rejected {a:?} changed the state"));
+        }
+    }
+    Ok(())
+}
+
+fn check_state(db: &CardDb, game: &Game, deck_sizes: [usize; 2]) -> Result<(), String> {
+    for seat in [Seat::First, Seat::Second] {
+        let p = game.player(seat);
+        let playing = match (&game.pending, game.phase) {
+            (
+                Some(Pending {
+                    activation: Activation::Play { .. },
+                    ..
+                }),
+                Phase::Choosing(s),
+            ) if s == seat => 1,
+            _ => 0,
+        };
+        let have = p.cards_in_zones() + playing;
+        let expected = deck_sizes[seat.index()] + p.cards_created as usize;
+        if have != expected {
+            return Err(format!(
+                "{seat:?}: {have} cards in zones, expected {expected} \
+                 (deck {} hand {} board {} cemetery {} banished {} playing {playing}, created {})",
+                p.deck.len(),
+                p.hand.len(),
+                p.board.len(),
+                p.cards_sent_to_cemetery,
+                p.banished.len(),
+                p.cards_created
+            ));
+        }
+        if p.board.len() > MAX_BOARD {
+            return Err(format!("{seat:?}: board has {} cards", p.board.len()));
+        }
+        if p.hand.len() > MAX_HAND {
+            return Err(format!("{seat:?}: hand has {} cards", p.hand.len()));
+        }
+        if p.max_pp > MAX_PP || p.pp > p.max_pp {
+            return Err(format!("{seat:?}: pp {}/{}", p.pp, p.max_pp));
+        }
+        if p.life > p.max_life {
+            return Err(format!("{seat:?}: life {}/{}", p.life, p.max_life));
+        }
+        if !game.is_over()
+            && let Some(u) = p.board.iter().find(|u| u.is_dead())
+        {
+            return Err(format!("{seat:?}: dead {:?} left on the board", u.card));
+        }
+        // カウントダウンが0になったカードは、その値を下げた行動の中で破壊される。
+        // 次の行動まで残らない [rule:amulet.countdown-destroy]。
+        if let Some(u) = p.board.iter().find(|u| u.countdown == Some(0)) {
+            return Err(format!(
+                "{seat:?}: {:?} left on the board with countdown 0",
+                u.card
+            ));
+        }
+        if let Some(c) = p.leader_area.crests.iter().find(|c| c.countdown == Some(0)) {
+            return Err(format!(
+                "{seat:?}: crest {:?} left with countdown 0",
+                c.card
+            ));
+        }
+        // 場の印アミュレットは種類ごとに片側1枚まで。
+        // 2枚目が場に出ると、同じ種類の印アミュレットを消滅させて印を合算する [rule:earth-sigil.enter] [rule:evidence.enter]。
+        // 場にいる印アミュレットの印は1以上で、0になったら破壊される [rule:earth-sigil.untargetable] [rule:evidence.untargetable]。
+        for kind in [SigilKind::EarthSigil, SigilKind::Clue] {
+            let sigil_amulets: Vec<_> = p
+                .board
+                .iter()
+                .filter(|u| db.get(u.card).sigil_kind() == Some(kind))
+                .collect();
+            if sigil_amulets.len() > 1 {
+                return Err(format!(
+                    "{seat:?}: {} {kind:?} amulets on the board",
+                    sigil_amulets.len()
+                ));
+            }
+            if let Some(u) = sigil_amulets.first().filter(|u| u.sigils == 0) {
+                return Err(format!(
+                    "{seat:?}: {kind:?} amulet {:?} left with 0 sigils",
+                    u.card
+                ));
+            }
+        }
+        // カード定義ごとに数えた、バトル中に場に出たカードの記録。
+        // 合計は場に出たフォロワーの数と等しい（(card:10931110) など） [rule:count.same-name-entered]。
+        let recorded: u16 = p.entered_by_card.iter().map(|&(_, n)| n).sum();
+        if recorded != p.followers_entered {
+            return Err(format!(
+                "{seat:?}: entered_by_card sums to {recorded}, followers_entered {}",
+                p.followers_entered
+            ));
+        }
+    }
+    let choosing = matches!(game.phase, Phase::Choosing(_));
+    if choosing != game.pending.is_some() {
+        return Err(format!(
+            "phase {:?} with pending {}",
+            game.phase,
+            game.pending.is_some()
+        ));
+    }
+    check_not_resolving(game.is_over(), game.is_resolving())?;
+    game.check_instance_ids().map_err(|e| e.to_string())?;
+    check_leader_area(game)?;
+    check_turn_counts(game)?;
+    check_reserve_stats(db, game)?;
+    Ok(())
+}
+
+/// 対局が終わっていなければ行動と行動の間で処理待ちは空。
+/// `check_state` から呼ぶ。
+/// テストが壊した状態を渡せるように、対局の状態から2つの値を取り出して渡す形にしてある。
+pub fn check_not_resolving(is_over: bool, is_resolving: bool) -> Result<(), String> {
+    if !is_over && is_resolving {
+        return Err("the queue still holds work at a decision point".into());
+    }
+    Ok(())
+}
+
+/// リーダーエリアの枠：クレストと【信仰】を合わせて `LeaderArea::SLOTS` まで [rule:crest.leader-area-limit]。
+pub fn check_leader_area(game: &Game) -> Result<(), String> {
+    for seat in [Seat::First, Seat::Second] {
+        let p = game.player(seat);
+        if p.leader_area.len() > LeaderArea::SLOTS {
+            return Err(format!(
+                "{seat:?}: the leader area holds {} cards ({} crests, {} faiths)",
+                p.leader_area.len(),
+                p.leader_area.crests.len(),
+                p.leader_area.faiths.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 通しのターン番号 `Game::turn` と、各プレイヤーの `Player::turns_taken` の関係。
+///
+/// `Game::start_turn` はどちらの席のターンでも `turn` を1増やし、その席の `turns_taken` も1増やす。
+/// 最初のターンは先攻で `turn = 1`、先攻が `n` ターン目なら `turn = 2n - 1`、後攻が `n` ターン目なら `turn = 2n`。
+/// マリガンの間は `turn = 0` で、どちらもまだ0。
+pub fn check_turn_counts(game: &Game) -> Result<(), String> {
+    let (first, second) = (
+        game.player(Seat::First).turns_taken,
+        game.player(Seat::Second).turns_taken,
+    );
+    // 先攻のターン数は、後攻のターン数と同じか1つ多い。通しの番号はその和。
+    if first != second && first != second + 1 {
+        return Err(format!(
+            "turns_taken {first} (first) and {second} (second) do not alternate"
+        ));
+    }
+    if game.turn != first + second {
+        return Err(format!(
+            "turn {} but the players have taken {first} + {second} turns",
+            game.turn
+        ));
+    }
+    Ok(())
+}
+
+/// 手札かデッキにあるスペル・アミュレットは攻撃力も体力も持たないので、それを対象にしたステータス変更はエンジンが無視する。
+/// `atk_mod`・`life_mod`・`deck_atk_mod`・`deck_life_mod` は0のまま。
+/// フォロワーは変更を受ける。
+/// `check_state` から分けてあるのは、テストが壊した状態を直接渡せるようにするため。
+pub fn check_reserve_stats(db: &CardDb, game: &Game) -> Result<(), String> {
+    for seat in [Seat::First, Seat::Second] {
+        let p = game.player(seat);
+        for (zone, cards) in [("hand", p.hand.as_slice()), ("deck", p.deck.cards())] {
+            for card in cards {
+                let (atk, life) = (card.state.atk_mod, card.state.life_mod);
+                let (deck_atk, deck_life) = (card.state.deck_atk_mod, card.state.deck_life_mod);
+                // 通常のケース：カードが変更を持たないので、種類は関係なく、データベースも読まない（fuzz の全ゲームで各手の後に走る）。
+                if atk == 0 && life == 0 && deck_atk == 0 && deck_life == 0 {
+                    continue;
+                }
+                if db.get(card.card).kind == CardKind::Follower {
+                    continue;
+                }
+                return Err(format!(
+                    "{seat:?}: {:?} in the {zone} has attack/life changes \
+                     {atk:+}/{life:+} (deck {deck_atk:+}/{deck_life:+})",
+                    card.card
+                ));
+            }
+        }
+    }
+    Ok(())
+}

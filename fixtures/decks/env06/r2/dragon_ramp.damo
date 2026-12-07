@@ -1,0 +1,19 @@
+damo 1
+format rotation environment:6.2
+deck-name "ランプD"
+class dragon
+card 10042310 count:3
+card 10143110 count:2
+card 10143120 count:3
+card 10144120 count:3
+card 10244110 count:3
+card 10341310 count:2
+card 10343310 count:2
+card 10344110 count:2
+card 10344120 count:3
+card 10403120 count:2
+card 10444110 count:3
+card 10444120 count:3
+card 10542120 count:3
+card 10543310 count:3
+card 10544110 count:3

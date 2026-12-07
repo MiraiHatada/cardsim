@@ -1,0 +1,18 @@
+[package]
+name = "cardsim-files"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-data = { path = "../data" }
+cardsim-kamo = { path = "../kamo" }
+cardsim-raw = { path = "../raw" }
+
+[dev-dependencies]
+cardsim-core = { path = "../core" }
+clap.workspace = true
+serde_json = "1.0"
+
+[lints]
+workspace = true

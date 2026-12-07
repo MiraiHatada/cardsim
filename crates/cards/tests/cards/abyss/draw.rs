@@ -1,0 +1,74 @@
+//! 手札に加える・引く効果。
+
+use super::*;
+use crate::common;
+use crate::common::QUICKBLADER;
+use cardsim_core::{Action, Seat};
+
+#[test]
+fn shakudo_returns_all_hand_to_deck_and_draws_the_same_count() {
+    let db = common::card_db();
+
+    let mut g = setup(&db, &[SHAKUDO, QUICKBLADER, QUICKBLADER, QUICKBLADER], 10);
+    // デッキに十分なカードを用意する。
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 20]);
+    let deck_before = g.player(Seat::First).deck.len();
+
+    // (card:10554120) をプレイする。手札は4枚から3枚になる。
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    // 「手札すべてをデッキに戻し、戻した枚数を引く」を2回行う。
+    // どちらも3枚戻して3枚引くので、手札は3枚、デッキの枚数も変わらない。
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 3);
+    assert_eq!(
+        me.deck.len(),
+        deck_before,
+        "as many cards come back as went to the deck"
+    );
+}
+
+/// 《文面:10251310》
+/// 3種がこの順に手札に加わる。
+#[test]
+fn curse_party_adds_three_tokens() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10251310], 2);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let hand: Vec<u32> = g
+        .player(Seat::First)
+        .hand
+        .iter()
+        .map(|h| h.card.raw())
+        .collect();
+    assert_eq!(hand, vec![GHOST, SKELETON, PUTRID_ZOMBIE]);
+}
+
+/// 《文面:11054110》
+///
+/// 【進化時】は(card:11052310) を手札に加える。
+#[test]
+fn detective_nocturn_adds_the_last_will_hearing_on_evolve() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![card_on_board(&db, 600, 11054110)];
+
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+
+    assert_eq!(
+        hand_ids(&g, Seat::First),
+        vec![11052310],
+        "the spell comes to the hand"
+    );
+}
+
+/// 《文面:11051310》
+#[test]
+fn soul_runaway_adds_a_ghost() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[11051310], 1);
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    assert_eq!(hand_ids(&g, Seat::First), vec![GHOST]);
+}

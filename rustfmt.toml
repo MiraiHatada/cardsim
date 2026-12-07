@@ -1,0 +1,2 @@
+# 書式の版を固定する。エディタが crate の edition を渡さずに rustfmt を呼んでも、cargo fmt と同じ並べ方になる。
+style_edition = "2024"

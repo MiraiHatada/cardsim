@@ -1,0 +1,1010 @@
+//! 隠れた領域（手札・デッキ）の出来事の記録 [arch:trace.events] [arch:trace.selector] [arch:trace.record-points] [arch:trace.private] [arch:trace.seal]。
+//!
+//! 封をした対局は、記録のための仕事の分だけ遅くなる。候補の世界で当て先を評価できるようにするための引き換え。
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::card::{CardDb, CardId, Keywords};
+use crate::effect::{CardFilter, ChoiceFilter, Effect};
+use crate::state::{
+    Game, HandOrigin, InstanceId, ReserveCard, ReserveMutation, ReserveZone, Seat, deck_card_cost,
+};
+
+/// 積み終えた部分をまとめる大きさ。`Game::clone` はチャンクごとに `Arc` を共有するので、履歴の長さではなくチャンクの数だけをコピーする。
+const CHUNK: usize = 256;
+
+/// 真の値と、それを知るプレイヤー。観測者の射影は `known_to` に自分を含まない `truth` を落とす。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Latent<T> {
+    pub truth: T,
+    pub known_to: SeatSet,
+}
+
+impl<T> Latent<T> {
+    pub fn new(truth: T, known_to: SeatSet) -> Self {
+        Self { truth, known_to }
+    }
+
+    /// 両者が知る。
+    pub fn public(truth: T) -> Self {
+        Self::new(truth, SeatSet::ALL)
+    }
+
+    /// 誰も知らない。
+    pub fn secret(truth: T) -> Self {
+        Self::new(truth, SeatSet::NONE)
+    }
+}
+
+/// 席の集合。ビット0が先攻、ビット1が後攻。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SeatSet(u8);
+
+impl SeatSet {
+    /// 誰も知らない。
+    pub const NONE: Self = Self(0);
+    /// 両方。
+    pub const ALL: Self = Self(0b11);
+
+    /// `seat` だけ。
+    pub const fn of(seat: Seat) -> Self {
+        Self(1 << seat.index())
+    }
+
+    pub const fn contains(self, seat: Seat) -> bool {
+        self.0 & (1 << seat.index()) != 0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// 同じ解決の中で前の出来事が作った、個体のまとまり。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GroupRef(pub u32);
+
+impl GroupRef {
+    /// 持ち主だけが知る出来事のまとまりの番号の始まり。公開のまとまりの番号に飛びを作らない。
+    pub const PRIVATE: u32 = 1 << 31;
+}
+
+/// 手札で働く能力の条件が読む、公開の値 [arch:ability.hand-group]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HandPublic {
+    /// 能力の持ち主のリーダーの体力。
+    pub leader_life: i32,
+    /// 能力の持ち主の【コンボ】の値。
+    pub combo: u8,
+    /// トリガーを起こしたフォロワーが場にいるときの、元のコスト。
+    pub subject_cost: Option<u8>,
+}
+
+/// `Mutate` の適用先 [arch:trace.selector]。
+///
+/// 隠れたカードを `InstanceId` で名指ししない。秘密の選択は [`Event::Pick`] の `picked` を通し、その後の出来事は `Group`・`Element` で指す。
+/// `Known` は公開されたカードだけに使う。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selector {
+    /// その時点で `CardFilter` に適合する、`seat` の `zone` のすべてのカード。
+    Zone {
+        seat: Seat,
+        zone: ReserveZone,
+        filter: Box<CardFilter>,
+    },
+    /// その時点で `ChoiceFilter` に適合する、`seat` の `zone` のすべてのカード。
+    /// 手札の選択の候補と同じ判定（[`ChoiceFilter::matches_reserve_card`]）。
+    Choice {
+        seat: Seat,
+        zone: ReserveZone,
+        filter: ChoiceFilter,
+        /// 候補から除くもの（能力の発生源、同じ枠で既に選んだ個体）。実際の候補と同じ集合にする。
+        exclude: Vec<Selector>,
+    },
+    /// 同じ解決の中で前の出来事が作ったまとまり。
+    Group(GroupRef),
+    /// まとまりの `index` 番の個体（能力の発生源など、まとまりの中の1枚）。
+    Element { group: GroupRef, index: usize },
+    /// `seat` の手札のうち、カードが `card` で、`turn` にまだ融合していないカードのすべて。
+    /// 【融合】できる個体の集合で、`card` は公開、どの個体かは見えない [rule:fusion.revealed]。
+    FuseTarget { seat: Seat, card: CardId, turn: u32 },
+}
+
+/// 隠れた領域に入った由来。
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnterSource {
+    /// `Game::new` と `Game::seal_setup` が宣言した初期リスト。個体のIDは両者が知り、カードの種類は持ち主だけが知る。
+    Initial { card: Latent<CardId> },
+    /// 文面が名指ししたカード（`Effect::AddToHand` など）。
+    Generated { card: CardId },
+    /// デッキから引いた。`filter` は絞って引いたときの条件。
+    Drawn { filter: Option<CardFilter> },
+    /// ほかのカードのコピー。`from` が元の集まり（手札・デッキ）、`of` がコピー元の個体。
+    CopyOf {
+        from: Selector,
+        of: Latent<Vec<InstanceId>>,
+    },
+    /// 手札とデッキの間を移った（手札からデッキへ）。
+    Moved { from: ReserveZone },
+    /// 場から手札へ戻った（新しい個体）。
+    Returned { card: CardId },
+}
+
+/// 隠れた領域から出た行き先。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaveTo {
+    /// プレイした（能力を解決している途中、またはそのまま墓場へ）。
+    Played,
+    /// 場に出た。新しい個体のIDを持つ [arch:reserve-state.instance-id]。
+    Board(InstanceId),
+    /// 墓場へ（捨てた、破壊された、手札の上限で燃えた）。
+    Cemetery,
+    /// 消滅した。
+    Banished,
+}
+
+/// 場に出たユニットの、画面に出る値。手札で受けた変化は、この値に表れる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryView {
+    pub atk: i32,
+    pub life: i32,
+    pub keywords: Keywords,
+}
+
+impl EntryView {
+    /// 手札のカード `card` が場に出たときのユニットの、画面に出る値。
+    pub fn of(db: &CardDb, card: &ReserveCard) -> Self {
+        let def = db.get(card.card);
+        Self {
+            atk: def.atk + card.atk_mod_total(),
+            life: def.life + card.life_mod_total(),
+            keywords: def.keywords | card.state.keywords,
+        }
+    }
+}
+
+/// カードをプレイしたときに観測者に見える値：払ったPP、プレイの形、場に出たユニットの画面に出る値。
+/// 融合した種類の数・与えられたテキスト・失った能力は画面に出ないので入れない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublicPlay {
+    /// 払ったPP。
+    pub paid: u8,
+    /// 適用した【エンハンス】の値（0 = 無し）。
+    pub enhance: u8,
+    /// プレイした別の形（【アクセラレート】／【結晶】）。
+    pub played_as: Option<CardId>,
+    /// 場にユニットが出るとき、その値。
+    pub entry: Option<EntryView>,
+}
+
+/// 誰が選んだか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picker {
+    /// プレイヤーが選んだ（手札の選択・プレイ・【融合】の素材）。
+    Player(Seat),
+    /// 乱数で選んだ（本人だけ）。誰が知るかは `picked` の `known_to`。
+    Random(Seat),
+    /// 効果が、条件に適合するものをすべて選んだ（選択も乱数も無い）。誰が知るかは `picked` の `known_to`。
+    Effect(Seat),
+}
+
+/// 乱数の結果を誰が知るかの区分 [arch:random.visibility]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RandomClass {
+    /// 公開：結果を両者が知る。
+    Public,
+    /// 候補が秘密：候補の集まり（山札など）と結果を、乱数の出来事としては誰にも渡さない。結果は、カードが見える領域に入る出来事で、見える者が知る。
+    Constrained,
+    /// 本人だけ：引いたプレイヤーだけが知る。
+    Private,
+}
+
+/// 隠れた領域の出来事。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// 手札かデッキにカードが入った。`at` は入った位置。
+    /// デッキでは、初期の一覧は0からの位置、まとめて加えるときは加えたブロックの先頭で、山札は順の無い集まりなので並びを表さない [arch:random.deck]。
+    ///
+    /// 手札に入る位置がすでに埋まっているとき（マリガン）は、そこにあったカードをデッキへ戻す。
+    Enter {
+        group: GroupRef,
+        seat: Seat,
+        zone: ReserveZone,
+        at: usize,
+        source: EnterSource,
+        cards: Latent<Vec<InstanceId>>,
+    },
+    /// 手札かデッキからカードが出た。`from` は出た領域。`kinds` は `cards` と同じ並びのカードの種類で、場や墓場に現れて見えたときだけ観測者が知る。
+    Leave {
+        /// 出たカードの持ち主。手札とデッキの枚数の増減として見える。
+        seat: Seat,
+        to: LeaveTo,
+        from: ReserveZone,
+        /// プレイしたときに観測者に見える値（行き先がプレイのときだけ）。
+        played: Option<PublicPlay>,
+        cards: Latent<Vec<InstanceId>>,
+        kinds: Latent<Vec<CardId>>,
+    },
+    /// ターンが始まった。ここから次のターンの境目までの乱数の値は、このターンの `turn` の下に置く。
+    TurnStart { seat: Seat },
+    /// 同じ段で加えたカード（`Target::Added` の当て先）をまとめる。
+    /// 同じ発動の前の能力が加えたカード（`Target::AddedThisActivation` の当て先）も同じ形でまとめる。`cards` の並びは加えた順。
+    Gathered {
+        group: GroupRef,
+        cards: Latent<Vec<InstanceId>>,
+    },
+    /// 隠れた領域のカードを選んだ。`picked` が真の値で、`out` のまとまりが後続の出来事の当て先になる。
+    Pick {
+        from: Selector,
+        count: usize,
+        by: Picker,
+        out: GroupRef,
+        picked: Latent<Vec<InstanceId>>,
+        /// 選べなければプレイできない選択か [rule:choose.spell-needs-all]。プレイしたカードから決まるので公開。
+        required: bool,
+    },
+    /// 隠れた領域のカードの可変状態を変えた。`op` は値を評価した後の操作で、`at` は当て先。
+    /// たどり直しは当て先を、たどり直した当時の状態で評価して当てる。
+    Mutate { at: Selector, op: ReserveMutation },
+    /// 隠れた領域から出た個体に、公開の領域で振られた新しいID [arch:reserve-state.instance-id]。
+    /// `from` を知るのは持ち主だけ（相手には、どの個体が場に出たか分からない）。
+    Rekey {
+        from: Latent<InstanceId>,
+        to: InstanceId,
+    },
+    /// 手札のカードが、同じ位置で別のカードになった（新しい個体）。`at` は当て先で、1回の効果につき1つ積む。枚数は `from` の中に隠す。
+    /// 公開の能力の変身先は文面から決まるので公開。
+    Transform {
+        at: Selector,
+        from: Latent<Vec<InstanceId>>,
+        into: Latent<CardId>,
+        out: GroupRef,
+        ids: Latent<Vec<InstanceId>>,
+    },
+    /// 席の手札とデッキの `from` すべてが `into` になった。起きたことと種類は公開で、枚数と個体は持ち主だけが知る。
+    /// 種類から決まるので、候補はたどり直した手札とデッキから作り直す [arch:trace.events]。
+    TransformKind {
+        seat: Seat,
+        from: CardId,
+        into: CardId,
+        /// (元の個体, 新しい個体)。
+        ids: Latent<Vec<(InstanceId, InstanceId)>>,
+    },
+    /// 手札内の能力の起点グループを積んだ [arch:ability.hand-group]。
+    HandGroupQueued {
+        group: GroupRef,
+        controller: Seat,
+        origin: HandOrigin,
+        snapshot: Latent<Vec<(InstanceId, CardId)>>,
+        subject: Option<InstanceId>,
+        /// 積んだ時点の公開の値。ターン終了時の条件が読む [rule:turn-end.settled]。
+        public: HandPublic,
+    },
+    /// 積んだ起点グループを、処理待ちの能力に展開した。
+    HandGroupResolved {
+        group: GroupRef,
+        controller: Seat,
+        origin: HandOrigin,
+        /// 展開した時点の公開の値。
+        public: HandPublic,
+    },
+    /// 手札で働く能力や、結果を隠す選択肢の結果のうち、持ち主だけが知る出来事 [rule:visible.hand-events] [rule:visible.random-option-hidden] [arch:trace.private]。
+    /// `event` は `Mutate`・`Pick`・`Transform`・`Gathered` のどれか。
+    Private { owner: Seat, event: Box<Event> },
+    /// 結果を隠す選択肢（`RandomOptions` の `Owner`）の一覧。選んだ結果は積まない [rule:visible.random-option-hidden]。
+    /// 候補の世界を作る側は、この一覧から選び直す。選択肢は文面から決まる公開の値。
+    HiddenOptions {
+        owner: Seat,
+        /// 選択肢の当て先のまとまり（この段の直前に積む `Gathered`。前の `Target::Added` の段が作っていれば、そのまとまり）。
+        group: GroupRef,
+        n: u8,
+        options: Vec<Effect>,
+    },
+    /// デッキから絞って引く・出す効果が、適合するカードが無くて引けなかった。効果の文面と、手札が増えないことは観測者に見えるので公開。
+    /// `distinct` は同名を除く効果で、除く名前は先に引いたカードから決まる。
+    DrawMissed {
+        seat: Seat,
+        filter: CardFilter,
+        distinct: bool,
+    },
+    /// 乱数を引いた。`n` は候補の数、`value` は選んだ値。知る者は区分のとおり [arch:random.value]。
+    Random {
+        class: RandomClass,
+        seat: Seat,
+        /// 候補の数。非公開の領域から数えた値になりうるので、値と同じ者だけが知る。
+        n: Latent<usize>,
+        value: Latent<crate::random::RandomValue>,
+        /// 山札から引いたカードとして選んだか。`DeckCard` のときだけ意味を持ち、記録の値の行の語を決める。
+        drew: bool,
+    },
+}
+
+/// 積んだ出来事の並び。積んだ部分はチャンクごとに `Arc` で共有し、追記は共有していない最後のチャンクに足す。
+/// 複製は1つの `Arc` を共有するだけで、履歴の長さに比例しない。
+#[derive(Clone, Debug, Default)]
+pub struct Trace {
+    /// 最後のチャンク。共有されていれば、次に積むときに新しいチャンクを始める。
+    head: Option<Arc<Chunk>>,
+    next_group: u32,
+    /// 検証を有効にする（開発の検査。ふつうの対局では切ってある）。
+    verify: bool,
+    /// 検証用の記録：`Mutate`・`Pick` の出来事の番号と、その真の当て先・真の候補。
+    /// 出来事そのものは真の値を持たない（たどり直しが記録の `Selector` を評価した集合と、ここを比べる）。
+    expected: Vec<(usize, Vec<InstanceId>)>,
+    /// 手札で働く能力や、結果を隠す選択肢を解決している間の、出来事を知るプレイヤー [arch:trace.private]。
+    private_to: Option<Seat>,
+    next_private_group: u32,
+}
+
+/// 出来事のチャンク。新しいチャンクは古いチャンクを指す。
+#[derive(Debug)]
+struct Chunk {
+    events: Vec<Event>,
+    prev: Option<Arc<Chunk>>,
+}
+
+impl Trace {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 出来事を積む。手札で働く能力や、結果を隠す選択肢の解決中は、枚数として見えない出来事を [`Event::Private`] に包む。
+    /// 最後のチャンクが `CHUNK` 個たまっていれば、新しいチャンクを始める。
+    pub fn push(&mut self, event: Event) {
+        let event = match self.private_to {
+            Some(owner)
+                if matches!(
+                    event,
+                    Event::Mutate { .. }
+                        | Event::Pick { .. }
+                        | Event::Transform { .. }
+                        | Event::Gathered { .. }
+                ) =>
+            {
+                Event::Private {
+                    owner,
+                    event: Box::new(event),
+                }
+            }
+            _ => event,
+        };
+        if let Some(chunk) = self.head.as_mut()
+            && let Some(chunk) = Arc::get_mut(chunk)
+            && chunk.events.len() < CHUNK
+        {
+            chunk.events.push(event);
+            return;
+        }
+        let prev = self.head.take();
+        self.head = Some(Arc::new(Chunk {
+            events: vec![event],
+            prev,
+        }));
+    }
+
+    /// 出来事が作るまとまりの番号。記録に依存する番号なので、`Game` の状態のハッシュには入らない。
+    pub fn alloc_group(&mut self) -> GroupRef {
+        let group = GroupRef(self.next_group);
+        self.next_group += 1;
+        group
+    }
+
+    /// `Pick`・`Transform`・`Gathered` が作るまとまりの番号。
+    /// 手札で働く能力や結果を隠す選択肢の解決中は持ち主だけが知る番号にして、公開の番号の飛びから出来事があったことを読めなくする。
+    fn alloc_event_group(&mut self) -> GroupRef {
+        if self.private_to.is_none() {
+            return self.alloc_group();
+        }
+        let group = GroupRef(GroupRef::PRIVATE | self.next_private_group);
+        self.next_private_group += 1;
+        group
+    }
+
+    /// 積んだ出来事を古い順に。
+    pub fn events(&self) -> impl Iterator<Item = &Event> {
+        let mut chunks: Vec<&Chunk> = Vec::new();
+        let mut current = self.head.as_deref();
+        while let Some(chunk) = current {
+            chunks.push(chunk);
+            current = chunk.prev.as_deref();
+        }
+        chunks
+            .into_iter()
+            .rev()
+            .flat_map(|chunk| chunk.events.iter())
+    }
+
+    /// 検証用の記録（`(出来事の番号, 真の集合)`）。検証を有効にしていなければ空。
+    pub fn verification(&self) -> &[(usize, Vec<InstanceId>)] {
+        &self.expected
+    }
+
+    /// 検証用の記録に、出来事の真の当て先（`Mutate`）・真の候補（`Pick`）を積む。
+    pub fn expect(&mut self, index: usize, ids: &[InstanceId]) {
+        if self.verify {
+            self.expected.push((index, ids.to_vec()));
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        let mut count = 0;
+        let mut current = self.head.as_deref();
+        while let Some(chunk) = current {
+            count += chunk.events.len();
+            current = chunk.prev.as_deref();
+        }
+        count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.head.is_none()
+    }
+}
+
+/// `Game` が持つ記録。ゲームの状態の一部ではないので、`Game` の等値比較とハッシュには入れない。
+/// 封をしていない `Game`（探索の複製）は記録を持たない。
+#[derive(Clone, Debug, Default)]
+pub struct History(Option<Arc<Trace>>);
+
+impl History {
+    pub fn sealed(trace: Trace) -> Self {
+        Self(Some(Arc::new(trace)))
+    }
+
+    pub fn get(&self) -> Option<&Trace> {
+        self.0.as_deref()
+    }
+
+    pub fn get_mut(&mut self) -> Option<&mut Trace> {
+        self.0.as_mut().map(Arc::make_mut)
+    }
+
+    pub fn is_sealed(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// 記録の当て先の検証が有効か。封をしていなければ偽。
+    pub fn verifies(&self) -> bool {
+        self.get().is_some_and(|trace| trace.verify)
+    }
+
+    /// 検証を有効にする（封をしていなければ何もしない）。
+    pub fn set_verify(&mut self, on: bool) {
+        if let Some(trace) = self.get_mut() {
+            trace.verify = on;
+        }
+    }
+
+    /// 検証用の記録（`(出来事の番号, 真の集合)`）。
+    pub fn verification(&self) -> &[(usize, Vec<InstanceId>)] {
+        self.get().map_or(&[], |trace| trace.expected.as_slice())
+    }
+
+    /// 出来事の真の当て先（`Mutate`）・真の候補（`Pick`）を積む。検証が切ってあれば何もしない。
+    pub fn expect(&mut self, index: usize, ids: &[InstanceId]) {
+        if let Some(trace) = self.get_mut()
+            && trace.verify
+        {
+            trace.expected.push((index, ids.to_vec()));
+        }
+    }
+
+    /// 手札で働く能力や、結果を隠す選択肢の解決の始まりと終わり。前の値を返す。解決中でなければ記録に触れない。
+    pub(crate) fn set_private_to(&mut self, owner: Option<Seat>) -> Option<Seat> {
+        let current = self.get().and_then(|trace| trace.private_to);
+        if current != owner
+            && let Some(trace) = self.get_mut()
+        {
+            trace.private_to = owner;
+        }
+        current
+    }
+
+    /// 封を解く（`Game::detach_with_seed` が作る封の無い盤面）。
+    pub fn unseal(&mut self) {
+        self.0 = None;
+    }
+
+    /// 封をして空の記録を置く。すでに封をしていればそれまでの記録を捨てる。
+    pub fn seal(&mut self) {
+        self.0 = Some(Arc::new(Trace::new()));
+    }
+}
+
+impl PartialEq for History {
+    /// 記録はゲームの状態ではない。
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for History {}
+
+impl core::hash::Hash for History {
+    /// 記録は `Game::state_hash` に入れない [arch:trace.events]。
+    fn hash<H: core::hash::Hasher>(&self, _: &mut H) {}
+}
+
+// ----- 積む所 ---------------------------------------------------------
+
+impl Game {
+    /// 封をしているか。封をしていない盤面では何も積まない [arch:trace.seal]。
+    pub fn is_sealed(&self) -> bool {
+        self.history.is_sealed()
+    }
+
+    /// 隠れた領域の出来事の記録（封をしていなければ None）。
+    pub fn trace(&self) -> Option<&Trace> {
+        self.history.get()
+    }
+
+    /// 記録の当て先が真の当て先と一致するかの検証を有効にする（開発の検査。封をしていなければ何もしない）。
+    /// fuzz が有効にして、食い違いを失敗として報告する。
+    pub fn set_trace_verification(&mut self, on: bool) {
+        self.history.set_verify(on);
+    }
+
+    /// 結果を隠す選択肢の一覧を積む。選んだ結果は積まない [rule:visible.random-option-hidden]。
+    /// `group` は選択肢の当て先のまとまり（[`Self::trace_option_added`]）。封をしていなければ無いので、そのときは積まない。
+    pub(crate) fn trace_hidden_options(
+        &mut self,
+        owner: Seat,
+        group: Option<GroupRef>,
+        n: u8,
+        options: &[Effect],
+    ) {
+        let Some(group) = group else {
+            return;
+        };
+        if let Some(trace) = self.history.get_mut() {
+            trace.push(Event::HiddenOptions {
+                owner,
+                group,
+                n,
+                options: options.to_vec(),
+            });
+        }
+    }
+
+    /// `Owner` の選択肢を解決している間、隠れた領域の出来事を持ち主だけが知るようにして `f` を実行する [rule:visible.random-option-hidden]。
+    pub(crate) fn with_private_options<R>(
+        &mut self,
+        owner: Seat,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.history.set_private_to(Some(owner));
+        let out = f(self);
+        self.history.set_private_to(previous);
+        out
+    }
+
+    /// 検証用の記録（`(出来事の番号, 真の集合)`）。検証を有効にしていなければ空。
+    pub fn trace_verification(&self) -> &[(usize, Vec<InstanceId>)] {
+        self.history.verification()
+    }
+
+    /// 手札かデッキにカードが入ったことを積む。`known_to` は入った個体を知るプレイヤー。
+    /// 積んだまとまりを返す（封をしていなければ None）。
+    pub(crate) fn trace_enter(
+        &mut self,
+        seat: Seat,
+        zone: ReserveZone,
+        at: usize,
+        source: EnterSource,
+        cards: &[InstanceId],
+        known_to: SeatSet,
+    ) -> Option<GroupRef> {
+        let trace = self.history.get_mut()?;
+        let group = trace.alloc_group();
+        trace.push(Event::Enter {
+            group,
+            seat,
+            zone,
+            at,
+            source,
+            cards: Latent::new(cards.to_vec(), known_to),
+        });
+        Some(group)
+    }
+
+    /// 手札かデッキからカードが出たことを積む。`cards` は (個体, カードの種類)。個体を知るのが `known_to`、種類を知るのが `kinds_known_to`。
+    pub(crate) fn trace_leave(
+        &mut self,
+        seat: Seat,
+        to: LeaveTo,
+        from: ReserveZone,
+        cards: &[(InstanceId, CardId)],
+        known_to: SeatSet,
+        kinds_known_to: SeatSet,
+    ) {
+        self.push_leave(seat, to, from, None, cards, known_to, kinds_known_to);
+    }
+
+    /// 手札のカードをプレイしたことを積む。プレイしたカードは公開で、払ったPPなど観測者に見える値を持つ。
+    pub(crate) fn trace_played(
+        &mut self,
+        seat: Seat,
+        id: InstanceId,
+        card: CardId,
+        played: PublicPlay,
+    ) {
+        self.push_leave(
+            seat,
+            LeaveTo::Played,
+            ReserveZone::Hand,
+            Some(played),
+            &[(id, card)],
+            SeatSet::ALL,
+            SeatSet::ALL,
+        );
+    }
+
+    fn push_leave(
+        &mut self,
+        seat: Seat,
+        to: LeaveTo,
+        from: ReserveZone,
+        played: Option<PublicPlay>,
+        cards: &[(InstanceId, CardId)],
+        known_to: SeatSet,
+        kinds_known_to: SeatSet,
+    ) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        trace.push(Event::Leave {
+            seat,
+            to,
+            from,
+            played,
+            cards: Latent::new(cards.iter().map(|c| c.0).collect(), known_to),
+            kinds: Latent::new(cards.iter().map(|c| c.1).collect(), kinds_known_to),
+        });
+    }
+
+    /// 同じ段で加えたカード（同じ発動の前の能力が加えたカードも）のまとまりを積む。封をしていなければ None。
+    pub(crate) fn trace_gathered(
+        &mut self,
+        cards: &[InstanceId],
+        known_to: SeatSet,
+    ) -> Option<GroupRef> {
+        let trace = self.history.get_mut()?;
+        let group = trace.alloc_event_group();
+        trace.push(Event::Gathered {
+            group,
+            cards: Latent::new(cards.to_vec(), known_to),
+        });
+        Some(group)
+    }
+
+    /// 結果を隠す選択肢の段の当て先（手札に加えた・引いたカード）のまとまりを、選択肢を選ぶ前に積む [rule:referent.same-sentence]。
+    /// `Owner` の選択肢はどれも `Target::Added` に届くので、選んだ選択肢によらず同じまとまりになる [rule:visible.random-option-hidden]。
+    /// `known_to` は、そのまとまりの個体を手札に加えたときに知ったプレイヤー（`Ctx` の「それ」のまとまりが持つ）。
+    pub(crate) fn trace_option_added(
+        &mut self,
+        cards: &[InstanceId],
+        known_to: SeatSet,
+    ) -> Option<GroupRef> {
+        self.trace_gathered(cards, known_to)
+    }
+
+    /// 隠れた領域のカードを選んだことを積み、後続の出来事が指すまとまりを返す。
+    pub(crate) fn trace_pick(
+        &mut self,
+        from: Selector,
+        by: Picker,
+        picked: &[InstanceId],
+        known_to: SeatSet,
+        out: Option<GroupRef>,
+        candidates: &[InstanceId],
+        required: bool,
+    ) -> Option<GroupRef> {
+        let trace = self.history.get_mut()?;
+        let index = trace.len();
+        let group = out.unwrap_or_else(|| trace.alloc_event_group());
+        trace.push(Event::Pick {
+            from,
+            count: picked.len(),
+            by,
+            out: group,
+            picked: Latent::new(picked.to_vec(), known_to),
+            required,
+        });
+        trace.expect(index, candidates);
+        Some(group)
+    }
+
+    /// 隠れた領域から出た個体に、公開の領域で振られた新しいIDの対応を積む。`from` を知るのは持ち主だけ（相手には、どの個体が場に出たか分からない）。
+    pub(crate) fn trace_rekey(&mut self, from: InstanceId, to: InstanceId, known_to: SeatSet) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        trace.push(Event::Rekey {
+            from: Latent::new(from, known_to),
+            to,
+        });
+    }
+
+    /// 手札のカードが別のカードになったことを積む。個体を知るのは `known_to`。
+    pub(crate) fn trace_transform(
+        &mut self,
+        at: Selector,
+        from: &[InstanceId],
+        into: Latent<CardId>,
+        ids: &[InstanceId],
+        known_to: SeatSet,
+    ) -> Option<GroupRef> {
+        let trace = self.history.get_mut()?;
+        let index = trace.len();
+        let out = trace.alloc_event_group();
+        trace.push(Event::Transform {
+            at,
+            from: Latent::new(from.to_vec(), known_to),
+            into,
+            out,
+            ids: Latent::new(ids.to_vec(), known_to),
+        });
+        trace.expect(index, from);
+        Some(out)
+    }
+
+    /// 席の手札とデッキの種類がまとめて変わったことを積む。
+    pub(crate) fn trace_transform_kind(
+        &mut self,
+        seat: Seat,
+        from: CardId,
+        into: CardId,
+        ids: Vec<(InstanceId, InstanceId)>,
+    ) {
+        if let Some(trace) = self.history.get_mut() {
+            trace.push(Event::TransformKind {
+                seat,
+                from,
+                into,
+                ids: Latent::new(ids, SeatSet::of(seat)),
+            });
+        }
+    }
+
+    /// 手札内の能力の起点グループを積んだことを積む。
+    pub(crate) fn trace_hand_group_queued(
+        &mut self,
+        controller: Seat,
+        origin: &HandOrigin,
+        snapshot: &[(InstanceId, CardId)],
+        subject: Option<InstanceId>,
+        public: HandPublic,
+    ) -> Option<GroupRef> {
+        let trace = self.history.get_mut()?;
+        let group = trace.alloc_group();
+        trace.push(Event::HandGroupQueued {
+            group,
+            controller,
+            origin: origin.clone(),
+            snapshot: Latent::new(snapshot.to_vec(), SeatSet::of(controller)),
+            subject,
+            public,
+        });
+        Some(group)
+    }
+
+    /// 積んだ起点グループを展開したことを積む。
+    pub(crate) fn trace_hand_group_resolved(
+        &mut self,
+        group: GroupRef,
+        controller: Seat,
+        origin: &HandOrigin,
+        public: HandPublic,
+    ) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        trace.push(Event::HandGroupResolved {
+            group,
+            controller,
+            origin: origin.clone(),
+            public,
+        });
+    }
+
+    /// 乱数の結果を積む [arch:random.visibility]。`value` は選んだ値で、`n` は候補の数。
+    /// `drew` は山札から引いたカードとして選んだか。
+    pub(crate) fn trace_random(
+        &mut self,
+        class: RandomClass,
+        seat: Seat,
+        n: usize,
+        value: crate::random::RandomValue,
+        drew: bool,
+    ) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        // 候補の集まりが秘密の乱数は、候補の数も結果も、出来事としてはデッキの持ち主にも渡さない。
+        // 結果は、見える領域に入る出来事で見える者が知る。
+        let known_to = match class {
+            RandomClass::Public => SeatSet::ALL,
+            RandomClass::Constrained => SeatSet::NONE,
+            RandomClass::Private => SeatSet::of(seat),
+        };
+        trace.push(Event::Random {
+            class,
+            seat,
+            n: Latent::new(n, known_to),
+            value: Latent::new(value, known_to),
+            drew,
+        });
+    }
+
+    /// 絞って引く・出す効果が、適合するカードが無くて引けなかったことを積む。
+    pub(crate) fn trace_draw_missed(&mut self, seat: Seat, filter: &CardFilter, distinct: bool) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        trace.push(Event::DrawMissed {
+            seat,
+            filter: filter.clone(),
+            distinct,
+        });
+    }
+
+    /// ターンが始まったことを積む。ここから次の境目までの乱数の値の行は、このターンの下に置く。
+    pub(crate) fn trace_turn_start(&mut self, seat: Seat) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        trace.push(Event::TurnStart { seat });
+    }
+
+    /// `seat` の `zone` の `cards` のうち、`filter` に適合するカードの位置。`card` は位置からカードを引く。
+    /// `filter` のコストの式（`CardFilter::cost`）は記録する側の選択肢に無いので、あってはならない。
+    fn matching_indices(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        zone: ReserveZone,
+        filter: &CardFilter,
+    ) -> Vec<usize> {
+        debug_assert!(
+            filter.cost.is_none(),
+            "the recorded selector's filter has a cost expression"
+        );
+        let p = self.player(seat);
+        let cards: &[ReserveCard] = match zone {
+            ReserveZone::Hand => &p.hand,
+            ReserveZone::Deck => p.deck.cards(),
+        };
+        // すべてが対象のときは、カードを読まずに位置を返す（探索のロールアウトで毎ターン呼ばれる）。
+        if *filter == CardFilter::ANY {
+            return (0..cards.len()).collect();
+        }
+        cards
+            .iter()
+            .enumerate()
+            .filter(|(_, card)| {
+                let def = db.get(card.card);
+                let cost = match zone {
+                    ReserveZone::Hand => card.cost(def),
+                    ReserveZone::Deck => deck_card_cost(card, def),
+                };
+                filter.matches_at(def, cost)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 手札・デッキのカードの可変状態へ `op` を当て、1つの `Mutate` として積む。
+    ///
+    /// 当てるのは `ids`（呼んだ側が選んだ個体）。`at` は記録の当て先で、当てた個体が無くても積む。
+    /// 候補の世界では同じ当て先が別のカードに当たりうるため。
+    pub(crate) fn mutate_reserve(
+        &mut self,
+        db: &CardDb,
+        at: Option<Selector>,
+        ids: &[InstanceId],
+        op: ReserveMutation,
+    ) -> Vec<InstanceId> {
+        // 当て先はゲームの意味（呼んだ側が選んだ個体）で決める。
+        // 記録の `Selector` はそれとは別に作り、確かめるときにだけ評価する（記録が誤っていてもゲームの振る舞いを変えない）。
+        let mut applied = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let Some((seat, zone, index)) = self.reserve_position(id) else {
+                continue;
+            };
+            let card = match zone {
+                ReserveZone::Hand => &mut self.player_mut(seat).hand[index],
+                ReserveZone::Deck => &mut self.player_mut(seat).deck[index],
+            };
+            card.apply_mutation(db, zone, &op);
+            applied.push(id);
+        }
+        if let Some(at) = at {
+            self.trace_push_mutate(at, op, &applied);
+        }
+        applied
+    }
+
+    /// `seat` の `zone` の `filter` に適合するカードに `op` を当て、`Selector::Zone` で積む。
+    ///
+    /// 探索のロールアウトで毎ターン呼ばれるので、封をしていない盤面では当てた個体を集めない（たどり直しは `Selector` から当て先を求める）。
+    /// 当てた個体を返すのは封をした盤面だけ。
+    pub(crate) fn mutate_reserve_zone(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        zone: ReserveZone,
+        filter: CardFilter,
+        op: ReserveMutation,
+    ) -> Vec<InstanceId> {
+        let sealed = self.is_sealed();
+        let mut applied = Vec::new();
+        if filter == CardFilter::ANY {
+            // すべてが対象のときは、位置を集めずにその場で当てる。
+            let len = match zone {
+                ReserveZone::Hand => self.player(seat).hand.len(),
+                ReserveZone::Deck => self.player(seat).deck.len(),
+            };
+            for i in 0..len {
+                let card = match zone {
+                    ReserveZone::Hand => &mut self.player_mut(seat).hand[i],
+                    ReserveZone::Deck => &mut self.player_mut(seat).deck[i],
+                };
+                card.apply_mutation(db, zone, &op);
+                if sealed {
+                    applied.push(card.id);
+                }
+            }
+        } else {
+            let indices = self.matching_indices(db, seat, zone, &filter);
+            for i in indices {
+                let card = match zone {
+                    ReserveZone::Hand => &mut self.player_mut(seat).hand[i],
+                    ReserveZone::Deck => &mut self.player_mut(seat).deck[i],
+                };
+                card.apply_mutation(db, zone, &op);
+                if sealed {
+                    applied.push(card.id);
+                }
+            }
+        }
+        // 適合するカードが無くても積む（候補の世界では当たりうる）。封をしていない盤面は積まない。
+        if !sealed {
+            return applied;
+        }
+        let at = Selector::Zone {
+            seat,
+            zone,
+            filter: Box::new(filter),
+        };
+        self.trace_push_mutate(at, op, &applied);
+        applied
+    }
+
+    /// `Mutate` を1つ積む。検証を有効にしていれば、当てた集合を「真の当て先」として別に積む。
+    fn trace_push_mutate(&mut self, at: Selector, op: ReserveMutation, applied: &[InstanceId]) {
+        let Some(trace) = self.history.get_mut() else {
+            return;
+        };
+        let index = trace.len();
+        trace.push(Event::Mutate { at, op });
+        trace.expect(index, applied);
+    }
+
+    /// 手札かデッキにある個体の領域（手札を先に探す）。
+    pub(crate) fn reserve_position(&self, id: InstanceId) -> Option<(Seat, ReserveZone, usize)> {
+        for seat in [Seat::First, Seat::Second] {
+            let p = self.player(seat);
+            if let Some(i) = p.hand.iter().position(|h| h.id == id) {
+                return Some((seat, ReserveZone::Hand, i));
+            }
+            if let Some(i) = p.deck.cards().iter().position(|h| h.id == id) {
+                return Some((seat, ReserveZone::Deck, i));
+            }
+        }
+        None
+    }
+}

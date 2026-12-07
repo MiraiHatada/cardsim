@@ -1,0 +1,21 @@
+damo 1
+format rotation environment:6.2
+deck-name "アグロR"
+class sword
+card 10021110 count:3
+card 10021130 count:1
+card 10122110 count:2
+card 10122130 count:3
+card 10123120 count:3
+card 10123130 count:3
+card 10123310 count:1
+card 10124110 count:3
+card 10124130 count:1
+card 10204110 count:3
+card 10221110 count:2
+card 10422120 count:3
+card 10423310 count:1
+card 10424110 count:3
+card 10522310 count:3
+card 10621110 count:2
+card 10624120 count:3

@@ -1,0 +1,19 @@
+{
+  "name": "cardsim",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26.14.0",
+    "pnpm": ">=12.25.1"
+  },
+  "scripts": {
+    "ward": "node ward/main.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "@types/node": "26.6.11",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  }
+}

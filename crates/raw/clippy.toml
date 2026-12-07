@@ -1,0 +1,17 @@
+# requirements of a pure crate with serde
+disallowed-types = [
+    { path = "hashbrown::HashMap", reason = "a pure crate uses UnordMap, which has no iteration API" },
+    { path = "hashbrown::HashSet", reason = "a pure crate uses UnordSet, which has no iteration API" },
+    # Note: preserve_order は serde_json の Map の並びを変える。raw は型つきの構造体と BTreeMap だけで読む。
+    { path = "serde_json::Value", reason = "preserve_order changes the order of Map; raw reads typed structs and BTreeMap only" },
+    { path = "serde_json::Map", reason = "preserve_order changes the order of Map; raw reads typed structs and BTreeMap only" },
+    # Note: raw_value が足す型。raw は型つきの構造体だけで読む。型は feature が有効なときだけある。
+    { path = "serde_json::value::RawValue", reason = "the raw_value feature adds this type; raw reads typed structs only", allow-invalid = true },
+]
+
+# Note: unbounded_depth がデシリアライザを変えるのは、これを呼んだときだけ。raw は呼ばない。
+disallowed-methods = [
+    { path = "serde_json::Deserializer::disable_recursion_limit", reason = "the unbounded_depth feature changes the deserializer only when this is called; raw never calls it", allow-invalid = true },
+]
+
+allow-print-in-tests = true

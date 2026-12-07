@@ -1,0 +1,319 @@
+//! 1手の中の経過：出来事と、その直後の盤面の組 [arch:moments.definition]。
+//!
+//! 画面は行動と行動の間の盤面しか読めないので、ターン開始の処理や能力の連鎖の途中を、この記録で順に見せる。
+//! 記録するのは実際に値を変える関数で、前後の盤面の差から出来事を推測しない [arch:moments.record-points]。
+//! 出来事の列は正ではない。能力の解決は一括で行い、その中の節目を写すだけ。
+//!
+//! 記録は既定で切ってある。`Game::step_recording` の間だけ入る。学習・探索・候補の複製は記録しない [arch:moments.off]。
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use core::hash::{Hash, Hasher};
+
+use crate::action::{Action, ActionError};
+use crate::card::{CardDb, CardId};
+use crate::state::{Game, InstanceId, Seat};
+use crate::trace::{Latent, SeatSet};
+
+/// 攻撃の対象。`Target` の場の番号ではなく、個体で持つ（画面の盤面が入れ替わっても同じものを指す）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AttackTarget {
+    Leader,
+    Unit(InstanceId),
+}
+
+/// 1手の中の経過の出来事。
+///
+/// 隠れた値（手札・デッキのカードの種類）は [`Latent`] に包み、知るプレイヤーを一緒に持つ [arch:moments.private]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ViewEvent {
+    TurnStarted {
+        seat: Seat,
+    },
+    TurnEnded {
+        seat: Seat,
+    },
+    /// 能力が働いた。手札かデッキのカードの能力は、その経過を持ち主だけが知る（`Moment::known_to`） [rule:visible.hand-events]。
+    /// `source` は働いた公開の個体で、同じカードが複数あっても区別できる。
+    /// 手札から捨てたカードと失われたクレストの能力は `None`。クレストは `seat` と `card` で定まる。
+    /// 隠れた個体のIDを出さない [arch:moments.private]。
+    AbilityFired {
+        seat: Seat,
+        source: Option<InstanceId>,
+        card: CardId,
+    },
+    Played {
+        seat: Seat,
+        card: CardId,
+    },
+    Attacked {
+        attacker: InstanceId,
+        target: AttackTarget,
+    },
+    UnitDamaged {
+        unit: InstanceId,
+        amount: i32,
+    },
+    LeaderDamaged {
+        seat: Seat,
+        amount: i32,
+    },
+    LeaderHealed {
+        seat: Seat,
+        amount: i32,
+    },
+    /// リーダーの体力を直接変える効果（`Effect::SetOwnLeaderMaxLife` など）の後の体力。
+    LeaderLifeSet {
+        seat: Seat,
+        life: i32,
+    },
+    /// 破壊された。`seat` は離れる直前にいた側 [arch:moments.seat]。
+    Destroyed {
+        seat: Seat,
+        unit: InstanceId,
+        card: CardId,
+    },
+    /// 消滅した。`seat` は離れる直前にいた側。
+    Banished {
+        seat: Seat,
+        unit: InstanceId,
+        card: CardId,
+    },
+    /// 手札に戻った。`seat` は離れる直前にいた側。
+    ReturnedToHand {
+        seat: Seat,
+        unit: InstanceId,
+        card: CardId,
+    },
+    /// 手札が上限のために場から墓場へ行った。破壊ではない [rule:bounce.overflow-not-destroyed]。
+    /// `seat` は離れる直前にいた側。
+    SentToCemetery {
+        seat: Seat,
+        unit: InstanceId,
+        card: CardId,
+    },
+    Entered {
+        seat: Seat,
+        unit: InstanceId,
+        card: CardId,
+    },
+    Transformed {
+        from: InstanceId,
+        to: InstanceId,
+        card: CardId,
+    },
+    Evolved {
+        unit: InstanceId,
+        super_evolve: bool,
+    },
+    StatsChanged {
+        unit: InstanceId,
+    },
+    KeywordsChanged {
+        unit: InstanceId,
+    },
+    /// 場のユニットかクレストのカウントダウンが変わった。
+    CountdownChanged {
+        unit: InstanceId,
+    },
+    /// 印の数が変わった（土の印・証拠）。
+    SigilsChanged {
+        unit: InstanceId,
+    },
+    CrestGained {
+        seat: Seat,
+        card: CardId,
+    },
+    CrestLost {
+        seat: Seat,
+        card: CardId,
+    },
+    /// 【信仰】の信仰値が変わった（+1と「信仰値を-N」の支払い）。`faith` は信仰を持つカード、`value` は変わった後の値。
+    /// 信仰値は公開の情報なので、手札で働く能力の解決中でも両方の席が知る。
+    FaithChanged {
+        seat: Seat,
+        faith: CardId,
+        value: u32,
+    },
+    Drawn {
+        seat: Seat,
+        card: Latent<CardId>,
+    },
+    AddedToHand {
+        seat: Seat,
+        card: Latent<CardId>,
+    },
+    /// 手札が上限であふれて燃えた [rule:zones.hand-overflow-graveyard]。
+    Burned {
+        seat: Seat,
+        card: Latent<CardId>,
+    },
+    /// プレイしたスペルのカードが解決後に墓場へ行った [rule:graveyard.definition]。
+    /// 破壊・捨てる・あふれは、それぞれの出来事が表す。
+    PutInCemetery {
+        seat: Seat,
+        card: CardId,
+    },
+    /// 墓場の数が変わった。カードを送った分はそれぞれの出来事が表すので、ここに入るのは「墓場を+n」の分（正）と【ネクロマンス】で使った分（負）。
+    CemeteryChanged {
+        seat: Seat,
+        amount: i32,
+    },
+    /// 手札のカードを捨てた。
+    /// どのカードかを知る席を持つ：ふつうは両者に見え、手札の証拠のアミュレットを捨てる効果では持ち主だけが知る [rule:discard.hand-clue]。
+    Discarded {
+        seat: Seat,
+        card: Latent<CardId>,
+    },
+    /// 手札のカードが消滅した（(card:90061140) など）。
+    /// 消滅したことは両者に見えるが、どのカードかは持ち主だけが知るので、枚数だけを持つ [rule:leave.banish-hand-hidden]。
+    BanishedFromHand {
+        seat: Seat,
+        count: usize,
+    },
+    /// 手札が減った。1枚ごとの出来事を積まない移動（デッキへ戻す、【融合】の素材など）の枚数。
+    HandReduced {
+        seat: Seat,
+        count: usize,
+    },
+}
+
+/// 1手の中の経過の1つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moment {
+    pub event: ViewEvent,
+    /// この経過を知るプレイヤー。手札・デッキで働く能力を解決している間の経過は、持ち主だけが知る [rule:visible.hand-events] [arch:moments.private]。
+    pub known_to: SeatSet,
+    /// 出来事の直後の盤面。記録を持たない（`history` と経過の記録を外す）。
+    pub game: Game,
+}
+
+/// 積んだ経過と、手札で働く能力を解決している間の持ち主。
+#[derive(Debug, Default)]
+struct Log {
+    moments: Vec<Moment>,
+    private_to: Option<Seat>,
+}
+
+/// 経過の記録。ゲームの状態ではないので、等値比較とハッシュに入れない [arch:moments.off]。
+///
+/// 記録を持っている間の `Game::clone` は、記録を写さない（`Moment::game` が記録を持たないため）。
+/// `Vec` を直接持たないのは、`Game` の大きさを1ワードに保つため [arch:moments.off]。
+#[derive(Debug, Default)]
+pub struct MomentLog(
+    // `Vec` を直接持つと `Game` が2ワード増える（`sizes.rs` が見る）。
+    Option<Box<Log>>,
+);
+
+impl Clone for MomentLog {
+    /// 記録は盤面の状態ではない。複製した盤面は記録を持たない。
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for MomentLog {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for MomentLog {}
+
+impl Hash for MomentLog {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
+}
+
+impl MomentLog {
+    /// 記録を始める。前の記録は捨てる。
+    pub(crate) fn start(&mut self) {
+        self.0 = Some(Box::default());
+    }
+
+    /// 記録を終え、積んだ経過を返す。盤面に記録は残らない。
+    pub(crate) fn finish(&mut self) -> Vec<Moment> {
+        self.0.take().map(|log| log.moments).unwrap_or_default()
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// 解決中の経過を知るプレイヤー。手札で働く能力を解決していなければ `None`。
+    fn private_to(&self) -> Option<Seat> {
+        self.0.as_deref()?.private_to
+    }
+
+    /// 積む経過を知るプレイヤー。
+    fn known_to(&self) -> SeatSet {
+        match self.private_to() {
+            Some(seat) => SeatSet::of(seat),
+            None => SeatSet::ALL,
+        }
+    }
+
+    /// 手札で働く能力を解決している間の持ち主を設定し、前の値を返す。
+    pub(crate) fn set_private_to(&mut self, owner: Option<Seat>) -> Option<Seat> {
+        let Some(log) = &mut self.0 else {
+            return None;
+        };
+        core::mem::replace(&mut log.private_to, owner)
+    }
+
+    pub(crate) fn push(&mut self, moment: Moment) {
+        if let Some(log) = &mut self.0 {
+            log.moments.push(moment);
+        }
+    }
+}
+
+impl Game {
+    /// `step` と同じ。1手の経過を出来事の順に返す。呼んだ後の盤面に記録は残らない。
+    pub fn step_recording(
+        &mut self,
+        db: &CardDb,
+        action: Action,
+    ) -> Result<Vec<Moment>, ActionError> {
+        self.moments.start();
+        let result = self.step(db, action);
+        let moments = self.moments.finish();
+        result.map(|()| moments)
+    }
+
+    /// 経過を記録しているか。記録していなければ `record` は何もしない。
+    pub fn is_recording_moments(&self) -> bool {
+        self.moments.is_recording()
+    }
+
+    /// 出来事と、その直後の盤面を1つ積む。
+    ///
+    /// 記録していなければ、出来事も作らずに何もしない。盤面を積む処理は別の関数に分ける。
+    #[inline]
+    pub(crate) fn record(&mut self, event: impl FnOnce() -> ViewEvent) {
+        if self.moments.is_recording() {
+            self.push_moment(event());
+        }
+    }
+
+    #[cold]
+    fn push_moment(&mut self, event: ViewEvent) {
+        let known_to = match event {
+            ViewEvent::FaithChanged { .. } => SeatSet::ALL,
+            _ => self.moments.known_to(),
+        };
+        let game = self.snapshot();
+        self.moments.push(Moment {
+            event,
+            known_to,
+            game,
+        });
+    }
+
+    /// 記録を持たない盤面の写し。`history` を外し、経過の記録も写さない。
+    fn snapshot(&self) -> Self {
+        let mut game = self.clone();
+        game.history.unseal();
+        game
+    }
+}

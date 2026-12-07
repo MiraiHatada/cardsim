@@ -1,0 +1,46 @@
+cardsim
+
+Required Notice: Copyright (c) 2026 numa (MiraiHatada)
+Required Notice: The licensor grants additional permissions, including commercial streaming, research, tournament preparation and coaching, in LICENSE-PERMISSIONS.
+
+This product is licensed under the PolyForm Noncommercial License 1.0.0
+(see LICENSE), with the additional permissions in LICENSE-PERMISSIONS.
+The owner of the copyright in the game this software simulates and its
+affiliates may use it under LICENSE-RIGHTS-HOLDER instead.
+
+cardsim is an unofficial, fan-made project. It is not affiliated with,
+endorsed by, sponsored by, or approved by Cygames, Inc.
+"Shadowverse" and "Shadowverse: Worlds Beyond" are trademarks or registered
+trademarks of Cygames, Inc. This repository contains no card names, card
+text, card images or other game data. Users obtain such data themselves.
+
+------------------------------------------------------------------------
+Third-party code
+
+The crate crates/cv contains code ported to Rust from the projects below.
+Each ported file keeps the original copyright notice and license terms in
+its header comment.
+
+* OpenCV 4.14.0 (https://opencv.org/)
+  crates/cv/src/imgproc.rs, crates/cv/src/geometry.rs,
+  crates/cv/src/features.rs, and the brute-force matcher in
+  crates/cv/src/flann.rs
+  Copyright (C) 2000-2008, 2017, 2020, Intel Corporation
+  Copyright (C) 2009, Willow Garage Inc.
+  Copyright (C) 2013, OpenCV Foundation
+  Copyright (C) 2014-2015, Itseez Inc.
+  Copyright (C) 2025, Advanced Micro Devices
+  Licensed under the Apache License, Version 2.0.
+
+* FLANN - Fast Library for Approximate Nearest Neighbors
+  (as included in OpenCV 4.14.0)
+  The randomized k-d tree and result sets in crates/cv/src/flann.rs
+  Copyright 2008-2009 Marius Muja. All rights reserved.
+  Copyright 2008-2009 David G. Lowe. All rights reserved.
+  Licensed under the BSD license, as stated in the file.
+
+* SIFT by Rob Hess (as included in OpenCV 4.14.0)
+  crates/cv/src/features.rs
+  Copyright (c) 2006-2010, Rob Hess
+  Licensed under the BSD license, as stated in the file, including its
+  patent notice (US Patent 6,711,293 expired in March 2020).

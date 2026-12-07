@@ -1,0 +1,19 @@
+[package]
+name = "cardsim-runner"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-arena = { path = "../arena" }
+cardsim-cards = { path = "../cards" }
+cardsim-core = { path = "../core" }
+cardsim-data = { path = "../data" }
+cardsim-deckcheck = { path = "../deckcheck" }
+cardsim-eumenides = { path = "../eumenides" }
+cardsim-files = { path = "../files" }
+cardsim-kamo = { path = "../kamo" }
+cardsim-loadout = { path = "../loadout" }
+
+[lints]
+workspace = true

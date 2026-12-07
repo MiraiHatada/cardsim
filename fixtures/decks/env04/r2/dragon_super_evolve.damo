@@ -1,0 +1,21 @@
+damo 1
+format rotation environment:4.2
+deck-name "超進化D (WGP 2025 Grand Finals)"
+class dragon
+card 10042310 count:3
+card 10104110 count:3
+card 10143110 count:1
+card 10143120 count:3
+card 10144120 count:1
+card 10241110 count:2
+card 10241310 count:3
+card 10242120 count:1
+card 10243110 count:2
+card 10244110 count:3
+card 10304120 count:1
+card 10342120 count:3
+card 10344120 count:3
+card 10403110 count:3
+card 10403120 count:3
+card 10404110 count:2
+card 10443110 count:3

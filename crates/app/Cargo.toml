@@ -1,0 +1,27 @@
+[package]
+name = "cardsim-app"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-data = { path = "../data" }
+cardsim-deckcheck = { path = "../deckcheck" }
+cardsim-describe = { path = "../describe" }
+cardsim-drift = { path = "../drift" }
+cardsim-files = { path = "../files" }
+cardsim-cards = { path = "../cards" }
+cardsim-eumenides = { path = "../eumenides" }
+cardsim-kamo = { path = "../kamo" }
+cardsim-locale = { path = "../locale" }
+cardsim-loadout = { path = "../loadout" }
+cardsim-nerve = { path = "../nerve" }
+cardsim-record = { path = "../record" }
+cardsim-store = { path = "../store" }
+
+[dev-dependencies]
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

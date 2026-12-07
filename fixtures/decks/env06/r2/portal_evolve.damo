@@ -1,0 +1,20 @@
+damo 1
+format rotation environment:6.2
+deck-name "進化Nm"
+class portal
+card 10071120 count:2
+card 10172120 count:3
+card 10174110 count:3
+card 10174120 count:2
+card 10274110 count:3
+card 10403110 count:3
+card 10403120 count:1
+card 10404110 count:2
+card 10473310 count:2
+card 10573310 count:3
+card 10671110 count:3
+card 10672110 count:3
+card 10672310 count:1
+card 10673310 count:3
+card 10674110 count:3
+card 10674120 count:3

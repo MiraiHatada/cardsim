@@ -1,0 +1,270 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/data", "crates/fetch", "crates/files", "crates/raw", "crates/mock-site", "crates/testcards", "crates/parser", "crates/cards", "crates/belief", "crates/eumenides", "crates/encode", "crates/kamo", "crates/locale", "crates/loadout", "crates/deckcheck", "crates/describe", "crates/drift", "crates/record", "crates/store", "crates/app", "crates/gui", "crates/runner", "crates/probe", "crates/arena", "crates/cli", "crates/eye", "crates/vision", "crates/nerve", "crates/cv"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "PolyForm-Noncommercial-1.0.0"
+publish = false
+
+# 各 crate の依存で版をそろえる（clap.workspace = true）。
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+
+# 各 crate の `[lints] workspace = true` がここを読む。
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# 許可には理由を書かせる。`#[allow]` は `allow_attributes` が禁じ、`#[expect]` にさせる。
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+
+# 入れる lint。`pnpm ward check` は `-D warnings` で回すので、違反は落ちる。
+allow_attributes = "warn"
+bool_to_int_with_if = "warn"
+borrow_as_ptr = "warn"
+case_sensitive_file_extension_comparisons = "warn"
+cast_lossless = "warn"
+cast_ptr_alignment = "warn"
+checked_conversions = "warn"
+cloned_instead_of_copied = "warn"
+copy_iterator = "warn"
+dbg_macro = "warn"
+decimal_bitwise_operands = "warn"
+default_trait_access = "warn"
+doc_broken_link = "warn"
+doc_comment_double_space_linebreaks = "warn"
+doc_link_with_quotes = "warn"
+duration_suboptimal_units = "warn"
+elidable_lifetime_names = "warn"
+expl_impl_clone_on_copy = "warn"
+explicit_deref_methods = "warn"
+explicit_into_iter_loop = "warn"
+explicit_iter_loop = "warn"
+filter_map_next = "warn"
+flat_map_option = "warn"
+format_collect = "warn"
+ignore_without_reason = "warn"
+ignored_unit_patterns = "warn"
+implicit_clone = "warn"
+inconsistent_struct_constructor = "warn"
+index_refutable_slice = "warn"
+inefficient_to_string = "warn"
+into_iter_without_iter = "warn"
+invalid_upcast_comparisons = "warn"
+ip_constant = "warn"
+iter_filter_is_ok = "warn"
+iter_filter_is_some = "warn"
+iter_not_returning_iterator = "warn"
+iter_without_into_iter = "warn"
+linkedlist = "warn"
+macro_use_imports = "warn"
+manual_assert = "warn"
+manual_assert_eq = "warn"
+manual_bit_width = "warn"
+manual_ilog2 = "warn"
+manual_instant_elapsed = "warn"
+manual_is_power_of_two = "warn"
+manual_is_variant_and = "warn"
+manual_let_else = "warn"
+manual_midpoint = "warn"
+manual_string_new = "warn"
+match_bool = "warn"
+match_wild_err_arm = "warn"
+match_wildcard_for_single_variants = "warn"
+mismatching_type_param_order = "warn"
+mut_mut = "warn"
+needless_for_each = "warn"
+needless_pass_by_value = "warn"
+needless_raw_string_hashes = "warn"
+no_effect_underscore_binding = "warn"
+no_mangle_with_rust_abi = "warn"
+non_std_lazy_statics = "warn"
+option_as_ref_cloned = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+ptr_offset_by_literal = "warn"
+pub_underscore_fields = "warn"
+redundant_closure_for_method_calls = "warn"
+ref_as_ptr = "warn"
+ref_binding_to_reference = "warn"
+ref_option = "warn"
+ref_option_ref = "warn"
+return_self_not_must_use = "warn"
+same_functions_in_if_condition = "warn"
+same_length_and_capacity = "warn"
+semicolon_if_nothing_returned = "warn"
+should_panic_without_expect = "warn"
+single_char_pattern = "warn"
+stable_sort_primitive = "warn"
+str_split_at_newline = "warn"
+string_add_assign = "warn"
+todo = "warn"
+transmute_ptr_to_ptr = "warn"
+unchecked_time_subtraction = "warn"
+uninlined_format_args = "warn"
+unnecessary_join = "warn"
+unnecessary_literal_bound = "warn"
+unnecessary_semicolon = "warn"
+unnecessary_trailing_comma = "warn"
+unnested_or_patterns = "warn"
+unsafe_derive_deserialize = "warn"
+unused_async = "warn"
+unused_async_trait_impl = "warn"
+used_underscore_binding = "warn"
+used_underscore_items = "warn"
+verbose_bit_mask = "warn"
+wildcard_imports = "warn"
+with_capacity_zero = "warn"
+zero_sized_map_values = "warn"
+
+# しきい値で一律に決まるものは入れない。大きさ・数・長さは文脈で決まるので、機械に `Box`・`&T`・名前の変更を選ばせない。
+fn_params_excessive_bools = "allow"
+large_digit_groups = "allow"
+large_enum_variant = "allow"
+large_futures = "allow"
+large_stack_arrays = "allow"
+large_types_passed_by_value = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+trivially_copy_pass_by_ref = "allow"
+unnecessary_box_returns = "allow"
+# `too_many_arguments` は名前が「引数の数を減らす」修正に誘い、しきい値（7）にも根拠が無いので入れない。
+too_many_arguments = "allow"
+
+# 名前の lint は入れない。英語版の語・ゲームの語・数式の1文字を機械に変えさせない。
+enum_variant_names = "allow"
+many_single_char_names = "allow"
+module_inception = "allow"
+struct_field_names = "allow"
+upper_case_acronyms = "allow"
+wrong_self_convention = "allow"
+
+# 文脈が要る `as` は入れない。`try_from().unwrap_or(0)` のような、不変条件を誤りに変える修正をさせない。
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+
+# 決まり文句の `#[must_use]`・`# Errors`・`# Panics` が増えるだけなので入れない。
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+
+# 今の書き方で足りているものは入れない。
+assert_is_empty = "allow"
+missing_fields_in_debug = "allow"
+
+# 使う所の横に置いた補助の `fn`・`use`・`const` の方が読みやすい。カードのスクリプトでは、補助を文面から離すことになる。
+items_after_statements = "allow"
+
+# 説明文の識別子をバッククォートで囲ませない。日本語の説明では誤検出が多く、製品の質に効かない割に修正の手間が大きい。
+doc_markdown = "allow"
+
+# どちらが読みやすいかは形で決まるので入れない。分岐は短さより見やすさ。
+collapsible_else_if = "allow"
+collapsible_if = "allow"
+collapsible_match = "allow"
+comparison_chain = "allow"
+if_not_else = "allow"
+map_unwrap_or = "allow"
+needless_bitwise_bool = "allow"
+needless_continue = "allow"
+needless_range_loop = "allow"
+redundant_else = "allow"
+single_match_else = "allow"
+unnecessary_debug_formatting = "allow"
+
+# 戻り値・引数・型の形は文脈で決まるので入れない。修正がAPI・型の設計になる。
+new_ret_no_self = "allow"
+option_option = "allow"
+unnecessary_wraps = "allow"
+unused_self = "allow"
+
+# 使わないAPIが増えるだけなので入れない。
+len_without_is_empty = "allow"
+new_without_default = "allow"
+
+# カードの効果がたまたま同じ形なだけでケースをまとめない。
+# 効果の語を短く書く `use Enum::*` と、ゲームの語（攻撃する側と受ける側）の名前を変えさせない。
+enum_glob_use = "allow"
+match_same_arms = "allow"
+similar_names = "allow"
+
+# 0や代入したばかりの値は浮動小数でもぴったり比べたい。`#[inline(always)]` は測って付けている。
+# 表のハッシュは既定のままにする。
+float_cmp = "allow"
+implicit_hasher = "allow"
+inline_always = "allow"
+
+# Clippy が誤検出しやすい・重いと認めている lint は入れない。
+maybe_infinite_iter = "allow"
+overly_complex_bool_expr = "allow"
+self_only_used_in_recursion = "allow"
+
+# 得が小さい・誤検出のある修正は取らない。`redundant_clone` はまだ不安定な群の lint。
+assigning_clones = "allow"
+redundant_clone = "allow"
+# 得は一時の `String` の割り当て1回で、`let _ = write!` が1行を数行にして読みにくくする。
+format_push_string = "allow"
+
+# `range_plus_one`・`range_minus_one` は型が変わり、ループでは遅くなりうるので入れない。
+range_minus_one = "allow"
+range_plus_one = "allow"
+
+# 桁の多い数に `_` を入れない。ほぼカードIDで、`10_131_320` はIDとして読めない。
+unreadable_literal = "allow"
+
+# ゲームの条件の書き方を文面から遠ざけるので入れない。
+nonminimal_bool = "allow"
+
+# 公式の文面・ゲームの日本語は公式の形のまま写す。正規化すると照合が外れうる。
+unicode_not_nfc = "allow"
+
+# 修正が外部の crate（`bytecount`）を足すことになるので入れない。
+naive_bytecount = "allow"
+
+# 画面には順の定まらない集合を取れればよい所があるので入れない。
+iter_over_hash_type = "allow"
+
+# テストの大半の時間は最適化なしのゲームロジックで消えるので、下の私たちの crate（`cardsim-core` など）は dev でも最適化する（debug_assert は残る）。
+# 開発とテストのビルドは、デバッグ情報を行番号だけにする。Windows ではデバッグ情報の多さがリンクの時間とPDBの大きさに直に効く。
+# バックトレースの行番号は残り、release は変わらない。
+[profile.dev]
+debug = "line-tables-only"
+
+# 画面と撮影のテストは、時間の大半が最適化なしの依存（gpui・画像の復号）で消える。ワークスペースの外の依存だけ最適化する（debug_assert は残る）。
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.cardsim-core]
+opt-level = 2
+
+[profile.dev.package.cardsim-cards]
+opt-level = 2
+
+[profile.dev.package.cardsim-belief]
+opt-level = 2
+
+[profile.dev.package.cardsim-eumenides]
+opt-level = 2
+
+[profile.dev.package.cardsim-encode]
+opt-level = 2
+
+[profile.dev.package.cardsim-data]
+opt-level = 2
+
+[profile.dev.package.cardsim-fetch]
+opt-level = 2
+
+[profile.dev.package.cardsim-files]
+opt-level = 2
+
+# 撮影の復号と読みは、最適化しないとテストの頭打ちになる。
+[profile.dev.package.cardsim-vision]
+opt-level = 2

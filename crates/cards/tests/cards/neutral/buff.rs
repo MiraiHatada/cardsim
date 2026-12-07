@@ -1,0 +1,83 @@
+//! フォロワーの攻撃力・体力を変える効果。
+
+use super::*;
+use crate::common;
+use crate::common::QUICKBLADER;
+use crate::common::card_db;
+use cardsim_core::{Action, CardKind, Keywords, Phase, Pick, Seat};
+
+/// 《文面:10201310》
+/// 相手のフォロワーも選べる。
+#[test]
+fn reverse_change_buffs_and_lowers() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10201310], 2);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 2, 6, Keywords::NONE)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!((opp.board[0].atk, opp.board[0].life), (4, 4), "+2/-2");
+}
+
+/// 《文面:10301110》
+/// 相手のフォロワーも選べる。
+#[test]
+fn drying_apostle_gives_another_follower_plus_four_minus_four() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10301110], 4);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 2, 6, Keywords::NONE)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!((opp.board[0].atk, opp.board[0].life), (6, 2), "+4/-4");
+}
+
+/// 《文面:10902110》
+#[test]
+fn blade_angel_buffs_two_followers() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+
+    let p1 = common::player_mut(&mut game, Seat::First);
+    p1.pp = 7;
+    p1.max_pp = 7;
+    p1.hand.clear();
+    p1.hand.push(common::make_hand_card(1, 10902110));
+    p1.board.clear();
+    p1.board.push(common::make_unit(
+        10,
+        10021110,
+        CardKind::Follower,
+        1,
+        1,
+        Keywords::NONE,
+        1,
+    ));
+    p1.board.push(common::make_unit(
+        20,
+        10021110,
+        CardKind::Follower,
+        2,
+        2,
+        Keywords::NONE,
+        1,
+    ));
+
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(game.phase, Phase::Choosing(Seat::First));
+    game.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    assert_eq!(game.phase, Phase::Choosing(Seat::First));
+    game.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    assert_eq!(game.phase, Phase::Main(Seat::First));
+
+    let p1 = game.player(Seat::First);
+    assert_eq!(p1.board.len(), 3);
+    assert_eq!(p1.board[0].atk, 4); // 1 + 3
+    assert_eq!(p1.board[0].life, 4); // 1 + 3
+    assert_eq!(p1.board[1].atk, 5); // 2 + 3
+    assert_eq!(p1.board[1].life, 5); // 2 + 3
+    assert_eq!(p1.board[2].atk, 6);
+    assert_eq!(p1.board[2].life, 6);
+}

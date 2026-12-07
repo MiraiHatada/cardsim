@@ -1,0 +1,25 @@
+# requirements of a Non I/O crate
+disallowed-types = [
+    { path = "std::fs::File", reason = "arena does no file I/O; records go back as values" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::read_to_string", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::write", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::create_dir", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::create_dir_all", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::remove_file", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::remove_dir", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::remove_dir_all", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::copy", reason = "arena does no file I/O; records go back as values" },
+    { path = "std::fs::rename", reason = "arena does no file I/O; records go back as values" },
+]
+
+disallowed-macros = [
+    { path = "std::println", reason = "arena writes no output; the shell owns the console" },
+    { path = "std::eprintln", reason = "arena writes no output; the shell owns the console" },
+    { path = "std::print", reason = "arena writes no output; the shell owns the console" },
+    { path = "std::eprint", reason = "arena writes no output; the shell owns the console" },
+    { path = "std::dbg", reason = "arena writes no output; the shell owns the console" },
+]

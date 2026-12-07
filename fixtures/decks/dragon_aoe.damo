@@ -1,0 +1,18 @@
+damo 1
+deck-name "ドラゴン（全体除去コントロール）"
+class dragon
+card 10001130 count:3
+card 10041310 count:2
+card 10042110 count:3
+card 10042310 count:3
+card 10541110 count:3
+card 10542310 count:3
+card 10543310 count:3
+card 10544110 count:2
+card 10643310 count:2
+card 10742110 count:3
+card 10743310 count:3
+card 10744110 count:3
+card 10744120 count:2
+card 10943310 count:2
+card 10944120 count:3

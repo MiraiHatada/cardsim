@@ -1,0 +1,9 @@
+[alias]
+
+# 開発のリポジトリは、このリポジトリ（worktree ならその worktree）の `data/` を利用者のデータディレクトリのルートにする。
+# `cargo run`・`cargo test` が使う。
+# `pnpm ward` も起動のときにこの表を読み、環境に無い値だけを足して子に引き継ぐ。
+# 環境に `CARDSIM_DATA_ROOT` があればそちらが勝つ。
+# `cargo xdev loop` は子を起こすときにこの変数を落とすので、worktree の `cargo` は自身の `data/` を指す。
+[env]
+CARDSIM_DATA_ROOT = { value = "data", relative = true }

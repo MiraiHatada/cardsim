@@ -1,0 +1,102 @@
+//! 進化：【進化時】【超進化時】の対象の選択と、進化したフォロワーの働き。
+
+use super::*;
+use crate::common;
+use cardsim_core::{Evolution, Phase};
+
+// 《文面:10032110》
+// 超進化時の対象は進化を選んだ時点で選ぶ [rule:choose.timing]。
+#[test]
+fn remirami_super_evolve_evolves_a_golem() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![REMIRAMI], 10));
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.board = vec![unit(9001, GUARDIAN_GOLEM, 3, 3, Keywords::NONE, 1)];
+        me.turns_taken = 7;
+        me.sep = 2;
+    }
+    let slot = hand_index(&g, REMIRAMI);
+    step(&mut g, &db, Action::Play { hand: slot });
+    step(&mut g, &db, Action::SuperEvolve { unit: 1 });
+    assert_eq!(g.phase, Phase::Choosing(Seat::First));
+    step(&mut g, &db, Action::Choose(Pick::Ally(0)));
+
+    let golem = &g.player(Seat::First).board[0];
+    assert_eq!(golem.card, CardId::new(GUARDIAN_GOLEM));
+    assert_eq!(golem.evolution, Evolution::Evolved);
+    assert_eq!(
+        (golem.atk, golem.life),
+        (3 + 2 + 3, 3 + 2 + 3),
+        "evolution +2/+2 and +3/+3"
+    );
+}
+
+// 《文面:10932110》
+// 【エンハンス_8】では3枚出て【守護】を持ち、進化時は選んだ1枚だけに【必殺】を与える。
+#[test]
+fn researcher_evolve_picks_an_immersive_subject() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![RESEARCHER], 10));
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.board = vec![unit(9001, IMMERSIVE_SUBJECT, 2, 2, Keywords::NONE, 1)];
+        me.turns_taken = 5;
+        me.ep = 2;
+    }
+    // 10 PPあるので【エンハンス_8】。(card:10931110) 3枚（【守護】つき）。
+    let slot = hand_index(&g, RESEARCHER);
+    step(&mut g, &db, Action::Play { hand: slot });
+    {
+        let me = g.player(Seat::First);
+        let subjects: Vec<_> = me
+            .board
+            .iter()
+            .filter(|u| u.card == CardId::new(IMMERSIVE_SUBJECT))
+            .collect();
+        assert_eq!(subjects.len(), 4, "the first one + 3");
+        assert_eq!(
+            subjects
+                .iter()
+                .filter(|u| u.keywords.contains(Keywords::WARD))
+                .count(),
+            3,
+            "the three from enhance 8 have ward"
+        );
+    }
+    step(&mut g, &db, Action::Evolve { unit: 1 });
+    step(&mut g, &db, Action::Choose(Pick::Ally(0)));
+
+    let me = g.player(Seat::First);
+    assert!(
+        me.board[0].keywords.contains(Keywords::BANE),
+        "the chosen subject has bane"
+    );
+    assert!(
+        !me.board[2].keywords.contains(Keywords::BANE),
+        "the unchosen subject stays"
+    );
+}
+
+// 《文面:10533110》
+#[test]
+fn governor_super_evolve_grants_storm_to_one_golem() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolve(vec![GOVERNOR], 10, 7));
+    let slot = hand_index(&g, GOVERNOR);
+    step(&mut g, &db, Action::Play { hand: slot });
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    step(&mut g, &db, Action::Choose(Pick::Ally(1)));
+
+    let me = g.player(Seat::First);
+    assert_eq!(
+        me.board[1].card,
+        CardId::new(GUARDIAN_GOLEM),
+        "the fanfare put two Guardian Golems on the board"
+    );
+    assert!(me.board[1].keywords.contains(Keywords::STORM));
+    assert!(
+        !me.board[2].keywords.contains(Keywords::STORM),
+        "only the chosen golem gets Storm"
+    );
+}

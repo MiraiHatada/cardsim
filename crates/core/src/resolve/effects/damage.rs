@@ -1,0 +1,293 @@
+//! ダメージを与える・回復する・破壊する・消滅させる効果。
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::super::{
+    CardDb, Ctx, Effect, Game, InstanceId, RandomValue, ReserveZone, Seat, Target, Trigger,
+    ViewEvent,
+};
+use crate::effect::RandomDamagePool;
+use crate::trace::{LeaveTo, SeatSet};
+
+impl Game {
+    /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
+    pub(in crate::resolve) fn effect_damage(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) {
+        match effect {
+            Effect::Damage(t, v) => {
+                let amount = self.eval_value(db, v, ctx);
+                // リーダーへのダメージを先に与え、フォロワーの破壊はその後に集める。
+                // リーダーとフォロワーを別の段に分けた形では逆になる [rule:damage.simultaneous-trigger-order]。
+                // 選択の枠はリーダーとフォロワーの両方を持てる。
+                let leaders = self.target_leaders(t, ctx);
+                let units = self.target_units(db, t, ctx);
+                if !leaders.is_empty() || !units.is_empty() {
+                    self.reveal_stealth(ctx);
+                }
+                for seat in leaders {
+                    self.damage_leader(seat, amount);
+                }
+                // ダメージを受けたうえで破壊されなかったときの判定。
+                // 持ち主のターンに超進化していてダメージを受けないフォロワーも、0ダメージを受けたものとして扱う [rule:damage.survived]。
+                // ダメージ自体はすべての対象に与える（【バリア】は0にして失う）。
+                for &id in &units {
+                    self.damage_unit(id, amount);
+                }
+                // ダメージの段のすぐ後に破壊する [rule:resolve.die-at-once]。
+                self.collect_deaths(db);
+                self.queue_survived_damage(db, &units);
+            }
+            Effect::DamageRandom { pool, amount } => {
+                let opp = ctx.controller.other();
+                // フォロワーとリーダーを同じ確率で選ぶ（《カードQ&A:10404110》《カードQ&A:10524110》）。
+                let (units, leaders): (Vec<InstanceId>, Vec<Seat>) = match pool {
+                    RandomDamagePool::EnemyFollowersAndLeader => (
+                        self.living_followers(opp).map(|u| u.id).collect(),
+                        vec![opp],
+                    ),
+                    RandomDamagePool::OtherFollowersAndLeaders => {
+                        let first = self.active().unwrap_or(ctx.controller);
+                        (
+                            [first, first.other()]
+                                .into_iter()
+                                .flat_map(|s| self.living_followers(s).map(|u| u.id))
+                                .filter(|&id| Some(id) != ctx.source)
+                                .collect(),
+                            vec![first, first.other()],
+                        )
+                    }
+                };
+                let mut candidates = self.unit_values(&units);
+                candidates.extend(leaders.iter().map(|&seat| RandomValue::Leader(seat)));
+                let position = self.pick_public(&candidates);
+                self.reveal_stealth(ctx);
+                if position < units.len() {
+                    let id = units[position];
+                    self.damage_unit(id, *amount);
+                    self.collect_deaths(db);
+                    self.queue_survived_damage(db, &[id]);
+                } else {
+                    self.damage_leader(leaders[position - units.len()], *amount);
+                    self.collect_deaths(db);
+                }
+            }
+            Effect::SplitDamage(t, v) => {
+                let mut left = self.eval_value(db, v, ctx).max(0);
+                let leaders = self.target_leaders(t, ctx);
+                let targets = self.target_units(db, t, ctx);
+                // リーダーを含む形（(card:10363210)・(card:90024310) ほか）がある。
+                // この形では、最も新しいフォロワーまで割りふった後の余りをリーダーに与える [rule:damage.distribute-with-leader]。
+                // 含まない形は最後のフォロワーが余りを受ける [rule:damage.distribute]。
+                let last_takes_rest = leaders.is_empty();
+                // 取り分はどのダメージを与えるより前に決める（バリアと免疫も取り分は取る [rule:damage.distribute-snapshot] [rule:damage.distribute-barrier]）。
+                let shares: Vec<(InstanceId, i32)> = targets
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &id)| {
+                        let share = if last_takes_rest && k + 1 == targets.len() {
+                            left
+                        } else {
+                            let life = self
+                                .find_unit(id)
+                                .map_or(0, |(s, i)| self.player(s).board[i].life);
+                            left.min(life.max(0))
+                        };
+                        left -= share;
+                        (id, share)
+                    })
+                    .collect();
+                // リーダーへ回る余り（0ならダメージではないので与えない） [rule:damage.distribute-leader-zero]。
+                let to_leader = if last_takes_rest { 0 } else { left.max(0) };
+                if shares.iter().any(|&(_, share)| share > 0) || to_leader > 0 {
+                    self.reveal_stealth(ctx);
+                }
+                let mut damaged = Vec::new();
+                for (id, share) in shares {
+                    if share > 0 {
+                        self.damage_unit(id, share);
+                        damaged.push(id);
+                    }
+                }
+                self.collect_deaths(db);
+                // ダメージを受けたうえで破壊されなかったときの判定。0ダメージも数える [rule:damage.survived]。
+                self.queue_survived_damage(db, &damaged);
+                for seat in leaders {
+                    if to_leader > 0 {
+                        self.damage_leader(seat, to_leader);
+                    }
+                }
+            }
+            Effect::Heal(t, v) => {
+                let amount = self.eval_value(db, v, ctx);
+                let mut healed = 0;
+                for seat in self.target_leaders(t, ctx) {
+                    healed += self.heal_leader(db, seat, amount);
+                }
+                for id in self.target_units(db, t, ctx) {
+                    if let Some(u) = self.unit_mut(id) {
+                        let before = u.life;
+                        u.life = (u.life + amount.max(0)).min(u.max_life);
+                        healed += u.life - before;
+                        if u.life != before {
+                            self.record(|| ViewEvent::StatsChanged { unit: id });
+                        }
+                    }
+                }
+                ctx.last_healed = healed;
+            }
+            Effect::HealToFull(t) => {
+                let mut healed = 0;
+                for seat in self.target_leaders(t, ctx) {
+                    let need = self.player(seat).max_life - self.player(seat).life;
+                    healed += self.heal_leader(db, seat, need);
+                }
+                for id in self.target_units(db, t, ctx) {
+                    if let Some(u) = self.unit_mut(id) {
+                        let before = u.life;
+                        u.life = u.max_life.max(u.life);
+                        healed += u.life - before;
+                        if u.life != before {
+                            self.record(|| ViewEvent::StatsChanged { unit: id });
+                        }
+                    }
+                }
+                ctx.last_healed = healed;
+            }
+            Effect::Destroy(t) => {
+                // クレスト自身の「これを破壊」は、場ではなくリーダーエリアから取り除く [rule:crest.destroyed-no-graveyard]。
+                // 墓場は増えず、ラストワードは積む [rule:crest.destroy-by-effect]。
+                if matches!(t, Target::This)
+                    && let Some(source) = ctx.source
+                    && let Some(i) = self
+                        .player(ctx.controller)
+                        .leader_area
+                        .crests
+                        .iter()
+                        .position(|c| c.id == source)
+                {
+                    let crest = self.player_mut(ctx.controller).leader_area.crests.remove(i);
+                    self.record(|| ViewEvent::CrestLost {
+                        seat: ctx.controller,
+                        card: crest.card,
+                    });
+                    self.queue_triggers(
+                        db,
+                        ctx.controller,
+                        crest.id,
+                        crest.card,
+                        Trigger::LastWords,
+                        false,
+                    );
+                    return;
+                }
+                // この効果で破壊した枚数（(card:10163110)）は、この段で場から取り除かれた枚数。
+                // 能力による破壊を防ぐなどで残ったものは数えない [rule:count.destroyed-by-ability]。
+                let alive: Vec<InstanceId> = self
+                    .target_units(db, t, ctx)
+                    .into_iter()
+                    .filter(|&id| {
+                        self.find_unit(id)
+                            .is_some_and(|(s, i)| !self.player(s).board[i].is_dead())
+                    })
+                    .collect();
+                for &id in &alive {
+                    self.destroy_unit(db, id);
+                }
+                self.collect_deaths(db);
+                ctx.destroyed += alive
+                    .iter()
+                    .filter(|&&id| self.find_unit(id).is_none())
+                    .count();
+            }
+            Effect::BanishAllCrests => {
+                // クレストは1つずつ消え、その1枚の分だけリーダーエリアが変わった直後に写す。
+                for seat in [Seat::First, Seat::Second] {
+                    while !self.player(seat).leader_area.crests.is_empty() {
+                        let crest = self.player_mut(seat).leader_area.crests.remove(0);
+                        self.record(|| ViewEvent::CrestLost {
+                            seat,
+                            card: crest.card,
+                        });
+                    }
+                }
+            }
+            Effect::Banish(t) => {
+                for id in self.target_units(db, t, ctx) {
+                    if let Some((seat, i)) = self.find_unit(id) {
+                        // 消滅も場を離れること [rule:leave.definition]。
+                        // 場で消滅したときの能力はこの時点で処理待ちに積む [rule:leave.banished-trigger]。
+                        self.banish_unit(db, seat, i);
+                    }
+                }
+            }
+            Effect::BanishCheapestHandCard => {
+                // 手札のコストが最小のカードから1枚を乱数で消滅させる（(card:90061140)）。
+                // 候補は今のコストが最小の手札のカードだけ（コストの変更も反映する） [rule:leave.banish-hand]。
+                // 候補も結果も持ち主だけが知るので `random_private`。
+                let seat = ctx.controller;
+                let cost_of = |h: &crate::state::ReserveCard| h.cost(db.get(h.card));
+                let Some(min) = self.player(seat).hand.iter().map(cost_of).min() else {
+                    return;
+                };
+                let matching: Vec<(usize, InstanceId)> = self
+                    .player(seat)
+                    .hand
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, h)| cost_of(h) == min)
+                    .map(|(i, h)| (i, h.id))
+                    .collect();
+                let candidates: Vec<RandomValue> = matching
+                    .iter()
+                    .map(|&(i, _)| {
+                        let card = self.player(seat).hand[i].card;
+                        RandomValue::hand_card(seat, i, card)
+                    })
+                    .collect();
+                let id = matching[self.pick_private(seat, &candidates)].1;
+                let Some(i) = self.player(seat).hand.iter().position(|h| h.id == id) else {
+                    return;
+                };
+                let gone = self.player_mut(seat).hand.remove(i);
+                self.player_mut(seat).banished.push(gone.card);
+                // 消えたカードは持ち主だけが知る。相手には消滅したことだけが見える [rule:leave.banish-hand-hidden]。
+                self.trace_leave(
+                    seat,
+                    LeaveTo::Banished,
+                    ReserveZone::Hand,
+                    &[(gone.id, gone.card)],
+                    SeatSet::of(seat),
+                    SeatSet::of(seat),
+                );
+                self.record(|| ViewEvent::BanishedFromHand { seat, count: 1 });
+            }
+            Effect::DestroyRandomEnemyFollowers(v) => {
+                // 相手の場からフォロワーをランダムにX枚選んで破壊する（(card:10811110)）。
+                // Xは解決時の場で数え、0以下なら何もしない [rule:cond.marlon-x]。
+                let n = self.eval_value(db, v, ctx).clamp(0, i32::from(u8::MAX)) as u8;
+                if n == 0 {
+                    return;
+                }
+                let opp = ctx.controller.other();
+                let pool: Vec<InstanceId> = self.living_followers(opp).map(|u| u.id).collect();
+                let picked = self.pick_random(pool, n);
+                for &id in &picked {
+                    self.destroy_unit(db, id);
+                }
+                self.collect_deaths(db);
+                // この効果で破壊した枚数（(card:10163110) と同じく、場から取り除かれた枚数を数える）。
+                ctx.destroyed += picked
+                    .iter()
+                    .filter(|&&id| self.find_unit(id).is_none())
+                    .count();
+            }
+            // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
+            _ => unreachable!("exec_step routes {effect:?} to another group"),
+        }
+    }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "cardsim-kamo"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-loadout = { path = "../loadout" }
+
+[lints]
+workspace = true

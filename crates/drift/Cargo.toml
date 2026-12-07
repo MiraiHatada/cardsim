@@ -1,0 +1,18 @@
+[package]
+name = "cardsim-drift"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-cards = { path = "../cards" }
+cardsim-core = { path = "../core" }
+cardsim-data = { path = "../data" }
+cardsim-loadout = { path = "../loadout" }
+
+[dev-dependencies]
+cardsim-files = { path = "../files" }
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

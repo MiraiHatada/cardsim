@@ -1,0 +1,16 @@
+[package]
+name = "cardsim-nerve"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+
+[[example]]
+name = "lines"
+path = "examples/lines.rs"
+test = true
+
+[lints]
+workspace = true

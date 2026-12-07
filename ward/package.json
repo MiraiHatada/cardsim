@@ -1,0 +1,12 @@
+{
+  "name": "cardsim-ward",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./lib/fs.ts": "./lib/fs.ts",
+    "./lib/json.ts": "./lib/json.ts",
+    "./lib/order.ts": "./lib/order.ts",
+    "./lib/rust-lex.ts": "./lib/rust-lex.ts",
+    "./commands/refs/data.ts": "./commands/refs/data.ts"
+  }
+}

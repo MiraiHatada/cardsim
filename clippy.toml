@@ -1,0 +1,3 @@
+# ライブラリは標準出力・標準エラーに書かない（`print_stdout`・`print_stderr`）。
+# テストは結果を出すために書くので許す。
+allow-print-in-tests = true

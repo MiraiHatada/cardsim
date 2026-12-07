@@ -1,0 +1,96 @@
+//! カードを引く効果と、引いたときに働く効果。
+
+use super::*;
+use crate::common;
+
+#[test]
+fn apostle_of_knots_rush_and_cornered_maiden_damage_on_draw() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[CORNERED_MAIDEN], 5);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, APOSTLE_OF_KNOTS, 1, 1)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 3)];
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    let me = g.player(Seat::First);
+    assert!(
+        me.board[0].keywords.contains(Keywords::RUSH),
+        "apostle gained rush"
+    );
+    let opp = g.player(Seat::Second);
+    assert_eq!(
+        opp.board[0].life, 2,
+        "cornered maiden dealt 1 damage to enemy follower"
+    );
+}
+
+#[test]
+fn wrath_of_the_mist_hand_to_deck_and_draw() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[WRATH_OF_THE_MIST, QUICKBLADER, QUICKBLADER], 3);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 4);
+    assert_eq!(me.deck.len(), 8);
+}
+
+/// 《文面:10161110》
+///
+/// アミュレットを引いてから手札のアミュレット1枚だけのコストを下げる。
+#[test]
+fn prism_priest_draws_an_amulet_and_cheapens_one() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10161110, GENTLE_CHURCH], 5);
+    common::set_deck(&mut g, Seat::First, &[GENTLE_CHURCH; 5]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 2, "the amulet in hand and the drawn amulet");
+    assert!(me.hand.iter().all(|h| h.card == CardId::new(GENTLE_CHURCH)));
+    let church = db.get(CardId::new(GENTLE_CHURCH));
+    assert_eq!(me.hand[0].cost(church), 1);
+    assert_eq!(me.hand[1].cost(church), 1);
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand[0].cost(church), 0, "its cost is reduced by 1");
+    assert_eq!(me.hand[1].cost(church), 1, "the other card keeps its cost");
+}
+
+/// 《文面:10161130》
+///
+/// 2枚引いてリーダーを2回復。
+#[test]
+fn radiance_angel_draws_two_and_heals() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10161130], 5);
+    common::player_mut(&mut g, Seat::First).life = 15;
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 5]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 2);
+    assert_eq!(me.life, 17);
+}
+
+/// 《文面:10361310》
+///
+/// 基本の3ダメージに加えて、3枚引いて3回復。
+#[test]
+fn saint_flash_enhanced_draws_and_heals() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10361310], 8);
+    common::player_mut(&mut g, Seat::First).life = 15;
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 5)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(
+        g.player(Seat::Second).board[0].life,
+        2,
+        "the base 3 damage also works"
+    );
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 3);
+    assert_eq!(me.life, 18);
+}

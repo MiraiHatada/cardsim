@@ -1,0 +1,17 @@
+[package]
+name = "cardsim-arena"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-eumenides = { path = "../eumenides" }
+cardsim-loadout = { path = "../loadout" }
+cardsim-record = { path = "../record" }
+
+[dev-dependencies]
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

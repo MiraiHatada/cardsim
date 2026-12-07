@@ -1,0 +1,67 @@
+{
+  "packages": [
+    {
+      "name": "cardsim-core",
+      "id": "path+file:///C:\\w/crates/core#cardsim-core@0.1.0",
+      "manifest_path": "C:\\w\\crates\\core\\Cargo.toml",
+      "targets": [
+        { "kind": ["lib"], "name": "cardsim_core" },
+        { "kind": ["test"], "name": "game" }
+      ],
+      "dependencies": [
+        { "name": "foldhash", "rename": null, "kind": null },
+        { "name": "hashbrown", "rename": null, "kind": null }
+      ]
+    },
+    {
+      "name": "cardsim-kamo",
+      "id": "path+file:///C:\\w/crates/kamo#cardsim-kamo@0.1.0",
+      "manifest_path": "C:\\w\\crates\\kamo\\Cargo.toml",
+      "targets": [
+        { "kind": ["lib"], "name": "cardsim_kamo" },
+        { "kind": ["test"], "name": "annotations" },
+        { "kind": ["test"], "name": "board" },
+        { "kind": ["test"], "name": "deck" },
+        { "kind": ["test"], "name": "format" },
+        { "kind": ["test"], "name": "lexical" },
+        { "kind": ["test"], "name": "roundtrip" },
+        { "kind": ["test"], "name": "rows" },
+        { "kind": ["test"], "name": "values" }
+      ],
+      "dependencies": [{ "name": "cardsim-core", "rename": null, "kind": null }]
+    },
+    {
+      "name": "cardsim-mock-site",
+      "id": "path+file:///C:\\w/crates/mock-site#cardsim-mock-site@0.1.0",
+      "manifest_path": "C:\\w\\crates\\mock-site\\Cargo.toml",
+      "targets": [
+        { "kind": ["lib"], "name": "cardsim_mock_site" },
+        { "kind": ["bin"], "name": "cardsim-mock-site" }
+      ],
+      "dependencies": [
+        { "name": "cardsim-kamo", "rename": null, "kind": "dev" },
+        { "name": "clap", "rename": null, "kind": null }
+      ]
+    },
+    {
+      "name": "cardsim-record",
+      "id": "path+file:///C:\\w/crates/record#cardsim-record@0.1.0",
+      "manifest_path": "C:\\w\\crates\\record\\Cargo.toml",
+      "targets": [
+        { "kind": ["lib"], "name": "cardsim_record" },
+        { "kind": ["test"], "name": "records" }
+      ],
+      "dependencies": [
+        { "name": "cardsim-core", "rename": null, "kind": null },
+        { "name": "cardsim-kamo", "rename": null, "kind": null },
+        { "name": "cardsim-kamo", "rename": null, "kind": "dev" }
+      ]
+    }
+  ],
+  "workspace_members": [
+    "path+file:///C:\\w/crates/core#cardsim-core@0.1.0",
+    "path+file:///C:\\w/crates/kamo#cardsim-kamo@0.1.0",
+    "path+file:///C:\\w/crates/mock-site#cardsim-mock-site@0.1.0",
+    "path+file:///C:\\w/crates/record#cardsim-record@0.1.0"
+  ]
+}

@@ -1,0 +1,6 @@
+# requirements of a pure crate
+disallowed-types = [
+    { path = "hashbrown::HashMap", reason = "a pure crate uses UnordMap, which has no iteration API" },
+    { path = "hashbrown::HashSet", reason = "a pure crate uses UnordSet, which has no iteration API" },
+]
+allow-print-in-tests = true

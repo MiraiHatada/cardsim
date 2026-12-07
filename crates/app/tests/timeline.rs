@@ -1,0 +1,558 @@
+//! 行動ログの見出しと表示位置の手の探索候補。
+
+use cardsim_app::{
+    Cards, DeckFile, GameSetup, MomentEvent, PhaseView, PlayerRecord, Session,
+    ThoughtCandidateView, TimelineEntry, TimelineView, Visibility,
+};
+use cardsim_core::{Action, Game, Phase, Rng, Seat};
+use cardsim_eumenides::{GreedyAgent, MctsAgent, MctsConfig};
+
+mod common;
+
+fn player(deck: &DeckFile) -> PlayerRecord {
+    cardsim_app::deck_player(deck, "human")
+}
+
+fn started(cards: &Cards, seed: u64) -> Session {
+    let (sword, dragon) = (common::test_sword(), common::test_dragon());
+    let setup = GameSetup::new(
+        seed,
+        [sword.deck_list().expand(), dragon.deck_list().expand()],
+        [player(&sword), player(&dragon)],
+    );
+    Session::start(cards, setup).expect("the decks are valid")
+}
+
+#[test]
+fn the_log_groups_steps_like_the_viewer() {
+    let cards = common::test_cards();
+    let mut session = started(&cards, 42);
+
+    // マリガンを2回して最初のターンを終える。ログの見出しはマリガン・ターン1（先攻）の順。
+    assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+    assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+    assert!(matches!(session.game().phase, Phase::Main(Seat::First)));
+    assert!(session.apply(&cards, Action::EndTurn));
+
+    session.goto(2);
+    let timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true; 2], false),
+        cardsim_app::Labels::JA,
+    );
+    assert_eq!(timeline.current, 2);
+    assert_eq!(timeline.total, 4);
+    assert_eq!(timeline.thought, None, "no agent chose these steps");
+
+    let groups: Vec<&TimelineEntry> = timeline
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry, TimelineEntry::Mulligan | TimelineEntry::Turn { .. }))
+        .collect();
+    assert_eq!(groups.len(), 2, "one mulligan header and one turn header");
+    assert_eq!(*groups[0], TimelineEntry::Mulligan);
+    assert_eq!(
+        *groups[1],
+        TimelineEntry::Turn {
+            turn: 1,
+            seat: Seat::First
+        }
+    );
+    // どの手も見出しの下に順にあり、起きたことを説明している。
+    let steps: Vec<(usize, &str)> = timeline
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::Step { index, description } => Some((*index, description.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(steps[0].1, "対戦開始");
+    assert_eq!(steps[1].1, "[先攻] マリガン: 0枚交換");
+    assert_eq!(steps[3].1, "[先攻] ターン終了");
+}
+
+#[test]
+fn thoughts_come_largest_first() {
+    let cards = common::test_cards();
+    let mut session = started(&cards, 42);
+
+    // `GreedyAgent` は値を残す（回数は残さない）。
+    let action = {
+        let mut greedy = GreedyAgent::new(3);
+        session
+            .step_agent(&cards, &mut greedy)
+            .expect("the greedy agent acts")
+    };
+    let _ = action;
+    session.goto(1);
+    let timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true; 2], false),
+        cardsim_app::Labels::JA,
+    );
+    let thought = timeline.thought.expect("the greedy agent left a thought");
+    assert_eq!(thought.agent, "greedy");
+    assert!(!thought.candidates.is_empty());
+    assert!(
+        thought
+            .candidates
+            .iter()
+            .all(|candidate| candidate.visits.is_none() && candidate.description.starts_with('['))
+    );
+    let values: Vec<f32> = thought
+        .candidates
+        .iter()
+        .filter_map(|candidate| candidate.value)
+        .collect();
+    let mut sorted = values.clone();
+    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
+    assert_eq!(values, sorted, "candidates come by value, largest first");
+
+    // 記録に探索結果は書かない。開き直した記録の候補は出ない。
+    let record = session.to_record(&cards).expect("the session records");
+    let mut reopened = Session::default();
+    reopened
+        .open(&cards, &record, "test.kamo")
+        .expect("the record replays");
+    reopened.goto(1);
+    let timeline = TimelineView::build(
+        &reopened,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true; 2], false),
+        cardsim_app::Labels::JA,
+    );
+    assert!(
+        timeline.thought.is_none(),
+        "a reopened record has no candidates"
+    );
+
+    // 回数を持つ `Agent`（MCTS）なら、回数と値の順に並ぶ。マリガンは人間が済ませる。
+    let mut mcts_session = started(&cards, 43);
+    assert!(mcts_session.apply(&cards, Action::Mulligan { swap: 0 }));
+    assert!(mcts_session.apply(&cards, Action::Mulligan { swap: 0 }));
+    let mut mcts = MctsAgent::new(
+        5,
+        MctsConfig {
+            iterations: 8,
+            candidates: 4,
+            horizon_turns: 0,
+            ..MctsConfig::default()
+        },
+    );
+    mcts_session
+        .step_agent(&cards, &mut mcts)
+        .expect("the mcts agent acts");
+    let step = mcts_session.len() - 1;
+    mcts_session.goto(step);
+    let timeline = TimelineView::build(
+        &mcts_session,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true; 2], false),
+        cardsim_app::Labels::JA,
+    );
+    let thought = timeline.thought.expect("the mcts agent left a thought");
+    assert_eq!(thought.agent, "mcts");
+    let order: Vec<(Option<u32>, Option<f32>)> = thought
+        .candidates
+        .iter()
+        .map(|candidate: &ThoughtCandidateView| (candidate.visits, candidate.value))
+        .collect();
+    let visits: Vec<u32> = order.iter().filter_map(|(visits, _)| *visits).collect();
+    let mut sorted = visits.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(visits.len(), order.len(), "every candidate has visits");
+    assert_eq!(visits, sorted, "visits decide the order");
+    assert!(
+        thought
+            .candidates
+            .iter()
+            .all(|candidate| !candidate.description.is_empty())
+    );
+}
+
+#[test]
+fn the_log_shows_the_moments_of_a_step() {
+    let cards = common::test_cards();
+    let mut session = started(&cards, 42);
+    assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+    assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+    assert!(session.apply(&cards, Action::EndTurn));
+    let timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true; 2], false),
+        cardsim_app::Labels::JA,
+    );
+    // ターン終了の手には、ターンの終わりと次のターンの始まりの経過がある。
+    let moments: Vec<(usize, usize, &str)> = timeline
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::Moment {
+                step,
+                index,
+                description,
+                ..
+            } => Some((*step, *index, description.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        timeline.entries.iter().any(|entry| matches!(
+            entry,
+            TimelineEntry::Moment {
+                event: MomentEvent::TurnEnded { seat: Seat::First },
+                ..
+            }
+        )),
+        "the log entry has the event"
+    );
+    assert!(!moments.is_empty(), "the step has moments");
+    assert!(
+        moments
+            .iter()
+            .any(|(step, index, _)| *step == 3 && *index == 0),
+        "the turn-end step has moments: {moments:?}"
+    );
+    assert!(
+        moments
+            .iter()
+            .any(|(_, _, text)| text.contains("ターンを終えた")),
+        "the turn end is a moment: {moments:?}"
+    );
+    assert!(
+        moments
+            .iter()
+            .any(|(_, _, text)| text.contains("ターン開始")),
+        "the next turn's start is a moment: {moments:?}"
+    );
+    // 行動の行は手の添え字で、経過の行はその下に字下げして出る。
+    let rows: Vec<String> = timeline
+        .entries
+        .iter()
+        .map(|entry| cardsim_app::Labels::JA.log_row(entry))
+        .collect();
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("3: "))
+        .expect("the action row");
+    assert!(
+        rows.get(at + 1).is_some_and(|row| row.starts_with("  ")),
+        "the moment rows follow the action row: {rows:?}"
+    );
+}
+
+/// 手の途中の盤面でも画面の盤面を作れる。ログの経過と `Cards::moments` の出来事と説明文は同じ。
+#[test]
+fn every_moment_of_a_real_game_builds_a_view() {
+    let cards = common::test_cards();
+    let mut session = started(&cards, 42);
+    let mut greedy = GreedyAgent::new(3);
+    while session.step_agent(&cards, &mut greedy).is_some() {}
+    assert!(session.is_over(), "the game reaches its end");
+    let all = Visibility::for_seats([true; 2], false);
+    let timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        all,
+        cardsim_app::Labels::JA,
+    );
+    let logged: Vec<(MomentEvent, &str)> = timeline
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::Moment {
+                event, description, ..
+            } => Some((*event, description.as_str())),
+            _ => None,
+        })
+        .collect();
+    let mut built = Vec::new();
+    for step in 0..session.steps().len() {
+        built.extend(cards.moments(&session, step, all, cardsim_app::Labels::JA));
+        // 手札を隠す見え方でも作れる。
+        let _ = cards.moments(
+            &session,
+            step,
+            Visibility::hidden(),
+            cardsim_app::Labels::JA,
+        );
+    }
+    assert!(!built.is_empty(), "the game has moments");
+    let views: Vec<(MomentEvent, &str)> = built
+        .iter()
+        .map(|view| (view.event, view.description.as_str()))
+        .collect();
+    assert_eq!(logged, views);
+}
+
+#[test]
+fn the_phase_view_names_the_acting_seat() {
+    let cards = common::test_cards();
+    let mut session = started(&cards, 42);
+    let board = cards.board(&session, cardsim_app::Visibility::hidden());
+    assert!(
+        board.seats[Seat::First.index()].active,
+        "the first seat is active"
+    );
+    assert!(
+        !board.seats[Seat::Second.index()].active,
+        "the second seat waits"
+    );
+    assert!(matches!(
+        board.phase,
+        PhaseView::Mulligan { seat: Seat::First }
+    ));
+    assert_eq!(board.phase.acting(), Some(Seat::First));
+
+    assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+    assert!(matches!(
+        session.game().phase,
+        Phase::Mulligan(Seat::Second)
+    ));
+    let board = cards.board(&session, cardsim_app::Visibility::hidden());
+    assert_eq!(board.phase.acting(), Some(Seat::Second));
+}
+
+/// 後攻の有効化と解除は相手のログに出さず、表示上の手も増やさない。
+#[test]
+fn the_opponent_extra_pp_arm_and_disarm_leave_no_trace() {
+    let cards = common::test_cards();
+    let Some(mut session) = find_session(&cards, |game| common::can_arm_then_spend(game, &cards))
+    else {
+        panic!("no position where the second player can arm and spend the extra PP");
+    };
+    let opponent = Visibility::for_seats([true, false], false);
+    let owner = Visibility::for_seats([false, true], false);
+    let labels = cardsim_app::Labels::JA;
+    let before = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+    let (before_total, before_current) = (before.total, before.current);
+
+    assert!(session.apply(&cards, Action::ArmExtraPp));
+    let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+    assert_eq!(
+        timeline.total, before_total,
+        "the hidden arm is not a visible step"
+    );
+    assert_eq!(
+        timeline.current, before_current,
+        "the hidden arm does not move the position"
+    );
+    assert_eq!(
+        step_indices(&timeline),
+        (0..timeline.total).collect::<Vec<_>>(),
+        "the visible step numbers have no gap"
+    );
+    assert!(
+        !timeline
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, TimelineEntry::ExtraPpArmed { .. })),
+        "the opponent does not see the arm yet"
+    );
+    let owner_timeline = TimelineView::build(&session, cards.db(), cards.catalog(), owner, labels);
+    assert!(step_position(&owner_timeline, "[後攻] エクストラPPを有効化").is_some());
+
+    // 解除しただけなら、持ち主には解除の手が見え、相手には何も残らない。
+    assert!(session.disarm_extra_pp());
+    let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+    assert_eq!(timeline.total, before_total);
+    assert_eq!(timeline.current, before_current);
+    assert_eq!(
+        step_indices(&timeline),
+        (0..timeline.total).collect::<Vec<_>>()
+    );
+    assert!(
+        !timeline
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, TimelineEntry::ExtraPpArmed { .. }))
+    );
+    assert!(!timeline.entries.iter().any(
+        |entry| matches!(entry, TimelineEntry::Step { description, .. }
+                if description.contains("エクストラPP"))
+    ));
+    let owner_timeline = TimelineView::build(&session, cards.db(), cards.catalog(), owner, labels);
+    assert!(step_position(&owner_timeline, "[後攻] エクストラPPを有効化").is_some());
+    assert!(step_position(&owner_timeline, "エクストラPPの有効化を解除").is_some());
+
+    // 有効化し直して消費すると、その有効化だけが相手にも見える。
+    assert!(session.apply(&cards, Action::ArmExtraPp));
+    let spend = spending_play(session.game(), &cards);
+    assert!(session.apply(&cards, spend));
+    let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+    assert_eq!(
+        step_indices(&timeline),
+        (0..timeline.total).collect::<Vec<_>>()
+    );
+    assert_eq!(timeline.current, timeline.total - 1);
+    let arm = arm_position(&timeline).expect("the spent arm is shown");
+    let spend_position = last_step_position(&timeline);
+    assert_eq!(
+        arm + 1,
+        spend_position,
+        "the arm is immediately before the spending step"
+    );
+}
+
+/// 有効化と消費の間に見える行動があっても、有効化は消費の直前に出る。
+#[test]
+fn the_revealed_extra_pp_arm_is_shown_right_before_the_spending_step() {
+    let cards = common::test_cards();
+    let Some(mut session) = find_session_with_middle(&cards) else {
+        panic!("no position where the second player can arm, act, and spend the extra PP");
+    };
+    let opponent = Visibility::for_seats([true, false], false);
+    let labels = cardsim_app::Labels::JA;
+    assert!(session.apply(&cards, Action::ArmExtraPp));
+    let (middle, spend) = middle_action(session.game(), &cards).expect("the middle action");
+    assert!(session.apply(&cards, middle));
+    let middle_step = session.len() - 1;
+    assert!(session.apply(&cards, spend));
+    let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+    let arm = arm_position(&timeline).expect("the spent arm is shown");
+    let spend_position = last_step_position(&timeline);
+    assert_eq!(
+        arm + 1,
+        spend_position,
+        "the arm is immediately before the spending step"
+    );
+    let middle_display = (0..timeline.total)
+        .find(|&display| timeline.session_step(display) == Some(middle_step))
+        .expect("the middle action is a visible step");
+    let middle_position = timeline
+        .entries
+        .iter()
+        .position(
+            |entry| matches!(entry, TimelineEntry::Step { index, .. } if *index == middle_display),
+        )
+        .expect("the middle action has a row");
+    assert!(
+        middle_position < arm,
+        "the arm is not shown before the middle action"
+    );
+}
+
+/// `stop` を満たす盤面まで進めた対局。
+fn find_session(cards: &Cards, stop: impl Fn(&Game) -> bool) -> Option<Session> {
+    for seed in 0..40u64 {
+        let mut session = started(cards, seed);
+        let mut rng = Rng::new(seed ^ 0x5a5a);
+        if common::drive_to(&mut session, cards, &mut rng, &stop) {
+            return Some(session);
+        }
+    }
+    None
+}
+
+/// 後攻が有効化でき、その後に見える行動を挟んで消費できる盤面まで進めた対局。
+fn find_session_with_middle(cards: &Cards) -> Option<Session> {
+    for seed in 0..40u64 {
+        let mut session = started(cards, seed);
+        let mut rng = Rng::new(seed ^ 0x5a5a);
+        if !common::drive_to(&mut session, cards, &mut rng, |game| {
+            common::can_arm_then_spend(game, cards)
+        }) {
+            continue;
+        }
+        let mut armed = session.game().clone();
+        if armed.step(cards.db(), Action::ArmExtraPp).is_err() {
+            continue;
+        }
+        if middle_action(&armed, cards).is_some() {
+            return Some(session);
+        }
+    }
+    None
+}
+
+/// ログの `Step` の表示上の添え字。飛びが無いことを確かめる。
+fn step_indices(timeline: &TimelineView) -> Vec<usize> {
+    timeline
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::Step { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 説明文が `description` の `Step` の、ログの中の位置。
+fn step_position(timeline: &TimelineView, description: &str) -> Option<usize> {
+    timeline.entries.iter().position(|entry| {
+        matches!(entry, TimelineEntry::Step { description: seen, .. } if seen == description)
+    })
+}
+
+/// 消費が確定した有効化の行の、ログの中の位置。
+fn arm_position(timeline: &TimelineView) -> Option<usize> {
+    timeline.entries.iter().position(|entry| {
+        matches!(entry, TimelineEntry::ExtraPpArmed { description }
+            if description == "[後攻] エクストラPPを有効化")
+    })
+}
+
+/// 最後の `Step` の、ログの中の位置。
+fn last_step_position(timeline: &TimelineView) -> usize {
+    timeline
+        .entries
+        .iter()
+        .rposition(|entry| matches!(entry, TimelineEntry::Step { .. }))
+        .expect("the log has a step")
+}
+
+/// エクストラPPを払うプレイ。`can_arm_then_spend` を満たす盤面で有効化した後に使う。
+fn spending_play(game: &Game, cards: &Cards) -> Action {
+    spending_play_opt(game, cards).expect("a play spends the extra PP")
+}
+
+fn spending_play_opt(game: &Game, cards: &Cards) -> Option<Action> {
+    let second = game.player(Seat::Second);
+    game.legal_actions(cards.db())
+        .into_iter()
+        .find(|action| match action {
+            Action::Play { hand } => second
+                .hand
+                .get(*hand)
+                .is_some_and(|card| card.cost(cards.db().get(card.card)) > second.pp),
+            _ => false,
+        })
+}
+
+/// 有効化したまま行えて、その後に消費できる見える行動と、その後の消費。
+fn middle_action(game: &Game, cards: &Cards) -> Option<(Action, Action)> {
+    let spend = spending_play_opt(game, cards)?;
+    for action in game.legal_actions(cards.db()) {
+        if action == spend || matches!(action, Action::ArmExtraPp | Action::EndTurn) {
+            continue;
+        }
+        let mut next = game.clone();
+        if next.step(cards.db(), action).is_err() {
+            continue;
+        }
+        if !matches!(next.phase, Phase::Main(Seat::Second))
+            || !next.player(Seat::Second).extra_pp_armed
+        {
+            continue;
+        }
+        let Some(spend) = spending_play_opt(&next, cards) else {
+            continue;
+        };
+        return Some((action, spend));
+    }
+    None
+}

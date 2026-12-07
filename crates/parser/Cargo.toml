@@ -1,0 +1,27 @@
+[package]
+name = "cardsim-parser"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "Parses the official card texts and compares them with the scripts"
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-data = { path = "../data" }
+cardsim-files = { path = "../files" }
+cardsim-raw = { path = "../raw" }
+cardsim-cards = { path = "../cards" }
+
+# parser combinator のクレートは入れない。入力は分かち書きのない日本語で、文法は文を試し、適合しなければカーソルを戻す規則を順に試す（src/parse/）。
+# winnow・nom・chumsky は同じ接頭辞の照合を包み、この道具に必要な規則ごとの一致数を隠すため、`&str` を手書きの再帰下降で解析する。
+
+[dev-dependencies]
+clap.workspace = true
+
+[[example]]
+name = "probe"
+path = "examples/probe.rs"
+test = true
+
+[lints]
+workspace = true

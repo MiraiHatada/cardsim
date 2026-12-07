@@ -1,0 +1,113 @@
+//! デッキと開始 [rule:deck.opening-hand] ほか。
+
+use crate::common::*;
+use cardsim_core::{Action, Game, Phase, Seat};
+
+// 初手は双方4枚。マリガンの行動は16通り。
+// 両方のマリガンの後、先攻の1ターン目はPPの最大値1・PP1・手札5（1枚引く）で始まる [rule:deck.opening-hand] [rule:turn.first-draw]。
+#[test]
+fn opening_hand_mulligan_and_first_turn_start() {
+    let db = db();
+    let mut game = Game::new(&db, [deck(1, 40), deck(2, 40)], 1).unwrap();
+
+    assert_eq!(game.player(Seat::First).hand.len(), 4);
+    assert_eq!(game.player(Seat::Second).hand.len(), 4);
+
+    assert_eq!(game.phase, Phase::Mulligan(Seat::First));
+    let first_mulligan_actions = game.legal_actions(&db);
+    assert_eq!(first_mulligan_actions.len(), 16);
+    for m in 0..16u8 {
+        assert!(first_mulligan_actions.contains(&Action::Mulligan { swap: m }));
+    }
+
+    game.step(&db, Action::Mulligan { swap: 0 }).unwrap();
+    assert_eq!(game.phase, Phase::Mulligan(Seat::Second));
+    let second_mulligan_actions = game.legal_actions(&db);
+    assert_eq!(second_mulligan_actions.len(), 16);
+    for m in 0..16u8 {
+        assert!(second_mulligan_actions.contains(&Action::Mulligan { swap: m }));
+    }
+
+    game.step(&db, Action::Mulligan { swap: 0 }).unwrap();
+    assert_eq!(game.phase, Phase::Main(Seat::First));
+    assert_eq!(game.turn, 1);
+    let p1 = game.player(Seat::First);
+    assert_eq!(p1.max_pp, 1);
+    assert_eq!(p1.pp, 1);
+    assert_eq!(p1.hand.len(), 5);
+    assert_eq!(p1.deck.len(), 35);
+    assert_eq!(p1.turns_taken, 1);
+}
+
+// マリガンで入れ替えても手札は4枚、デッキは36枚（40-4）のまま。`Action::EndTurn` の前の状態で確かめる。
+#[test]
+fn mulligan_swap_preserves_hand_and_deck_size() {
+    let db = db();
+    let mut game = Game::new(&db, [deck(1, 40), deck(2, 40)], 42).unwrap();
+
+    assert_eq!(game.player(Seat::First).hand.len(), 4);
+    assert_eq!(game.player(Seat::First).deck.len(), 36);
+
+    game.step(&db, Action::Mulligan { swap: 0b0111 }).unwrap();
+    assert_eq!(game.phase, Phase::Mulligan(Seat::Second));
+    assert_eq!(game.player(Seat::First).hand.len(), 4);
+    assert_eq!(game.player(Seat::First).deck.len(), 36);
+
+    game.step(&db, Action::Mulligan { swap: 0b0011 }).unwrap();
+    // `Action::EndTurn` の前（後攻はまだ自分のターンを始めていない）。
+    assert_eq!(game.player(Seat::Second).hand.len(), 4);
+    assert_eq!(game.player(Seat::Second).deck.len(), 36);
+}
+
+// 引き直しは、戻すカードを山札に入れる前に引くので、戻したカードは引き直しの候補に入らない [arch:random.deck]。
+#[test]
+fn a_mulligan_redraw_does_not_draw_the_returned_cards() {
+    let db = db();
+    let mut game = Game::new(&db, [deck(1, 8), deck(2, 8)], 7).unwrap();
+    let returned: Vec<_> = game.player(Seat::First).hand.iter().map(|h| h.id).collect();
+    game.step(&db, Action::Mulligan { swap: 0b1111 }).unwrap();
+    let hand = &game.player(Seat::First).hand;
+    assert_eq!(hand.len(), 4);
+    assert!(
+        hand.iter().all(|card| !returned.contains(&card.id)),
+        "the returned cards are not drawn again"
+    );
+    let deck = &game.player(Seat::First).deck;
+    assert!(
+        returned
+            .iter()
+            .all(|id| deck.iter().any(|card| card.id == *id)),
+        "the returned cards go back to the deck after the redraw"
+    );
+}
+
+// 山札から引くカードは、集まりの中から一様に選ばれる [arch:random.deck] [fact:deck.draw-random]。
+// 同じカード3枚と別のカード1枚の山札で、多数の seed で数えた割合を手で数えた値と比べる。
+#[test]
+fn a_draw_is_uniform_over_the_deck() {
+    const GAMES: usize = 800;
+    let db = db();
+    let mut same: u32 = 0;
+    for seed in 0..GAMES as u64 {
+        let mut game = build_game(&db, [deck(1, 40), deck(2, 40)], seed);
+        let cards: Vec<cardsim_core::ReserveCard> = [1, 1, 1, 2]
+            .iter()
+            .map(|&c| deck_card(&mut game, c))
+            .collect();
+        let me = player_mut(&mut game, Seat::First);
+        me.deck = cards.into();
+        me.hand.clear();
+        game.step(&db, Action::EndTurn).unwrap();
+        game.step(&db, Action::EndTurn).unwrap();
+        let drawn = game.player(Seat::First).hand[0].card;
+        if drawn == cardsim_core::CardId::new(1) {
+            same += 1;
+        }
+    }
+    // 手で数えた割合は3/4。
+    let ratio = f64::from(same) / GAMES as f64;
+    assert!(
+        (0.70..=0.80).contains(&ratio),
+        "the same card was drawn {same} of {GAMES} times"
+    );
+}

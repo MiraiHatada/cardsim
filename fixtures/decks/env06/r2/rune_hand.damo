@@ -1,0 +1,19 @@
+damo 1
+format rotation environment:6.2
+deck-name "魔手W"
+class rune
+card 10031210 count:3
+card 10031310 count:3
+card 10131320 count:3
+card 10132310 count:3
+card 10133310 count:3
+card 10204110 count:1
+card 10403110 count:1
+card 10432310 count:2
+card 10433310 count:3
+card 10531310 count:3
+card 10631310 count:3
+card 10632310 count:3
+card 10633310 count:3
+card 10634110 count:3
+card 10634120 count:3

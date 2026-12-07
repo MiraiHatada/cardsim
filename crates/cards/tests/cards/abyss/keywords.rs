@@ -1,0 +1,169 @@
+//! キーワードを持つ・与えるカード。
+
+use super::*;
+use crate::common;
+use crate::common::QUICKBLADER;
+use cardsim_core::{Action, CardId, Evolution, Keywords, Pick, Seat};
+
+#[test]
+fn ghost_is_banished_by_battle_and_at_own_turn_end() {
+    let db = common::card_db();
+
+    // 戦闘で体力が0になると消滅し、墓場にも破壊されたフォロワーの記録にも残らない。
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, GHOST, 1, 1)];
+    // (card:90051130) のデータがBANISH_ON_LEAVEを持つ。
+    assert!(
+        db.get(CardId::new(GHOST))
+            .keywords
+            .contains(Keywords::BANISH_ON_LEAVE)
+    );
+    common::player_mut(&mut g, Seat::First).board[0].keywords = db.get(CardId::new(GHOST)).keywords;
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 1)];
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    )
+    .unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty());
+    assert!(me.banished.contains(&CardId::new(GHOST)));
+    assert_eq!(me.cemetery, 0, "banish does not fill the cemetery");
+    assert!(!me.destroyed_followers.contains(&CardId::new(GHOST)));
+
+    // 自分のターン終了時にも消滅する。
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, GHOST, 1, 1)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty());
+    assert!(me.banished.contains(&CardId::new(GHOST)));
+}
+
+#[test]
+fn armes_survives_bane_and_destruction_and_gains_triple_attack() {
+    let db = common::card_db();
+
+    // 相手の【必殺】を持つフォロワーと交戦しても破壊されない。
+    let mut g = setup(&db, &[], 0);
+    let mut armes = unit(600, ARMES, 10, 10);
+    armes.keywords = db.get(CardId::new(ARMES)).keywords;
+    common::player_mut(&mut g, Seat::First).board = vec![armes];
+    let mut wolf = unit(700, WOLF_MASTER, 3, 6);
+    // 交戦時の破壊を耐えさせ、戦闘の【必殺】を働かせるため、(card:10051110) にINDESTRUCTIBLEを付与する。
+    wolf.keywords = db.get(CardId::new(WOLF_MASTER)).keywords | Keywords::INDESTRUCTIBLE;
+    assert!(wolf.keywords.contains(Keywords::BANE));
+    common::player_mut(&mut g, Seat::Second).board = vec![wolf];
+
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    )
+    .unwrap();
+    // 【必殺】を受けても破壊されず、戦闘ダメージの3点だけで体力7が残る。
+    assert_eq!(g.player(Seat::First).board.len(), 1);
+    assert_eq!(g.player(Seat::First).board[0].life, 7);
+
+    // (card:10952120) の破壊効果でも破壊されない。
+    let mut g = setup(&db, &[TWINKLE_DEVIL], 7);
+    let mut armes_opp = unit(700, ARMES, 10, 10);
+    // 選べるよう【オーラ】を外し、INDESTRUCTIBLEだけを残す。
+    armes_opp.keywords = db.get(CardId::new(ARMES)).keywords.without(Keywords::AURA);
+    assert!(armes_opp.keywords.contains(Keywords::INDESTRUCTIBLE));
+    common::player_mut(&mut g, Seat::Second).board = vec![armes_opp];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    // 相手リーダーに2ダメージが入り、選んだ相手のフォロワーは残る。
+    assert_eq!(g.player(Seat::Second).life, 18);
+    assert_eq!(g.player(Seat::Second).board.len(), 1);
+    assert_eq!(g.player(Seat::Second).board[0].card, CardId::new(ARMES));
+
+    // 《文面:10654110》
+    let mut g = setup(&db, &[], 0);
+    let mut armes = unit(600, ARMES, 10, 10);
+    armes.keywords = db.get(CardId::new(ARMES)).keywords;
+    common::player_mut(&mut g, Seat::First).board = vec![armes];
+    common::player_mut(&mut g, Seat::First).sep = 1;
+    common::player_mut(&mut g, Seat::First).turns_taken = 7;
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    let u = &g.player(Seat::First).board[0];
+    assert!(u.keywords.contains(Keywords::TRIPLE_ATTACK));
+    assert_eq!(u.evolution, Evolution::SuperEvolved);
+    assert!(!u.out_of_attacks());
+}
+
+#[test]
+fn anserge_can_attack_through_ward() {
+    let db = common::card_db();
+
+    let mut g = setup(&db, &[], 0);
+    let mut anserge = unit(600, ANSERGE, 2, 3);
+    anserge.keywords = db.get(CardId::new(ANSERGE)).keywords;
+    assert!(anserge.keywords.contains(Keywords::IGNORE_WARD));
+    common::player_mut(&mut g, Seat::First).board = vec![anserge];
+
+    // 相手の場に【守護】持ちと持たないフォロワーを置く。
+    let mut warden = unit(700, QUICKBLADER, 1, 1);
+    warden.keywords = Keywords::WARD;
+    let non_ward = unit(701, QUICKBLADER, 1, 1);
+    common::player_mut(&mut g, Seat::Second).board = vec![warden, non_ward];
+
+    let actions = g.legal_actions(&db);
+    // 【守護】があってもリーダーとどちらのフォロワーにも攻撃できる。
+    assert!(actions.contains(&Action::Attack {
+        attacker: 0,
+        target: cardsim_core::Target::Leader,
+    }));
+    assert!(actions.contains(&Action::Attack {
+        attacker: 0,
+        target: cardsim_core::Target::Follower(0),
+    }));
+    assert!(actions.contains(&Action::Attack {
+        attacker: 0,
+        target: cardsim_core::Target::Follower(1),
+    }));
+}
+
+/// 《文面:10253110》
+/// ファンファーレで【必殺】、超進化で【疾走】を付与する。
+#[test]
+fn laura_grants_bane_then_storm() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10253110], 3);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, QUICKBLADER, 1, 1)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::BANE)
+    );
+    g.step(&db, Action::SuperEvolve { unit: 1 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::STORM)
+    );
+}
+
+/// 《文面:90054320》
+/// 選んだ1枚だけが【疾走】を得る。
+#[test]
+fn love_flight_grants_storm_to_the_chosen_one() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[LOVE_FLIGHT], 0);
+    common::player_mut(&mut g, Seat::First).board =
+        vec![unit(600, LULUNAI, 5, 5), unit(601, LULUNAI, 5, 5)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    let me = g.player(Seat::First);
+    assert!(!me.board[0].keywords.contains(Keywords::STORM));
+    assert!(me.board[1].keywords.contains(Keywords::STORM));
+}

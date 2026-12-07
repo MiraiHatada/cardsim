@@ -1,0 +1,18 @@
+[package]
+name = "cardsim-cards"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+cardsim-loadout = { path = "../loadout" }
+
+[dev-dependencies]
+cardsim-belief = { path = "../belief" }
+cardsim-data = { path = "../data" }
+cardsim-files = { path = "../files" }
+cardsim-raw = { path = "../raw" }
+
+[lints]
+workspace = true

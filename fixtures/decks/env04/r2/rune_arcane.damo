@@ -1,0 +1,21 @@
+damo 1
+format rotation environment:4.2
+deck-name "秘術W (WGP 2025 Grand Finals)"
+class rune
+card 10031210 count:2
+card 10131120 count:2
+card 10132310 count:3
+card 10133120 count:3
+card 10133130 count:3
+card 10231110 count:3
+card 10232120 count:1
+card 10234110 count:2
+card 10234120 count:3
+card 10304120 count:2
+card 10334110 count:2
+card 10334120 count:1
+card 10403110 count:2
+card 10404110 count:2
+card 10432120 count:3
+card 10433310 count:3
+card 10434120 count:3

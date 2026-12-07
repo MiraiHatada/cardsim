@@ -1,0 +1,538 @@
+//! 短く回すルールの fuzz：ランダムなデッキと `Agent` で数十局。
+//! 長く回すのは `cargo run -p cardsim-probe --release --example fuzz`。
+
+use cardsim_core::{Action, CardDb, Game, Moment, Rng, Seat, ViewEvent};
+use cardsim_probe::fuzz::{self, FuzzOptions, Policy, Setup};
+
+mod common;
+
+/// `0..games` の seed を全コアで回し、手の数と貪欲法の席の数を返す。失敗があれば seed の小さい順に報告する。
+fn run_all(db: &CardDb, games: u64, setup_of: fn(&CardDb, u64) -> Setup) -> (usize, usize) {
+    let opts = FuzzOptions::default();
+    let opts = &opts;
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as u64;
+    let results: Vec<(usize, usize, Vec<fuzz::Failure>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                s.spawn(move || {
+                    let (mut steps, mut greedy, mut failures) = (0, 0, Vec::new());
+                    for seed in (w..games).step_by(workers as usize) {
+                        let setup = setup_of(db, seed);
+                        greedy += setup
+                            .policies
+                            .iter()
+                            .filter(|&&p| p == Policy::Greedy)
+                            .count();
+                        match fuzz::run_catching(db, &setup, opts) {
+                            Ok(sum) => steps += sum.steps,
+                            Err(failure) => failures.push(failure),
+                        }
+                    }
+                    (steps, greedy, failures)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("worker"))
+            .collect()
+    });
+    let steps = results.iter().map(|r| r.0).sum();
+    let greedy = results.iter().map(|r| r.1).sum();
+    let mut failures: Vec<fuzz::Failure> = results.into_iter().flat_map(|r| r.2).collect();
+    failures.sort_by_key(|f| f.seed);
+    if let Some(first) = failures.first() {
+        panic!("{} failing games, the first: {first}", failures.len());
+    }
+    (steps, greedy)
+}
+
+#[test]
+fn fuzz_short() {
+    let db = common::card_db();
+    let (steps, greedy) = run_all(&db, GAMES, Setup::from_seed);
+    assert!(greedy > 0, "no greedy agent in the sample");
+    println!("{GAMES} games, {steps} actions, {greedy} greedy seats");
+}
+
+#[test]
+fn a_full_game_replays_with_its_random_values() {
+    let db = common::card_db();
+    let setup = Setup::from_seed(&db, 7);
+    let values = |game: &Game| -> Vec<cardsim_core::RandomValue> {
+        game.trace()
+            .expect("the game is sealed")
+            .events()
+            .filter_map(|event| match event {
+                cardsim_core::Event::Random { value, .. } => Some(value.truth.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut actual = Game::new(&db, setup.decks.clone(), setup.seed).expect("valid decks");
+    let opening = values(&actual);
+    let mut replay = Game::new_with_values(&db, setup.decks.clone(), opening)
+        .expect("the opening values replay");
+    assert_eq!(replay.state_hash(), actual.state_hash(), "the opening");
+    let mut rng = Rng::new(setup.seed ^ 0x5EED);
+    let mut steps = 0;
+    let mut random_steps = 0;
+    for step in 0..800 {
+        if actual.is_over() {
+            break;
+        }
+        let legal = actual.legal_actions(&db);
+        let action = legal[rng.below(legal.len())];
+        let start = values(&actual).len();
+        actual.step(&db, action).expect("a legal action");
+        let step_values = values(&actual)[start..].to_vec();
+        if !step_values.is_empty() {
+            random_steps += 1;
+        }
+        steps += 1;
+        replay.give_values(step_values);
+        replay
+            .step(&db, action)
+            .expect("the values replay the step");
+        assert_eq!(
+            replay.state_hash(),
+            actual.state_hash(),
+            "step {step}: {action:?}"
+        );
+    }
+    assert!(steps > 20, "the game has {steps} moves");
+    assert!(random_steps > 0, "the game draws random values");
+}
+
+#[test]
+fn fuzz_mcts_games_keep_the_invariants() {
+    let db = common::card_db();
+    run_all(&db, MCTS_GAMES, Setup::mcts_from_seed);
+}
+
+const GAMES: u64 = 100;
+const MCTS_GAMES: u64 = 4;
+
+/// 経過の検査が働くこと：正しい列は通り、わざと誤らせた列は落ちる。
+/// 誤らせ方は次の7通り。
+/// 破壊の出来事を抜く・リーダーへのダメージの量を1増やす・ドローの出来事を抜く・手札の値の出来事を抜く。
+/// `Entered` の盤面を前の盤面に差し替える・カウントダウンの出来事を抜く・`HandReduced` の枚数を1増やす。
+#[test]
+fn check_moments_catches_missing_events() {
+    let db = common::card_db();
+    // この検査に要る出来事がすべて出る seed。
+    let setup = Setup::from_seed(&db, 7);
+    let mut game = Game::new(&db, setup.decks.clone(), setup.seed).expect("the decks are valid");
+    let mut rng = Rng::new(setup.seed ^ 0xC0FF_EE01);
+    let mut steps: Vec<(Game, Game, Vec<Moment>)> = Vec::new();
+    for _ in 0..800 {
+        if game.is_over() {
+            break;
+        }
+        let legal = game.legal_actions(&db);
+        let action: Action = legal[rng.below(legal.len())];
+        let before = game.clone();
+        let moments = game.step_recording(&db, action).expect("a legal action");
+        // 正しい列は通る。
+        fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
+        steps.push((before, game.clone(), moments));
+    }
+
+    // 破壊の出来事を1つ抜く：手の前に場にいたユニットの破壊を選ぶ。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(before, _, moments)| {
+            moments.iter().any(|m| match m.event {
+                ViewEvent::Destroyed { unit, .. } => before.find_unit(unit).is_some(),
+                _ => false,
+            })
+        })
+        .expect("a step destroys a unit that was on the board");
+    let mut broken: Vec<Moment> = moments
+        .iter()
+        .filter(|m| {
+            !matches!(m.event, ViewEvent::Destroyed { unit, .. } if before.find_unit(unit).is_some())
+        })
+        .cloned()
+        .collect();
+    assert!(
+        broken.len() < moments.len(),
+        "a Destroyed moment is removed"
+    );
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "a missing Destroyed moment is reported"
+    );
+    broken.clear();
+
+    // リーダーへのダメージの量を1増やす：その後に体力を直接書き換える出来事が無いものを選ぶ。
+    let (before, after, moments, at) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            moments.iter().enumerate().find_map(|(index, moment)| {
+                let ViewEvent::LeaderDamaged { seat, .. } = moment.event else {
+                    return None;
+                };
+                let overwritten = moments[index + 1..].iter().any(|later| {
+                    matches!(later.event, ViewEvent::LeaderLifeSet { seat: s, .. } if s == seat)
+                });
+                (!overwritten).then_some((before, after, moments, index))
+            })
+        })
+        .expect("a step damages a leader");
+    let mut broken: Vec<Moment> = moments.clone();
+    let ViewEvent::LeaderDamaged { seat, amount } = broken[at].event else {
+        unreachable!("the moment at `at` is the leader damage found above");
+    };
+    broken[at].event = ViewEvent::LeaderDamaged {
+        seat,
+        amount: amount + 1,
+    };
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "a wrong leader damage is reported"
+    );
+    broken.clear();
+
+    // ドローの出来事を1つ抜く。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(_, _, moments)| {
+            moments
+                .iter()
+                .any(|m| matches!(m.event, ViewEvent::Drawn { .. }))
+        })
+        .expect("a step draws a card");
+    let broken: Vec<Moment> = moments
+        .iter()
+        .filter(|m| !matches!(m.event, ViewEvent::Drawn { .. }))
+        .cloned()
+        .collect();
+    assert!(broken.len() < moments.len(), "a Drawn moment is removed");
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "a missing Drawn moment is reported"
+    );
+
+    // 手の前後で値の変わったユニットの、値の出来事を1つ抜く。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(before, after, moments)| {
+            moments.iter().any(|moment| {
+                let ViewEvent::StatsChanged { unit } = moment.event else {
+                    return false;
+                };
+                let (Some((was_seat, was_at)), Some((seat, at))) =
+                    (before.find_unit(unit), after.find_unit(unit))
+                else {
+                    return false;
+                };
+                let was = &before.player(was_seat).board[was_at];
+                let now = &after.player(seat).board[at];
+                if (was.atk, was.life, was.keywords) == (now.atk, now.life, now.keywords) {
+                    return false;
+                }
+                count_events(moments, unit) == 1
+            })
+        })
+        .expect("a step changes a unit's stats with one moment");
+    let broken: Vec<Moment> = moments
+        .iter()
+        .filter(|m| !matches!(m.event, ViewEvent::StatsChanged { .. }))
+        .cloned()
+        .collect();
+    assert!(
+        broken.len() < moments.len(),
+        "a StatsChanged moment is removed"
+    );
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "a missing StatsChanged moment is reported"
+    );
+
+    // `Entered` の盤面を、直前の盤面に差し替える。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(_, _, moments)| {
+            moments
+                .iter()
+                .any(|m| matches!(m.event, ViewEvent::Entered { .. }))
+        })
+        .expect("a step enters a unit");
+    let at = moments
+        .iter()
+        .position(|m| matches!(m.event, ViewEvent::Entered { .. }))
+        .expect("the Entered moment");
+    let mut broken: Vec<Moment> = moments.clone();
+    broken[at].game = if at == 0 {
+        before.clone()
+    } else {
+        broken[at - 1].game.clone()
+    };
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "an Entered moment with the previous board is reported"
+    );
+
+    // カウントダウンの出来事を1つ抜く：手の前後で値の変わるユニットを選ぶ。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(before, after, moments)| {
+            moments.iter().any(|moment| {
+                let ViewEvent::CountdownChanged { unit } = moment.event else {
+                    return false;
+                };
+                let (Some((was_seat, was_at)), Some((seat, at))) =
+                    (before.find_unit(unit), after.find_unit(unit))
+                else {
+                    return false;
+                };
+                before.player(was_seat).board[was_at].countdown
+                    != after.player(seat).board[at].countdown
+                    && moments
+                        .iter()
+                        .filter(|m| matches!(m.event, ViewEvent::CountdownChanged { unit: id } if id == unit))
+                        .count()
+                        == 1
+            })
+        })
+        .expect("a step changes a countdown");
+    let broken: Vec<Moment> = moments
+        .iter()
+        .filter(|m| !matches!(m.event, ViewEvent::CountdownChanged { .. }))
+        .cloned()
+        .collect();
+    assert!(
+        broken.len() < moments.len(),
+        "a CountdownChanged moment is removed"
+    );
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "a missing CountdownChanged moment is reported"
+    );
+
+    // `HandReduced` の枚数を1増やす。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(_, _, moments)| {
+            moments
+                .iter()
+                .any(|m| matches!(m.event, ViewEvent::HandReduced { .. }))
+        })
+        .expect("a step shrinks the hand");
+    let at = moments
+        .iter()
+        .position(|m| matches!(m.event, ViewEvent::HandReduced { .. }))
+        .expect("the HandReduced moment");
+    let mut broken: Vec<Moment> = moments.clone();
+    let ViewEvent::HandReduced { seat, count } = broken[at].event else {
+        unreachable!("the moment at `at` is the hand reduction found above");
+    };
+    broken[at].event = ViewEvent::HandReduced {
+        seat,
+        count: count + 1,
+    };
+    assert!(
+        fuzz::check_moments(before, after, &broken).is_err(),
+        "a wrong HandReduced count is reported"
+    );
+
+    // ターン開始の盤面に、使った攻撃の回数を残す。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(_, _, moments)| {
+            moments.iter().any(|m| match m.event {
+                ViewEvent::TurnStarted { seat } => !m.game.player(seat).board.is_empty(),
+                _ => false,
+            })
+        })
+        .expect("a turn starts with units on the board");
+    let at = moments
+        .iter()
+        .position(|m| match m.event {
+            ViewEvent::TurnStarted { seat } => !m.game.player(seat).board.is_empty(),
+            _ => false,
+        })
+        .expect("the TurnStarted moment");
+    let mut broken: Vec<Moment> = moments.clone();
+    let ViewEvent::TurnStarted { seat } = broken[at].event else {
+        unreachable!("the moment at `at` is the turn start found above");
+    };
+    broken[at].game.players[seat.index()].board[0].attacks = 1;
+    let error = fuzz::check_moments(before, after, &broken).expect_err("spent attacks");
+    assert!(error.contains("spent attacks"), "{error}");
+
+    // 土の印の数を、手の後の盤面でだけ変える。
+    let (before, after, moments) = steps
+        .iter()
+        .find(|(before, after, _)| {
+            after
+                .player(Seat::First)
+                .board
+                .iter()
+                .any(|u| before.find_unit(u.id).is_some())
+        })
+        .expect("a unit stays on the board through a step");
+    let at = after
+        .player(Seat::First)
+        .board
+        .iter()
+        .position(|u| before.find_unit(u.id).is_some())
+        .expect("the unit found above");
+    let mut broken = after.clone();
+    broken.players[Seat::First.index()].board[at].sigils += 1;
+    let error = fuzz::check_moments(before, &broken, moments).expect_err("the sigils");
+    assert!(error.contains("sigils"), "{error}");
+
+    // 能力の出来事に、手札の個体を書く。
+    let (before, after, moments, at, hidden) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            moments.iter().enumerate().find_map(|(at, m)| {
+                let ViewEvent::AbilityFired { seat, .. } = m.event else {
+                    return None;
+                };
+                let public = m.known_to.contains(Seat::First) && m.known_to.contains(Seat::Second);
+                let hand = m.game.player(seat).hand.first()?;
+                public.then_some((before, after, moments, at, hand.id))
+            })
+        })
+        .expect("a public ability fires with a card in hand");
+    let mut broken: Vec<Moment> = moments.clone();
+    let ViewEvent::AbilityFired { seat, card, .. } = broken[at].event else {
+        unreachable!("the moment at `at` is the ability found above");
+    };
+    broken[at].event = ViewEvent::AbilityFired {
+        seat,
+        source: Some(hidden),
+        card,
+    };
+    let error = fuzz::check_moments(before, after, &broken).expect_err("the hidden source");
+    assert!(error.contains("hidden card"), "{error}");
+}
+
+/// 手の前後でこのIDの値の変化を説明できる出来事の数。
+fn count_events(moments: &[Moment], unit: cardsim_core::InstanceId) -> usize {
+    moments
+        .iter()
+        .filter(|moment| {
+            matches!(
+                moment.event,
+                cardsim_core::ViewEvent::StatsChanged { unit: id }
+                    | cardsim_core::ViewEvent::KeywordsChanged { unit: id }
+                    | cardsim_core::ViewEvent::UnitDamaged { unit: id, .. }
+                    | cardsim_core::ViewEvent::Evolved { unit: id, .. }
+                    if id == unit
+            )
+        })
+        .count()
+}
+
+/// 手札からの消滅の出来事を抜くと、手札の枚数が合わなくなるので落ちる [rule:leave.banish-hand-hidden]。
+#[test]
+fn a_missing_banished_from_hand_moment_is_reported() {
+    let db = common::card_db();
+    let deck = vec![cardsim_core::CardId::new(10021110); 40];
+    let mut game = Game::new(&db, [deck.clone(), deck], 5).expect("the decks are valid");
+    game.phase = cardsim_core::Phase::Main(Seat::First);
+    game.turn = 1;
+    game.players[0].max_pp = 10;
+    game.players[0].pp = 10;
+    game.players[0].turns_taken = 1;
+    // 手札：(card:90061140)（2コスト）と、1コストの(card:10021110)。
+    let rabbit =
+        cardsim_core::ReserveCard::new(game.alloc_id(), cardsim_core::CardId::new(90061140));
+    let cheap =
+        cardsim_core::ReserveCard::new(game.alloc_id(), cardsim_core::CardId::new(10021110));
+    game.players[0].hand = vec![rabbit, cheap];
+
+    let before = game.clone();
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the rabbit is playable");
+    fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
+
+    let at = moments
+        .iter()
+        .position(|moment| matches!(moment.event, ViewEvent::BanishedFromHand { .. }))
+        .expect("the hand card is banished");
+    let broken: Vec<Moment> = moments
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != at)
+        .map(|(_, moment)| moment.clone())
+        .collect();
+    assert!(
+        broken.len() < moments.len(),
+        "a BanishedFromHand moment is removed"
+    );
+    assert!(
+        fuzz::check_moments(&before, &game, &broken).is_err(),
+        "a missing BanishedFromHand moment is reported"
+    );
+}
+
+/// 場を離れる出来事の席が、直前の盤面でその個体がいた側と違えば落ちる [arch:moments.seat]。
+#[test]
+fn a_leave_moment_on_the_wrong_side_is_reported() {
+    let db = common::card_db();
+    // 場を離れる出来事が出る seed。
+    let setup = Setup::from_seed(&db, 7);
+    let mut game = Game::new(&db, setup.decks.clone(), setup.seed).expect("the decks are valid");
+    let mut rng = Rng::new(setup.seed ^ 0xC0FF_EE01);
+    for _ in 0..800 {
+        if game.is_over() {
+            break;
+        }
+        let legal = game.legal_actions(&db);
+        let action: Action = legal[rng.below(legal.len())];
+        let before = game.clone();
+        let moments = game.step_recording(&db, action).expect("a legal action");
+        let Some(at) = moments.iter().position(|moment| {
+            matches!(
+                moment.event,
+                ViewEvent::Destroyed { .. }
+                    | ViewEvent::Banished { .. }
+                    | ViewEvent::ReturnedToHand { .. }
+                    | ViewEvent::SentToCemetery { .. }
+            )
+        }) else {
+            continue;
+        };
+        fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
+        let mut broken = moments.clone();
+        broken[at].event = on_the_other_side(broken[at].event);
+        let error = fuzz::check_moments(&before, &game, &broken)
+            .expect_err("a leave moment on the wrong side");
+        assert!(error.contains("was not on"), "{error}");
+        return;
+    }
+    panic!("no step makes a unit leave the board");
+}
+
+/// 場を離れる出来事の席を反対の側にしたもの。ほかの出来事はそのまま返す。
+fn on_the_other_side(event: ViewEvent) -> ViewEvent {
+    match event {
+        ViewEvent::Destroyed { seat, unit, card } => ViewEvent::Destroyed {
+            seat: seat.other(),
+            unit,
+            card,
+        },
+        ViewEvent::Banished { seat, unit, card } => ViewEvent::Banished {
+            seat: seat.other(),
+            unit,
+            card,
+        },
+        ViewEvent::ReturnedToHand { seat, unit, card } => ViewEvent::ReturnedToHand {
+            seat: seat.other(),
+            unit,
+            card,
+        },
+        ViewEvent::SentToCemetery { seat, unit, card } => ViewEvent::SentToCemetery {
+            seat: seat.other(),
+            unit,
+            card,
+        },
+        event => event,
+    }
+}

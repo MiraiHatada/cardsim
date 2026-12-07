@@ -1,0 +1,25 @@
+# requirements of a Non I/O crate
+disallowed-types = [
+    { path = "std::fs::File", reason = "the agent does no file I/O; the shell owns files" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::read_to_string", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::write", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::create_dir", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::create_dir_all", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::remove_file", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::remove_dir", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::remove_dir_all", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::copy", reason = "the agent does no file I/O; the shell owns files" },
+    { path = "std::fs::rename", reason = "the agent does no file I/O; the shell owns files" },
+]
+
+disallowed-macros = [
+    { path = "std::println", reason = "the agent writes no output; the shell owns the console" },
+    { path = "std::eprintln", reason = "the agent writes no output; the shell owns the console" },
+    { path = "std::print", reason = "the agent writes no output; the shell owns the console" },
+    { path = "std::eprint", reason = "the agent writes no output; the shell owns the console" },
+    { path = "std::dbg", reason = "the agent writes no output; the shell owns the console" },
+]

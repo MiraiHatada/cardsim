@@ -1,0 +1,148 @@
+//! 画面に渡す盤面・履歴・操作の情報。
+//!
+//! ビューアは渡されたデータを描画して操作された場所やボタンを返す。
+//! このクレートが提供する型は次のとおり。
+//!
+//! | 型                | 役割                                         |
+//! | ----------------- | -------------------------------------------- |
+//! | [`Session`]       | 対局の履歴・再生位置・記録の作成             |
+//! | [`BoardView`]     | 盤面に表示するカード・数値・画像のキー       |
+//! | [`Interaction`]   | 操作に対応する合法手と強調箇所               |
+//! | [`TimelineView`]  | 履歴のログと選択した手の `think` 候補        |
+//! | [`MomentView`]    | 1手の中の経過の出来事と直後の盤面            |
+//! | [`RecordLibrary`] | 保存した対局記録の見出し一覧                 |
+//! | [`Cards`]         | カードデータの保持と表示・操作用の情報の構築 |
+//! | [`Opponent`]      | 人間と対局するCPU                            |
+//! | [`Labels`]        | 画面に出す固定の文言とその言語               |
+//! | [`Settings`]      | 画面の設定（[`Theme`] と [`Locale`]）とデータのルートの読み書き |
+//! | [`DataDirs`]      | 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`） |
+//! | [`UserStore`]     | 利用者のDB（`cardsim-store` の型を出し直す。デッキと記録の表） |
+//! | [`EyePort`]       | 目を起こし、握手を確かめ、読んだ1件を渡し、止める |
+//! | [`Job`]           | 子のプロセスを、閉じたら止まる箱に入れる |
+//!
+//! `cardsim-app` はGUIフレームワークに依存しない。
+//! 画像のキャッシュ・ズーム・ホバーなどの表示状態はGUIが管理する。
+//!
+//! ```no_run
+//! # use std::path::Path;
+//! # use cardsim_app::{Cards, Session};
+//! # fn demo(cards: &Cards, setup: cardsim_app::GameSetup, record: &cardsim_kamo::Record) {
+//! let mut session = Session::start(cards, setup).expect("a new game");
+//! let _ = session.open(cards, record, "example.kamo");
+//! let _ = session.goto_latest();
+//! # }
+//! ```
+
+mod board;
+mod cards;
+mod deck;
+mod eye;
+mod interaction;
+pub mod labels;
+mod library;
+mod moments;
+mod notice;
+mod opponent;
+mod rehash;
+mod session;
+mod settings;
+mod theme;
+mod timeline;
+
+pub use board::{
+    BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestView, ExtraPp, FaithView,
+    HandCardView, HandStats, HandView, ListedCardView, PhaseView, PlayedCardView, SeatView,
+    Visibility,
+};
+pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError};
+pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
+pub use deck::{
+    deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
+};
+pub use eye::{Eye, EyeConfig, EyeError, EyePort, EyeUpdate, Job, StopReason};
+pub use interaction::{ActionEntry, Button, Interaction, ModeOption, ModePrompt, Place, Zone};
+pub use labels::{CARD_BACK, Labels, StatRow};
+pub use library::{
+    Imported, RecordLibrary, RecordPlayer, RecordSummary, export_record, import_kamo,
+};
+pub use moments::{MomentEvent, MomentView};
+pub use notice::{DeckRejection, Notice, RecordProblem};
+pub use opponent::{AgentKind, AgentMove, AgentTurn, Opponent};
+pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
+pub use session::{
+    CandidateRecord, GameSetup, RecordError, Resume, Session, Step, ThinkRecord, think_record,
+};
+pub use settings::Settings;
+pub use theme::Theme;
+pub use timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry, TimelineView};
+
+// 記録とデッキのファイルの読み書きと、記録のファイル名に使う時刻（`cardsim-files`）。
+// 画面はこの crate だけを読み、定義の crate を直に読まない。
+pub use cardsim_files::{
+    RecordFileError, deck_display_name, file_stamp, list_decks, load_deck, read_file, replace_file,
+    write_file,
+};
+
+// 目とappの1行の契約（`cardsim-nerve`）。画面はこの crate だけを読み、契約の crate を直に読まない。
+// `EyePort`・`Eye`・`EyeUpdate` の公開の型に現れるものを含め、契約の型と版の定数を出し直す。
+pub use cardsim_nerve::{
+    AbilityBadge, Artifact, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision,
+    Envelope, ErrorMessage, Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, LineError,
+    PROTOCOL_VERSION, Reading, Scene, SessionMode, Side, Status, TurnButton,
+};
+
+// 利用者のデータディレクトリのAPI（`cardsim-files`）と、画面の言語（`cardsim-locale`）・取得物の言語（`cardsim-data`）。
+// 画面はこの crate だけを読み、定義の crate を直に読まない。
+pub use cardsim_data::DataLang;
+pub use cardsim_files::DataDirs;
+pub use cardsim_locale::{Locale, SeatName};
+
+// 利用者のDB（SQLite）。定義は `cardsim-store` にあり、画面はこの crate を通して使う。
+pub use cardsim_store::{
+    DeckId, GuessId, RecordEntry, RecordId, RecordSeat, StoredDeck, StoredGuess, StoredRecord,
+    UserStore,
+};
+
+// 画面が対局を始めるのに要る記録の見出しの型（席を誰がプレイするか、デッキ名とクラス）。
+// 画面が `cardsim-record` に依存せずに始められるように。
+pub use cardsim_record::{AgentRecord, DeckRecord, PlayerRecord};
+
+// 対局の前に持ち込む値（弾・環境・形式・禁止と制限の一覧の連番・組んだデッキ）。
+// 画面はこの crate だけを読み、定義の crate を直に読まない。
+pub use cardsim_core::CardSet;
+pub use cardsim_loadout::{DeckList, Environment, Format, FormatKind, FormatWord, LimitId};
+
+// デッキの検査と、デッキから決まる遊ぶ形式（`cardsim-deckcheck`）。
+// 画面はこの crate だけを読み、定義の crate を直に読まない。
+pub use cardsim_deckcheck::{
+    CardDefinitionError, DECK_SIZE, DeckProblem, FormatWordMismatch, MAX_COPIES,
+    card_definition_ids, check_deck, check_deck_in, choose_format, play_format_of,
+    unscripted_cards,
+};
+
+// 取得したデータとカードIDテーブルの食い違い（`cardsim-drift`）。
+// 画面はこの crate だけを読み、定義の crate を直に読まない。
+pub use cardsim_drift::{
+    CardDrift, CardField, DataDrift, DriftAnswer, DriftDirection, FieldDrift, FieldValue,
+    PrintingDifference, PrintingDrift, TextDrift, data_drift,
+};
+
+// 画面が使う最新の形式だけを出し直す。ほかの版の問いは `cardsim-cards` を直に読む。
+pub use cardsim_cards::newest_format;
+
+// デッキのファイルの型と、その書き手・読み手。記録の区画と同じ型を使う。
+pub use cardsim_kamo::{
+    Annotated, Annotations, CardEntry, DeckBody, DeckFile, Generated, SeatClass, class_name,
+    parse_deck, write_deck,
+};
+
+// 上のビューが持つ core の型。画面はこのクレートだけに依存し、`Game` に触れない。
+pub use cardsim_core::{
+    Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, Keywords, Outcome, Seat,
+};
+
+// 記録の種類（再現できる記録と観測の記録）。記録の文法の型なので、記録の側から再エクスポートする。
+pub use cardsim_kamo::RecordKind;
+
+// マリガンの交換の欄の長さ。画面が `cardsim-core` に依存せずに欄の型を書けるように。
+pub use cardsim_core::state::OPENING_HAND;

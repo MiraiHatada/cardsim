@@ -1,0 +1,49 @@
+//! Shadowverse: Worlds Beyond のシミュレーターの純粋なゲームロジック。
+//!
+//! 不変条件はこの crate の `README.md` が持つ。
+//!
+//! 守り方：`#![no_std]` で標準ライブラリのI/Oと時刻を使えなくし、乱数は種つきの [`Rng`] を [`Game`] が持つ。
+//! カードの定義は [`CardDb`] からの借用参照で受け、[`Game`] の本体に入れないことで `Clone` を安く保つ。
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod action;
+pub mod card;
+pub mod deck;
+pub mod effect;
+pub mod hash;
+pub mod moments;
+mod random;
+mod resolve;
+pub mod rng;
+mod rules;
+pub mod state;
+pub mod trace;
+mod unordered;
+
+pub use action::{ACTION_SPACE, Action, ActionError, Target};
+pub use card::{
+    CardCode, CardDb, CardDef, CardForm, CardId, CardKind, CardSet, CardSetSlot, Class, Keywords,
+    PrintedKind, Rarity, SigilKind, Tribes,
+};
+pub use deck::Deck;
+pub use effect::{
+    Ability, AbilityHome, AllyFilter, CardFilter, ChoiceFilter, ChoiceSpec, Cond, DeckBanish,
+    Effect, EvolveKind, FusionFilter, OptionReveal, Trigger, Value,
+};
+pub use moments::{AttackTarget, Moment, ViewEvent};
+pub use random::RandomValue;
+pub use rng::Rng;
+pub use rules::{EVOLVE_TURN, SUPER_EVOLVE_TURN};
+pub use state::{
+    Activation, BoardLoss, Crest, DuplicateInstanceId, Evolution, Faith, Game, GameParts,
+    HandOrigin, Held, InstanceId, LeaderArea, MutationResult, Outcome, Pending, Phase, Pick,
+    Player, ReserveCard, ReserveMutation, ReserveState, ReserveZone, Seat, SetupError, Slot, Unit,
+};
+pub use trace::{
+    EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker, PublicPlay,
+    RandomClass, SeatSet, Selector, Trace,
+};
+pub use unordered::{UnordMap, UnordSet};

@@ -1,0 +1,300 @@
+// Rust の字句。コメント・文字列・その他の字句を、位置と行つきで返す。
+//
+// `gui-layers` はコメントと `#[cfg(test)]` の項目を空白にするために使い、`refs` と `data-tests` はコメント・文字列と印の範囲を読むために使う。
+// 位置は文字（コードポイント）の添え字。1行単位の正規表現では、複数行の文字列やコメントの中の `{` を区別できない。
+/** 字句の種類。 */
+export type Kind = "comment" | "string" | "code";
+
+/** 字句1つ。文字列は引用符を含む。 */
+export interface Lexeme {
+  readonly kind: Kind;
+  readonly text: string;
+  /** 始まりの行（1から）。 */
+  readonly line: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Rust の `char::is_alphanumeric` と同じ文字（Alphabetic か Numeric）。 */
+const ALPHANUMERIC = /^[\p{Alphabetic}\p{N}]$/u;
+/** Rust の `char::is_numeric` と同じ文字（Numeric）。 */
+const NUMERIC = /^\p{N}$/u;
+
+/** 字句に分ける。閉じない文字列・コメントはエラー。 */
+export function lex(source: string): readonly Lexeme[] {
+  const chars = Array.from(source);
+  const n = chars.length;
+  const newlines: number[] = [];
+  for (let index = 0; index < n; index += 1) {
+    if (chars[index] === "\n") {
+      newlines.push(index);
+    }
+  }
+  const lineOf = (index: number): number => partitionPoint(newlines, (line) => line < index) + 1;
+  const out: Lexeme[] = [];
+  let i = 0;
+  while (i < n) {
+    const c = chars[i] ?? "";
+    const start = i;
+    if (isWhitespace(c)) {
+      i += 1;
+      continue;
+    }
+    if (startsWith(chars, i, ["/", "/"])) {
+      i = findFrom(chars, i, "\n") ?? n;
+      out.push(lexeme("comment", chars, start, i, lineOf(start)));
+      continue;
+    }
+    if (startsWith(chars, i, ["/", "*"])) {
+      let depth = 1;
+      i += 2;
+      while (depth > 0) {
+        if (i >= n) {
+          throw new Error("unterminated block comment");
+        }
+        if (startsWith(chars, i, ["/", "*"])) {
+          depth += 1;
+          i += 2;
+        } else if (startsWith(chars, i, ["*", "/"])) {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      out.push(lexeme("comment", chars, start, i, lineOf(start)));
+      continue;
+    }
+    const rawEnd = rawStringEnd(chars, i);
+    if (rawEnd !== undefined) {
+      out.push(lexeme("string", chars, start, rawEnd, lineOf(start)));
+      i = rawEnd;
+      continue;
+    }
+    if (c === '"' || ((c === "b" || c === "c") && chars[i + 1] === '"')) {
+      let j = i + (c === '"' ? 1 : 2);
+      for (;;) {
+        if (j >= n) {
+          throw new Error("unterminated string");
+        }
+        if (chars[j] === "\\") {
+          j += 2;
+        } else if (chars[j] === '"') {
+          break;
+        } else {
+          j += 1;
+        }
+      }
+      out.push(lexeme("string", chars, start, j + 1, lineOf(start)));
+      i = j + 1;
+      continue;
+    }
+    let end = i + 1;
+    if (c === "'" || (c === "b" && chars[i + 1] === "'")) {
+      const j = i + (c === "'" ? 1 : 2);
+      if (j < n && chars[j] === "\\") {
+        const stop = findFrom(chars, j + 2, "'") ?? n;
+        end = Math.min(stop + 1, n);
+      } else if (j + 1 < n && chars[j + 1] === "'") {
+        end = j + 2;
+      } else {
+        // ライフタイムかラベル。`'` を1字句として残し、続く名前は次の字句。
+        end = j;
+      }
+    } else if (isAlphanumeric(c) || c === "_") {
+      let j = i + 1;
+      while (j < n && (isAlphanumeric(chars[j] ?? "") || chars[j] === "_")) {
+        j += 1;
+      }
+      // 数の小数点（`1.5`）は続けるが、範囲（`0..5`）とメソッド（`1.max`）は切る。
+      if (isNumeric(c)) {
+        while (j + 1 < n && chars[j] === "." && isNumeric(chars[j + 1] ?? "")) {
+          j += 2;
+          while (j < n && (isAlphanumeric(chars[j] ?? "") || chars[j] === "_")) {
+            j += 1;
+          }
+        }
+      }
+      end = j;
+    }
+    out.push(lexeme("code", chars, start, end, lineOf(start)));
+    i = end;
+  }
+  return out;
+}
+
+/** `#[cfg(test)]` の付いた項目（`mod tests { … }` など）だけを空白にする。行の番号は変えない。 */
+export function blankTestItems(source: string): string {
+  const chars = Array.from(source);
+  const tokens = lex(source).filter(
+    (token) =>
+      token.kind === "code" && (token.text === "{" || token.text === "}" || token.text === ";"),
+  );
+  const starts = lineStarts(chars);
+  const out = [...chars];
+  let line = 0;
+  while (line < starts.length) {
+    const start = starts[line] ?? 0;
+    const end = starts[line + 1] ?? chars.length;
+    const text = chars.slice(start, end).join("");
+    const trimmed = text.trimStart();
+    if (!trimmed.startsWith("#[cfg(test)]")) {
+      line += 1;
+      continue;
+    }
+    const attribute = start + (Array.from(text).length - Array.from(trimmed).length);
+    const opener = tokens.find(
+      (token) => token.start >= attribute && (token.text === "{" || token.text === ";"),
+    );
+    if (opener === undefined) {
+      blankRange(out, start, chars.length);
+      break;
+    }
+    if (opener.text === "{") {
+      let depth = 0;
+      let close: number | undefined;
+      for (const token of tokens) {
+        if (token.start < opener.start) {
+          continue;
+        }
+        if (token.text === "{") {
+          depth += 1;
+        } else if (token.text === "}") {
+          depth -= 1;
+          if (depth === 0) {
+            close = token.end;
+            break;
+          }
+        }
+      }
+      if (close === undefined) {
+        blankRange(out, start, chars.length);
+        break;
+      }
+      blankRange(out, start, close);
+      line = partitionPoint(starts, (lineStart) => lineStart <= close);
+    } else {
+      blankRange(out, start, opener.end);
+      line = partitionPoint(starts, (lineStart) => lineStart <= opener.end);
+    }
+  }
+  return out.join("");
+}
+
+/** 行の始まりの位置（文字の添え字）。 */
+export function lineStarts(chars: readonly string[]): readonly number[] {
+  const starts = [0];
+  for (let index = 0; index < chars.length; index += 1) {
+    if (chars[index] === "\n") {
+      starts.push(index + 1);
+    }
+  }
+  return starts;
+}
+
+/** `predicate` が成り立つ先頭の並びの長さ（二分探索）。 */
+export function partitionPoint(
+  values: readonly number[],
+  predicate: (value: number) => boolean,
+): number {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (predicate(values[middle] ?? 0)) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+function lexeme(
+  kind: Kind,
+  chars: readonly string[],
+  start: number,
+  end: number,
+  line: number,
+): Lexeme {
+  return { kind, text: chars.slice(start, end).join(""), line, start, end };
+}
+
+function blankRange(chars: string[], start: number, end: number): void {
+  for (let index = start; index < end; index += 1) {
+    if (chars[index] !== "\n") {
+      chars[index] = " ";
+    }
+  }
+}
+
+/** `i` から始まる生文字列の終わりの次の位置。生文字列でなければ `undefined`。 */
+function rawStringEnd(chars: readonly string[], i: number): number | undefined {
+  const n = chars.length;
+  let k = i;
+  if (k < n && (chars[k] === "b" || chars[k] === "c")) {
+    k += 1;
+  }
+  if (k >= n || chars[k] !== "r") {
+    return undefined;
+  }
+  k += 1;
+  let hashes = 0;
+  while (k < n && chars[k] === "#") {
+    hashes += 1;
+    k += 1;
+  }
+  if (k >= n || chars[k] !== '"') {
+    return undefined;
+  }
+  const terminator = ['"', ...Array.from({ length: hashes }, () => "#")];
+  const position = findPattern(chars, k + 1, terminator);
+  if (position === undefined) {
+    throw new Error("unterminated raw string");
+  }
+  return position + terminator.length;
+}
+
+function startsWith(chars: readonly string[], i: number, pattern: readonly string[]): boolean {
+  if (chars.length < i + pattern.length) {
+    return false;
+  }
+  return pattern.every((char, offset) => chars[i + offset] === char);
+}
+
+function findFrom(chars: readonly string[], from: number, needle: string): number | undefined {
+  for (let index = from; index < chars.length; index += 1) {
+    if (chars[index] === needle) {
+      return index;
+    }
+  }
+  return undefined;
+}
+
+function findPattern(
+  chars: readonly string[],
+  from: number,
+  pattern: readonly string[],
+): number | undefined {
+  if (chars.length < pattern.length) {
+    return undefined;
+  }
+  for (let index = from; index <= chars.length - pattern.length; index += 1) {
+    if (pattern.every((char, offset) => chars[index + offset] === char)) {
+      return index;
+    }
+  }
+  return undefined;
+}
+
+function isWhitespace(char: string): boolean {
+  return /^\s$/u.test(char);
+}
+
+function isAlphanumeric(char: string): boolean {
+  return ALPHANUMERIC.test(char);
+}
+
+function isNumeric(char: string): boolean {
+  return NUMERIC.test(char);
+}

@@ -1,0 +1,1143 @@
+//! ランダム [rule:random.distinct] ほか。
+
+mod primitives {
+    use crate::cards::primitives::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{Effect, Keywords, Seat};
+
+    #[test]
+    fn random_damage_hits_distinct_followers_including_aura() {
+        let db = spell_db(
+            Effect::Damage(Target::RandomEnemyFollowers(2), 1.into()),
+            None,
+        );
+        let mut hits_on_aura = 0;
+        for seed in 0..40 {
+            let mut g = setup(&db, seed);
+            enemy(
+                &mut g,
+                &[
+                    (500, 2, 5, Keywords::NONE),
+                    (501, 2, 5, Keywords::AURA),
+                    (502, 2, 5, Keywords::AMBUSH),
+                ],
+            );
+            cast(&mut g, &db);
+            let board = &g.player(Seat::Second).board;
+            let damaged: Vec<_> = board.iter().filter(|u| u.life == 4).collect();
+            assert_eq!(damaged.len(), 2, "two distinct targets (seed {seed})");
+            assert!(board.iter().all(|u| u.life >= 4));
+            hits_on_aura += usize::from(board[1].life == 4);
+        }
+        assert!(
+            hits_on_aura > 0,
+            "aura does not protect from random effects"
+        );
+    }
+
+    #[test]
+    fn random_damage_with_fewer_targets_hits_what_exists() {
+        let db = spell_db(
+            Effect::Damage(Target::RandomEnemyFollowers(3), 2.into()),
+            None,
+        );
+        let mut g = setup(&db, 1);
+        enemy(&mut g, &[(500, 2, 5, Keywords::NONE)]);
+        cast(&mut g, &db);
+        assert_eq!(g.player(Seat::Second).board[0].life, 3);
+    }
+
+    #[test]
+    fn repeat_rerolls_random_targets_after_deaths() {
+        // 体力3のフォロワー2体に「3ダメージをランダムな1枚へ」を2回：1体目は2回目の対象を選ぶ前に死ぬので、いつも両方が死ぬ [rule:random.repeat-redraw]。
+        let db = spell_db(
+            Effect::Repeat(
+                2,
+                Box::new(Effect::Damage(Target::RandomEnemyFollowers(1), 3.into())),
+            ),
+            None,
+        );
+        for seed in 0..20 {
+            let mut g = setup(&db, seed);
+            enemy(
+                &mut g,
+                &[(500, 2, 3, Keywords::NONE), (501, 2, 3, Keywords::NONE)],
+            );
+            cast(&mut g, &db);
+            assert!(g.player(Seat::Second).board.is_empty(), "seed {seed}");
+        }
+    }
+}
+
+mod target_ranges {
+    use crate::cards::target_ranges::*;
+    use cardsim_core::action::Target as ActionTarget;
+
+    use cardsim_core::{Action, Seat};
+
+    // ----- 交戦していないフォロワーをランダムに1枚 ---------------------
+
+    #[test]
+    fn the_random_pick_leaves_out_the_engaged_follower() {
+        let db = target_ranges_db();
+        let mut g = start(&db, &[1, 2, 3, 4]);
+        my_unit(&mut g, 50, AGNES, 3, 4);
+        my_amulet(&mut g, 51);
+        my_amulet(&mut g, 52);
+        enemy_unit(&mut g, 60, 2, 1, 1); // 交戦相手
+        enemy_unit(&mut g, 61, 2, 1, 1); // 交戦相手でない（61が選ばれる）
+        // 【攻撃時】は交戦の前に働く。交戦相手は候補に無いので、残りの1枚が破壊される。
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: ActionTarget::Follower(0),
+            },
+        )
+        .expect("attack");
+        let opp = g.player(Seat::Second);
+        assert_eq!(
+            opp.board.len(),
+            0,
+            "one destroyed by the ability, one by the clash"
+        );
+        let me = g.player(Seat::First);
+        assert_eq!(me.board[0].life, 3, "the 3/4 took 1 damage");
+    }
+
+    #[test]
+    fn the_random_pick_needs_two_amulet() {
+        let db = target_ranges_db();
+        let mut g = start(&db, &[1, 2, 3, 4]);
+        my_unit(&mut g, 50, AGNES, 3, 4);
+        my_amulet(&mut g, 51); // アミュレットは1枚だけ
+        enemy_unit(&mut g, 60, 2, 1, 1);
+        enemy_unit(&mut g, 61, 2, 2, 2);
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: ActionTarget::Follower(0),
+            },
+        )
+        .expect("attack");
+        let opp = g.player(Seat::Second);
+        assert_eq!(
+            opp.board.len(),
+            1,
+            "the ability does nothing (only the engaged follower dies)"
+        );
+        assert_eq!(opp.board[0].id, test_id(61));
+    }
+}
+
+mod values {
+    use crate::cards::primitives::*;
+
+    use cardsim_core::effect::{FaithDef, FaithGain, RandomDamagePool};
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, Effect, Game, OptionReveal,
+        RandomValue, ReserveState, Seat, Trigger,
+    };
+
+    /// 記録に積まれた乱数の値。
+    fn random_values(game: &Game) -> Vec<RandomValue> {
+        game.trace()
+            .expect("the game is sealed")
+            .events()
+            .filter_map(|event| match event {
+                cardsim_core::Event::Random { value, .. } => Some(value.truth.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 既定から `change` だけを変えた状態の値。
+    fn state(change: impl FnOnce(&mut cardsim_core::ReserveState)) -> Option<Box<ReserveState>> {
+        let mut state = ReserveState::default();
+        change(&mut state);
+        Some(Box::new(state))
+    }
+
+    #[test]
+    fn a_summon_from_the_deck_is_not_a_draw() {
+        let db = spell_db(
+            Effect::SummonFromDeck {
+                filter: CardFilter::ANY,
+                count: 1,
+                distinct: false,
+            },
+            None,
+        );
+        let mut game = castable(&db, &[1, 2, 3], 21);
+        let start = game.trace().expect("the game is sealed").len();
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("the summon resolves");
+        let draws: Vec<bool> = game
+            .trace()
+            .expect("the game is sealed")
+            .events()
+            .skip(start)
+            .filter_map(|event| match event {
+                cardsim_core::Event::Random { drew, .. } => Some(*drew),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(draws, vec![false], "a summon from the deck is not a draw");
+    }
+
+    /// `action` を働かせたときに積まれた値を、その前の盤面に与え直して同じ盤面になることを確かめる。
+    fn replay_with_values(
+        before: &Game,
+        db: &CardDb,
+        action: Action,
+        seed: u64,
+    ) -> (Vec<RandomValue>, Game) {
+        let start = random_values(before).len();
+        let mut actual = before.clone();
+        actual.step(db, action).expect("the action succeeds");
+        let values: Vec<RandomValue> = random_values(&actual)[start..].to_vec();
+        let mut replay = before.clone();
+        replay.give_values(values.clone());
+        replay
+            .step(db, action)
+            .expect("the given values replay the action");
+        assert_eq!(
+            replay.state_hash(),
+            actual.state_hash(),
+            "seed {seed}: the values replay the board"
+        );
+        assert_eq!(random_values(&replay), random_values(&actual));
+        (values, actual)
+    }
+
+    /// 先攻がスペル1枚を持ち、山札を差し替えた盤面。
+    fn castable(db: &CardDb, cards: &[u32], seed: u64) -> Game {
+        castable_spell(db, SPELL, cards, seed)
+    }
+
+    /// `castable` の手札のスペルを `spell` に替えた盤面。
+    fn castable_spell(db: &CardDb, spell: u32, cards: &[u32], seed: u64) -> Game {
+        let mut game = build_game(db, [deck(1, 30), deck(1, 30)], seed);
+        set_deck(&mut game, Seat::First, cards);
+        let me = player_mut(&mut game, Seat::First);
+        me.hand = vec![make_hand_card(900, spell)];
+        me.max_pp = 5;
+        me.pp = 5;
+        game
+    }
+
+    #[test]
+    fn a_draw_emits_the_card_it_took_and_its_state() {
+        let db = spell_db(Effect::Draw(2.into()), None);
+        let mut game = castable(&db, &[1, 2, 3, 4], 1);
+        // 同じカードIDで状態の違う2枚と、別のカード1枚を山札に置く。
+        let plain = deck_card(&mut game, 1);
+        let mut changed = deck_card(&mut game, 1);
+        changed.state.cost_mod = 3;
+        let other = deck_card(&mut game, 2);
+        let plain_id = plain.id;
+        player_mut(&mut game, Seat::First).deck = vec![plain, changed, other].into();
+        // 最初の引きがどちらになるかに頼らないよう、値を与えて引く順を固定する。
+        let first = RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: None,
+        };
+        let second = RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(2),
+            state: None,
+        };
+        game.give_values(vec![first.clone(), second.clone()]);
+        let start = random_values(&game).len();
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("the given values draw the cards");
+        let values = &random_values(&game)[start..];
+        assert_eq!(values.len(), 2, "one value per drawn card");
+        assert_eq!(values, [first, second]);
+        // 印刷されたままの状態の1枚が引かれている。
+        let hand = &game.player(Seat::First).hand;
+        assert!(
+            hand.iter()
+                .any(|card| card.id == plain_id && card.state.cost_mod == 0),
+            "the value with no state draws the plain card"
+        );
+        assert!(
+            hand.iter().any(|card| card.card == CardId::new(2)),
+            "the other card is drawn too"
+        );
+    }
+
+    #[test]
+    fn a_returned_card_with_a_state_emits_its_state() {
+        // 山札のカードの状態を直接変えず、手札から状態を保ったまま戻した1枚を、状態の値で引く。
+        let mut db = spell_db(Effect::Draw(1.into()), None);
+        db.insert(CardDef {
+            id: CardId::new(241),
+            name: "return to deck".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::HandToDeck(0))
+                    .choose(cardsim_core::ChoiceFilter::AllyHandCard, 1),
+            ],
+            ..Default::default()
+        });
+        let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 5);
+        set_deck(&mut game, Seat::First, &[1]);
+        let mut buffed = make_hand_card(902, 1);
+        buffed.state.cost_mod = 1;
+        let me = player_mut(&mut game, Seat::First);
+        me.hand = vec![make_hand_card(900, 241), make_hand_card(901, SPELL), buffed];
+        me.max_pp = 5;
+        me.pp = 5;
+
+        // 手札のカードを、状態を保ったまま山札に戻す [rule:hand-to-deck.keeps]。
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        game.step(&db, Action::Choose(cardsim_core::Pick::Hand(1)))
+            .unwrap();
+        assert_eq!(game.player(Seat::First).deck.len(), 2);
+
+        // 戻した1枚の状態の値で引く。スペルをプレイしたので、手札にあったカードはスペルブーストを1回受けた状態で戻る。
+        let returned = state(|state| {
+            state.cost_mod = 1;
+            state.spellboosts = 1;
+        });
+        let start = random_values(&game).len();
+        game.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: returned,
+        }]);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let values = &random_values(&game)[start..];
+        assert_eq!(values.len(), 1);
+        assert!(
+            matches!(
+                &values[0],
+                RandomValue::DeckCard { state: Some(state), .. }
+                    if state.cost_mod == 1 && state.spellboosts == 1
+            ),
+            "{values:?}"
+        );
+        let hand = &game.player(Seat::First).hand;
+        assert_eq!(hand.len(), 1);
+        assert_eq!(hand[0].card, CardId::new(1));
+        assert_eq!(
+            (hand[0].state.cost_mod, hand[0].state.spellboosts),
+            (1, 1),
+            "the returned card keeps its state"
+        );
+    }
+
+    #[test]
+    fn a_card_state_can_be_given_to_pick_the_card() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 1], 2);
+        let plain = deck_card(&mut game, 1);
+        let mut changed = deck_card(&mut game, 1);
+        changed.state.cost_mod = 3;
+        let (plain_id, changed_id) = (plain.id, changed.id);
+        player_mut(&mut game, Seat::First).deck = vec![plain, changed].into();
+        let mut first = game.clone();
+        first.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: None,
+        }]);
+        first.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(first.player(Seat::First).hand[0].id, plain_id);
+        let mut second = game.clone();
+        second.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: state(|state| state.cost_mod = 3),
+        }]);
+        second.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(second.player(Seat::First).hand[0].id, changed_id);
+    }
+
+    #[test]
+    fn the_same_state_has_no_state() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 1], 3);
+        let one = deck_card(&mut game, 1);
+        let two = deck_card(&mut game, 1);
+        player_mut(&mut game, Seat::First).deck = vec![one, two].into();
+        let mut replay = game.clone();
+        replay.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: None,
+        }]);
+        replay.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(replay.player(Seat::First).hand.len(), 1);
+        assert!(
+            random_values(&replay)
+                .last()
+                .is_some_and(|value| matches!(value, RandomValue::DeckCard { state: None, .. }))
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_candidate_fails_and_keeps_the_board() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let game = castable(&db, &[1, 2, 3], 4);
+        let before = game.state_hash();
+        for value in [
+            // 山札に無いカード。
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(4),
+                state: None,
+            },
+            // 山札にあるが、状態の合う候補が無いカード。
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(1),
+                state: state(|state| state.cost_mod = 9),
+            },
+            // 種類の違う値。
+            RandomValue::HandCard {
+                seat: Seat::First,
+                position: 1,
+                card: CardId::new(1),
+            },
+            // 席の違う値。
+            RandomValue::DeckCard {
+                seat: Seat::Second,
+                card: CardId::new(1),
+                state: None,
+            },
+        ] {
+            let mut game = game.clone();
+            game.give_values(vec![value]);
+            assert_eq!(
+                game.step(&db, Action::Play { hand: 0 }),
+                Err(cardsim_core::ActionError::RandomValue)
+            );
+            assert_eq!(game.state_hash(), before, "the board does not change");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_extra_value_fails_and_keeps_the_board() {
+        let db = spell_db(Effect::Draw(2.into()), None);
+        let game = castable(&db, &[1, 2, 3], 5);
+        let before = game.state_hash();
+        // 値1つで2枚引こうとする。
+        let mut missing = game.clone();
+        missing.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: None,
+        }]);
+        assert_eq!(
+            missing.step(&db, Action::Play { hand: 0 }),
+            Err(cardsim_core::ActionError::RandomValue)
+        );
+        assert_eq!(missing.state_hash(), before);
+        // 1枚しか引かない指し手に2つの値を与える。
+        let db1 = spell_db(Effect::Draw(1.into()), None);
+        let mut game1 = castable(&db1, &[1, 2, 3], 6);
+        let before1 = game1.state_hash();
+        game1.give_values(vec![
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(1),
+                state: None,
+            },
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(2),
+                state: None,
+            },
+        ]);
+        assert_eq!(
+            game1.step(&db1, Action::Play { hand: 0 }),
+            Err(cardsim_core::ActionError::RandomValue)
+        );
+        assert_eq!(game1.state_hash(), before1);
+    }
+
+    #[test]
+    fn a_pick_with_one_candidate_still_emits_a_value_and_stops_at_the_end() {
+        // (card:10404110) と同じ形：相手のフォロワーかリーダーにランダムにダメージを5回。
+        // 途中で候補が1つになっても5回ぶん値が出る。
+        let db = spell_db(
+            Effect::Repeat(
+                5,
+                Box::new(Effect::DamageRandom {
+                    pool: RandomDamagePool::EnemyFollowersAndLeader,
+                    amount: 1,
+                }),
+            ),
+            None,
+        );
+        let mut game = castable(&db, &[1, 2, 3], 7);
+        enemy(&mut game, &[(500, 2, 5, cardsim_core::Keywords::NONE)]);
+        let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 7);
+        assert_eq!(values.len(), 5, "one value for each of the five hits");
+        assert!(
+            game.player(Seat::Second).life < 20,
+            "some damage reached the leader"
+        );
+        // 途中でフォロワーが死んで候補がリーダーだけになっても、残りの回の値は出る。
+        let mut dying = castable(&db, &[1, 2, 3], 9);
+        enemy(&mut dying, &[(501, 2, 1, cardsim_core::Keywords::NONE)]);
+        let start = random_values(&dying).len();
+        let unit = RandomValue::Unit {
+            seat: Seat::Second,
+            position: 0,
+            card: CardId::new(2),
+        };
+        dying.give_values(vec![
+            unit,
+            RandomValue::Leader(Seat::Second),
+            RandomValue::Leader(Seat::Second),
+            RandomValue::Leader(Seat::Second),
+            RandomValue::Leader(Seat::Second),
+        ]);
+        dying
+            .step(&db, Action::Play { hand: 0 })
+            .expect("the values replay the five hits");
+        let values = &random_values(&dying)[start..];
+        assert_eq!(values.len(), 5, "one value for each of the five hits");
+        assert!(
+            dying.player(Seat::Second).board.is_empty(),
+            "the follower dies on the first hit"
+        );
+        assert_eq!(
+            dying.player(Seat::Second).life,
+            16,
+            "the remaining four hits reach the leader"
+        );
+        // リーダーの体力が途中で0になれば、そこで値が止まる [rule:zones.leader-zero]。
+        // 手で数えると、体力2のリーダーへの1ダメージが2回で、残りの3回ぶんの値は出ない。
+        let mut lethal = castable(&db, &[1, 2, 3], 8);
+        player_mut(&mut lethal, Seat::Second).life = 2;
+        let (values, game) = replay_with_values(&lethal, &db, Action::Play { hand: 0 }, 8);
+        assert_eq!(values.len(), 2, "the values stop at the end");
+        assert!(
+            values
+                .iter()
+                .all(|value| matches!(value, RandomValue::Leader(Seat::Second))),
+            "the two values are the leader's damage: {values:?}"
+        );
+        assert!(game.is_over());
+    }
+
+    #[test]
+    fn a_hand_pick_emits_its_position() {
+        let db = spell_db(Effect::RandomHandToDeck(2), None);
+        let mut game = castable(&db, &[1, 2, 3], 9);
+        player_mut(&mut game, Seat::First).hand = vec![
+            make_hand_card(900, SPELL),
+            make_hand_card(901, 1),
+            make_hand_card(902, 2),
+            make_hand_card(903, 3),
+        ];
+        let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 9);
+        assert_eq!(values.len(), 2, "one value per returned card");
+        for value in &values {
+            match value {
+                RandomValue::HandCard { seat, position, .. } => {
+                    assert_eq!(*seat, Seat::First);
+                    assert!((0..=2).contains(position), "{position}");
+                }
+                other => panic!("not a hand card: {other:?}"),
+            }
+        }
+        assert_eq!(game.player(Seat::First).hand.len(), 1);
+    }
+
+    #[test]
+    fn a_card_kind_pick_emits_the_card() {
+        let db = spell_db(Effect::Reanimate(2), None);
+        let mut game = castable(&db, &[1, 2, 3], 10);
+        player_mut(&mut game, Seat::First).destroyed_followers =
+            vec![CardId::new(1), CardId::new(2)];
+        let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 10);
+        assert_eq!(values.len(), 1);
+        assert!(
+            matches!(values[0], RandomValue::Card(card) if card == CardId::new(1) || card == CardId::new(2))
+        );
+        assert_eq!(game.player(Seat::First).board.len(), 1);
+    }
+
+    #[test]
+    fn a_transform_to_an_enemy_deck_copy_emits_a_card_kind() {
+        // 山札の中から種類だけを選ぶ変身。値は DeckCard ではなく Card。
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(240),
+            name: "transform into an enemy deck copy".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::TransformChosenToEnemyDeckCopy(0))
+                    .choose(cardsim_core::ChoiceFilter::AllyHandCard, 1),
+            ],
+            ..Default::default()
+        });
+        let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 3);
+        set_deck(&mut game, Seat::Second, &[1, 2]);
+        let me = player_mut(&mut game, Seat::First);
+        me.hand = vec![make_hand_card(900, 240), make_hand_card(901, 1)];
+        me.max_pp = 5;
+        me.pp = 5;
+
+        let (none, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 3);
+        assert!(none.is_empty(), "the play only starts the choice");
+        let mut wrong = game.clone();
+        wrong.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::Second,
+            card: CardId::new(1),
+            state: None,
+        }]);
+        assert_eq!(
+            wrong.step(&db, Action::Choose(cardsim_core::Pick::Hand(0))),
+            Err(cardsim_core::ActionError::RandomValue),
+            "the effect takes a card kind, not a deck card"
+        );
+        let (values, game) =
+            replay_with_values(&game, &db, Action::Choose(cardsim_core::Pick::Hand(0)), 3);
+        assert_eq!(values.len(), 1);
+        let RandomValue::Card(kind) = values[0] else {
+            panic!("a card kind: {:?}", values[0]);
+        };
+        assert!(kind == CardId::new(1) || kind == CardId::new(2));
+        assert_eq!(game.player(Seat::First).hand[0].card, kind);
+    }
+
+    #[test]
+    fn a_choice_emits_its_number() {
+        let db = spell_db(
+            Effect::RandomOptions(
+                OptionReveal::Owner,
+                1,
+                vec![
+                    Effect::Damage(cardsim_core::effect::Target::EnemyLeader, 1.into()),
+                    Effect::Damage(cardsim_core::effect::Target::EnemyLeader, 2.into()),
+                ],
+            ),
+            None,
+        );
+        // 選択肢0は1ダメージ、選択肢1は2ダメージ。値の番号と結果の対応を、番号ごとの期待値で確かめる。
+        let mut seen = [false; 2];
+        for seed in 0..20 {
+            let game = castable(&db, &[1, 2, 3], seed);
+            let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, seed);
+            let [RandomValue::Choice(choice)] = values.as_slice() else {
+                panic!("seed {seed}: expected one choice, got {values:?}");
+            };
+            let choice = usize::from(*choice);
+            let expected_life = match choice {
+                0 => 19,
+                1 => 18,
+                other => panic!("seed {seed}: the choice {other} is out of range"),
+            };
+            assert_eq!(
+                game.player(Seat::Second).life,
+                expected_life,
+                "seed {seed}: choice {choice}"
+            );
+            seen[choice] = true;
+        }
+        assert_eq!(seen, [true, true], "both choices occur");
+    }
+
+    /// 選択肢の結果を誰が知るかはカードで決まり、スクリプトが選ぶ [rule:visible.random-option] [rule:visible.random-option-hidden]。
+    /// 記録の乱数の出来事の区分が、選んだ見え方に従う。
+    #[test]
+    fn option_reveal_decides_who_knows_the_pick() {
+        use cardsim_core::effect::Target;
+        use cardsim_core::{Event, RandomClass, SeatSet};
+
+        fn choice_events(game: &Game) -> Vec<(RandomClass, SeatSet)> {
+            game.trace()
+                .expect("the game is sealed")
+                .events()
+                .filter_map(|event| match event {
+                    Event::Random { class, value, .. }
+                        if matches!(value.truth, RandomValue::Choice(_)) =>
+                    {
+                        Some((*class, value.known_to))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        let options = || {
+            vec![
+                Effect::Damage(Target::EnemyLeader, 1.into()),
+                Effect::Damage(Target::EnemyLeader, 2.into()),
+            ]
+        };
+        let spell = |effect: Effect| {
+            let db = spell_db(effect, None);
+            let mut game = castable(&db, &[1, 2, 3], 7);
+            game.step(&db, Action::Play { hand: 0 })
+                .expect("the spell resolves");
+            choice_events(&game)
+        };
+        // `RandomUnusedOption` には、働いた選択肢を覚える元のカードが要る。フォロワーを場に出して働かせる。
+        let unused = || {
+            let mut db = db();
+            db.insert(CardDef {
+                id: CardId::new(104),
+                name: "unused option follower".to_string(),
+                kind: CardKind::Follower,
+                cost: 1,
+                atk: 1,
+                life: 1,
+                abilities: vec![Ability::new(
+                    Trigger::Fanfare,
+                    Effect::RandomUnusedOption(options()),
+                )],
+                ..Default::default()
+            });
+            let mut game = castable_spell(&db, 104, &[1, 2, 3], 7);
+            game.step(&db, Action::Play { hand: 0 })
+                .expect("the follower resolves");
+            choice_events(&game)
+        };
+
+        assert_eq!(
+            spell(Effect::RandomOptions(OptionReveal::Both, 1, options())),
+            vec![(RandomClass::Public, SeatSet::ALL)],
+            "both players know a visible pick"
+        );
+        assert_eq!(
+            spell(Effect::RandomOptions(OptionReveal::Owner, 1, options())),
+            vec![(RandomClass::Private, SeatSet::of(Seat::First))],
+            "only the owner knows a hidden pick"
+        );
+        assert_eq!(
+            unused(),
+            vec![(RandomClass::Public, SeatSet::ALL)],
+            "the worked option is always visible"
+        );
+    }
+
+    /// `Owner` の選択肢が手札にキーワードを与えた出来事は、持ち主だけが知る [rule:visible.random-option-hidden] [rule:visible.hand-events]。
+    /// `Both` の選択肢は同じ変化でも公開の出来事のまま。
+    #[test]
+    fn option_reveal_decides_whether_hand_changes_are_private_events() {
+        use cardsim_core::effect::Target;
+        use cardsim_core::{Event, Keywords, ReserveMutation};
+
+        fn hand_keyword_events(game: &Game) -> (usize, usize) {
+            let mut private = 0;
+            let mut public = 0;
+            for event in game.trace().expect("the game is sealed").events() {
+                match event {
+                    Event::Private { owner, event }
+                        if matches!(
+                            **event,
+                            Event::Mutate {
+                                op: ReserveMutation::GrantKeywords(_),
+                                ..
+                            }
+                        ) =>
+                    {
+                        assert_eq!(*owner, Seat::First, "the owner knows the change");
+                        private += 1;
+                    }
+                    Event::Mutate {
+                        op: ReserveMutation::GrantKeywords(_),
+                        ..
+                    } => public += 1,
+                    _ => {}
+                }
+            }
+            (private, public)
+        }
+
+        let options = || {
+            vec![
+                Effect::Grant(Target::Added, Keywords::BANE),
+                Effect::Grant(Target::Added, Keywords::WARD),
+            ]
+        };
+        let effect = |reveal| {
+            Effect::Seq(vec![
+                Effect::AddToHand(CardId::new(1), 1.into()),
+                Effect::RandomOptions(reveal, 1, options()),
+            ])
+        };
+
+        let db = spell_db(effect(OptionReveal::Owner), None);
+        let mut owner = castable(&db, &[1, 2, 3], 7);
+        owner
+            .step(&db, Action::Play { hand: 0 })
+            .expect("the spell resolves");
+        assert_eq!(
+            hand_keyword_events(&owner),
+            (1, 0),
+            "the hidden choice's hand change is private"
+        );
+
+        let db = spell_db(effect(OptionReveal::Both), None);
+        let mut both = castable(&db, &[1, 2, 3], 7);
+        both.step(&db, Action::Play { hand: 0 })
+            .expect("the spell resolves");
+        assert_eq!(
+            hand_keyword_events(&both),
+            (0, 1),
+            "a visible choice's hand change is public"
+        );
+    }
+
+    /// 見え方は乱数の値を変えない [arch:random.visibility]。同じ seed と同じ選択肢なら、`Both` と `Owner` は同じ番号を選ぶ。
+    #[test]
+    fn the_reveal_does_not_change_the_chosen_option() {
+        use cardsim_core::effect::Target;
+
+        let options = || {
+            vec![
+                Effect::Damage(Target::EnemyLeader, 1.into()),
+                Effect::Damage(Target::EnemyLeader, 2.into()),
+                Effect::Heal(Target::OwnLeader, 3.into()),
+            ]
+        };
+        let mut db = spell_db(
+            Effect::RandomOptions(OptionReveal::Both, 2, options()),
+            None,
+        );
+        db.insert(CardDef {
+            id: CardId::new(103),
+            name: "owner reveal spell".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::RandomOptions(OptionReveal::Owner, 2, options()),
+            )],
+            ..Default::default()
+        });
+
+        for seed in 0..24 {
+            let mut both = castable_spell(&db, SPELL, &[1, 2, 3], seed);
+            let both_start = random_values(&both).len();
+            both.step(&db, Action::Play { hand: 0 }).expect("both");
+            let mut owner = castable_spell(&db, 103, &[1, 2, 3], seed);
+            let owner_start = random_values(&owner).len();
+            owner.step(&db, Action::Play { hand: 0 }).expect("owner");
+            let both_values = random_values(&both)[both_start..].to_vec();
+            assert_eq!(both_values.len(), 2, "seed {seed}: two picks");
+            assert_eq!(
+                both_values,
+                random_values(&owner)[owner_start..].to_vec(),
+                "seed {seed}: the reveal does not change the values"
+            );
+        }
+    }
+
+    #[test]
+    fn a_faith_split_emits_one_value_for_each_point() {
+        const FAITH_SOURCE: u32 = 220;
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(FAITH_SOURCE),
+            name: "belief test faith source".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            faith: Some(FaithDef {
+                start: 3,
+                gain: FaithGain::AllyEvolved,
+            }),
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(SPELL),
+            name: "split faith".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            faith_link: Some(CardId::new(FAITH_SOURCE)),
+            abilities: vec![Ability::new(Trigger::Spell, Effect::SplitFaith)],
+            ..Default::default()
+        });
+        let mut deck_cards = deck(1, 29);
+        deck_cards.push(CardId::new(FAITH_SOURCE));
+        let mut game = build_game(&db, [deck_cards.clone(), deck_cards], 12);
+        let me = player_mut(&mut game, Seat::First);
+        me.hand = vec![make_hand_card(900, SPELL)];
+        me.max_pp = 5;
+        me.pp = 5;
+        assert_eq!(game.player(Seat::First).leader_area.faiths.len(), 1);
+        let (values, _) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 12);
+        assert_eq!(values.len(), 3, "one value for each faith point");
+        assert!(
+            values
+                .iter()
+                .all(|value| matches!(value, RandomValue::Faith(0..=2)))
+        );
+    }
+
+    #[test]
+    fn a_deck_out_emits_the_card_it_draws() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 13);
+        player_mut(&mut game, Seat::First).deck.clear();
+        let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 13);
+        assert_eq!(
+            values,
+            vec![RandomValue::DeckOut {
+                seat: Seat::First,
+                win: false
+            }]
+        );
+        assert_eq!(
+            game.phase,
+            cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::Second))
+        );
+
+        // 勝利のカードを持つデッキ切れは勝ち。
+        let mut game = castable(&db, &[1, 2, 3], 14);
+        player_mut(&mut game, Seat::First).deck_out_wins = true;
+        player_mut(&mut game, Seat::First).deck.clear();
+        let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 14);
+        assert_eq!(
+            values,
+            vec![RandomValue::DeckOut {
+                seat: Seat::First,
+                win: true
+            }]
+        );
+        assert_eq!(
+            game.phase,
+            cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::First))
+        );
+    }
+
+    #[test]
+    fn identical_cards_replay_to_the_same_instances() {
+        // 山札を同じカードだけにすると、引くカードの値がすべて同じになる。
+        // 値で流し直しても乱数で流した対局と同じ個体を引く（盤面のハッシュが一致する）。
+        let db = db();
+        let decks = [deck(1, 40), deck(1, 40)];
+        let mut actual = Game::new(&db, decks.clone(), 7).expect("valid decks");
+        let opening = random_values(&actual);
+        let mut replay =
+            Game::new_with_values(&db, decks.clone(), opening).expect("the opening values");
+        assert_eq!(
+            replay.state_hash(),
+            actual.state_hash(),
+            "the opening draws the same cards"
+        );
+        assert_eq!(
+            replay.player(Seat::First).hand,
+            actual.player(Seat::First).hand,
+            "the opening draws the same instances"
+        );
+        fn replay_step(actual: &mut Game, replay: &mut Game, db: &CardDb, action: Action) {
+            let start = random_values(actual).len();
+            actual.step(db, action).expect("the action succeeds");
+            let values = random_values(actual)[start..].to_vec();
+            replay.give_values(values);
+            replay
+                .step(db, action)
+                .expect("the values replay the action");
+            assert_eq!(
+                replay.state_hash(),
+                actual.state_hash(),
+                "the draws take the same cards"
+            );
+        }
+        replay_step(&mut actual, &mut replay, &db, Action::Mulligan { swap: 0 });
+        replay_step(&mut actual, &mut replay, &db, Action::Mulligan { swap: 0 });
+        for _ in 0..10 {
+            if actual.is_over() {
+                break;
+            }
+            replay_step(&mut actual, &mut replay, &db, Action::EndTurn);
+        }
+    }
+
+    #[test]
+    fn a_draw_from_identical_cards_takes_the_same_instance_when_replayed() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        for seed in 1..=20 {
+            let game = castable(&db, &[1, 1], seed);
+            replay_with_values(&game, &db, Action::Play { hand: 0 }, seed);
+        }
+    }
+
+    mod dedupe {
+        use super::state;
+        use crate::cards::primitives::SPELL;
+        use crate::common::*;
+
+        use cardsim_core::{
+            Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, RandomValue, Seat, Trigger,
+        };
+
+        /// 同じ名前で別のIDのフォロワー2枚と、スペル。
+        fn db() -> CardDb {
+            let mut db = crate::common::db();
+            for (id, cost) in [(230, 1), (231, 2)] {
+                db.insert(CardDef {
+                    id: CardId::new(id),
+                    name: "dupe test follower".to_string(),
+                    kind: CardKind::Follower,
+                    cost,
+                    atk: 1,
+                    life: 1,
+                    ..Default::default()
+                });
+            }
+            db.insert(CardDef {
+                id: CardId::new(SPELL),
+                name: "dedupe probe".to_string(),
+                kind: CardKind::Spell,
+                cost: 1,
+                abilities: vec![Ability::new(Trigger::Spell, Effect::DedupeDeck)],
+                ..Default::default()
+            });
+            db
+        }
+
+        fn game(seed: u64) -> cardsim_core::Game {
+            let db = db();
+            let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], seed);
+            set_deck(&mut game, Seat::First, &[230, 231]);
+            let me = player_mut(&mut game, Seat::First);
+            me.hand = vec![make_hand_card(900, SPELL)];
+            me.max_pp = 5;
+            me.pp = 5;
+            game
+        }
+
+        #[test]
+        fn the_same_state_keeps_one_without_a_value() {
+            let db = db();
+            let mut game = game(1);
+            let before = game.state_hash();
+            let start = game.trace().unwrap().len();
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_ne!(game.state_hash(), before);
+            assert_eq!(game.player(Seat::First).deck.len(), 1);
+            let values: Vec<RandomValue> = game
+                .trace()
+                .unwrap()
+                .events()
+                .skip(start)
+                .filter_map(|event| match event {
+                    cardsim_core::Event::Random { value, .. } => Some(value.truth.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(values.is_empty(), "no value for the same states");
+        }
+
+        #[test]
+        fn a_different_state_emits_one_value_and_can_be_given() {
+            let db = db();
+            let mut game = game(2);
+            let plain_id = player_mut(&mut game, Seat::First).deck[0].id;
+            let changed_id = player_mut(&mut game, Seat::First).deck[1].id;
+            player_mut(&mut game, Seat::First).deck[1].state.cost_mod = 2;
+            // 乱数で選んだ値を積む。
+            let start = game.trace().unwrap().len();
+            let mut actual = game.clone();
+            actual.step(&db, Action::Play { hand: 0 }).unwrap();
+            let value = actual
+                .trace()
+                .unwrap()
+                .events()
+                .skip(start)
+                .find_map(|event| match event {
+                    cardsim_core::Event::Random { value, .. } => Some(value.truth.clone()),
+                    _ => None,
+                })
+                .expect("one value");
+            assert!(
+                matches!(
+                    &value,
+                    RandomValue::DeckCard { card, state, .. }
+                        if (*card == CardId::new(230) && state.is_none())
+                            || (*card == CardId::new(231)
+                                && state.as_ref().is_some_and(|state| state.cost_mod == 2))
+                ),
+                "the value names the card and its state: {value:?}"
+            );
+            // 与えた値でどちらを残すかを選べる。
+            let mut keep_plain = game.clone();
+            keep_plain.give_values(vec![RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(230),
+                state: None,
+            }]);
+            keep_plain.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_eq!(
+                keep_plain.player(Seat::First).deck[0].id,
+                plain_id,
+                "the plain card is kept"
+            );
+            let mut keep_changed = game.clone();
+            keep_changed.give_values(vec![RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(231),
+                state: state(|state| state.cost_mod = 2),
+            }]);
+            keep_changed.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_eq!(
+                keep_changed.player(Seat::First).deck[0].id,
+                changed_id,
+                "the changed card is kept"
+            );
+            assert_eq!(keep_changed.player(Seat::First).deck[0].state.cost_mod, 2);
+        }
+
+        #[test]
+        fn a_kept_identical_card_does_not_depend_on_the_vector_order() {
+            let db = db();
+            let mut game = game(3);
+            // 同じカードID・同じ状態の2枚と、状態の違う1枚。中身が同じ2枚は個体IDで決める。
+            set_deck(&mut game, Seat::First, &[230, 230, 230]);
+            player_mut(&mut game, Seat::First).deck[2].state.cost_mod = 2;
+            let ids: Vec<_> = player_mut(&mut game, Seat::First)
+                .deck
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            let plain_id = ids[0].min(ids[1]);
+            let value = RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(230),
+                state: None,
+            };
+            let keep = |reverse: bool| {
+                let mut g = game.clone();
+                if reverse {
+                    let cards: Vec<_> = player_mut(&mut g, Seat::First)
+                        .deck
+                        .iter()
+                        .rev()
+                        .cloned()
+                        .collect();
+                    player_mut(&mut g, Seat::First).deck = cards.into();
+                }
+                g.give_values(vec![value.clone()]);
+                g.step(&db, Action::Play { hand: 0 }).unwrap();
+                g
+            };
+            let a = keep(false);
+            let b = keep(true);
+            assert_eq!(a.player(Seat::First).deck.len(), 1);
+            assert_eq!(
+                a.player(Seat::First).deck[0].id,
+                plain_id,
+                "the smallest id of the identical cards is kept"
+            );
+            assert_eq!(
+                a.player(Seat::First).deck[0].id,
+                b.player(Seat::First).deck[0].id,
+                "the vector order decides nothing"
+            );
+            assert_eq!(a.state_hash(), b.state_hash());
+        }
+    }
+}

@@ -1,0 +1,37 @@
+[package]
+name = "cardsim-eye"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cardsim-eye"
+path = "src/main.rs"
+
+[[example]]
+name = "window"
+path = "examples/window.rs"
+test = true
+
+[dependencies]
+cardsim-vision = { path = "../vision" }
+clap.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+cardsim-app = { path = "../app" }
+cardsim-nerve = { path = "../nerve" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

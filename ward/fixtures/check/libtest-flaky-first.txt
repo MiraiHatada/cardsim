@@ -1,0 +1,18 @@
+
+running 1 test
+test passes_on_the_second_run ... FAILED
+
+failures:
+
+---- passes_on_the_second_run stdout ----
+
+thread 'passes_on_the_second_run' (8312) panicked at src\lib.rs:10:5:
+the first run fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    passes_on_the_second_run
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

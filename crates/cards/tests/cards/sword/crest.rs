@@ -1,0 +1,173 @@
+//! クレスト：リーダーが持つ能力。
+
+use super::*;
+use crate::common;
+use crate::common::card_db;
+
+// (card:10124130)：ラストワードでクレストを残し、そのクレストのラストワードで場に戻る。
+#[test]
+fn kagemitsu_returns_from_its_crest() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    common::player_mut(&mut game, Seat::First).board = vec![card_unit(&db, 600, KAGEMITSU)];
+    put_in_hand(&mut game, Seat::First, &[DISASTER_BREATH], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = game.player(Seat::First);
+    assert!(me.board.is_empty());
+    assert_eq!(me.leader_area.crests.len(), 1);
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(KAGEMITSU_CREST));
+    assert_eq!(me.leader_area.crests[0].countdown, Some(2));
+
+    for _ in 0..4 {
+        game.step(&db, Action::EndTurn).unwrap();
+    }
+    let me = game.player(Seat::First);
+    assert!(me.leader_area.crests.is_empty());
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(KAGEMITSU));
+}
+
+#[test]
+fn unkei_banishes_and_adds_a_coin() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    set_enemy_lives(&db, &mut game, &[5]);
+    put_in_hand(&mut game, Seat::First, &[UNKEI], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    let opp = game.player(Seat::Second);
+    assert!(opp.board.is_empty());
+    assert_eq!(opp.banished.len(), 1);
+    assert_eq!(opp.cemetery, 0);
+    assert_eq!(coins(&game), 1);
+}
+
+#[test]
+fn unkei_super_evolve_gives_the_crest_that_adds_coins() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[UNKEI], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(coins(&game), 1, "no target: the coin still comes");
+    let p1 = common::player_mut(&mut game, Seat::First);
+    p1.turns_taken = 8;
+    p1.sep = 2;
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.leader_area.crests.len(), 1);
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(UNKEI_CREST));
+    assert_eq!(me.leader_area.crests[0].countdown, Some(4));
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(coins(&game), 2, "crest adds a coin at turn end");
+}
+
+// (card:10622310)：強化でプレイするとクレストのカウントが4で始まる。
+// 以後の強化プレイのたびに(card:10621110) を出す。
+// クレストを与えたプレイ自身では出さない。
+#[test]
+fn march_crest_summons_on_enhanced_plays() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[MARCH, REIKINKA, REIKINKA], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(MARCH_CREST));
+    assert_eq!(me.leader_area.crests[0].countdown, Some(4));
+    assert!(me.board.is_empty(), "the giving play does not count");
+
+    common::player_mut(&mut game, Seat::First).pp = 3;
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(game.player(Seat::First).board.is_empty(), "not enhanced");
+    common::player_mut(&mut game, Seat::First).pp = 5;
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board = &game.player(Seat::First).board;
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].card, CardId::new(VALIANT_SOLDIER));
+}
+
+/// 《文面:10324120》
+#[test]
+fn octrice_gains_its_crest_and_adds_loot_on_evolve() {
+    let db = card_db();
+    let mut game = hand_game(&db, &[10324120], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let crest = &game.player(Seat::First).leader_area.crests[0];
+    assert_eq!((crest.card.raw(), crest.countdown), (10324122, Some(8)));
+
+    let mut game = evolvable_game(&db, &[], 10);
+    common::player_mut(&mut game, Seat::First).board = vec![card_unit(&db, 700, 10324120)];
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(
+        hand_ids(&game, Seat::First),
+        vec![common::GOLDEN_SWORD, common::GOLDEN_NECKLACE]
+    );
+}
+
+/// 《文面:10324122》
+/// 《文面:90024310》
+#[test]
+fn octrice_crest_counts_loot_and_leaves_the_afterglow() {
+    let db = card_db();
+    let mut game = hand_game(&db, &[common::GOLDEN_CUP], 10);
+    let crest = cardsim_core::Crest {
+        id: common::test_id(800),
+        card: CardId::new(10324122),
+        countdown: Some(1),
+        once_used: false,
+        options_used: 0,
+    };
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .crests
+        .push(crest);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let afterglow = 90024310;
+    assert!(game.player(Seat::First).leader_area.crests.is_empty());
+    assert!(hand_ids(&game, Seat::First).contains(&afterglow));
+
+    let mut game = hand_game(&db, &[afterglow], 10);
+    set_enemy_lives(&db, &mut game, &[3]);
+    let life = game.player(Seat::Second).life;
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(game.player(Seat::Second).board.is_empty());
+    assert_eq!(game.player(Seat::Second).life, life - 1);
+}
+
+/// 《文面:10324122》
+/// 《カードQ&A:10324120》財宝を2枚同時に融合しても-1。
+#[test]
+fn octrice_crest_counts_one_fusion_of_two_loot_cards_once() {
+    let db = card_db();
+    let mut game = hand_game(
+        &db,
+        &[
+            RETURNING_SWORD_FLASH,
+            common::GOLDEN_CUP,
+            common::GOLDEN_SHOES,
+        ],
+        4,
+    );
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .crests
+        .push(cardsim_core::Crest {
+            id: common::test_id(800),
+            card: CardId::new(10324122),
+            countdown: Some(8),
+            once_used: false,
+            options_used: 0,
+        });
+    game.step(&db, Action::Fuse { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Hand(1))).unwrap();
+    game.step(&db, Action::Choose(Pick::Hand(2))).unwrap();
+    if game
+        .legal_actions(&db)
+        .contains(&Action::Choose(Pick::Done))
+    {
+        game.step(&db, Action::Choose(Pick::Done)).unwrap();
+    }
+    assert_eq!(
+        game.player(Seat::First).leader_area.crests[0].countdown,
+        Some(7)
+    );
+}
