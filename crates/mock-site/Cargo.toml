@@ -8,9 +8,8 @@ description = "A local mock of the official site, used to test that fetching sur
 
 [dependencies]
 clap.workspace = true
-serde_json = "1.0"
+serde_json = { workspace = true, features = ["std"] }
 
-# テストのデータディレクトリを `DataDirs` から解く。
 [dev-dependencies]
 cardsim-data = { path = "../data" }
 cardsim-files = { path = "../files" }

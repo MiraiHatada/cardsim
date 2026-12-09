@@ -10,7 +10,6 @@ cardsim-core = { path = "../core" }
 cardsim-kamo = { path = "../kamo" }
 cardsim-loadout = { path = "../loadout" }
 cardsim-record = { path = "../record" }
-# 利用者のデータの SQLite（`bundled`）
 rusqlite = { version = "0.43", features = ["bundled"] }
 
 [dev-dependencies]

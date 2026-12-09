@@ -32,7 +32,9 @@ import { parseArgs } from "node:util";
 
 import { startCommand } from "../../lib/arguments.ts";
 import { listFiles } from "../../lib/git.ts";
+import { readDevRepo } from "../../lib/devrepo.ts";
 import { describeError } from "../../lib/json.ts";
+import { refsWords } from "../refs/words-read.ts";
 
 import { inScope, isMarkdown, isPython } from "./path.ts";
 import { proseByLine } from "./prose.ts";
@@ -50,7 +52,10 @@ async function checkSources(root: string, sources: readonly Source[]): Promise<n
       .filter((source) => isPython(source.file.path))
       .map((source) => ({ path: source.file.path, source: source.content })),
   );
-  const findings = new Findings();
+  const repo = await readDevRepo(root);
+  const findings = new Findings(
+    repo.shape === "development" ? refsWords(repo.sections) : undefined,
+  );
   for (const source of sources) {
     const lines = source.content.split("\n");
     const prose = isPython(source.file.path)

@@ -37,20 +37,34 @@ version = "0.1.0"
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 
-# 各 crate の依存で版をそろえる（clap.workspace = true）。
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false }
+serde = { version = "1.0", default-features = false }
+serde_json = { version = "1.0", default-features = false }
 
-# 各 crate の `[lints] workspace = true` がここを読む。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package]
+"*".opt-level = 2
+cardsim-core.opt-level = 2
+cardsim-cards.opt-level = 2
+cardsim-belief.opt-level = 2
+cardsim-eumenides.opt-level = 2
+cardsim-encode.opt-level = 2
+cardsim-data.opt-level = 2
+cardsim-fetch.opt-level = 2
+cardsim-files.opt-level = 2
+cardsim-vision.opt-level = 2
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
-# 許可には理由を書かせる。`#[allow]` は `allow_attributes` が禁じ、`#[expect]` にさせる。
 allow_attributes_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 
-# 入れる lint。`pnpm ward check` は `-D warnings` で回すので、違反は落ちる。
 allow_attributes = "warn"
 bool_to_int_with_if = "warn"
 borrow_as_ptr = "warn"
@@ -151,149 +165,15 @@ wildcard_imports = "warn"
 with_capacity_zero = "warn"
 zero_sized_map_values = "warn"
 
-# しきい値で一律に決まるものは入れない。大きさ・数・長さは文脈で決まるので、機械に `Box`・`&T`・名前の変更を選ばせない。
-fn_params_excessive_bools = "allow"
-large_digit_groups = "allow"
-large_enum_variant = "allow"
-large_futures = "allow"
-large_stack_arrays = "allow"
-large_types_passed_by_value = "allow"
-struct_excessive_bools = "allow"
-too_many_lines = "allow"
-trivially_copy_pass_by_ref = "allow"
-unnecessary_box_returns = "allow"
-# `too_many_arguments` は名前が「引数の数を減らす」修正に誘い、しきい値（7）にも根拠が無いので入れない。
-too_many_arguments = "allow"
-
-# 名前の lint は入れない。英語版の語・ゲームの語・数式の1文字を機械に変えさせない。
-enum_variant_names = "allow"
-many_single_char_names = "allow"
-module_inception = "allow"
-struct_field_names = "allow"
-upper_case_acronyms = "allow"
-wrong_self_convention = "allow"
-
-# 文脈が要る `as` は入れない。`try_from().unwrap_or(0)` のような、不変条件を誤りに変える修正をさせない。
-cast_possible_truncation = "allow"
-cast_possible_wrap = "allow"
-cast_precision_loss = "allow"
-cast_sign_loss = "allow"
-
-# 決まり文句の `#[must_use]`・`# Errors`・`# Panics` が増えるだけなので入れない。
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-must_use_candidate = "allow"
-
-# 今の書き方で足りているものは入れない。
-assert_is_empty = "allow"
-missing_fields_in_debug = "allow"
-
-# 使う所の横に置いた補助の `fn`・`use`・`const` の方が読みやすい。カードのスクリプトでは、補助を文面から離すことになる。
-items_after_statements = "allow"
-
-# 説明文の識別子をバッククォートで囲ませない。日本語の説明では誤検出が多く、製品の質に効かない割に修正の手間が大きい。
-doc_markdown = "allow"
-
-# どちらが読みやすいかは形で決まるので入れない。分岐は短さより見やすさ。
-collapsible_else_if = "allow"
 collapsible_if = "allow"
 collapsible_match = "allow"
-comparison_chain = "allow"
-if_not_else = "allow"
-map_unwrap_or = "allow"
-needless_bitwise_bool = "allow"
-needless_continue = "allow"
-needless_range_loop = "allow"
-redundant_else = "allow"
-single_match_else = "allow"
-unnecessary_debug_formatting = "allow"
-
-# 戻り値・引数・型の形は文脈で決まるので入れない。修正がAPI・型の設計になる。
-new_ret_no_self = "allow"
-option_option = "allow"
-unnecessary_wraps = "allow"
-unused_self = "allow"
-
-# 使わないAPIが増えるだけなので入れない。
+enum_variant_names = "allow"
+large_enum_variant = "allow"
 len_without_is_empty = "allow"
+module_inception = "allow"
+needless_range_loop = "allow"
+new_ret_no_self = "allow"
 new_without_default = "allow"
-
-# カードの効果がたまたま同じ形なだけでケースをまとめない。
-# 効果の語を短く書く `use Enum::*` と、ゲームの語（攻撃する側と受ける側）の名前を変えさせない。
-enum_glob_use = "allow"
-match_same_arms = "allow"
-similar_names = "allow"
-
-# 0や代入したばかりの値は浮動小数でもぴったり比べたい。`#[inline(always)]` は測って付けている。
-# 表のハッシュは既定のままにする。
-float_cmp = "allow"
-implicit_hasher = "allow"
-inline_always = "allow"
-
-# Clippy が誤検出しやすい・重いと認めている lint は入れない。
-maybe_infinite_iter = "allow"
-overly_complex_bool_expr = "allow"
-self_only_used_in_recursion = "allow"
-
-# 得が小さい・誤検出のある修正は取らない。`redundant_clone` はまだ不安定な群の lint。
-assigning_clones = "allow"
-redundant_clone = "allow"
-# 得は一時の `String` の割り当て1回で、`let _ = write!` が1行を数行にして読みにくくする。
-format_push_string = "allow"
-
-# `range_plus_one`・`range_minus_one` は型が変わり、ループでは遅くなりうるので入れない。
-range_minus_one = "allow"
-range_plus_one = "allow"
-
-# 桁の多い数に `_` を入れない。ほぼカードIDで、`10_131_320` はIDとして読めない。
-unreadable_literal = "allow"
-
-# ゲームの条件の書き方を文面から遠ざけるので入れない。
-nonminimal_bool = "allow"
-
-# 公式の文面・ゲームの日本語は公式の形のまま写す。正規化すると照合が外れうる。
-unicode_not_nfc = "allow"
-
-# 修正が外部の crate（`bytecount`）を足すことになるので入れない。
-naive_bytecount = "allow"
-
-# 画面には順の定まらない集合を取れればよい所があるので入れない。
-iter_over_hash_type = "allow"
-
-# テストの大半の時間は最適化なしのゲームロジックで消えるので、下の私たちの crate（`cardsim-core` など）は dev でも最適化する（debug_assert は残る）。
-# 開発とテストのビルドは、デバッグ情報を行番号だけにする。Windows ではデバッグ情報の多さがリンクの時間とPDBの大きさに直に効く。
-# バックトレースの行番号は残り、release は変わらない。
-[profile.dev]
-debug = "line-tables-only"
-
-# 画面と撮影のテストは、時間の大半が最適化なしの依存（gpui・画像の復号）で消える。ワークスペースの外の依存だけ最適化する（debug_assert は残る）。
-[profile.dev.package."*"]
-opt-level = 2
-
-[profile.dev.package.cardsim-core]
-opt-level = 2
-
-[profile.dev.package.cardsim-cards]
-opt-level = 2
-
-[profile.dev.package.cardsim-belief]
-opt-level = 2
-
-[profile.dev.package.cardsim-eumenides]
-opt-level = 2
-
-[profile.dev.package.cardsim-encode]
-opt-level = 2
-
-[profile.dev.package.cardsim-data]
-opt-level = 2
-
-[profile.dev.package.cardsim-fetch]
-opt-level = 2
-
-[profile.dev.package.cardsim-files]
-opt-level = 2
-
-# 撮影の復号と読みは、最適化しないとテストの頭打ちになる。
-[profile.dev.package.cardsim-vision]
-opt-level = 2
+too_many_arguments = "allow"
+upper_case_acronyms = "allow"
+wrong_self_convention = "allow"

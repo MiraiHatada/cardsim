@@ -854,8 +854,21 @@ impl Game {
             }
         };
 
-        // 自分が【エンハンス】でカードをプレイしたとき：カードをプレイした時点で持っていたクレスト。
-        // カード自身の能力の後に処理待ちに積む [rule:play.enhance-played]。
+        // 自分がスペルをプレイしたとき・【エンハンス】でカードをプレイしたとき：カードをプレイした時点で持っていたクレスト（持った順）。
+        // カード自身の能力の後に処理待ちに積む [rule:play.spell-played] [rule:play.enhance-played]。
+        let crest_watchers: Vec<(InstanceId, CardId)> = if trigger == Trigger::Spell || enhance > 0
+        {
+            self.player(seat)
+                .leader_area
+                .crests
+                .iter()
+                .map(|c| (c.id, c.card))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // 自分が【エンハンス】でカードをプレイしたとき：カードをプレイした時点で信仰が得ていた能力。
+        // クレストと場のカードより先に処理待ちに積む [rule:faith.enhanced-play-before-crest]。
         let faith_watchers: Vec<(CardId, u8)> =
             if enhance > 0 && matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
                 self.player(seat)
@@ -870,31 +883,15 @@ impl Game {
             } else {
                 Vec::new()
             };
-        let enhanced_watchers: Vec<(InstanceId, CardId)> =
-            if enhance > 0 && matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
-                self.player(seat)
-                    .leader_area
-                    .crests
-                    .iter()
-                    .map(|c| (c.id, c.card))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        // スペルをプレイしたとき：スペルをプレイした時点にあったクレストと場のカード。
+        // スペルをプレイしたとき：スペルをプレイした時点にあった場のカード。
         // カード自身の能力の後に処理待ちに積む [rule:play.spell-played] [rule:play.spell-played-order]。
+        // クレストは【エンハンス】のプレイと同じ段にして、持った順に積む（`crest_watchers`）。
         let spell_watchers: Vec<(InstanceId, CardId)> = if trigger == Trigger::Spell {
-            let p = self.player(seat);
-            p.leader_area
-                .crests
+            self.player(seat)
+                .board
                 .iter()
-                .map(|c| (c.id, c.card))
-                .chain(
-                    p.board
-                        .iter()
-                        .filter(|u| !u.is_dead())
-                        .map(|u| (u.id, u.card)),
-                )
+                .filter(|u| !u.is_dead())
+                .map(|u| (u.id, u.card))
                 .collect()
         } else {
             Vec::new()
@@ -1050,23 +1047,9 @@ impl Game {
             self.player_mut(seat).send_to_cemetery();
             self.record(|| ViewEvent::PutInCemetery { seat, card });
         }
-        for (id, watcher) in spell_watchers {
-            let alive = self
-                .player(seat)
-                .leader_area
-                .crests
-                .iter()
-                .any(|c| c.id == id)
-                || self
-                    .find_unit(id)
-                    .is_some_and(|(s, i)| !self.player(s).board[i].is_dead());
-            if alive {
-                self.queue_spell_played(db, seat, id, watcher, card);
-            }
-        }
         // 信仰の段：このプレイの信仰値の+1、次にこのプレイの前に信仰が得ていた能力。
         // プレイしたカードの能力の後 [rule:faith.same-trigger] [rule:faith.enhanced-after-played] [rule:faith.step-order]。
-        // 同じ契機のクレストの能力より先 [rule:faith.enhanced-play-before-crest]。
+        // 同じ契機のクレストと場のカードの能力より先 [rule:faith.enhanced-play-before-crest]。
         if matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
             if enhance > 0 {
                 self.queue_faith_gain(db, seat, FaithGain::EnhancedPlay);
@@ -1091,16 +1074,31 @@ impl Game {
                 },
             );
         }
-        // スペルをプレイしたときの能力の後に積む [rule:play.spell-played-before-enhance]。
-        for (id, crest) in enhanced_watchers {
-            if self
+        // クレスト：スペルをプレイしたときの能力と【エンハンス】でプレイしたときの能力を同じ段に、持った順に積む。
+        // 場のカードはクレストの後 [rule:play.spell-played-order] [rule:crest.stage-order]。
+        for (id, crest) in crest_watchers {
+            if !self
                 .player(seat)
                 .leader_area
                 .crests
                 .iter()
                 .any(|c| c.id == id)
             {
+                continue;
+            }
+            if trigger == Trigger::Spell {
+                self.queue_spell_played(db, seat, id, crest, card);
+            }
+            if enhance > 0 {
                 self.queue_triggers(db, seat, id, crest, Trigger::EnhancedPlay, false);
+            }
+        }
+        for (id, watcher) in spell_watchers {
+            let alive = self
+                .find_unit(id)
+                .is_some_and(|(s, i)| !self.player(s).board[i].is_dead());
+            if alive {
+                self.queue_spell_played(db, seat, id, watcher, card);
             }
         }
         if same_cost_on_board {

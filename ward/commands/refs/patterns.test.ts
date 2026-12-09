@@ -216,7 +216,7 @@ await test("the outside of the public version is not scanned", () => {
   strictEqual(outsidePublic("crates/core/src/lib.rs", WORDS), false);
   strictEqual(outsidePublic("crates/opencv-lab/src/native.rs", WORDS), true);
   // 書き出しは `.github/workflows/` だけを公開版へ入れる。
-  strictEqual(outsidePublic(".github/workflows/public-ci.yml", WORDS), false);
+  strictEqual(outsidePublic(".github/workflows/ci.yml", WORDS), false);
   strictEqual(outsidePublic(".github/dependabot.yml", WORDS), true);
   strictEqual(outsidePublic("crates/lab/src/lib.rs", WORDS), false);
   strictEqual(outsidePublic("ml/az_net.py", WORDS), true);

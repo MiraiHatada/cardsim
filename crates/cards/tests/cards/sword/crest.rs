@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
+use cardsim_core::ViewEvent;
 
 // (card:10124130)：ラストワードでクレストを残し、そのクレストのラストワードで場に戻る。
 #[test]
@@ -170,4 +171,72 @@ fn octrice_crest_counts_one_fusion_of_two_loot_cards_once() {
         game.player(Seat::First).leader_area.crests[0].countdown,
         Some(7)
     );
+}
+
+// 実機：【エンハンス】でプレイしたときのクレストの能力は、スペルをプレイしたときの場のカードの能力より先に処理する
+// [rule:play.spell-played-order] [rule:crest.stage-order]。
+// 場を海賊旗込みの5枚で埋めているので(card:10621110) は出てすぐ消滅し、その後に海賊旗が割れる。
+// 《文面:10622310》
+// 《文面:10622312》
+// 《文面:90021210》
+#[test]
+fn the_march_crest_summons_before_the_pirate_flag_counts_down() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[MARCH, MARCH], 10);
+    // 1枚目でクレストを持つ。
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    let me = common::player_mut(&mut game, Seat::First);
+    let mut flag = card_unit(&db, 600, PIRATE_FLAG);
+    flag.countdown = Some(1);
+    me.board = vec![
+        flag,
+        follower(601, QUICKBLADER, 1, 1),
+        follower(602, QUICKBLADER, 1, 1),
+        follower(603, QUICKBLADER, 1, 1),
+        follower(604, QUICKBLADER, 1, 1),
+    ];
+    me.pp = 3;
+
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the second march is played");
+    let steps: Vec<String> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            ViewEvent::AbilityFired { card, .. } => Some(format!("fired {}", card.raw())),
+            ViewEvent::Destroyed { card, .. } => Some(format!("destroyed {}", card.raw())),
+            ViewEvent::LeaderDamaged { seat, amount } => Some(format!("damaged {seat:?} {amount}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            format!("fired {MARCH_CREST}"),
+            format!("fired {PIRATE_FLAG}"),
+            format!("destroyed {PIRATE_FLAG}"),
+            format!("fired {PIRATE_FLAG}"),
+            "damaged Second 2".to_string(),
+        ],
+        "the crest summons the soldier first, then the flag counts down and breaks"
+    );
+    let me = game.player(Seat::First);
+    assert!(
+        me.board
+            .iter()
+            .all(|u| u.card != CardId::new(VALIANT_SOLDIER)),
+        "the soldier cannot stay on the full board"
+    );
+    assert!(
+        me.banished.contains(&CardId::new(VALIANT_SOLDIER)),
+        "the soldier appears and is banished before the flag counts down"
+    );
+    assert!(
+        me.board.iter().all(|u| u.card != CardId::new(PIRATE_FLAG)),
+        "the flag breaks at 0"
+    );
+    assert_eq!(me.board.len(), 4);
+    assert_eq!(game.player(Seat::Second).life, 18);
 }

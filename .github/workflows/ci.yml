@@ -1,4 +1,4 @@
-name: public-ci
+name: ci
 
 on:
   push:

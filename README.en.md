@@ -1,5 +1,9 @@
 # cardsim
 
+[![CI](https://img.shields.io/github/actions/workflow/status/MiraiHatada/cardsim/ci.yml?branch=main&label=CI)](https://github.com/MiraiHatada/cardsim/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%20%2B%20permission-blue)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D6)](#)
+
 [日本語](README.md) | English
 
 An unofficial Shadowverse: Worlds Beyond simulator for Windows.

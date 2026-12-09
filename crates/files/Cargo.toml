@@ -13,7 +13,7 @@ cardsim-raw = { path = "../raw" }
 [dev-dependencies]
 cardsim-core = { path = "../core" }
 clap.workspace = true
-serde_json = "1.0"
+serde_json = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

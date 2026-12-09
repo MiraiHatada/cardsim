@@ -17,7 +17,7 @@ test = true
 [dependencies]
 cardsim-vision = { path = "../vision" }
 clap.workspace = true
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { workspace = true, features = ["png"] }
 
 [dev-dependencies]
 cardsim-app = { path = "../app" }

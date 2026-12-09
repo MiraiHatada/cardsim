@@ -38,6 +38,12 @@ export function inScope(path: string): boolean {
   return !(first === "dev" && parts.length > 2 && parts[1] === "sessions");
 }
 
+/** 設定ファイル（toml・yaml）か。 */
+export function isConfigFile(path: string): boolean {
+  const extension = suffix(path);
+  return inList(extension, TOML) || inList(extension, YAML);
+}
+
 /** Markdown のファイルか。 */
 export function isMarkdown(path: string): boolean {
   return inList(suffix(path), MARKDOWN);

@@ -11,7 +11,10 @@ import { continuationIsMarked, copyBody, proseByLine } from "./prose.ts";
 import { pythonProseOfOutput } from "./python.ts";
 import { Findings, checkLine, noteLine } from "./rules.ts";
 import { fixWidthLines, splitWidthLines } from "./wrap.ts";
+import { parseDevRepo } from "../../lib/devrepo.ts";
 import { charsOf } from "../../lib/ja-style-read.ts";
+import { devRepoText, INTERNAL } from "../refs/testing.ts";
+import { refsWords } from "../refs/words-read.ts";
 import { displayWidth } from "../../lib/width.ts";
 
 /** 1行の違反の種類。 */
@@ -352,6 +355,30 @@ await test("toml comments are read and strings are not", () => {
   assert.deepEqual(commentKinds(prose, 13), ["space"]);
 });
 
+await test("a japanese comment in a public config file is a violation", () => {
+  const content = '# 1枚を引く。\na = "1枚" # Draw one.\n# Draw one.\n';
+  const lines = content.split("\n");
+  const words = refsWords(parseDevRepo(devRepoText()));
+  const check = (path: string, development: boolean): string => {
+    const findings = new Findings(development ? words : undefined);
+    findings.checkFile({ path, lines: [1, 2, 3] }, lines, proseByLine(path, lines));
+    return findings.write().text;
+  };
+  for (const development of [false, true]) {
+    for (const path of ["Cargo.toml", "crates/core/clippy.toml", ".github/workflows/ci.yml"]) {
+      const printed = check(path, development);
+      assert.match(printed, /config-ja/u, path);
+      assert.match(printed, /^1 violation\(s\)/mu, path);
+    }
+    for (const path of ["crates/eye-lab/Cargo.toml", "crates/core/src/a.rs"]) {
+      assert.doesNotMatch(check(path, development), /config-ja/u, path);
+    }
+  }
+  // 開発だけの置き場は、開発のリポジトリの目印が名指す。
+  assert.doesNotMatch(check(`${INTERNAL}loop.yml`, true), /config-ja/u);
+  assert.match(check(`${INTERNAL}loop.yml`, false), /config-ja/u);
+});
+
 await test("yaml comments are read and strings are not", () => {
   const prose = proseByLine("a.yaml", [
     "# 1 枚",
@@ -401,7 +428,7 @@ await test("scope of files", () => {
   assert.equal(inScope("tools/worktree/pytest.ps1"), true);
   assert.equal(inScope("Cargo.toml"), true);
   assert.equal(inScope("pnpm-workspace.yaml"), true);
-  assert.equal(inScope(".github/public-ci.yml"), true);
+  assert.equal(inScope(".github/ci.yml"), true);
   assert.equal(inScope("clippy.toml"), true);
   assert.equal(inScope("ward/npm-deps.ts"), true);
   assert.equal(inScope(["docs", "sample.md"].join("/")), true);

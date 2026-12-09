@@ -9,7 +9,9 @@ import {
 
 import { isAsciiDigit } from "./chars.ts";
 import type { ChangedFile } from "./diff.ts";
-import { isMarkdown } from "./path.ts";
+import { outsidePublic } from "../refs/patterns.ts";
+import type { Words } from "../refs/words-read.ts";
+import { isConfigFile, isMarkdown } from "./path.ts";
 import {
   copyBody,
   continuationIsMarked,
@@ -583,9 +585,20 @@ export class Findings {
   readonly violations: Finding[] = [];
   readonly warnings: Finding[] = [];
 
+  /**
+   * `words` は開発のリポジトリの目印の `[refs]` 節（公開版では `undefined`）。
+   * 公開版に入る設定ファイルのコメントは英語だけで書くので、日本語を違反にする。
+   */
+  private readonly words: Words | undefined;
+
+  constructor(words?: Words) {
+    this.words = words;
+  }
+
   /** 差分のファイルの変わった行を判定する。`lines` はファイルの行、`prose` は行番号から本文への対応。 */
   checkFile(file: ChangedFile, lines: readonly string[], prose: Prose): void {
     const document = isMarkdown(file.path);
+    const configFile = isConfigFile(file.path) && !outsidePublic(file.path, this.words);
     for (const number of file.lines) {
       if (number < 1 || number > lines.length) {
         continue;
@@ -607,6 +620,16 @@ export class Findings {
         }
       }
       if (!hasJapanese(text)) {
+        continue;
+      }
+      if (configFile) {
+        const chars = charsOf(text);
+        this.violations.push({
+          path: file.path,
+          line: number,
+          kind: "config-ja",
+          hit: snippet(chars, 0, chars.length),
+        });
         continue;
       }
       if (body !== undefined) {
