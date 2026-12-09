@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use cardsim_cards::{CardIdTable, card_db_at};
-use cardsim_core::{CardDb, CardSet};
+use cardsim_core::CardDb;
 use cardsim_kamo::{DeckFile, parse_deck};
 use cardsim_loadout::Environment;
 
@@ -23,12 +23,6 @@ pub fn root() -> &'static Path {
 /// ビルドのカードIDテーブル。
 pub fn table() -> CardIdTable {
     cardsim_cards::card_id_table()
-}
-
-/// カードIDテーブルの最新の環境。
-pub fn newest_environment(table: &CardIdTable) -> Environment {
-    let number = table.latest_card_set();
-    Environment::new(number, cardsim_cards::last_serial(CardSet::new(number)))
 }
 
 /// `environment` の `CardDb`。`None` は最新。

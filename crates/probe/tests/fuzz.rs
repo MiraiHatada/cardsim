@@ -472,7 +472,7 @@ fn a_missing_banished_from_hand_moment_is_reported() {
     );
 }
 
-/// 場を離れる出来事の席が、直前の盤面でその個体がいた側と違えば落ちる [arch:moments.seat]。
+/// 場を離れる出来事の席が、直前の盤面でその個体がいた側と違えば落ちる。
 #[test]
 fn a_leave_moment_on_the_wrong_side_is_reported() {
     let db = common::card_db();

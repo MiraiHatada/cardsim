@@ -13,12 +13,9 @@ export const JSON_PLACES: readonly string[] = [
   "files",
   "raw",
   "app",
-  "runner",
   "vision",
-  "eye-lab",
   "gui",
   "mock-site",
-  "devtask",
 ];
 
 /** 純粋な crate のディレクトリ名。 */
@@ -78,10 +75,10 @@ export const ALLOWED: readonly AllowedCrate[] = [
   { name: "hashbrown", places: PURE_CRATES },
   { name: "foldhash", places: PURE_CRATES },
   // PNG
-  { name: "image", places: ["vision", "eye", "eye-lab", "gui"] },
+  { name: "image", places: ["vision", "eye", "gui"] },
   // 画像処理と、画像に字を描く。読み手と同じ処理を描く道具は `vision` の関数を呼ぶ。
-  { name: "imageproc", places: ["vision", "eye-lab"] },
-  { name: "ab_glyph", places: ["vision", "eye-lab"] },
+  { name: "imageproc", places: ["vision"] },
+  { name: "ab_glyph", places: ["vision"] },
   // Windows の API（画面の撮影など）
   { name: "windows", places: ["vision", "eye", "gui"] },
   // ウィンドウハンドル（`control` のウィンドウの大きさを、前面を取らずに頼む）。
@@ -91,14 +88,6 @@ export const ALLOWED: readonly AllowedCrate[] = [
   // 利用者のデータの SQLite（`bundled`）
   { name: "rusqlite", places: ["store"] },
   // Python のAPI
-  // 開発の検査
-  { name: "regex", places: ["devtask"] },
-  // TypeScript のコメントの位置を本物のパーサで知るため。
-  { name: "oxc_allocator", places: ["devtask"] },
-  { name: "oxc_parser", places: ["devtask"] },
-  { name: "oxc_span", places: ["devtask"] },
-  // 取ってきたファイルを固定のSHA-256と照らし合わせる（答え合わせのDLL）。
-  { name: "sha2", places: ["eye-lab"] },
   // HTTP。同期で使い、非同期の実行器は入れない。
   { name: "ureq", places: ["fetch"] },
   // 取得物を Zip で持ち込む・書き出す。合意済みで、使う crate はまだ無い。
@@ -106,19 +95,6 @@ export const ALLOWED: readonly AllowedCrate[] = [
   // 引数の解析（derive）
   {
     name: "clap",
-    places: [
-      "fetch",
-      "files",
-      "gui",
-      "vision",
-      "eye",
-      "runner",
-      "cli",
-      "mock-site",
-      "devtask",
-      "eye-lab",
-      "parser",
-      "probe",
-    ],
+    places: ["fetch", "files", "gui", "vision", "eye", "mock-site", "parser", "probe"],
   },
 ];

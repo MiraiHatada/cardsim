@@ -10,6 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+import { isMissingFile } from "./fs.ts";
 import { describeError } from "./json.ts";
 
 /** `[env]` の1行。 */
@@ -270,9 +271,4 @@ function existingName(
 ): string | undefined {
   const wanted = name.toLowerCase();
   return Object.keys(environment).find((key) => key.toLowerCase() === wanted);
-}
-
-/** ファイルが無いことによる誤りか。 */
-function isMissingFile(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }

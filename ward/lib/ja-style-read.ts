@@ -2,6 +2,7 @@
 //
 // 空白の集合は、言語の組み込み（`\s`・`trim`）に任せず、このファイルの `isWhiteSpace`・`isSpaceOrTab` で決める。
 // `ja-style` が保証するのはコメントの文体の決まりで、組み込みがたまたま持つ集合ではない。
+import { lineFinder } from "./rust-lex.ts";
 
 /** 行番号（1から）から、その行のコメント・本文への対応。 */
 export type Prose = Map<number, string>;
@@ -352,144 +353,279 @@ function powershellLine(line: string, state: { inBlock: boolean }): string {
 
 // --- TypeScript --------------------------------------------------------------
 
-interface TypeScriptState {
-  inBlock: boolean;
-  /** テンプレートの入れ子。それぞれの値は `${` の中の `}` の深さ（0ならリテラルの中）。 */
-  templates: number[];
+/** 文字（コードポイント）の添字の範囲。始まりを含み、終わりを含まない。 */
+export interface TypeScriptRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** TypeScript の読み。 */
+export interface TypeScriptRead {
+  /** コメントの範囲。`//` の印と、ブロックコメントの両端の印を含む。 */
+  readonly comments: readonly TypeScriptRange[];
+  /** テンプレートの本文（`${}` の外の文字列の部分）の範囲。 */
+  readonly templates: readonly TypeScriptRange[];
+  /** 閉じていないコメント・文字列・テンプレートの理由。読めたら空。 */
+  readonly errors: readonly string[];
+}
+
+/** 読みの中のコメント。 */
+interface ScannedComment extends TypeScriptRange {
+  /** 閉じているか。閉じていないブロックコメントはファイルの終わりまで。 */
+  readonly terminated: boolean;
+}
+
+/** テンプレートの入れ子の1段。 */
+interface TemplateFrame {
+  /** `${` の中の `}` の深さ。0なら本文。 */
+  depth: number;
+  /** 今の本文の始まり。 */
+  start: number;
+}
+
+/** 読みの中身。 */
+interface Scan {
+  readonly comments: readonly ScannedComment[];
+  readonly templates: readonly TypeScriptRange[];
+  readonly errors: readonly string[];
 }
 
 /** TypeScript のコメントの本文を行ごとに読む。文字列・テンプレート・正規表現の中は読まない。 */
 export function typescriptProse(lines: readonly string[]): Prose {
+  const chars = charsOf(lines.join("\n"));
+  const scan = scanTypeScript(chars);
+  const lineOf = lineFinder(chars);
   const out: Prose = new Map();
-  const state: TypeScriptState = { inBlock: false, templates: [] };
-  for (let index = 0; index < lines.length; index += 1) {
-    const text = typescriptLine(lines[index] ?? "", state);
-    if (text !== "") {
-      out.set(index + 1, text);
+  for (const comment of scan.comments) {
+    const from = commentBodyStart(chars, comment);
+    const to = commentBodyEnd(chars, comment);
+    let line = lineOf(from);
+    let start = from;
+    for (let index = from; index <= to; index += 1) {
+      if (index === to || chars[index] === "\n") {
+        const piece = chars.slice(start, index).join("");
+        if (piece !== "") {
+          out.set(line, `${out.get(line) ?? ""}${piece}`);
+        }
+        line += 1;
+        start = index + 1;
+      }
     }
   }
   return out;
 }
 
-/** 1行のコメント本文。文字列・テンプレート・正規表現とブロックコメントの状態を更新する。 */
-function typescriptLine(line: string, state: TypeScriptState): string {
-  const chars = charsOf(line);
+/** TypeScript のコメントとテンプレートの本文の範囲、読めなかった理由を返す。 */
+export function typescriptRead(source: string): TypeScriptRead {
+  const scan = scanTypeScript(charsOf(source));
+  return { comments: scan.comments, templates: scan.templates, errors: scan.errors };
+}
+
+/** コメントとテンプレートの本文の範囲を読む。文字列と正規表現は読み飛ばす。 */
+function scanTypeScript(chars: readonly string[]): Scan {
   const n = chars.length;
-  let parts = "";
+  const lineOf = lineFinder(chars);
+  const comments: ScannedComment[] = [];
+  const templates: TypeScriptRange[] = [];
+  const errors: string[] = [];
+  const frames: TemplateFrame[] = [];
   let previous: string | undefined = undefined;
+  // `previous` の字の、すぐ前の字（空白を飛ばさない）。`x!` と `return !` を見分ける。
+  let beforePrevious: string | undefined = undefined;
+  /** `(` の並び。それぞれの `(` が `if`・`while`・`for` の見出しか。 */
+  const headerParens: boolean[] = [];
+  /** `if (…)` などの `)` の直後か。文の始まりなので、`/` は正規表現になりうる。 */
+  let afterHeader = false;
+  let blockStart: number | undefined = undefined;
   let i = 0;
   while (i < n) {
-    if (state.inBlock) {
-      const position = findFrom(chars, i, ["*", "/"]);
-      if (position === undefined) {
-        parts += chars.slice(i).join("");
-        return parts;
+    const c = chars[i] ?? "";
+    if (c === "\n") {
+      previous = undefined;
+      i += 1;
+      continue;
+    }
+    if (blockStart !== undefined) {
+      if (startsWith(chars, i, ["*", "/"])) {
+        comments.push({ start: blockStart, end: i + 2, terminated: true });
+        blockStart = undefined;
+        i += 2;
+      } else {
+        i += 1;
       }
-      parts += chars.slice(i, position).join("");
-      i = position + 2;
-      state.inBlock = false;
-    } else if (state.templates.length > 0) {
-      const next = typescriptTemplate(chars, i, state);
-      i = Math.max(next, i + 1);
-    } else if (startsWith(chars, i, ["/", "/"])) {
-      parts += chars.slice(i + 2).join("");
-      return parts;
-    } else if (startsWith(chars, i, ["/", "*"])) {
-      state.inBlock = true;
+      continue;
+    }
+    const frame = frames.at(-1);
+    if (frame !== undefined && frame.depth === 0) {
+      // テンプレートの本文。文字列なので、`//` もコメントではない。
+      if (c === "\\") {
+        i += 2;
+        continue;
+      }
+      if (c === "`") {
+        templates.push({ start: frame.start, end: i });
+        frames.pop();
+        i += 1;
+        continue;
+      }
+      if (c === "$" && chars[i + 1] === "{") {
+        templates.push({ start: frame.start, end: i });
+        frame.depth = 1;
+        previous = undefined;
+        beforePrevious = undefined;
+        afterHeader = false;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (frame !== undefined) {
+      // `${}` の中。`{}` の深さを数え、閉じればテンプレートの本文へ戻る。字句の読みは外と同じ。
+      if (c === "{") {
+        frame.depth += 1;
+        i += 1;
+        continue;
+      }
+      if (c === "}") {
+        frame.depth -= 1;
+        if (frame.depth === 0) {
+          frame.start = i + 1;
+        }
+        i += 1;
+        continue;
+      }
+    }
+    if (c === "/" && chars[i + 1] === "/") {
+      const start = i;
+      i = endOfLine(chars, i);
+      comments.push({ start, end: i, terminated: true });
+      continue;
+    }
+    if (c === "/" && chars[i + 1] === "*") {
+      blockStart = i;
       i += 2;
-    } else if (chars[i] === "/" && regexCanStart(previous)) {
-      i = typescriptRegexEnd(chars, i);
-    } else if (chars[i] === "'" || chars[i] === '"') {
-      i = typescriptQuotedEnd(chars, i, chars[i] ?? "");
-    } else if (chars[i] === "`") {
-      state.templates.push(0);
-      i += 1;
-    } else {
-      if (chars[i] !== " " && chars[i] !== "\t") {
-        previous = chars[i];
-      }
-      i += 1;
+      continue;
     }
+    if (
+      c === "/" &&
+      (regexCanStart(previous, beforePrevious, afterHeader) || keywordBeforeSlash(chars, i))
+    ) {
+      const end = regexEnd(chars, i);
+      if (end === undefined) {
+        // 除算を正規表現と読み違えた可能性がある。`/` を字句として読み進め、コメントを落とさない。
+        i += 1;
+      } else {
+        i = end;
+      }
+      afterHeader = false;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      afterHeader = false;
+      i = scanQuote(chars, i, c, errors, lineOf);
+      continue;
+    }
+    if (c === "`") {
+      afterHeader = false;
+      frames.push({ depth: 0, start: i + 1 });
+      i += 1;
+      continue;
+    }
+    if (c !== " " && c !== "\t") {
+      if (c === "(") {
+        headerParens.push(isControlHeader(chars, i));
+      } else if (c === ")") {
+        afterHeader = headerParens.pop() ?? false;
+      } else {
+        afterHeader = false;
+      }
+      beforePrevious = chars[i - 1];
+      previous = c;
+    }
+    i += 1;
   }
-  return parts;
+  if (blockStart !== undefined) {
+    errors.push(`line ${String(lineOf(blockStart))}: Unterminated multiline comment`);
+    comments.push({ start: blockStart, end: n, terminated: false });
+  }
+  for (const frame of frames) {
+    errors.push(`line ${String(lineOf(Math.max(0, frame.start - 1)))}: Unterminated string`);
+    templates.push({ start: frame.start, end: n });
+  }
+  return { comments, templates, errors };
 }
 
-/** テンプレートの中の1字。`${` の中の式と、その中の入れ子のテンプレートを追う。`i` の次を返す。 */
-function typescriptTemplate(chars: readonly string[], i: number, state: TypeScriptState): number {
-  const n = chars.length;
-  const depth = state.templates[state.templates.length - 1] ?? 0;
-  if (depth === 0) {
-    if (chars[i] === "\\") {
-      return i + 2;
-    }
-    if (chars[i] === "`") {
-      state.templates.pop();
-      return i + 1;
-    }
-    if (chars[i] === "$" && chars[i + 1] === "{") {
-      const last = state.templates.length - 1;
-      const value = state.templates[last];
-      if (value !== undefined) {
-        state.templates[last] = value + 1;
-      }
-      return i + 2;
-    }
-    return i + 1;
+/** 引用符の字句を読み、次の位置を返す。閉じなければ理由を足して行末を返す。 */
+function scanQuote(
+  chars: readonly string[],
+  i: number,
+  quote: string,
+  errors: string[],
+  lineOf: (index: number) => number,
+): number {
+  const end = typescriptQuotedEnd(chars, i, quote);
+  if (end !== undefined) {
+    return end;
   }
-  const c = chars[i];
-  if (c === "{") {
-    const last = state.templates.length - 1;
-    const value = state.templates[last];
-    if (value !== undefined) {
-      state.templates[last] = value + 1;
-    }
-    return i + 1;
-  }
-  if (c === "}") {
-    const last = state.templates.length - 1;
-    const value = state.templates[last];
-    if (value !== undefined) {
-      state.templates[last] = value - 1;
-    }
-    return i + 1;
-  }
-  if (c === "`") {
-    state.templates.push(0);
-    return i + 1;
-  }
-  if (c === "'" || c === '"') {
-    return typescriptQuotedEnd(chars, i, c);
-  }
-  if (c === "/" && chars[i + 1] === "/") {
-    return n;
-  }
-  return i + 1;
+  errors.push(`line ${String(lineOf(i))}: Unterminated string`);
+  return endOfLine(chars, i);
 }
 
-/** `i` から始まる文字列の閉じた次の位置。閉じなければ行末。 */
-function typescriptQuotedEnd(chars: readonly string[], i: number, quote: string): number {
+/** コメントの本文の始まり。`///` と `//!` は3字目も本文に入れない。 */
+function commentBodyStart(chars: readonly string[], comment: ScannedComment): number {
+  if (chars[comment.start] === "/" && chars[comment.start + 1] === "/") {
+    const after = comment.start + 2;
+    return chars[after] === "/" || chars[after] === "!" ? after + 1 : after;
+  }
+  return Math.min(comment.start + 2, comment.end);
+}
+
+/** コメントの本文の終わり（閉じる印は本文に入れない）。 */
+function commentBodyEnd(chars: readonly string[], comment: ScannedComment): number {
+  if (chars[comment.start] === "/" && chars[comment.start + 1] === "/") {
+    return comment.end;
+  }
+  return comment.terminated ? comment.end - 2 : comment.end;
+}
+
+/** `from` から行末（`\n` の位置）。無ければファイルの終わり。 */
+function endOfLine(chars: readonly string[], from: number): number {
+  return findFrom(chars, from, ["\n"]) ?? chars.length;
+}
+
+/** `i` から始まる文字列の閉じた次の位置。行末までに閉じなければ `undefined`。 */
+function typescriptQuotedEnd(
+  chars: readonly string[],
+  i: number,
+  quote: string,
+): number | undefined {
   let index = i + 1;
   while (index < chars.length) {
-    if (chars[index] === "\\") {
+    const c = chars[index];
+    if (c === "\\") {
       index += 2;
-    } else if (chars[index] === quote) {
+    } else if (c === quote) {
       return index + 1;
+    } else if (c === "\n") {
+      return undefined;
     } else {
       index += 1;
     }
   }
-  return chars.length;
+  return undefined;
 }
 
-/** `i` から始まる正規表現リテラルの閉じた次の位置。閉じなければ行末。 */
-function typescriptRegexEnd(chars: readonly string[], i: number): number {
-  const n = chars.length;
+/** `i` から始まる正規表現リテラルの閉じた次の位置。行末までに閉じなければ `undefined`。 */
+function regexEnd(chars: readonly string[], i: number): number | undefined {
   let index = i + 1;
   let inClass = false;
-  while (index < n) {
+  while (index < chars.length) {
     const c = chars[index];
-    if (c === "\\") {
+    if (c === "\\" && chars[index + 1] !== "\n") {
       index += 2;
+    } else if (c === "\n") {
+      return undefined;
     } else if (c === "[") {
       inClass = true;
       index += 1;
@@ -498,7 +634,7 @@ function typescriptRegexEnd(chars: readonly string[], i: number): number {
       index += 1;
     } else if (c === "/" && !inClass) {
       index += 1;
-      while (index < n && isAsciiAlphaNumeric(chars[index] ?? "")) {
+      while (index < chars.length && isAsciiAlphaNumeric(chars[index] ?? "")) {
         index += 1;
       }
       return index;
@@ -506,15 +642,71 @@ function typescriptRegexEnd(chars: readonly string[], i: number): number {
       index += 1;
     }
   }
-  return n;
+  return undefined;
 }
 
-/** `/` が正規表現の始まりになりうる、直前の字か。除算と紛れうる所は、この推し量りのまま。 */
-function regexCanStart(previous: string | undefined): boolean {
+/**
+ * `/` が正規表現の始まりになりうる、直前の字か。除算と紛れうる所は、この推し量りのまま。
+ * `!` は非 null の印（`x!`）にも否定の演算子にもなるので、すぐ前の字で見分ける（非 null の印は式に続けて書く）。
+ * `if (…)`・`while (…)`・`for (…)` の直後は文の始まりなので、`/` は正規表現。
+ */
+function regexCanStart(
+  previous: string | undefined,
+  before: string | undefined,
+  afterHeader: boolean,
+): boolean {
+  if (afterHeader) {
+    return true;
+  }
   if (previous === undefined) {
     return true;
   }
+  if (previous === "!") {
+    return before === undefined || !/[\p{Alphabetic}\p{N}_$)\]]/u.test(before);
+  }
   return "([{,;:=!?&|+-*%^~<>".includes(previous);
+}
+
+/** `(` の前に `if`・`while`・`for` の語があるか。 */
+function isControlHeader(chars: readonly string[], index: number): boolean {
+  return isKeywordBefore(chars, index, ["if", "while", "for"]);
+}
+
+/** `/` の前の語が、その後に式を取る語か（`return /re/` の `/` は正規表現）。 */
+function keywordBeforeSlash(chars: readonly string[], index: number): boolean {
+  return isKeywordBefore(chars, index, [
+    "return",
+    "case",
+    "throw",
+    "typeof",
+    "instanceof",
+    "in",
+    "of",
+    "delete",
+    "void",
+    "new",
+    "yield",
+    "await",
+    "else",
+    "do",
+  ]);
+}
+
+/** `index` の直前（同じ行の空白を飛ばす）の語が `words` に含まれるか。 */
+function isKeywordBefore(
+  chars: readonly string[],
+  index: number,
+  words: readonly string[],
+): boolean {
+  let end = index;
+  while (end > 0 && (chars[end - 1] === " " || chars[end - 1] === "\t")) {
+    end -= 1;
+  }
+  let start = end;
+  while (start > 0 && /[A-Za-z_$]/u.test(chars[start - 1] ?? "")) {
+    start -= 1;
+  }
+  return words.includes(chars.slice(start, end).join(""));
 }
 
 function isAsciiAlphaNumeric(c: string): boolean {

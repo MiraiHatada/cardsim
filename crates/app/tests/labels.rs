@@ -310,6 +310,13 @@ fn the_deck_problem_sentences_keep_their_shape() {
         labels.deck_problem(&banned, Some("同名カード")),
         "\u{300E}同名カード\u{300F}は禁止されている（2枚）"
     );
+    let incomplete = DeckProblem::Incomplete { cards: 39 };
+    assert_eq!(
+        labels.deck_problem(&incomplete, None),
+        "途中（枚数が39枚、40枚に足りない）"
+    );
+    let too_many = DeckProblem::TooManyCards { cards: 41 };
+    assert_eq!(labels.deck_problem(&too_many, None), "枚数が41枚（40枚）");
     let notice = Notice::DeckRejected {
         problems: vec![DeckRejection {
             deck: "試験".to_string(),

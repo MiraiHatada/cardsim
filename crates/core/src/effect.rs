@@ -227,7 +227,7 @@ pub enum Trigger {
 
 impl Trigger {
     /// 他のカードに与えるテキストのトリガー（`Effect::GrantText`）。
-    /// このトリガーの能力はカード自身からは働かず、与えられたカードの能力としてだけ働く [arch:ability.home]。
+    /// このトリガーの能力はカード自身からは働かず、与えられたカードの能力としてだけ働く。
     pub const fn is_granted_text(self) -> bool {
         matches!(
             self,
@@ -1732,7 +1732,7 @@ impl Effect {
     }
 }
 
-/// 能力が働く場所 [arch:ability.home]。
+/// 能力が働く場所。
 /// `Faith`・`Granted` の能力をカードに書くのは、`Effect::GrantFaith(n)`・`Effect::GrantText(_, n)` が番号で指せるようにするためだけ。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AbilityHome {

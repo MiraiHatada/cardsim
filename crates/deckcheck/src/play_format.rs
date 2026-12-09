@@ -3,7 +3,7 @@
 use cardsim_cards::{CardIdTable, newest_format, newest_format_at};
 use cardsim_loadout::{Environment, Format, FormatKind, FormatWord};
 
-/// デッキの目当ての形式の語の最新の形式 [arch:revision.play-format]。
+/// デッキの目当ての形式の語の最新の形式。
 ///
 /// `format` はデッキの `format` の行の形式。その語（環境と一覧の連番は無視する）の最新を返し、行が無ければアンリミテッドの最新を返す。
 /// 遊ぶ形式の既定で、デッキを組んだ環境は対局の形式を決めない。
@@ -23,7 +23,7 @@ pub struct FormatWordMismatch {
     pub second: FormatKind,
 }
 
-/// 対局する形式を選ぶ [arch:revision.entry]。
+/// 対局する形式を選ぶ。
 ///
 /// 環境は `requested_env`（`--env`）があればそれ、無ければ形式の語の最新（[`cardsim_cards::newest_format`]）。
 /// 形式の語は `requested_word`（`--format`）があればそれ、無ければ2つのデッキの `format` の行の語（[`play_format_of`]）。

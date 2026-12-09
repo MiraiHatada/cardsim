@@ -9,9 +9,11 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
+import { startCommand } from "../lib/arguments.ts";
 import { isFile } from "../lib/fs.ts";
 import { describeError } from "../lib/json.ts";
-import { type OutputLine, streamProcess } from "../lib/process.ts";
+import { streamProcess, writeOutputLine } from "../lib/process.ts";
+import { UsageError } from "../lib/usage.ts";
 
 /** カードのデータの場所（リポジトリのルートから）。 */
 const CARD_DATA = ["data", "fetched", "cards.json"];
@@ -41,6 +43,10 @@ const BUILD_COMMAND: readonly string[] = [
 ];
 
 /** 引数の説明。`--help` で出す。 */
+export function usage(): string {
+  return USAGE;
+}
+
 const USAGE = [
   "usage: pnpm ward scripts [--build-only]",
   "",
@@ -53,20 +59,11 @@ export interface ScriptsOptions {
   readonly buildOnly: boolean;
 }
 
-/** 引数を読んだ結果。 */
-export type ParsedArguments =
-  | { readonly kind: "ok"; readonly options: ScriptsOptions }
-  | { readonly kind: "help"; readonly message: string }
-  | { readonly kind: "error"; readonly message: string };
-
-/** 引数を読む。誤りは文にして返す（呼び手は2で終わる）。 */
-export function parseArguments(args: readonly string[]): ParsedArguments {
-  if (args.includes("--help")) {
-    return { kind: "help", message: USAGE };
-  }
-  let values;
+/** 引数を読む。誤りは `UsageError` を投げる。 */
+export function parseArguments(args: readonly string[]): ScriptsOptions {
+  let buildOnly: boolean;
   try {
-    values = parseArgs({
+    const values = parseArgs({
       args,
       options: {
         "build-only": { type: "boolean" },
@@ -74,14 +71,11 @@ export function parseArguments(args: readonly string[]): ParsedArguments {
       allowPositionals: false,
       strict: true,
     });
+    buildOnly = values.values["build-only"] ?? false;
   } catch (error) {
-    return {
-      kind: "error",
-      message: `${describeError(error)}\nusage: pnpm ward scripts [--build-only]`,
-    };
+    throw new UsageError(describeError(error), "usage: pnpm ward scripts [--build-only]");
   }
-  const buildOnly = values.values["build-only"] ?? false;
-  return { kind: "ok", options: { buildOnly } };
+  return { buildOnly };
 }
 
 /** 照合のコマンド。 */
@@ -126,7 +120,7 @@ async function execute(root: string, command: readonly string[]): Promise<number
   try {
     return await streamProcess(command[0] ?? "", command.slice(1), root, {
       env: { CARGO_TERM_COLOR: "never" },
-      handle: writeLine,
+      handle: writeOutputLine,
     });
   } catch (error) {
     console.error(`cannot run ${command.join(" ")}: ${describeError(error)}`);
@@ -134,38 +128,32 @@ async function execute(root: string, command: readonly string[]): Promise<number
   }
 }
 
-/** 1行を画面へ書く。標準出力の行は標準出力へ、標準エラーの行は標準エラーへ。 */
-function writeLine(line: OutputLine): Promise<void> {
-  const stream = line.stream === "stdout" ? process.stdout : process.stderr;
-  return new Promise((resolve, reject) => {
-    stream.write(line.bytes, (error) => {
-      if (error === null || error === undefined) {
-        resolve();
-      } else {
-        reject(error);
-      }
-    });
-  });
-}
-
 /** 効果文の照合を回して終了コードを返す。 */
 export async function run(root: string, args: readonly string[]): Promise<number> {
-  const parsed = parseArguments(args);
-  if (parsed.kind === "help") {
-    console.log(parsed.message);
-    return 0;
+  const start = startCommand(args, { flags: ["--build-only"] }, usage());
+  if (start !== undefined) {
+    return start;
   }
-  if (parsed.kind === "error") {
-    console.error(parsed.message);
-    return 2;
+  try {
+    const options = parseArguments(args);
+    if (options.buildOnly) {
+      return buildExit(await execute(root, buildCommand()));
+    }
+    const missing = await missingCardData(root);
+    if (missing !== undefined) {
+      console.error(missing);
+      return 2;
+    }
+    return probeExit(await execute(root, probeCommand()));
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(error.message);
+      if (error.usage !== undefined) {
+        console.error(error.usage);
+      }
+      return 2;
+    }
+    console.error(describeError(error));
+    return 1;
   }
-  if (parsed.options.buildOnly) {
-    return buildExit(await execute(root, buildCommand()));
-  }
-  const missing = await missingCardData(root);
-  if (missing !== undefined) {
-    console.error(missing);
-    return 2;
-  }
-  return probeExit(await execute(root, probeCommand()));
 }

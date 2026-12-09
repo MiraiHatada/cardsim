@@ -22,10 +22,12 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
+import { type ArgumentNames, startCommand } from "../lib/arguments.ts";
 import { exists } from "../lib/fs.ts";
 import { describeError } from "../lib/json.ts";
 import { lowerPriority } from "../lib/priority.ts";
-import { type OutputLine, runProcess, streamProcess } from "../lib/process.ts";
+import { runProcess, streamProcess, writeOutputLine } from "../lib/process.ts";
+import { UsageError } from "../lib/usage.ts";
 import { fileStamp, nowUtc } from "../lib/time.ts";
 
 /** 既定の局数（ランダムと貪欲法）。 */
@@ -36,6 +38,10 @@ const DEFAULT_MCTS_GAMES = 4_000n;
 const U64_MAX = (1n << 64n) - 1n;
 
 /** 引数の説明。`--help` で出す。 */
+export function usage(): string {
+  return USAGE;
+}
+
 const USAGE = [
   "usage: pnpm ward fuzz [options]",
   "",
@@ -55,20 +61,15 @@ export interface FuzzOptions {
   readonly jobs: number;
 }
 
-/** 引数を読んだ結果。 */
-export type ParsedArguments =
-  | { readonly kind: "ok"; readonly options: FuzzOptions }
-  | { readonly kind: "help"; readonly message: string }
-  | { readonly kind: "error"; readonly message: string };
-
-/** 引数を読む。誤りは文にして返す（呼び手は2で終わる）。 */
-export function parseArguments(args: readonly string[]): ParsedArguments {
-  if (args.includes("--help") || args.includes("-h")) {
-    return { kind: "help", message: USAGE };
-  }
-  let values;
+/** 引数を読む。誤りは `UsageError` を投げる。 */
+export function parseArguments(args: readonly string[]): FuzzOptions {
+  const usageLine = "usage: pnpm ward fuzz [options]";
+  let gamesText: string | undefined;
+  let mctsText: string | undefined;
+  let seedText: string | undefined;
+  let jobsText: string | undefined;
   try {
-    values = parseArgs({
+    const values = parseArgs({
       args,
       options: {
         games: { type: "string" },
@@ -79,60 +80,51 @@ export function parseArguments(args: readonly string[]): ParsedArguments {
       allowPositionals: false,
       strict: true,
     });
+    gamesText = values.values.games;
+    mctsText = values.values["mcts-games"];
+    seedText = values.values.seed;
+    jobsText = values.values.j;
   } catch (error) {
-    return {
-      kind: "error",
-      message: `${describeError(error)}\nusage: pnpm ward fuzz [options]`,
-    };
+    throw new UsageError(describeError(error), usageLine);
   }
-  const gamesText = values.values.games;
   let games = DEFAULT_GAMES;
   if (gamesText !== undefined) {
     const parsed = parseUnsigned(gamesText, 1n);
     if (parsed === undefined) {
-      return {
-        kind: "error",
-        message: `--games: a number of at least 1 is expected: ${gamesText}\nusage: pnpm ward fuzz [options]`,
-      };
+      throw new UsageError(`--games: a number of at least 1 is expected: ${gamesText}`, usageLine);
     }
     games = parsed;
   }
-  const mctsText = values.values["mcts-games"];
   let mctsGames = DEFAULT_MCTS_GAMES;
   if (mctsText !== undefined) {
     const parsed = parseUnsigned(mctsText, 1n);
     if (parsed === undefined) {
-      return {
-        kind: "error",
-        message: `--mcts-games: a number of at least 1 is expected: ${mctsText}\nusage: pnpm ward fuzz [options]`,
-      };
+      throw new UsageError(
+        `--mcts-games: a number of at least 1 is expected: ${mctsText}`,
+        usageLine,
+      );
     }
     mctsGames = parsed;
   }
-  const seedText = values.values.seed;
   let seed: bigint | undefined;
   if (seedText !== undefined) {
     seed = parseUnsigned(seedText, 0n);
     if (seed === undefined) {
-      return {
-        kind: "error",
-        message: `--seed: a number up to ${U64_MAX.toString()} is expected: ${seedText}\nusage: pnpm ward fuzz [options]`,
-      };
+      throw new UsageError(
+        `--seed: a number up to ${U64_MAX.toString()} is expected: ${seedText}`,
+        usageLine,
+      );
     }
   }
   let jobs = availableParallelism();
-  const jobsText = values.values.j;
   if (jobsText !== undefined) {
     const parsed = Number(jobsText);
     if (!/^[1-9][0-9]*$/u.test(jobsText) || !Number.isSafeInteger(parsed)) {
-      return {
-        kind: "error",
-        message: `-j: a positive number is expected: ${jobsText}\nusage: pnpm ward fuzz [options]`,
-      };
+      throw new UsageError(`-j: a positive number is expected: ${jobsText}`, usageLine);
     }
     jobs = parsed;
   }
-  return { kind: "ok", options: { games, mctsGames, seed, jobs } };
+  return { games, mctsGames, seed, jobs };
 }
 
 /** 10進の数を読む。数でないか、`minimum` 未満か、u64 を超えるなら `undefined`。 */
@@ -171,36 +163,43 @@ function timeSeed(): bigint {
   return BigInt(Date.now()) * 1000n + ((process.hrtime.bigint() / 1000n) % 1000n);
 }
 
+/** `fuzz` の引数の名前。`--j` は `-j` と同じもの。 */
+export const ARGUMENT_NAMES: ArgumentNames = {
+  values: ["--games", "--mcts-games", "--seed", "-j", "--j"],
+};
+
 /** fuzz を回して終了コードを返す。 */
 export async function run(root: string, args: readonly string[]): Promise<number> {
   // 長く回すので、自分の優先度を「通常より下」に下げる。下げるだけで上げない。
   lowerPriority();
-  const parsed = parseArguments(args);
-  if (parsed.kind === "help") {
-    console.log(parsed.message);
-    return 0;
-  }
-  if (parsed.kind === "error") {
-    console.error(parsed.message);
-    return 2;
-  }
-  const options = parsed.options;
-  const seed = options.seed ?? timeSeed();
-  const most = options.games > options.mctsGames ? options.games : options.mctsGames;
-  if (!seedRangeFits(seed, most)) {
-    const max = maxSeed(most);
-    if (max === undefined) {
-      console.error(`${most.toString()} games overflow the agents' seeds with any seed`);
-    } else {
-      console.error(
-        `seed ${seed.toString()} with ${most.toString()} games overflows the agents' seeds: use a seed at most ${max.toString()}`,
-      );
-    }
-    return 2;
+  const start = startCommand(args, ARGUMENT_NAMES, usage());
+  if (start !== undefined) {
+    return start;
   }
   try {
+    const options = parseArguments(args);
+    const seed = options.seed ?? timeSeed();
+    const most = options.games > options.mctsGames ? options.games : options.mctsGames;
+    if (!seedRangeFits(seed, most)) {
+      const max = maxSeed(most);
+      if (max === undefined) {
+        console.error(`${most.toString()} games overflow the agents' seeds with any seed`);
+      } else {
+        console.error(
+          `seed ${seed.toString()} with ${most.toString()} games overflows the agents' seeds: use a seed at most ${max.toString()}`,
+        );
+      }
+      return 2;
+    }
     return await runFuzz(root, options, seed);
   } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(error.message);
+      if (error.usage !== undefined) {
+        console.error(error.usage);
+      }
+      return 2;
+    }
     console.error(describeError(error));
     return 1;
   }
@@ -546,7 +545,7 @@ async function execute(root: string, command: readonly string[], logPath: string
         } catch (error) {
           throw new Error(`cannot write ${logPath}: ${describeError(error)}`, { cause: error });
         }
-        await writeScreen(line);
+        await writeOutputLine(line);
       },
     });
   } catch (error) {
@@ -554,20 +553,6 @@ async function execute(root: string, command: readonly string[], logPath: string
   } finally {
     await log.close();
   }
-}
-
-/** 1行を画面へ書く。標準出力の行は標準出力へ、標準エラーの行は標準エラーへ。 */
-function writeScreen(line: OutputLine): Promise<void> {
-  const stream = line.stream === "stdout" ? process.stdout : process.stderr;
-  return new Promise((resolve, reject) => {
-    stream.write(line.bytes, (error) => {
-      if (error === null || error === undefined) {
-        resolve();
-      } else {
-        reject(error);
-      }
-    });
-  });
 }
 
 /** ログを読む。読めなければ空。 */

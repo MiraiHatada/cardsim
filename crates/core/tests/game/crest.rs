@@ -193,7 +193,28 @@ mod countdown_stage {
         me.board = vec![unit(60, START_PING_IF_HURT, 1, 1)];
         me.life = 19;
         g.step(&db, Action::EndTurn).unwrap();
-        g.step(&db, Action::EndTurn).unwrap();
+        let moments = g
+            .step_recording(&db, Action::EndTurn)
+            .expect("the turn ends");
+        let fired = moments
+            .iter()
+            .find(|moment| {
+                matches!(
+                    moment.event,
+                    ViewEvent::AbilityFired { seat: Seat::First, card, .. }
+                        if card.raw() == CREST_LAST_WORD_HEAL_ONE
+                )
+            })
+            .expect("the lost crest's last word works");
+        let ViewEvent::AbilityFired { source, card, .. } = fired.event else {
+            unreachable!("the moment is the ability found above");
+        };
+        assert_eq!(source, None, "a lost crest has no hidden instance");
+        assert_eq!(
+            card.raw(),
+            CREST_LAST_WORD_HEAL_ONE,
+            "the crest is named by its card"
+        );
         let me = g.player(Seat::First);
         assert!(
             me.leader_area.crests.is_empty(),

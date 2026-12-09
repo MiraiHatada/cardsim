@@ -311,7 +311,7 @@ fn water_mirror_trust_summons_two_followers_and_buffs() {
     add_follower(&mut game, Seat::First, 201, GOBLIN, 1, 2);
 
     give_hand(&mut game, Seat::First, WATER_MIRROR_TRUST);
-    // 山札から出す2枚は値で選ぶ（山札は順の無い集まり）[arch:random.deck]。
+    // 山札から出す2枚は値で選ぶ（山札は順の無い集まり）。
     game.give_values(vec![
         cardsim_core::RandomValue::DeckCard {
             seat: Seat::First,

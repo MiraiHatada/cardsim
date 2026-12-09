@@ -1,8 +1,10 @@
 //! 画面と説明文の言語と文言。
 //!
 //! [`Locale`] は画面の言語と、言語ごとの文を持つ。設定ファイルと起動の引数に書く綴り（`ja`・`en`）もこの型が持つ。
-//! 文言は名前（メソッド）と、言語ごとの文と、文が受ける引数（数・文字列）だけを持ち、core の型を知らない。
+//! 文言は名前（メソッド）と、言語ごとの文と、文が受ける引数（数・文字列・語）だけを持ち、core・app の型を知らない。
+//! 画面の文言も行動の説明文の文言もここに置き、同じ文は1か所にだけ書く。
 //! core の `Seat` などを [`SeatName`] に写すのは呼び手で、写す所は網羅の `match` にする。
+//! 画面の型（`PhaseView` など）を読むのは app で、app の `Labels` が値をこの crate の語に写して文を引く。
 //!
 //! 取得物の言語（公式のどの版のデータか）は `cardsim-data` の `DataLang`。
 //! 画面の言語と取得物の言語は別の概念なので、型を分ける。
@@ -13,6 +15,12 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
+
+mod screen;
+
+pub use screen::{
+    CARD_BACK, CardKindName, ClassName, ExtraPpName, KeywordName, SigilName, StatRow,
+};
 
 /// 画面の言語。既定は日本語。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

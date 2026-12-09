@@ -863,7 +863,7 @@ fn write_record_impl(record: &Record, with_annotations: bool, blank_lines: bool)
         );
         write_body_line(&mut out, line, with_annotations, true);
     }
-    // 書き手の出力は、読み手が必ず受け付ける [arch:record.writer]。
+    // 書き手の出力は、読み手が必ず受け付ける。
     // 読み手が拒むものを書き手に書き写すと写し漏れるので、書いた文字列をそのまま読み直して確かめる。
     let read = parse_record(&out).unwrap_or_else(|error| {
         panic!("the writer's output is not readable: {error}\n{out}");
@@ -1942,7 +1942,7 @@ fn event_card(token: Token<'_>) -> Result<CardValue, ReadError> {
 
 /// 指し手の位置。`max` を渡すと、1からその上限までを受ける。
 ///
-/// 手札の位置はそのときの手札の枚数で上限が変わるので `None` にする [arch:record.replay]。
+/// 手札の位置はそのときの手札の枚数で上限が変わるので `None` にする。
 fn concrete_position(
     token: Token<'_>,
     limit: Limit,

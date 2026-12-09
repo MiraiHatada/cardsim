@@ -1,6 +1,6 @@
 // `pnpm ward crate-graph`：crate の段の表、依存の図、段をまたぐ約束を追跡するファイルに書き出す。
 //
-// 表と図はルートのワークスペースの `cargo metadata` から作る（`internal/` は読まない）。crate の段と性質は `layers.TABLE` が決める。
+// 表と図はルートのワークスペースの `cargo metadata` から作る。crate の段と性質は `layers.TABLE` が決める。
 // 通常の依存が段に従わない所があれば、図を書かずに1で終わる。
 // `--check` は追跡するファイルと比べ、違えば最初の違いを出して1で終わる。
 // `pnpm ward check` の `crate-graph` がこれで図の古さと段の違反を見る。
@@ -8,6 +8,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
+import { startCommand } from "../lib/arguments.ts";
 import { loadMetadata } from "../lib/cargo-metadata.ts";
 import { type CrateInfo, GROUPS, diagram, groupLabel, readCrates, table } from "../lib/crates.ts";
 import { describeError } from "../lib/json.ts";
@@ -17,8 +18,15 @@ import { type Row, TABLE, layerTable, violations } from "../rules/layers.ts";
 /** 図の出力先（リポジトリのルートから）。 */
 export const GRAPH_PATH = "docs/crate-graph.md";
 
+/** 使い方。 */
+const USAGE = "usage: pnpm ward crate-graph [--check]";
+
 /** 段の違反を出し、図を作り、書くか `--check` で比べる。 */
 export async function run(root: string, args: readonly string[]): Promise<number> {
+  const start = startCommand(args, { flags: ["--check"] }, USAGE);
+  if (start !== undefined) {
+    return start;
+  }
   const parsed = parseArguments(args);
   if (parsed === null) {
     return 2;
@@ -155,18 +163,19 @@ function newlineWord(text: string): string {
 
 /** `--check` を読む。誤りなら標準エラーに出して `null`。 */
 function parseArguments(args: readonly string[]): { readonly check: boolean } | null {
-  let values;
+  let check: boolean;
   try {
-    ({ values } = parseArgs({
-      args: [...args],
+    const parsed = parseArgs({
+      args,
       options: { check: { type: "boolean" } },
       allowPositionals: false,
       strict: true,
-    }));
+    });
+    check = parsed.values.check === true;
   } catch (error) {
     console.error(describeError(error));
-    console.error("usage: pnpm ward crate-graph [--check]");
+    console.error(USAGE);
     return null;
   }
-  return { check: values.check === true };
+  return { check };
 }

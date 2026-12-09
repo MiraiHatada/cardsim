@@ -16,13 +16,16 @@ import { availableParallelism } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { createLogDir, writeLog } from "../../lib/check-log.ts";
-import { isDirectory, isFile } from "../../lib/fs.ts";
+import { createLogDir, writeLog } from "./log.ts";
+import { isDirectory, isFile, isMissingFile } from "../../lib/fs.ts";
+import { type ArgumentNames, startCommand } from "../../lib/arguments.ts";
 import { describeError } from "../../lib/json.ts";
 import { compareCodePoints } from "../../lib/order.ts";
 import { lowerPriority } from "../../lib/priority.ts";
 import { runProcess } from "../../lib/process.ts";
+import { linesOf } from "../../lib/text.ts";
 import { nowUtc } from "../../lib/time.ts";
+import { UsageError } from "../../lib/usage.ts";
 import {
   type Plan,
   type Program,
@@ -32,14 +35,14 @@ import {
   commentOnlyFiles,
   defaultBase,
   Graph,
-  linesOf,
   loadCheckPlaces,
   plan,
   touchesRules,
 } from "./changed.ts";
 import { type CheckKind, type Item, type WardTask, checkItems } from "./items.ts";
 import { type Row, formatSeconds, tableLines } from "./table.ts";
-import { type Heavy, type Flaky, buildTests, mergeHeavy, runTests } from "./test-runner.ts";
+import { type Flaky, failedListRange, slowestListStart } from "./libtest.ts";
+import { type Heavy, buildTests, mergeHeavy, runTests } from "./runner.ts";
 
 /** `--quick` が飛ばす項目。 */
 const QUICK_SKIPS: readonly string[] = ["fmt", "clippy", "clippy-gui"];
@@ -65,14 +68,8 @@ export interface CheckArguments {
   readonly jobs: number | undefined;
 }
 
-/** 引数の読みの結果。 */
-type ParsedArguments =
-  | { readonly kind: "ok"; readonly arguments: CheckArguments }
-  | { readonly kind: "help"; readonly message: string }
-  | { readonly kind: "error"; readonly message: string };
-
 /** 引数の説明。`--help` で出す。 */
-function usage(kind: CheckKind): string {
+export function usage(kind: CheckKind): string {
   const common = [
     `usage: pnpm ward ${kind} [options]`,
     "",
@@ -92,31 +89,24 @@ function usage(kind: CheckKind): string {
   return common.join("\n");
 }
 
-/** 引数を読む。誤りは文にして返す（呼び手は2で終わる）。 */
-export function parseArguments(kind: CheckKind, args: readonly string[]): ParsedArguments {
-  if (args.includes("--help") || args.includes("-h")) {
-    return { kind: "help", message: usage(kind) };
-  }
-  const changedArguments = extractChanged(args);
-  if (changedArguments.kind === "error") {
-    return {
-      kind: "error",
-      message: `${changedArguments.message}\nusage: pnpm ward ${kind} [options]`,
-    };
-  }
-  const { rest, changed } = changedArguments;
+/** 引数を読む。誤りは `UsageError` を投げる。 */
+export function parseArguments(kind: CheckKind, args: readonly string[]): CheckArguments {
+  const usageLine = `usage: pnpm ward ${kind} [options]`;
+  const { rest, changed } = extractChanged(args, usageLine);
   const heavySinceCount = rest.filter(
     (argument) => argument === "--heavy-since" || argument.startsWith("--heavy-since="),
   ).length;
   if (heavySinceCount > 1) {
-    return {
-      kind: "error",
-      message: `--heavy-since: written more than once\nusage: pnpm ward ${kind} [options]`,
-    };
+    throw new UsageError("--heavy-since: written more than once", usageLine);
   }
-  let values;
+  let quick: boolean;
+  let only: readonly string[];
+  let skip: readonly string[];
+  let heavySince: string | undefined;
+  let buildOnly: boolean;
+  let jobsText: string | undefined;
   try {
-    values = parseArgs({
+    const values = parseArgs({
       args: rest,
       options: {
         quick: { type: "boolean" },
@@ -129,49 +119,45 @@ export function parseArguments(kind: CheckKind, args: readonly string[]): Parsed
       allowPositionals: false,
       strict: true,
     });
+    quick = values.values.quick === true;
+    only = values.values.only ?? [];
+    skip = values.values.skip ?? [];
+    heavySince = values.values["heavy-since"];
+    buildOnly = values.values["build-only"] === true;
+    jobsText = values.values.j;
   } catch (error) {
-    return {
-      kind: "error",
-      message: `${describeError(error)}\nusage: pnpm ward ${kind} [options]`,
-    };
+    throw new UsageError(describeError(error), usageLine);
   }
   if (kind === "fullcheck") {
-    if (values.values["heavy-since"] !== undefined) {
-      return {
-        kind: "error",
-        message: "--heavy-since: only `check` takes it\nusage: pnpm ward fullcheck [options]",
-      };
+    if (heavySince !== undefined) {
+      throw new UsageError(
+        "--heavy-since: only `check` takes it",
+        "usage: pnpm ward fullcheck [options]",
+      );
     }
-    if (values.values["build-only"] === true) {
-      return {
-        kind: "error",
-        message: "--build-only: only `check` takes it\nusage: pnpm ward fullcheck [options]",
-      };
+    if (buildOnly) {
+      throw new UsageError(
+        "--build-only: only `check` takes it",
+        "usage: pnpm ward fullcheck [options]",
+      );
     }
   }
-  const jobsText = values.values.j;
   let jobs: number | undefined;
   if (jobsText !== undefined) {
     if (!/^[1-9][0-9]*$/u.test(jobsText)) {
-      return {
-        kind: "error",
-        message: `-j: a positive number is expected: ${jobsText}\nusage: pnpm ward ${kind} [options]`,
-      };
+      throw new UsageError(`-j: a positive number is expected: ${jobsText}`, usageLine);
     }
     jobs = Number(jobsText);
   }
   return {
-    kind: "ok",
-    arguments: {
-      kind,
-      quick: values.values.quick === true,
-      changed,
-      only: values.values.only ?? [],
-      skip: values.values.skip ?? [],
-      heavySince: values.values["heavy-since"],
-      buildOnly: values.values["build-only"] === true,
-      jobs,
-    },
+    kind,
+    quick,
+    changed,
+    only,
+    skip,
+    heavySince,
+    buildOnly,
+    jobs,
   };
 }
 
@@ -183,37 +169,36 @@ export function jobsOf(
   flag: number | undefined,
   env: Readonly<Record<string, string | undefined>>,
   parallelism: number,
-):
-  | { readonly kind: "ok"; readonly jobs: number }
-  | { readonly kind: "error"; readonly message: string } {
+  usageLine?: string,
+): number {
   if (flag !== undefined) {
-    return { kind: "ok", jobs: flag };
+    return flag;
   }
   const text = env[JOBS_ENV];
   if (text === undefined) {
-    return { kind: "ok", jobs: parallelism };
+    return parallelism;
   }
   if (!/^[1-9][0-9]*$/u.test(text)) {
-    return { kind: "error", message: `${JOBS_ENV}: a positive number is expected: ${text}` };
+    throw new UsageError(`${JOBS_ENV}: a positive number is expected: ${text}`, usageLine);
   }
-  return { kind: "ok", jobs: Number(text) };
+  return Number(text);
 }
 
 /** 引数から `--changed` と、その値（次の引数が `-` で始まらなければ基点）を取り出す。 */
-function extractChanged(args: readonly string[]):
-  | {
-      readonly kind: "ok";
-      readonly rest: readonly string[];
-      readonly changed: false | { readonly base: string | null };
-    }
-  | { readonly kind: "error"; readonly message: string } {
+function extractChanged(
+  args: readonly string[],
+  usageLine: string,
+): {
+  readonly rest: readonly string[];
+  readonly changed: false | { readonly base: string | null };
+} {
   const rest: string[] = [];
   let changed: false | { readonly base: string | null } = false;
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? "";
     if (argument === "--changed") {
       if (changed !== false) {
-        return { kind: "error", message: "--changed: written more than once" };
+        throw new UsageError("--changed: written more than once", usageLine);
       }
       const next = args[index + 1];
       if (next !== undefined && !next.startsWith("-")) {
@@ -226,7 +211,7 @@ function extractChanged(args: readonly string[]):
     }
     if (argument.startsWith("--changed=")) {
       if (changed !== false) {
-        return { kind: "error", message: "--changed: written more than once" };
+        throw new UsageError("--changed: written more than once", usageLine);
       }
       const value = argument.slice("--changed=".length);
       changed = { base: value === "" ? null : value };
@@ -234,7 +219,7 @@ function extractChanged(args: readonly string[]):
     }
     rest.push(argument);
   }
-  return { kind: "ok", rest, changed };
+  return { rest, changed };
 }
 
 /** `--only`・`--skip` の値を、カンマで切り、前後の空白を落として並べる。 */
@@ -272,51 +257,47 @@ export function applyPlan(
   files: number,
   commentOnly: readonly string[],
 ): readonly string[] {
-  const commentLine =
-    commentOnly.length === 0
-      ? undefined
-      : `comment-only (not counted for tests): ${commentOnly.join(", ")}`;
   const lines: string[] = [];
   if (planValue.kind === "everything") {
     lines.push(
       `--changed ${base}: ${files.toString()} files, everything runs (${planValue.reason})`,
     );
-    if (commentLine !== undefined) {
-      lines.push(commentLine);
-    }
-    return lines;
-  }
-  for (const item of items) {
-    if (!planValue.items.includes(item.name) && item.skipReason === "") {
-      item.skipReason = `--changed: nothing from ${base} touches this`;
-    }
-    if (item.name === "test") {
-      const testPackages = [
-        ...new Set([
-          ...planValue.packages,
-          ...planValue.programs.map((program) => program.package),
-        ]),
-      ].toSorted(compareCodePoints);
-      item.what = testWhat(planValue.packages, planValue.programs);
-      item.task = {
-        kind: "tests",
-        scope: { kind: "selected", packages: testPackages, programs: planValue.programs },
-      };
-    }
-  }
-  let detail: string;
-  if (planValue.packages.length === 0 && planValue.programs.length === 0) {
-    detail = "0 packages";
-  } else if (planValue.packages.length === 0) {
-    detail = `${planValue.programs.length.toString()} test programs: ${programLabels(planValue.programs)}`;
-  } else if (planValue.programs.length === 0) {
-    detail = `${planValue.packages.length.toString()} packages`;
   } else {
-    detail = `${planValue.packages.length.toString()} packages and ${planValue.programs.length.toString()} test programs: ${programLabels(planValue.programs)}`;
+    for (const item of items) {
+      if (!planValue.items.includes(item.name) && item.skipReason === "") {
+        item.skipReason = `--changed: nothing from ${base} touches this`;
+      }
+      if (item.name === "test") {
+        const testPackages = [
+          ...new Set([
+            ...planValue.packages,
+            ...planValue.programs.map((program) => program.package),
+          ]),
+        ].toSorted(compareCodePoints);
+        item.what = testWhat(planValue.packages, planValue.programs);
+        item.task = {
+          kind: "tests",
+          scope: { kind: "selected", packages: testPackages, programs: planValue.programs },
+        };
+      }
+    }
+    let detail: string;
+    if (planValue.packages.length === 0 && planValue.programs.length === 0) {
+      detail = "0 packages";
+    } else if (planValue.packages.length === 0) {
+      detail = `${planValue.programs.length.toString()} test programs: ${programLabels(planValue.programs)}`;
+    } else if (planValue.programs.length === 0) {
+      detail = `${planValue.packages.length.toString()} packages`;
+    } else {
+      detail = `${planValue.packages.length.toString()} packages and ${planValue.programs.length.toString()} test programs: ${programLabels(planValue.programs)}`;
+    }
+    lines.push(`--changed ${base}: ${files.toString()} files, ${detail}`);
   }
-  lines.push(`--changed ${base}: ${files.toString()} files, ${detail}`);
-  if (commentLine !== undefined) {
-    lines.push(commentLine);
+  if (commentOnly.length > 0) {
+    lines.push("comment-only (not counted for tests):");
+    for (const file of commentOnly) {
+      lines.push(`  ${file}`);
+    }
   }
   return lines;
 }
@@ -368,15 +349,24 @@ export function flakyNote(count: number): string | undefined {
   return count > 0 ? `${count.toString()} flaky tests passed on the rerun` : undefined;
 }
 
-/** 揺れの一覧を、飛ばした項目と同じ形の1行にする。 */
-export function flakyLine(flaky: readonly Flaky[]): string | undefined {
+/** 揺れとして扱ったテストを、見出しの下に1件1行で表す。 */
+export function flakyLines(flaky: readonly Flaky[]): readonly string[] {
   if (flaky.length === 0) {
-    return undefined;
+    return [];
   }
-  const parts = flaky.map(
-    (entry) => `${entry.package} ${entry.program} (${entry.tests.join(", ")})`,
-  );
-  return `!! flaky: ${parts.join(", ")}`;
+  return [
+    "!! flaky:",
+    ...flaky.map((entry) => `  ${entry.package} ${entry.program} (${entry.tests.join(", ")})`),
+  ];
+}
+
+/** 飛ばした項目を、見出しの下に1項目1行（理由つき）で表す。 */
+export function skippedLines(rows: readonly Row[]): readonly string[] {
+  const skipped = rows.filter((row) => row.result === "skipped");
+  if (skipped.length === 0) {
+    return [];
+  }
+  return ["!! skipped:", ...skipped.map((row) => `  ${row.name} (${row.reason})`)];
 }
 
 /** 失敗した項目について出す行。 */
@@ -402,44 +392,6 @@ export function failureTail(
   return lines.slice(Math.min(list.start, tailStart), end);
 }
 
-/** 最後の `error: N targets failed:` の一覧の範囲。無ければ `undefined`。 */
-export function failedListRange(
-  lines: readonly string[],
-): { readonly start: number; readonly end: number } | undefined {
-  let index = -1;
-  for (let position = lines.length - 1; position >= 0; position -= 1) {
-    const line = lines[position] ?? "";
-    if (line.startsWith("error: ") && line.endsWith(" targets failed:")) {
-      const count = line.slice("error: ".length, line.length - " targets failed:".length);
-      if (/^[0-9]+$/u.test(count)) {
-        index = position;
-        break;
-      }
-    }
-  }
-  if (index < 0) {
-    return undefined;
-  }
-  const line = lines[index] ?? "";
-  const count = Number(line.slice("error: ".length, line.length - " targets failed:".length));
-  return { start: index, end: Math.min(index + 1 + count, lines.length) };
-}
-
-/** 遅いテストの一覧の見出しの行。無ければ `undefined`。 */
-export function slowestListStart(lines: readonly string[]): number | undefined {
-  for (let position = lines.length - 1; position >= 0; position -= 1) {
-    const line = lines[position] ?? "";
-    if (
-      line.startsWith("the ") &&
-      line.includes(" slowest test programs of ") &&
-      line.endsWith(":")
-    ) {
-      return position;
-    }
-  }
-  return undefined;
-}
-
 /** ログを行に分ける。無ければ空。 */
 async function logLines(path: string): Promise<readonly string[]> {
   let bytes: Buffer;
@@ -454,40 +406,61 @@ async function logLines(path: string): Promise<readonly string[]> {
   return linesOf(bytes.toString("utf8"));
 }
 
-/** ファイルが無いことによる誤りか。 */
-function isMissingFile(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
 /** 検査の1項目の結果。 */
 export interface RunResult {
   readonly code: number;
   readonly log: Buffer;
 }
 
+/** 基点との差分から、流す重いテストの範囲を決める。`--changed` の見出しは呼び手が作る。 */
+async function changePlan(
+  root: string,
+  base: string,
+  heavy: Heavy,
+): Promise<{
+  readonly heavy: Heavy;
+  readonly planValue: Plan;
+  readonly files: readonly string[];
+  readonly commentOnly: readonly string[];
+}> {
+  const files = await changedFiles(root, base);
+  const commentOnly = await commentOnlyFiles(root, base);
+  const graph = await Graph.load(root);
+  const places = [...PLACES, ...(await loadCheckPlaces(root))];
+  const planValue = plan(files, commentOnly, graph, places);
+  return {
+    heavy: mergeHeavy(heavy, heavyScope(planValue, files, graph)),
+    planValue,
+    files,
+    commentOnly,
+  };
+}
+
+/** `check` と `fullcheck` の引数の名前。`--j` は `-j` と同じもの。 */
+export const ARGUMENT_NAMES: ArgumentNames = {
+  values: ["--only", "--skip", "--heavy-since", "-j", "--j"],
+  optionalValues: ["--changed"],
+  flags: ["--quick", "--build-only"],
+};
+
 /** 引数を読み、検査を回して終了コードを返す。`kind` が `fullcheck` なら重いテストも流す。 */
 export async function run(root: string, args: readonly string[], kind: CheckKind): Promise<number> {
   // 長く回すので、自分の優先度を「通常より下」に下げる。下げるだけで上げない。
   lowerPriority();
-  const parsed = parseArguments(kind, args);
-  if (parsed.kind === "help") {
-    console.log(parsed.message);
-    return 0;
+  const start = startCommand(args, ARGUMENT_NAMES, usage(kind));
+  if (start !== undefined) {
+    return start;
   }
-  if (parsed.kind === "error") {
-    console.error(parsed.message);
-    return 2;
-  }
-  const options = parsed.arguments;
-  const only = cleanNames(options.only);
-  const skip = cleanNames(options.skip);
-  const jobsValue = jobsOf(options.jobs, process.env, availableParallelism());
-  if (jobsValue.kind === "error") {
-    console.error(`${jobsValue.message}\nusage: pnpm ward ${kind} [options]`);
-    return 2;
-  }
-  const jobs = jobsValue.jobs;
   try {
+    const options = parseArguments(kind, args);
+    const only = cleanNames(options.only);
+    const skip = cleanNames(options.skip);
+    const jobs = jobsOf(
+      options.jobs,
+      process.env,
+      availableParallelism(),
+      `usage: pnpm ward ${kind} [options]`,
+    );
     const changed =
       options.changed === false ? undefined : (options.changed.base ?? (await defaultBase(root)));
     // `ja-style` の基点は `--changed` と同じ分岐点。`--changed` を付けなくても、分岐点からの差分を見る。
@@ -497,8 +470,7 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     const names = items.map((item) => item.name);
     const unknown = unknownItemMessage(names, only, skip);
     if (unknown !== undefined) {
-      console.error(unknown);
-      return 2;
+      throw new UsageError(unknown);
     }
     if (!(await onPath("cargo"))) {
       console.error("cargo is not on PATH: cannot run the checks");
@@ -507,21 +479,18 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     let heavy: Heavy = kind === "fullcheck" ? { kind: "run" } : { kind: "skip" };
     let changedLine: readonly string[] | undefined;
     if (changed !== undefined) {
-      const files = await changedFiles(root, changed);
-      const commentOnly = await commentOnlyFiles(root, changed);
-      const graph = await Graph.load(root);
-      const places = [...PLACES, ...(await loadCheckPlaces(root))];
-      const planValue = plan(files, commentOnly, graph, places);
-      heavy = mergeHeavy(heavy, heavyScope(planValue, files, graph));
-      changedLine = applyPlan(items, planValue, changed, files.length, commentOnly);
+      const change = await changePlan(root, changed, heavy);
+      heavy = change.heavy;
+      changedLine = applyPlan(
+        items,
+        change.planValue,
+        changed,
+        change.files.length,
+        change.commentOnly,
+      );
     }
     if (options.heavySince !== undefined) {
-      const files = await changedFiles(root, options.heavySince);
-      const commentOnly = await commentOnlyFiles(root, options.heavySince);
-      const graph = await Graph.load(root);
-      const places = [...PLACES, ...(await loadCheckPlaces(root))];
-      const planValue = plan(files, commentOnly, graph, places);
-      heavy = mergeHeavy(heavy, heavyScope(planValue, files, graph));
+      heavy = (await changePlan(root, options.heavySince, heavy)).heavy;
     }
     // 重いテストをすべて流すときは、選んだパッケージの外の重いテストも流れる。飛ばす `test` の行には書かない。
     if (heavy.kind === "run" && !skip.includes("test")) {
@@ -538,8 +507,7 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     }
     const selected = only.length === 0 ? items : items.filter((item) => only.includes(item.name));
     if (selected.length === 0) {
-      console.error("no items to run");
-      return 2;
+      throw new UsageError("no items to run");
     }
 
     const logDir = await createLogDir(root);
@@ -579,7 +547,7 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     if (!(await isFile(join(root, "data", "fetched", "cards.json")))) {
       header.push(
         "! data/fetched/cards.json is missing: tests that read the data fail " +
-          "(cardsim-cards, data, app, gui, runner, vision and the TXT tools)",
+          "(cardsim-cards, data, app, gui, probe, vision and the TXT tools)",
       );
     }
     for (const line of header) {
@@ -618,35 +586,48 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
       const started = performance.now();
       let what = item.what;
       let result: RunResult;
-      if (item.task.kind === "tests") {
-        if (options.buildOnly) {
-          what += " (build only)";
-          result = await buildTests(root, item.task.scope, heavy, jobs);
-        } else {
-          const ran = await runTests(root, item.task.scope, heavy, jobs);
-          const heavyLine = heavyNote(ran.skipped);
-          if (heavyLine !== undefined) {
-            what += `; ${heavyLine}`;
+      switch (item.task.kind) {
+        case "tests": {
+          if (options.buildOnly) {
+            what += " (build only)";
+            result = await buildTests(root, item.task.scope, heavy, jobs);
+          } else {
+            const ran = await runTests(root, item.task.scope, heavy, jobs);
+            const heavyLine = heavyNote(ran.skipped);
+            if (heavyLine !== undefined) {
+              what += `; ${heavyLine}`;
+            }
+            const flakyLineText = flakyNote(flakyCount(ran.flaky));
+            if (flakyLineText !== undefined) {
+              what += `; ${flakyLineText}`;
+            }
+            flaky = ran.flaky;
+            result = ran;
           }
-          const flakyLineText = flakyNote(flakyCount(ran.flaky));
-          if (flakyLineText !== undefined) {
-            what += `; ${flakyLineText}`;
+          break;
+        }
+        case "ward-command": {
+          result = await runWardCommand(root, item.task.args);
+          break;
+        }
+        case "ward": {
+          result = await runWard(root, item.task.task);
+          break;
+        }
+        case "command": {
+          let command = item.task.command;
+          if (options.buildOnly && item.build === "no-run") {
+            command = [...command, "--no-run"];
+            what = command.join(" ");
           }
-          flaky = ran.flaky;
-          result = ran;
+          const full = withJobs(command, item.build !== "skip", jobs);
+          result = await runCommand(full[0] ?? "", full.slice(1), root);
+          break;
         }
-      } else if (item.task.kind === "ward-command") {
-        result = await runWardCommand(root, item.task.args);
-      } else if (item.task.kind === "ward") {
-        result = await runWard(root, item.task.task);
-      } else {
-        let command = item.task.command;
-        if (options.buildOnly && item.build === "no-run") {
-          command = [...command, "--no-run"];
-          what = command.join(" ");
+        default: {
+          const exhaustive: never = item.task;
+          throw new Error(`unknown task kind: ${String(exhaustive)}`);
         }
-        const full = withJobs(command, item.build !== "skip", jobs);
-        result = await runCommand(full[0] ?? "", full.slice(1), root);
       }
       const seconds = (performance.now() - started) / 1000;
       await writeLog(logPath, result.log);
@@ -667,20 +648,20 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
       console.log(line);
     }
 
-    const skippedRows = rows.filter((row) => row.result === "skipped");
-    const skipLine =
-      skippedRows.length === 0
-        ? undefined
-        : `!! skipped: ${skippedRows.map((row) => `${row.name} (${row.reason})`).join(", ")}`;
-    if (skipLine !== undefined) {
+    const skipLines = skippedLines(rows);
+    if (skipLines.length > 0) {
       console.log();
-      console.log(skipLine);
+      for (const line of skipLines) {
+        console.log(line);
+      }
     }
 
-    const flakySummary = flakyLine(flaky);
-    if (flakySummary !== undefined) {
+    const flakySummary = flakyLines(flaky);
+    if (flakySummary.length > 0) {
       console.log();
-      console.log(flakySummary);
+      for (const line of flakySummary) {
+        console.log(line);
+      }
     }
 
     const failed = rows.filter((row) => row.result === "failed");
@@ -712,17 +693,24 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     console.log(`total ${formatSeconds(total)} s  output: ${logDir}`);
 
     const summary: string[] = [...header, "", ...table];
-    if (skipLine !== undefined) {
-      summary.push("", skipLine);
+    if (skipLines.length > 0) {
+      summary.push("", ...skipLines);
     }
-    if (flakySummary !== undefined) {
-      summary.push("", flakySummary);
+    if (flakySummary.length > 0) {
+      summary.push("", ...flakySummary);
     }
     summary.push("", `total ${formatSeconds(total)} s`);
     await writeLog(join(logDir, "summary.txt"), `${summary.join("\n")}\n`);
 
     return failed.length > 0 ? 1 : 0;
   } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(error.message);
+      if (error.usage !== undefined) {
+        console.error(error.usage);
+      }
+      return 2;
+    }
     console.error(describeError(error));
     return 1;
   }
@@ -816,16 +804,28 @@ export function wardItemParts(
   pnpm: PnpmCommand | undefined,
   nodeExecPath: string,
 ): SpawnParts {
-  if (task.kind === "node-test") {
-    return { program: "node", args: ["--test", "ward"], cwd: root };
+  switch (task.kind) {
+    case "node-test": {
+      return { program: "node", args: ["--test", "ward"], cwd: root };
+    }
+    case "npm-deps": {
+      return wardCommandParts(root, ["npm-deps"], nodeExecPath);
+    }
+    case "pnpm": {
+      if (pnpm === undefined) {
+        throw new Error(PNPM_MISSING);
+      }
+      return {
+        program: pnpm.program,
+        args: [...pnpm.prefix, "--silent", ...task.args],
+        cwd: root,
+      };
+    }
+    default: {
+      const exhaustive: never = task;
+      throw new Error(`unknown ward task: ${String(exhaustive)}`);
+    }
   }
-  if (task.kind === "npm-deps") {
-    return wardCommandParts(root, ["npm-deps"], nodeExecPath);
-  }
-  if (pnpm === undefined) {
-    throw new Error(PNPM_MISSING);
-  }
-  return { program: pnpm.program, args: [...pnpm.prefix, "--silent", ...task.args], cwd: root };
 }
 
 /** `ward` のコマンドを `ward/main.ts` の子のプロセスで回す。 */

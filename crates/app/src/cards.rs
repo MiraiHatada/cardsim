@@ -9,10 +9,10 @@ use std::path::Path;
 
 use cardsim_cards::{
     CardIdTable, DbError, TextFingerprints, card_db_at, check_environment, last_serial,
-    legal_cards, newest_format,
+    legal_cards, newest_environment, newest_format,
 };
 use cardsim_core::{CardDb, CardId, CardSet};
-use cardsim_data::CardCatalog;
+use cardsim_data::{CardCatalog, CardQuery};
 use cardsim_deckcheck::{DeckProblem, card_definition_ids, check_deck_in};
 use cardsim_drift::{DataDrift, data_drift};
 use cardsim_kamo::{DeckFile, Record};
@@ -38,7 +38,7 @@ pub struct Cards {
     table: CardIdTable,
     /// ビルドが埋め込んだ文面のフィンガープリントの表。`data_drift` が文面を比べる。
     texts: TextFingerprints,
-    /// 遊ぶ形式。このデータで対局・検査に使う形式 [arch:revision.play-format]。
+    /// 遊ぶ形式。このデータで対局・検査に使う形式。
     format: Format,
     /// このデータでデッキに入れられるカード。`format` から求める。
     legal: BTreeSet<CardId>,
@@ -237,7 +237,7 @@ impl Cards {
         })
     }
 
-    /// このデータの遊ぶ形式を `format` に選び直す [arch:revision.play-format]。
+    /// このデータの遊ぶ形式を `format` に選び直す。
     ///
     /// 環境が今のデータと同じなら `CardDb` を作り直さず、形式と合法の集合だけを替える。
     /// 違えば [`cardsim_cards::undo`] のパッチを戻して作り直す。
@@ -281,7 +281,7 @@ impl Cards {
         if self.data_environment() == environment {
             return Ok((None, legal));
         }
-        let newest = self.newest_environment();
+        let newest = newest_environment(&self.table);
         let at = (environment != newest).then_some(environment);
         let mut db = card_db_at(at, &self.table)?;
         self.catalog.overlay(&mut db);
@@ -294,11 +294,11 @@ impl Cards {
     /// 環境がカードIDテーブルの最新と同じなら巻き戻さない。
     /// カタログは読み直さない。
     /// カードIDテーブルの最新より新しい記録、カードIDテーブルに無い環境、`PATCHES` に無いリビジョン、`LIMITS` に無い一覧の連番はエラーにする。
-    /// 戻すのに要る古いスクリプトが無い記録もエラーにする [arch:record.environment]。
+    /// 戻すのに要る古いスクリプトが無い記録もエラーにする。
     pub fn for_record(self, record: &Record) -> Result<Self, RecordDataError> {
         let recorded = record.format.value;
         let recorded_environment = recorded.environment;
-        let newest = self.newest_environment();
+        let newest = newest_environment(&self.table);
         if recorded_environment.card_set.number() > newest.card_set.number() {
             return Err(RecordDataError::Newer {
                 recorded,
@@ -336,7 +336,7 @@ impl Cards {
 
     /// `.kamo` の記録を `path` から読み、その記録の環境に合うデータを選ぶ。
     ///
-    /// 記録の環境に合うデータを選べないときは、再生しない [arch:record.environment]。
+    /// 記録の環境に合うデータを選べないときは、再生しない。
     pub fn for_record_file(self, path: &Path) -> Result<OpenedRecord, String> {
         let record = cardsim_files::read_file(path).map_err(|error| error.to_string())?;
         self.opened(record)
@@ -344,7 +344,7 @@ impl Cards {
 
     /// `.kamo` の原文を読み、その記録の環境に合うデータを選ぶ。
     ///
-    /// 記録の環境に合うデータを選べないときは、再生しない [arch:record.environment]。
+    /// 記録の環境に合うデータを選べないときは、再生しない。
     pub fn for_record_text(self, text: &str) -> Result<OpenedRecord, String> {
         let record = cardsim_kamo::parse_record(text).map_err(|error| error.to_string())?;
         self.opened(record)
@@ -355,7 +355,7 @@ impl Cards {
         let cards = self
             .for_record(&record)
             .map_err(|error| error.to_string())?;
-        let newest = cards.newest_environment();
+        let newest = newest_environment(&cards.table);
         let current = cards.data_environment();
         let rolled_back = (current != newest).then_some(current);
         Ok(OpenedRecord {
@@ -363,11 +363,6 @@ impl Cards {
             record,
             rolled_back,
         })
-    }
-
-    /// カードIDテーブルの最新の弾とその最大のリビジョンから作る環境。
-    fn newest_environment(&self) -> Environment {
-        newest_environment(&self.table)
     }
 
     /// カードIDテーブルとスクリプトから作る `Cards`。取得したデータを読まない。
@@ -411,7 +406,7 @@ impl Cards {
     /// 取得した目録とカードIDテーブルの食い違いを、カードごとに返す。
     /// ゲームの振る舞いは変えない。
     /// 文面は、作るときに一度だけ読んだ文面のフィンガープリントの表と比べる。
-    /// 比べた結果は置かない [arch:revision.drift]。
+    /// 比べた結果は置かない。
     pub fn data_drift(&self) -> DataDrift {
         data_drift(&self.catalog, &self.table, &self.texts)
     }
@@ -421,7 +416,7 @@ impl Cards {
         &self.table
     }
 
-    /// 読み込んだデータの遊ぶ形式。対局する形式でもある [arch:revision.play-format]。
+    /// 読み込んだデータの遊ぶ形式。対局する形式でもある。
     pub fn format(&self) -> Format {
         self.format
     }
@@ -440,6 +435,14 @@ impl Cards {
     /// `Cards::default()` のようにデータを読み込んでいない場合は空。
     pub fn legal_cards(&self) -> &BTreeSet<CardId> {
         &self.legal
+    }
+
+    /// このデータの目録から、`query` に適合するカードを検索する。
+    /// 遊ぶ環境で使えるかの条件は、このデータの [`Cards::legal_cards`] で上書きする（`query.legal` は使わない）。
+    /// 並びは [`CardCatalog::search`] と同じ。
+    pub fn search_cards(&self, mut query: CardQuery) -> Vec<CardId> {
+        query.legal = Some(self.legal.clone());
+        self.catalog.search(&self.db, &query)
     }
 
     /// このデータで新しい対局の設定を作る。
@@ -506,7 +509,7 @@ impl Cards {
         problems
     }
 
-    /// このデータで対局する形式。選んだ遊ぶ形式 [arch:revision.play-format]。
+    /// このデータで対局する形式。選んだ遊ぶ形式。
     pub fn game_format(&self) -> Format {
         self.format
     }
@@ -632,10 +635,4 @@ impl Cards {
             names.join(", ")
         ))
     }
-}
-
-/// カードIDテーブルの最新の弾と、その弾の最大のリビジョン。
-fn newest_environment(table: &CardIdTable) -> Environment {
-    let number = table.latest_card_set();
-    Environment::new(number, last_serial(CardSet::new(number)))
 }

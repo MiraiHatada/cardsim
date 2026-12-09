@@ -1,6 +1,35 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/data", "crates/fetch", "crates/files", "crates/raw", "crates/mock-site", "crates/testcards", "crates/parser", "crates/cards", "crates/belief", "crates/eumenides", "crates/encode", "crates/kamo", "crates/locale", "crates/loadout", "crates/deckcheck", "crates/describe", "crates/drift", "crates/record", "crates/store", "crates/app", "crates/gui", "crates/runner", "crates/probe", "crates/arena", "crates/cli", "crates/eye", "crates/vision", "crates/nerve", "crates/cv"]
+members = [
+    "crates/core",
+    "crates/data",
+    "crates/fetch",
+    "crates/files",
+    "crates/raw",
+    "crates/mock-site",
+    "crates/testcards",
+    "crates/parser",
+    "crates/cards",
+    "crates/belief",
+    "crates/eumenides",
+    "crates/encode",
+    "crates/kamo",
+    "crates/locale",
+    "crates/loadout",
+    "crates/deckcheck",
+    "crates/describe",
+    "crates/drift",
+    "crates/record",
+    "crates/store",
+    "crates/app",
+    "crates/gui",
+    "crates/probe",
+    "crates/arena",
+    "crates/eye",
+    "crates/vision",
+    "crates/nerve",
+    "crates/cv",
+]
 
 [workspace.package]
 edition = "2024"

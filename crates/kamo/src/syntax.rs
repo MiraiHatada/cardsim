@@ -217,7 +217,7 @@ pub(crate) fn position(token: Token<'_>) -> Result<Position, ReadError> {
 
 /// 読み手が確かめる位置の上限。
 /// ゲームの決まりで固定の上限だけを確かめる。
-/// そのときの手札の枚数のように盤面で変わる上限は、再生が合法手や値と照らして止める [arch:record.replay]。
+/// そのときの手札の枚数のように盤面で変わる上限は、再生が合法手や値と照らして止める。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Limit {
     /// 最初の手札の枚数まで。

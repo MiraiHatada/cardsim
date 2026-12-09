@@ -120,7 +120,11 @@ struct BoardIndexArgs {
 struct ReadArgs {
     #[arg(value_name = "png", help = "Frame to read (PNG)")]
     png: std::path::PathBuf,
-    #[arg(long, value_name = "PATH", help = "Digit templates")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Digit templates (default: recognition/digits.bin under the data root)"
+    )]
     digits: Option<std::path::PathBuf>,
     #[arg(
         long,
@@ -601,7 +605,7 @@ mod tests {
         "tribe_names": {}
     }"#;
 
-    /// 目録と、空の絵の索引を置いたデータディレクトリ。欠けていない成果物の基準になる。
+    /// 目録と、絵の索引と数字の見本を置いたデータディレクトリ。欠けていない成果物の基準になる。
     fn data_dir_with_artifacts(name: &str) -> (std::path::PathBuf, cardsim_files::DataDirs) {
         let (root, dirs) = temporary_data_dir(name);
         let cards_path = root.join("cards.json");
@@ -621,10 +625,20 @@ mod tests {
             .expect("the test catalog has its image")
             .save(&dirs.eye_index())
             .expect("the art index is saved");
+        let digits = cardsim_vision::glyph::Digits {
+            samples: vec![cardsim_vision::glyph::Sample {
+                font: cardsim_vision::glyph::Font::Serif,
+                class: 0,
+                feat: vec![0.0; cardsim_vision::glyph::FEAT_LEN],
+            }],
+        };
+        std::fs::create_dir_all(dirs.recognition()).expect("the recognition directory");
+        std::fs::write(dirs.recognition().join("digits.bin"), digits.to_bytes())
+            .expect("the digit templates");
         (root, dirs)
     }
 
-    /// 成果物を何も指定しない組み立て。数字の見本は埋め込みを使う。
+    /// 成果物を何も指定しない組み立て。数字の見本もデータディレクトリの既定を使う。
     fn plain_args(root: &std::path::Path) -> cardsim_vision::reader::ReaderConfig {
         cardsim_vision::reader::ReaderConfig {
             cards: Some(root.join("cards.json")),
@@ -684,25 +698,31 @@ mod tests {
         std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
     }
 
-    /// 数字の見本が無ければ `serve` は `digits` を出し、`read` はエラーで終える。
+    /// 既定の置き場に数字の見本が無ければ `serve` は `digits` を出し、読みは数字を読まずに続ける。
     #[test]
-    fn a_missing_digit_file_is_named_for_serve_and_ends_read() {
+    fn a_missing_digit_file_is_named_for_serve_and_read_continues() {
         let (root, dirs) = data_dir_with_artifacts("no-digits");
-        let digits = root.join("no-such-digits.bin");
+        std::fs::remove_file(dirs.recognition().join("digits.bin"))
+            .expect("the digits are removed");
 
         let mut args = plain_args(&root);
-        args.digits = Some(digits.clone());
+        args.no_hand = true;
         let built = args.build(&dirs, Box::new(std::io::sink()));
         assert_eq!(
             cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
             vec![cardsim_nerve::Artifact::Digits]
         );
-        assert!(built.error.is_some());
+        assert!(built.error.is_none(), "{:?}", built.error);
+        // 数字を読めないので、HUDの値は null のまま。
+        let mut reader = built.reader;
+        let reading = cardsim_vision::serve::Reader::read(&mut *reader, &test_frame())
+            .expect("read continues without the digits");
+        assert_eq!(reading.hud, cardsim_nerve::Hud::default());
 
         let result = run_read(
             ReadArgs {
                 png: test_png(&root),
-                digits: Some(digits),
+                digits: None,
                 cards: Some(root.join("cards.json")),
                 images: None,
                 deck: None,
@@ -710,14 +730,13 @@ mod tests {
                 index: None,
                 board_index: None,
                 board_gate: None,
-                no_hand: false,
+                no_hand: true,
                 no_board: true,
                 no_ncc: true,
             },
             &dirs,
         );
-        let error = result.expect_err("a missing digits file is an error for read");
-        assert!(error.contains("digits"), "{error}");
+        result.expect("read continues without the digits");
         std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
     }
 

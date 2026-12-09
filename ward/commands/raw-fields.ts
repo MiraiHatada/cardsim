@@ -7,8 +7,10 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 
+import { startCommand } from "../lib/arguments.ts";
 import { describeError, isRecord, parseJson } from "../lib/json.ts";
 import { compareCodePoints } from "../lib/order.ts";
+import { UsageError } from "../lib/usage.ts";
 
 /** 値の一覧を出す上限。これを超えたら数値は最小と最大、文字列は長さの範囲を出す。 */
 const VALUE_LIMIT = 16;
@@ -41,19 +43,21 @@ interface Arguments {
   readonly json: string | undefined;
 }
 
+/** 使い方。 */
+const USAGE = "usage: pnpm ward raw-fields <file> [--json <out>]";
+
 /** 引数を読み、JSONを数える。 */
 export async function run(_root: string, args: readonly string[]): Promise<number> {
-  const options = parseArguments(args);
-  if (typeof options === "string") {
-    // 引数の誤りは、知らないコマンドと同じく2。
-    console.error(options);
-    return 2;
-  }
-  if (options.json !== undefined && (await pathIsSame(options.json, options.source))) {
-    console.error("--json must not name the file being counted");
-    return 2;
+  const start = startCommand(args, { values: ["--json"], positionals: true }, USAGE);
+  if (start !== undefined) {
+    return start;
   }
   try {
+    const options = parseArguments(args);
+    if (options.json !== undefined && (await pathIsSame(options.json, options.source))) {
+      console.error("--json must not name the file being counted");
+      return 2;
+    }
     const data = await load(options.source);
     const fields = collectFields(data);
     const total = [...fields.values()].reduce((sum, field) => sum + field.count, 0);
@@ -68,31 +72,42 @@ export async function run(_root: string, args: readonly string[]): Promise<numbe
     }
     return 0;
   } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(error.message);
+      if (error.usage !== undefined) {
+        console.error(error.usage);
+      }
+      return 2;
+    }
     console.error(describeError(error));
     return 1;
   }
 }
 
-/** 引数を読む。誤りは1行の文にする。 */
-function parseArguments(args: readonly string[]): Arguments | string {
+/** 引数を読む。誤りは `UsageError` を投げる。 */
+function parseArguments(args: readonly string[]): Arguments {
+  let positionals: string[];
+  let json: string | undefined;
   try {
     const parsed = parseArgs({
-      args: [...args],
+      args,
       options: { json: { type: "string" } },
       allowPositionals: true,
       strict: true,
     });
-    const source = parsed.positionals[0];
-    if (source === undefined) {
-      return "a JSON file is required";
-    }
-    if (parsed.positionals.length > 1) {
-      return `unknown argument: ${parsed.positionals[1] ?? ""}`;
-    }
-    return { source, json: parsed.values.json };
+    positionals = parsed.positionals;
+    json = parsed.values.json;
   } catch (error) {
-    return describeError(error);
+    throw new UsageError(describeError(error));
   }
+  const source = positionals[0];
+  if (source === undefined) {
+    throw new UsageError("a JSON file is required");
+  }
+  if (positionals.length > 1) {
+    throw new UsageError(`unknown argument: ${positionals[1] ?? ""}`);
+  }
+  return { source, json };
 }
 
 /** 同じファイルか。無いファイルは同じではない（出力先はまだ無いことが多い）。 */
@@ -388,6 +403,29 @@ function numberOrZero(text: string): number {
 
 // --- JSON -------------------------------------------------------------------
 
+/** パスごとのJSON。欄の並びは出力の形。 */
+export interface FieldJson {
+  readonly count: number;
+  readonly distinct: number;
+  readonly number_max?: number;
+  readonly number_min?: number;
+  readonly parent: number;
+  readonly path: string;
+  readonly ratio: number | null;
+  readonly string_length_max?: number;
+  readonly string_length_min?: number;
+  readonly types: Record<string, number>;
+  readonly values?: readonly { readonly count: number; readonly value: string }[];
+}
+
+/** 書き出す文書。 */
+export interface FieldsDocument {
+  /** パスごとの集計。名前の順。 */
+  readonly fields: readonly FieldJson[];
+  /** 数えたJSONのパス。 */
+  readonly source: string;
+}
+
 /** JSONの出力を書く。 */
 export async function writeJson(
   source: string,
@@ -411,7 +449,7 @@ export async function writeJson(
 }
 
 /** 書き出す文書。キーの順は辞書順（Rust の `BTreeMap` と同じ）。 */
-function document(source: string, fields: Map<string, Field>): Record<string, unknown> {
+function document(source: string, fields: Map<string, Field>): FieldsDocument {
   return {
     fields: [...sortedEntries(fields)].map(([name, field]) => fieldJson(name, field, fields)),
     source,
@@ -419,32 +457,25 @@ function document(source: string, fields: Map<string, Field>): Record<string, un
 }
 
 /** パスごとのJSON。 */
-export function fieldJson(
-  name: string,
-  field: Field,
-  fields: Map<string, Field>,
-): Record<string, unknown> {
+export function fieldJson(name: string, field: Field, fields: Map<string, Field>): FieldJson {
   const parent = parentCount(name, fields);
-  const object: Record<string, unknown> = {
+  return {
     count: field.count,
     distinct: field.values.size,
+    ...(field.numberRange === undefined
+      ? {}
+      : { number_max: field.numberRange[1], number_min: field.numberRange[0] }),
+    parent,
+    path: name,
+    ratio: parent === 0 ? null : field.count / parent,
+    ...(field.stringLengths === undefined
+      ? {}
+      : { string_length_max: field.stringLengths[1], string_length_min: field.stringLengths[0] }),
+    types: Object.fromEntries(sortedEntries(field.types)),
+    ...(field.values.size <= VALUE_LIMIT
+      ? { values: sortedValues(field).map(({ value, count }) => ({ count, value })) }
+      : {}),
   };
-  if (field.numberRange !== undefined) {
-    object["number_max"] = field.numberRange[1];
-    object["number_min"] = field.numberRange[0];
-  }
-  object["parent"] = parent;
-  object["path"] = name;
-  object["ratio"] = parent === 0 ? null : field.count / parent;
-  if (field.stringLengths !== undefined) {
-    object["string_length_max"] = field.stringLengths[1];
-    object["string_length_min"] = field.stringLengths[0];
-  }
-  object["types"] = Object.fromEntries(sortedEntries(field.types));
-  if (field.values.size <= VALUE_LIMIT) {
-    object["values"] = sortedValues(field).map(({ value, count }) => ({ count, value }));
-  }
-  return object;
 }
 
 /** 名前の順の (名前, 値) の並び。 */

@@ -1,0 +1,63 @@
+name: public-ci
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+
+      - name: Install pnpm
+        run: |
+          $engine = (Get-Content package.json -Raw | ConvertFrom-Json).engines.pnpm
+          $version = $engine -replace '^[^0-9]+', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "package.json engines.pnpm must name a version: $engine"
+          }
+          npm install --global "pnpm@$version"
+
+      - name: Install Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+          $version = (rustc --version).Split(" ")[1]
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-rust-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-rust-${{ steps.rust.outputs.version }}-
+
+      - name: Install the dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check
+        run: pnpm ward fullcheck
+
+      - name: Fuzz
+        run: pnpm ward fuzz --games 1000 --mcts-games 20

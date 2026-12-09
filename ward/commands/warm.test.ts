@@ -1,11 +1,12 @@
 // `pnpm ward warm` の引数・段の順と落ちたときの止まり方・`--size` の数え方と表。
 // 外部のプロセスは起こさず、本物の段の代わりに記録するものを渡し、大きさは一時ディレクトリで確かめる。
-import { deepStrictEqual, ok, strictEqual } from "node:assert";
+import { deepStrictEqual, ok, strictEqual, throws } from "node:assert";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { UsageError } from "../lib/usage.ts";
 import {
   type StageResult,
   type WarmOptions,
@@ -17,16 +18,13 @@ import {
   sizeLine,
   stageLines,
   targetSize,
+  usage,
   warmExit,
 } from "./warm.ts";
 
 /** 引数が通ったときの値。 */
 function optionsOf(args: readonly string[]): WarmOptions {
-  const parsed = parseArguments(args);
-  if (parsed.kind !== "ok") {
-    throw new Error(parsed.kind === "error" ? parsed.message : "help");
-  }
-  return parsed.options;
+  return parseArguments(args);
 }
 
 /** 段の呼び出しを記録する見本。`codes` の順に終了コードを返す。 */
@@ -78,20 +76,15 @@ await test("unknown arguments and a repeated base are refused", () => {
     ["--set", "base"],
     ["check"],
     ["--size", "extra"],
-    ["-h"],
     ["--heavy-since", "main", "--heavy-since", "base"],
     ["--heavy-since=main", "--heavy-since=base"],
   ]) {
-    strictEqual(parseArguments(bad).kind, "error", bad.join(" "));
+    throws(() => parseArguments(bad), UsageError, bad.join(" "));
   }
 });
 
 await test("help names the command", () => {
-  const parsed = parseArguments(["--help"]);
-  if (parsed.kind !== "help") {
-    throw new Error("the help was not returned");
-  }
-  ok(parsed.message.startsWith("usage: pnpm ward warm"));
+  ok(usage().startsWith("usage: pnpm ward warm"));
 });
 
 await test("the check gets build-only and the base", () => {

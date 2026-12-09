@@ -93,7 +93,7 @@ pub use cardsim_nerve::{
 
 // 利用者のデータディレクトリのAPI（`cardsim-files`）と、画面の言語（`cardsim-locale`）・取得物の言語（`cardsim-data`）。
 // 画面はこの crate だけを読み、定義の crate を直に読まない。
-pub use cardsim_data::DataLang;
+pub use cardsim_data::{CardQuery, DataLang};
 pub use cardsim_files::DataDirs;
 pub use cardsim_locale::{Locale, SeatName};
 
@@ -116,8 +116,8 @@ pub use cardsim_loadout::{DeckList, Environment, Format, FormatKind, FormatWord,
 // 画面はこの crate だけを読み、定義の crate を直に読まない。
 pub use cardsim_deckcheck::{
     CardDefinitionError, DECK_SIZE, DeckProblem, FormatWordMismatch, MAX_COPIES,
-    card_definition_ids, check_deck, check_deck_in, choose_format, play_format_of,
-    unscripted_cards,
+    card_definition_ids, check_deck, check_deck_in, choose_format, is_only_incomplete,
+    play_format_of, unscripted_cards,
 };
 
 // 取得したデータとカードIDテーブルの食い違い（`cardsim-drift`）。
@@ -138,7 +138,8 @@ pub use cardsim_kamo::{
 
 // 上のビューが持つ core の型。画面はこのクレートだけに依存し、`Game` に触れない。
 pub use cardsim_core::{
-    Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, Keywords, Outcome, Seat,
+    Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, Keywords, Outcome,
+    Rarity, Seat, Tribes,
 };
 
 // 記録の種類（再現できる記録と観測の記録）。記録の文法の型なので、記録の側から再エクスポートする。

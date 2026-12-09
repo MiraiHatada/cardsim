@@ -1,5 +1,6 @@
 {
   "$schema": "../node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["**/node_modules/**", "**/compile-cache.mjs"],
   "options": {
     "typeAware": true
   },
@@ -30,7 +31,7 @@
           },
           {
             "name": "node:module",
-            "message": "createRequire loads packages around the import fence"
+            "message": "createRequire loads packages outside the import rules"
           }
         ],
         "patterns": [
@@ -56,7 +57,7 @@
       {
         "object": "process",
         "property": "getBuiltinModule",
-        "message": "load standard modules through import so the import fence sees them"
+        "message": "load standard modules through import so the import check sees them"
       }
     ],
     "typescript/consistent-type-assertions": [
@@ -113,7 +114,7 @@
               },
               {
                 "name": "node:module",
-                "message": "createRequire loads packages around the import fence"
+                "message": "createRequire loads packages outside the import rules"
               }
             ],
             "patterns": [

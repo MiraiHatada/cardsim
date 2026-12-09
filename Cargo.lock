@@ -994,20 +994,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cardsim-cli"
-version = "0.1.0"
-dependencies = [
- "cardsim-cards",
- "cardsim-core",
- "cardsim-data",
- "cardsim-files",
- "cardsim-kamo",
- "cardsim-record",
- "cardsim-runner",
- "clap",
-]
-
-[[package]]
 name = "cardsim-core"
 version = "0.1.0"
 dependencies = [
@@ -1187,6 +1173,7 @@ dependencies = [
 name = "cardsim-probe"
 version = "0.1.0"
 dependencies = [
+ "cardsim-arena",
  "cardsim-belief",
  "cardsim-cards",
  "cardsim-core",
@@ -1200,7 +1187,6 @@ dependencies = [
  "cardsim-loadout",
  "cardsim-locale",
  "cardsim-record",
- "cardsim-runner",
  "cardsim-testcards",
  "clap",
 ]
@@ -1225,21 +1211,6 @@ dependencies = [
  "cardsim-kamo",
  "cardsim-loadout",
  "cardsim-testcards",
-]
-
-[[package]]
-name = "cardsim-runner"
-version = "0.1.0"
-dependencies = [
- "cardsim-arena",
- "cardsim-cards",
- "cardsim-core",
- "cardsim-data",
- "cardsim-deckcheck",
- "cardsim-eumenides",
- "cardsim-files",
- "cardsim-kamo",
- "cardsim-loadout",
 ]
 
 [[package]]

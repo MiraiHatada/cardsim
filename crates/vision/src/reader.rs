@@ -37,7 +37,7 @@ pub fn open_catalog(
 }
 
 /// 読み手を組むための成果物のパスと設定。
-/// 成果物のパスの `None` は既定で、数字の見本は実行ファイルに埋め込んだもの、ほかはデータディレクトリのファイル。
+/// 成果物のパスの `None` はデータディレクトリの既定。
 #[derive(Clone, Debug, Default)]
 pub struct ReaderConfig {
     pub cards: Option<PathBuf>,
@@ -154,12 +154,26 @@ impl ReaderConfig {
             }
         };
 
-        let digits = match glyph::load_digits(digits.as_deref()) {
-            Ok(digits) => Some(digits),
-            Err(error) => {
-                artifacts.fail(error, Some(Artifact::Digits), &mut *log);
-                None
+        // 既定の置き場に無いのは成果物の不足。名指したパスに無いのと、有るのに読めないのは誤り。
+        // 有るかを確かめられない（権限など）ときも読みに行き、誤りとして出す。
+        let explicit = digits.is_some();
+        let digits_path = digits.unwrap_or_else(|| dirs.recognition().join("digits.bin"));
+        let digits = if explicit || digits_path.try_exists().unwrap_or(true) {
+            match glyph::load_digits(&digits_path) {
+                Ok(digits) => Some(digits),
+                Err(error) => {
+                    artifacts.fail(error, Some(Artifact::Digits), &mut *log);
+                    None
+                }
             }
+        } else {
+            let _ = writeln!(
+                log,
+                "warning: digits file '{}' not found, skipping the digits",
+                digits_path.display()
+            );
+            artifacts.note(Artifact::Digits);
+            None
         };
 
         let index_path = match art::choose_index(index.as_deref(), &dirs.eye_index()) {

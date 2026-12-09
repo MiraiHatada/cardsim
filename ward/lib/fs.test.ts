@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { isEmptyOrMissing } from "./fs.ts";
+import { isEmptyOrMissing, isMissingFile } from "./fs.ts";
 
 await test("only a missing path or an empty directory counts as empty", async () => {
   const root = await mkdtemp(join(tmpdir(), "ward-fs-"));
@@ -24,4 +24,13 @@ await test("only a missing path or an empty directory counts as empty", async ()
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+/** 無いファイルの誤りだけを「無い」とし、読めない誤りと取り違えない。 */
+await test("only ENOENT is a missing file", () => {
+  strictEqual(isMissingFile(Object.assign(new Error("x"), { code: "ENOENT" })), true);
+  strictEqual(isMissingFile(Object.assign(new Error("x"), { code: "EACCES" })), false);
+  strictEqual(isMissingFile(new Error("x")), false);
+  strictEqual(isMissingFile(null), false);
+  strictEqual(isMissingFile("ENOENT"), false);
 });

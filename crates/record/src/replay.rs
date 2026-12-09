@@ -20,7 +20,7 @@ use crate::recorder::result_value;
 /// 再生が止まった理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// 値の行が候補に無い・種類が違う・足りない・余る、引いたかの語が合わない [arch:random.value]。
+    /// 値の行が候補に無い・種類が違う・足りない・余る、引いたかの語が合わない。
     Value,
     /// 指し手が合法でない。
     Illegal,
@@ -144,7 +144,7 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
                 continue;
             }
             // 値の行はすべて、書いた順に再生が使い切る。
-            // 指し手にも初手にも属さない値の行が残ったら、そこで値の食い違いにする [arch:record.replay]。
+            // 指し手にも初手にも属さない値の行が残ったら、そこで値の食い違いにする。
             if !line_values(line).is_empty() {
                 first_value_mismatch = Some(games.len() - 1);
                 stop_line = Some(index);
@@ -158,7 +158,7 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
         if first_card_mismatch.is_none() && !cards_match(&game, line) {
             first_card_mismatch = Some(step);
         }
-        // 席の印は、その指し手を判断した席と照らす [arch:record-format.action]。
+        // 席の印は、その指し手を判断した席と照らす。
         if first_mark_mismatch.is_none()
             && line
                 .mark
@@ -244,7 +244,7 @@ fn opening_values(record: &Record) -> Vec<RandomValue> {
 
 /// `body[index]` の指し手の値の列：その行の下と、続く `turn` の行の下の値をつないだもの。
 /// 次に読む行の添え字も返す。
-/// 値の行の置き場所は [kamo:values]、読み方は [arch:record.replay]。
+/// 値の行の置き場所は [kamo:values]。
 pub fn move_values(body: &[BodyLine], index: usize) -> (Vec<(RandomValue, bool)>, usize) {
     let line = &body[index];
     let mut values = line_values(line);

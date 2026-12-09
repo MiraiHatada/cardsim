@@ -70,8 +70,10 @@ pub fn check_deck_in(
     };
     let mut problems = Vec::new();
     let total = deck.total() as usize;
-    if total != DECK_SIZE {
-        problems.push(DeckProblem::Size { cards: total });
+    if total < DECK_SIZE {
+        problems.push(DeckProblem::Incomplete { cards: total });
+    } else if total > DECK_SIZE {
+        problems.push(DeckProblem::TooManyCards { cards: total });
     }
 
     let mut by_card: Vec<(CardId, Vec<CardId>, usize, usize)> = Vec::new();
@@ -147,8 +149,10 @@ pub fn check_deck_in(
 /// デッキが使えない理由。文は呼び出し側が作る。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeckProblem {
-    /// 枚数が40枚でない。
-    Size { cards: usize },
+    /// 枚数が40枚に足りない（途中のデッキ）。
+    Incomplete { cards: usize },
+    /// 枚数が40枚を超える。
+    TooManyCards { cards: usize },
     /// 同じカード定義のカードが `limit` 枚を超える。`card` は定義のID（初版のカードID）。
     /// `cards` はデッキに書かれたID（印刷IDを含む）。
     TooManyCopies {
@@ -164,4 +168,12 @@ pub enum DeckProblem {
     Unavailable { cards: Vec<CardId> },
     /// 禁止・制限の一覧の連番が、このビルドの一覧より新しい。
     UnknownLimits { serial: LimitId, newest: LimitId },
+}
+
+/// `problems` が40枚に足りないことだけか。空なら偽（問題の無いデッキは途中ではない）。
+pub fn is_only_incomplete(problems: &[DeckProblem]) -> bool {
+    !problems.is_empty()
+        && problems
+            .iter()
+            .all(|problem| matches!(problem, DeckProblem::Incomplete { .. }))
 }

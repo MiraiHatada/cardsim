@@ -3,7 +3,7 @@
 //! 表の書き間違いはこのファイルで落ちる。
 //!
 //! 環境のリビジョンが戻すパッチ、版を戻した `CardDb`、形式の語の最新もここで確かめる。
-//! 2つの版の間で変わったカード [arch:revision.changed-cards] は、偽のパッチの列で確かめる。
+//! 2つの版の間で変わったカードは、偽のパッチの列で確かめる。
 
 use cardsim_cards::{
     CardChange, CardIdTable, ChangedCard, DataStatus, EnvironmentError, PATCH_3_1, PATCH_4_2,
@@ -1022,6 +1022,7 @@ fn an_undecided_format_word_takes_the_newest_environment_and_the_newest_limits()
     let table = cardsim_cards::card_id_table();
     // 今のカードIDテーブルの最新は第10弾環境のリビジョン1（実装の `latest_card_set` から組まない）。
     let newest = Environment::new(10, 1);
+    assert_eq!(cardsim_cards::newest_environment(&table), newest);
     for word in [
         FormatWord::Rotation,
         FormatWord::Unlimited,

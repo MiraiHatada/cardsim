@@ -1,6 +1,9 @@
-//! 隠れた領域（手札・デッキ）の出来事の記録 [arch:trace.events] [arch:trace.selector] [arch:trace.record-points] [arch:trace.private] [arch:trace.seal]。
+//! 隠れた領域（手札・デッキ）の出来事の記録。
 //!
 //! 封をした対局は、記録のための仕事の分だけ遅くなる。候補の世界で当て先を評価できるようにするための引き換え。
+//! 対局の記録を積むのは `Game` の `trace_*`・`mutate_reserve`・`mutate_reserve_zone` だけ。
+//! 効果の処理（`resolve/effects/*`）は `Trace` に直接触れない。
+//! `Trace::push` を直接呼ぶのは、`crates/belief` とテストが仮説の記録を組み立てるとき。
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -73,7 +76,7 @@ impl GroupRef {
     pub const PRIVATE: u32 = 1 << 31;
 }
 
-/// 手札で働く能力の条件が読む、公開の値 [arch:ability.hand-group]。
+/// 手札で働く能力の条件が読む、公開の値。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandPublic {
     /// 能力の持ち主のリーダーの体力。
@@ -84,10 +87,9 @@ pub struct HandPublic {
     pub subject_cost: Option<u8>,
 }
 
-/// `Mutate` の適用先 [arch:trace.selector]。
+/// `Mutate` の適用先。
 ///
 /// 隠れたカードを `InstanceId` で名指ししない。秘密の選択は [`Event::Pick`] の `picked` を通し、その後の出来事は `Group`・`Element` で指す。
-/// `Known` は公開されたカードだけに使う。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
     /// その時点で `CardFilter` に適合する、`seat` の `zone` のすべてのカード。
@@ -139,7 +141,7 @@ pub enum EnterSource {
 pub enum LeaveTo {
     /// プレイした（能力を解決している途中、またはそのまま墓場へ）。
     Played,
-    /// 場に出た。新しい個体のIDを持つ [arch:reserve-state.instance-id]。
+    /// 場に出た。新しい個体のIDを持つ。
     Board(InstanceId),
     /// 墓場へ（捨てた、破壊された、手札の上限で燃えた）。
     Cemetery,
@@ -167,7 +169,7 @@ impl EntryView {
     }
 }
 
-/// カードをプレイしたときに観測者に見える値：払ったPP、プレイの形、場に出たユニットの画面に出る値。
+/// カードをプレイしたときに観測者に見える値 [rule:zones.battle-logs]：払ったPP、プレイの形、場に出たユニットの画面に出る値。
 /// 融合した種類の数・与えられたテキスト・失った能力は画面に出ないので入れない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublicPlay {
@@ -192,7 +194,7 @@ pub enum Picker {
     Effect(Seat),
 }
 
-/// 乱数の結果を誰が知るかの区分 [arch:random.visibility]。
+/// 乱数の結果を誰が知るかの区分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RandomClass {
     /// 公開：結果を両者が知る。
@@ -207,7 +209,7 @@ pub enum RandomClass {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// 手札かデッキにカードが入った。`at` は入った位置。
-    /// デッキでは、初期の一覧は0からの位置、まとめて加えるときは加えたブロックの先頭で、山札は順の無い集まりなので並びを表さない [arch:random.deck]。
+    /// デッキでは、初期の一覧は0からの位置、まとめて加えるときは加えたブロックの先頭で、山札は順の無い集まりなので並びを表さない。
     ///
     /// 手札に入る位置がすでに埋まっているとき（マリガン）は、そこにあったカードをデッキへ戻す。
     Enter {
@@ -219,6 +221,7 @@ pub enum Event {
         cards: Latent<Vec<InstanceId>>,
     },
     /// 手札かデッキからカードが出た。`from` は出た領域。`kinds` は `cards` と同じ並びのカードの種類で、場や墓場に現れて見えたときだけ観測者が知る。
+    /// ただし、引いて手札の上限で燃えたカードは、墓場を増やしても種類を知るのは持ち主だけ [rule:zones.hand-limit]。
     Leave {
         /// 出たカードの持ち主。手札とデッキの枚数の増減として見える。
         seat: Seat,
@@ -250,8 +253,8 @@ pub enum Event {
     /// 隠れた領域のカードの可変状態を変えた。`op` は値を評価した後の操作で、`at` は当て先。
     /// たどり直しは当て先を、たどり直した当時の状態で評価して当てる。
     Mutate { at: Selector, op: ReserveMutation },
-    /// 隠れた領域から出た個体に、公開の領域で振られた新しいID [arch:reserve-state.instance-id]。
-    /// `from` を知るのは持ち主だけ（相手には、どの個体が場に出たか分からない）。
+    /// プレイで場に出た個体に、場で振られた新しいID。
+    /// プレイは公開なので、`from` と `to` の対応は両者が知る。
     Rekey {
         from: Latent<InstanceId>,
         to: InstanceId,
@@ -266,7 +269,7 @@ pub enum Event {
         ids: Latent<Vec<InstanceId>>,
     },
     /// 席の手札とデッキの `from` すべてが `into` になった。起きたことと種類は公開で、枚数と個体は持ち主だけが知る。
-    /// 種類から決まるので、候補はたどり直した手札とデッキから作り直す [arch:trace.events]。
+    /// 種類から決まるので、候補はたどり直した手札とデッキから作り直す。
     TransformKind {
         seat: Seat,
         from: CardId,
@@ -274,7 +277,7 @@ pub enum Event {
         /// (元の個体, 新しい個体)。
         ids: Latent<Vec<(InstanceId, InstanceId)>>,
     },
-    /// 手札内の能力の起点グループを積んだ [arch:ability.hand-group]。
+    /// 手札内の能力の起点グループを積んだ。
     HandGroupQueued {
         group: GroupRef,
         controller: Seat,
@@ -292,7 +295,7 @@ pub enum Event {
         /// 展開した時点の公開の値。
         public: HandPublic,
     },
-    /// 手札で働く能力や、結果を隠す選択肢の結果のうち、持ち主だけが知る出来事 [rule:visible.hand-events] [rule:visible.random-option-hidden] [arch:trace.private]。
+    /// 手札で働く能力や、結果を隠す選択肢の結果のうち、持ち主だけが知る出来事 [rule:visible.hand-events] [rule:visible.random-option-hidden]。
     /// `event` は `Mutate`・`Pick`・`Transform`・`Gathered` のどれか。
     Private { owner: Seat, event: Box<Event> },
     /// 結果を隠す選択肢（`RandomOptions` の `Owner`）の一覧。選んだ結果は積まない [rule:visible.random-option-hidden]。
@@ -306,12 +309,13 @@ pub enum Event {
     },
     /// デッキから絞って引く・出す効果が、適合するカードが無くて引けなかった。効果の文面と、手札が増えないことは観測者に見えるので公開。
     /// `distinct` は同名を除く効果で、除く名前は先に引いたカードから決まる。
+    /// 公開にできるのは、手札で働く能力に絞って引く効果が無いから。足すときは、持ち主だけが知る形にするかを決め直す。
     DrawMissed {
         seat: Seat,
         filter: CardFilter,
         distinct: bool,
     },
-    /// 乱数を引いた。`n` は候補の数、`value` は選んだ値。知る者は区分のとおり [arch:random.value]。
+    /// 乱数を引いた。`n` は候補の数、`value` は選んだ値。知る者は区分のとおり。
     Random {
         class: RandomClass,
         seat: Seat,
@@ -335,7 +339,7 @@ pub struct Trace {
     /// 検証用の記録：`Mutate`・`Pick` の出来事の番号と、その真の当て先・真の候補。
     /// 出来事そのものは真の値を持たない（たどり直しが記録の `Selector` を評価した集合と、ここを比べる）。
     expected: Vec<(usize, Vec<InstanceId>)>,
-    /// 手札で働く能力や、結果を隠す選択肢を解決している間の、出来事を知るプレイヤー [arch:trace.private]。
+    /// 手札で働く能力や、結果を隠す選択肢を解決している間の、出来事を知るプレイヤー。
     private_to: Option<Seat>,
     next_private_group: u32,
 }
@@ -525,14 +529,14 @@ impl PartialEq for History {
 impl Eq for History {}
 
 impl core::hash::Hash for History {
-    /// 記録は `Game::state_hash` に入れない [arch:trace.events]。
+    /// 記録は `Game::state_hash` に入れない。
     fn hash<H: core::hash::Hasher>(&self, _: &mut H) {}
 }
 
 // ----- 積む所 ---------------------------------------------------------
 
 impl Game {
-    /// 封をしているか。封をしていない盤面では何も積まない [arch:trace.seal]。
+    /// 封をしているか。封をしていない盤面では何も積まない。
     pub fn is_sealed(&self) -> bool {
         self.history.is_sealed()
     }
@@ -718,7 +722,7 @@ impl Game {
         Some(group)
     }
 
-    /// 隠れた領域から出た個体に、公開の領域で振られた新しいIDの対応を積む。`from` を知るのは持ち主だけ（相手には、どの個体が場に出たか分からない）。
+    /// プレイで場に出た個体に、場で振られた新しいIDの対応を積む。プレイは公開なので、対応は両者が知る。
     pub(crate) fn trace_rekey(&mut self, from: InstanceId, to: InstanceId, known_to: SeatSet) {
         let Some(trace) = self.history.get_mut() else {
             return;
@@ -811,7 +815,7 @@ impl Game {
         });
     }
 
-    /// 乱数の結果を積む [arch:random.visibility]。`value` は選んだ値で、`n` は候補の数。
+    /// 乱数の結果を積む。`value` は選んだ値で、`n` は候補の数。知る者は区分のとおり。
     /// `drew` は山札から引いたカードとして選んだか。
     pub(crate) fn trace_random(
         &mut self,
@@ -901,6 +905,7 @@ impl Game {
     ///
     /// 当てるのは `ids`（呼んだ側が選んだ個体）。`at` は記録の当て先で、当てた個体が無くても積む。
     /// 候補の世界では同じ当て先が別のカードに当たりうるため。
+    /// 記録の当て先を実際の変更に使わないのは、記録の誤りが対局に出たり、たどり直しが同じ誤りで見逃したりしないため。
     pub(crate) fn mutate_reserve(
         &mut self,
         db: &CardDb,

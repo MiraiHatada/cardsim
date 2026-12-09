@@ -1,7 +1,7 @@
 // 検査の項目の並び。順番は表の順で、どのチェックアウトでも同じ項目を並べる。
 //
 // `what` は表の What の欄に出す文。`-j` はどの回でも渡すので欄には書かない。
-import type { Scope } from "./test-runner.ts";
+import type { Scope } from "./runner.ts";
 
 /** `check` と `fullcheck` の違い。 */
 export type CheckKind = "check" | "fullcheck";

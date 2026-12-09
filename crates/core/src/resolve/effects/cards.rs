@@ -95,7 +95,7 @@ impl Game {
             Effect::Draw(n) => {
                 for _ in 0..step_count(self.eval_value(db, n, ctx)) {
                     let seat = ctx.controller;
-                    // 山札は順の無い集まりなので、中から乱数で1枚選ぶ [arch:random.deck] [fact:deck.draw-random]。
+                    // 山札は順の無い集まりなので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
                     let Some(card) = self.take_deck_card_any(seat) else {
                         self.deck_out(seat);
                         break;
@@ -120,7 +120,7 @@ impl Game {
                         self.trace_draw_missed(ctx.controller, filter, false);
                         break;
                     }
-                    // 条件に合うカードの中からランダムに1枚引く [arch:random.deck] [fact:deck.draw-random]。
+                    // 条件に合うカードの中からランダムに1枚引く [fact:deck.draw-random]。
                     let card = self
                         .take_deck_card(ctx.controller, &candidates, true)
                         .expect("a candidate exists");
@@ -257,7 +257,7 @@ impl Game {
                     let card = self.player_mut(seat).deck.remove(index);
                     self.player_mut(seat).banished.push(card.card);
                     // 山札は順の無い集まりで、どの個体が消えたかも誰も知らない。枚数は公開。
-                    // `DeckBanish::Card` は文面と枚数から種類を推論できるが、候補はこの推論をしない [arch:belief.approximations]。
+                    // `DeckBanish::Card` は文面と枚数から種類を推論できるが、候補はこの推論をしない。
                     // この能力を持つカードが1枚だけなので、記録の区分を分けない。
                     self.trace_leave(
                         seat,
@@ -693,10 +693,11 @@ impl Game {
                         unreachable!("the candidates are not empty")
                     };
                     names.push(db.get(card.card).name.as_str());
+                    // デッキから直接場に出たカードは、手札で受けていたスペルブーストの回数を失う（場のカードは回数を持たない） [rule:spellboost.deck-to-board-lost]。
                     let id = self.alloc_id();
                     let old = card.id;
                     card.id = id;
-                    // デッキから場へ出た個体のIDの対応を積む（出たカードは公開） [arch:trace.events]。
+                    // デッキから場へ出た個体のIDの対応を積む（出たカードは公開）。
                     self.trace_leave(
                         seat,
                         LeaveTo::Board(id),

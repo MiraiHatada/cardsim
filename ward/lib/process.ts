@@ -77,6 +77,20 @@ export interface OutputLine {
 /** 子のプロセスの出力の1行を受け取る関数。 */
 export type OutputHandler = (line: OutputLine) => Promise<void>;
 
+/** 出力の1行を、そのストリーム（標準出力か標準エラー）へ書く。 */
+export function writeOutputLine(line: OutputLine): Promise<void> {
+  const stream = line.stream === "stdout" ? process.stdout : process.stderr;
+  return new Promise((resolve, reject) => {
+    stream.write(line.bytes, (error) => {
+      if (error === null || error === undefined) {
+        resolve();
+      } else {
+        reject(error);
+      }
+    });
+  });
+}
+
 /** 出力を1行ずつ `handle` に渡す。改行で終わらない最後の行も渡す。 */
 export async function relayLines(
   stream: Readable,

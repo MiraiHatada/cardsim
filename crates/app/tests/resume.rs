@@ -1,7 +1,7 @@
 //! 記録の途中から対局を再開するAPIの検査。
 //!
 //! 記録をシミュレーターで再生し、指定した手までの履歴を復元する。
-//! 続きはいつも新しい乱数で指し、書いた記録は値の行だけで最初から再生できる [arch:record.branch]。
+//! 続きはいつも新しい乱数で指し、書いた記録は値の行だけで最初から再生できる。
 
 use std::path::PathBuf;
 
@@ -117,7 +117,7 @@ fn step_once(cards: &Cards, session: &mut Session) -> bool {
 /// 記録を再生した盤面が、履歴の各手の盤面と一致するか確かめる。
 fn assert_replays_like_the_session(cards: &Cards, session: &Session, record: &Record) {
     // 書き出して読み直した記録で確かめる。
-    // 書き手の出力は文法を通り、書き直すと同じ文になる [arch:record.writer]。
+    // 書き手の出力は文法を通り、書き直すと同じ文になる。
     let text = write_record(record);
     let read = parse_record(&text).expect("the written record parses");
     assert_eq!(write_record(&read), text, "the record writes back the same");

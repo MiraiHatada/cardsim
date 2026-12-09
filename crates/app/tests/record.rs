@@ -37,6 +37,43 @@ fn played(cards: &Cards) -> (GameSetup, cardsim_kamo::Record) {
     (setup, record)
 }
 
+/// 席の `agent` は種類の語だけで、人が読む設定と `Agent` の seed は記録に書かない。
+#[test]
+fn a_seat_writes_only_the_agent_kind() {
+    let cards = common::test_cards();
+    let (sword, dragon) = (common::test_sword(), common::test_dragon());
+    let agent = |kind: &str| {
+        cardsim_app::AgentRecord::new(kind)
+            .with_label(Some("iters=200 candidates=8".to_string()))
+            .with_seed(7)
+    };
+    let setup = GameSetup::new(
+        42,
+        [sword.deck_list().expand(), dragon.deck_list().expand()],
+        [
+            PlayerRecord::new(
+                None,
+                cardsim_app::SeatClass::Class(cardsim_app::Class::Sword),
+                agent("greedy"),
+            ),
+            PlayerRecord::new(
+                None,
+                cardsim_app::SeatClass::Class(cardsim_app::Class::Dragon),
+                agent("mcts"),
+            ),
+        ],
+    );
+    let mut session = Session::start(&cards, setup).expect("the decks are valid");
+    assert!(session.apply(&cards, cardsim_app::Action::Mulligan { swap: 0 }));
+    assert!(session.apply(&cards, cardsim_app::Action::Mulligan { swap: 0 }));
+    let record = session.to_record(&cards).expect("the record writes");
+    let text = write_record(&record);
+    assert!(text.contains("agent:greedy"), "{text}");
+    assert!(text.contains("agent:mcts"), "{text}");
+    assert!(!text.contains("iters=200"), "{text}");
+    assert!(!text.contains("seed"), "{text}");
+}
+
 /// `.damo` から始めた対局の記録の席に、`.damo` の `class` が写る。
 #[test]
 fn a_game_started_from_a_damo_writes_its_class_into_the_seat() {
@@ -209,7 +246,7 @@ fn the_setup_sorts_the_decks_before_the_game_starts() {
     for deck in &setup.decks {
         assert!(
             deck.windows(2).all(|pair| pair[0] <= pair[1]),
-            "the setup puts the deck in card-id order [arch:record-format.deck-order]"
+            "the setup puts the deck in card-id order"
         );
     }
     let mut session = Session::start(&cards, setup.clone()).expect("the decks are valid");

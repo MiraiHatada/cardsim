@@ -135,7 +135,7 @@ fn an_evolve_raises_the_faith_between_the_hand_and_the_faith_ability() {
     assert_eq!(g.player(Seat::First).leader_area.faiths[0].value, 1);
 }
 
-// 信仰が得る能力を(card:10614120) 自身も持つが、場のカードとしては働かない（`Cond::SourceIsFaith`）。
+// 信仰が得る能力を(card:10614120) 自身も持つが、場のカードとしては働かない（`AbilityHome::Faith`）。
 #[test]
 fn sasanido_on_the_board_does_not_work_the_faith_ability() {
     let db = card_db();

@@ -14,7 +14,9 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 
 import { ALLOWED, NO_STD_CRATES, SERDE_JSON_RESULT_FEATURES } from "../rules/allowed-crates.ts";
+import { startCommand } from "../lib/arguments.ts";
 import { arrayField, field, loadMetadata, stringField, stringsOf } from "../lib/cargo-metadata.ts";
+import { isMissingFile } from "../lib/fs.ts";
 import { describeError, isRecord } from "../lib/json.ts";
 import { type Lexeme, lex } from "../lib/rust-lex.ts";
 
@@ -232,8 +234,15 @@ export function stdCrateLines(text: string): readonly StdCrateLine[] {
   return found;
 }
 
+/** 使い方。 */
+const USAGE = "usage: pnpm ward crate-deps [--manifest-path <path>]";
+
 /** コマンドの入口。引数の誤りは2、違反は1、通れば0。 */
 export async function run(root: string, args: readonly string[]): Promise<number> {
+  const start = startCommand(args, { values: ["--manifest-path"] }, USAGE);
+  if (start !== undefined) {
+    return start;
+  }
   const parsed = parseArguments(args);
   if (parsed === null) {
     return 2;
@@ -270,20 +279,21 @@ export async function run(root: string, args: readonly string[]): Promise<number
 
 /** `--manifest-path` を読む。誤りなら標準エラーに出して `null`。 */
 function parseArguments(args: readonly string[]): { readonly manifestPath: string | null } | null {
-  let values;
+  let manifestPath: string | null;
   try {
-    ({ values } = parseArgs({
-      args: [...args],
+    const parsed = parseArgs({
+      args,
       options: { "manifest-path": { type: "string" } },
       allowPositionals: false,
       strict: true,
-    }));
+    });
+    manifestPath = parsed.values["manifest-path"] ?? null;
   } catch (error) {
     console.error(describeError(error));
-    console.error("usage: pnpm ward crate-deps [--manifest-path <path>]");
+    console.error(USAGE);
     return null;
   }
-  return { manifestPath: values["manifest-path"] ?? null };
+  return { manifestPath };
 }
 
 /** 比べるリポジトリのルート。ルートのワークスペースは `workspace_root`、別のワークスペースはその親。 */
@@ -294,13 +304,19 @@ function repositoryOf(workspaceRoot: string | null, root: string, nested: boolea
   return nested ? dirname(workspaceRoot) : workspaceRoot;
 }
 
+/** `readdir` の項目。 */
+interface Entry {
+  readonly name: string;
+  isDirectory(): boolean;
+}
+
 /** `src/` の下の `.rs` を集める。無いディレクトリは飛ばす（フィクスチャのワークスペースなど）。 */
 async function collectRustFiles(directory: string, files: string[]): Promise<void> {
-  let entries;
+  let entries: Entry[];
   try {
     entries = await readdir(directory, { withFileTypes: true });
   } catch (error) {
-    if (isNotFound(error)) {
+    if (isMissingFile(error)) {
       return;
     }
     throw new Error(`${directory}: ${describeError(error)}`, { cause: error });
@@ -342,9 +358,4 @@ function isInside(repository: string, candidate: string): boolean {
 /** 字句の行番号を引くための、行ごとのソース。 */
 function sourceLines(text: string): readonly string[] {
   return text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-}
-
-/** ファイルが無いだけの誤りか。 */
-function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }

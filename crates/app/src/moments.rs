@@ -1,4 +1,4 @@
-//! 1手の中の経過を、見える範囲を適用して画面へ渡す形にする [arch:moments.view]。
+//! 1手の中の経過を、見える範囲を適用して画面へ渡す形にする。
 //!
 //! 隠す判定はこのファイルの変換だけにある。
 //! 説明文は変換の後の [`MomentEvent`] から作るので、伏せた値を説明文に書く経路が無い。
@@ -15,7 +15,7 @@ use crate::labels::Labels;
 /// 見える範囲を適用した経過の出来事。
 ///
 /// `ViewEvent` のケースごとに対応する。
-/// 手札に入るカードの種類は、見せてよいときだけ `Some` [rule:visible.counts] [arch:moments.private]。
+/// 手札に入るカードの種類は、見せてよいときだけ `Some` [rule:visible.counts]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MomentEvent {
     TurnStarted {

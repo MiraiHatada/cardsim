@@ -1,8 +1,8 @@
-//! 知識だけから候補を作ること [arch:belief.generate]。
+//! 知識だけから候補を作ること。
 
 use cardsim_belief::{
     ApproxKind, CheckKind, CountRanges, GenerateError, Hypothesis, KnowledgeEvent, KnownList,
-    PlayerKnowledge, PublicBoard, Reveal, check, generate,
+    PlayerKnowledge, PublicBoard, Reveal, check, generate, open_decklist,
 };
 use cardsim_core::{
     Action, CardDb, CardFilter, CardId, ChoiceFilter, Event, Game, InstanceId, Keywords, Latent,
@@ -16,11 +16,12 @@ use common::{
     CHOOSE_BUFF_FOLLOWER, CHOOSE_BUFF_SPELL, CHOOSE_TRANSFORM_FOLLOWER, CLUE_AMULET,
     COPY_DECK_SPELL, COPY_HAND_SPELL, COSTLY, CROSS_ZONE_SPELL, DECK_DOWN_SPELL, DECK_UP_SPELL,
     DISCARD_ALL_CLUES_SPELL, DISCARD_CHOICE_SPELL, DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER,
-    DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL, DYNAMIC_TRANSFORM_SPELL,
-    END_OPTION_AMULET, FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN, FUSING_AMULET, GROWING_SPELL,
-    GROWN_TOKEN, HAND_TO_DECK_SPELL, HEAVY, PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER,
-    PROOF_FOLLOWER, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
-    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, next_draw_is, play, world,
+    DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL, DRAW_FOLLOWER_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL,
+    DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET, FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN,
+    FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN, HAND_TO_DECK_SPELL, HEAVY, PICK_SPELL,
+    PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, RANDOM_DISCARD_SPELL,
+    RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL, ZONE_TRANSFORM_SPELL, choose_hand,
+    db, end_turn, fuse, hand_index, next_draw_is, play, world,
 };
 
 /// 先攻の観測者が見る後攻のデッキの初期リスト（手札を含む）に合う事前分布。
@@ -1973,6 +1974,85 @@ fn a_hidden_transform_does_not_take_the_card_a_hidden_generation_adds() {
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
+}
+
+/// 公開の枚数とたどり直した枚数がずれたら、枚数を合わせて `SizeRepaired` を積む。
+/// pub の欄を直接書いて記録と食い違う枚数を作り、この支流を通す。
+#[test]
+fn a_mismatched_public_size_is_repaired_and_marked() {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], &[FAT, 1], &[3, 3, 3], 1);
+    // 記録に残らない移動で公開の枚数だけをずらす（初期リストの枚数は変えない）。
+    let second = &mut game.players[Seat::Second.index()];
+    let moved = second.hand.pop().expect("the opponent has a hand card");
+    let mut deck: Vec<_> = second.deck.cards().to_vec();
+    deck.push(moved);
+    second.deck = deck.into();
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let want_hand = knowledge.board().players[Seat::Second.index()].hand_len;
+    let want_deck = knowledge.board().players[Seat::Second.index()].deck_len;
+    let prior = KnownList::new(open_decklist(&game, Seat::First).expect("the initial list"));
+    let mut repaired = false;
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        if candidate
+            .approximations
+            .iter()
+            .any(|approximation| approximation.kind == ApproxKind::SizeRepaired)
+        {
+            assert_eq!(
+                candidate.game.player(Seat::Second).hand.len(),
+                want_hand,
+                "the repaired hand has the public size"
+            );
+            assert_eq!(
+                candidate.game.player(Seat::Second).deck.len(),
+                want_deck,
+                "the repaired deck has the public size"
+            );
+            repaired = true;
+            break;
+        }
+    }
+    assert!(repaired, "the repair branch is exercised");
+}
+
+/// 絞って引くカードが候補のデッキに無いとき、絞りを緩めて `DrawRelaxed` を積む。
+#[test]
+fn a_filtered_draw_without_a_matching_card_relaxes_the_filter() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[DRAW_FOLLOWER_SPELL],
+        &[1, BLANK_SPELL, BLANK_SPELL, BLANK_SPELL],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, DRAW_FOLLOWER_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    // 相手の初期リストは見えない。フォロワーを含まないデッキを事前分布にする。
+    let prior = KnownList::new(vec![
+        CardId::new(DRAW_FOLLOWER_SPELL),
+        CardId::new(BLANK_SPELL),
+        CardId::new(BLANK_SPELL),
+        CardId::new(BLANK_SPELL),
+        CardId::new(BLANK_SPELL),
+    ]);
+    let mut relaxed = false;
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        if candidate
+            .approximations
+            .iter()
+            .any(|approximation| approximation.kind == ApproxKind::DrawRelaxed)
+        {
+            relaxed = true;
+            break;
+        }
+    }
+    assert!(relaxed, "the relaxed branch is exercised");
 }
 
 // 隠れたデッキの消滅は、後で手札から公開される個体を、ほかに選べる個体があるうちは選ばない。

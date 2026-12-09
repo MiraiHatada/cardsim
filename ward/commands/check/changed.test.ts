@@ -2,11 +2,12 @@
 //
 // 開発のリポジトリにだけある場所は `.devrepo` の `[check]` の節から読むので、テストでは一時の `.devrepo` に実在しない場所（`private/`）を書いて確かめる。
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { runProcess } from "../../lib/process.ts";
 import {
   CRATE_GRAPH_PATH,
   Graph,
@@ -15,6 +16,7 @@ import {
   PLACES as CODE_PLACES,
   cargoConfigDiffIsCommentOnly,
   changedList,
+  commentOnlyFiles,
   diffIsCommentOnly,
   loadCheckPlaces,
   plan,
@@ -28,8 +30,6 @@ import {
 const RULE_DOCUMENT = "docs/rules.md";
 // ward-ignore refs: 検査のパターン
 const FINGERPRINTS = "docs/official_fingerprints.txt";
-// ward-ignore refs: 検査のパターン
-const ARCH = "docs/arch/";
 // ward-ignore refs: 検査のパターン
 const DOCS = "docs/";
 
@@ -137,7 +137,7 @@ function commentOnly(diff: string, before: string, after: string): boolean {
  */
 await test("a rename lists both paths and an untracked file is a change", () => {
   const diff = "crates/core/src/lib.rs\nprivate/a.json\nfixtures/decks/a.json\n";
-  const untracked = "new.tmp\n";
+  const untracked = ["new.tmp"];
   deepStrictEqual(changedList(diff, untracked), [
     "crates/core/src/lib.rs",
     "fixtures/decks/a.json",
@@ -146,7 +146,7 @@ await test("a rename lists both paths and an untracked file is a change", () => 
   ]);
   strictEqual(planOf(["new.tmp"], smallGraph()).kind, "everything");
   // 両方の一覧にあるファイルは1度だけ。
-  deepStrictEqual(changedList("a.rs\n", "a.rs\n"), ["a.rs"]);
+  deepStrictEqual(changedList("a.rs\n", ["a.rs"]), ["a.rs"]);
   // コメントだけかを見るのは `.rs` だけ。
   deepStrictEqual(rustFiles(diff), ["crates/core/src/lib.rs"]);
 });
@@ -340,6 +340,31 @@ new mode 100755
   ok(!commentOnly(diff, "fn f() {}\n", "fn f() {}\n"));
 });
 
+/** 非ASCIIのパスの `.rs` でも、コメントだけの変更は `commentOnlyFiles` が拾う（引用されたパスを拡張子で見落とさない）。 */
+await test("a non-ASCII path with only comment changes is comment only", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ward-comment-only-"));
+  try {
+    const git = async (args: readonly string[]): Promise<void> => {
+      const result = await runProcess("git", ["-C", root, ...args], root);
+      if (result.code !== 0) {
+        throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString("utf8").trim()}`);
+      }
+    };
+    await git(["init", "--quiet"]);
+    await git(["config", "user.name", "test"]);
+    await git(["config", "user.email", "test@example.invalid"]);
+    const file = "検査/日本語.rs";
+    await mkdir(join(root, "検査"), { recursive: true });
+    await writeFile(join(root, file), "fn f() {\n    // 古い説明\n    1\n}\n", "utf8");
+    await git(["add", "--", file]);
+    await git(["commit", "--quiet", "-m", "base"]);
+    await writeFile(join(root, file), "fn f() {\n    // 新しい説明\n    1\n}\n", "utf8");
+    deepStrictEqual(await commentOnlyFiles(root, "HEAD"), [file]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 /** `.cargo/config.toml` の `#` のコメントと空行だけの変更は、コメントだけと見なす。 */
 await test("a cargo config comment change is recognized", () => {
   const before = '[env]\nNAME = "value"\n';
@@ -489,12 +514,7 @@ await test("a rule change is told apart from the other places", () => {
 
 /** 文書だけの変更は、テキストの検査だけを回す。 */
 await test("documents run only the text checks", () => {
-  for (const file of [
-    `${ARCH}example-guide.md`,
-    `${DOCS}example-guide.md`,
-    "private/scratchpad.md",
-    "README.md",
-  ]) {
+  for (const file of [`${DOCS}example-guide.md`, "private/scratchpad.md", "README.md"]) {
     const planValue = planOf([file], smallGraph());
     deepStrictEqual(itemsOf(planValue), ["data-tests", "eol", "ja-style", "refs"], file);
     deepStrictEqual(packagesOf(planValue), [], file);
@@ -520,7 +540,7 @@ await test("a crate readme runs only the text checks", () => {
 await test("the japanese style follows the file kind", () => {
   for (const [file, style] of [
     ["crates/gui/src/lib.rs", true],
-    [`${ARCH}example-guide.md`, true],
+    [`${DOCS}example-guide.md`, true],
     ["private/train.py", true],
     ["private/hooks/pre-push.ps1", true],
     ["crates/core/clippy.toml", true],
@@ -632,8 +652,8 @@ await test("the crate graph runs only for a manifest the graph or its code", () 
   for (const file of [
     "crates/core/src/lib.rs",
     "crates/app/src/lib.rs",
-    "private/devtask/src/main.rs",
-    "private/devtask/Cargo.toml",
+    "private/tool/src/main.rs",
+    "private/tool/Cargo.toml",
     "private/scratchpad.md",
   ]) {
     ok(!itemsOf(planOf([file], graph)).includes("crate-graph"), file);
@@ -682,12 +702,12 @@ await test("the core reaches every dependent and the outer checks", () => {
 /** コメントだけの `.rs` はテストを選ばず、`fmt`・`clippy` といつも選ぶ項目だけを選ぶ。 */
 await test("a comment only change runs no tests", () => {
   const file = "crates/core/src/state.rs";
-  const commentOnlyFiles = [file];
-  const planValue = plan([file], commentOnlyFiles, smallGraph(), TEST_PLACES);
+  const comments = [file];
+  const planValue = plan([file], comments, smallGraph(), TEST_PLACES);
   deepStrictEqual(itemsOf(planValue), ["clippy", "data-tests", "eol", "fmt", "ja-style", "refs"]);
   deepStrictEqual(packagesOf(planValue), []);
   deepStrictEqual(programsOf(planValue), []);
-  deepStrictEqual(planValue.kind === "items" ? planValue.commentOnly : [], commentOnlyFiles);
+  deepStrictEqual(planValue.kind === "items" ? planValue.commentOnly : [], comments);
 });
 
 /** コメントだけの `.cargo/config.toml` は、テストも `fmt`・`clippy` も選ばず、いつも選ぶ項目と `ja-style` だけになる。 */
@@ -923,6 +943,29 @@ await test("a place from the devrepo selects its packages", async () => {
       deepStrictEqual(packagesOf(planValue), ["cardsim-vision"]);
     },
   );
+});
+
+/** `items` の行の場所は、書いた項目だけを選び、テストのパッケージを選ばない。 */
+await test("an items place from the devrepo selects only its check items", async () => {
+  await inTemporaryRepo("[check]\nitems\tloop-tool/ ward-test\n", async (root) => {
+    const places = [...CODE_PLACES, ...(await loadCheckPlaces(root))];
+    const planValue = plan(["loop-tool/cli.ts"], [], smallGraph(), places);
+    ok(itemsOf(planValue).includes("ward-test"), itemsOf(planValue).join(","));
+    for (const item of ["ward-lint", "ward-types", "clippy", "test", "fmt"]) {
+      ok(!itemsOf(planValue).includes(item), item);
+    }
+    deepStrictEqual(packagesOf(planValue), []);
+  });
+});
+
+/** `items` の行は、場所と知っている項目の両方が要る。 */
+await test("an items line without items or with an unknown item is an error", async () => {
+  await inTemporaryRepo("[check]\nitems\tloop-tool/\n", async (root) => {
+    await rejectsWith(() => loadCheckPlaces(root), /a place and its check items/u);
+  });
+  await inTemporaryRepo("[check]\nitems\tloop-tool/ ward-tests\n", async (root) => {
+    await rejectsWith(() => loadCheckPlaces(root), /unknown check item in \[check\]: ward-tests/u);
+  });
 });
 
 /** 例外の文を確かめる。 */

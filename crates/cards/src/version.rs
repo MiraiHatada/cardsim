@@ -89,13 +89,15 @@ pub fn legal_cards(format: Format, table: &CardIdTable) -> BTreeSet<CardId> {
 }
 
 /// 形式の語 `word` の最新の形式。
-/// カードIDテーブルの最新の弾とその最大のリビジョン（B）を使い、アンリミテッドはビルドの最新の一覧の連番も持つ [arch:revision.play-format]。
+/// カードIDテーブルの最新の弾とその最大のリビジョン（B）を使い、アンリミテッドはビルドの最新の一覧の連番も持つ。
 pub fn newest_format(word: FormatWord, table: &CardIdTable) -> Format {
+    newest_format_at(word, newest_environment(table))
+}
+
+/// カードIDテーブルの最新の弾と、その弾の最大のリビジョン。
+pub fn newest_environment(table: &CardIdTable) -> Environment {
     let card_set = CardSet::new(table.latest_card_set());
-    newest_format_at(
-        word,
-        Environment::new(card_set.number(), last_serial(card_set)),
-    )
+    Environment::new(card_set.number(), last_serial(card_set))
 }
 
 /// 形式の語 `word` で、環境が `environment` の形式。
@@ -155,7 +157,7 @@ pub fn card_db_at(
     Ok(db)
 }
 
-/// 組んだときの環境と遊ぶ形式の間で数値か能力の変わったカード [arch:revision.changed-cards]。
+/// 組んだときの環境と遊ぶ形式の間で数値か能力の変わったカード。
 ///
 /// 前後は組んだとき（`created`）と遊ぶ形式（`played`）の時点の値で、変わった欄だけを持つ。
 /// デッキは組んだときの数値を持たないので、変わったかは `PATCHES` の変更の前後から読む。
@@ -174,7 +176,7 @@ pub struct ChangedCard {
     pub script: bool,
 }
 
-/// `ids` のカードのうち、`created` から `played` までのパッチで変わったものを返す [arch:revision.changed-cards]。
+/// `ids` のカードのうち、`created` から `played` までのパッチで変わったものを返す。
 ///
 /// 範囲は2つの環境の間のパッチ（`Environment` の順で、古い方より後・新しい方以下）。
 /// 弾をまたいでよい。

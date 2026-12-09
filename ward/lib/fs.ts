@@ -37,3 +37,8 @@ export async function isEmptyOrMissing(path: string): Promise<boolean> {
     return !(await exists(path));
   }
 }
+
+/** ファイルが無いことによる誤りか（`ENOENT`）。 */
+export function isMissingFile(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}

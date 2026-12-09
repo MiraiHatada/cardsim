@@ -339,7 +339,7 @@ fn enemy_destroy_session(cards: &Cards) -> Session {
     session
 }
 
-/// 後攻のフォロワーを破壊すると、そのカードは後攻の墓場の一覧に入る [arch:moments.seat]。
+/// 後攻のフォロワーを破壊すると、そのカードは後攻の墓場の一覧に入る。
 #[test]
 fn a_destroyed_opponent_follower_is_listed_in_the_opponents_cemetery() {
     let cards = enemy_destroy_cards();

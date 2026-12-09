@@ -9,8 +9,8 @@
 
 | 段 | crate | 共通すること |
 | --- | --- | --- |
-| 入口 | `cardsim-gui`・`cardsim-cli`・`cardsim-eye` | 入力装置（画面と端末）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない |
-| 窓口 | `cardsim-app`・`cardsim-runner`・`cardsim-vision` | 入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない） |
+| 入口 | `cardsim-gui`・`cardsim-eye` | 入力装置（画面）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない |
+| 窓口 | `cardsim-app`・`cardsim-vision` | 入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない） |
 | サービス | `cardsim-fetch`・`cardsim-files`・`cardsim-store`・`cardsim-arena` | アプリケーションサービス。サイト・DB・ファイル・対局を回す |
 | 対局者 | `cardsim-eumenides` | エージェント（時刻・スレッドを使い、I/Oを行わない） |
 | 組み合わせ | `cardsim-deckcheck`・`cardsim-describe`・`cardsim-drift`・`cardsim-record`・`cardsim-raw` | 素材を組み合わせて答えか別の形を作る |
@@ -36,7 +36,6 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/arena` | サービス | スレッドを使う | lib | — | — | cardsim-core, cardsim-eumenides, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/belief` | 素材 | 純粋 | lib | — | — | cardsim-core |
 | `crates/cards` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-loadout, cardsim-belief(dev), cardsim-data(dev), cardsim-files(dev), cardsim-raw(dev) |
-| `crates/cli` | 入口 | shell | bin | `cardsim-cli` | — | cardsim-runner, cardsim-cards(dev), cardsim-core(dev), cardsim-data(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev) |
 | `crates/core` | 土台 | 純粋 | lib | — | — | — |
 | `crates/cv` | 土台 | 純粋 | lib | — | — | — |
 | `crates/data` | 素材 | 純粋 | lib | — | — | cardsim-core |
@@ -55,10 +54,9 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/mock-site` | 道具 | shell | lib+bin | `cardsim-mock-site` | — | cardsim-data(dev), cardsim-files(dev) |
 | `crates/nerve` | 値 | 純粋 | lib | — | `lines` | cardsim-core |
 | `crates/parser` | 道具 | shell | lib | — | `probe` | cardsim-cards, cardsim-core, cardsim-data, cardsim-files, cardsim-raw |
-| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_strength`, `fusion_probe`, `fuzz`, `make_random_az`, `plan_count`, `prof_az` | cardsim-belief, cardsim-cards, cardsim-core, cardsim-eumenides, cardsim-data(dev), cardsim-deckcheck(dev), cardsim-describe(dev), cardsim-encode(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-loadout(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-runner(dev), cardsim-testcards(dev) |
+| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_strength`, `fusion_probe`, `fuzz`, `make_random_az`, `match`, `plan_count`, `prof_az` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-encode(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-testcards(dev) |
 | `crates/raw` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-data, cardsim-files(dev) |
 | `crates/record` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-kamo(dev+normal), cardsim-loadout, cardsim-eumenides(dev), cardsim-testcards(dev) |
-| `crates/runner` | 窓口 | shell | lib | — | — | cardsim-arena, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout |
 | `crates/store` | サービス | shell | lib | — | — | cardsim-core, cardsim-kamo, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/testcards` | 道具 | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data |
 | `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-core, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
@@ -69,12 +67,10 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 graph TD
     subgraph entry["入口"]
         gui
-        cli
         eye
     end
     subgraph interface["窓口"]
         app
-        runner
         vision
     end
     subgraph service["サービス"]
@@ -117,7 +113,6 @@ graph TD
     material ~~~ value
     value ~~~ foundation
     gui --> app
-    cli --> runner
     eye --> vision
     app --> deckcheck
     app --> describe
@@ -126,9 +121,6 @@ graph TD
     app --> files
     app --> nerve
     app --> store
-    runner --> arena
-    runner --> deckcheck
-    runner --> files
     vision --> files
     vision --> nerve
     fetch --> raw
@@ -152,11 +144,6 @@ graph TD
     app -.-> kamo
     app -.-> loadout
     app -.-> record
-    runner -.-> cards
-    runner -.-> data
-    runner -.-> eumenides
-    runner -.-> kamo
-    runner -.-> loadout
     vision -.-> data
     vision -.-> kamo
     fetch -.-> data
@@ -167,11 +154,11 @@ graph TD
     deckcheck -.-> loadout
     drift -.-> loadout
     record -.-> loadout
-    linkStyle 38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57 stroke:#999,stroke-width:1px
+    linkStyle 34,35,36,37,38,39,40,41,42,43,44,45,46,47,48 stroke:#999,stroke-width:1px
     classDef shell fill:#f3e3c8,color:#000
     classDef threaded fill:#dcd3ef,color:#000
     classDef pure fill:#d6e8f5,color:#000
-    class gui,cli,eye,app,runner,vision,fetch,files,store shell
+    class gui,eye,app,vision,fetch,files,store shell
     class arena,eumenides threaded
     class deckcheck,describe,drift,record,raw,cards,data,kamo,belief,encode,loadout,nerve,core,cv,locale pure
 ```
@@ -193,20 +180,20 @@ graph TD
     parser --> data
     parser --> files
     parser --> raw
+    probe --> arena
     probe --> belief
     probe --> cards
     probe --> core
+    probe --> data
+    probe --> deckcheck
     probe --> eumenides
-    probe -.-> data
-    probe -.-> deckcheck
+    probe --> files
+    probe --> kamo
+    probe --> loadout
     probe -.-> describe
     probe -.-> encode
-    probe -.-> files
-    probe -.-> kamo
-    probe -.-> loadout
     probe -.-> locale
     probe -.-> record
-    probe -.-> runner
     probe -.-> testcards
     testcards --> cards
     testcards --> core

@@ -1,4 +1,4 @@
-//! カードの目録：取り込んだレコードから `CardCatalog` を作り、目録をバイト列の `.bin` にし、そこから読む。
+//! カードの目録：取り込んだレコードから `CardCatalog` を作り、目録からカードを検索し、バイト列の `.bin` にし、そこから読む。
 //!
 //! サイトの形（JSONの欄と効果文の記法）は知らない。
 //! 取得の crate が取得物を [`ImportedCatalog`] に変換し、[`CardCatalog::from_import`] が目録にする。
@@ -17,6 +17,7 @@ extern crate alloc;
 mod bin;
 mod import;
 mod lang;
+mod search;
 mod text;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -33,6 +34,7 @@ pub use bin::{
 };
 pub use import::{ImportedCard, ImportedCatalog, ImportedStyle};
 pub use lang::DataLang;
+pub use search::CardQuery;
 pub use text::{CardText, TextLine, TextScope, TextSection};
 
 /// 印刷のID（取り込む `ImportedCard::id`）。

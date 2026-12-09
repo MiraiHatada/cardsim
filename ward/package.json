@@ -3,10 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./lib/arguments.ts": "./lib/arguments.ts",
+    "./lib/devrepo.ts": "./lib/devrepo.ts",
     "./lib/fs.ts": "./lib/fs.ts",
+    "./lib/ja-style-read.ts": "./lib/ja-style-read.ts",
     "./lib/json.ts": "./lib/json.ts",
     "./lib/order.ts": "./lib/order.ts",
     "./lib/rust-lex.ts": "./lib/rust-lex.ts",
+    "./lib/usage.ts": "./lib/usage.ts",
     "./commands/refs/data.ts": "./commands/refs/data.ts"
   }
 }

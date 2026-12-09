@@ -20,7 +20,7 @@ fn a_unit_stays_96_bytes() {
 
 #[test]
 fn the_game_stays_856_bytes() {
-    // 856 = 盤面と、記録の `Option<Arc<Trace>>`・`Option<Box<Vec<Moment>>>`・与えた値の箱のポインタ。
+    // 856 = 盤面と、記録の `Option<Arc<Trace>>`・経過の記録の `Option<Box<Log>>`・与えた値の箱のポインタ。
     assert_eq!(size_of::<Game>(), 856);
 }
 

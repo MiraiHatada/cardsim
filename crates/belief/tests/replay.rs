@@ -1,4 +1,4 @@
-//! 真の値で `Trace` をたどり直すこと [arch:trace.replay]。
+//! 真の値で `Trace` をたどり直すこと。
 
 use cardsim_belief::{ReplayError, event_count, replay_truth};
 use cardsim_core::{

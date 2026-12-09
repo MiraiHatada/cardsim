@@ -55,7 +55,7 @@ export function layerLabel(layer: Layer): string {
 /** 段に共通すること。段の表の1行に書く。 */
 const LAYER_COMMON: Readonly<Record<Layer, string>> = {
   entry:
-    "入力装置（画面と端末）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない",
+    "入力装置（画面）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない",
   interface: "入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない）",
   service: "アプリケーションサービス。サイト・DB・ファイル・対局を回す",
   player: "エージェント（時刻・スレッドを使い、I/Oを行わない）",
@@ -161,10 +161,8 @@ export function toolRow(name: string, nature: Nature): Row {
 /** 本物の段の表。並びは段の中の順と、道具の順。 */
 export const TABLE: readonly Row[] = [
   entryRow("cardsim-gui", "cardsim-app"),
-  entryRow("cardsim-cli", "cardsim-runner"),
   entryRow("cardsim-eye", "cardsim-vision"),
   productRow("cardsim-app", "interface", "shell"),
-  productRow("cardsim-runner", "interface", "shell"),
   productRow("cardsim-vision", "interface", "shell"),
   productRow("cardsim-fetch", "service", "shell"),
   productRow("cardsim-files", "service", "shell"),

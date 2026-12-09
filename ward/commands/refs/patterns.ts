@@ -130,9 +130,9 @@ export class Patterns {
       `(^|_)(rest|more|bulk|writable|past_sets?)(_|\\.rs$)|past_w${DIGITS}|[a-z]${DIGITS}+(_[a-z]+)?\\.rs$`,
       "iu",
     );
-    this.anchorRef = new RegExp(`\\[(rule|arch|fact|kamo):([a-z0-9][a-z0-9.-]*)\\]`, "gu");
+    this.anchorRef = new RegExp(`\\[(rule|fact|kamo):([a-z0-9][a-z0-9.-]*)\\]`, "gu");
     this.anchorDef = new RegExp(
-      `^[${WHITESPACE_CODE_POINTS}]*- \\[(rule|arch|fact):([a-z0-9][a-z0-9.-]*)\\]`,
+      `^[${WHITESPACE_CODE_POINTS}]*- \\[(rule|fact):([a-z0-9][a-z0-9.-]*)\\]`,
       "u",
     );
     // 言語仕様は、節の頭に名前だけを code で囲んだ行を置いて項目を定義する（`` `[kamo:values]` ``）。
@@ -278,7 +278,7 @@ export class Patterns {
     return { id, after: body.slice(found[0].length) };
   }
 
-  /** 行の中の `[rule:…]`・`[arch:…]`・`[fact:…]`・`[kamo:…]` の名前。 */
+  /** 行の中の `[rule:…]`・`[fact:…]`・`[kamo:…]` の名前。 */
   anchorRefs(line: string): readonly (readonly [string, string])[] {
     const out: [string, string][] = [];
     for (const found of line.matchAll(this.anchorRef)) {
@@ -353,12 +353,18 @@ export function isCodeFile(path: string): boolean {
   return ["rs", "py", "ps1", "toml", "ts"].includes(extension);
 }
 
-/** コードとして数えるファイル（`crates`・`tools`・`ward` の下のコード）。 */
+/** コードとして数えるファイル（`crates`・`tools`・`ward` の下のコード。`-lab` の crate を除く）。 */
 export function codeFiles(listed: readonly string[]): readonly string[] {
   const places = ["crates/", "tools/", "ward/"];
   return listed.filter(
-    (path) => places.some((place) => path.startsWith(place)) && isCodeFile(path),
+    (path) =>
+      places.some((place) => path.startsWith(place)) && !isLabCrate(path) && isCodeFile(path),
   );
+}
+
+/** 使う人だけが組む道具の crate（`crates/<名前>-lab/`）。どの決まりも見ず、公開版にも入らない。 */
+export function isLabCrate(path: string): boolean {
+  return /^crates\/[^/]+-lab\//.test(path);
 }
 
 /** 一覧のうち、正規の文書。正規の文書のディレクトリの下の `.md`（下のディレクトリも含む）と、言語仕様の文書。 */
@@ -399,14 +405,16 @@ export function outsidePublic(path: string, words: Words | undefined): boolean {
   return (
     (words !== undefined &&
       (path.startsWith(words.internalDirectory) ||
-        words.rootDocuments.some((name) => path === name))) ||
-    path.startsWith("internal/") ||
+        words.rootDocuments.some((name) => path === name) ||
+        words.privateDirectories.some((directory) => path.startsWith(directory)))) ||
+    isLabCrate(path) ||
     path.startsWith("ml/") ||
     path.startsWith("tools/") ||
-    path.startsWith(".github/") ||
+    (path.startsWith(".github/") && !path.startsWith(".github/workflows/")) ||
     path.startsWith("fixtures/eye/") ||
     readsFetchedData(path) ||
     path === ".ignore" ||
+    path === "zaako.config.json" ||
     path === DEVELOPMENT_MARK
   );
 }
@@ -442,7 +450,7 @@ function isAsciiWordChar(c: string): boolean {
 
 /** 正規表現に埋め込む文字列の特殊文字をエスケープする。 */
 export function regexEscape(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return RegExp.escape(text);
 }
 
 /** Rust の `char::is_alphanumeric` と同じ文字（Alphabetic か Numeric）。 */

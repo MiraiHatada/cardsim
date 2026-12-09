@@ -1,4 +1,4 @@
-//! 対局の乱数。引く側は結果を誰が知るかの区分を名指しする [arch:random.visibility]。
+//! 対局の乱数。引く側は結果を誰が知るかの区分を名指しする。
 //!
 //! `GameRng` の中身はこのモジュールの外から触れないので、区分を書かずに乱数を引けない。
 //!
@@ -13,7 +13,8 @@ use crate::rng::Rng;
 use crate::state::{Game, InstanceId, ReserveState, Seat};
 use crate::trace::RandomClass;
 
-/// ランダムに決まった値 [arch:random.value]。記録の値の行の中身になる。
+/// ランダムに決まった値。記録の値の行の中身になる。
+/// 候補の並びの中の番号ではなく中身で表すので、候補の並べ方が変わっても同じものを指す。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RandomValue {
     /// 山札のカード。`state` は選んだカードの状態で、印刷されたままの状態なら `None`。
@@ -214,7 +215,7 @@ impl Game {
         value
     }
 
-    /// 山札の `indices` の候補の値 [arch:random.deck-card-state]。`indices` はその時点の山札の位置。
+    /// 山札の `indices` の候補の値。席・カードID・状態（印刷されたままなら `None`）を持つ。`indices` はその時点の山札の位置。
     pub(crate) fn deck_values(&self, seat: Seat, indices: &[usize]) -> Vec<RandomValue> {
         let deck = &self.player(seat).deck;
         indices

@@ -24,7 +24,7 @@ use cardsim_core::{Action, CardDb, CardId, Game, Outcome, Phase, Seat};
 use cardsim_deckcheck::card_definition_ids;
 use cardsim_eumenides::{Agent, DeckBelief, GreedyAgent, GreedyConfig, MctsAgent, MctsConfig};
 use cardsim_files::{DataDirs, list_decks};
-use cardsim_runner::parse_environment;
+use cardsim_probe::parse_environment;
 
 const MAX_STEPS: usize = 5000;
 
@@ -398,7 +398,7 @@ fn main() {
             .cards_json(cardsim_data::DataLang::Ja),
     )
     .expect("load cards.json");
-    let db = cardsim_runner::card_db(&catalog, &table, Some(environment))
+    let db = cardsim_probe::card_db(&catalog, &table, Some(environment))
         .expect("the card data of environment 4");
     let dir = cards_root.join("fixtures/decks/env04/r2");
     let mut decks: Vec<(String, Vec<CardId>)> = list_decks(&dir)

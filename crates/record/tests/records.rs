@@ -2,8 +2,8 @@
 
 use cardsim_core::{CardDb, CardDef, CardId, CardKind, Class, Game};
 use cardsim_kamo::{
-    BodyLine, Hash, Record, RecordKind, ResultValue, Row, SeatClass, TurnRow, ValueRow,
-    parse_record, write_record,
+    AttackTarget, BodyLine, CardValue, Hash, Record, RecordKind, ResultValue, Row, SeatClass,
+    TurnRow, ValueRow, parse_record, write_record,
 };
 use cardsim_loadout::Environment;
 use cardsim_record::{Format, Recorder, ReplayError, SeatInput, replay};
@@ -381,6 +381,75 @@ fn a_changed_card_id_points_at_that_step() {
         replayed.stop(),
         None,
         "the changed id does not change the move"
+    );
+    assert!(!replayed.agrees());
+}
+
+/// 攻撃の相手の `target-id` が盤面と違えば、その指し手で最初の食い違いになる。
+#[test]
+fn a_changed_target_id_points_at_that_step() {
+    use cardsim_core::{Action, Target};
+    let mut db = CardDb::new();
+    for id in [1u32, 2] {
+        db.insert(CardDef {
+            id: CardId::new(id),
+            name: format!("test card {id}"),
+            class: Class::Neutral,
+            kind: CardKind::Follower,
+            cost: 0,
+            atk: 1,
+            life: 1,
+            ..Default::default()
+        });
+    }
+    let decks = [vec![CardId::new(1); 12], vec![CardId::new(2); 12]];
+    let mut game = Game::new(&db, decks.clone(), 42).expect("valid decks");
+    let mut recorder = recorder(&game, decks);
+    let actions = [
+        Action::Mulligan { swap: 0 },
+        Action::Mulligan { swap: 0 },
+        Action::Play { hand: 0 },
+        Action::EndTurn,
+        Action::Play { hand: 0 },
+        Action::EndTurn,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Follower(0),
+        },
+    ];
+    for action in actions {
+        let before = game.clone();
+        game.step(&db, action)
+            .unwrap_or_else(|error| panic!("{action:?}: {error:?}"));
+        recorder
+            .record(&before, action, &game)
+            .expect("the action is recorded");
+    }
+    let record = recorder.finish(&game);
+    let rows = move_rows(&record);
+    let attack = rows
+        .iter()
+        .copied()
+        .find(|&index| matches!(record.body[index].row, Row::Attack(_)))
+        .expect("the game has an attack");
+    let mut tampered = record.clone();
+    let Row::Attack(attack_row) = &mut tampered.body[attack].row else {
+        unreachable!("the row is an attack");
+    };
+    let AttackTarget::Follower { card, .. } = &mut attack_row.target else {
+        unreachable!("the attack targets a follower");
+    };
+    *card = CardValue::Id(CardId::new(3));
+    let replayed = replay(&db, &tampered).expect("replay");
+    let step = rows
+        .iter()
+        .position(|&index| index == attack)
+        .expect("the step");
+    assert_eq!(replayed.first_card_mismatch, Some(step));
+    assert_eq!(
+        replayed.stop(),
+        None,
+        "the changed target id does not change the move"
     );
     assert!(!replayed.agrees());
 }

@@ -1,26 +1,31 @@
 [package]
 name = "cardsim-probe"
 edition.workspace = true
+license.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[[example]]
+name = "match"
+test = true
+
 [dependencies]
+cardsim-arena = { path = "../arena" }
 cardsim-belief = { path = "../belief" }
 cardsim-cards = { path = "../cards" }
 cardsim-core = { path = "../core" }
-cardsim-eumenides = { path = "../eumenides" }
-
-[dev-dependencies]
 cardsim-data = { path = "../data" }
 cardsim-deckcheck = { path = "../deckcheck" }
-cardsim-describe = { path = "../describe" }
-cardsim-encode = { path = "../encode" }
+cardsim-eumenides = { path = "../eumenides" }
 cardsim-files = { path = "../files" }
 cardsim-kamo = { path = "../kamo" }
 cardsim-loadout = { path = "../loadout" }
+
+[dev-dependencies]
+cardsim-describe = { path = "../describe" }
+cardsim-encode = { path = "../encode" }
 cardsim-locale = { path = "../locale" }
 cardsim-record = { path = "../record" }
-cardsim-runner = { path = "../runner" }
 cardsim-testcards = { path = "../testcards" }
 clap.workspace = true
 

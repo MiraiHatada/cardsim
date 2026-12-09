@@ -1,8 +1,8 @@
 # cardsim
 
-[English](README.en.md)
+日本語 | [English](README.en.md)
 
-Windows で動く Shadowverse: Worlds Beyond の非公式シミュレーターです。
+Windows 向けの Shadowverse: Worlds Beyond の非公式シミュレーターです。
 
 **開発中です。** まだ公開前のため、予告なく大きく変わることがあります。
 
@@ -16,16 +16,18 @@ Windows で動く Shadowverse: Worlds Beyond の非公式シミュレーター�
 
 ## ライセンス
 
-第三者のコードについての表示は [NOTICE](NOTICE) にあります。
-
 ### すべてのユーザー向け
 
-- [PolyForm Noncommercial License 1.0.0](LICENSE) with [Additional Permissions](LICENSE-PERMISSIONS)
+- [PolyForm Noncommercial License 1.0.0](LICENSE) with [Additional Permission](LICENSE-PERMISSIONS)
 
-このソフトウェアやその出力を売り物にしない限り、誰でも自由に利用・改変・再配布できます。配信・研究・大会の準備・コーチングに使う場合は、収益があってもかまいません。売り物にできないのは、このソフトウェアとそれをもとにしたソフトウェア、それを使うためのサービス、そしてその出力（データ、評価表、学習させたコンピュータの対戦相手など）です。正確な条件は上記ライセンスファイルをご覧ください。
+このソフトウェアやその出力を売り物にしない限り、誰でも自由に利用・改変・再配布できます。売り物にできないのは、このソフトウェアとそれをもとにしたソフトウェア、それを使うためのサービス、そしてその出力（データ、評価表、学習させたコンピュータの対戦相手など）です。配信・研究・大会の準備・コーチングに使う場合は、収益があってもかまいません。ただし、ゲームや大会の規約が禁じる使い方は、追加の許諾でも認めていません。正確な条件は上記ライセンスファイルをご覧ください。
 
-これは Shadowverse: Worlds Beyond を研究・練習するためのソフトウェア環境が誰にでも無料で提供され続けることを主願としたライセンスです。
+このライセンスには、Shadowverse: Worlds Beyond の研究や練習をするためのツールが、すべてのプレイヤーにいつまでも無償で開かれているように、という願いを込めています。
 
 ### 著作権者向け
 
-ゲームの著作権者（Cygames, Inc. など）は、上の条件の代わりに [BSD-2-Clause](LICENSE-RIGHTS-HOLDER) の条件で利用できます。
+ゲームの著作権者（Cygames, Inc. など）は、上記ライセンスの代わりに [BSD-2-Clause](LICENSE-RIGHTS-HOLDER) の条件で利用できます。
+
+### 補足
+
+第三者のコードについての表示は [NOTICE](NOTICE) に含まれています。

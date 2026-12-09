@@ -1,4 +1,4 @@
-//! 経過の隠し方 [arch:moments.private]。
+//! 経過の隠し方。
 //!
 //! 手札の秘密だけが違う2つの対局を作り、相手プレイヤーの `Visibility` で作った経過の並びが等しいこと、持ち主では違うことを確かめる。
 //! 手札の能力は片方の対局でだけ働かせる。
@@ -6,9 +6,9 @@
 use cardsim_app::{AttackTarget, Labels, MomentEvent, MomentView, Visibility};
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Class, Effect, Evolution, Game,
-    Held, InstanceId, Keywords, Moment, Phase, ReserveCard, Seat, SeatSet, Target, Tribes, Trigger,
-    Unit, ViewEvent,
+    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect, Evolution,
+    Game, Held, InstanceId, Keywords, Latent, Moment, Phase, ReserveCard, Seat, SeatSet, Target,
+    Tribes, Trigger, Unit, ViewEvent,
 };
 use cardsim_data::CardCatalog;
 
@@ -391,6 +391,32 @@ fn a_moment_carries_the_board_right_after_its_event() {
         damaged.board.seats[Seat::First.index()].life,
         life_before - amount
     );
+
+    // クレストを指す出来事も、盤面のクレストの `instance` と突き合わせられる。
+    let crest_id = InstanceId(7_777);
+    let mut with_crest = game.clone();
+    with_crest.players[Seat::First.index()]
+        .leader_area
+        .crests
+        .push(Crest {
+            id: crest_id,
+            card: CardId::new(FILLER),
+            countdown: Some(2),
+            once_used: false,
+            options_used: 0,
+        });
+    let crest_moment = Moment {
+        event: ViewEvent::CountdownChanged { unit: crest_id },
+        known_to: SeatSet::ALL,
+        game: with_crest,
+    };
+    let crest_view = MomentView::build(&crest_moment, &db, &catalog, viewer, Labels::JA)
+        .expect("the crest moment is visible");
+    assert_eq!(
+        crest_view.board.seats[Seat::First.index()].crests[0].instance,
+        crest_id,
+        "the event names the crest on the board"
+    );
 }
 
 /// デッキから燃えたカードの種類は、相手の経過には出ず、持ち主の経過には出る。
@@ -589,5 +615,41 @@ fn the_sigils_changed_description_names_the_kind_of_sigil() {
         let view = MomentView::build(&moment, &db, &catalog, visibility, Labels::JA)
             .expect("the moment is visible");
         assert_eq!(view.description, expected);
+    }
+}
+
+/// 誰も知らないカードの種類は、どの席が見る経過にも出さない。
+#[test]
+fn a_kind_that_nobody_knows_is_hidden_from_everyone() {
+    let db = db();
+    let catalog = catalog();
+    let (game, _) = game(&db, FILLER, 7);
+    let moment = Moment {
+        event: ViewEvent::Drawn {
+            seat: Seat::Second,
+            card: Latent::secret(CardId::new(FILLER)),
+        },
+        known_to: SeatSet::ALL,
+        game,
+    };
+    for seats in [[true, true], [false, false], VIEWER, OWNER] {
+        let views = views(
+            std::slice::from_ref(&moment),
+            &db,
+            &catalog,
+            Visibility::for_seats(seats, false),
+        );
+        let view = views.first().expect("the moment is visible");
+        match view.event {
+            MomentEvent::Drawn { card, .. } => {
+                assert_eq!(card, None, "a kind nobody knows is not shown");
+            }
+            _ => panic!("the moment is a draw"),
+        }
+        assert!(
+            !view.description.contains("filler"),
+            "the description does not name the card: {}",
+            view.description
+        );
     }
 }

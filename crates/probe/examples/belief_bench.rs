@@ -32,7 +32,7 @@ use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig};
 use cardsim_files::{list_decks, load_deck};
 use cardsim_loadout::Environment;
 use cardsim_probe::fuzz::{card_pool, random_deck};
-use cardsim_runner::parse_environment;
+use cardsim_probe::parse_environment;
 
 const THRESHOLDS: [usize; 3] = [10, 30, 60];
 

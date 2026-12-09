@@ -1,10 +1,10 @@
-//! 1手の中の経過：出来事と、その直後の盤面の組 [arch:moments.definition]。
+//! 1手の中の経過：出来事と、その直後の盤面の組。
 //!
 //! 画面は行動と行動の間の盤面しか読めないので、ターン開始の処理や能力の連鎖の途中を、この記録で順に見せる。
-//! 記録するのは実際に値を変える関数で、前後の盤面の差から出来事を推測しない [arch:moments.record-points]。
+//! 記録するのは実際に値を変える関数で、前後の盤面の差から出来事を推測しない。
 //! 出来事の列は正ではない。能力の解決は一括で行い、その中の節目を写すだけ。
 //!
-//! 記録は既定で切ってある。`Game::step_recording` の間だけ入る。学習・探索・候補の複製は記録しない [arch:moments.off]。
+//! 記録は既定で切ってある。`Game::step_recording` の間だけ入る。学習・探索・候補の複製は記録しない。
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -25,7 +25,7 @@ pub enum AttackTarget {
 
 /// 1手の中の経過の出来事。
 ///
-/// 隠れた値（手札・デッキのカードの種類）は [`Latent`] に包み、知るプレイヤーを一緒に持つ [arch:moments.private]。
+/// 隠れた値（手札・デッキのカードの種類）は [`Latent`] に包み、知るプレイヤーを一緒に持つ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewEvent {
     TurnStarted {
@@ -37,7 +37,7 @@ pub enum ViewEvent {
     /// 能力が働いた。手札かデッキのカードの能力は、その経過を持ち主だけが知る（`Moment::known_to`） [rule:visible.hand-events]。
     /// `source` は働いた公開の個体で、同じカードが複数あっても区別できる。
     /// 手札から捨てたカードと失われたクレストの能力は `None`。クレストは `seat` と `card` で定まる。
-    /// 隠れた個体のIDを出さない [arch:moments.private]。
+    /// 隠れた個体のIDを出さない。
     AbilityFired {
         seat: Seat,
         source: Option<InstanceId>,
@@ -68,7 +68,7 @@ pub enum ViewEvent {
         seat: Seat,
         life: i32,
     },
-    /// 破壊された。`seat` は離れる直前にいた側 [arch:moments.seat]。
+    /// 破壊された。`seat` は離れる直前にいた側。
     Destroyed {
         seat: Seat,
         unit: InstanceId,
@@ -179,13 +179,14 @@ pub enum ViewEvent {
     },
 }
 
-/// 1手の中の経過の1つ。
+/// 1手の中の経過の1つ：出来事と、その直後の盤面の組。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Moment {
     pub event: ViewEvent,
-    /// この経過を知るプレイヤー。手札・デッキで働く能力を解決している間の経過は、持ち主だけが知る [rule:visible.hand-events] [arch:moments.private]。
+    /// この経過を知るプレイヤー。手札・デッキで働く能力を解決している間の経過は、持ち主だけが知る [rule:visible.hand-events]。
     pub known_to: SeatSet,
     /// 出来事の直後の盤面。記録を持たない（`history` と経過の記録を外す）。
+    /// 盤面を変える出来事どうしが同じ盤面を持ってよいのは、ルールの上で同時に起きるときだけ。
     pub game: Game,
 }
 
@@ -196,10 +197,10 @@ struct Log {
     private_to: Option<Seat>,
 }
 
-/// 経過の記録。ゲームの状態ではないので、等値比較とハッシュに入れない [arch:moments.off]。
+/// 経過の記録。ゲームの状態ではないので、等値比較とハッシュに入れない。
 ///
 /// 記録を持っている間の `Game::clone` は、記録を写さない（`Moment::game` が記録を持たないため）。
-/// `Vec` を直接持たないのは、`Game` の大きさを1ワードに保つため [arch:moments.off]。
+/// `Vec` を直接持たないのは、`Game` の大きさを1ワードに保つため。
 #[derive(Debug, Default)]
 pub struct MomentLog(
     // `Vec` を直接持つと `Game` が2ワード増える（`sizes.rs` が見る）。
@@ -315,5 +316,67 @@ impl Game {
         let mut game = self.clone();
         game.history.unseal();
         game
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::card::{CardDef, CardId, CardKind};
+
+    /// 1種類のフォロワーだけのデッキの対局。
+    fn game() -> (CardDb, Game) {
+        let mut db = CardDb::new();
+        db.insert(CardDef {
+            id: CardId::new(1),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            ..Default::default()
+        });
+        let deck = alloc::vec![CardId::new(1); 40];
+        let game = Game::new(&db, [deck.clone(), deck], 1).expect("a valid deck");
+        (db, game)
+    }
+
+    /// 記録は既定で切ってあり、手を進めても入らない。
+    #[test]
+    fn moments_are_off_by_default() {
+        let (db, mut game) = game();
+        assert!(!game.is_recording_moments());
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("the mulligan is legal");
+        assert!(!game.is_recording_moments());
+    }
+
+    /// 複製した盤面は記録を写さず、記録を持っていても等値比較とハッシュは変わらない。
+    #[test]
+    fn a_recording_game_equals_its_clone_and_hashes_the_same() {
+        let (_, mut game) = game();
+        game.moments.start();
+        game.record(|| ViewEvent::TurnStarted { seat: Seat::First });
+        let clone = game.clone();
+        assert!(!clone.is_recording_moments(), "the clone has no record");
+        assert_eq!(game, clone, "the record is not part of the state");
+        assert_eq!(game.state_hash(), clone.state_hash());
+    }
+
+    /// 切っているときは、出来事を作るクロージャさえ呼ばない。
+    #[test]
+    fn when_off_record_builds_no_event() {
+        let (_, mut game) = game();
+        let mut built = false;
+        game.record(|| {
+            built = true;
+            ViewEvent::TurnStarted { seat: Seat::First }
+        });
+        assert!(!built, "the event is not built while off");
+        game.moments.start();
+        game.record(|| {
+            built = true;
+            ViewEvent::TurnStarted { seat: Seat::First }
+        });
+        assert!(built, "the event is built while recording");
     }
 }

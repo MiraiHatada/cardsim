@@ -161,7 +161,7 @@ mod hand_groups {
         Trigger,
     };
 
-    /// グループの中の能力が積んだ項目は、グループの残りの能力の後に解決する [arch:ability.hand-group]。
+    /// グループの中の能力が積んだ項目は、グループの残りの能力の後に解決する。
     /// 手札の1枚目が場のフォロワーを破壊し、その【ラストワード】が2枚目の能力が場に出したフォロワーを強化する（先に解決していれば強化されない）。
     #[test]
     fn an_item_queued_by_the_group_waits_for_the_rest_of_the_group() {

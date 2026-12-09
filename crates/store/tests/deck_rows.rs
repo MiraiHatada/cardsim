@@ -241,6 +241,50 @@ fn a_write_that_is_not_committed_leaves_no_rows() {
     clean(&path);
 }
 
+/// 確定したデッキは、同じファイルを開いている別の `UserStore` からも読める。
+#[test]
+fn another_store_sees_the_committed_deck() {
+    let path = temp_store("two-stores");
+    let [sword, _] = cardsim_testcards::decks();
+    let rows = rows(&sword);
+    let mut first = UserStore::open(&path).expect("the first store opens");
+    let second = UserStore::open(&path).expect("the second store opens while the first is open");
+    let id = insert(&mut first, &new_deck(sword.name, Class::Sword, &rows));
+    let listed = second
+        .list_decks()
+        .expect("the second store lists the decks");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].name(), sword.name);
+    clean(&path);
+}
+
+/// デッキの時刻はUNIXの秒で、入れたときは `added_at` と `updated_at` が同じ。
+#[test]
+fn the_deck_times_are_seconds_since_the_epoch() {
+    let path = temp_store("deck-times");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let [sword, _] = cardsim_testcards::decks();
+    let rows = rows(&sword);
+    let id = insert(&mut store, &new_deck(sword.name, Class::Sword, &rows));
+    drop(store);
+    let connection = Connection::open(&path).expect("the database opens");
+    let (added, updated, deleted): (i64, i64, Option<i64>) = connection
+        .query_row(
+            "SELECT added_at, updated_at, deleted_at FROM decks WHERE id = ?1",
+            [id.raw()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the times read");
+    assert_eq!(added, updated);
+    assert!(
+        (1_600_000_000..100_000_000_000).contains(&added),
+        "the time is not in seconds: {added}"
+    );
+    assert_eq!(deleted, None);
+    clean(&path);
+}
+
 /// 途中で失敗したトランザクションは確定できず、入れかけた行も残らない。
 #[test]
 fn a_broken_write_cannot_commit_and_leaves_no_rows() {

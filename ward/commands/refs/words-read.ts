@@ -10,6 +10,7 @@ const REFS_SECTION = "refs";
 /** 種類の名前。`[refs]` の1行の最初の欄。 */
 const INTERNAL_DIRECTORY = "internal-directory";
 const ROOT_DOCUMENT = "root-document";
+const PRIVATE_DIRECTORY = "private-directory";
 const DOC_PATH = "doc-path";
 const TASK_AREA = "task-area";
 const BATCH_WORD = "batch-word";
@@ -22,6 +23,7 @@ const AVOIDED_WORD_CASELESS = "avoided-word-caseless";
 const KINDS: ReadonlySet<string> = new Set([
   INTERNAL_DIRECTORY,
   ROOT_DOCUMENT,
+  PRIVATE_DIRECTORY,
   DOC_PATH,
   TASK_AREA,
   BATCH_WORD,
@@ -37,6 +39,8 @@ export interface Words {
   readonly internalDirectory: string;
   /** 公開版に入れないルートの文書。 */
   readonly rootDocuments: readonly string[];
+  /** 公開版に入れない、内部の文書のほかのディレクトリ（ルートからの前置き）。 */
+  readonly privateDirectories: readonly string[];
   /** コードが引いてはいけないパスのルート（正規表現）。 */
   readonly docPath: string;
   /** タスク番号の分野（正規表現の選択肢）。 */
@@ -77,6 +81,7 @@ export function refsWords(sections: Sections): Words {
   return {
     internalDirectory: one(grouped, INTERNAL_DIRECTORY),
     rootDocuments: list(grouped, ROOT_DOCUMENT),
+    privateDirectories: list(grouped, PRIVATE_DIRECTORY),
     docPath: one(grouped, DOC_PATH),
     taskAreas: list(grouped, TASK_AREA),
     batchWords: list(grouped, BATCH_WORD),

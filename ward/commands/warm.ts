@@ -3,22 +3,29 @@
 // `check --build-only` の後に `scripts --build-only` を回す。何を温めるかは `check` の項目の並びが決めるので、ここではビルドの選び方を写さない。
 // `check` が落ちたら `scripts` は回さない。どちらかが落ちたら0以外で終わる。
 // 出力は `check` の表と `total … output: <dir>` の行と項目ごとのログ、`scripts` のビルドの出力、最後に段ごとの短い表。
-// ループの `warmup.rs` はこの `total` の行と項目のログから、作り直した外部の crate を数える。
+// ループの暖気はこの `total` の行と項目のログから、作り直した外部の crate を数える。
 // `--size` は人が `target` の手入れに使う。`target` の下のファイルを合計し、始めと終わりにGB（小数1桁）で出す。終わりには `debug` の内訳も出す。
-// `ward` は `internal/` を知らないので `target/internal` は温めない。`pnpm install` もしない（worktree を用意するのはループ）。
+// `ward` は `pnpm install` をしない（worktree を用意するのはループ）。
 import { readdir, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 
+import { startCommand } from "../lib/arguments.ts";
 import { isDirectory } from "../lib/fs.ts";
 import { describeError } from "../lib/json.ts";
 import { compareCodePoints } from "../lib/order.ts";
 import { lowerPriority } from "../lib/priority.ts";
+import { tableLines } from "../lib/table.ts";
+import { UsageError } from "../lib/usage.ts";
 import { run as runCheck } from "./check/check.ts";
-import { displayWidth, formatSeconds } from "./check/table.ts";
+import { formatSeconds } from "./check/table.ts";
 import { run as runScripts } from "./scripts.ts";
 
 /** 引数の説明。`--help` で出す。 */
+export function usage(): string {
+  return USAGE;
+}
+
 const USAGE = [
   "usage: pnpm ward warm [options]",
   "",
@@ -39,29 +46,21 @@ export interface WarmOptions {
   readonly size: boolean;
 }
 
-/** 引数を読んだ結果。 */
-export type ParsedArguments =
-  | { readonly kind: "ok"; readonly options: WarmOptions }
-  | { readonly kind: "help"; readonly message: string }
-  | { readonly kind: "error"; readonly message: string };
-
-/** 引数を読む。誤りは文にして返す（呼び手は2で終わる）。 */
-export function parseArguments(args: readonly string[]): ParsedArguments {
-  if (args.includes("--help")) {
-    return { kind: "help", message: USAGE };
-  }
+/** 引数を読む。誤りは `UsageError` を投げる。 */
+export function parseArguments(args: readonly string[]): WarmOptions {
   const heavySinceCount = args.filter(
     (argument) => argument === "--heavy-since" || argument.startsWith("--heavy-since="),
   ).length;
   if (heavySinceCount > 1) {
-    return {
-      kind: "error",
-      message: "--heavy-since: written more than once\nusage: pnpm ward warm [options]",
-    };
+    throw new UsageError(
+      "--heavy-since: written more than once",
+      "usage: pnpm ward warm [options]",
+    );
   }
-  let values;
+  let heavySince: string | undefined;
+  let size: boolean;
   try {
-    values = parseArgs({
+    const values = parseArgs({
       args,
       options: {
         "heavy-since": { type: "string" },
@@ -70,19 +69,12 @@ export function parseArguments(args: readonly string[]): ParsedArguments {
       allowPositionals: false,
       strict: true,
     });
+    heavySince = values.values["heavy-since"];
+    size = values.values.size ?? false;
   } catch (error) {
-    return {
-      kind: "error",
-      message: `${describeError(error)}\nusage: pnpm ward warm [options]`,
-    };
+    throw new UsageError(describeError(error), "usage: pnpm ward warm [options]");
   }
-  return {
-    kind: "ok",
-    options: {
-      heavySince: values.values["heavy-since"],
-      size: values.values.size ?? false,
-    },
-  };
+  return { heavySince, size };
 }
 
 /** 暖気の段の回し方。本番は `check` と `scripts` を回し、テストはその代わりに記録するものを渡す。 */
@@ -157,25 +149,7 @@ const STAGE_HEADERS: readonly string[] = ["Stage", "Result", "Seconds"];
 /** 段の短い表（見出し・区切り・1段1行）。 */
 export function stageLines(rows: readonly StageResult[]): readonly string[] {
   const cells = rows.map((row) => [row.name, row.result, formatSeconds(row.seconds)]);
-  const widths = STAGE_HEADERS.map((header, index) =>
-    Math.max(displayWidth(header), ...cells.map((line) => displayWidth(line[index] ?? ""))),
-  );
-  const lines = [
-    formatCells(STAGE_HEADERS, widths),
-    widths.map((width) => "-".repeat(width)).join("  "),
-  ];
-  for (const line of cells) {
-    lines.push(formatCells(line, widths));
-  }
-  return lines;
-}
-
-/** 1行を列の幅に合わせて並べる。 */
-function formatCells(cells: readonly string[], widths: readonly number[]): string {
-  return cells
-    .map((cell, index) => cell + " ".repeat(Math.max(0, (widths[index] ?? 0) - displayWidth(cell))))
-    .join("  ")
-    .trimEnd();
+  return tableLines(STAGE_HEADERS, cells);
 }
 
 /** `target` の大きさと内訳（バイト）。 */
@@ -188,6 +162,13 @@ export interface TargetSize {
   readonly debugChildren: readonly (readonly [string, number])[];
 }
 
+/** `readdir` の再帰が返す項目。 */
+interface Entry {
+  readonly name: string;
+  readonly parentPath: string;
+  isFile(): boolean;
+}
+
 /**
  * `target` の下のファイルの大きさを合計する。
  * `readdir` の再帰でパスを集め、ファイルだけを `stat` する（Windows のディレクトリの `stat` は大きさを持たない）。
@@ -197,7 +178,7 @@ export async function targetSize(target: string): Promise<TargetSize> {
   if (!(await isDirectory(target))) {
     return { bytes: 0, children: [], debugChildren: [] };
   }
-  let entries;
+  let entries: Entry[];
   try {
     entries = await readdir(target, { recursive: true, withFileTypes: true });
   } catch (error) {
@@ -314,35 +295,43 @@ async function measure(root: string): Promise<TargetSize | undefined> {
 export async function run(root: string, args: readonly string[]): Promise<number> {
   // 長く回すので、自分の優先度を「通常より下」に下げる。下げるだけで上げない。
   lowerPriority();
-  const parsed = parseArguments(args);
-  if (parsed.kind === "help") {
-    console.log(parsed.message);
-    return 0;
+  const names = { values: ["--heavy-since"], flags: ["--size"] };
+  const start = startCommand(args, names, usage());
+  if (start !== undefined) {
+    return start;
   }
-  if (parsed.kind === "error") {
-    console.error(parsed.message);
-    return 2;
-  }
-  const options = parsed.options;
-  if (options.size) {
-    const before = await measure(root);
-    if (before !== undefined) {
-      console.log(sizeLine(before, false));
+  try {
+    const options = parseArguments(args);
+    if (options.size) {
+      const before = await measure(root);
+      if (before !== undefined) {
+        console.log(sizeLine(before, false));
+      }
     }
-  }
-  const rows = await runStages(stagesOf(root), options);
-  if (options.size) {
-    const after = await measure(root);
-    if (after !== undefined) {
-      console.log(sizeLine(after, true));
+    const rows = await runStages(stagesOf(root), options);
+    if (options.size) {
+      const after = await measure(root);
+      if (after !== undefined) {
+        console.log(sizeLine(after, true));
+      }
     }
+    console.log();
+    for (const line of stageLines(rows)) {
+      console.log(line);
+    }
+    const result = rows.some((row) => row.result === "failed") ? "failed" : "passed";
+    const seconds = rows.reduce((sum, row) => sum + row.seconds, 0);
+    console.log(`warm-up: ${result} in ${formatSeconds(seconds)} s`);
+    return warmExit(rows);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(error.message);
+      if (error.usage !== undefined) {
+        console.error(error.usage);
+      }
+      return 2;
+    }
+    console.error(describeError(error));
+    return 1;
   }
-  console.log();
-  for (const line of stageLines(rows)) {
-    console.log(line);
-  }
-  const result = rows.some((row) => row.result === "failed") ? "failed" : "passed";
-  const seconds = rows.reduce((sum, row) => sum + row.seconds, 0);
-  console.log(`warm-up: ${result} in ${formatSeconds(seconds)} s`);
-  return warmExit(rows);
 }

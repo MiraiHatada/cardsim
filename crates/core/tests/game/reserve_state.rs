@@ -1,7 +1,7 @@
 //! 控えの札の可変状態と、共通の演算（`ReserveCard::apply_mutation`）。
 //!
 //! 初期の状態・領域・操作と期待値をリテラルで書き、`Game` を通さずに `apply_mutation` を呼ぶ。
-//! 演算の意味は [arch:reserve-state.mutation]。
+//! 演算の意味は `MutationResult` と、下の各テストが持つ。
 
 use cardsim_core::state::deck_card_cost;
 use cardsim_core::{
@@ -79,6 +79,26 @@ fn setting_and_adding_a_cost_keeps_the_order_with_the_deck_halving() {
     assert_eq!(deck_card_cost(&c, db.get(c.card)), 2);
     assert_eq!(c.state.deck_halvings, 2);
     assert_eq!(c.state.deck_cost_add, 0);
+}
+
+/// 数値が同じになる演算（すでにその値である `SetCost`）も `Applied`。ターン終了までの変化は終わる。
+#[test]
+fn setting_a_cost_to_its_current_value_is_applied() {
+    let db = db();
+    let mut c = card(1, COST_4);
+    c.apply_mutation(
+        &db,
+        ReserveZone::Hand,
+        &ReserveMutation::AddCostUntilEndOfTurn(-1),
+    );
+    assert_eq!(c.raw_cost(db.get(c.card)), 3);
+    assert_eq!(
+        c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::SetCost(3)),
+        MutationResult::Applied,
+        "the same value is still an applicable pair"
+    );
+    assert_eq!(c.raw_cost(db.get(c.card)), 3);
+    assert_eq!(c.state.temp_cost_mod, 0, "the temporary change ends");
 }
 
 #[test]

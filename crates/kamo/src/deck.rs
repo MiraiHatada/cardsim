@@ -73,7 +73,7 @@ pub struct DeckFile {
     pub header: Annotations,
     /// `format` の行。
     /// `damo` の行の直後に0か1つ。
-    /// 形式の語は目当ての形式、環境と一覧の連番は組んだときの環境を表す [arch:user-store.format]。
+    /// 形式の語は目当ての形式、環境と一覧の連番は組んだときの環境を表す。
     pub format: Option<Annotated<Format>>,
     /// デッキのクラス。省けない [kamo:deck]。
     pub class: Annotated<Class>,

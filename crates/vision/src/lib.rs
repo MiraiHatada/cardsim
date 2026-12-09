@@ -8,7 +8,7 @@
 //! 1枚から読めたものは [`reading::SeenFrame`] が持ち、`cardsim-nerve` の「見えたもの」に写す。
 //! 目は意味づけ（合法手が無い・攻撃できる）をしない。
 //!
-//! 撮った画面は `user/eye/`、撮影から作り直せる索引は `cache/eye/`、開発の素材は `data/dev/eye/` に置く。
+//! 撮った画面は `user/eye/`、撮影から作り直せる索引は `cache/eye/`、開発の素材は `data/dev/eye/`、実機の画面から作った認識の成果物は `recognition/` に置く。
 //! データディレクトリの既定は [`data_dirs`] で解き、入口はここを通す。
 
 pub mod art;

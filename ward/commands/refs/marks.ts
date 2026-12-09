@@ -1,16 +1,10 @@
 // `refs` の印（`// ward-ignore refs: <理由>`）を効かせる部品。
 //
-// 印と項目の範囲を読む規則は `ward/lib/item-marks.ts`。
+// 印と項目の範囲を読む規則は `item-marks.ts`。
 // このファイルは `refs` だけが使う、印の付いた項目の文字列を空白にする処理と、TypeScript の印を読む処理を持つ。
-import {
-  type MarkError,
-  isMarkBody,
-  lineStarts,
-  markedItems,
-  parseMark,
-} from "../../lib/item-marks.ts";
+import { type MarkError, isMarkBody, markedItems, parseMark } from "./item-marks.ts";
 import { trimStartWhitespace, trimWhitespace } from "../../lib/ja-style-read.ts";
-import { lex } from "../../lib/rust-lex.ts";
+import { lex, lineStarts } from "../../lib/rust-lex.ts";
 
 /** 印を付けた項目の文字列だけを空白にしたソースと、その誤り。 */
 export function blankMarkedStrings(source: string): {

@@ -28,9 +28,8 @@ function info(name: string, bins: readonly string[], deps: readonly Dep[]): Crat
 function sampleTable(): Row[] {
   return [
     entryRow("cardsim-gui", "cardsim-app"),
-    entryRow("cardsim-cli", "cardsim-runner"),
     productRow("cardsim-app", "interface", "shell"),
-    productRow("cardsim-runner", "interface", "shell"),
+    productRow("cardsim-vision", "interface", "shell"),
     productRow("cardsim-fetch", "service", "shell"),
     productRow("cardsim-eumenides", "player", "threaded"),
     productRow("cardsim-record", "combination", "pure"),
@@ -168,10 +167,10 @@ await test("an entry reads only its own interface and nothing else", () => {
   // ほかの窓口を読むのは違反。
   const otherInterface = withDeps("cardsim-gui", [
     dep("cardsim-app", ["normal"]),
-    dep("cardsim-runner", ["normal"]),
+    dep("cardsim-vision", ["normal"]),
   ]);
   deepStrictEqual(violations(otherInterface, sampleTable()), [
-    "cardsim-gui (entry) -> cardsim-runner (interface): an entry reads only its own interface (cardsim-app)",
+    "cardsim-gui (entry) -> cardsim-vision (interface): an entry reads only its own interface (cardsim-app)",
   ]);
 
   // `dev` だけの依存は見ない。
@@ -202,8 +201,8 @@ await test("the layer table lists every layer and the crates in it", () => {
     [
       "| 段 | crate | 共通すること |",
       "| --- | --- | --- |",
-      "| 入口 | `cardsim-gui`・`cardsim-cli` | 入力装置（画面と端末）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない |",
-      "| 窓口 | `cardsim-app`・`cardsim-runner` | 入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない） |",
+      "| 入口 | `cardsim-gui` | 入力装置（画面）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない |",
+      "| 窓口 | `cardsim-app`・`cardsim-vision` | 入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない） |",
       "| サービス | `cardsim-fetch` | アプリケーションサービス。サイト・DB・ファイル・対局を回す |",
       "| 対局者 | `cardsim-eumenides` | エージェント（時刻・スレッドを使い、I/Oを行わない） |",
       "| 組み合わせ | `cardsim-record` | 素材を組み合わせて答えか別の形を作る |",

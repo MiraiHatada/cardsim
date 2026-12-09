@@ -575,7 +575,7 @@ impl Game {
         }
     }
 
-    /// `seat` の手札（左から、能力は文面の順）のカードの能力を、1つの起点グループとして処理待ちに積む [arch:ability.hand-group]。
+    /// `seat` の手札（左から、能力は文面の順）のカードの能力を、1つの起点グループとして処理待ちに積む。
     /// どのトリガーを働かせるかは `origin` が持つ。`subject` はそのトリガーを起こしたフォロワー（`Cond::SubjectOriginalCostIs`）。
     /// `hand` は積む時点の手札のカードのコピー（`None` なら現時点の手札）。適合する能力が無くても、`hand` が空でも積む。
     pub(super) fn queue_hand_triggers(
@@ -593,7 +593,7 @@ impl Game {
                 .map(|h| (h.id, h.card))
                 .collect()
         });
-        // 積んだ点を記録に積む（適合する能力が無いグループも） [arch:ability.hand-group]。
+        // 積んだ点を記録に積む（適合する能力が無いグループも）。
         let group = if self.is_sealed() {
             let public = self.hand_public(db, seat, subject);
             self.trace_hand_group_queued(seat, &origin, &snapshot, subject, public)
@@ -621,7 +621,7 @@ impl Game {
         }
     }
 
-    /// `seat` の手札で働く自分のターン終了時の能力を、1つの起点グループとして積む [rule:in-hand.turn-end] [arch:ability.hand-group]。
+    /// `seat` の手札で働く自分のターン終了時の能力を、1つの起点グループとして積む [rule:in-hand.turn-end]。
     /// 条件と「信仰値を-nして」を払えるかはこの時点で判定し、解決では判定し直さない [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。
     pub(crate) fn queue_hand_turn_end(&mut self, db: &CardDb, seat: Seat) {
         let snapshot: Vec<(InstanceId, CardId)> = self
@@ -659,7 +659,7 @@ impl Game {
 
     // ----- スペルブースト -----------------------------------------------
 
-    /// `ids` の【スペルブースト時】の能力を、1つの起点グループとして積む [arch:ability.hand-group]。
+    /// `ids` の【スペルブースト時】の能力を、1つの起点グループとして積む。
     /// スナップショットは、積む時点で手札かデッキにあったカード（回数を上げられたカード）。
     /// 領域を離れたカードは解決のときに何もしない [rule:spellboost.gone]（デッキでも働く [rule:spellboost.queued]）。
     pub(super) fn queue_spellboosted(&mut self, db: &CardDb, seat: Seat, ids: &[InstanceId]) {
@@ -973,7 +973,7 @@ impl Game {
             if pool.is_empty() {
                 return;
             }
-            // 【直接召喚】の候補は山札の集まり。中から乱数で1枚選ぶ [arch:random.deck] [fact:deck.draw-random]。
+            // 【直接召喚】の候補は山札の集まり。中から乱数で1枚選ぶ [fact:deck.draw-random]。
             let Some(mut card) = self.take_deck_card(seat, &pool, false) else {
                 return;
             };
@@ -1057,7 +1057,7 @@ impl Game {
             }
         }
         // 働いた能力は対象を聞かない。選択の枠は空のまま。
-        // 手札・デッキで働く能力の解決中に積む経過は、種類を問わず持ち主だけが知る [rule:visible.hand-events] [arch:moments.private]。
+        // 手札・デッキで働く能力の解決中に積む経過は、種類を問わず持ち主だけが知る [rule:visible.hand-events]。
         let previous = self.moments.set_private_to(in_hand.then_some(q.controller));
         let public_source = self.on_field(q.source) || q.gone.is_some();
         self.record(|| ViewEvent::AbilityFired {
@@ -1112,7 +1112,7 @@ impl Game {
             remembered_at: None,
             last_pick: None,
         };
-        // 手札で働く能力の結果は持ち主だけが知る [rule:visible.hand-events] [arch:trace.private]。
+        // 手札で働く能力の結果は持ち主だけが知る [rule:visible.hand-events]。
         let private = ctx.source_selector.is_some().then_some(q.controller);
         let before = self.history.set_private_to(private);
         self.exec(db, &ability.effect, &mut ctx);
@@ -1121,7 +1121,7 @@ impl Game {
         self.moments.set_private_to(previous);
     }
 
-    /// 起点グループを、積んだ時点の定義の能力の項目に展開して処理待ちの先頭へ戻す [arch:ability.hand-group]。
+    /// 起点グループを、積んだ時点の定義の能力の項目に展開して処理待ちの先頭へ戻す。
     /// 展開した項目は [`Game::resolve_queued`] の判定をそのまま通る。
     /// 手札で働く能力は解決の時点で領域を判定するので、前の能力がカードを変身させれば後の能力は働かない [rule:transform.in-hand-new]。
     /// 展開した項目は先頭にあり、グループの能力が積んだ項目は末尾に回るので、それらより先に解決する。
@@ -1455,7 +1455,7 @@ mod tests {
         (db, game)
     }
 
-    /// 適合する能力が無い手札でも起点グループは積まれ、解決で何もせずに消える [arch:ability.hand-group]。
+    /// 適合する能力が無い手札でも起点グループは積まれ、解決で何もせずに消える。
     #[test]
     fn a_group_is_queued_even_when_no_hand_ability_matches() {
         let (db, mut game) = game();
@@ -1473,7 +1473,7 @@ mod tests {
         assert_eq!(game, before);
     }
 
-    /// 手札が空でも起点グループは積まれる [arch:ability.hand-group]。
+    /// 手札が空でも起点グループは積まれる。
     #[test]
     fn an_empty_hand_still_queues_a_group() {
         let (db, mut game) = game();

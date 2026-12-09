@@ -1,4 +1,4 @@
-//! デッキの表 [arch:user-store.deck] [arch:user-store.format] [arch:user-store.export] [arch:user-store.trash]。
+//! デッキの表。
 
 use std::fmt;
 
@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::open::{StoreWrite, UserStore, unix_seconds};
 
-/// デッキの変わらないID [arch:user-store.deck]。
+/// デッキの変わらないID。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DeckId(i64);
 
@@ -32,7 +32,7 @@ impl fmt::Display for DeckId {
 }
 
 /// 表に書くデッキ1件。
-/// 名前・クラス・形式・カードの行は呼んだ側が確定した値 [arch:user-store.format]。
+/// 名前・クラス・形式・カードの行は呼んだ側が確定した値。
 #[derive(Clone, Copy, Debug)]
 pub struct NewDeck<'a> {
     /// 取り込むときに確定したデッキ名。空にしない。
@@ -40,7 +40,7 @@ pub struct NewDeck<'a> {
     /// デッキのクラス。省けない。
     pub class: Class,
     /// 取り込むときに確定した形式。
-    /// 形式の語は目当ての形式、環境と一覧の連番は組んだときの環境 [arch:user-store.format]。
+    /// 形式の語は目当ての形式、環境と一覧の連番は組んだときの環境。
     /// 省けない。
     pub format: Format,
     /// カードの行。カードIDの昇順で、同じIDを2度書かない。
@@ -100,7 +100,7 @@ impl UserStore {
         row.map(|row| self.stored_deck(row)).transpose()
     }
 
-    /// デッキをごみ箱に入れる [arch:user-store.trash]。完全に消す口は無い。
+    /// デッキをごみ箱に入れる。完全に消す口は無い。
     pub fn trash_deck(&mut self, id: DeckId) -> Result<(), String> {
         let db = self.path.display().to_string();
         let changed = self
@@ -116,7 +116,7 @@ impl UserStore {
         Ok(())
     }
 
-    /// ごみ箱のデッキを戻す [arch:user-store.trash]。
+    /// ごみ箱のデッキを戻す。
     pub fn restore_deck(&mut self, id: DeckId) -> Result<(), String> {
         let db = self.path.display().to_string();
         let changed = self
@@ -306,7 +306,7 @@ pub(crate) fn class_from_word(word: &str) -> Option<Class> {
 }
 
 /// `format` の語と、禁止・制限の一覧の連番から `FormatKind` に戻す。
-/// 一覧を持つのはアンリミテッドだけ [arch:user-store.format]。
+/// 一覧を持つのはアンリミテッドだけ。
 pub(crate) fn format_kind(word: &str, limits: Option<i64>) -> Option<FormatKind> {
     let limits = limits.map(u8::try_from).transpose().ok()?;
     match (word, limits) {

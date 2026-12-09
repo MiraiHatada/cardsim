@@ -62,7 +62,7 @@ mod primitives {
         assert!(!g.is_over());
     }
 
-    // 条件に適合するカードの中からも一様に選ぶ [arch:random.deck] [fact:deck.draw-random]。
+    // 条件に適合するカードの中からも一様に選ぶ [fact:deck.draw-random]。
     // 条件に適合する2種類を3枚と1枚置き、多数の seed で数えた割合を手で数えた値と比べる。
     #[test]
     fn a_filtered_draw_is_uniform_among_the_matching_cards() {

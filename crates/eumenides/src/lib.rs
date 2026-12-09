@@ -390,7 +390,7 @@ impl Default for GreedyConfig {
     }
 }
 
-/// 候補の盤面ごとにすべての合法手の点を付け、手ごとの平均で選ぶ貪欲法 [arch:belief.search]。
+/// 候補の盤面ごとにすべての合法手の点を付け、手ごとの平均で選ぶ貪欲法。
 #[derive(Clone, Debug)]
 pub struct GreedyAgent {
     rng: Rng,

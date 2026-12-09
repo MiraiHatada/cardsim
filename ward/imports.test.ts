@@ -1,4 +1,4 @@
-// パッケージの間の import の柵。
+// パッケージの間の import の検査。
 //
 // `ward` はほかのパッケージを import しない（パッケージ名でも相対のパスでも）。
 // ほかのパッケージが `ward` をパッケージ名で import してよいのは、`ward/rules/package-imports.ts` の表にあって依存を宣言したときだけ。
@@ -14,7 +14,7 @@ import { test } from "node:test";
 import { isRecord, parseJson } from "./lib/json.ts";
 import { ALLOWED_IMPORTS, type AllowedImport } from "./rules/package-imports.ts";
 
-/** 柵の対象になるパッケージ。 */
+/** import の検査が見るパッケージ。 */
 interface PackageSource {
   /** リポジトリのルートからのディレクトリ。 */
   readonly dir: string;
@@ -207,7 +207,7 @@ const ward: PackageSource = {
 };
 const siblings = await siblingPackages(root);
 
-await test("the imports between the packages follow the fence", () => {
+await test("the imports between the packages follow the allowed directions", () => {
   deepStrictEqual(importViolations(root, ward, siblings), []);
 });
 
@@ -237,7 +237,7 @@ await test("a dynamic import with a template specifier is found", () => {
   ]);
 });
 
-/** 例の import の行。このファイル自身を柵が読んでも例に当たらないよう、指定子は組み立てる。 */
+/** 例の import の行。このファイル自身を検査が読んでも例に当たらないよう、指定子は組み立てる。 */
 function importLine(specifier: string): string {
   return `import { x } from ${JSON.stringify(specifier)};\n`;
 }

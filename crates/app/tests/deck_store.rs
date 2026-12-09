@@ -8,8 +8,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use cardsim_app::{
-    Annotated, CardEntry, CardId, DataDirs, Format, FormatKind, UserStore, check_deck, export_deck,
-    import_deck, load_deck, write_deck,
+    Annotated, CardEntry, CardId, DataDirs, Format, FormatKind, Generated, UserStore, check_deck,
+    export_deck, import_deck, load_deck, write_deck,
 };
 
 /// テストのデータディレクトリ。`name` ごとに分ける。
@@ -87,6 +87,40 @@ fn a_deck_round_trips_through_the_store() {
     let _ = std::fs::remove_dir_all(dirs.root());
 }
 
+/// 書き出しのカード名は目録から作り直し、取り込んだファイルの注釈は残さない。
+#[test]
+fn the_export_keeps_only_the_names_from_the_catalog() {
+    let cards = common::test_cards();
+    let dirs = temp_dirs("export-names");
+    let mut deck = common::test_sword();
+    let id = deck.deck.cards[0].value.id;
+    deck.deck.cards[0].annotations.generated.push(Generated {
+        word: 1,
+        text: "wrong name".to_string(),
+    });
+    deck.deck.cards[0].annotations.trailing = Some("a free note".to_string());
+    let source = write_damo(&dirs, "notes.damo", &write_deck(&deck));
+    let mut store = open(&dirs);
+    let deck_id = import_deck(&mut store, &source, &cards).expect("the deck imports");
+    let exported = dirs.root().join("exported.damo");
+    export_deck(&store, deck_id, &exported, cards.catalog()).expect("the deck exports");
+    let text = std::fs::read_to_string(&exported).expect("the export is readable");
+    assert!(!text.contains("wrong name"), "{text}");
+    assert!(!text.contains("a free note"), "{text}");
+    let name = cards
+        .catalog()
+        .get(id)
+        .expect("the card is in the catalog")
+        .def
+        .name
+        .clone();
+    assert!(
+        text.contains(&format!("[{name}]")),
+        "the catalog name is written: {text}"
+    );
+    let _ = std::fs::remove_dir_all(dirs.root());
+}
+
 /// `path` の `.damo` が、`format` の行から始まりカードIDの昇順の `card` の行を持ち、カード名の生成の注釈が付いているか。
 fn exported_is_canonical(path: &Path, cards: &cardsim_app::Cards) -> bool {
     let catalog = cards.catalog();
@@ -147,7 +181,6 @@ fn the_format_row_is_kept_as_it_was_imported() {
     deck.format = Some(Annotated::new(format));
     let source = write_damo(&dirs, "old.damo", &write_deck(&deck));
     let mut store = open(&dirs);
-    // 検査は取り込むデータの環境で行う（`format` は使わない）。
     let id = import_deck(&mut store, &source, &cards).expect("the deck imports");
     let stored = store.deck(id).expect("the deck is readable");
     assert_eq!(
@@ -191,23 +224,60 @@ fn annotations_and_row_order_do_not_change_what_is_stored() {
     let _ = std::fs::remove_dir_all(dirs.root());
 }
 
-/// 検査に落ちるデッキは表に入らない。
+/// 途中だけでなくほかの問題もあるデッキは表に入らない。
 #[test]
-fn a_deck_that_fails_the_check_is_not_stored() {
+fn a_deck_with_a_problem_besides_being_short_is_not_stored() {
     let cards = common::test_cards();
     let dirs = temp_dirs("invalid");
     let source = write_damo(
         &dirs,
         "broken.damo",
-        "damo 1\ndeck-name \"broken\"\nclass sword\ncard 101 count:1\n",
+        "damo 1\ndeck-name \"broken\"\nclass sword\ncard 201 count:1\n",
     );
     let mut store = open(&dirs);
-    let error = import_deck(&mut store, &source, &cards).expect_err("the deck is too small");
-    assert!(error.contains("1 cards"), "{error}");
+    let error = import_deck(&mut store, &source, &cards)
+        .expect_err("the deck is short and has a card outside its class");
+    assert!(error.contains("incomplete deck"), "{error}");
+    assert!(error.contains("outside the deck's class"), "{error}");
     assert!(
         store.list_decks().expect("the decks are listed").is_empty(),
         "the rows of the rejected deck are left"
     );
+    let _ = std::fs::remove_dir_all(dirs.root());
+}
+
+/// 40枚に足りないことだけが問題のデッキは、途中のデッキとして取り込む。
+#[test]
+fn an_incomplete_deck_is_stored() {
+    let cards = common::test_cards();
+    let dirs = temp_dirs("incomplete");
+    let mut deck = common::test_sword();
+    // 40枚のデッキの1種を1枚減らし、39枚にする。
+    deck.deck.cards[0].value.count = 2;
+    let source = write_damo(&dirs, "incomplete.damo", &write_deck(&deck));
+    let mut store = open(&dirs);
+    let id = import_deck(&mut store, &source, &cards).expect("the deck is stored as incomplete");
+    let stored = store
+        .deck(id)
+        .expect("the deck is readable")
+        .expect("stored");
+    assert_eq!(stored.file.deck_list().total(), 39);
+    let _ = std::fs::remove_dir_all(dirs.root());
+}
+
+/// 40枚を超えるデッキは、途中ではないので取り込まない。
+#[test]
+fn a_deck_over_forty_cards_is_not_stored() {
+    let cards = common::test_cards();
+    let dirs = temp_dirs("oversize");
+    let mut deck = common::test_sword();
+    // 40枚のデッキの1種を1枚増やし、41枚にする（同名の上限も超える）。
+    deck.deck.cards[0].value.count += 1;
+    let source = write_damo(&dirs, "oversize.damo", &write_deck(&deck));
+    let mut store = open(&dirs);
+    let error = import_deck(&mut store, &source, &cards).expect_err("the deck has 41 cards");
+    assert!(error.contains("too many cards: 41"), "{error}");
+    assert!(store.list_decks().expect("the decks are listed").is_empty());
     let _ = std::fs::remove_dir_all(dirs.root());
 }
 
@@ -278,6 +348,24 @@ fn an_old_format_row_is_checked_in_its_own_format() {
         .expect("the deck is readable")
         .expect("stored");
     assert_eq!(stored.file.format(), deck.format());
+    let _ = std::fs::remove_dir_all(dirs.root());
+}
+
+/// `deck-name` の無い `.damo` は、拡張子を除いたファイル名をデッキ名にする。
+#[test]
+fn an_unnamed_deck_takes_its_file_name() {
+    let cards = common::test_cards();
+    let dirs = temp_dirs("file-name");
+    let mut deck = common::test_sword();
+    deck.deck.name = None;
+    let source = write_damo(&dirs, "named_by_file.damo", &write_deck(&deck));
+    let mut store = open(&dirs);
+    let id = import_deck(&mut store, &source, &cards).expect("the deck imports");
+    let stored = store
+        .deck(id)
+        .expect("the deck is readable")
+        .expect("the deck is stored");
+    assert_eq!(stored.name(), "named_by_file");
     let _ = std::fs::remove_dir_all(dirs.root());
 }
 

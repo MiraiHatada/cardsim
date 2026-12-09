@@ -7,7 +7,7 @@
     "pnpm": ">=12.25.1"
   },
   "scripts": {
-    "ward": "node ward/main.ts"
+    "ward": "node --import ./ward/compile-cache.mjs ward/main.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

@@ -1,4 +1,4 @@
-//! 探索のルートは観測者の知識から作る候補。秘密だけが違う対局で、同じ seed の `Agent` は同じ手を選ぶ [arch:belief.search]。
+//! 探索のルートは観測者の知識から作る候補。秘密だけが違う対局で、同じ seed の `Agent` は同じ手を選ぶ。
 
 use cardsim_belief::PlayerKnowledge;
 use cardsim_core::{CardDb, Game, Seat};
@@ -109,7 +109,7 @@ fn a_hidden_choice_of_the_opponent_does_not_change_the_choice() {
 fn a_random_result_of_the_opponent_does_not_change_the_choice() {
     let db = db();
     // 後攻が手札から乱数で1枚を選ぶ。乱数の結果が違う2つの盤面で比べる。
-    // 山札は順の無い集まりなので、引くカードは値で決める（観測者の知識を同じにするため） [arch:random.deck]。
+    // 山札は順の無い集まりなので、引くカードは値で決める（観測者の知識を同じにするため）。
     let hand = [RANDOM_PICK_SPELL, FAT, HEAVY, 1];
     let mut a = world(&db, &first_hand(), &[1; 6], &hand, &[3, 3, 3], 1);
     let mut b = world(&db, &first_hand(), &[1; 6], &hand, &[3, 3, 3], 1);

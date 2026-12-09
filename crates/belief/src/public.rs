@@ -1,4 +1,4 @@
-//! 観測者に見える盤面 [arch:belief.public-board]。
+//! 観測者に見える盤面。
 //!
 //! `Game` を複製してから消すのではなく、許可した欄を1つずつ写して作る。
 //! `Player`・`Unit` を欄の名前で分解するので、`Game` に欄が増えると、ここがコンパイルエラーになって写すかどうかを決めさせる。
@@ -372,7 +372,7 @@ impl PublicPlayer {
     }
 }
 
-/// 一方のプレイヤーの手札・デッキ・消滅。山札は順の無い集まり [arch:random.deck]。
+/// 一方のプレイヤーの手札・デッキ・消滅。山札は順の無い集まり。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Zones {
     pub hand: Vec<ReserveCard>,
@@ -380,7 +380,7 @@ pub struct Zones {
     pub banished: Vec<CardId>,
 }
 
-/// 観測者の席の手札・デッキ・消滅と、ユニットの隠れた欄。観測者が知る。山札は順の無い集まりなので、カードの中身で並べる [arch:random.deck]。
+/// 観測者の席の手札・デッキ・消滅と、ユニットの隠れた欄。観測者が知る。山札は順の無い集まりなので、カードの中身で並べる。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnZones {
     pub hand: Vec<ReserveCard>,

@@ -1,4 +1,4 @@
-//! 手札・デッキへ届く変化の値と条件が、公開の情報だけで決まることの静的な検査 [arch:trace.replay]。
+//! 手札・デッキへ届く変化の値と条件が、公開の情報だけで決まることの静的な検査。
 //!
 //! `Trace` の `Mutate` は値を評価した後の [`ReserveMutation`] を持ち、式を持ち運ばない。
 //! その前提は「手札・デッキへ届く変化の値と、その変化を働かせる条件が、公開の情報だけで決まる」こと。
@@ -101,7 +101,7 @@ const ALLOWED_CONDS: &[&str] = &[
     "SubjectOriginalCostIs",
     // プレイしたカードの【コンボ】。
     "ComboAtLeast",
-    // 選んだこと・選んだカードの種類（選んだカードは公開） [arch:trace.selector]。
+    // 選んだこと・選んだカードの種類（選んだカードは公開）。
     "Chose",
     "ChoseAlly",
     // これの状態と、プレイ・捨てたときのコスト。
@@ -110,7 +110,7 @@ const ALLOWED_CONDS: &[&str] = &[
     "ThisAtkGreaterThanLife",
     "ThisSuperEvolved",
     "ThisCostIs",
-    // 初期リストと、公開の経過から分かること（デッキの同名の重複） [arch:trace.seal]。
+    // 初期リストと、公開の経過から分かること（デッキの同名の重複）。
     "DeckHighlander",
     "DeckHighlanderAtPlay",
 ];
@@ -137,7 +137,7 @@ fn a_condition_decided_at_play_is_only_where_the_play_decides_it() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// 手札で働く能力は、候補が働かせ直せる形だけ [arch:trace.private]。
+/// 手札で働く能力は、候補が働かせ直せる形だけ。
 /// 外の形が現れたら落ちる。
 /// そのときは `cardsim_belief::hand_effect_is_replayable` を広げ、働かせ直す計算も足す。
 #[test]
@@ -166,7 +166,7 @@ fn every_hand_ability_can_be_replayed_by_a_candidate() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// 結果を隠す選択肢の効果は、候補が引き直せる形だけ [arch:belief.generate]。
+/// 結果を隠す選択肢の効果は、候補が引き直せる形だけ。
 /// 外の形が現れたら落ちる。そのときは `cardsim_belief::option_effect_is_replayable` を広げ、引き直す計算も足す。
 #[test]
 fn every_hidden_option_can_be_replayed_by_a_candidate() {

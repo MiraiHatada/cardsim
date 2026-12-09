@@ -1,6 +1,6 @@
 // `pnpm ward fuzz` の引数・要約・ログの読み・再実行のコマンド・子の出力の行分け。
 // 外部のプロセスは起こさず、純粋な関数・一時ディレクトリへの書き込み・メモリ上のストリームで確かめる。
-import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert";
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from "node:assert";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { tmpdir } from "node:os";
@@ -8,8 +8,11 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 
+import { helpRequested, unknownArgument } from "../lib/arguments.ts";
 import { relayLines } from "../lib/process.ts";
+import { UsageError } from "../lib/usage.ts";
 import {
+  ARGUMENT_NAMES,
   type FuzzOptions,
   type Step,
   Summary,
@@ -22,6 +25,7 @@ import {
   rerunLines,
   seedRangeFits,
   totalsOf,
+  usage,
   writeSummary,
 } from "./fuzz.ts";
 
@@ -29,11 +33,7 @@ const U64_MAX = (1n << 64n) - 1n;
 
 /** 引数が通ったときの値。 */
 function optionsOf(args: readonly string[]): FuzzOptions {
-  const parsed = parseArguments(args);
-  if (parsed.kind !== "ok") {
-    throw new Error(parsed.kind === "error" ? parsed.message : "help");
-  }
-  return parsed.options;
+  return parseArguments(args);
 }
 
 /** 引数が無ければ既定の局数。seed は回すときに時刻から作るので `undefined`。 */
@@ -53,6 +53,14 @@ await test("the flags take their numbers", () => {
     seed: 0n,
     jobs: 2,
   });
+  strictEqual(optionsOf(["--j", "2"]).jobs, 2);
+});
+
+/** `--j` は `-j` と同じ引数で、知らない引数にしない。 */
+await test("the long job flag is known", () => {
+  strictEqual(unknownArgument(["--j", "2"], ARGUMENT_NAMES), undefined);
+  strictEqual(helpRequested(["--j", "2"], ARGUMENT_NAMES), false);
+  strictEqual(helpRequested(["-j", "2", "--help"], ARGUMENT_NAMES), true);
 });
 
 /** 局数の0と、数でない値と、知らない引数は断る。 */
@@ -70,16 +78,12 @@ await test("bad arguments are refused", () => {
     ["--other"],
     ["positional"],
   ]) {
-    strictEqual(parseArguments(bad).kind, "error", bad.join(" "));
+    throws(() => parseArguments(bad), UsageError, bad.join(" "));
   }
 });
 
 await test("help names the command", () => {
-  const parsed = parseArguments(["--help"]);
-  if (parsed.kind !== "help") {
-    throw new Error("the help was not returned");
-  }
-  ok(parsed.message.startsWith("usage: pnpm ward fuzz"));
+  ok(usage().startsWith("usage: pnpm ward fuzz"));
 });
 
 /** 最後の局の seed と、`Agent` の seed が u64 に収まること。 */

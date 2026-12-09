@@ -6,7 +6,7 @@
 use cardsim_cards::{CardIdTable, TableCard, TablePrinting};
 use cardsim_core::{CardDb, CardDef, CardId, CardKind, CardSet, Class};
 use cardsim_deckcheck::{
-    DECK_SIZE, DeckProblem, card_definition_ids, check_deck, unscripted_cards,
+    DECK_SIZE, DeckProblem, card_definition_ids, check_deck, is_only_incomplete, unscripted_cards,
 };
 use cardsim_loadout::{DeckList, Format};
 
@@ -161,7 +161,7 @@ fn problems(cards: &RuleCards, entries: Vec<(u32, usize)>) -> Vec<DeckProblem> {
 
 /// カードIDテーブルの最新の環境のローテーションを指す `format` の行で検査したときの問題。
 fn rotation_problems(cards: &RuleCards, entries: Vec<(u32, usize)>) -> Vec<DeckProblem> {
-    let format = Format::rotation(common::newest_environment(&cards.table));
+    let format = Format::rotation(cardsim_cards::newest_environment(&cards.table));
     check_deck(
         &deck(entries),
         Some(format),
@@ -188,26 +188,65 @@ fn a_full_deck_is_accepted() {
 }
 
 #[test]
-fn the_deck_must_have_forty_cards() {
+fn a_deck_short_of_forty_cards_is_incomplete() {
     let cards = rule_cards();
     let mut short = full_entries();
     short.pop();
     assert_eq!(
         problems(&cards, short),
-        vec![DeckProblem::Size { cards: 39 }]
+        vec![DeckProblem::Incomplete { cards: 39 }]
     );
+    assert_eq!(
+        problems(&cards, Vec::new()),
+        vec![DeckProblem::Incomplete { cards: 0 }]
+    );
+}
 
+#[test]
+fn a_deck_over_forty_cards_is_too_many() {
+    let cards = rule_cards();
     let mut long = full_entries();
     long.push((RULE_SPELL, 1));
     assert_eq!(
         problems(&cards, long),
-        vec![DeckProblem::Size { cards: 41 }]
+        vec![DeckProblem::TooManyCards { cards: 41 }]
+    );
+}
+
+/// 途中だけが問題のデッキと、ほかの問題も持つデッキを分ける。
+#[test]
+fn only_a_short_deck_is_incomplete() {
+    let cards = rule_cards();
+    let mut short = full_entries();
+    short.pop();
+    let only = problems(&cards, short);
+    assert!(is_only_incomplete(&only), "{only:?}");
+    assert!(
+        !is_only_incomplete(&[]),
+        "no problems means the deck is complete"
     );
 
+    // 39枚で、クラスの違うカードを1枚入れる。
+    let mut mixed = full_entries();
+    mixed.pop();
+    mixed[0] = (RULE_DRAGON, 3);
+    let found = problems(&cards, mixed);
     assert_eq!(
-        problems(&cards, Vec::new()),
-        vec![DeckProblem::Size { cards: 0 }]
+        found,
+        vec![
+            DeckProblem::Incomplete { cards: 39 },
+            DeckProblem::WrongClass {
+                class: Class::Sword,
+                cards: vec![CardId::new(RULE_DRAGON)],
+            },
+        ]
     );
+    assert!(!is_only_incomplete(&found), "{found:?}");
+
+    let mut long = full_entries();
+    long.push((RULE_SPELL, 1));
+    let found = problems(&cards, long);
+    assert!(!is_only_incomplete(&found), "{found:?}");
 }
 
 #[test]
@@ -277,7 +316,7 @@ fn cards_with_the_same_name_are_counted_by_their_definitions() {
         .collect();
     assert_eq!(
         problems(&cards, entries),
-        vec![DeckProblem::Size { cards: 4 }]
+        vec![DeckProblem::Incomplete { cards: 4 }]
     );
 }
 
@@ -300,7 +339,7 @@ fn a_card_outside_the_deck_class_is_refused() {
 fn a_neutral_only_deck_passes_with_a_class() {
     let table = common::table();
     let db = common::db_at(None, &table);
-    let newest = Format::rotation(common::newest_environment(&table));
+    let newest = Format::rotation(cardsim_cards::newest_environment(&table));
     let neutral: Vec<u32> = cardsim_cards::legal_cards(newest, &table)
         .iter()
         .filter(|&&id| db.get(id).class == Class::Neutral)
@@ -376,7 +415,7 @@ fn every_problem_is_reported_at_once() {
     let found = rotation_problems(&cards, entries);
     assert_eq!(found.len(), 4, "{found:?}");
     assert!(
-        found.contains(&DeckProblem::Size { cards: 39 }),
+        found.contains(&DeckProblem::Incomplete { cards: 39 }),
         "{found:?}"
     );
     let filler = CardId::new(RULE_SWORD[0]);

@@ -22,6 +22,8 @@ mod check;
 mod definitions;
 mod play_format;
 
-pub use check::{DECK_SIZE, DeckProblem, MAX_COPIES, check_deck, check_deck_in};
+pub use check::{
+    DECK_SIZE, DeckProblem, MAX_COPIES, check_deck, check_deck_in, is_only_incomplete,
+};
 pub use definitions::{CardDefinitionError, card_definition_ids, unscripted_cards};
 pub use play_format::{FormatWordMismatch, choose_format, play_format_of};

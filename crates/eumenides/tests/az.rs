@@ -446,7 +446,7 @@ fn test_selfplay_az_determinism_and_invariants() {
     let _ = (TempSchedule::selfplay(), play_game);
 }
 
-// 秘密だけが違う対局で、同じ seed の `AzAgent` が同じ手と同じ `pi` を返す [arch:belief.search]。
+// 秘密だけが違う対局で、同じ seed の `AzAgent` が同じ手と同じ `pi` を返す。
 // 違えるのは、相手の手札の隠れた状態（知識に入らない）。数値化もそれを出さないので、ネットは2つの盤面を見分けない。
 #[test]
 fn test_az_choice_does_not_depend_on_the_opponent_hidden_state() {

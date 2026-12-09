@@ -1,6 +1,6 @@
 //! 利用者のDBにある記録の一覧と、`.kamo` の取り込み・書き出し。
 //!
-//! 一覧はDBの `records` の行から作り、原文は読まない [arch:user-store.record]。
+//! 一覧はDBの `records` の行から作り、原文は読まない。
 //! 取り込みは `.kamo` の原文をDBに入れ、書き出しはDBの原文をそのまま書く。
 //! 並びは `id` の昇順（記録は書いた時刻を原文に持たない）。
 
@@ -90,7 +90,7 @@ pub enum Imported {
 
 /// `path` の `.kamo` をDBに入れる。
 /// 見出しが `record` なら記録、`guess` なら仮定のシートとして取り込む [kamo:guess]。
-/// 原文はDBが正規形に直して書く [arch:user-store.record]。
+/// 原文はDBが正規形に直して書く。
 /// 仮定のシートは結ぶ記録が無ければ入らない。
 pub fn import_kamo(store: &mut UserStore, source: &Path) -> Result<Imported, String> {
     if !source.is_file() {

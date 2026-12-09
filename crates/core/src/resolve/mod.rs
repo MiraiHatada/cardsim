@@ -165,7 +165,7 @@ impl Ctx {
         self.added_group = None;
     }
 
-    /// `old` を指している「それ」を `new` に付け替える。カードが手札から場へ出て新しいIDを得たときに呼ぶ [arch:reserve-state.instance-id]。
+    /// `old` を指している「それ」を `new` に付け替える。カードが手札から場へ出て新しいIDを得たときに呼ぶ。
     /// `Ctx` が解決の途中で持つIDはすべてここを通す。
     pub(super) fn reassign(&mut self, old: InstanceId, new: InstanceId) {
         if let Some(source) = &mut self.source {

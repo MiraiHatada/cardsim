@@ -6,13 +6,13 @@ import { describeError } from "./lib/json.ts";
 import { run as runCheck } from "./commands/check/check.ts";
 import { run as runCrateDeps } from "./commands/crate-deps.ts";
 import { run as runCrateGraph } from "./commands/crate-graph.ts";
-import { run as runDataTests } from "./commands/data-tests.ts";
+import { run as runDataTests } from "./commands/data-tests/data-tests.ts";
 import { run as runEol } from "./commands/eol.ts";
 import { run as runFuzz } from "./commands/fuzz.ts";
 import { run as runGuiLayers } from "./commands/gui-layers.ts";
-import { run as runJaStyle } from "./commands/ja-style.ts";
+import { run as runJaStyle } from "./commands/ja-style/ja-style.ts";
 import { run as runNpmDeps } from "./commands/npm-deps.ts";
-import { run as runRawDiff } from "./commands/raw-diff.ts";
+import { run as runRawDiff } from "./commands/raw-diff/raw-diff.ts";
 import { run as runRawFields } from "./commands/raw-fields.ts";
 import { run as runRefs } from "./commands/refs/refs.ts";
 import { run as runScripts } from "./commands/scripts.ts";
@@ -133,6 +133,11 @@ function usage(): string {
   return lines.join("\n");
 }
 
+/** 使い方を求める引数か。 */
+function isHelpArgument(argument: string): boolean {
+  return argument === "--help" || argument === "-h";
+}
+
 /**
  * サブコマンドを選んで回し、終了コードを返す。知らないコマンドは2。
  * 一覧を求めたときは標準出力に出して0（0でないと pnpm が失敗の行を足す）。
@@ -155,7 +160,14 @@ export async function run(args: readonly string[]): Promise<number> {
     return 2;
   }
   if (!command.takesArguments && args.length > 1) {
-    console.error(`unknown argument: ${args[1] ?? ""}`);
+    const rest = args.slice(1);
+    // 引数を取らないコマンドも、使い方を求める引数だけなら使い方を出す。
+    if (rest.every(isHelpArgument)) {
+      console.log(`usage: pnpm ward ${command.name}`);
+      return 0;
+    }
+    // 知らない引数は、`--help` があっても先に誤りにする。
+    console.error(`unknown argument: ${rest.find((argument) => !isHelpArgument(argument)) ?? ""}`);
     console.error(usage());
     return 2;
   }

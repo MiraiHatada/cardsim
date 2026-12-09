@@ -1,4 +1,4 @@
-//! 手札で働く能力を、たどり直しの状態の上で働かせ直す [arch:trace.private]。
+//! 手札で働く能力を、たどり直しの状態の上で働かせ直す。
 //!
 //! 能力の結果は相手の知識に無い。候補は、自分が選んだ手札で能力を働かせ直して同じ状態を作る。
 //! 検査器も同じ計算で仮説を確かめるので、真の対局では記録の結果と一致する。ルールの fuzz が毎手確かめる。
@@ -158,7 +158,7 @@ pub(crate) fn option_changes(options: &[Effect], target: &Target) -> Vec<Vec<Res
 /// 働かせ直しの途中で変えた個体。`None` は変身で手札の個体が別のカードになったもの。
 type ChangedCards = UnordMap<InstanceId, Option<(ReserveZone, ReserveCard)>>;
 
-/// 起点グループの能力を、スナップショットの左から文面の順に働かせた結果 [arch:ability.hand-group]。
+/// 起点グループの能力を、スナップショットの左から文面の順に働かせた結果。
 /// 前の段の結果を後の段の判定が読むので、変わった個体だけを手元に複製して進める。
 pub(crate) fn steps(
     db: &CardDb,

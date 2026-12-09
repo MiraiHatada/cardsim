@@ -1,4 +1,4 @@
-//! 隠れた領域の知識。真の値で [`Trace`] をたどり直す [arch:trace.replay]。観測者の知識と、知識だけから作る候補の盤面 [arch:belief.knowledge]。
+//! 隠れた領域の知識。真の値で [`Trace`] をたどり直す。観測者の知識と、知識だけから作る候補の盤面。
 
 #![no_std]
 
@@ -36,11 +36,11 @@ use cardsim_core::{
 pub struct Reserve {
     /// 手札。並びに意味がある [rule:order.multi-enter]。
     pub hand: Vec<ReserveCard>,
-    /// デッキ。順の無いカードの集まり [arch:random.deck]。比べるときは中身で並べ替える。
+    /// デッキ。順の無いカードの集まり。比べるときは中身で並べ替える。
     pub deck: Vec<ReserveCard>,
 }
 
-/// 山札のカードを中身と個体IDで並べる順 [arch:random.deck]。中身の順は `ReserveCard::deck_order`。
+/// 山札のカードを中身と個体IDで並べる順。中身の順は `ReserveCard::deck_order`。
 pub(crate) fn deck_order(a: &ReserveCard, b: &ReserveCard) -> core::cmp::Ordering {
     a.deck_order(b).then_with(|| a.id.cmp(&b.id))
 }
@@ -152,7 +152,7 @@ impl core::fmt::Display for ReplayError {
 
 impl core::error::Error for ReplayError {}
 
-/// 出来事を1つずつ当てて、両方のプレイヤーの手札とデッキを更新する、たどり直しの状態 [arch:trace.replay]。
+/// 出来事を1つずつ当てて、両方のプレイヤーの手札とデッキを更新する、たどり直しの状態。
 ///
 /// 状態の更新は [`ReserveCard::apply_mutation`] を使う（通常の解決と同じ演算）。
 pub struct Replay<'a> {
@@ -226,7 +226,7 @@ impl<'a> Replay<'a> {
         resolve_selector(self.db, selector, &self.reserves, &self.groups)
     }
 
-    /// 起点グループを積んだ時点の個体を、たどり直した今の状態から求める [arch:ability.hand-group]。
+    /// 起点グループを積んだ時点の個体を、たどり直した今の状態から求める。
     pub fn expected_snapshot(
         &self,
         controller: Seat,
@@ -250,7 +250,7 @@ impl<'a> Replay<'a> {
         }
     }
 
-    /// 積んだ起点グループの能力を働かせた結果の段 [arch:trace.private]。
+    /// 積んだ起点グループの能力を働かせた結果の段。
     pub fn hand_steps(
         &self,
         group: GroupRef,
@@ -436,7 +436,7 @@ impl<'a> Replay<'a> {
     }
 }
 
-/// 真の値で `trace` をたどり直し、両方のプレイヤーの手札とデッキを返す [arch:trace.replay]。
+/// 真の値で `trace` をたどり直し、両方のプレイヤーの手札とデッキを返す。
 pub fn replay_truth(db: &CardDb, trace: &Trace) -> Result<[Reserve; 2], ReplayError> {
     let mut replay = Replay::new(db, trace.verification());
     for event in trace.events() {

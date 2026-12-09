@@ -1,12 +1,12 @@
-//! 個体のID：生成時の割り当てと、領域をまたぐときの振り直し [arch:reserve-state.instance-id]。
+//! 個体のID：生成時の割り当てと、領域をまたぐときの振り直し。
 
 use std::collections::BTreeSet;
 
 use crate::common::*;
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    Ability, Action, CardDef, CardId, CardKind, ChoiceFilter, Effect, Game, Keywords, Pick,
-    ReserveCard, Seat, Trigger,
+    Ability, Action, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect, Game, Keywords,
+    Pick, ReserveCard, Seat, Trigger,
 };
 
 /// その席の手札・デッキ・場・クレストにある個体のID。
@@ -273,4 +273,171 @@ fn created_cards_get_new_identities() {
         .find(|h| h.card == CardId::new(1) && h.id != copied_id)
         .expect("the copy is in the hand");
     assert!(!initial.contains(&made.id.0), "the copy has a new id");
+}
+
+/// 初手・マリガンの引き直し・ドローは、個体のIDを振らない。
+#[test]
+fn the_opening_hand_does_not_consume_instance_ids() {
+    let db = db();
+    let mut g = Game::new(&db, [deck(1, 40), deck(2, 40)], 9).unwrap();
+    assert_eq!(g.next_instance_id(), 80);
+    g.step(&db, Action::Mulligan { swap: 0b1 }).unwrap();
+    assert_eq!(
+        g.next_instance_id(),
+        80,
+        "the mulligan moves the numbered cards"
+    );
+    g.step(&db, Action::Mulligan { swap: 0b1 }).unwrap();
+    assert_eq!(g.next_instance_id(), 80, "the draw takes a numbered card");
+}
+
+/// 場のユニットの変身も、作った時点で新しい公開のIDを振る。
+#[test]
+fn a_transformed_unit_gets_a_new_identity() {
+    const TRANSFORM: u32 = 60;
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(TRANSFORM),
+        name: "transform the ally followers".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            Effect::Transform(Target::AllyFollowers, CardId::new(2)),
+        )],
+        ..Default::default()
+    });
+    let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 8);
+    let old = g.alloc_id();
+    let unit = make_unit_with_id(
+        old,
+        1,
+        CardKind::Follower,
+        1,
+        1,
+        cardsim_core::Keywords::NONE,
+        0,
+    );
+    player_mut(&mut g, Seat::First).board.push(unit);
+    let spell = ReserveCard::new(g.alloc_id(), CardId::new(TRANSFORM));
+    let me = player_mut(&mut g, Seat::First);
+    me.pp = 10;
+    me.hand = vec![spell];
+    let before = g.next_instance_id();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let transformed = &g.player(Seat::First).board[0];
+    assert_eq!(transformed.card, CardId::new(2));
+    assert_ne!(
+        transformed.id, old,
+        "the transformed unit is a new individual"
+    );
+    assert_eq!(
+        transformed.id.0, before,
+        "the new id is the next public id, not one already used"
+    );
+    assert_eq!(
+        g.next_instance_id(),
+        before + 1,
+        "the transform gives one new public id"
+    );
+}
+
+/// 手札とデッキの変身は、席ごとの別の範囲からIDを振り、公開のIDを消費しない。
+#[test]
+fn a_hand_and_deck_transform_gets_a_hidden_identity() {
+    const TRANSFORM: u32 = 61;
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(TRANSFORM),
+        name: "transform the hand and the deck".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            Effect::TransformHandAndDeck {
+                from: CardId::new(1),
+                into: CardId::new(2),
+            },
+        )],
+        ..Default::default()
+    });
+    let mut g = build_game(&db, [deck(1, 30), deck(3, 30)], 5);
+    let spell = ReserveCard::new(g.alloc_id(), CardId::new(TRANSFORM));
+    let me = player_mut(&mut g, Seat::First);
+    me.pp = 10;
+    me.hand.push(spell);
+    let hand = me.hand.len() - 1;
+    let public = g.next_instance_id();
+    let hidden = g.next_hidden_id(Seat::First);
+    g.step(&db, Action::Play { hand }).unwrap();
+    let player = g.player(Seat::First);
+    assert!(
+        player
+            .hand
+            .iter()
+            .chain(player.deck.iter())
+            .all(|card| card.card == CardId::new(2)),
+        "the hand and the deck changed"
+    );
+    assert!(
+        player
+            .hand
+            .iter()
+            .chain(player.deck.iter())
+            .all(|card| card.id.hidden_owner() == Some(Seat::First)),
+        "the transformed cards have the seat's hidden ids"
+    );
+    assert!(
+        g.next_hidden_id(Seat::First) > hidden,
+        "the hidden ids are given from the seat's own range"
+    );
+    assert_eq!(
+        g.next_instance_id(),
+        public,
+        "the transform does not consume public ids"
+    );
+}
+
+/// デッキから場に出す効果も、場に出た時点で新しい公開のIDを振る。
+#[test]
+fn a_summon_from_the_deck_gets_a_new_identity() {
+    const SUMMON: u32 = 62;
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(SUMMON),
+        name: "summon from the deck".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            Effect::SummonFromDeck {
+                filter: CardFilter::ANY,
+                count: 1,
+                distinct: false,
+            },
+        )],
+        ..Default::default()
+    });
+    let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 4);
+    let spell = ReserveCard::new(g.alloc_id(), CardId::new(SUMMON));
+    let me = player_mut(&mut g, Seat::First);
+    me.pp = 10;
+    me.hand = vec![spell];
+    let initial: BTreeSet<u32> = ids_of(&g, Seat::First).into_iter().collect();
+    let before = g.next_instance_id();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let unit = g
+        .player(Seat::First)
+        .board
+        .last()
+        .expect("the summoned unit");
+    assert!(
+        !initial.contains(&unit.id.0),
+        "the summoned unit has a new id"
+    );
+    assert_eq!(
+        g.next_instance_id(),
+        before + 1,
+        "the summon gives one new public id"
+    );
 }

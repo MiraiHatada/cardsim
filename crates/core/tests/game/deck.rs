@@ -59,7 +59,7 @@ fn mulligan_swap_preserves_hand_and_deck_size() {
     assert_eq!(game.player(Seat::Second).deck.len(), 36);
 }
 
-// 引き直しは、戻すカードを山札に入れる前に引くので、戻したカードは引き直しの候補に入らない [arch:random.deck]。
+// 引き直しは、戻すカードを山札に入れる前に引くので、戻したカードは引き直しの候補に入らない。
 #[test]
 fn a_mulligan_redraw_does_not_draw_the_returned_cards() {
     let db = db();
@@ -81,7 +81,7 @@ fn a_mulligan_redraw_does_not_draw_the_returned_cards() {
     );
 }
 
-// 山札から引くカードは、集まりの中から一様に選ばれる [arch:random.deck] [fact:deck.draw-random]。
+// 山札から引くカードは、集まりの中から一様に選ばれる [fact:deck.draw-random]。
 // 同じカード3枚と別のカード1枚の山札で、多数の seed で数えた割合を手で数えた値と比べる。
 #[test]
 fn a_draw_is_uniform_over_the_deck() {

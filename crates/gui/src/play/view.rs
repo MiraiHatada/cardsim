@@ -646,7 +646,7 @@ impl PlayView {
         self.changed_screen(cx);
     }
 
-    /// 表示している盤面から、新しい乱数で続ける。seed は時刻から作る [arch:record.branch]。
+    /// 表示している盤面から、新しい乱数で続ける。seed は時刻から作る。
     pub(super) fn resume_from_here(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.as_mut() else {
             return;

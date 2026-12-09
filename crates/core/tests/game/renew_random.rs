@@ -1,10 +1,10 @@
-//! 分岐のときに乱数を作り直す `Game::renew_random` と、封を解く `Game::detach_with_seed` [arch:record.branch]。
+//! 分岐のときに乱数を作り直す `Game::renew_random` と、封を解く `Game::detach_with_seed`。
 
 mod branching {
     use crate::cards::primitives::*;
 
     use cardsim_core::effect::Target;
-    use cardsim_core::{Action, Effect, Game, Keywords, Seat};
+    use cardsim_core::{Action, Effect, Game, Keywords, Phase, RandomValue, Seat};
 
     /// カードIDの並びを、同じIDごとにまとめて数える（山札の集まり）。
     fn sorted_cards(cards: &[cardsim_core::ReserveCard]) -> Vec<u32> {
@@ -99,6 +99,25 @@ mod branching {
             game.step(&db, Action::Play { hand: 0 }).is_ok(),
             "the spell is still playable"
         );
+    }
+
+    #[test]
+    fn renewing_the_random_clears_the_given_values() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = setup(&db, 1);
+        // 次のドローに「山札が尽きた」値を与える。消えていなければ、このドローがそれを使おうとして指し手が失敗する。
+        game.give_values(vec![RandomValue::DeckOut {
+            seat: Seat::First,
+            win: true,
+        }]);
+        game.renew_random(3);
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("the given value is cleared, so the draw uses the random");
+        assert!(
+            !game.is_over(),
+            "the given deck-out is not drawn after the random is renewed"
+        );
+        assert_eq!(game.phase, Phase::Main(Seat::First));
     }
 
     #[test]

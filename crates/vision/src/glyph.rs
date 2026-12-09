@@ -510,38 +510,10 @@ impl Digits {
     }
 }
 
-/// 配る数字の見本のファイル（`assets/recognition/digits.bin`）。
-/// lib のテストはこれを実行時に読み、テストのバイナリに埋め込まない。
-#[cfg(test)]
-const DIGITS_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/recognition/digits.bin"
-);
-
-/// 配る数字の見本。lib を使う実行ファイルに埋め込む（lib のテストのバイナリには入れない）。
-#[cfg(not(test))]
-const DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digits.bin");
-
-/// 埋め込んだ数字の見本。`load_digits` の既定。
-#[cfg(not(test))]
-fn embedded_digits() -> Result<Vec<u8>, String> {
-    Ok(DIGITS.to_vec())
-}
-
-/// lib のテストは追跡するファイルを実行時に読む。
-#[cfg(test)]
-fn embedded_digits() -> Result<Vec<u8>, String> {
-    std::fs::read(DIGITS_PATH)
-        .map_err(|e| format!("failed to read digits file '{DIGITS_PATH}': {e}"))
-}
-
-/// 数字の見本を読む。`explicit` があればそのファイル、無ければ埋め込んだ見本を使う。
-pub fn load_digits(explicit: Option<&Path>) -> Result<Digits, String> {
-    let bytes = match explicit {
-        Some(path) => std::fs::read(path)
-            .map_err(|e| format!("failed to read digits file '{}': {e}", path.display()))?,
-        None => embedded_digits()?,
-    };
+/// 数字の見本を `path` から読む。
+pub fn load_digits(path: &Path) -> Result<Digits, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("failed to read digits file '{}': {e}", path.display()))?;
     Digits::from_bytes(&bytes)
 }
 
@@ -620,32 +592,9 @@ mod tests {
         assert_eq!(dropped, 2);
     }
 
-    /// テストでは追跡する `assets/recognition/digits.bin` を実行時に読む。
+    /// `path` のファイルを読む。
     #[test]
-    fn the_tracked_digits_are_read() {
-        let digits = load_digits(None).expect("the tracked digits");
-        assert!(!digits.samples.is_empty());
-    }
-
-    /// lib のテストのバイナリに `digits.bin` の中身が入っていない（埋め込むのは実行ファイルだけ）。
-    #[test]
-    fn the_test_binary_does_not_carry_the_tracked_digits() {
-        let bytes = std::fs::read(DIGITS_PATH).expect("the tracked digits");
-        let prefix = &bytes[..32];
-        let executable = std::fs::read(std::env::current_exe().expect("the test binary"))
-            .expect("the test binary");
-        assert!(
-            !executable
-                .windows(prefix.len())
-                .any(|window| window == prefix),
-            "the test binary carries the first {} bytes of {DIGITS_PATH}",
-            prefix.len()
-        );
-    }
-
-    /// `explicit` のファイルがあれば、埋め込んだ見本ではなくそれを読む。
-    #[test]
-    fn an_explicit_digits_file_is_read_instead() {
+    fn a_digits_file_is_read() {
         let dir =
             std::env::temp_dir().join(format!("cardsim-vision-digits-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -659,7 +608,7 @@ mod tests {
             }],
         };
         std::fs::write(&path, written.to_bytes()).expect("write the digits");
-        let loaded = load_digits(Some(&path)).expect("the explicit digits");
+        let loaded = load_digits(&path).expect("the digits");
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(loaded.samples.len(), 1);
         assert_eq!(loaded.samples[0].class, 4);
@@ -674,20 +623,20 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a temporary directory");
         let path = dir.join("digits.bin");
         std::fs::write(&path, b"not a digits file").expect("write");
-        let error = load_digits(Some(&path)).expect_err("a broken file");
+        let error = load_digits(&path).expect_err("a broken file");
         std::fs::remove_dir_all(&dir).ok();
         assert!(error.contains("bad magic"), "{error}");
     }
 
-    /// `explicit` のファイルが無ければ、そのパスを示すエラーになる。
+    /// ファイルが無ければ、そのパスを示すエラーになる。
     #[test]
-    fn an_explicit_digits_file_that_is_missing_is_an_error() {
+    fn a_missing_digits_file_is_an_error() {
         let dir =
             std::env::temp_dir().join(format!("cardsim-vision-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temporary directory");
         let path = dir.join("missing.bin");
-        let error = load_digits(Some(&path)).expect_err("the file is missing");
+        let error = load_digits(&path).expect_err("the file is missing");
         std::fs::remove_dir_all(&dir).ok();
         assert!(error.contains(&path.display().to_string()), "{error}");
     }

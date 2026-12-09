@@ -1,21 +1,24 @@
 // `check` と `fullcheck` の項目の並び・引数・表・見出し・失敗した項目の出し方。
 // 外部のプロセスは起こさず、項目の組み立てと純粋な関数だけを確かめる。
-import { deepStrictEqual, ok, strictEqual } from "node:assert";
+import { deepStrictEqual, ok, strictEqual, throws } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { helpRequested, unknownArgument } from "../../lib/arguments.ts";
+import { displayWidth } from "../../lib/width.ts";
+import { UsageError } from "../../lib/usage.ts";
 import { Graph, KNOWN_ITEMS, plan, type Plan } from "./changed.ts";
 import {
+  ARGUMENT_NAMES,
   type CheckArguments,
   type PnpmCommand,
   type RunResult,
   applyPlan,
   cleanNames,
   failureTail,
-  failedListRange,
-  flakyLine,
+  flakyLines,
   flakyNote,
   heavyNote,
   heavyScope,
@@ -27,15 +30,17 @@ import {
   programLabels,
   runWard,
   skipReasonOf,
-  slowestListStart,
+  skippedLines,
   testWhat,
   unknownItemMessage,
+  usage,
   wardCommandParts,
   wardItemParts,
   withJobs,
 } from "./check.ts";
 import { type Item, checkItems } from "./items.ts";
-import { displayWidth, formatSeconds, tableLines } from "./table.ts";
+import { formatSeconds, tableLines } from "./table.ts";
+import { failedListRange, slowestListStart } from "./libtest.ts";
 
 /** 名前だけの並び。 */
 function itemNames(): readonly string[] {
@@ -90,20 +95,20 @@ function coreGraph(): Graph {
 
 /** 引数が通ったときの値。 */
 function okArguments(kind: "check" | "fullcheck", args: readonly string[]): CheckArguments {
-  const parsed = parseArguments(kind, args);
-  if (parsed.kind !== "ok") {
-    throw new Error(parsed.message);
-  }
-  return parsed.arguments;
+  return parseArguments(kind, args);
 }
 
 /** 引数の誤りの文。 */
 function argumentError(kind: "check" | "fullcheck", args: readonly string[]): string {
-  const parsed = parseArguments(kind, args);
-  if (parsed.kind !== "error") {
-    throw new Error("the arguments were accepted");
+  try {
+    parseArguments(kind, args);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      return error.message;
+    }
+    throw error;
   }
-  return parsed.message;
+  throw new Error("the arguments were accepted");
 }
 
 /** 例外の文を返す。 */
@@ -383,7 +388,8 @@ await test("a comment only plan names the files in the header", () => {
     commentOnly,
   };
   const lines = applyPlan(items, planValue, "main", 1, commentOnly);
-  ok(lines.some((line) => line.includes("comment-only") && line.includes(commentOnly[0] ?? "")));
+  ok(lines.includes("comment-only (not counted for tests):"));
+  ok(lines.includes(`  ${commentOnly[0] ?? ""}`));
   const testItem = items.find((item) => item.name === "test");
   ok((testItem?.skipReason ?? "") !== "");
 });
@@ -395,7 +401,8 @@ await test("an everything plan names the comment only files in the header", () =
   const planValue: Plan = { kind: "everything", reason: "somewhere/new.rs is not classified" };
   const lines = applyPlan(items, planValue, "main", 2, commentOnly);
   ok(lines.at(0)?.includes("everything runs") === true, lines.join("\n"));
-  ok(lines.some((line) => line.includes("comment-only") && line.includes(commentOnly[0] ?? "")));
+  ok(lines.includes("comment-only (not counted for tests):"));
+  ok(lines.includes(`  ${commentOnly[0] ?? ""}`));
 });
 
 /** `--changed` がテストプログラム1本だけを選んだら、表の `test` の行と見出しにその名前を出す。 */
@@ -459,19 +466,29 @@ await test("a crate readme does not widen the heavy scope", () => {
   deepStrictEqual(heavyScope(plan(code, [], graph, []), code, graph), { kind: "run" });
 });
 
-/** 重いテストを飛ばした数と、揺れの数を表の `test` の行に出す。 */
+/** 飛ばした項目と揺れは、見出しの下に1項目1行で出す。 */
 await test("the heavy and flaky notes count their programs", () => {
   strictEqual(heavyNote(3), "3 heavy test programs skipped (fullcheck runs them)");
   strictEqual(heavyNote(0), undefined);
   strictEqual(flakyNote(2), "2 flaky tests passed on the rerun");
   strictEqual(flakyNote(0), undefined);
-  strictEqual(
-    flakyLine([
+  deepStrictEqual(
+    flakyLines([
       { package: "a", program: "a", command: "cargo test -p a --lib", tests: ["x", "y"] },
+      { package: "b", program: "b", command: "cargo test -p b --lib", tests: ["z"] },
     ]),
-    "!! flaky: a a (x, y)",
+    ["!! flaky:", "  a a (x, y)", "  b b (z)"],
   );
-  strictEqual(flakyLine([]), undefined);
+  deepStrictEqual(flakyLines([]), []);
+  deepStrictEqual(
+    skippedLines([
+      { name: "fmt", what: "cargo fmt", result: "skipped", seconds: 0, reason: "--quick" },
+      { name: "test", what: "tests", result: "passed", seconds: 1, reason: "" },
+      { name: "clippy", what: "cargo clippy", result: "skipped", seconds: 0, reason: "--skip" },
+    ]),
+    ["!! skipped:", "  fmt (--quick)", "  clippy (--skip)"],
+  );
+  deepStrictEqual(skippedLines([]), []);
 });
 
 /** 表の `test` の行の文。 */
@@ -600,16 +617,10 @@ await test("an unknown check item is named with the items", () => {
 
 /** `--help` は引数の説明を出して0で終わる。 */
 await test("the help lists the options", () => {
-  for (const [kind, args] of [
-    ["check", ["--help"]],
-    ["fullcheck", ["-h"]],
-  ] as const) {
-    const parsed = parseArguments(kind, args);
-    if (parsed.kind !== "help") {
-      throw new Error("the help was not accepted");
-    }
-    ok(parsed.message.startsWith(`usage: pnpm ward ${kind}`), parsed.message);
-    ok(parsed.message.includes("--only"), parsed.message);
+  for (const kind of ["check", "fullcheck"] as const) {
+    const message = usage(kind);
+    ok(message.startsWith(`usage: pnpm ward ${kind}`), message);
+    ok(message.includes("--only"), message);
   }
 });
 
@@ -647,23 +658,26 @@ await test("a base written twice is an error", () => {
 await test("the job count is a positive number", () => {
   strictEqual(okArguments("check", ["-j", "2"]).jobs, 2);
   strictEqual(okArguments("check", ["-j", "16"]).jobs, 16);
+  strictEqual(okArguments("check", ["--j", "2"]).jobs, 2);
   ok(argumentError("check", ["-j", "0"]).includes("-j"));
   ok(argumentError("check", ["-j", "x"]).includes("-j"));
   ok(argumentError("check", ["-j"]).includes("-j"));
 });
 
+/** `--j` は `-j` と同じ引数で、知らない引数にしない。 */
+await test("the long job flag is known", () => {
+  strictEqual(unknownArgument(["--j", "2"], ARGUMENT_NAMES), undefined);
+  strictEqual(helpRequested(["--j", "2"], ARGUMENT_NAMES), false);
+  strictEqual(helpRequested(["-j", "2", "--help"], ARGUMENT_NAMES), true);
+});
+
 /** `-j` が無ければ `CARDSIM_WARD_JOBS`、それも無ければ並列度。`-j` が勝ち、不正な値はエラー。 */
 await test("the job default comes from the environment or the parallelism", () => {
-  deepStrictEqual(jobsOf(undefined, jobsEnv(), 12), { kind: "ok", jobs: 12 });
-  deepStrictEqual(jobsOf(undefined, jobsEnv("3"), 12), { kind: "ok", jobs: 3 });
-  deepStrictEqual(jobsOf(4, jobsEnv("3"), 12), { kind: "ok", jobs: 4 });
+  strictEqual(jobsOf(undefined, jobsEnv(), 12), 12);
+  strictEqual(jobsOf(undefined, jobsEnv("3"), 12), 3);
+  strictEqual(jobsOf(4, jobsEnv("3"), 12), 4);
   for (const bad of ["", "0", "-1", "x", "1.5", " 3"]) {
-    const value = jobsOf(undefined, jobsEnv(bad), 12);
-    if (value.kind !== "error") {
-      throw new Error(`${bad} was accepted`);
-    }
-    ok(value.message.includes(JOBS_ENV), bad);
-    ok(value.message.includes(bad), bad);
+    throws(() => jobsOf(undefined, jobsEnv(bad), 12), UsageError, bad);
   }
 });
 

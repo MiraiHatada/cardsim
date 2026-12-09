@@ -7,7 +7,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isMissingFile } from "./fs.ts";
 import { describeError } from "./json.ts";
+import { linesOf } from "./text.ts";
 
 /** 開発のリポジトリの目印のファイル。書き出しが落とすので、公開版には無い。 */
 export const DEVELOPMENT_MARK = ".devrepo";
@@ -59,7 +61,7 @@ export async function readDevRepo(root: string): Promise<DevRepo> {
 export function parseDevRepo(text: string): Sections {
   const sections = new Map<string, Entry[]>();
   let current: string | undefined;
-  const lines = textLines(text);
+  const lines = linesOf(text);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
     const number = index + 1;
@@ -98,16 +100,28 @@ export function parseDevRepo(text: string): Sections {
   return sections;
 }
 
-/** ファイルが無いことによる誤りか。 */
-function isMissingFile(error: unknown): boolean {
-  return error instanceof Error && "code" in error && error.code === "ENOENT";
+/** 本文の1行。 */
+export interface Line {
+  /** 行の中身。 */
+  readonly text: string;
+  /** 行の番号（1から）。 */
+  readonly line: number;
 }
 
-/** 行に分ける（`\r\n` の `\r` を落とし、最後の改行の後の空行は作らない）。 */
-function textLines(text: string): readonly string[] {
-  const lines = text.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
+/**
+ * 本文を、注（`#` で始まる行）と空行を除いた行に分ける。行番号は元の本文のもの。
+ *
+ * 節の中の「種類<TAB>値」の意味は読まない。注だけの直しと値の直しを見分ける側が使う。
+ */
+export function devrepoLines(text: string): readonly Line[] {
+  const lines = linesOf(text);
+  const out: Line[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    if (line.length === 0 || line.startsWith("#")) {
+      continue;
+    }
+    out.push({ text: line, line: index + 1 });
   }
-  return lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  return out;
 }

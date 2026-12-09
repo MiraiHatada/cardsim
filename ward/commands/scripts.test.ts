@@ -1,11 +1,12 @@
 // `pnpm ward scripts` の引数・コマンドの並び・終了コードの写し方・カードのデータの判定。
 // 外部のプロセスは起こさず、純粋な関数と一時ディレクトリだけで確かめる。
-import { deepStrictEqual, ok, strictEqual } from "node:assert";
+import { deepStrictEqual, ok, strictEqual, throws } from "node:assert";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { UsageError } from "../lib/usage.ts";
 import {
   type ScriptsOptions,
   buildCommand,
@@ -16,15 +17,12 @@ import {
   probeCommand,
   probeExit,
   run,
+  usage,
 } from "./scripts.ts";
 
 /** 引数が通ったときの値。 */
 function optionsOf(args: readonly string[]): ScriptsOptions {
-  const parsed = parseArguments(args);
-  if (parsed.kind !== "ok") {
-    throw new Error(parsed.kind === "error" ? parsed.message : "help");
-  }
-  return parsed.options;
+  return parseArguments(args);
 }
 
 /** 引数が無ければ照合を回す。 */
@@ -32,20 +30,31 @@ await test("the default runs the check", () => {
   deepStrictEqual(optionsOf([]), { buildOnly: false });
 });
 
-/** `--build-only` はビルドだけを選ぶ。ほかの引数は知らない引数として断る。 */
+/** `--build-only` はビルドだけを選ぶ。ほかの引数は知らない引数として断る（使い方は `run` が先に見る）。 */
 await test("only the build-only flag is accepted", () => {
   deepStrictEqual(optionsOf(["--build-only"]), { buildOnly: true });
-  for (const bad of [["--set", "10010"], ["check"], ["--build-only", "extra"], ["-h"]]) {
-    strictEqual(parseArguments(bad).kind, "error", bad.join(" "));
+  for (const bad of [["--set", "10010"], ["check"], ["--build-only", "extra"]]) {
+    throws(() => parseArguments(bad), UsageError, bad.join(" "));
   }
 });
 
-await test("help names the command", () => {
-  const parsed = parseArguments(["--help"]);
-  if (parsed.kind !== "help") {
-    throw new Error("the help was not returned");
+await test("help and -h are shown without running the check", async () => {
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (message?: unknown) => {
+    lines.push(String(message));
+  };
+  try {
+    strictEqual(await run("unused", ["--help"]), 0);
+    strictEqual(await run("unused", ["-h"]), 0);
+  } finally {
+    console.log = original;
   }
-  ok(parsed.message.startsWith("usage: pnpm ward scripts"));
+  deepStrictEqual(lines, [usage(), usage()]);
+});
+
+await test("help names the command", () => {
+  ok(usage().startsWith("usage: pnpm ward scripts"));
 });
 
 /** 照合はルートのワークスペースの example を `check` 付きで起こし、ビルドは同じ example をビルドする。 */

@@ -3,6 +3,21 @@
 //! 段の外（道具）に置き、製品の crate はこれを通常の依存で読まない。
 //! ルールの fuzz は、ランダムなデッキとエージェントで対局を回し、毎手の後にエンジンの不変条件を確かめる。
 //! 短い版は `tests/`、長い版は `examples/fuzz`。ほかの例は対局の強さ・候補・計画・ネットの重みを測る。
-//! lib は `cardsim-runner` を読まない。例とテストが `--env` の綴りの解釈 `parse_environment` と、`CardDb` を組む `card_db` を借りる。
+//! example `match` の依頼と実行（[`Request`]・[`run`]）、端末の引数の値の読み（[`parse_environment`] など）、
+//! カードデータの組み立て（[`card_db`]）も持つ。
+
+mod card_data;
+mod options;
+mod run;
 
 pub mod fuzz;
+
+pub use card_data::card_db;
+pub use cardsim_arena::AgentKind;
+pub use cardsim_eumenides::Rollout;
+pub use cardsim_loadout::{Environment, Format, FormatKind, FormatWord};
+pub use options::{
+    choose_game_format, describe_format, describe_format_mismatch, parse_agent_kind,
+    parse_environment, parse_format, parse_rollout,
+};
+pub use run::{Failure, Report, Request, run};

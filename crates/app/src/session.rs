@@ -34,7 +34,7 @@ pub struct GameSetup {
     /// 記録から開いた盤面は、記録が seed を持たないので `None`。
     /// 今見ている盤面の seed は [`Session::seed`] で求める。
     pub seed: Option<u64>,
-    /// `Game::new` に渡すカードの並び。カードIDの昇順 [arch:record-format.deck-order]。
+    /// `Game::new` に渡すカードの並び。カードIDの昇順。
     pub decks: [Vec<CardId>; 2],
     /// 先攻・後攻の順に並べたプレイヤー情報。
     pub players: [PlayerRecord; 2],
@@ -43,7 +43,7 @@ pub struct GameSetup {
 impl GameSetup {
     pub fn new(seed: u64, mut decks: [Vec<CardId>; 2], players: [PlayerRecord; 2]) -> Self {
         // デッキをカードIDの昇順にして `Game::new` に渡す。
-        // 記録のデッキの並びと一致させるため [arch:record-format.deck-order]。
+        // 記録のデッキの並びと一致させるため。
         for deck in &mut decks {
             deck.sort_unstable();
         }
@@ -63,11 +63,11 @@ pub struct Step {
     /// 開始時の盤面と有効化解除の履歴では `None` [rule:extra-pp.disarm]。
     pub action: Option<Action>,
     /// この盤面から先の乱数を作り直す seed。
-    /// 分岐した直後だけ `Some` [arch:record.branch]。
+    /// 分岐した直後だけ `Some`。
     pub next_seed: Option<u64>,
     /// 行動選択時の探索結果（メモリの上だけ。`.kamo` には書かない）。
     pub thought: Option<ThinkRecord>,
-    /// この手の中の経過。開始時の盤面と有効化解除の履歴では空 [arch:moments.definition]。
+    /// この手の中の経過。開始時の盤面と有効化解除の履歴では空。
     pub moments: Vec<Moment>,
 }
 
@@ -180,7 +180,7 @@ pub struct Session {
     steps: Vec<Step>,
     current: usize,
     setup: Option<GameSetup>,
-    /// 記録のファイルから始めた対局の由来（`from` の行）。画面の中で戻しただけなら `None`。
+    /// 記録から再開した対局の由来（`from` の行）。画面の中で戻しただけなら `None`。
     origin: Option<OriginRecord>,
     notice: Option<Notice>,
     /// マリガンの枠のトグル（`true` = 交換）。
@@ -356,7 +356,7 @@ impl Session {
         self.goto(self.steps.len().saturating_sub(1));
     }
 
-    /// 表示位置より後の履歴を削除し、表示している盤面から新しい乱数 `seed` で続ける [arch:record.branch]。
+    /// 表示位置より後の履歴を削除し、表示している盤面から新しい乱数 `seed` で続ける。
     ///
     /// 最新の盤面でも、ここから乱数を作り直して続けられる。
     /// 対局が無いとき、読むだけの対局のときは何もしない。
@@ -504,14 +504,14 @@ impl Session {
     /// `source` は通知に含める読み込み元のラベル。
     ///
     /// 記録の環境に合うデータは `Cards::for_record` で選んで渡す。
-    /// 合わなければ再生しない [arch:record.environment]。
+    /// 合わなければ再生しない。
     pub fn open(&mut self, cards: &Cards, record: &Record, source: &str) -> Result<(), String> {
         check_record_card_ids(cards, record)?;
         check_record_environment(cards, record)?;
         let replayed = replay(cards.db(), record).map_err(|error| error.to_string())?;
         let actions = actions(record);
         let played = replayed.games.len().saturating_sub(1);
-        // 経過は再生のときに作り直す（記録の形式は変えない） [arch:moments.replay]。
+        // 経過は再生のときに作り直す（記録の形式は変えない）。
         let mut recorded =
             replay_moments(cards.db(), &replayed.games, body_prefix(record, played))?.into_iter();
         let mut steps = Vec::with_capacity(replayed.games.len());
@@ -560,7 +560,7 @@ impl Session {
     /// `step` までの再生が記録と一致しない場合はエラーにする。
     ///
     /// 記録の環境に合うデータは `Cards::for_record` で選んで渡す。
-    /// 合わなければ再生しない [arch:record.environment]。
+    /// 合わなければ再生しない。
     pub fn resume_from(
         &mut self,
         cards: &Cards,
@@ -691,7 +691,7 @@ impl Session {
 
     /// 記録の `step` 手目の盤面から再開する。
     /// `step` が `None` なら、値か合法手の食い違いで止まった記録はその止まった手、それ以外は最後の手にする。
-    /// 止まった盤面から分岐で続けられるようにするため [arch:record.replay]。
+    /// 止まった盤面から分岐で続けられるようにするため。
     pub fn resume_record(
         &mut self,
         cards: &Cards,
@@ -731,7 +731,7 @@ impl Session {
 
     /// 記録のファイルの `step` 手目の盤面から再開する。
     /// `step` が `None` なら、値か合法手の食い違いで止まった記録はその止まった手、それ以外は最後の手にする。
-    /// 止まった盤面から分岐で続けられるようにするため [arch:record.replay]。
+    /// 止まった盤面から分岐で続けられるようにするため。
     pub fn resume_file(
         &mut self,
         cards: &Cards,
@@ -865,7 +865,7 @@ impl Session {
     }
 
     /// 対局を利用者のDBに保存し、記録のIDを返す。
-    /// 保存したことを通知に設定する [arch:user-store.record]。
+    /// 保存したことを通知に設定する。
     pub fn save_record(
         &mut self,
         cards: &Cards,
@@ -936,7 +936,7 @@ fn seat_input(deck: &[CardId], player: &PlayerRecord) -> Result<SeatInput, Recor
 
 /// `expected` で始まる手の列 `actions` を再生し、開始時の空の経過と各手の経過を返す。
 ///
-/// 経過は記録に無いので、記録を開く・続けるときに同じ手順で作り直す [arch:moments.replay]。
+/// 経過は記録に無いので、記録を開く・続けるときに同じ手順で作り直す。
 /// `replay` が通した手なので、ここで合法でなくなれば記録と再生のずれとしてエラーにする。
 /// 盤面をもう一度進めるので、各手の後の `state_hash` が `expected` と等しいことも確かめる。
 ///
@@ -1044,7 +1044,7 @@ fn check_record_card_ids(cards: &Cards, record: &Record) -> Result<(), String> {
 }
 
 /// 記録の環境が、読み込んだカードデータの環境と同じか。
-/// 違えば再生しない [arch:record.environment]（違うデータで計算し直して、盤面のずれとして出さない）。
+/// 違えば再生しない（違うデータで計算し直して、盤面のずれとして出さない）。
 ///
 /// 記録に合わせたデータの選択は `Cards::for_record` が行う。
 /// ここは、開いたデータと記録が合っていることの最後の確かめ。
@@ -1324,6 +1324,60 @@ mod tests {
         assert_eq!(
             session.to_record(&cards),
             Err(RecordError::StepMismatch { step: 1 })
+        );
+    }
+
+    /// 経過の再生が記録の再生と食い違えば、その手でエラーにする。
+    #[test]
+    fn a_moment_replay_that_drifts_from_the_replay_is_refused() {
+        let (cards, mut session) = started(7);
+        for _ in 0..2 {
+            assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+        }
+        let record = session.to_record(&cards).expect("the record");
+        let replayed = replay(cards.db(), &record).expect("the record replays");
+        let played = replayed.games.len() - 1;
+        let mut games = replayed.games.clone();
+        games[1].players[0].life -= 1;
+        let error = replay_moments(cards.db(), &games, body_prefix(&record, played))
+            .expect_err("the drifted board is refused");
+        assert!(error.contains("drifts from the replay"), "{error}");
+    }
+
+    /// 記録を開くと、手の列から経過を作り直す。
+    #[test]
+    fn opening_a_record_rebuilds_the_moments() {
+        let (cards, mut session) = started(11);
+        for _ in 0..2 {
+            assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+        }
+        assert!(session.apply(&cards, Action::EndTurn), "the turn ends");
+        let record = session.to_record(&cards).expect("the record");
+        let events_of =
+            |steps: &[Step]| -> Vec<Vec<(cardsim_core::ViewEvent, cardsim_core::SeatSet, u64)>> {
+                steps
+                    .iter()
+                    .map(|step| {
+                        step.moments
+                            .iter()
+                            .map(|moment| (moment.event, moment.known_to, moment.game.state_hash()))
+                            .collect()
+                    })
+                    .collect()
+            };
+        let expected = events_of(&session.steps);
+        assert!(
+            expected.iter().any(|moments| !moments.is_empty()),
+            "the moves have moments"
+        );
+        let mut opened = Session::default();
+        opened
+            .open(&cards, &record, "the test record")
+            .expect("the record opens");
+        assert_eq!(
+            events_of(&opened.steps),
+            expected,
+            "the moments are rebuilt from the moves"
         );
     }
 }

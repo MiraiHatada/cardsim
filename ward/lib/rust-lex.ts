@@ -192,6 +192,12 @@ export function lineStarts(chars: readonly string[]): readonly number[] {
   return starts;
 }
 
+/** 文字の添字から行の番号（1から）を返す関数。 */
+export function lineFinder(chars: readonly string[]): (index: number) => number {
+  const starts = lineStarts(chars);
+  return (index: number): number => partitionPoint(starts, (start) => start <= index);
+}
+
 /** `predicate` が成り立つ先頭の並びの長さ（二分探索）。 */
 export function partitionPoint(
   values: readonly number[],

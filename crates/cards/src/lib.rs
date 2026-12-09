@@ -58,7 +58,8 @@ pub use text_fingerprints::{TextFingerprints, text_fingerprints};
 pub use tokens::{ABOMINATION, KNIGHT, NACHT_SOLDIER, STEEL_KNIGHT, WINGED_DRAGON};
 pub use version::{
     ChangedCard, DbError, card_db_at, changed_cards, check_environment, last_serial, legal_cards,
-    legal_cards_in, legal_cards_unlimited, newest_format, newest_format_at, undo,
+    legal_cards_in, legal_cards_unlimited, newest_environment, newest_format, newest_format_at,
+    undo,
 };
 
 /// スクリプトのあるカードの能力を `db` に足す。`db` に無いカードは飛ばす。

@@ -1,12 +1,12 @@
-//! 仮説の検査器 [arch:belief.check]。
+//! 仮説の検査器。
 
 use cardsim_belief::{CheckKind, Hypothesis, PlayerKnowledge, UncheckedKind, check};
 use cardsim_core::{CardId, EnterSource, Event, Game, Latent, Seat};
 
 mod common;
 use common::{
-    BOOST_SPELL, DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT, PICK_SPELL, choose_hand,
-    db, end_turn, hand_index, play, world,
+    BOOST_SPELL, DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT, PICK_SPELL,
+    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, hand_index, play, world,
 };
 
 /// 記録の出来事を書き換えた仮説。
@@ -303,6 +303,65 @@ fn a_hypothesis_that_skips_a_hand_choice_with_candidates_fails_the_check() {
             .failures
             .iter()
             .any(|f| f.kind == CheckKind::HandChoice),
+        "{report:?}"
+    );
+}
+
+/// 手札の変身の個体が当て先を仮説の状態で評価した個体と違えば、検査器は `HandAbility` で落とす。
+/// `Private` でない変身（手札の能力の段ではない）でも、当て先は仮説の状態で評価する。
+#[test]
+fn a_wrong_hand_transform_target_fails_the_check() {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], &[ZONE_TRANSFORM_SPELL, 1], &[3; 4], 1);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, ZONE_TRANSFORM_SPELL);
+    let (knowledge, truth) = setup(&game);
+    let events: Vec<_> = truth.completed.events().collect();
+    let transforms = events
+        .iter()
+        .filter(|event| matches!(event, Event::Transform { .. }))
+        .count();
+    assert_eq!(transforms, 1, "the public hand transform is in the trace");
+    let wrong = edited(&truth, |event| {
+        if let Event::Transform { from, .. } = event {
+            from.truth.clear();
+        }
+    });
+    let report = check(&db, &knowledge, &wrong);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.kind == CheckKind::HandAbility),
+        "{report:?}"
+    );
+}
+
+/// 公開の枚数と記録の枚数がずれれば、検査器は `HandSize` と `DeckSize` で落とす。
+#[test]
+fn a_public_size_that_the_record_does_not_explain_fails() {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], &[FAT, 1], &[3; 4], 1);
+    // 記録に残らない移動で、公開の手札とデッキの枚数だけをずらす。
+    let second = &mut game.players[Seat::Second.index()];
+    let moved = second.hand.pop().expect("the opponent has a hand card");
+    let mut deck: Vec<_> = second.deck.cards().to_vec();
+    deck.push(moved);
+    second.deck = deck.into();
+    let (knowledge, truth) = setup(&game);
+    let report = check(&db, &knowledge, &truth);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.kind == CheckKind::HandSize),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.kind == CheckKind::DeckSize),
         "{report:?}"
     );
 }

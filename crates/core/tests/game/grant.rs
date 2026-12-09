@@ -149,7 +149,7 @@ mod granted_text {
         assert_eq!(g.player(Seat::Second).life, before - 2);
     }
 
-    /// 与えるテキストの雛形を印刷したカードは、自分のターン終了時にその雛形を自分で働かせない [arch:ability.home]。
+    /// 与えるテキストの雛形を印刷したカードは、自分のターン終了時にその雛形を自分で働かせない。
     #[test]
     fn a_giver_does_not_run_the_template_it_prints() {
         let db = granted_text_db();
@@ -173,7 +173,7 @@ mod granted_text {
         );
     }
 
-    /// 「ターン終了時」の雛形を印刷したカードも、その雛形を自分で働かせない [arch:ability.home]。
+    /// 「ターン終了時」の雛形を印刷したカードも、その雛形を自分で働かせない。
     #[test]
     fn a_giver_does_not_run_the_turn_end_template_it_prints() {
         let db = granted_text_db();

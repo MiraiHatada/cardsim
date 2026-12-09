@@ -1,9 +1,26 @@
-//! デッキの事前分布 [arch:belief.deck-prior]。
+//! デッキの事前分布。
 
 use std::collections::BTreeMap;
 
-use cardsim_belief::{CountRanges, DeckPrior, KnownList, count_cards};
-use cardsim_core::{CardId, Rng};
+use cardsim_belief::{CountRanges, DeckPrior, KnownList, count_cards, open_decklist};
+use cardsim_core::{Action, CardDb, CardDef, CardId, CardKind, Game, Rng, Seat};
+
+/// テスト用のカードを入れたカードDB。
+fn db() -> CardDb {
+    let mut db = CardDb::new();
+    for id in 1..=3u32 {
+        db.insert(CardDef {
+            id: CardId::new(id),
+            name: format!("prior test {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            ..Default::default()
+        });
+    }
+    db
+}
 
 fn ids(cards: &[u32]) -> Vec<CardId> {
     cards.iter().map(|&c| CardId::new(c)).collect()
@@ -143,4 +160,56 @@ fn a_prior_whose_deck_count_overflows_cannot_be_made() {
         .expect("a deck");
     assert_eq!(deck.len(), 65);
     assert!(deck.contains(&CardId::new(1)) && deck.contains(&CardId::new(130)));
+}
+
+#[test]
+fn open_decklist_is_the_opponents_initial_list_sorted() {
+    let db = db();
+    let first = vec![CardId::new(3); 10];
+    let second: Vec<CardId> = std::iter::repeat_n(CardId::new(2), 5)
+        .chain(std::iter::repeat_n(CardId::new(1), 5))
+        .collect();
+    let mut game = Game::new(&db, [first, second], 1).expect("valid decks");
+    game.step(&db, Action::Mulligan { swap: 0 })
+        .expect("the first mulligan");
+    game.step(&db, Action::Mulligan { swap: 0 })
+        .expect("the second mulligan");
+
+    let list = open_decklist(&game, Seat::First).expect("the game is sealed");
+    assert_eq!(
+        list.len(),
+        10,
+        "the opening hand is not another initial list"
+    );
+    assert!(
+        list.windows(2).all(|pair| pair[0] <= pair[1]),
+        "the list is sorted"
+    );
+    assert_eq!(
+        list.iter().filter(|&&card| card == CardId::new(1)).count(),
+        5
+    );
+    assert_eq!(
+        list.iter().filter(|&&card| card == CardId::new(2)).count(),
+        5
+    );
+    assert!(
+        !list.contains(&CardId::new(3)),
+        "the observer's seat is not returned"
+    );
+
+    // 初期リスト以外の `Enter`（引いたカード）は返さない。
+    game.step(&db, Action::EndTurn).expect("end the first turn");
+    assert_eq!(
+        open_decklist(&game, Seat::First).expect("the game is sealed"),
+        list,
+        "only the initial list is returned"
+    );
+
+    game.detach_with_seed(2);
+    assert_eq!(
+        open_decklist(&game, Seat::First),
+        None,
+        "an unsealed game has no list"
+    );
 }

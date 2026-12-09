@@ -134,7 +134,8 @@ fn a_card_that_only_links_to_a_faith_places_none() {
 }
 
 /// 同名でない信仰がリーダーエリアの枠（5）を超えるデッキは、`Game::new` が断る。
-/// 超えたときにどの信仰を残すかのルールは決まっていないので、どれかを落として始めない [arch:game-setup.faith-limit]。
+/// 信仰を持つカードはクラスごとに1種類まで [fact:faith.class-limit] なので、6種類はクラスの決まりに反する。
+/// 超えたときにどの信仰を残すかのルールは決まっていないので、どれかを落として始めない。
 #[test]
 fn a_deck_with_six_faiths_is_refused() {
     let db = faith_db();

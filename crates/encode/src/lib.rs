@@ -2080,7 +2080,7 @@ fn emit_card_features(
     f("card_kind_amulet", is_amulet);
     f("card_kind_crest", is_crest);
 
-    // クラスのワンホット。名前は英語版のクラス名に合わせる [arch:naming.external-names]。
+    // クラスのワンホット。名前は英語版のクラス名に合わせる。
     let mut class_oh = [0.0f32; 8];
     class_oh[class_index(d.class)] = 1.0;
     f("card_class_neutral", class_oh[0]);

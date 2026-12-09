@@ -38,7 +38,7 @@ impl Game {
     /// 段が働く場のユニット。`&mut self` を取るのはランダムな対象の乱数のためだけ。
     ///
     /// 手札・デッキの個体を選ぶ対象では、記録の当て先を `ctx.reserve_at` に残す。
-    /// 乱数で手札から選ぶ対象は `Pick` を積み、そのまとまりを当て先にする [arch:trace.selector]。
+    /// 乱数で手札から選ぶ対象は `Pick` を積み、そのまとまりを当て先にする。
     pub(super) fn target_units(
         &mut self,
         db: &CardDb,
@@ -509,7 +509,7 @@ impl Game {
                     let position = self.pick_private(seat, &values);
                     out.push(pool.remove(position).1);
                 }
-                // どの個体を選んだかを積む。後の段の「それ」はこのまとまりで指す [arch:trace.selector]。
+                // どの個体を選んだかを積む。後の段の「それ」はこのまとまりで指す。
                 ctx.last_pick = self.trace_pick(
                     Selector::Zone {
                         seat: ctx.controller,
@@ -533,7 +533,7 @@ impl Game {
         }
     }
 
-    /// `pool` からランダムに引いた、重複なしのn枚のユニット。値は場の位置で表す [arch:random.value]。
+    /// `pool` からランダムに引いた、重複なしのn枚のユニット。値は場の位置で表す。
     pub(super) fn pick_random(&mut self, mut pool: Vec<InstanceId>, n: u8) -> Vec<InstanceId> {
         let mut out = Vec::new();
         while out.len() < usize::from(n) && !pool.is_empty() {

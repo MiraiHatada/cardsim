@@ -1,4 +1,4 @@
-//! runner が記録した対局は、同じビルドで再生すると各手の盤面のハッシュが一致する。
+//! `run` と同じ形で記録した対局は、同じビルドで再生すると各手の盤面のハッシュが一致する。
 //!
 //! 再生の一致は、全クラスのスクリプトを使う統合テストとしてカードIDテーブルのカードで確かめる。
 
@@ -58,7 +58,7 @@ const CLASSES: [Class; 7] = [
 
 /// fuzz と同じ形の準備（スクリプトのあるカードのランダムなデッキ）。
 /// クラスは7つを順に回し、両方の席に置く。
-/// デッキはカードIDの昇順にする [arch:record-format.deck-order]。
+/// デッキはカードIDの昇順にする。
 fn setup(db: &CardDb, seed: u64) -> fuzz::Setup {
     let mut rng = Rng::new(seed ^ 0x5EED_5EED);
     let classes = [
@@ -78,7 +78,7 @@ fn setup(db: &CardDb, seed: u64) -> fuzz::Setup {
     }
 }
 
-/// `kinds` の `Agent` で1局プレイし、runner と同じ形で記録する。
+/// `kinds` の `Agent` で1局プレイし、`run` と同じ形で記録する。
 fn play_and_record(db: &CardDb, setup: &fuzz::Setup, kinds: [Kind; 2]) -> Record {
     let seed = setup.seed;
     let mut game = Game::new(db, setup.decks.clone(), seed).expect("valid decks");

@@ -11,7 +11,8 @@ use crate::unordered::UnordMap;
 /// 公式のカードID（公式データの `card_id`）。
 ///
 /// 8桁のIDは、弾・クラス・レアリティ・印刷された種類・通し番号・本体かどうかを持つ [fact:card-id.digits]。
-/// 桁の読みは補助で、カードの数値はビルドのカードIDテーブルから読む [arch:card-id.data]。
+/// IDから読めないこと（親から作るカードの形・【信仰】との紐づけ・カウントダウンの有無・印刷が指す定義）は、カードIDテーブルとスクリプトが持つ [fact:card-id.unread]。
+/// 桁の読みは補助で、カードの数値はビルドのカードIDテーブルから読む。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CardId(u32);
 
@@ -27,7 +28,8 @@ impl CardId {
 
     /// 桁の読み [fact:card-id.digits]。公式の形でないID（自作のカードなど）は `None`。
     ///
-    /// 桁が1つでも表の値の外なら `None`。推測で埋めない [arch:card-id.strict]。
+    /// 桁が1つでも表の値の外なら `None`。推測で埋めない。
+    /// ゲームの数値はカードIDテーブルから読む。この読みの用途は、取得の側の親のID、トークンの弾の判別、データの形の確認、公式の形でないIDの判別だけ。
     pub const fn code(self) -> Option<CardCode> {
         let raw = self.0;
         // 公式の形は8桁。桁数が違えば弾の位置がずれるので読まない。
@@ -519,7 +521,7 @@ pub struct CardDef {
 }
 
 impl CardDef {
-    /// カード自身から働く能力と、その番号（`abilities` の添え字）。カードの能力を読む所はすべてここを通す [arch:ability.home]。
+    /// カード自身から働く能力と、その番号（`abilities` の添え字）。カードの能力を読む所はすべてここを通す。
     pub fn card_abilities(&self) -> impl Iterator<Item = (usize, &Ability)> {
         self.abilities
             .iter()

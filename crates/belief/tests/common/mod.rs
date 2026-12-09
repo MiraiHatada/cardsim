@@ -856,7 +856,7 @@ pub fn reserve_cards(game: &mut Game, cards: &[u32]) -> Vec<ReserveCard> {
         .collect()
 }
 
-/// 先攻のターンの始まりで、手札とデッキを与えられたものにした、封をした盤面。山札は順の無い集まり [arch:random.deck]。
+/// 先攻のターンの始まりで、手札とデッキを与えられたものにした、封をした盤面。山札は順の無い集まり。
 /// 個体のIDは、先攻の手札・先攻のデッキ・後攻の手札・後攻のデッキの順に、並びの位置で振る。
 pub fn world(
     db: &CardDb,
@@ -917,8 +917,8 @@ pub fn end_turn(game: &mut Game, db: &CardDb) {
     game.step(db, Action::EndTurn).expect("end the turn");
 }
 
-/// 次の指し手で `seat` の山札から `card` を引く値を与える。山札は順の無い集まりなので、特定のカードを引かせたいテストは値で選ぶ [arch:random.deck]。
-/// 値は、山札にあるそのカードの状態も持つ [arch:random.deck-card-state]。
+/// 次の指し手で `seat` の山札から `card` を引く値を与える。山札は順の無い集まりなので、特定のカードを引かせたいテストは値で選ぶ。
+/// 値は、山札にあるそのカードの状態も持つ。
 pub fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
     let state = game
         .player(seat)

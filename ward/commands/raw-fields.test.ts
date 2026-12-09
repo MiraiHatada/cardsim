@@ -66,6 +66,22 @@ await test("argument errors exit with 2 and a missing file exits with 1", async 
   }
 });
 
+/** 引数の誤りは、使い方の行を付けずに1行だけ出す。 */
+await test("argument errors print only the message", async () => {
+  const messages: string[] = [];
+  const original = console.error;
+  try {
+    console.error = (message?: unknown) => {
+      messages.push(String(message));
+    };
+    strictEqual(await run("", []), 2);
+    strictEqual(await run("", ["a.json", "b.json"]), 2);
+  } finally {
+    console.error = original;
+  }
+  strictEqual(messages.join("\n"), "a JSON file is required\nunknown argument: b.json");
+});
+
 await test("numeric keys collapse to one path", () => {
   const data = json('{"cards":{"101":{"name":"A"},"102":{"name":"B"},"103":{"name":"C"}}}');
   const fields = collectFields(data);
@@ -158,6 +174,22 @@ await test("the json output has one entry per path", () => {
   strictEqual(first["count"], 1);
   strictEqual(second["value"], "2");
   strictEqual(second["count"], 2);
+});
+
+/** JSONの欄の並びは、数値と文字列の範囲の有無で変わらない。 */
+await test("the json fields keep their order", () => {
+  const data = json('{"items":[{"n":1,"s":"a"},{"n":2,"s":"bb"}]}');
+  const fields = collectFields(data);
+  const number = fieldJson("items[].n", field(fields, "items[].n"), fields);
+  strictEqual(
+    Object.keys(number).join(","),
+    "count,distinct,number_max,number_min,parent,path,ratio,types,values",
+  );
+  const text = fieldJson("items[].s", field(fields, "items[].s"), fields);
+  strictEqual(
+    Object.keys(text).join(","),
+    "count,distinct,parent,path,ratio,string_length_max,string_length_min,types,values",
+  );
 });
 
 /** 数値は文字の順ではなく数の順に並べる（`10` が `2` の後ろ）。 */

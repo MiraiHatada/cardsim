@@ -5,8 +5,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isMissingFile } from "../lib/fs.ts";
 import { describeError } from "../lib/json.ts";
-import { runProcess } from "../lib/process.ts";
+import { listFiles } from "../lib/git.ts";
 
 /** 追跡するファイルの検査の結果。 */
 export interface Report {
@@ -28,11 +29,6 @@ export interface ControlChar {
 export interface TextFile {
   readonly path: string;
   readonly bytes: Buffer;
-}
-
-/** `git ls-files -z` の出力から、追跡するファイルの並びを読む。非ASCIIのパスもそのまま来る。 */
-export function nulSeparated(output: string): readonly string[] {
-  return output.split("\0").filter((path) => path.length > 0);
 }
 
 /** ファイル（パスと中身の組）の末尾の改行と許されない制御文字を検査する。 */
@@ -127,7 +123,7 @@ export async function readFiles(
     try {
       files.push({ path, bytes: await readFile(join(root, path)) });
     } catch (error) {
-      if (!isNotFound(error)) {
+      if (!isMissingFile(error)) {
         throw new Error(`cannot read ${join(root, path)}: ${describeError(error)}`, {
           cause: error,
         });
@@ -137,31 +133,17 @@ export async function readFiles(
   return files;
 }
 
-/** ファイルが無いだけの誤りか（消してまだステージしていないだけ）。 */
-function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
 /** 追跡するファイルの末尾の改行と制御文字を検査する。違反があれば1。 */
 export async function run(root: string): Promise<number> {
-  let tracked: string;
+  let listed: readonly string[];
   try {
-    const output = await runProcess(
-      "git",
-      ["-C", root, "-c", "core.quotePath=false", "ls-files", "-z"],
-      root,
-    );
-    if (output.code !== 0) {
-      console.error(`git ls-files -z failed: ${output.stderr.toString("utf8").trim()}`);
-      return 1;
-    }
-    tracked = output.stdout.toString("utf8");
+    listed = await listFiles(root, "tracked");
   } catch (error) {
-    console.error(`cannot run git: ${describeError(error)}`);
+    console.error(describeError(error));
     return 1;
   }
   try {
-    const files = await readFiles(root, nulSeparated(tracked));
+    const files = await readFiles(root, listed);
     const report = writeReport(check(files));
     console.log(report.text);
     return report.code;

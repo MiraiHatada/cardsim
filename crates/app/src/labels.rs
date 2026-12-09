@@ -1,13 +1,15 @@
-//! 画面に出す固定の文言と、その組み立て。
+//! 画面に出す文言の組み立て。
 //!
-//! 言語は [`Locale`]（`cardsim-locale` の型）。
-//! 英語の欄はまだ無いので、[`Locale::En`] で引いても日本語を返す。
-//! 英語を足すときは、このモジュールと `cardsim-locale` の `Locale::Ja | Locale::En` のケースを言語ごとに分け、値を書き足す。
-//! 行動の説明文の文言と席の語は `cardsim-locale` が持ち、ここはそれを呼ぶ。app のほかのモジュールには文言を置かない。
+//! 言語は `cardsim-locale` の [`Locale`] で、文はすべて同じ crate に置く。
+//! このモジュールはビューの型を読み、core・app の値を locale の語に写して文を組み立てる。
+//! 英語を足すときは `cardsim-locale` の `Locale::Ja | Locale::En` のケースを言語ごとに分け、値を書き足す。
 //! カードの名前・文面・タイプ名はカードのデータから来るので、ここには置かない。
 
-use cardsim_core::{CardKind, Class, Keywords, Seat, SigilKind};
-use cardsim_locale::{Locale, SeatName};
+use cardsim_core::{CardKind, Class, Keywords, Outcome, Seat, SigilKind};
+pub use cardsim_locale::{CARD_BACK, StatRow};
+use cardsim_locale::{
+    CardKindName, ClassName, ExtraPpName, KeywordName, Locale, SeatName, SigilName,
+};
 
 use crate::RecordId;
 use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
@@ -16,45 +18,28 @@ use crate::notice::{DeckRejection, Notice, RecordProblem};
 use crate::timeline::{ThoughtCandidateView, TimelineEntry};
 use cardsim_deckcheck::DeckProblem;
 
-/// カードの裏に出す文字。
-pub const CARD_BACK: &str = "SV:WB";
-
-/// 場のカードが示すキーワードの札。並びは `Keywords::ALL` と同じビットの順で、画面はこの順に描く。
+/// 場のカードが示すキーワードの語。並びは `Keywords::ALL` と同じビットの順で、画面はこの順に描く。
 ///
-/// 画面に出さないキーワードは `None`。キーワードを足したらここにも並べる。
-const KEYWORD_LABELS: [(Keywords, Option<&str>); Keywords::COUNT] = [
-    (Keywords::WARD, Some("守護")),
-    (Keywords::STORM, Some("疾走")),
-    (Keywords::RUSH, Some("突進")),
-    (Keywords::BANE, Some("必殺")),
-    (Keywords::DRAIN, Some("ドレイン")),
-    (Keywords::AMBUSH, Some("潜伏")),
-    (Keywords::INTIMIDATE, Some("威圧")),
-    (Keywords::AURA, Some("オーラ")),
-    (Keywords::BARRIER, Some("バリア")),
-    (Keywords::DOUBLE_ATTACK, Some("2回攻撃")),
-    (Keywords::CANNOT_ATTACK, Some("攻撃不可")),
-    (Keywords::INDESTRUCTIBLE, Some("破壊不可")),
-    (Keywords::TRIPLE_ATTACK, Some("3回攻撃")),
-    (Keywords::IGNORE_WARD, Some("守護無視")),
-    (Keywords::BANISH_ON_LEAVE, None),
-    (Keywords::DAMAGE_CAP_3, None),
-    (Keywords::CHOICE_LOCK, None),
+/// キーワードを足したらここにも並べる。
+const KEYWORD_NAMES: [(Keywords, KeywordName); Keywords::COUNT] = [
+    (Keywords::WARD, KeywordName::Ward),
+    (Keywords::STORM, KeywordName::Storm),
+    (Keywords::RUSH, KeywordName::Rush),
+    (Keywords::BANE, KeywordName::Bane),
+    (Keywords::DRAIN, KeywordName::Drain),
+    (Keywords::AMBUSH, KeywordName::Ambush),
+    (Keywords::INTIMIDATE, KeywordName::Intimidate),
+    (Keywords::AURA, KeywordName::Aura),
+    (Keywords::BARRIER, KeywordName::Barrier),
+    (Keywords::DOUBLE_ATTACK, KeywordName::DoubleAttack),
+    (Keywords::CANNOT_ATTACK, KeywordName::CannotAttack),
+    (Keywords::INDESTRUCTIBLE, KeywordName::Indestructible),
+    (Keywords::TRIPLE_ATTACK, KeywordName::TripleAttack),
+    (Keywords::IGNORE_WARD, KeywordName::IgnoreWard),
+    (Keywords::BANISH_ON_LEAVE, KeywordName::BanishOnLeave),
+    (Keywords::DAMAGE_CAP_3, KeywordName::DamageCap3),
+    (Keywords::CHOICE_LOCK, KeywordName::ChoiceLock),
 ];
-
-/// プレイヤーの表の行。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatRow {
-    Pp,
-    Ep,
-    Sep,
-    Deck,
-    Hand,
-    Cemetery,
-    Combo,
-    ExtraPp,
-    Life,
-}
 
 /// 画面に出す文言。言語を1つ持ち、文言を組み立てて返す。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,21 +47,11 @@ pub struct Labels {
     lang: Locale,
 }
 
-/// 英語の文言はまだ無い。`Locale::En` のケースは日本語を返す。
+/// 英語の文言はまだ無い。`Locale::En` でも日本語を返す。
 impl Labels {
     /// `lang` の文言を返す。
     pub const fn new(lang: Locale) -> Self {
         Self { lang }
-    }
-
-    /// 印の種類の呼び名。
-    /// 言語ごとに語が違うので、文言と同じく言語で分ける。
-    /// 印を持たないカード（知らないカードを含む）は土の印として扱う。
-    fn sigil_name(self, kind: Option<SigilKind>) -> &'static str {
-        match (self.lang, kind) {
-            (Locale::Ja | Locale::En, Some(SigilKind::Clue)) => "証拠",
-            (Locale::Ja | Locale::En, Some(SigilKind::EarthSigil) | None) => "土の印",
-        }
     }
 
     pub const JA: Self = Self::new(Locale::Ja);
@@ -86,107 +61,95 @@ impl Labels {
         self.lang
     }
 
-    /// 席の名前。
-    pub fn seat(self, seat: Seat) -> &'static str {
-        self.lang.seat(match seat {
+    /// core の席を locale の語に写す。
+    fn seat_name(self, seat: Seat) -> SeatName {
+        match seat {
             Seat::First => SeatName::First,
             Seat::Second => SeatName::Second,
-        })
+        }
+    }
+
+    /// 印の種類を locale の語に写す。印を持たないカードは土の印として扱う。
+    fn sigil_name(self, kind: Option<SigilKind>) -> SigilName {
+        match kind {
+            Some(SigilKind::Clue) => SigilName::Clue,
+            Some(SigilKind::EarthSigil) | None => SigilName::Earth,
+        }
+    }
+
+    /// 席の名前。
+    pub fn seat(self, seat: Seat) -> &'static str {
+        self.lang.seat(self.seat_name(seat))
     }
 
     /// 手番か結果の行。`turn` は手番の席のターン数。
     pub fn phase(self, phase: &PhaseView, turn: u32) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match phase {
-                PhaseView::Mulligan { seat } => format!("マリガン（{}）", self.seat(*seat)),
-                PhaseView::Main { seat } => format!("ターン {turn}（{}）", self.seat(*seat)),
-                PhaseView::Choosing { seat, choice } => format!(
-                    "ターン {turn}（{}）：{} の選択中",
-                    self.seat(*seat),
-                    choice.card_name
-                ),
-                PhaseView::Over { outcome } => match outcome {
-                    cardsim_core::Outcome::Win(seat) => {
-                        format!("【対戦終了】{}の勝利", self.seat(*seat))
-                    }
-                    cardsim_core::Outcome::Draw => "【対戦終了】引き分け".to_string(),
-                },
+        match phase {
+            PhaseView::Mulligan { seat } => self.lang.mulligan_phase(self.seat_name(*seat)),
+            PhaseView::Main { seat } => self.lang.turn_phase(turn, self.seat_name(*seat)),
+            PhaseView::Choosing { seat, choice } => {
+                self.lang
+                    .choosing_phase(turn, self.seat_name(*seat), &choice.card_name)
+            }
+            PhaseView::Over { outcome } => match outcome {
+                Outcome::Win(seat) => self.lang.win(self.seat_name(*seat)),
+                Outcome::Draw => self.lang.draw(),
             },
         }
     }
 
     /// ログの1行。
     pub fn log_row(self, entry: &TimelineEntry) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match entry {
-                TimelineEntry::Mulligan => "── マリガン ──".to_string(),
-                TimelineEntry::Turn { turn, seat } => {
-                    format!("── ターン {turn}（{}） ──", self.seat(*seat))
-                }
-                TimelineEntry::Step { index, description } => format!("{index}: {description}"),
-                TimelineEntry::ExtraPpArmed { description } => description.clone(),
-                TimelineEntry::Moment { description, .. } => format!("  {description}"),
-            },
+        match entry {
+            TimelineEntry::Mulligan => self.lang.mulligan_log(),
+            TimelineEntry::Turn { turn, seat } => self.lang.turn_log(*turn, self.seat_name(*seat)),
+            TimelineEntry::Step { index, description } => self.lang.step_row(*index, description),
+            TimelineEntry::ExtraPpArmed { description } => description.clone(),
+            TimelineEntry::Moment { description, .. } => self.lang.moment_row(description),
         }
     }
 
     /// リーダー情報を上から順に並べた行。
     pub fn leader(self, view: &SeatView, player: &str) -> Vec<String> {
-        let mut lines = match self.lang {
-            Locale::Ja | Locale::En => vec![
-                format!(
-                    "【{}】{}{}",
-                    self.seat(view.seat),
-                    player,
-                    if view.active { "　手番" } else { "" }
-                ),
-                format!("体力 {}/{}", view.life, view.max_life),
-                format!("PP {}/{}", view.pp, view.max_pp),
-                format!(
-                    "EP {}　SEP {}　エクストラPP {}",
-                    view.ep,
-                    view.sep,
-                    self.extra_pp(view.extra_pp)
-                ),
-                format!(
-                    "デッキ {}　墓場 {}　手札 {}　コンボ {}",
-                    view.deck_len, view.cemetery_count, view.hand_len, view.combo
-                ),
-            ],
-        };
+        let mut lines = vec![
+            self.lang
+                .leader_heading(self.seat_name(view.seat), player, view.active),
+            self.lang.life_line(view.life, view.max_life),
+            self.lang.pp_line(view.pp, view.max_pp),
+            self.lang
+                .resource_line(view.ep, view.sep, self.extra_pp(view.extra_pp)),
+            self.lang.cards_line(
+                view.deck_len,
+                view.cemetery_count,
+                view.hand_len,
+                view.combo,
+            ),
+        ];
         if !view.crests.is_empty() {
             let crests: Vec<String> = view
                 .crests
                 .iter()
                 .map(|crest| match crest.countdown {
-                    Some(count) => format!("{}({count})", crest.name),
+                    Some(count) => self.lang.crest_with_countdown(&crest.name, count),
                     None => crest.name.clone(),
                 })
                 .collect();
-            lines.push(match self.lang {
-                Locale::Ja | Locale::En => format!("クレスト {}", crests.join(" / ")),
-            });
+            lines.push(self.lang.crest_line(&crests));
         }
         if !view.faiths.is_empty() {
             let faiths: Vec<String> = view
                 .faiths
                 .iter()
-                .map(|faith| match self.lang {
-                    Locale::Ja | Locale::En => {
-                        if faith.granted > 0 {
-                            format!(
-                                "{} 信仰値 {}（能力 {}）",
-                                faith.name, faith.value, faith.granted
-                            )
-                        } else {
-                            format!("{} 信仰値 {}", faith.name, faith.value)
-                        }
+                .map(|faith| {
+                    if faith.granted > 0 {
+                        self.lang
+                            .faith_with_grant(&faith.name, faith.value, faith.granted)
+                    } else {
+                        self.lang.faith(&faith.name, faith.value)
                     }
                 })
                 .collect();
-            lines.push(match self.lang {
-                Locale::Ja | Locale::En => format!("信仰 {}", faiths.join(" / ")),
-            });
+            lines.push(self.lang.faiths_line(&faiths));
         }
         lines
     }
@@ -195,17 +158,14 @@ impl Labels {
     pub fn board_card(self, card: &BoardCardView) -> Vec<String> {
         let mut lines = vec![card.name.clone()];
         if card.is_follower {
-            lines.push(format!("{}/{}", card.stats.atk, card.stats.life));
+            lines.push(self.lang.stats(card.stats.atk, card.stats.life));
         } else if let Some(count) = card.countdown {
-            lines.push(match self.lang {
-                Locale::Ja | Locale::En => format!("{} {count}", self.countdown()),
-            });
+            lines.push(self.lang.countdown_value(count));
         } else if card.has_sigils {
-            lines.push(match self.lang {
-                Locale::Ja | Locale::En => {
-                    format!("{} {}", self.sigil_name(card.sigil_kind), card.sigils)
-                }
-            });
+            lines.push(
+                self.lang
+                    .sigils(self.sigil_name(card.sigil_kind), card.sigils),
+            );
         }
         lines.extend(self.keywords(card.keywords).into_iter().map(str::to_string));
         lines
@@ -218,11 +178,9 @@ impl Labels {
             HandView::FaceUp(card) => {
                 let mut lines = vec![card.name.clone()];
                 if let Some(stats) = card.stats {
-                    lines.push(match self.lang {
-                        Locale::Ja | Locale::En => format!("コスト {}", stats.cost),
-                    });
+                    lines.push(self.lang.cost_line(stats.cost));
                     if stats.is_follower {
-                        lines.push(format!("{}/{}", stats.atk, stats.life));
+                        lines.push(self.lang.stats(stats.atk, stats.life));
                     }
                 }
                 lines
@@ -232,87 +190,63 @@ impl Labels {
 
     /// 場のカードが示すキーワードの札。画面が描く順。
     pub fn keywords(self, keywords: Keywords) -> Vec<&'static str> {
-        match self.lang {
-            Locale::Ja | Locale::En => KEYWORD_LABELS
-                .iter()
-                .filter(|(keyword, _)| keywords.contains(*keyword))
-                .filter_map(|(_, label)| *label)
-                .collect(),
-        }
+        KEYWORD_NAMES
+            .iter()
+            .filter(|(keyword, _)| keywords.contains(*keyword))
+            .filter_map(|(_, name)| self.lang.keyword(*name))
+            .collect()
     }
 
     /// 盤面の操作ボタンのラベル。【モード】では選択肢の文面を使う。
     pub fn button(self, button: Button, mode: Option<&ModePrompt>) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match button {
-                Button::EndTurn => self.end_turn().to_string(),
-                Button::ArmExtraPp => self.arm_extra_pp().to_string(),
-                Button::DisarmExtraPp => self.disarm().to_string(),
-                Button::Mode(index) => mode
+        match button {
+            Button::EndTurn => self.end_turn().to_string(),
+            Button::ArmExtraPp => self.arm_extra_pp().to_string(),
+            Button::DisarmExtraPp => self.disarm().to_string(),
+            Button::Mode(index) => {
+                let text = mode
                     .and_then(|mode| mode.modes.iter().find(|option| option.index == index))
-                    .map_or_else(
-                        || format!("（{}）", index + 1),
-                        |option| format!("（{}）{}", index + 1, option.text),
-                    ),
-                Button::FuseDone => "【融合】の素材を決める".to_string(),
-                Button::Mulligan => "マリガンを決定".to_string(),
-            },
+                    .map(|option| option.text.as_str());
+                self.lang.mode_button(index, text)
+            }
+            Button::FuseDone => self.lang.fuse_done().to_string(),
+            Button::Mulligan => self.lang.mulligan_button().to_string(),
         }
     }
 
     /// 対局の開始画面に表示する、人間が操作する席の名前。
     pub fn humans(self, humans: [bool; 2]) -> &'static str {
-        match humans {
-            [true, true] => "両方",
-            [true, false] => self.seat(Seat::First),
-            [false, true] => self.seat(Seat::Second),
-            [false, false] => "なし",
-        }
+        self.lang.humans(humans)
     }
 
     /// 対局の見出しのプレイヤー。誰が指すかの名前とデッキの名前。
     pub fn player(self, agent: &str, deck: Option<&str>) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match deck {
-                Some(deck) => format!("{agent}（{deck}）"),
-                None => agent.to_string(),
-            },
-        }
+        self.lang.player(agent, deck)
     }
 
     /// 対局の開始画面の席のラベル。
     pub fn seat_deck(self, seat: Seat) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{}のデッキ", self.seat(seat)),
-        }
+        self.lang.seat_deck(self.seat_name(seat))
     }
 
     /// 開始画面の席の欄の名前。
     pub fn your_seat(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "あなたの席",
-        }
+        self.lang.your_seat()
     }
 
     /// 相手の欄の名前。
     pub fn opponent(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "相手",
-        }
+        self.lang.opponent()
     }
 
     /// 開始画面の「相手の着手間隔」。
     pub fn agent_delay(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "相手の着手間隔",
-        }
+        self.lang.agent_delay()
     }
 
     /// 開始画面の「対局を始める」。
     pub fn start_game(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "対局を始める",
-        }
+        self.lang.start_game()
     }
 
     /// 対戦の終了・思考中・操作可能かどうかに応じた状態の文言。
@@ -323,103 +257,62 @@ impl Labels {
         operable: bool,
         read_only: bool,
     ) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                if over {
-                    "対戦終了"
-                } else if read_only {
-                    "記録の再生"
-                } else if thinking {
-                    "相手が考えています…"
-                } else if operable {
-                    "あなたの番です"
-                } else {
-                    "待機中"
-                }
-            }
-        }
+        self.lang.status(thinking, over, operable, read_only)
     }
 
     /// エクストラPPの状態。
     pub fn extra_pp(self, extra: ExtraPp) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => match extra {
-                ExtraPp::None => "なし",
-                ExtraPp::Available => "権利あり",
-                ExtraPp::Armed => "有効化中",
-            },
-        }
+        self.lang.extra_pp(match extra {
+            ExtraPp::None => ExtraPpName::None,
+            ExtraPp::Available => ExtraPpName::Available,
+            ExtraPp::Armed => ExtraPpName::Armed,
+        })
     }
 
     /// ツールチップに表示するカードの基本情報。
     pub fn card_tooltip(self, info: &CardInfo) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                let mut text = format!("{}（コスト{}）", info.name, info.cost);
-                if info.kind == CardKind::Follower {
-                    text.push_str(&format!(" {}/{}", info.atk, info.life));
-                }
-                if !info.tribes.is_empty() {
-                    text.push_str(&format!("\n{}", self.tribes(&info.tribes)));
-                }
-                if !info.text.is_empty() {
-                    text.push_str(&format!("\n{}", info.text));
-                }
-                if let Some(evo) = &info.evo_text {
-                    text.push_str(&format!("\n{}：{evo}", self.evolved_text()));
-                }
-                text
-            }
-        }
+        let stats = (info.kind == CardKind::Follower).then_some((info.atk, info.life));
+        let tribes = (!info.tribes.is_empty()).then(|| self.tribes(&info.tribes));
+        let text = (!info.text.is_empty()).then_some(info.text.as_str());
+        self.lang.card_tooltip(
+            &info.name,
+            info.cost,
+            stats,
+            tribes.as_deref(),
+            text,
+            info.evo_text.as_deref(),
+        )
     }
 
     /// タイプの並び。
     pub fn tribes(self, tribes: &[String]) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => tribes.join("・"),
-        }
+        self.lang.joined_tribes(tribes)
     }
 
     /// 思考の見出し。`agent` は [`Agent`](cardsim_eumenides::Agent) の名前で、分からなければ `None`。`summary` は思考の記録の要約。
     pub fn thought_heading(self, agent: Option<&str>, summary: Option<&str>) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match (agent, summary) {
-                (Some(agent), Some(summary)) => format!("思考の候補（{agent}）{summary}"),
-                (Some(agent), None) => format!("思考の候補（{agent}）"),
-                (None, _) => "思考の候補".to_string(),
-            },
-        }
+        self.lang.thought_heading(agent, summary)
     }
 
     /// 探索の候補の1行。
     pub fn candidate(self, candidate: &ThoughtCandidateView) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                let mut numbers = Vec::new();
-                if let Some(visits) = candidate.visits {
-                    numbers.push(format!("訪問 {visits}"));
-                }
-                if let Some(value) = candidate.value {
-                    numbers.push(format!("値 {value:.3}"));
-                }
-                let mark = if candidate.chosen { "▶ " } else { "" };
-                if numbers.is_empty() {
-                    format!("{mark}{}", candidate.description)
-                } else {
-                    format!("{mark}{}　{}", candidate.description, numbers.join("　"))
-                }
-            }
+        let mut numbers = Vec::new();
+        if let Some(visits) = candidate.visits {
+            numbers.push(self.lang.visits(visits));
         }
+        if let Some(value) = candidate.value {
+            numbers.push(self.lang.value(value));
+        }
+        self.lang
+            .candidate(&candidate.description, candidate.chosen, &numbers)
     }
 
     /// 呼び出し側が渡した順に思考の候補の数値をつなぐ。
     pub fn candidate_numbers(self, numbers: &[String]) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => numbers.join("　"),
-        }
+        self.lang.candidate_numbers(numbers)
     }
 
-    /// ステータスバーの通知。組み立ては言語によらず、言語で分かれるのは下の句の関数だけ。
+    /// ステータスバーの通知。ここの組み立ては言語によらず、言語で分かれる句は `cardsim-locale` が持つ。
     pub fn notice(self, notice: &Notice) -> String {
         match notice {
             Notice::RecordOpened {
@@ -451,7 +344,7 @@ impl Labels {
                     .iter()
                     .map(|rejection| self.deck_rejection(rejection))
                     .collect();
-                self.setup_failed(&self.joined_sentences(&found))
+                self.lang.deck_rejected(&found)
             }
             Notice::SetupFailed { error } => self.setup_failed(error),
             Notice::About { version } => self.about(version),
@@ -463,345 +356,225 @@ impl Labels {
     }
 
     fn record_saved(self, id: RecordId) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("記録を保存した（ID {id}）"),
-        }
+        self.lang.record_saved(&id.to_string())
     }
 
     fn record_save_failed(self, error: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("記録を保存できない：{error}"),
-        }
+        self.lang.record_save_failed(error)
     }
 
     fn no_decks(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "デッキを2つ選ぶ".to_string(),
-        }
+        self.lang.no_decks()
     }
 
     fn settings_save_failed(self, error: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("設定を保存できない：{error}"),
-        }
+        self.lang.settings_save_failed(error)
     }
 
     /// 記録を開いた・再開した通知に、注釈の食い違いの数と読んだ所を添える。
     fn record_notice(self, head: &str, annotations: usize, source: &str) -> String {
-        let differs = (annotations > 0).then(|| self.annotations_differ(annotations));
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{head}{}（{source}）", differs.unwrap_or_default()),
-        }
+        let differs = (annotations > 0).then(|| self.lang.annotations_differ(annotations));
+        self.lang.record_notice(head, differs.as_deref(), source)
     }
 
     fn record_opened(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "記録を開いた".to_string(),
-        }
+        self.lang.record_opened()
     }
 
     fn record_resumed(self, step: usize) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("記録の{step}手目から再開した"),
-        }
+        self.lang.record_resumed(step)
     }
 
     /// 新しい乱数で続けた通知。
     fn reseeded(self, step: usize) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{step}手目の盤面から新しい乱数で続けた"),
-        }
-    }
-
-    fn annotations_differ(self, count: usize) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("（注釈が目録と違う所が{count}か所）"),
-        }
+        self.lang.reseeded(step)
     }
 
     fn setup_failed(self, reason: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("対局を始められない：{reason}"),
-        }
+        self.lang.setup_failed(reason)
     }
 
     fn deck_rejection(self, rejection: &DeckRejection) -> String {
         let problem = self.deck_problem(&rejection.problem, rejection.card_name.as_deref());
-        match self.lang {
-            Locale::Ja | Locale::En => format!("デッキ「{}」の{problem}", rejection.deck),
-        }
-    }
-
-    /// 文をつなぐ（日本語は句点で区切る）。
-    fn joined_sentences(self, sentences: &[String]) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => sentences.join("。"),
-        }
+        self.lang.deck_rejection(&rejection.deck, &problem)
     }
 
     /// デッキが使えない理由 [rule:deck.size] [rule:deck.rotation] [rule:deck.unlimited] [rule:deck.infinity]。
     /// `card_name` は同名の枚数の問題のカード名（目録から引いたもの）。
     pub fn deck_problem(self, problem: &DeckProblem, card_name: Option<&str>) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match problem {
-                DeckProblem::Size { cards } => format!("枚数が{cards}枚（40枚）"),
-                DeckProblem::TooManyCopies { count, limit, .. } => {
-                    let name = card_name.map_or("?", |name| name);
-                    if *limit == 0 {
-                        format!("『{name}』は禁止されている（{count}枚）")
-                    } else {
-                        format!("『{name}』が{count}枚（{limit}枚まで）")
-                    }
+        match problem {
+            DeckProblem::Incomplete { cards } => self.lang.deck_incomplete(*cards),
+            DeckProblem::TooManyCards { cards } => self.lang.deck_size(*cards),
+            DeckProblem::TooManyCopies { count, limit, .. } => {
+                if *limit == 0 {
+                    self.lang.card_banned(card_name, *count)
+                } else {
+                    self.lang.card_copies(card_name, *count, *limit)
                 }
-                DeckProblem::WrongClass { class, cards } => {
-                    let ids: Vec<String> =
-                        cards.iter().map(std::string::ToString::to_string).collect();
-                    format!(
-                        "デッキのクラス（{}）でないカードがある（{}）",
-                        self.class_name(*class),
-                        ids.join("、")
-                    )
-                }
-                DeckProblem::Unavailable { cards } => {
-                    let ids: Vec<String> =
-                        cards.iter().map(std::string::ToString::to_string).collect();
-                    format!("この形式で使えないカードがある（{}）", ids.join("、"))
-                }
-                DeckProblem::UnknownLimits { serial, newest } => format!(
-                    "禁止・制限の一覧の連番{serial}がこのビルドの一覧より新しい（最新は{newest}）"
-                ),
-            },
+            }
+            DeckProblem::WrongClass { class, cards } => {
+                let ids: Vec<String> = cards.iter().map(std::string::ToString::to_string).collect();
+                self.lang.wrong_class(self.class_name(*class), &ids)
+            }
+            DeckProblem::Unavailable { cards } => {
+                let ids: Vec<String> = cards.iter().map(std::string::ToString::to_string).collect();
+                self.lang.unavailable_cards(&ids)
+            }
+            DeckProblem::UnknownLimits { serial, newest } => {
+                self.lang.unknown_limits(serial.serial, newest.serial)
+            }
         }
     }
 
     /// クラスの名前（画面の文に使う。コードの識別子は英語版の語）。
     pub fn class_name(self, class: Class) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => match class {
-                Class::Neutral => "ニュートラル",
-                Class::Forest => "エルフ",
-                Class::Sword => "ロイヤル",
-                Class::Rune => "ウィッチ",
-                Class::Dragon => "ドラゴン",
-                Class::Abyss => "ナイトメア",
-                Class::Haven => "ビショップ",
-                Class::Portal => "ネメシス",
-            },
-        }
+        self.lang.class_name(match class {
+            Class::Neutral => ClassName::Neutral,
+            Class::Forest => ClassName::Forest,
+            Class::Sword => ClassName::Sword,
+            Class::Rune => ClassName::Rune,
+            Class::Dragon => ClassName::Dragon,
+            Class::Abyss => ClassName::Abyss,
+            Class::Haven => ClassName::Haven,
+            Class::Portal => ClassName::Portal,
+        })
     }
 
     /// 記録の再生で見つかった不一致の説明。
     pub fn record_problem(self, problem: &RecordProblem) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => match problem {
-                RecordProblem::StartDiffers => {
-                    "記録の開始時の盤面がこのビルドと違う（カードデータかコードの版が違う）"
-                        .to_string()
-                }
-                RecordProblem::ValueDiffers { step, steps } => {
-                    format!(
-                        "{step}手目の値の行がここでは合わないため、そこで再生を止めた（記録は{steps}手）"
-                    )
-                }
-                RecordProblem::Illegal { step, steps } => {
-                    format!(
-                        "{step}手目の行動がここでは合法でないため、そこで再生を止めた（記録は{steps}手）"
-                    )
-                }
-                RecordProblem::CardDiffers { step } => {
-                    format!("{step}手目のカードが記録と違う（記録のカードIDが違う）")
-                }
-                RecordProblem::HashDiffers { step } => {
-                    format!(
-                        "{step}手目の盤面のハッシュが記録と違う（カードデータやシムの版の違い、記録の手直しなどで起きる。記録を今のシムで流し直せるなら --rehash-record で書き直せる）"
-                    )
-                }
-                RecordProblem::MarkDiffers { step } => {
-                    format!("{step}手目の席の印が記録と違う（印の席がその手を判断していない）")
-                }
-                RecordProblem::ResultDiffers => "再生した結果が記録の見出しと違う".to_string(),
-            },
+        match problem {
+            RecordProblem::StartDiffers => self.lang.record_start_differs(),
+            RecordProblem::ValueDiffers { step, steps } => {
+                self.lang.record_value_differs(*step, *steps)
+            }
+            RecordProblem::Illegal { step, steps } => self.lang.record_illegal(*step, *steps),
+            RecordProblem::CardDiffers { step } => self.lang.record_card_differs(*step),
+            RecordProblem::HashDiffers { step } => self.lang.record_hash_differs(*step),
+            RecordProblem::MarkDiffers { step } => self.lang.record_mark_differs(*step),
+            RecordProblem::ResultDiffers => self.lang.record_result_differs(),
         }
     }
 
     /// 開始画面の seed の欄。
     pub fn seed(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "seed",
-        }
+        self.lang.seed()
     }
 
     /// ステータスバーの seed。
     pub fn seed_value(self, seed: u64) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("seed {seed}"),
-        }
+        self.lang.seed_value(seed)
     }
 
     /// 相手の着手間隔の選択肢（ミリ秒）。
     pub fn delay_ms(self, ms: u64) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{ms} ms"),
-        }
+        self.lang.delay_ms(ms)
     }
 
     /// 履歴の一覧のターンの印。
     pub fn turn_tag(self, turn: u32) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("T{turn}"),
-        }
+        self.lang.turn_tag(turn)
     }
 
     /// メニューの見出しとアクセスキー。
     pub fn menu_title(self, name: &str, key: char) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}({key})"),
-        }
+        self.lang.menu_title(name, key)
     }
 
     // --- 対戦画面 ---
 
     /// メニューバーの見出しとAltキーで使うアクセスキー。
     pub fn menus(self) -> [(&'static str, char); 4] {
-        match self.lang {
-            Locale::Ja | Locale::En => [
-                ("ファイル", 'F'),
-                ("対局", 'G'),
-                ("表示", 'V'),
-                ("ヘルプ", 'H'),
-            ],
-        }
+        self.lang.menus()
     }
 
     /// 左のタブの見出し（`ids::play_tab` の番号の順）。欄が狭いので2行。
     pub fn tabs(self) -> [&'static str; 4] {
-        match self.lang {
-            Locale::Ja | Locale::En => [
-                "自分の\nプレイ",
-                "自分の\n墓場",
-                "相手の\nプレイ",
-                "相手の\n墓場",
-            ],
-        }
+        self.lang.tabs()
     }
 
     /// メニューの「新しい対局」。
     pub fn menu_new_game(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "新しい対局(N)".to_string(),
-        }
+        self.lang.menu_new_game()
     }
 
     /// メニューの「記録を保存」。
     pub fn menu_save_record(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "記録を保存(S)".to_string(),
-        }
+        self.lang.menu_save_record()
     }
 
     /// メニューの「終了」。
     pub fn menu_quit(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "終了(X)".to_string(),
-        }
+        self.lang.menu_quit()
     }
 
     /// メニューの「ターン終了」。
     pub fn menu_end_turn(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "ターン終了(E)".to_string(),
-        }
+        self.lang.menu_end_turn()
     }
 
     /// メニューの「選択を解除」。
     pub fn menu_cancel_selection(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "選択を解除(C)".to_string(),
-        }
+        self.lang.menu_cancel_selection()
     }
 
     /// メニューの「この盤面から続ける」。
     pub fn menu_resume_from_here(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "この盤面から続ける".to_string(),
-        }
+        self.lang.menu_resume_from_here()
     }
 
     /// メニューの「非公開情報を表示」。
     pub fn menu_show_hidden(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "非公開情報を表示(H)".to_string(),
-        }
+        self.lang.menu_show_hidden()
     }
 
     /// メニューの「バージョン情報」。
     pub fn menu_about(self) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => "バージョン情報(A)".to_string(),
-        }
+        self.lang.menu_about()
     }
 
     /// テーマの項目の「明」。
     pub fn theme_light(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "明",
-        }
+        self.lang.theme_light()
     }
 
     /// テーマの項目の「暗」。
     pub fn theme_dark(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "暗",
-        }
+        self.lang.theme_dark()
     }
 
     /// バージョン情報の通知。
     pub fn about(self, version: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("cardsim 対戦 {version}"),
-        }
+        self.lang.about(version)
     }
 
     /// 対戦画面の題名。
     pub fn play_title(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "cardsim 対戦",
-        }
+        self.lang.play_title()
     }
 
     /// 記録から再開する対戦画面の題名。
     pub fn play_window_title(self, record: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{} — {record}", self.play_title()),
-        }
+        self.lang.play_window_title(record)
     }
 
     /// 記録を開いた画面の題名。
     pub fn replay_title(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "cardsim 再生",
-        }
+        self.lang.replay_title()
     }
 
     /// 記録を開いた画面の題名（開いた記録の名前つき）。
     pub fn replay_window_title(self, record: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{} — {record}", self.replay_title()),
-        }
+        self.lang.replay_window_title(record)
     }
 
     /// ツールバーのボタンの説明。
     pub fn new_game(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "新しい対局",
-        }
+        self.lang.new_game()
     }
 
     /// ツールバーの「記録を保存」。
     pub fn save_record(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "記録を保存",
-        }
+        self.lang.save_record()
     }
 
     /// 「ターン終了」。
@@ -811,294 +584,184 @@ impl Labels {
 
     /// 「非公開情報を表示」。
     pub fn show_hidden(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "非公開情報を表示",
-        }
+        self.lang.show_hidden()
     }
 
     /// 「非公開情報を隠す」。
     pub fn hide_hidden(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "非公開情報を隠す",
-        }
+        self.lang.hide_hidden()
     }
 
     /// ステータスバーの、記録の両方のプレイヤー。`players` は先攻、後攻の順。
     pub fn record_players(self, players: &[String; 2]) -> String {
-        format!(
-            "{}：{}　{}：{}",
-            self.seat(Seat::First),
-            players[0],
-            self.seat(Seat::Second),
-            players[1]
-        )
+        self.lang.record_players(players)
     }
 
     /// ステータスバーの相手のCPU。
     pub fn opponent_agent(self, agent: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("相手：{agent}"),
-        }
+        self.lang.opponent_agent(agent)
     }
 
     /// ステータスバーの手数。
     pub fn step_number(self, step: usize) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("手 {step}"),
-        }
+        self.lang.step_number(step)
     }
 
     /// ステータスバーの非公開情報の状態。
     pub fn hidden_state(self, shown: bool) -> &'static str {
-        match (self.lang, shown) {
-            (Locale::Ja | Locale::En, true) => "非公開情報：表示",
-            (Locale::Ja | Locale::En, false) => "非公開情報：隠す",
-        }
+        self.lang.hidden_state(shown)
     }
 
     /// リーダーの欄の見出し。
     pub fn leader_title(self, own: bool) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                if own {
-                    "自分のリーダー".to_string()
-                } else {
-                    "相手のリーダー".to_string()
-                }
-            }
-        }
+        self.lang.leader_title(own)
     }
 
     /// 手札の欄の見出し。
     pub fn hand(self, own: bool) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                if own {
-                    "手札"
-                } else {
-                    "相手の手札"
-                }
-            }
-        }
+        self.lang.hand(own)
     }
 
     /// マリガンで戻す印。
     pub fn swap(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "交換",
-        }
+        self.lang.swap()
     }
 
     /// プレイヤーの表の行の名前。
     pub fn stat(self, row: StatRow) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => match row {
-                StatRow::Pp => "PP",
-                StatRow::Ep => "EP",
-                StatRow::Sep => "SEP",
-                StatRow::Deck => "デッキ",
-                StatRow::Hand => "手札",
-                StatRow::Cemetery => "墓場",
-                StatRow::Combo => "コンボ",
-                StatRow::ExtraPp => "エクストラPP",
-                StatRow::Life => "体力",
-            },
-        }
+        self.lang.stat(row)
     }
 
     /// プレイヤーの表の見出し。
     pub fn table_head(self, own: bool) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                if own {
-                    "あなた"
-                } else {
-                    "相手"
-                }
-            }
-        }
+        self.lang.table_head(own)
     }
 
     /// 一覧が空のときの文。
     pub fn no_cards(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "まだありません。",
-        }
+        self.lang.no_cards()
     }
 
     /// プレイヤーの表の見出し。
     pub fn players_heading(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "プレイヤー",
-        }
+        self.lang.players_heading()
     }
 
     /// カード情報の欄の見出し。
     pub fn card_info_heading(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "カード情報",
-        }
+        self.lang.card_info_heading()
     }
 
     /// カード情報の欄が空のときの文。
     pub fn card_info_empty(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "カードをクリックすると詳細表示",
+        self.lang.card_info_empty()
+    }
+
+    /// カードの種類を locale の語に写す。
+    fn card_kind_name(self, kind: CardKind) -> CardKindName {
+        match kind {
+            CardKind::Follower => CardKindName::Follower,
+            CardKind::Spell => CardKindName::Spell,
+            CardKind::Amulet => CardKindName::Amulet,
+            CardKind::Crest => CardKindName::Crest,
         }
     }
 
     /// カードの種類。
     pub fn card_kind(self, kind: CardKind) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => match kind {
-                CardKind::Follower => "フォロワー",
-                CardKind::Spell => "スペル",
-                CardKind::Amulet => "アミュレット",
-                CardKind::Crest => "クレスト",
-            },
-        }
+        self.lang.card_kind(self.card_kind_name(kind))
     }
 
     /// アミュレットの数の段に出す「カウントダウン」。
     pub fn countdown(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "カウントダウン",
-        }
+        self.lang.countdown()
     }
 
     /// カード情報の「種類とコスト」の行。
     pub fn card_kind_cost(self, kind: CardKind, cost: u8) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{}　コスト {cost}", self.card_kind(kind)),
-        }
+        self.lang.card_kind_cost(self.card_kind_name(kind), cost)
     }
 
     /// カード情報の攻撃力と体力（進化後の値つき）。
     pub fn stats_evolved(self, atk: i32, life: i32) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!(
-                "{atk} / {life}（{} {} / {}）",
-                self.evolved_text(),
-                atk + 2,
-                life + 2
-            ),
-        }
+        self.lang.stats_evolved(atk, life, atk + 2, life + 2)
     }
 
     /// 「進化後」。
     pub fn evolved_text(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "進化後",
-        }
+        self.lang.evolved_text()
     }
 
     /// 思考の記録が無いときの文。
     pub fn no_thought(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "この手には思考の記録がありません。",
-        }
+        self.lang.no_thought()
     }
 
     /// 読み筋の欄の見出し。
     pub fn reading_heading(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "読み筋",
-        }
+        self.lang.reading_heading()
     }
 
     /// 読み筋の欄が空のときの文。
     pub fn reading_empty(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                "読み筋はまだ記録されていません。候補ごとの先の手の並びを、ここに出します。"
-            }
-        }
+        self.lang.reading_empty()
     }
 
     /// 【モード】を選ぶときの見出し。
     pub fn mode_prompt(self, card: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{card}：【モード】を選ぶ"),
-        }
+        self.lang.mode_prompt(card)
     }
 
     /// マリガンの案内。
     pub fn mulligan_prompt(self, seat: Seat) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                format!(
-                    "マリガン（{}）：戻すカードをクリックして選ぶ",
-                    self.seat(seat)
-                )
-            }
-        }
+        self.lang.mulligan_prompt(self.seat_name(seat))
     }
 
     /// 指せる手の見出し（数つき）。
     pub fn playable(self, count: usize) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("指せる手（{count}）"),
-        }
+        self.lang.playable(count)
     }
 
     /// 選んだカードの行動の見出し。
     pub fn selected_actions(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                "選んだカードの行動（強調された対象をクリックしても指せます）"
-            }
-        }
+        self.lang.selected_actions()
     }
 
     /// 対戦ログの欄の見出し。
     pub fn battle_log(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "対戦ログ",
-        }
+        self.lang.battle_log()
     }
 
     /// 手の位置（表示中の手 / 手数）。`total` は開始時の盤面を含まない手数。
     pub fn position(self, current: usize, total: usize) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{current} / {total}手"),
-        }
+        self.lang.position(current, total)
     }
 
     /// 再生の操作の説明。
     pub fn replay_first(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "最初の盤面（Home）",
-        }
+        self.lang.replay_first()
     }
 
     /// 再生の操作の説明。
     pub fn replay_previous(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "1手戻る（←）",
-        }
+        self.lang.replay_previous()
     }
 
     /// 再生の操作の説明。
     pub fn replay_next(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "1手進む（→）",
-        }
+        self.lang.replay_next()
     }
 
     /// 再生の操作の説明。
     pub fn replay_last(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "最後の盤面（End）",
-        }
+        self.lang.replay_last()
     }
 
     // --- 行動の説明 ---
 
     /// 行を1つの文にまとめる（観測の名前と値に使う）。
     pub fn summary(self, lines: &[String]) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => lines.join(" / "),
-        }
+        self.lang.summary(lines)
     }
 
     /// 攻撃の行き先の「リーダー」。
@@ -1113,242 +776,189 @@ impl Labels {
 
     /// 対局の開始の手。
     pub fn battle_start(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "対戦開始",
-        }
+        self.lang.battle_start()
     }
 
     /// エクストラPPの有効化の解除（行動ではない）。
     pub fn disarm(self) -> &'static str {
-        match self.lang {
-            Locale::Ja | Locale::En => "エクストラPPの有効化を解除",
-        }
+        self.lang.disarm()
     }
 
     // --- 経過の説明 ---
 
     /// 席の印を頭に付けた経過の文。
     pub fn moment_line(self, seat: Seat, description: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("[{}] {description}", self.seat(seat)),
-        }
+        self.lang.moment_line(self.seat_name(seat), description)
     }
 
     /// ターンの開始。
     pub fn moment_turn_started(self, seat: Seat) -> String {
-        self.moment_line(seat, "ターン開始")
+        self.moment_line(seat, self.lang.turn_started())
     }
 
     /// ターンの終了。
     pub fn moment_turn_ended(self, seat: Seat) -> String {
-        self.moment_line(seat, "ターンを終えた")
+        self.moment_line(seat, self.lang.turn_ended())
     }
 
     /// 能力が働いた（カード名つき）。
     pub fn moment_ability(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &format!("{name}の能力が働いた"))
+        self.moment_line(seat, &self.lang.ability_text(name))
     }
 
     /// カードをプレイした。行動の行（`プレイ: 名前`）と重ならないよう、文で言う。
     pub fn moment_play(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &format!("{name}をプレイした"))
+        self.moment_line(seat, &self.lang.play_text(name))
     }
 
     /// 攻撃（起点と行き先つき）。行動の行と重ならないよう、文で言う。
     pub fn moment_attack(self, attacker: &str, target: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{attacker}が{target}を攻撃した"),
-        }
+        self.lang.attack_text(attacker, target)
     }
 
     /// 場のユニットへのダメージ。
     pub fn moment_damage(self, name: &str, amount: i32) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}に{amount}ダメージ"),
-        }
+        self.lang.damage_text(name, amount)
     }
 
     /// リーダーへのダメージ。
     pub fn moment_leader_damage(self, seat: Seat, amount: i32) -> String {
-        self.moment_line(seat, &format!("リーダーに{amount}ダメージ"))
+        self.moment_line(seat, &self.lang.leader_damage_text(amount))
     }
 
     /// リーダーの回復。
     pub fn moment_leader_heal(self, seat: Seat, amount: i32) -> String {
-        self.moment_line(seat, &format!("リーダーが{amount}回復"))
+        self.moment_line(seat, &self.lang.leader_heal_text(amount))
     }
 
     /// リーダーの体力を直接変えた後の値。
     pub fn moment_leader_life(self, seat: Seat, life: i32) -> String {
-        self.moment_line(seat, &format!("リーダーの体力が{life}になった"))
+        self.moment_line(seat, &self.lang.leader_life_text(life))
     }
 
     /// 破壊された。
     pub fn moment_destroyed(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}が破壊された"),
-        }
+        self.lang.destroyed_text(name)
     }
 
     /// 消滅した。
     pub fn moment_banished(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}が消滅した"),
-        }
+        self.lang.banished_text(name)
     }
 
     /// 手札に戻った。
     pub fn moment_returned(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}が手札に戻った"),
-        }
+        self.lang.returned_text(name)
     }
 
     /// 手札の上限のために場から墓場へ行った（破壊ではない）。
     pub fn moment_sent_to_cemetery(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}が手札の上限のため墓場へ行った"),
-        }
+        self.lang.sent_to_cemetery_text(name)
     }
 
     /// 場に出た。
     pub fn moment_entered(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &format!("{name}が場に出た"))
+        self.moment_line(seat, &self.lang.entered_text(name))
     }
 
     /// 変身した（変身後のカード名）。
     pub fn moment_transformed(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}に変身した"),
-        }
+        self.lang.transformed_text(name)
     }
 
     /// 進化した。
     pub fn moment_evolved(self, name: &str, super_evolve: bool) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => {
-                if super_evolve {
-                    format!("{name}が超進化した")
-                } else {
-                    format!("{name}が進化した")
-                }
-            }
+        if super_evolve {
+            self.lang.super_evolved_moment(name)
+        } else {
+            self.lang.evolved_moment(name)
         }
     }
 
     /// 場のユニットのステータスが変わった。
     pub fn moment_stats(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}のステータスが変わった"),
-        }
+        self.lang.stats_changed_text(name)
     }
 
     /// 場のユニットのキーワードが変わった。
     pub fn moment_keywords(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}のキーワードが変わった"),
-        }
+        self.lang.keywords_changed_text(name)
     }
 
     /// カウントダウンが変わった。
     pub fn moment_countdown(self, name: &str) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}のカウントダウンが変わった"),
-        }
+        self.lang.countdown_changed_text(name)
     }
 
     /// 印の数が変わった。
     pub fn moment_sigils(self, name: &str, kind: Option<SigilKind>) -> String {
-        match self.lang {
-            Locale::Ja | Locale::En => format!("{name}の{}が変わった", self.sigil_name(kind)),
-        }
+        self.lang.sigils_changed_text(name, self.sigil_name(kind))
     }
 
     /// クレストを得た。
     pub fn moment_crest_gained(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &format!("{name}を得た"))
+        self.moment_line(seat, &self.lang.crest_gained_text(name))
     }
 
     /// クレストを失った。
     pub fn moment_crest_lost(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &format!("{name}を失った"))
+        self.moment_line(seat, &self.lang.crest_lost_text(name))
     }
 
     /// 信仰値が変わった。`name` は信仰を持つカード、`value` は変わった後の値。
     pub fn moment_faith_changed(self, seat: Seat, name: &str, value: u32) -> String {
-        self.moment_line(seat, &format!("{name}の信仰値が{value}になった"))
+        self.moment_line(seat, &self.lang.faith_changed_text(name, value))
     }
 
     /// 引いた（種類を伏せるときは `None`）。
     pub fn moment_draw(self, seat: Seat, name: Option<&str>) -> String {
-        let text = match name {
-            Some(name) => format!("1枚引いた: {name}"),
-            None => "1枚引いた".to_string(),
-        };
-        self.moment_line(seat, &text)
+        self.moment_line(seat, &self.lang.draw_text(name))
     }
 
     /// 手札に加わった（種類を伏せるときは `None`）。
     pub fn moment_add_to_hand(self, seat: Seat, name: Option<&str>) -> String {
-        let text = match name {
-            Some(name) => format!("手札に加えた: {name}"),
-            None => "手札に1枚加えた".to_string(),
-        };
-        self.moment_line(seat, &text)
+        self.moment_line(seat, &self.lang.add_to_hand_text(name))
     }
 
     /// あふれて燃えた（種類を伏せるときは `None`）。
     pub fn moment_burned(self, seat: Seat, name: Option<&str>) -> String {
-        let text = match name {
-            Some(name) => format!("1枚燃えた: {name}"),
-            None => "1枚燃えた".to_string(),
-        };
-        self.moment_line(seat, &text)
+        self.moment_line(seat, &self.lang.burned_text(name))
     }
 
     /// 捨てた。どのカードかが見えないときは枚数だけ。
     pub fn moment_discarded(self, seat: Seat, name: Option<&str>) -> String {
-        let text = match name {
-            Some(name) => format!("捨てた: {name}"),
-            None => "手札のカードを1枚捨てた".to_string(),
-        };
-        self.moment_line(seat, &text)
+        self.moment_line(seat, &self.lang.discarded_text(name))
     }
 
     /// プレイしたスペルのカードが解決後に墓場へ行った。
     pub fn moment_put_in_cemetery(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &format!("{name}が墓場へ行った"))
+        self.moment_line(seat, &self.lang.put_in_cemetery_text(name))
     }
 
     /// 墓場の数が変わった（カードを送った分を除く増減）。
     pub fn moment_cemetery_changed(self, seat: Seat, amount: i32) -> String {
-        let text = if amount >= 0 {
-            format!("墓場が{amount}枚増えた")
-        } else {
-            format!("墓場を{}枚使った", -amount)
-        };
-        self.moment_line(seat, &text)
+        self.moment_line(seat, &self.lang.cemetery_changed_text(amount))
     }
 
     /// 手札のカードが消滅した（どのカードかは分からない）。
     pub fn moment_banished_from_hand(self, seat: Seat, count: usize) -> String {
-        self.moment_line(seat, &format!("手札のカードが{count}枚消滅した"))
+        self.moment_line(seat, &self.lang.banished_from_hand_text(count))
     }
 
-    /// 手札が1枚ずつに出来事の無い移動で減った。
+    /// 1枚ごとの出来事が無い移動で手札が減った。
     pub fn moment_hand_reduced(self, seat: Seat, count: usize) -> String {
-        self.moment_line(seat, &format!("手札が{count}枚減った"))
+        self.moment_line(seat, &self.lang.hand_reduced_text(count))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{KEYWORD_LABELS, Keywords};
+    use super::{KEYWORD_NAMES, Keywords};
 
-    /// 札の表が `Keywords::ALL` の各キーワードを1回ずつ、ビットの順に持つ。
+    /// 表が `Keywords::ALL` の各キーワードを1回ずつ、ビットの順に持つ。
     #[test]
     fn every_keyword_has_its_label_in_bit_order() {
-        for (index, (keyword, _)) in KEYWORD_LABELS.iter().enumerate() {
+        for (index, (keyword, _)) in KEYWORD_NAMES.iter().enumerate() {
             assert_eq!(*keyword, Keywords::ALL[index], "the label at {index}");
         }
     }

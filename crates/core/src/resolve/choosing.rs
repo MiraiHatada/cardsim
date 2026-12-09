@@ -515,7 +515,7 @@ impl Game {
     }
 
     /// 枠 `index` で選んだ手札のカードを `Pick` として積む。
-    /// `from` は実際の候補と同じ集合になるよう、能力の発生源と、同じ枠で既に選んだ個体を除く [arch:trace.selector]。
+    /// `from` は実際の候補と同じ集合になるよう、能力の発生源と、同じ枠で既に選んだ個体を除く。
     fn trace_choice(
         &mut self,
         db: &CardDb,
@@ -607,7 +607,7 @@ impl Game {
     /// テストは `Game::legal_actions` に存在しない【融合】の順番をたどる（選ぶ順番は正規化してある）。
     ///
     /// 隠れた領域のカードを選ぶ枠では、選んだ時点で `Pick` を積む。
-    /// `from` は実際の候補と同じ集合になるよう、能力の発生源と、同じ枠で既に選んだ個体を除く [arch:trace.selector]。
+    /// `from` は実際の候補と同じ集合になるよう、能力の発生源と、同じ枠で既に選んだ個体を除く。
     pub(super) fn record_pick(&mut self, db: &CardDb, seat: Seat, pick: Pick) {
         let id = match pick {
             Pick::Enemy(i) => Some(self.player(seat.other()).board[i].id),
@@ -670,7 +670,7 @@ impl Game {
             slots,
             fuse_group,
         } = self.pending.take().expect("pending activation");
-        // 選んだ手札のカードのまとまり（枠ごと。`Pick` は選んだ時点で積んである）。後の段の操作はそのまとまりを当て先にする [arch:trace.selector]。
+        // 選んだ手札のカードのまとまり（枠ごと。`Pick` は選んだ時点で積んである）。後の段の操作はそのまとまりを当て先にする。
         let slot_groups: Vec<Option<GroupRef>> = slots.iter().map(|slot| slot.group).collect();
         // 同じ働かせ方の後の能力の「それ」：前の枠が選んだカード。
         // どの能力も解決する前に取り出しておく（【超進化時】が働く前に【進化時】が選んだフォロワーを消滅させることがある）。
@@ -1091,6 +1091,7 @@ impl Game {
                 },
             );
         }
+        // スペルをプレイしたときの能力の後に積む [rule:play.spell-played-before-enhance]。
         for (id, crest) in enhanced_watchers {
             if self
                 .player(seat)

@@ -1,11 +1,11 @@
-//! 1手の中の経過 [arch:moments.definition]。
+//! 1手の中の経過。
 
 use crate::common::*;
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::moments::Moment;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, Class, Effect, Event, Game, InstanceId,
-    Keywords, Phase, RandomValue, Rng, Seat, Target, Tribes, Trigger, Value, ViewEvent,
+    Ability, Action, CardDb, CardDef, CardId, CardKind, Class, Effect, EnterSource, Event, Game,
+    InstanceId, Keywords, Phase, RandomValue, Rng, Seat, Target, Tribes, Trigger, Value, ViewEvent,
 };
 
 /// 能力を持つカードを足したデータベース。ダメージ・ドロー・破壊・カウントダウンが経過に出る。
@@ -182,7 +182,53 @@ fn a_step_returns_the_events_inside_it() {
     );
 }
 
-/// 値で流す指し手でも、乱数で流した同じ指し手と同じ経過を返す。経過の記録は複製で写らないので、試す盤面へ移して戻す必要がある [arch:moments.off]。
+/// 引いたカードの種類を知る者は、隠れた領域の記録の同じ出来事（引いた `Enter`）と同じ。
+#[test]
+fn a_drawn_kind_has_the_same_knowers_as_the_trace() {
+    let db = moments_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 3);
+    let start = game.trace().expect("the game is sealed").len();
+    let moments = game
+        .step_recording(&db, Action::EndTurn)
+        .expect("EndTurn is legal");
+    let drawn = moments
+        .iter()
+        .find(|m| {
+            matches!(
+                m.event,
+                ViewEvent::Drawn {
+                    seat: Seat::Second,
+                    ..
+                }
+            )
+        })
+        .expect("the second player draws at the start of its turn");
+    let ViewEvent::Drawn { card, .. } = drawn.event else {
+        unreachable!("the moment is the draw found above");
+    };
+    let entered = game
+        .trace()
+        .expect("the game is sealed")
+        .events()
+        .skip(start)
+        .find_map(|event| match event {
+            Event::Enter {
+                source: EnterSource::Drawn { .. },
+                cards,
+                ..
+            } => Some(cards),
+            _ => None,
+        })
+        .expect("the draw enters the hand");
+    assert_eq!(
+        card.known_to, entered.known_to,
+        "the kind and the instance are known to the same player"
+    );
+    assert!(card.known_to.contains(Seat::Second));
+    assert!(!card.known_to.contains(Seat::First));
+}
+
+/// 値で流す指し手でも、乱数で流した同じ指し手と同じ経過を返す。経過の記録は複製で写らないので、試す盤面へ移して戻す必要がある。
 #[test]
 fn a_given_value_step_returns_the_same_events_as_the_random_step() {
     let db = moments_db();
@@ -280,7 +326,57 @@ fn a_leader_damage_moment_has_the_board_just_after_it() {
     assert_eq!(attacked.game.player(Seat::First).board[0].attacks, 1);
 }
 
-/// 引いたときに働く能力の経過は、まとまりの記録を持たない盤面（封をしていない）でも持ち主だけが知る [rule:visible.hand-events] [arch:moments.private]。
+/// 場のユニットへのダメージの `Moment` の盤面は、その量だけ体力が減っている。
+#[test]
+fn a_unit_damage_moment_has_the_board_just_after_it() {
+    let db = db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 6);
+    let turn = game.turn;
+    player_mut(&mut game, Seat::First).board.push(make_unit(
+        102,
+        4,
+        CardKind::Follower,
+        2,
+        1,
+        Keywords::STORM,
+        turn,
+    ));
+    let defender = make_unit(103, 2, CardKind::Follower, 1, 5, Keywords::NONE, 0);
+    let defender_id = defender.id;
+    player_mut(&mut game, Seat::Second).board.push(defender);
+    let moments = game
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .expect("the storm follower attacks the follower");
+    let damaged = moments
+        .iter()
+        .find(|moment| {
+            matches!(
+                moment.event,
+                ViewEvent::UnitDamaged { unit, .. } if unit == defender_id
+            )
+        })
+        .expect("the defender is damaged");
+    let ViewEvent::UnitDamaged { amount, .. } = damaged.event else {
+        unreachable!("the moment is the unit damage found above");
+    };
+    assert!(amount > 0);
+    let hit = damaged
+        .game
+        .player(Seat::Second)
+        .board
+        .iter()
+        .find(|unit| unit.id == defender_id)
+        .expect("the defender is still on the board");
+    assert_eq!(hit.life, 5 - amount);
+}
+
+/// 引いたときに働く能力の経過は、まとまりの記録を持たない盤面（封をしていない）でも持ち主だけが知る [rule:visible.hand-events]。
 /// 能力の働き方だけで決める。
 #[test]
 fn a_drawn_trigger_stays_private_without_the_trace() {
@@ -334,15 +430,17 @@ fn a_drawn_trigger_stays_private_without_the_trace() {
     assert!(with_trace.contains(Seat::Second) && !with_trace.contains(Seat::First));
 }
 
-/// ターンが始まった盤面では、前のターンに使った攻撃の回数が戻っている。
+/// ターンが始まった盤面では、前のターンに使った攻撃の回数と資源（PP）が戻っている。
+/// 戻ったことは別の出来事にせず、`TurnStarted` の盤面が持つ。
 #[test]
-fn the_turn_start_moment_has_the_attacks_restored() {
+fn the_turn_start_moment_has_the_resources_restored() {
     let db = db();
     let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 7);
     let mut unit = make_unit(700, 1, CardKind::Follower, 1, 1, Keywords::NONE, 0);
     unit.attacks = 1;
     assert!(unit.out_of_attacks(), "the unit has used its attack");
     player_mut(&mut game, Seat::Second).board.push(unit);
+    let max_pp_before = game.player(Seat::Second).max_pp;
     let moments = game
         .step_recording(&db, Action::EndTurn)
         .expect("the turn ends");
@@ -350,7 +448,17 @@ fn the_turn_start_moment_has_the_attacks_restored() {
         .iter()
         .find(|m| matches!(m.event, ViewEvent::TurnStarted { seat: Seat::Second }))
         .expect("the turn starts");
-    assert!(!started.game.player(Seat::Second).board[0].out_of_attacks());
+    let started_me = &started.game.player(Seat::Second);
+    assert!(!started_me.board[0].out_of_attacks());
+    assert_eq!(
+        started_me.max_pp,
+        max_pp_before + 1,
+        "the turn adds one max PP"
+    );
+    assert_eq!(
+        started_me.pp, started_me.max_pp,
+        "the PP is full when the turn starts"
+    );
 }
 
 /// 土の印を足すカードと、印を持つアミュレットを足したデータベース。

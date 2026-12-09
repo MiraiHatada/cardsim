@@ -199,7 +199,7 @@ pub fn distance_sq(a: &[f32], b: &[f32]) -> f32 {
         .sum()
 }
 
-/// 正規名からクラスを取得する [arch:naming.external-names]。
+/// 正規名からクラスを取得する。正規化するのは大文字と小文字、前後の空白だけで、ほかの綴りはエラーにする。
 pub fn parse_class(s: &str) -> Result<Class, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "neutral" => Ok(Class::Neutral),

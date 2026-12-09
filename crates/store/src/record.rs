@@ -1,4 +1,4 @@
-//! 記録の表 [arch:user-store.record]。
+//! 記録の表。
 //! 原文を正として持ち、検索の欄を原文から作る。
 //! 仮定のシートは記録に結んで別の表に持つ。
 
@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::deck::{class_from_word, format_kind};
 use crate::open::{UserStore, unix_seconds};
 
-/// 記録の変わらないID [arch:user-store.record]。
+/// 記録の変わらないID。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecordId(i64);
 
@@ -61,7 +61,7 @@ pub struct RecordSeat {
 }
 
 /// 記録の表の1行の、原文を除いた欄。
-/// 検索の欄はすべて原文から作る [arch:user-store.record]。
+/// 検索の欄はすべて原文から作る。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordEntry {
     pub id: RecordId,
@@ -132,7 +132,7 @@ pub struct StoredGuess {
     pub added_at: i64,
 }
 
-/// 版0のファイルと、版1のファイルに足す記録の表 [arch:user-store.record]。
+/// 版0のファイルと、版1のファイルに足す記録の表。
 pub(crate) const RECORDS_SCHEMA: &str = "
 CREATE TABLE records (
     id INTEGER PRIMARY KEY,
@@ -177,7 +177,7 @@ const SEARCH_COLUMNS: &str = "id, added_at, updated_at, deleted_at, hash, kind, 
 
 impl UserStore {
     /// 記録を入れる。
-    /// 原文を読んで正規形に直し、検索の欄を作ってから書く [arch:user-store.record]。
+    /// 原文を読んで正規形に直し、検索の欄を作ってから書く。
     /// 読めない原文は入れない。
     pub fn insert_record(&mut self, text: &str) -> Result<RecordId, String> {
         let (record, canonical) = canonical_record(text)?;
@@ -235,7 +235,7 @@ impl UserStore {
     }
 
     /// 記録の原文を書き換える。
-    /// 最初の書き換えのときだけ、書き換える前の原文を `original_text` に写す [arch:user-store.record]。
+    /// 最初の書き換えのときだけ、書き換える前の原文を `original_text` に写す。
     /// 読めない原文は入れない。
     /// 仮定のシートを結んだ記録は、記録のハッシュが変わる書き換えを断る。
     pub fn update_record_text(&mut self, id: RecordId, text: &str) -> Result<(), String> {
@@ -282,7 +282,7 @@ impl UserStore {
         Ok(())
     }
 
-    /// 記録をごみ箱に入れる [arch:user-store.trash]。完全に消す口は無い。
+    /// 記録をごみ箱に入れる。完全に消す口は無い。
     pub fn trash_record(&mut self, id: RecordId) -> Result<(), String> {
         let db = self.path.display().to_string();
         let changed = self
@@ -298,7 +298,7 @@ impl UserStore {
         Ok(())
     }
 
-    /// ごみ箱の記録を戻す [arch:user-store.trash]。
+    /// ごみ箱の記録を戻す。
     pub fn restore_record(&mut self, id: RecordId) -> Result<(), String> {
         let db = self.path.display().to_string();
         let changed = self
@@ -411,7 +411,7 @@ fn canonical_record(text: &str) -> Result<(Record, String), String> {
     Ok((record, canonical))
 }
 
-/// 検索の欄。原文から作る。作り方を変えたら版を上げる [arch:user-store.record]。
+/// 検索の欄。原文から作る。作り方を変えたら版を上げる。
 struct SearchValues {
     hash: Hash,
     kind: RecordKind,
@@ -460,7 +460,7 @@ impl SearchValues {
     }
 }
 
-/// 版2の記録と仮定のシートを、見出しの `format` の行と新しい検索の欄に作り直す [arch:user-store.version]。
+/// 版2の記録と仮定のシートを、見出しの `format` の行と新しい検索の欄に作り直す。
 ///
 /// 版2の記録はどれもローテーションで、見出しは形式の語を持たない。
 /// 見出しを `format rotation environment:<弾>.<リビジョン>` に直す。
@@ -487,7 +487,7 @@ pub(crate) fn upgrade_records(transaction: &rusqlite::Transaction<'_>) -> Result
     })
 }
 
-/// 版3の記録と仮定のシートを、区画の `class` を席のクラスに移した形にし、検索の欄を作り直す [arch:user-store.version]。
+/// 版3の記録と仮定のシートを、区画の `class` を席のクラスに移した形にし、検索の欄を作り直す。
 ///
 /// 区画に `class` の無い記録は、観測の記録なら `?` にし、再現できる記録ならその記録のIDを出してエラーにする。
 /// 見出しが変わってハッシュが変わるので、`from` と仮定のシートの `record` も、版2から3の段と同じやり方で書き換える。
@@ -509,7 +509,7 @@ pub(crate) fn upgrade_seat_classes(transaction: &rusqlite::Transaction<'_>) -> R
     })
 }
 
-/// 版5の記録と仮定のシートの `format` の行を `environment:<弾>.<リビジョン>` に直し、検索の欄を作り直す [arch:user-store.version]。
+/// 版5の記録と仮定のシートの `format` の行を `environment:<弾>.<リビジョン>` に直し、検索の欄を作り直す。
 ///
 /// 見出しが変わってハッシュが変わるので、`from` と仮定のシートの `record` も書き換える。
 pub(crate) fn upgrade_environments(transaction: &rusqlite::Transaction<'_>) -> Result<(), String> {

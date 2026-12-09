@@ -152,6 +152,6 @@ impl Action {
 pub enum ActionError {
     /// `Game::legal_actions` に存在しない行動。
     Illegal,
-    /// 与えた値が乱数の候補に無い・種類が違う・尽きた、または指し手の後に余った [arch:random.value]。
+    /// 与えた値が乱数の候補に無い・種類が違う・尽きた、または指し手の後に余った。
     RandomValue,
 }

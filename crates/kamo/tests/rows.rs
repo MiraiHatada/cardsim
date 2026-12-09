@@ -4,9 +4,9 @@ mod common;
 
 use cardsim_core::{Action, CardId, Pick, Seat, Target};
 use cardsim_kamo::{
-    ActionCard, BodyLine, CardEvent, CardValue, DealtCards, DealtRow, ErrorKind, Hash,
-    MulliganCards, Position, Record, Row, action_to_row, parse_deck, parse_guess, parse_record,
-    record_hash, write_record,
+    ActionCard, AttackRow, AttackTarget, BodyLine, CardEvent, CardValue, DealtCards, DealtRow,
+    EndRow, ErrorKind, Hash, MulliganCards, MulliganRow, PlayRow, Position, Record, Row,
+    action_to_row, parse_deck, parse_guess, parse_record, record_hash, write_record,
 };
 
 fn error(text: &str) -> cardsim_kamo::ReadError {
@@ -601,6 +601,88 @@ fn a_replay_only_row_has_no_action() {
         if unknown {
             assert_eq!(line.action(), None);
         }
+    }
+}
+
+/// `Action` から作る行はカードをその時点の値で持つ。席を写すのは `mulligan` の行で、`hash` を持つのは `EndTurn` の行だけ。
+#[test]
+fn an_action_row_carries_the_card_the_seat_and_only_an_end_hash() {
+    let mulligan = action_to_row(
+        Action::Mulligan { swap: 0b1010 },
+        Seat::Second,
+        None,
+        &card_of,
+    );
+    assert_eq!(
+        mulligan.row,
+        Row::Mulligan(MulliganRow {
+            seat: Seat::Second,
+            cards: MulliganCards::Returned(vec![Position::Index(1), Position::Index(3)]),
+        })
+    );
+
+    let play = action_to_row(Action::Play { hand: 2 }, Seat::First, None, &card_of);
+    assert_eq!(
+        play.row,
+        Row::Play(PlayRow {
+            hand: Position::Index(2),
+            card: CardValue::Id(card_of(ActionCard::Hand(2))),
+        })
+    );
+
+    let attack = action_to_row(
+        Action::Attack {
+            attacker: 1,
+            target: Target::Follower(3),
+        },
+        Seat::First,
+        None,
+        &card_of,
+    );
+    assert_eq!(
+        attack.row,
+        Row::Attack(AttackRow {
+            unit: Position::Index(1),
+            card: CardValue::Id(card_of(ActionCard::Ally(1))),
+            target: AttackTarget::Follower {
+                position: Position::Index(3),
+                card: CardValue::Id(card_of(ActionCard::Enemy(3))),
+            },
+        })
+    );
+
+    let end = action_to_row(Action::EndTurn, Seat::First, Some(Hash::new(7)), &card_of);
+    assert_eq!(
+        end.row,
+        Row::End(EndRow {
+            hash: Some(Hash::new(7))
+        })
+    );
+}
+
+/// 位置かカードの値が `?`・`!` の行からは `Action` を作らない。
+#[test]
+fn a_row_with_an_unreadable_value_has_no_action() {
+    for (old, new) in [
+        ("play hand:? id:11112110", "play hand:4 id:!"),
+        ("play hand:? id:11112110", "play hand:4 id:?"),
+        ("play hand:? id:11112110", "play hand:! id:11112110"),
+        ("play hand:? id:11112110", "play hand:? id:11112110"),
+    ] {
+        let (text, _) = common::replace(common::REPLAY_ONLY, old, new);
+        let record = parse_record(&text).expect("an observed record with an unreadable value");
+        let row = record
+            .body
+            .iter()
+            .find(|line| match &line.row {
+                Row::Play(play) => {
+                    matches!(play.card, CardValue::Unknown | CardValue::Unreadable)
+                        || matches!(play.hand, Position::Unknown | Position::Unreadable)
+                }
+                _ => false,
+            })
+            .unwrap_or_else(|| panic!("{new} is not in the body"));
+        assert_eq!(row.action(), None, "{new}");
     }
 }
 

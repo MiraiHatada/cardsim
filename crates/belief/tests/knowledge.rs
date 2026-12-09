@@ -1,4 +1,4 @@
-//! 観測者の知識：射影と公開の盤面 [arch:belief.knowledge] [arch:belief.public-board] [arch:belief.assembly]。
+//! 観測者の知識：射影と公開の盤面。
 
 use cardsim_belief::{
     CheckKind, Hypothesis, KnowledgeError, KnowledgeEvent, KnowledgeSource, OpponentHidden,
@@ -389,7 +389,7 @@ fn a_hidden_option_on_another_card_is_rejected() {
     );
 }
 
-/// 観測者は自分の手札の状態（キーワード・コスト・攻撃力と体力）も知っているので、仮説の手札の状態が違えば検査器は落とす [arch:belief.check]。
+/// 観測者は自分の手札の状態（キーワード・コスト・攻撃力と体力）も知っているので、仮説の手札の状態が違えば検査器は落とす。
 #[test]
 fn a_hypothesis_with_a_different_own_hand_state_is_rejected() {
     let db = db();
@@ -1260,7 +1260,7 @@ fn a_remembered_hand_choice_stays_hidden_after_a_group_transform() {
     assert_same_for_first_but_not_for_second(&a, &b);
 }
 
-/// 手札の上限で引いてあふれたカードの種類は、持ち主の射影には出て、相手の射影には出ない。
+/// 手札の上限で引いてあふれたカードの種類は、持ち主の射影には出て、相手の射影には出ない [rule:zones.hand-limit]。
 /// 個体はどちらの席にも見えない（墓場の数だけが増える）。
 #[test]
 fn a_burned_deck_card_is_hidden_from_the_opponent() {

@@ -91,7 +91,7 @@ export async function check(root: string, rules: Rules): Promise<readonly Proble
     "u",
   );
   const views = rules.screens.map(
-    (screen) => new RegExp(`${WORD_START}${escapeRegExp(screen.view)}${WORD_END}`, "u"),
+    (screen) => new RegExp(`${WORD_START}${RegExp.escape(screen.view)}${WORD_END}`, "u"),
   );
 
   const problems: Problem[] = [];
@@ -217,9 +217,4 @@ async function rustFiles(dir: string): Promise<readonly string[]> {
 /** `base` からの相対パス。区切りは `/`。 */
 function relativePath(base: string, file: string): string {
   return relative(base, file).split(sep).join("/");
-}
-
-/** 正規表現のリテラルに入れる文字を逃がす。 */
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }

@@ -10,12 +10,12 @@
 //!   カウントダウン0のカードが残らないこと（0になったカードは同じ行動で破壊される）。
 //!   印アミュレットは種類ごとに片側1枚までで印が1以上、`pending` は選択中だけ立つ。
 //! - 処理待ち：対局が終わっていなければ、行動と行動の間で `Game::is_resolving` が偽。
-//! - 個体のID：両プレイヤーの手札・デッキ・場・クレストを通して重複しない（`Game::check_instance_ids`） [arch:reserve-state.instance-id]。
+//! - 個体のID：両プレイヤーの手札・デッキ・場・クレストを通して重複しない（`Game::check_instance_ids`）。
 //! - リーダーエリア：クレストと【信仰】を合わせて `LeaderArea::SLOTS` まで（`check_leader_area`） [rule:crest.leader-area-limit]。
 //! - ターンの数：通しの `Game::turn` が両者の `turns_taken` の和で、先攻と後攻が交互（`check_turn_counts`）。
 //! - 手札かデッキの、フォロワーでないカードにステータス変更が無いこと。スペル・アミュレットは攻撃力も体力も持たない（`check_reserve_stats`）。
-//! - 隠れた領域の記録：封をした対局では、真の値で `Trace` をたどり直した手札・デッキが実際と一致する [arch:trace.replay]。
-//! - 探索のルート：手番のプレイヤーの決定点で観測者の知識がいつも作れ、真のリストから作った候補の合法手が真の盤面の合法手と順まで一致する [arch:belief.search]。
+//! - 隠れた領域の記録：封をした対局では、真の値で `Trace` をたどり直した手札・デッキが実際と一致する。
+//! - 探索のルート：手番のプレイヤーの決定点で観測者の知識がいつも作れ、真のリストから作った候補の合法手が真の盤面の合法手と順まで一致する。
 //!   MCTSどうしの全局が、panic せず不変条件を保って終局する。
 //! - ゲームが `max_steps` 以内に終わる。
 //! - 同じ seed をもう一度プレイすると、同じ行動と同じ最終状態になる。
@@ -324,7 +324,7 @@ fn play_checked(
 }
 
 /// 隠れた領域の記録の不変条件。
-/// 真の値で Trace をたどり直した各プレイヤーの手札（並び・ID・CardId・ReserveState）とデッキ（IDの集まりと各カードの CardId・ReserveState）が、実際の盤面と一致する [arch:trace.replay]。
+/// 真の値で Trace をたどり直した各プレイヤーの手札（並び・ID・CardId・ReserveState）とデッキ（IDの集まりと各カードの CardId・ReserveState）が、実際の盤面と一致する。
 fn check_trace(db: &CardDb, game: &Game, deck_sizes: [usize; 2], salt: u64) -> Result<(), String> {
     let Some(trace) = game.trace() else {
         return Ok(());
@@ -355,7 +355,7 @@ fn check_trace(db: &CardDb, game: &Game, deck_sizes: [usize; 2], salt: u64) -> R
 }
 
 /// 組み立ての往復：観測者に見える盤面と、観測者と相手の真の隠れた値から組み立てた `Game` が、真の `Game` と等しい（乱数の状態を除く）。
-/// 山札は順の無い集まりで、`Game` の等値比較はその並びによらない [arch:belief.assembly] [arch:random.deck]。
+/// 山札は順の無い集まりで、`Game` の等値比較はその並びによらない [rule:deck.hidden-order]。
 /// 公開の盤面に入れ忘れた欄がここで落ちる。
 fn check_assembly(
     db: &CardDb,
@@ -380,7 +380,7 @@ fn check_assembly(
     for seat in [Seat::First, Seat::Second] {
         let knowledge = match PlayerKnowledge::observe(game, seat) {
             Ok(knowledge) => knowledge,
-            // 手番のプレイヤーの決定点では、いつも作れる [arch:belief.search]。
+            // 手番のプレイヤーの決定点では、いつも作れる。
             Err(e) if actor == Some(seat) => {
                 return Err(format!("{seat:?}: observe at its own decision point: {e}"));
             }
@@ -388,7 +388,7 @@ fn check_assembly(
             Err(KnowledgeError::OpponentChoosing | KnowledgeError::Busy) => continue,
             Err(e) => return Err(format!("{seat:?}: observe: {e}")),
         };
-        // 真の仮説は、検査で1つも落ちない。落ちたら検査器の誤り [arch:belief.check]。
+        // 真の仮説は、検査で1つも落ちない。落ちたら検査器の誤り。
         let truth = cardsim_belief::Hypothesis::from_truth(game, seat).expect("a sealed game");
         let report = cardsim_belief::check(db, &knowledge, &truth);
         if let Some(failure) = report.failures.first() {
@@ -397,7 +397,7 @@ fn check_assembly(
                 failure.kind, failure.at
             ));
         }
-        // 知識だけから作った候補は、公開の盤面と観測者本人の手札・デッキが知識と一致し、相手の手札とデッキの枚数も合う [arch:belief.generate]。
+        // 知識だけから作った候補は、公開の盤面と観測者本人の手札・デッキが知識と一致し、相手の手札とデッキの枚数も合う。
         let prior = cardsim_belief::KnownList::new(truth.opponent_deck.clone());
         match cardsim_belief::generate(db, &knowledge, &prior, u64::from(game.turn)) {
             Ok(candidate) => {
@@ -408,7 +408,7 @@ fn check_assembly(
                         "{seat:?}: the candidate differs from the knowledge in the public board"
                     ));
                 }
-                // 手番のプレイヤーの決定点では、候補の合法手が真の盤面の合法手と順まで一致する [arch:belief.search]。
+                // 手番のプレイヤーの決定点では、候補の合法手が真の盤面の合法手と順まで一致する。
                 if actor == Some(seat) {
                     let (truth_legal, candidate_legal) =
                         (game.legal_actions(db), candidate.game.legal_actions(db));
@@ -423,7 +423,7 @@ fn check_assembly(
                 check_state(db, &candidate.game, deck_sizes)
                     .map_err(|m| format!("{seat:?}: the candidate breaks an invariant: {m}"))?;
                 // 候補を動かす検査：局と手数を8手に1回に間引き、候補から合法手をランダムに選んで終局か60手まで進める。
-                // 毎手、ルールの fuzz の不変条件を確かめる [arch:belief.generate]。
+                // 毎手、ルールの fuzz の不変条件を確かめる。
                 if salt.is_multiple_of(8) {
                     play_candidate(db, candidate.game, deck_sizes, salt)
                         .map_err(|m| format!("{seat:?}: playing a candidate: {m}"))?;
@@ -501,7 +501,7 @@ fn describe_difference(
     out
 }
 
-/// 経過の漏れの検査 [arch:moments.record-points]。
+/// 経過の漏れの検査。
 /// 期待値は出来事からではなく、手の前後の真の盤面から作る。
 ///
 /// - 各 `Moment` の盤面は、直前の盤面（最初は `before`）から、その出来事の分だけ変わっている。
@@ -584,7 +584,7 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
         i64::from(before.player(Seat::Second).cemetery),
     ];
     for (at, moment) in moments.iter().enumerate() {
-        // 能力の出来事が指す個体は、この手のどこかで場にあった公開の個体 [arch:moments.private]。
+        // 能力の出来事が指す個体は、この手のどこかで場にあった公開の個体。
         if let ViewEvent::AbilityFired {
             source: Some(source),
             ..
@@ -778,7 +778,7 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
     Ok(())
 }
 
-/// 1つの出来事の直後の盤面が、直前の盤面からその出来事の分だけ変わっていること [arch:moments.definition]。
+/// 1つの出来事の直後の盤面が、直前の盤面からその出来事の分だけ変わっていること。
 fn check_moment_board(
     previous: &Game,
     current: &Game,

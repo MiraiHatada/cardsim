@@ -1,10 +1,10 @@
-//! 知識だけから候補の `Game` を作る [arch:belief.generate]。
+//! 知識だけから候補の `Game` を作る。
 //!
 //! 相手のデッキを事前分布から引き、知識の出来事を前から順にたどって、隠れた値を埋める。
 //! 隠れた値は、引いた個体・選んだ個体・非公開で加えたカードの種類。
 //! 埋めた記録（仮説）と、たどり直した相手の手札・デッキから、公開の盤面を使って `Game` を組み立てる。重みは使わない。
 //! 払ったPPか場に出た値が観測者の見た値と合わない試行は捨てて、引き直す（上限あり）。
-//! 厳密に扱えない所は、名前を付けた近似で進めて数える [arch:belief.approximations]。真の盤面は受け取らない。
+//! 厳密に扱えない所は、名前を付けた近似で進めて数える。真の盤面は受け取らない。
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -40,6 +40,7 @@ pub enum ApproxKind {
     /// コピー元を、コピー元の集まりから一様に選んだ。
     CopySource,
     /// コピー元の集まりが空だったので、デッキのカードから作ったことにした。
+    /// 真の対局にはコピー元がある（`CopyOf` は元があるときだけ積む）ので、ここへ来るのは生成が元を取れなかったとき。
     CopySourceMissing,
     /// 見えずに手札・デッキから出たカードを、その領域から一様に選んだ。
     HiddenLeave,
@@ -58,6 +59,7 @@ pub enum ApproxKind {
     /// 引くカードが足りなかった。
     DrawShortfall,
     /// 知識の出来事を当てられなかった。仮説と `Game` が食い違う。
+    /// 真の記録はたどり直せる（fuzz が毎手確かめる）ので、ここへ来るのは生成が埋めた値の誤り。
     ReplayFailed,
     /// たどり直した手札・デッキの枚数が公開の枚数と違ったので、枚数を合わせた。仮説と `Game` が食い違う。
     SizeRepaired,
@@ -192,6 +194,7 @@ struct Gen<'a> {
     shared: &'a Shared,
     observer: Seat,
     opp: Seat,
+    /// 候補を作るための乱数。対局の乱数とは別に持ち、候補を作っても対局の乱数は進めない。
     rng: Rng,
     seed: u64,
     /// 払ったPPか場に出た値が、プレイした個体の状態と合わなかった回数。
@@ -1061,7 +1064,7 @@ impl<'a> Gen<'a> {
         self.required_hand = required;
     }
 
-    /// 登場の記録の無い公開された個体のうち、変身でできる種類のものを結び付ける [arch:belief.approximations]。
+    /// 登場の記録の無い公開された個体のうち、変身でできる種類のものを結び付ける。
     /// 結び付けないと、初期の手札の個体に当たり、変身先のトークンを初期のデッキに数えてしまう。
     ///
     /// 公開の能力の変身の後に変身先が公開されたら、その変身の当て先の個体がそれになる。
@@ -1422,7 +1425,7 @@ impl<'a> Gen<'a> {
         deadline
     }
 
-    /// 相手の起点グループの能力を、たどり直した手札で働かせ直す [arch:trace.private]。
+    /// 相手の起点グループの能力を、たどり直した手札で働かせ直す。
     fn fire_hand_group(
         &mut self,
         at: usize,
@@ -2651,7 +2654,7 @@ impl<'a> Gen<'a> {
         Some((transform, pick.0, pick.1))
     }
 
-    /// 変身の結果に当てる個体のうち、この時点より後に公開されるものを1つ取る [arch:belief.approximations]。
+    /// 変身の結果に当てる個体のうち、この時点より後に公開されるものを1つ取る。
     /// 公開の変身のための当て先は取らない（後に来る公開の変身が使う）。
     fn take_planned_transform(&mut self, at: usize) -> Option<(InstanceId, CardId)> {
         let i = self
@@ -2670,7 +2673,7 @@ impl<'a> Gen<'a> {
         let reserve = &self.replay.reserves()[opp.index()];
         let mut hand = reserve.hand.clone();
         let mut deck_cards = reserve.deck.clone();
-        // 山札は順の無い集まりなので、残りのカードの並びは混ぜない [arch:random.deck]。
+        // 山札は順の無い集まりなので、残りのカードの並びは混ぜない。
         // 手札とデッキの枚数は公開。たどり直しがずれたときは、領域の間とデッキの余りで合わせる。
         let (want_hand, want_deck) = {
             let p = &self.knowledge.board().players[opp.index()];

@@ -28,7 +28,7 @@ pub enum TimelineEntry {
     /// 消費が確定したエクストラPPの有効化。
     /// 行動ではないので手の番号を持たない [rule:extra-pp.arm-hidden]。
     ExtraPpArmed { description: String },
-    /// 手の途中の経過 [arch:moments.view]。`step` は表示上の手の添え字、`index` は見える経過の中の添え字。
+    /// 手の途中の経過。`step` は表示上の手の添え字、`index` は見える経過の中の添え字。
     Moment {
         step: usize,
         index: usize,

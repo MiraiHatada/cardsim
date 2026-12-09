@@ -109,7 +109,7 @@ fn the_format_row_selects_the_environment_of_the_check() {
     assert_eq!(
         problems,
         vec![
-            DeckProblem::Size { cards: 6 },
+            DeckProblem::Incomplete { cards: 6 },
             DeckProblem::Unavailable {
                 cards: vec![CardId::new(NEW)],
             },
@@ -123,7 +123,7 @@ fn a_deck_without_a_format_row_is_checked_as_the_newest_unlimited() {
     let (db, table) = db_and_table(&definitions(), &printings());
     let problems = check_deck(&deck(), None, &db, &table, CardSet::new(10))
         .expect_err("the deck does not have 40 cards");
-    assert_eq!(problems, vec![DeckProblem::Size { cards: 6 }]);
+    assert_eq!(problems, vec![DeckProblem::Incomplete { cards: 6 }]);
 }
 
 /// 第10弾のカード14種だけで組んだ40枚（13種を3枚と1種を1枚）は、`format` の行が無ければ最新のアンリミテッドで通る。
@@ -172,7 +172,7 @@ fn unlimited_uses_every_card_set_up_to_its_environment() {
         CardSet::new(4),
     )
     .expect_err("the deck is short; both cards are usable");
-    assert_eq!(problems, vec![DeckProblem::Size { cards: 6 }]);
+    assert_eq!(problems, vec![DeckProblem::Incomplete { cards: 6 }]);
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn the_environment_can_be_given_to_the_check_directly() {
     assert_eq!(
         problems,
         vec![
-            DeckProblem::Size { cards: 6 },
+            DeckProblem::Incomplete { cards: 6 },
             DeckProblem::Unavailable {
                 cards: vec![CardId::new(OLD)],
             },
@@ -224,7 +224,7 @@ fn the_limits_of_the_list_cap_the_copies_in_unlimited() {
     assert_eq!(
         problems,
         vec![
-            DeckProblem::Size { cards: 6 },
+            DeckProblem::Incomplete { cards: 6 },
             DeckProblem::TooManyCopies {
                 card: CardId::new(OLD),
                 cards: vec![CardId::new(OLD)],
@@ -252,7 +252,7 @@ fn infinity_does_not_read_the_limits_list() {
         LIMITS,
     )
     .expect_err("the deck is short");
-    assert_eq!(problems, vec![DeckProblem::Size { cards: 6 }]);
+    assert_eq!(problems, vec![DeckProblem::Incomplete { cards: 6 }]);
 }
 
 /// 連番0は一覧が1つも出ていない時点を指すので、一覧が出た後でも禁止・制限を適用しない。
@@ -273,7 +273,7 @@ fn the_empty_limits_list_is_empty_after_a_list_exists() {
     )
     .expect_err("the deck is short");
     // 連番0を一覧に無い連番として断らず、空の一覧として検査する（枚数の問題だけ）。
-    assert_eq!(problems, vec![DeckProblem::Size { cards: 6 }]);
+    assert_eq!(problems, vec![DeckProblem::Incomplete { cards: 6 }]);
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn the_limits_count_printings_of_a_card_together() {
     assert_eq!(
         problems,
         vec![
-            DeckProblem::Size { cards: 3 },
+            DeckProblem::Incomplete { cards: 3 },
             DeckProblem::TooManyCopies {
                 card: CardId::new(OLD),
                 cards: vec![CardId::new(OLD), CardId::new(OLD_PRINT)],
@@ -317,7 +317,7 @@ fn the_limits_count_printings_of_a_card_together() {
             Format::new(FormatKind::Infinity, Environment::new(10, 0)),
             LIMITS,
         ),
-        Err(vec![DeckProblem::Size { cards: 3 }])
+        Err(vec![DeckProblem::Incomplete { cards: 3 }])
     );
 }
 

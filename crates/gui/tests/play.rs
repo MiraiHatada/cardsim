@@ -2286,7 +2286,7 @@ fn opening_a_menu_draws_its_popup(cx: &mut TestAppContext) {
 }
 
 /// 対局メニューの「この盤面から続ける」。
-/// 最新の盤面では押しても何も起きず、過去の盤面では押すと新しい乱数で続ける [arch:record.branch]。
+/// 最新の盤面では押しても何も起きず、過去の盤面では押すと新しい乱数で続ける。
 fn continue_a_past_board(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PlayView>) {
     let (handle, view) = mulliganed(cx);
     let len = cx.update(|cx| view.read(cx).session().expect("a game").len());

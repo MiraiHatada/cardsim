@@ -1,8 +1,8 @@
 // `ward eol` の判定。外部のプロセスは起こさず、記録した中身の見本を読む。
-import { deepStrictEqual, ok, strictEqual } from "node:assert";
+import { ok, strictEqual } from "node:assert";
 import { test } from "node:test";
 
-import { check, nulSeparated, writeReport } from "./eol.ts";
+import { check, writeReport } from "./eol.ts";
 
 /** パスと中身の組を検査し、終了コードと報告を返す。 */
 function runOn(files: readonly (readonly [string, Buffer])[]): {
@@ -35,12 +35,6 @@ await test("a newline at the end passes", () => {
   const { code, text } = runOn([["text.txt", Buffer.from("text\n")]]);
   strictEqual(code, 0, text);
   ok(text.includes("every tracked text file"), text);
-});
-
-/** `git ls-files -z` の出力から追跡するファイルを読む。非ASCIIのパスも引用されずにそのまま来る。 */
-await test("the tracked files are read from the nul separated list", () => {
-  deepStrictEqual(nulSeparated("text.txt\0検査/日本語.md\0"), ["text.txt", "検査/日本語.md"]);
-  deepStrictEqual(nulSeparated(""), []);
 });
 
 /** 各制御文字が行と桁とともに落ちる。2行目の文字で行と桁の両方を確かめる。 */

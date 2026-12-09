@@ -1,9 +1,10 @@
-//! 隠れた領域の記録：封の仕方、積む所、乱数の公開性 [arch:trace.events] [arch:trace.seal]。
+//! 隠れた領域の記録：封の仕方、積む所、乱数の公開性。
 
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect, Event,
-    Game, Picker, RandomClass, Seat, SeatSet, Selector, SetupError, Trigger, Value,
+    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect,
+    EnterSource, Event, Game, HandOrigin, Keywords, Picker, RandomClass, ReserveMutation,
+    ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value,
 };
 
 use crate::common::{build_game, deck, player_mut};
@@ -14,6 +15,16 @@ const DRAW_ONE: u32 = 2;
 const PICK_AND_COST_DOWN: u32 = 3;
 /// 自分の手札からランダムに1枚を覚え、コストを-1するスペル。
 const RANDOM_AND_COST_DOWN: u32 = 4;
+/// 手札で働き、何もしない能力を持つフォロワー。
+const HAND_TRIGGER: u32 = 5;
+/// 手札で働き、自身のコストを-1するフォロワー。
+const HAND_COST: u32 = 6;
+/// 自分の手札のフォロワーすべてにキーワードを与えるスペル。
+const GRANT_HAND: u32 = 7;
+/// 自分の手札のフォロワーすべてを変身させるスペル。
+const TRANSFORM_HAND: u32 = 8;
+/// 自分の手札の左端1枚のコピーを手札に加えるスペル。
+const COPY_HAND_LEFT: u32 = 9;
 
 fn def(id: u32, kind: CardKind, abilities: Vec<Ability>) -> CardDef {
     CardDef {
@@ -61,6 +72,27 @@ fn trace_db() -> CardDb {
                     Effect::ModifyCost(EffectTarget::Remembered, -1),
                 ]),
             )],
+        ),
+        def(
+            GRANT_HAND,
+            CardKind::Spell,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::Grant(EffectTarget::AllyHandFollowers, Keywords::BANE),
+            )],
+        ),
+        def(
+            TRANSFORM_HAND,
+            CardKind::Spell,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::Transform(EffectTarget::AllyHandFollowers, CardId::new(FOLLOWER)),
+            )],
+        ),
+        def(
+            COPY_HAND_LEFT,
+            CardKind::Spell,
+            vec![Ability::new(Trigger::Spell, Effect::CopyHandLeft(1))],
         ),
     ] {
         db.insert(card);
@@ -207,13 +239,18 @@ fn a_hand_pick_is_recorded_as_a_pick_and_the_mutation_points_into_it() {
         .iter()
         .find_map(|event| match event {
             Event::Pick {
-                by, picked, out, ..
-            } => Some((by, picked, out)),
+                by,
+                picked,
+                out,
+                required,
+                ..
+            } => Some((by, picked, out, required)),
             _ => None,
         })
         .expect("a hand pick is recorded");
     assert_eq!(*pick.0, Picker::Player(Seat::First));
     assert_eq!(pick.1.known_to, SeatSet::of(Seat::First));
+    assert!(*pick.3, "the spell needs the choice to be made");
     let group = *pick.2;
     let mutation = events
         .iter()
@@ -235,6 +272,7 @@ fn a_hand_pick_is_recorded_as_a_pick_and_the_mutation_points_into_it() {
 fn a_random_hand_pick_is_recorded_as_a_pick_by_the_random() {
     let db = trace_db();
     let mut g = game(&db, &[RANDOM_AND_COST_DOWN, FOLLOWER, DRAW_ONE]);
+    let start = trace_len(&g);
     g.step(&db, Action::Play { hand: 0 }).expect("play");
     let events = events(&g);
     let pick = events
@@ -245,8 +283,22 @@ fn a_random_hand_pick_is_recorded_as_a_pick_by_the_random() {
         })
         .expect("the random hand pick is recorded");
     assert_eq!(*pick.0, Picker::Random(Seat::First));
-    assert!(
-        matches!(pick.1, Selector::Zone { zone, .. } if *zone == cardsim_core::ReserveZone::Hand)
+    assert!(matches!(
+        pick.1,
+        Selector::Zone { zone, .. } if *zone == cardsim_core::ReserveZone::Hand
+    ));
+    let class = events
+        .iter()
+        .skip(start)
+        .find_map(|event| match event {
+            Event::Random { class, .. } => Some(*class),
+            _ => None,
+        })
+        .expect("the hand pick is a random event");
+    assert_eq!(
+        class,
+        RandomClass::Private,
+        "a hand pick is known to its owner only"
     );
     let mutation = events
         .iter()
@@ -284,17 +336,42 @@ fn the_random_classes_record_who_knows_the_result() {
     let random: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            Event::Random { class, value, .. } => Some((*class, value.known_to)),
+            Event::Random {
+                class,
+                seat,
+                n,
+                value,
+                ..
+            } => Some((*class, *seat, n.truth, n.known_to, value.known_to)),
             _ => None,
         })
         .collect();
     assert_eq!(
         random,
         vec![
-            (RandomClass::Public, SeatSet::ALL),
-            (RandomClass::Constrained, SeatSet::NONE),
-            (RandomClass::Private, SeatSet::of(Seat::Second)),
-        ]
+            (
+                RandomClass::Public,
+                Seat::First,
+                5,
+                SeatSet::ALL,
+                SeatSet::ALL
+            ),
+            (
+                RandomClass::Constrained,
+                Seat::First,
+                5,
+                SeatSet::NONE,
+                SeatSet::NONE
+            ),
+            (
+                RandomClass::Private,
+                Seat::Second,
+                5,
+                SeatSet::of(Seat::Second),
+                SeatSet::of(Seat::Second)
+            ),
+        ],
+        "the count is known to the same player as the value"
     );
 }
 
@@ -420,6 +497,21 @@ fn a_fusion_target_is_not_its_own_material_candidate() {
             matches!(event, Event::Pick { from, .. } if matches!(from, Selector::Choice { .. }))
         })
         .expect("the material pick is recorded");
+    let material_required = events(&g)
+        .iter()
+        .find_map(|event| match event {
+            Event::Pick {
+                from: Selector::Choice { .. },
+                required,
+                ..
+            } => Some(*required),
+            _ => None,
+        })
+        .expect("the material pick is recorded");
+    assert!(
+        !material_required,
+        "fusing can be closed without choosing a material"
+    );
     let truth = g
         .trace_verification()
         .iter()
@@ -471,4 +563,298 @@ fn a_fusion_target_is_not_its_own_material_candidate() {
         })
         .expect("the fusion is recorded");
     assert_eq!(fuse_mutation, Selector::Group(target_group));
+}
+
+/// 同じ出来事に2枚が反応しても、手札の能力は1つの起点グループとして積まれ、展開した点も記録に残る。
+#[test]
+fn a_hand_group_is_recorded_when_queued_and_when_expanded() {
+    let mut db = trace_db();
+    db.insert(def(
+        HAND_TRIGGER,
+        CardKind::Follower,
+        vec![Ability::new(
+            Trigger::InHandCardPlayed,
+            Effect::Seq(Vec::new()),
+        )],
+    ));
+    let mut g = game(&db, &[DRAW_ONE, HAND_TRIGGER, HAND_TRIGGER]);
+    // プレイしたカードを除いた、積んだ時点の手札の並び（IDとカード）。
+    let remaining: Vec<_> = g.player(Seat::First).hand[1..]
+        .iter()
+        .map(|card| (card.id, card.card))
+        .collect();
+    let start = trace_len(&g);
+    g.step(&db, Action::Play { hand: 0 })
+        .expect("the spell is playable");
+    let added: Vec<&Event> = events(&g).into_iter().skip(start).collect();
+    let queued: Vec<_> = added
+        .iter()
+        .filter_map(|event| match event {
+            Event::HandGroupQueued {
+                group,
+                controller,
+                origin,
+                snapshot,
+                ..
+            } if *origin == HandOrigin::CardPlayed => {
+                Some((*group, *controller, origin.clone(), snapshot))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(queued.len(), 1, "one group for the card-played event");
+    let (group, controller, origin, snapshot) = &queued[0];
+    assert_eq!(*controller, Seat::First);
+    assert_eq!(*origin, HandOrigin::CardPlayed);
+    assert_eq!(
+        snapshot.truth.len(),
+        2,
+        "both hand abilities are in the snapshot"
+    );
+    assert_eq!(snapshot.known_to, SeatSet::of(Seat::First));
+    assert_eq!(
+        snapshot.truth, remaining,
+        "the snapshot keeps the hand order and the ids"
+    );
+    assert!(
+        snapshot
+            .truth
+            .iter()
+            .all(|(_, card)| *card == CardId::new(HAND_TRIGGER)),
+        "the snapshot holds the cards at the queued time: {:?}",
+        snapshot.truth
+    );
+    let resolved = added
+        .iter()
+        .filter_map(|event| match event {
+            Event::HandGroupResolved {
+                group: resolved,
+                controller,
+                ..
+            } if resolved == group => Some((*resolved, *controller)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        resolved,
+        vec![(*group, Seat::First)],
+        "the same group is expanded once"
+    );
+}
+
+/// 手札で働く能力の結果は、持ち主だけが知る出来事に包まれ、公開の出来事には出ない。
+#[test]
+fn a_hand_ability_result_is_private() {
+    let mut db = trace_db();
+    db.insert(def(
+        HAND_COST,
+        CardKind::Follower,
+        vec![Ability::new(
+            Trigger::InHandCardPlayed,
+            Effect::ModifyCost(EffectTarget::This, -1),
+        )],
+    ));
+    let mut g = game(&db, &[DRAW_ONE, HAND_COST]);
+    g.step(&db, Action::Play { hand: 0 })
+        .expect("the spell is playable");
+    let events = events(&g);
+    let private = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Private { owner, event } => Some((*owner, event)),
+            _ => None,
+        })
+        .expect("the hand ability's result is private");
+    assert_eq!(private.0, Seat::First);
+    assert!(
+        matches!(
+            private.1.as_ref(),
+            Event::Mutate {
+                op: ReserveMutation::AddCost(-1),
+                ..
+            }
+        ),
+        "the cost change is the private event: {:?}",
+        private.1
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            Event::Mutate {
+                op: ReserveMutation::AddCost(-1),
+                ..
+            }
+        )),
+        "the cost change is not a public event"
+    );
+}
+
+/// 初期リストの `Enter` は、入った位置と、個体・種類を知るプレイヤーを持つ。
+/// デッキの個体は両者が知り、種類は持ち主だけが知る。手札は個体も種類も持ち主だけが知る。
+#[test]
+fn an_initial_enter_records_the_position_and_who_knows() {
+    let db = trace_db();
+    let mut g = game(&db, &[FOLLOWER, DRAW_ONE]);
+    g.detach_with_seed(3);
+    g.seal_setup(&db).expect("the hand and deck seal");
+    let (mut hand_index, mut deck_index) = (0usize, 0usize);
+    let mut seen = 0usize;
+    for event in events(&g) {
+        let Event::Enter {
+            seat,
+            zone,
+            at,
+            source: EnterSource::Initial { card },
+            cards,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if *seat != Seat::First {
+            continue;
+        }
+        seen += 1;
+        match zone {
+            ReserveZone::Hand => {
+                assert_eq!(*at, hand_index, "the hand's position");
+                hand_index += 1;
+                assert_eq!(
+                    cards.known_to,
+                    SeatSet::of(Seat::First),
+                    "the hand's individuals are the owner's"
+                );
+                assert_eq!(
+                    card.known_to,
+                    SeatSet::of(Seat::First),
+                    "the hand's kinds are the owner's"
+                );
+            }
+            ReserveZone::Deck => {
+                assert_eq!(*at, deck_index, "the deck's position");
+                deck_index += 1;
+                assert_eq!(
+                    cards.known_to,
+                    SeatSet::ALL,
+                    "the initial deck's individuals are public"
+                );
+                assert_eq!(
+                    card.known_to,
+                    SeatSet::of(Seat::First),
+                    "the deck's kinds are the owner's"
+                );
+            }
+        }
+    }
+    assert!(hand_index > 0 && deck_index > 0, "both lists are recorded");
+    assert_eq!(seen, hand_index + deck_index);
+}
+
+/// プレイして場に出たフォロワーは、手札の個体と場の新しいIDの対応を積む。プレイは公開なので両者が知る。
+#[test]
+fn playing_a_follower_records_the_new_id() {
+    let db = trace_db();
+    let mut g = game(&db, &[FOLLOWER, DRAW_ONE]);
+    let hand_id = g.player(Seat::First).hand[0].id;
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let board_id = g.player(Seat::First).board[0].id;
+    let (from, to) = events(&g)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::Rekey { from, to } => Some((*from, *to)),
+            _ => None,
+        })
+        .expect("the new id is recorded");
+    assert_eq!(from.truth, hand_id);
+    assert_eq!(from.known_to, SeatSet::ALL, "the play is public");
+    assert_eq!(to, board_id);
+}
+
+/// 自分の領域からコピーしたときは、コピー元の個体をコピーした側だけが知る。
+#[test]
+fn copying_an_own_hand_card_records_the_source_for_the_copier() {
+    let db = trace_db();
+    // 左端のフォロワーをコピーする。コピーのスペルはその右に置く。
+    let mut g = game(&db, &[FOLLOWER, COPY_HAND_LEFT]);
+    let source = g.player(Seat::First).hand[0].id;
+    g.step(&db, Action::Play { hand: 1 }).expect("play");
+    let (from, of) = events(&g)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::Enter {
+                source: EnterSource::CopyOf { from, of },
+                ..
+            } => Some((from.clone(), of.clone())),
+            _ => None,
+        })
+        .expect("the copy is recorded");
+    assert_eq!(of.truth, vec![source]);
+    assert_eq!(
+        of.known_to,
+        SeatSet::of(Seat::First),
+        "the copier knows its own source: {from:?}"
+    );
+}
+
+/// 手札の可変状態への1回の操作は、当たった枚数によらず `Mutate` を1つだけ積む。
+/// 当たったカードが無くても積む（候補の世界では同じ当て先が別のカードに当たりうる）。
+#[test]
+fn one_mutation_is_one_event_even_with_several_cards_or_none() {
+    let db = trace_db();
+    let hands: [&[u32]; 2] = [&[GRANT_HAND, FOLLOWER, FOLLOWER], &[GRANT_HAND, DRAW_ONE]];
+    for hand in hands {
+        let mut g = game(&db, hand);
+        let before = trace_len(&g);
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        let recorded = events(&g);
+        let mutations: Vec<_> = recorded[before..]
+            .iter()
+            .filter_map(|event| match event {
+                Event::Mutate { at, op } => Some((at, op)),
+                _ => None,
+            })
+            .filter(|(_, op)| matches!(op, ReserveMutation::GrantKeywords(_)))
+            .collect();
+        assert_eq!(
+            mutations.len(),
+            1,
+            "{hand:?}: one operation is one event: {mutations:?}"
+        );
+        assert!(
+            matches!(
+                mutations[0].1,
+                ReserveMutation::GrantKeywords(Keywords::BANE)
+            ),
+            "{hand:?}"
+        );
+    }
+}
+
+/// 手札の変身は、適合するカードが無くても出来事を1つ積む（枚数を出来事の数に出さない）。
+#[test]
+fn a_transform_without_a_match_is_still_recorded() {
+    let db = trace_db();
+    let mut g = game(&db, &[TRANSFORM_HAND, DRAW_ONE]);
+    let before = trace_len(&g);
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let recorded = events(&g);
+    let transforms: Vec<_> = recorded[before..]
+        .iter()
+        .filter(|event| matches!(event, Event::Transform { .. }))
+        .collect();
+    assert_eq!(transforms.len(), 1, "one effect, one event");
+    let Event::Transform {
+        from, into, ids, ..
+    } = transforms[0]
+    else {
+        unreachable!()
+    };
+    assert!(from.truth.is_empty(), "no card matched");
+    assert!(ids.truth.is_empty(), "no new individual was made");
+    assert_eq!(into.truth, CardId::new(FOLLOWER));
+    assert_eq!(
+        into.known_to,
+        SeatSet::ALL,
+        "the ability's target is public"
+    );
 }

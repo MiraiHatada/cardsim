@@ -31,7 +31,7 @@ impl Game {
     }
 
     /// プレイしているカードの `enter_board`。
-    /// 手札から公開の領域（場）へ出るので、新しい同一性IDを振る（`Game::play` が払った時点で振ってある） [arch:reserve-state.instance-id]。
+    /// 手札から公開の領域（場）へ出るので、新しい同一性IDを振る（`Game::play` が払った時点で振ってある）。
     /// 返すのは場に出たユニットのID。
     /// プレイしたカードの【ファンファーレ】の後に、この順に処理待ちに積む。
     /// プレイしたカード自身の場に出たときの能力、次にプレイした時点にあったクレストと場のカードの能力のうちフォロワーのプレイで働くもの、次にほかのカードの場に出たときの能力。
@@ -367,7 +367,7 @@ impl Game {
 
     /// 手札のカード `id` を自分の場に出す（プレイではない [rule:hand-to-board.not-play]）。
     /// 場が埋まっていれば何もせずに `false` を返し、カードは手札に残る [rule:hand-to-board.full]。
-    /// 出したカードの「それ」は、場に出た新しいユニットを指す [arch:reserve-state.instance-id]。
+    /// 出したカードの「それ」は、場に出た新しいユニットを指す。
     pub(super) fn put_hand_card_on_board(
         &mut self,
         db: &CardDb,
@@ -383,7 +383,7 @@ impl Game {
         };
         let mut card = self.player_mut(seat).hand.remove(i);
         self.record(|| ViewEvent::HandReduced { seat, count: 1 });
-        // 手札から場へ出るので、新しいIDのユニットになる [arch:reserve-state.instance-id]。
+        // 手札から場へ出るので、新しいIDのユニットになる。
         card.id = self.alloc_id();
         let nid = card.id;
         // 場に出たカードの種類は公開。手札での個体は持ち主だけが知る。
@@ -401,7 +401,7 @@ impl Game {
     }
 
     /// カードを手札に加え、`ctx` に記録する（`Target::Added`、`Value::AddedCost`）。
-    /// `known_to` は加えた個体を知るプレイヤー [arch:trace.known-to]。
+    /// `known_to` は加えた個体を知るプレイヤー。
     pub(super) fn add_to_hand(
         &mut self,
         db: &CardDb,
@@ -520,7 +520,7 @@ impl Game {
         let ids: Vec<InstanceId> = gone.iter().map(|h| h.id).collect();
         p.deck.extend(gone);
         if !ids.is_empty() {
-            // `at` は加えたブロックの先頭。山札は順の無い集まりなので並びを表さない [arch:random.deck]。
+            // `at` は加えたブロックの先頭。山札は順の無い集まりなので並びを表さない。
             let at = self.player(seat).deck.len() - ids.len();
             self.trace_enter(
                 seat,
@@ -555,7 +555,7 @@ impl Game {
         self.player_mut(seat).hand = kept;
         let ids: Vec<(InstanceId, CardId)> = gone.iter().map(|h| (h.id, h.card)).collect();
         if !ids.is_empty() {
-            // どの個体かも、どのカードかも `known_to` だけが知る（手札の消滅と同じ扱い） [arch:trace.events]。
+            // どの個体かも、どのカードかも `known_to` だけが知る（手札の消滅と同じ扱い）。
             self.trace_leave(
                 seat,
                 LeaveTo::Cemetery,

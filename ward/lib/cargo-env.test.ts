@@ -53,7 +53,7 @@ await test("comments and other tables are skipped", () => {
   const text = [
     "# a comment",
     "[alias]",
-    'xdev = "run --manifest-path internal/Cargo.toml --"',
+    'lab = "run --manifest-path crates/eye-lab/Cargo.toml --"',
     "",
     "[env]",
     "# another comment",
@@ -61,7 +61,7 @@ await test("comments and other tables are skipped", () => {
     "",
   ].join("\n");
   deepStrictEqual(names(parseCargoEnv(text)), ["NAME=value"]);
-  deepStrictEqual(parseCargoEnv('[alias]\nxdev = "run"\n'), []);
+  deepStrictEqual(parseCargoEnv('[alias]\nlab = "run"\n'), []);
 });
 
 /** `[env]` の外の見出し・複数行の配列・表の配列は、`[env]` と関係の無いものとして飛ばす。 */
@@ -80,7 +80,7 @@ await test("lines outside [env] are skipped", () => {
     "[env] # the environment",
     'CARDSIM_DATA_ROOT = "data"',
     "[alias]",
-    'xdev = "run"',
+    'lab = "run"',
     "[env.extra]",
     'NAME = "not read"',
   ].join("\n");
@@ -160,7 +160,7 @@ await test("no file or no table adds nothing", async () => {
   try {
     deepStrictEqual(await loadCargoEnv(root), []);
     await mkdir(join(root, ".cargo"), { recursive: true });
-    await writeFile(join(root, ".cargo", "config.toml"), '[alias]\nxdev = "run"\n');
+    await writeFile(join(root, ".cargo", "config.toml"), '[alias]\nlab = "run"\n');
     deepStrictEqual(await loadCargoEnv(root), []);
   } finally {
     await rm(root, { recursive: true, force: true });

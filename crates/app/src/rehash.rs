@@ -29,7 +29,7 @@ pub struct RehashedRecord {
 /// 流し直しが止まった理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RehashStop {
-    /// 値の行が候補に無い・種類が違う・足りない・余る、引いたかの語が合わない [arch:random.value]。
+    /// 値の行が候補に無い・種類が違う・足りない・余る、引いたかの語が合わない。
     Value,
     /// 指し手が合法でない。
     Illegal,
@@ -55,7 +55,7 @@ impl std::fmt::Display for RehashStop {
 pub enum RehashError {
     /// 観測の記録は `hash` を持てない [kamo:kind]。
     Observed,
-    /// 記録の環境に合うカードデータを選べない [arch:record.environment]。
+    /// 記録の環境に合うカードデータを選べない。
     Data(RecordDataError),
     /// 再生を始められない。
     Replay(ReplayError),
@@ -115,7 +115,7 @@ impl std::error::Error for RehashError {}
 
 /// `record` を `cards` で流し直し、`opening`・`end`・`result` の `hash` を書き直した記録を返す。
 ///
-/// カードデータは記録の環境に合わせて選ぶ [arch:record.environment]。
+/// カードデータは記録の環境に合わせて選ぶ。
 /// 指し手と値の行・注釈・ほかの行は変えず、`hash` の値と無かった `hash` のキーだけを変える。
 /// 流し直しが止まったとき、カードか席の印が盤面と合わないとき、結果が合わないときは書き直さない。
 pub fn rehash_record(cards: Cards, record: &Record) -> Result<RehashedRecord, RehashError> {

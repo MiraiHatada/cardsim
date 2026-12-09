@@ -32,7 +32,7 @@ impl Kind {
     }
 }
 
-/// 自作のカードの準備。デッキはカードIDの昇順にする [arch:record-format.deck-order]。
+/// 自作のカードの準備。デッキはカードIDの昇順にする。
 fn test_setup(seed: u64) -> fuzz::Setup {
     let [sword, dragon] = cardsim_testcards::decks();
     let mut decks = [sword.ids(), dragon.ids()];
@@ -47,7 +47,7 @@ fn test_setup(seed: u64) -> fuzz::Setup {
     }
 }
 
-/// `kinds` の `Agent` で1局プレイし、runner と同じ形で記録する。
+/// `kinds` の `Agent` で1局プレイし、`run` と同じ形で記録する。
 fn play_and_record(db: &CardDb, setup: &fuzz::Setup, kinds: [Kind; 2]) -> Record {
     let seed = setup.seed;
     let descs = cardsim_testcards::decks();
@@ -174,7 +174,7 @@ fn a_written_file_round_trips_and_a_value_word_that_lies_is_stopped() {
     let setup = test_setup(11);
     let record = play_and_record(&db, &setup, [Kind::Random, Kind::Random]);
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("runner-records");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("match-records");
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("game.kamo");
     write_file(&path, &record).expect("write");

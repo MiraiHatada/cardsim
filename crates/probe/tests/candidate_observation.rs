@@ -1,4 +1,4 @@
-//! 大会のデッキでも、知識だけから作った候補の数値化は真の盤面の数値化と全欄で等しい [arch:belief.search]。
+//! 大会のデッキでも、知識だけから作った候補の数値化は真の盤面の数値化と全欄で等しい。
 
 use std::path::PathBuf;
 
@@ -15,9 +15,9 @@ mod common;
 
 /// 第4弾環境のカードIDテーブルと、その環境の大会のデッキ。`forest_rhinoceus` は除く。
 fn environment_four() -> (CardDb, CardIdTable, Vec<(PathBuf, Vec<CardId>)>) {
-    let environment = cardsim_runner::parse_environment("4").expect("environment 4");
+    let environment = cardsim_probe::parse_environment("4").expect("environment 4");
     let table = card_id_table();
-    let db = cardsim_runner::card_db(&CardCatalog::default(), &table, Some(environment))
+    let db = cardsim_probe::card_db(&CardCatalog::default(), &table, Some(environment))
         .expect("the card ID table of environment 4");
     let dir = common::root().join("fixtures/decks/env04/r2");
     let decks = list_decks(&dir)
@@ -145,7 +145,7 @@ fn the_candidate_observation_equals_the_truth_on_the_tournament_decks() {
 fn the_candidate_observation_equals_the_truth_with_grants_and_losses() {
     let table = card_id_table();
     let db =
-        cardsim_runner::card_db(&CardCatalog::default(), &table, None).expect("the card ID table");
+        cardsim_probe::card_db(&CardCatalog::default(), &table, None).expect("the card ID table");
     let db = &db;
     let enc = Encoder::new(db);
     const CLASSES: [Class; 7] = [

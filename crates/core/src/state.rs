@@ -42,7 +42,8 @@ impl Seat {
     }
 }
 
-/// 個体の同一性 [arch:reserve-state.instance-id]。
+/// 個体（`ReserveCard`・`Unit`・`Crest`）の同一性。作られてから、隠れた領域と公開の領域の境目をまたぐまで続く。
+/// 初期リストのIDはカードIDの順に振るので、数値化はIDの値を出さない。コンピュータは値の大小や並びを手の判断に使わない。
 ///
 /// 予約の値は [`InstanceId::NONE`] と [`InstanceId::HAND_COPY`] の2つで、どちらも個体を指さない。
 /// `Game::alloc_id` は `HAND_COPY` より小さい値だけを振り、その上限を `assert!` で確かめる。
@@ -55,7 +56,7 @@ impl InstanceId {
     pub const NONE: Self = Self(u32::MAX);
     /// 手札のカードのコピーとして場に出たユニットの `Unit::copy_source`。元の手札の個体は相手に見えない。
     pub const HAND_COPY: Self = Self(u32::MAX - 1);
-    /// 持ち主だけが知る変身の新しい個体のIDの、席ごとの始まり。公開のIDに飛びを作らない [arch:reserve-state.instance-id]。
+    /// 持ち主だけが知る変身の新しい個体のIDの、席ごとの始まり。公開のIDに飛びを作らない。
     pub const fn hidden_base(seat: Seat) -> u32 {
         (1 + seat.index() as u32) << 30
     }
@@ -77,7 +78,7 @@ impl InstanceId {
     }
 }
 
-/// 両プレイヤーの手札・デッキ・場・クレストを通して同じIDが2つあること [arch:reserve-state.instance-id]。`Game::check_instance_ids` が返す。
+/// 両プレイヤーの手札・デッキ・場・クレストを通して同じIDが2つあること。`Game::check_instance_ids` が返す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DuplicateInstanceId {
     /// 重なったID。
@@ -208,17 +209,17 @@ pub enum BoardLoss {
 /// 名前は誰に見えるかとは無関係。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReserveCard {
-    /// 手札とデッキでの同一性。すべての個体が作られたときに一意のIDを持つ [arch:reserve-state.instance-id]。
+    /// 手札とデッキでの同一性。すべての個体が作られたときに一意のIDを持つ。
     /// 手札とデッキの間を移っても保つので、処理待ちの【スペルブースト時】がそこで見つけられる。
     pub id: InstanceId,
     pub card: CardId,
-    /// このカードにかかった変化 [arch:reserve-state.materialized]。
+    /// このカードにかかった変化。
     pub state: ReserveState,
 }
 
-/// 控えの札の可変状態 [arch:reserve-state.materialized]。状態だけを独立に演算できるように、個体の識別とカード定義を含めない。
+/// 控えの札の可変状態。状態だけを独立に演算できるように、個体の識別とカード定義を含めない。
 ///
-/// 順序は欄の宣言の順の辞書順。山札のカードを中身で並べる決まった順に使う [arch:random.deck]。
+/// 順序は欄の宣言の順の辞書順。山札のカードを中身で並べる決まった順に使う。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReserveState {
     /// 手札にある間に受けたステータスの変化。プレイすれば場に持ち込む。見ている側はこの変化をこのカードのものと分かる。
@@ -290,14 +291,14 @@ impl Default for ReserveState {
     }
 }
 
-/// 控えの札がある領域。適用先を選ぶのは `Game` の責任で、カードは領域を持たない [arch:reserve-state.mutation]。
+/// 控えの札がある領域。適用先を選ぶのは `Game` の責任で、カードは領域を持たない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReserveZone {
     Hand,
     Deck,
 }
 
-/// 控えの札の可変状態への演算 [arch:reserve-state.mutation]。期限は通しのターン番号で受け取る。
+/// 控えの札の可変状態への演算。期限は通しのターン番号で受け取る。
 /// 記録に積むので、材料の並びは所有する。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReserveMutation {
@@ -358,7 +359,7 @@ impl ReserveCard {
         }
     }
 
-    /// 山札のカードを中身で並べる順：カードID、状態の順 [arch:random.deck]。山札は順の無い集まりなので、並べる規則は中身で決める。
+    /// 山札のカードを中身で並べる順：カードID、状態の順。山札は順の無い集まりなので、並べる規則は中身で決める。
     /// 同じ中身の個体どうしはこの順で等しく、個体IDで決めるかは呼ぶ側が決める。
     pub fn deck_order(&self, other: &Self) -> core::cmp::Ordering {
         self.card
@@ -977,7 +978,7 @@ pub struct Player {
     pub pp: u8,
     pub ep: u8,
     pub sep: u8,
-    /// デッキ。順の無いカードの集まりで、並びは意味を持たない [arch:random.deck]。
+    /// デッキ。順の無いカードの集まりで、並びは意味を持たない。
     /// デッキのカードは [`ReserveCard`] で、手札で受けた変化も一緒に戻る [rule:hand-to-deck.keeps]。
     /// カードはゲームのコピーの間で共有する（[`Deck`]。書き換えるときだけ複製するので、探索で盤面をコピーするのが安い）。
     pub deck: Deck,
@@ -1220,13 +1221,13 @@ pub(crate) struct QueueEntry {
     /// 押した時点で判定したもので、`Effect::settled` の順 [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。ほかの能力では空。
     pub settled: Vec<bool>,
     /// 手札内の能力の起点グループ（`HandGroupQueued` のまとまり）と、そのスナップショットでの位置。
-    /// 手札のカード自身を指す対象（`Target::This`）の記録の当て先になる [arch:trace.selector]。
+    /// 手札のカード自身を指す対象（`Target::This`）の記録の当て先になる。
     pub hand: Option<(GroupRef, usize)>,
-    /// 手札かデッキのカードの能力か。この能力の解決中に積む経過は、持ち主だけが知る [rule:visible.hand-events] [arch:moments.private]。
+    /// 手札かデッキのカードの能力か。この能力の解決中に積む経過は、持ち主だけが知る [rule:visible.hand-events]。
     pub in_hand: bool,
 }
 
-/// 処理待ちの項目。場・クレスト・【信仰】のカードの能力か、手札内の能力の起点グループ [arch:ability.hand-group]。
+/// 処理待ちの項目：能力、起点グループ（`HandGroup`）、デッキの【直接召喚】、信仰値の+1。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum QueueItem {
     Ability(QueueEntry),
@@ -1310,7 +1311,7 @@ impl HandOrigin {
 }
 
 /// 手札（【スペルブースト時】はデッキも）のカードの能力を、1回の呼び出しでまとめて積んだ項目。
-/// 解決するときに、積んだ時点の定義から適合する能力を作る [arch:ability.hand-group]。
+/// 解決するときに、積んだ時点の定義から適合する能力を作る。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct HandGroup {
     /// 能力の持ち主。
@@ -1370,7 +1371,8 @@ pub enum SetupError {
         len: usize,
     },
     /// デッキの同名でない【信仰】がリーダーエリアの枠を超える。
-    /// 上限を超えたときにどの信仰を残すかのルールは決まっていない [arch:game-setup.faith-limit]。
+    /// 信仰を持つカードはクラスごとに1種類まで [fact:faith.class-limit] なので、クラスの決まりを守ったデッキでは起きない。
+    /// 上限を超えたときにどの信仰を残すかのルールは決まっていない。
     TooManyFaiths {
         seat: Seat,
         count: usize,
@@ -1382,7 +1384,7 @@ pub enum SetupError {
         seat: Seat,
         zone: ReserveZone,
     },
-    /// 与えた値が初手の候補に無い・種類が違う・尽きた、または余った [arch:random.value]。
+    /// 与えた値が初手の候補に無い・種類が違う・尽きた、または余った。
     RandomValue,
 }
 
@@ -1413,19 +1415,19 @@ pub struct Game {
     pub(crate) next_id: u32,
     /// 席ごとの、持ち主だけが知る変身に次に振る個体のID。
     pub(crate) next_hidden_id: [u32; 2],
-    /// 対局の乱数。引くのは `random.rs` の区分つきのメソッドだけ [arch:random.visibility]。
+    /// 対局の乱数。引くのは `random.rs` の区分つきのメソッドだけ。
     pub(crate) rng: GameRng,
-    /// 外から与えた値の列 [arch:random.value]。空なら乱数を引く。`Game::new_with_values` か `Game::give_values` で置くと、乱数の代わりに前から使う。
+    /// 外から与えた値の列。空なら乱数を引く。`Game::new_with_values` か `Game::give_values` で置くと、乱数の代わりに前から使う。
     /// 一度置いたら、以後の指し手はどれも値を置いてから指す（値の要らない手は空の列）。盤面ではなく入力なので、等値比較とハッシュに入らない。
     pub(crate) given: GivenValues,
-    /// 隠れた領域の出来事の記録。状態ではないので、等値比較とハッシュに入らない [arch:trace.events]。
+    /// 隠れた領域の出来事の記録。状態ではないので、等値比較とハッシュに入らない。
     pub(crate) history: History,
-    /// 1手の中の経過の記録。`Game::step_recording` の間だけ入る。状態ではないので、等値比較とハッシュに入らない [arch:moments.off]。
+    /// 1手の中の経過の記録。`Game::step_recording` の間だけ入る。状態ではないので、等値比較とハッシュに入らない。
     pub(crate) moments: MomentLog,
 }
 
 /// 盤面のハッシュ。盤面だけを入れ、記録に再生で作れないものは入れない。内部の連番と乱数の状態、与えた値の列、記録と経過がそれにあたる。
-/// 乱数で流した対局と、その値の列で流した対局が同じ盤面なら、同じハッシュになる [arch:random.value]。
+/// 乱数で流した対局と、その値の列で流した対局が同じ盤面なら、同じハッシュになる。
 impl core::hash::Hash for Game {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         // `..` を使わずに分解し、欄が増えたらここで止める。足した欄は、このハッシュと記録の盤面の文字列 [kamo:hash] の両方で、入れるかを決める。
@@ -1496,7 +1498,7 @@ impl Player {
 }
 
 /// 初期リストのカードに、`CardId` の昇順で番号を振ったデッキ。同じ `CardId` どうしは入力の並びの順。
-/// 番号だけを正規の順で振り、デッキの並びは入力のまま。入力の並びを変えても、同じリストなら同じ番号になる [arch:reserve-state.instance-id]。
+/// 番号だけを正規の順で振り、デッキの並びは入力のまま。入力の並びを変えても、同じリストなら同じ番号になる。
 fn numbered_deck(cards: Vec<CardId>, next_id: &mut u32) -> Deck {
     let mut order: Vec<usize> = (0..cards.len()).collect();
     order.sort_by_key(|&i| cards[i]);
@@ -1523,7 +1525,7 @@ fn numbered_deck(cards: Vec<CardId>, next_id: &mut u32) -> Deck {
 /// 同名で別の定義になる信仰のカードはデータに無いので、名前は見ない。
 fn faith_sources(db: &CardDb, cards: impl IntoIterator<Item = CardId>) -> Vec<CardId> {
     let mut cards: Vec<CardId> = cards.into_iter().collect();
-    // 山札は順の無い集まりなので、走査の順で結果が変わらないように並べる [arch:random.deck]。
+    // 山札は順の無い集まりなので、走査の順で結果が変わらないように並べる。
     cards.sort_unstable();
     let mut sources: Vec<CardId> = Vec::new();
     for card in cards {
@@ -1547,14 +1549,14 @@ fn faith_sources(db: &CardDb, cards: impl IntoIterator<Item = CardId>) -> Vec<Ca
 impl Game {
     /// 両方のデッキを集まりとして置き、初手を引き、マリガンの段階に入る。
     ///
-    /// 初期リストを `Enter { source: Initial }` として積み、封をした状態で返す [arch:trace.seal]。
+    /// 初期リストを `Enter { source: Initial }` として積み、封をした状態で返す。
     /// 初期リストの個体のIDは、カードIDの昇順（同じカードIDどうしは入力の並びの順）に振ってある。
-    /// 初期リストの並びは意味を持たないので、初手はその中から乱数で選ぶ [arch:random.deck] [fact:deck.draw-random]。
+    /// 初期リストの並びは意味を持たないので、初手はその中から乱数で選ぶ [fact:deck.draw-random]。
     pub fn new(db: &CardDb, decks: [Vec<CardId>; 2], seed: u64) -> Result<Self, SetupError> {
         Self::setup(db, decks, GameRng::new(seed), GivenValues::default())
     }
 
-    /// 値の出どころを外から与えて始める。初手を引く値も `values` から使い、エンジンの乱数は引かない [arch:random.value]。
+    /// 値の出どころを外から与えて始める。初手を引く値も `values` から使い、エンジンの乱数は引かない。
     pub fn new_with_values(
         db: &CardDb,
         decks: [Vec<CardId>; 2],
@@ -1568,7 +1570,7 @@ impl Game {
         Ok(game)
     }
 
-    /// 次の指し手で使う値の列を置く。置いた指し手の後に値が余ったら、その指し手は失敗する [arch:random.value]。
+    /// 次の指し手で使う値の列を置く。置いた指し手の後に値が余ったら、その指し手は失敗する。
     pub fn give_values(&mut self, values: Vec<RandomValue>) {
         self.given.give(values);
     }
@@ -1590,7 +1592,7 @@ impl Game {
                 });
             }
             // 【信仰】はデッキの信仰を持つカードが指す、信仰の持ち主ごとに1つ置かれる [rule:faith.placed]。
-            // リーダーエリアの枠を超えると、どれを残すかのルールが無いので断る [arch:game-setup.faith-limit]。
+            // リーダーエリアの枠を超えると、どれを残すかのルールが無いので断る。
             let count = faith_sources(db, deck.iter().copied()).len();
             if count > LeaderArea::SLOTS {
                 return Err(SetupError::TooManyFaiths { seat, count });
@@ -1670,7 +1672,7 @@ impl Game {
         Ok(game)
     }
 
-    /// テストが公開欄を直接書いて作った盤面で、その時点の手札・デッキを初期状態として宣言し、封をする [arch:trace.seal]。
+    /// テストが公開欄を直接書いて作った盤面で、その時点の手札・デッキを初期状態として宣言し、封をする。
     ///
     /// 手札・デッキに初期値でない [`ReserveState`] を持つカードがあればエラーにする。変更の原因が分からないため。
     /// すでに封をしていてもエラーにする。宣言の後の変更は公開のAPIで加える。
@@ -1766,7 +1768,7 @@ impl Game {
         self.next_hidden_id[seat.index()]
     }
 
-    /// 両プレイヤーの手札・デッキ・場・クレストを通して、個体のIDが重複しないかを確かめる [arch:reserve-state.instance-id]。
+    /// 両プレイヤーの手札・デッキ・場・クレストを通して、個体のIDが重複しないかを確かめる。
     /// 重なったら、そのIDと見つかった2つの領域を返す。
     pub fn check_instance_ids(&self) -> Result<(), DuplicateInstanceId> {
         let count: usize = self
@@ -1841,16 +1843,16 @@ impl Game {
     }
 
     /// 対局の途中で乱数を作り直して新しい `seed` から引く。
-    /// 分岐のためのAPIで、記録（封）と経過はそのまま残す [arch:record.branch] [arch:random.visibility]。
+    /// 分岐のためのAPIで、記録（封）と経過はそのまま残す。
     ///
-    /// 外から与えた値の列も空にし、以後は乱数から引く。山札は順の無い集まりなので、乱数を替えても山札の扱いは変わらない [arch:random.deck]。
+    /// 外から与えた値の列も空にし、以後は乱数から引く。山札は順の無い集まりなので、乱数を替えても山札の扱いは変わらない。
     /// 新しい seed は観測者に見えない。
     pub fn renew_random(&mut self, seed: u64) {
         self.rng = GameRng::new(seed);
         self.given = GivenValues::default();
     }
 
-    /// 部品から候補の盤面を組み立てる [arch:belief.assembly]。処理待ちは空、記録は持たない（封をしていない）。
+    /// 部品から候補の盤面を組み立てる。処理待ちは空、記録は持たない（封をしていない）。
     pub fn from_parts(parts: GameParts) -> Self {
         Self {
             players: parts.players,
@@ -1931,5 +1933,69 @@ mod tests {
         assert!(game.is_sealed(), "the record stays");
         assert!(game.is_recording_moments(), "the moment log stays");
         assert_eq!(game.moments.finish().len(), 1, "the moments stay");
+    }
+
+    /// 1種類のフォロワーだけの、マリガンをしていない対局。
+    fn small_game() -> Game {
+        let mut db = CardDb::new();
+        db.insert(CardDef {
+            id: CardId::new(1),
+            kind: CardKind::Follower,
+            cost: 1,
+            ..Default::default()
+        });
+        let deck = alloc::vec![CardId::new(1); 8];
+        Game::new(&db, [deck.clone(), deck], 4).expect("a valid deck")
+    }
+
+    /// `numbered_deck` はIDだけを `CardId` の昇順に振り、同じ `CardId` は入力の順、デッキの並びは変えない。
+    #[test]
+    fn numbered_deck_orders_ids_by_card_id_and_keeps_the_input_order() {
+        let mut next_id = 0;
+        let deck = numbered_deck(
+            alloc::vec![
+                CardId::new(2),
+                CardId::new(1),
+                CardId::new(2),
+                CardId::new(1)
+            ],
+            &mut next_id,
+        );
+        let cards: Vec<u32> = deck.cards().iter().map(|card| card.card.raw()).collect();
+        let ids: Vec<u32> = deck.cards().iter().map(|card| card.id.0).collect();
+        assert_eq!(
+            cards,
+            alloc::vec![2, 1, 2, 1],
+            "the deck keeps the input order"
+        );
+        assert_eq!(
+            ids,
+            alloc::vec![2, 0, 3, 1],
+            "the IDs follow the card order, and ties keep the input order"
+        );
+        assert_eq!(next_id, 4);
+    }
+
+    /// 手札とデッキの変身のIDは席ごとの別の範囲から振り、公開のIDを消費しない。
+    #[test]
+    fn hidden_ids_are_allocated_per_seat_without_consuming_public_ids() {
+        let mut game = small_game();
+        let public = game.next_instance_id();
+        let first = game.alloc_hidden_id(Seat::First);
+        let first_again = game.alloc_hidden_id(Seat::First);
+        let second = game.alloc_hidden_id(Seat::Second);
+        // 隠れたIDの範囲は、実装の `hidden_base` ではなく値で確かめる。期待値が実装と一緒に動くと、公開のIDとの衝突を見逃す。
+        assert_eq!(first.0, 1 << 30);
+        assert_eq!(first_again.0, (1 << 30) + 1);
+        assert_eq!(second.0, 1 << 31);
+        assert_eq!(first.hidden_owner(), Some(Seat::First));
+        assert_eq!(second.hidden_owner(), Some(Seat::Second));
+        assert_ne!(first.0, public, "a hidden id is not the next public id");
+        assert!(first.0 > public, "the hidden ids are above the public ids");
+        assert_eq!(
+            game.next_instance_id(),
+            public,
+            "the public sequence does not move"
+        );
     }
 }

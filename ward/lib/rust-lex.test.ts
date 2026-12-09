@@ -2,7 +2,7 @@
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { test } from "node:test";
 
-import { blankTestItems, lex } from "./rust-lex.ts";
+import { blankTestItems, lex, lineFinder } from "./rust-lex.ts";
 
 /** 字句の種類と本文の並び。 */
 function kinds(source: string): readonly (readonly [string, string])[] {
@@ -41,6 +41,19 @@ await test("braces and semicolons are code", () => {
     .map((lexeme) => lexeme.start);
   strictEqual(braces.length, 1);
   ok(lexemes.some(([kind, text]) => kind === "string" && text === '"}"'));
+});
+
+/** 文字の添字から行の番号を引く。改行の位置はその行に属する。 */
+await test("the line finder counts the newlines before an index", () => {
+  const chars = Array.from("ab\ncd\n\nef");
+  const lineOf = lineFinder(chars);
+  strictEqual(lineOf(0), 1);
+  strictEqual(lineOf(2), 1, "the newline itself is on the line it ends");
+  strictEqual(lineOf(3), 2);
+  strictEqual(lineOf(5), 2);
+  strictEqual(lineOf(6), 3, "the newline that ends the empty line");
+  strictEqual(lineOf(7), 4);
+  strictEqual(lineOf(chars.length), 4, "the end of the file");
 });
 
 /** 文字リテラルとライフタイムの `'` を読み違えない。 */

@@ -1,5 +1,19 @@
 //! ランダム [rule:random.distinct] ほか。
 
+use cardsim_core::{Game, RandomClass};
+
+/// 記録に積まれた乱数の区分。
+fn random_classes(game: &Game) -> Vec<RandomClass> {
+    game.trace()
+        .expect("the game is sealed")
+        .events()
+        .filter_map(|event| match event {
+            cardsim_core::Event::Random { class, .. } => Some(*class),
+            _ => None,
+        })
+        .collect()
+}
+
 mod primitives {
     use crate::cards::primitives::*;
     use cardsim_core::effect::Target;
@@ -22,7 +36,14 @@ mod primitives {
                     (502, 2, 5, Keywords::AMBUSH),
                 ],
             );
+            let start = super::random_classes(&g).len();
             cast(&mut g, &db);
+            assert!(
+                super::random_classes(&g)[start..]
+                    .iter()
+                    .all(|&class| class == cardsim_core::RandomClass::Public),
+                "the random damage is public"
+            );
             let board = &g.player(Seat::Second).board;
             let damaged: Vec<_> = board.iter().filter(|u| u.life == 4).collect();
             assert_eq!(damaged.len(), 2, "two distinct targets (seed {seed})");
@@ -152,6 +173,66 @@ mod values {
             .collect()
     }
 
+    /// 乱数の列は区分によらず1本で、区分と席は選ぶ値を変えない。
+    /// 区分を混ぜて続けて引いた値の並びが、同じ盤面から区分を固定して同じ回数引いた値の並びと等しいことを確かめる。
+    #[test]
+    fn the_seat_and_the_class_do_not_change_the_random_stream() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let game = castable(&db, &[1, 2, 3], 7);
+        let start = super::random_classes(&game).len();
+        let candidates: Vec<RandomValue> = [1, 2, 3, 4]
+            .iter()
+            .map(|&card| RandomValue::Card(CardId::new(card)))
+            .collect();
+        const DRAWS: usize = 5;
+        // 区分と席を混ぜて引く。
+        let mut mixed = game.clone();
+        let mixed_values: Vec<RandomValue> = (0..DRAWS)
+            .map(|index| match index % 4 {
+                0 => mixed.random_public(&candidates),
+                1 => mixed.random_constrained(Seat::First, &candidates),
+                2 => mixed.random_constrained(Seat::Second, &candidates),
+                _ => mixed.random_private(Seat::Second, &candidates),
+            })
+            .collect();
+        // 同じ盤面から、区分を固定して同じ回数引く。
+        let mut public = game.clone();
+        let public_values: Vec<RandomValue> = (0..DRAWS)
+            .map(|_| public.random_public(&candidates))
+            .collect();
+        let mut constrained = game.clone();
+        let constrained_values: Vec<RandomValue> = (0..DRAWS)
+            .map(|_| constrained.random_constrained(Seat::Second, &candidates))
+            .collect();
+        let mut private = game.clone();
+        let private_values: Vec<RandomValue> = (0..DRAWS)
+            .map(|_| private.random_private(Seat::Second, &candidates))
+            .collect();
+        assert_eq!(
+            mixed_values, public_values,
+            "the class does not change the stream"
+        );
+        assert_eq!(
+            mixed_values, constrained_values,
+            "the class does not change the stream"
+        );
+        assert_eq!(
+            mixed_values, private_values,
+            "the class does not change the stream"
+        );
+        let expected_classes: Vec<cardsim_core::RandomClass> = (0..DRAWS)
+            .map(|index| match index % 4 {
+                0 => cardsim_core::RandomClass::Public,
+                1 | 2 => cardsim_core::RandomClass::Constrained,
+                _ => cardsim_core::RandomClass::Private,
+            })
+            .collect();
+        assert_eq!(
+            &super::random_classes(&mixed)[start..],
+            &expected_classes[..]
+        );
+    }
+
     /// 既定から `change` だけを変えた状態の値。
     fn state(change: impl FnOnce(&mut cardsim_core::ReserveState)) -> Option<Box<ReserveState>> {
         let mut state = ReserveState::default();
@@ -184,6 +265,21 @@ mod values {
             })
             .collect();
         assert_eq!(draws, vec![false], "a summon from the deck is not a draw");
+        let classes: Vec<cardsim_core::RandomClass> = game
+            .trace()
+            .expect("the game is sealed")
+            .events()
+            .skip(start)
+            .filter_map(|event| match event {
+                cardsim_core::Event::Random { class, .. } => Some(*class),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            classes,
+            vec![cardsim_core::RandomClass::Constrained],
+            "a summon from the deck is constrained"
+        );
     }
 
     /// `action` を働かせたときに積まれた値を、その前の盤面に与え直して同じ盤面になることを確かめる。
@@ -250,9 +346,15 @@ mod values {
             state: None,
         };
         game.give_values(vec![first.clone(), second.clone()]);
+        let class_start = super::random_classes(&game).len();
         let start = random_values(&game).len();
         game.step(&db, Action::Play { hand: 0 })
             .expect("the given values draw the cards");
+        assert_eq!(
+            &super::random_classes(&game)[class_start..],
+            &[cardsim_core::RandomClass::Constrained; 2],
+            "a draw is constrained"
+        );
         let values = &random_values(&game)[start..];
         assert_eq!(values.len(), 2, "one value per drawn card");
         assert_eq!(values, [first, second]);
@@ -267,6 +369,59 @@ mod values {
             hand.iter().any(|card| card.card == CardId::new(2)),
             "the other card is drawn too"
         );
+    }
+
+    /// ドローの記録は、区分・席・候補の数・値・引いた印を1つの出来事に持つ。
+    #[test]
+    fn a_draw_records_the_class_the_seat_the_count_the_value_and_the_draw_mark() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 1);
+        let start = game.trace().expect("the game is sealed").len();
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("the draw resolves");
+        let picked = game
+            .trace()
+            .expect("the game is sealed")
+            .events()
+            .skip(start)
+            .find_map(|event| match event {
+                cardsim_core::Event::Random {
+                    class,
+                    seat,
+                    n,
+                    value,
+                    drew,
+                } => Some((
+                    *class,
+                    *seat,
+                    n.truth,
+                    n.known_to,
+                    value.truth.clone(),
+                    *drew,
+                )),
+                _ => None,
+            })
+            .expect("the draw emits a value");
+        assert_eq!(picked.0, cardsim_core::RandomClass::Constrained);
+        assert_eq!(picked.1, Seat::First);
+        assert_eq!(picked.2, 3, "the count is the candidates of the draw");
+        assert_eq!(
+            picked.3,
+            cardsim_core::SeatSet::NONE,
+            "the deck owner does not know which card the random took"
+        );
+        assert!(
+            matches!(
+                &picked.4,
+                RandomValue::DeckCard {
+                    seat: Seat::First,
+                    ..
+                }
+            ),
+            "the value is the deck card: {:?}",
+            picked.4
+        );
+        assert!(picked.5, "a draw is marked as a draw");
     }
 
     #[test]
@@ -528,28 +683,73 @@ mod values {
         assert!(game.is_over());
     }
 
+    /// 候補が0なら乱数を引かず、値も積まない（何も起きない）。
+    #[test]
+    fn a_random_with_no_candidate_emits_no_value() {
+        let db = spell_db(Effect::DestroyRandomEnemyFollowers(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 5);
+        let start = random_values(&game).len();
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("nothing to destroy still resolves");
+        assert_eq!(random_values(&game).len(), start, "no candidate, no value");
+        assert!(game.player(Seat::Second).board.is_empty());
+    }
+
     #[test]
     fn a_hand_pick_emits_its_position() {
         let db = spell_db(Effect::RandomHandToDeck(2), None);
         let mut game = castable(&db, &[1, 2, 3], 9);
         player_mut(&mut game, Seat::First).hand = vec![
             make_hand_card(900, SPELL),
-            make_hand_card(901, 1),
+            // カードIDの順と手札の並びを逆にし、位置を候補の並びで数える実装と見分ける。
+            make_hand_card(901, 3),
             make_hand_card(902, 2),
-            make_hand_card(903, 3),
+            make_hand_card(903, 1),
         ];
+        let start = super::random_classes(&game).len();
         let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 9);
         assert_eq!(values.len(), 2, "one value per returned card");
+        assert!(
+            super::random_classes(&game)[start..]
+                .iter()
+                .all(|&class| class == cardsim_core::RandomClass::Private),
+            "the hand pick is private"
+        );
+        // 戻すカードは選び終えてから手札を抜けるので、どの値の位置もスペルをプレイした後の手札で数える。
+        let hand = [3, 2, 1];
+        let mut named = Vec::new();
         for value in &values {
             match value {
-                RandomValue::HandCard { seat, position, .. } => {
+                RandomValue::HandCard {
+                    seat,
+                    position,
+                    card,
+                } => {
                     assert_eq!(*seat, Seat::First);
-                    assert!((0..=2).contains(position), "{position}");
+                    let at = usize::from(*position);
+                    assert!(at < hand.len(), "{position}");
+                    assert_eq!(
+                        card.raw(),
+                        hand[at],
+                        "the value names the card at that position"
+                    );
+                    assert!(!named.contains(&at), "a card is picked twice");
+                    named.push(at);
                 }
                 other => panic!("not a hand card: {other:?}"),
             }
         }
-        assert_eq!(game.player(Seat::First).hand.len(), 1);
+        let left: Vec<u32> = game
+            .player(Seat::First)
+            .hand
+            .iter()
+            .map(|card| card.card.raw())
+            .collect();
+        let kept: Vec<u32> = (0..hand.len())
+            .filter(|at| !named.contains(at))
+            .map(|at| hand[at])
+            .collect();
+        assert_eq!(left, kept, "the card the values did not name stays");
     }
 
     #[test]
@@ -564,6 +764,69 @@ mod values {
             matches!(values[0], RandomValue::Card(card) if card == CardId::new(1) || card == CardId::new(2))
         );
         assert_eq!(game.player(Seat::First).board.len(), 1);
+    }
+
+    /// 場のユニットを選ぶ値は、選んだ時点の場の位置（0から）を席とカードIDと一緒に持つ。
+    #[test]
+    fn a_unit_pick_emits_the_position_at_the_time() {
+        let db = spell_db(Effect::DestroyRandomEnemyFollowers(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 4);
+        // 場の並びをカードIDの昇順と逆にする（カードIDが3、2の順）。
+        enemy(
+            &mut game,
+            &[
+                (500, 3, 5, cardsim_core::Keywords::NONE),
+                (501, 2, 5, cardsim_core::Keywords::NONE),
+            ],
+        );
+        let before: Vec<_> = game
+            .player(Seat::Second)
+            .board
+            .iter()
+            .map(|unit| (unit.id, unit.card))
+            .collect();
+        assert!(
+            before[0].1 > before[1].1,
+            "the board order and the card ID order are opposite"
+        );
+        // 場の位置1（card 2）を指す値。候補をカードID順に数えるとこの値は候補に無くなる。
+        game.give_values(vec![RandomValue::Unit {
+            seat: Seat::Second,
+            position: 1,
+            card: CardId::new(2),
+        }]);
+        let start = random_values(&game).len();
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("the value names the unit at board position 1");
+        let values = &random_values(&game)[start..];
+        assert_eq!(values.len(), 1);
+        let RandomValue::Unit {
+            seat,
+            position,
+            card,
+        } = values[0]
+        else {
+            panic!("not a unit: {:?}", values[0]);
+        };
+        assert_eq!(seat, Seat::Second);
+        assert_eq!(position, 1, "the position is the board position");
+        let (id, expected_card) = before[usize::from(position)];
+        assert_eq!(card, expected_card);
+        assert!(
+            !game
+                .player(Seat::Second)
+                .board
+                .iter()
+                .any(|unit| unit.id == id),
+            "the unit at the recorded position is the one that left"
+        );
+        assert!(
+            game.player(Seat::Second)
+                .board
+                .iter()
+                .any(|unit| unit.id == before[0].0),
+            "the unit at board position 0 stays"
+        );
     }
 
     #[test]
@@ -778,6 +1041,43 @@ mod values {
             (1, 0),
             "the hidden choice's hand change is private"
         );
+        // 選択肢の一覧は公開。選んだ結果は持ち主だけが知る。
+        let hidden: Vec<_> = owner
+            .trace()
+            .expect("the game is sealed")
+            .events()
+            .filter_map(|event| match event {
+                Event::HiddenOptions {
+                    owner: who,
+                    group,
+                    n,
+                    options,
+                } => Some((*who, *group, *n, options.len())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hidden.len(), 1, "the options are recorded once");
+        let (who, group, count, choices) = hidden[0];
+        assert_eq!(who, Seat::First);
+        assert_eq!(count, 1);
+        assert_eq!(choices, 2, "the choices themselves are public");
+        let events: Vec<&Event> = owner
+            .trace()
+            .expect("the game is sealed")
+            .events()
+            .collect();
+        let options_at = events
+            .iter()
+            .position(|event| matches!(event, Event::HiddenOptions { .. }))
+            .expect("the options are recorded");
+        assert!(options_at > 0, "the options have a previous event");
+        assert!(
+            matches!(
+                events[options_at - 1],
+                Event::Gathered { group: at, .. } if *at == group
+            ),
+            "the target group is the event right before the options"
+        );
 
         let db = spell_db(effect(OptionReveal::Both), None);
         let mut both = castable(&db, &[1, 2, 3], 7);
@@ -790,7 +1090,7 @@ mod values {
         );
     }
 
-    /// 見え方は乱数の値を変えない [arch:random.visibility]。同じ seed と同じ選択肢なら、`Both` と `Owner` は同じ番号を選ぶ。
+    /// 見え方は乱数の値を変えない。同じ seed と同じ選択肢なら、`Both` と `Owner` は同じ番号を選ぶ。
     #[test]
     fn the_reveal_does_not_change_the_chosen_option() {
         use cardsim_core::effect::Target;
@@ -867,8 +1167,14 @@ mod values {
         me.max_pp = 5;
         me.pp = 5;
         assert_eq!(game.player(Seat::First).leader_area.faiths.len(), 1);
-        let (values, _) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 12);
+        let class_start = super::random_classes(&game).len();
+        let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 12);
         assert_eq!(values.len(), 3, "one value for each faith point");
+        assert_eq!(
+            &super::random_classes(&game)[class_start..],
+            &[cardsim_core::RandomClass::Public; 3],
+            "the faith split is public"
+        );
         assert!(
             values
                 .iter()

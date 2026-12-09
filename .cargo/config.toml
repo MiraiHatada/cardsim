@@ -4,6 +4,9 @@
 # `cargo run`・`cargo test` が使う。
 # `pnpm ward` も起動のときにこの表を読み、環境に無い値だけを足して子に引き継ぐ。
 # 環境に `CARDSIM_DATA_ROOT` があればそちらが勝つ。
-# `cargo xdev loop` は子を起こすときにこの変数を落とすので、worktree の `cargo` は自身の `data/` を指す。
+# `pnpm zaako loop` は子を起こすときにこの変数を落とすので、worktree の `cargo` は自身の `data/` を指す。
 [env]
 CARDSIM_DATA_ROOT = { value = "data", relative = true }
+# 認識の成果物（数字の見本など）は、開発のリポジトリが追跡する `recognition/` を読む。
+# 製品の既定はデータディレクトリの `recognition/` で、公開版の書き出しはこの `recognition/` を落とす。
+CARDSIM_RECOGNITION_DIR = { value = "recognition", relative = true }

@@ -37,7 +37,7 @@ impl core::error::Error for RecorderError {}
 /// 記録の見出しに書く、席ごとのデッキと操作担当。
 #[derive(Clone, Debug)]
 pub struct SeatInput {
-    /// `Game::new` に渡した並びのデッキ。カードIDの昇順 [arch:record-format.deck-order]。
+    /// `Game::new` に渡した並びのデッキ。カードIDの昇順。
     pub deck: Vec<CardId>,
     /// デッキ名（カード名ではない）。
     pub name: Option<String>,
@@ -75,7 +75,7 @@ impl Recorder {
     /// 対局記録を開始する。
     /// `game` は `Game::new`（または値で始めた `Game::new_with_values`）の直後の盤面で、封をしていること。
     ///
-    /// `seats` のデッキは `Game::new` に渡した並び（カードIDの昇順） [arch:record-format.deck-order]。
+    /// `seats` のデッキは `Game::new` に渡した並び（カードIDの昇順）。
     pub fn new(game: &Game, seats: [SeatInput; 2], format: Format) -> Result<Self, RecorderError> {
         let trace = game.trace().ok_or(RecorderError::Unsealed)?;
         let mut opening = Vec::new();

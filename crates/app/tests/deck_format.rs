@@ -139,7 +139,7 @@ fn the_game_screen_checks_the_deck_in_the_format_of_the_game() {
     assert_eq!(
         problems,
         vec![
-            DeckProblem::Size { cards: 6 },
+            DeckProblem::Incomplete { cards: 6 },
             DeckProblem::Unavailable {
                 cards: vec![CardId::new(OLD)],
             },

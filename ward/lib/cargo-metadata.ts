@@ -3,7 +3,7 @@
 // 引数は、ルートのワークスペースでも `--manifest-path` で名指したワークスペースでも同じ形で組む（`--format-version 1`・`--no-deps` の有無・`--manifest-path`）。
 // JSONのどの欄を読むかは各検査が決める。
 import { describeError, isRecord, parseJson } from "./json.ts";
-import { runProcess } from "./process.ts";
+import { type ProcessResult, runProcess } from "./process.ts";
 
 /** `cargo metadata` の起こし方。 */
 export interface MetadataOptions {
@@ -36,7 +36,7 @@ export function metadataCommand(root: string, options: MetadataOptions): Metadat
 /** `cargo metadata` を起こし、出力のJSONを読む。 */
 export async function loadMetadata(root: string, options: MetadataOptions): Promise<unknown> {
   const command = metadataCommand(root, options);
-  let output;
+  let output: ProcessResult;
   try {
     output = await runProcess(command.program, command.args, command.cwd);
   } catch (error) {

@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { ALLOWED_DEPENDENCIES, type AllowedDependency } from "../rules/allowed-dependencies.ts";
+import { startCommand } from "../lib/arguments.ts";
 import { isDirectory } from "../lib/fs.ts";
 import { describeError, isRecord, parseJson } from "../lib/json.ts";
 
@@ -301,8 +302,15 @@ function licenseOf(record: Record<string, unknown>): string | null {
   return null;
 }
 
+/** 使い方。 */
+const USAGE = "usage: pnpm ward npm-deps [<dir>...]";
+
 /** コマンドの入口。`args` は依存を見るパッケージのディレクトリ（ルートから。省くとルートと `ward/`）。 */
 export async function run(root: string, args: readonly string[]): Promise<number> {
+  const start = startCommand(args, { positionals: true }, USAGE);
+  if (start !== undefined) {
+    return start;
+  }
   try {
     return await checkDependencies(root, args.length === 0 ? [".", "ward"] : args);
   } catch (error) {

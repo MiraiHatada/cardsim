@@ -3,6 +3,7 @@
 mod cards;
 mod common;
 
+mod ability;
 mod action_index;
 mod amulet;
 mod card_id;

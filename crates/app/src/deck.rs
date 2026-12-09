@@ -10,7 +10,9 @@ use std::path::Path;
 use cardsim_cards::{check_environment, newest_format};
 use cardsim_core::{CardId, CardSet};
 use cardsim_data::CardCatalog;
-use cardsim_deckcheck::{DeckProblem, card_definition_ids, check_deck_in};
+use cardsim_deckcheck::{
+    DECK_SIZE, DeckProblem, card_definition_ids, check_deck_in, is_only_incomplete,
+};
 use cardsim_files::deck_display_name;
 use cardsim_kamo::{
     Annotations, CardEntry, DeckFile, Generated, class_name, parse_deck, write_deck,
@@ -21,12 +23,14 @@ use cardsim_store::{DeckId, NewDeck, UserStore};
 
 use crate::cards::Cards;
 
-/// `.damo` を取り込み、利用者のDBの表に書いてIDを返す [arch:user-store.deck]。
+/// `.damo` を取り込み、利用者のDBの表に書いてIDを返す。
 ///
 /// 印刷IDを拒み、取り込むときに確定した形式で [rule:deck.size] [rule:deck.rotation] [rule:deck.unlimited] [rule:deck.infinity] を見る。
 /// 形式は `format` の行で、無ければこのデータの最新のアンリミテッド。
-/// 検査に通ってから1つのトランザクションで書く [arch:user-store.write]。
-/// 形式は取り込むときに確定して書く [arch:user-store.format]。
+/// 40枚に足りないことだけが問題なら、途中のデッキとして取り込む。
+/// ほかの問題があれば取り込まない。
+/// 検査に通ってから1つのトランザクションで書く。
+/// 形式は取り込むときに確定して書く。
 pub fn import_deck(store: &mut UserStore, source: &Path, cards: &Cards) -> Result<DeckId, String> {
     if !source.is_file() {
         return Err(format!("{}: not a file", source.display()));
@@ -74,11 +78,13 @@ pub fn import_deck(store: &mut UserStore, source: &Path, cards: &Cards) -> Resul
         format,
         cardsim_cards::LIMITS,
     ) {
-        let found: Vec<String> = problems
-            .iter()
-            .map(|problem| describe_problem(problem, cards.catalog()))
-            .collect();
-        return Err(format!("{}: {}", source.display(), found.join("; ")));
+        if !is_only_incomplete(&problems) {
+            let found: Vec<String> = problems
+                .iter()
+                .map(|problem| describe_problem(problem, cards.catalog()))
+                .collect();
+            return Err(format!("{}: {}", source.display(), found.join("; ")));
+        }
     }
     let mut write = store.write()?;
     let id = write.insert_deck(&NewDeck {
@@ -91,7 +97,7 @@ pub fn import_deck(store: &mut UserStore, source: &Path, cards: &Cards) -> Resul
     Ok(id)
 }
 
-/// 表から正規形の `.damo` を書き出す [arch:user-store.export]。
+/// 表から正規形の `.damo` を書き出す。
 ///
 /// `format` の行は必ず書き、`card` の行はカードIDの昇順にする。
 /// 生成の注釈（カード名）は目録から作り直す。
@@ -144,7 +150,7 @@ pub fn export_deck(
     Ok(())
 }
 
-/// `.damo` に `format` の行が無ければ、取り込むデータの最新のアンリミテッドを使う [arch:user-store.format]。
+/// `.damo` に `format` の行が無ければ、取り込むデータの最新のアンリミテッドを使う。
 fn latest_format(cards: &Cards) -> Format {
     newest_format(FormatWord::Unlimited, cards.table())
 }
@@ -153,7 +159,12 @@ fn latest_format(cards: &Cards) -> Format {
 /// カード名は目録から引く。
 pub(crate) fn describe_problem(problem: &DeckProblem, catalog: &CardCatalog) -> String {
     match problem {
-        DeckProblem::Size { cards } => format!("{cards} cards (a deck has 40)"),
+        DeckProblem::Incomplete { cards } => {
+            format!("incomplete deck: {cards} cards (a deck has {DECK_SIZE})")
+        }
+        DeckProblem::TooManyCards { cards } => {
+            format!("too many cards: {cards} (a deck has {DECK_SIZE})")
+        }
         DeckProblem::TooManyCopies {
             card, count, limit, ..
         } => {

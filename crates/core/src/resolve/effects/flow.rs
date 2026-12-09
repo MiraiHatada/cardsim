@@ -124,7 +124,7 @@ impl Game {
             }
             Effect::Remember(t) => {
                 ctx.remembered = self.target_units(db, t, ctx);
-                // 覚えたカードが手札・デッキにあれば、後の段の当て先も引き継ぐ [arch:trace.selector]。
+                // 覚えたカードが手札・デッキにあれば、後の段の当て先も引き継ぐ。
                 ctx.remembered_at = ctx.reserve_at.clone();
             }
             Effect::RandomOptions(reveal, n, options) => {
@@ -208,7 +208,7 @@ impl Game {
     }
 
     /// 選んだ選択肢の効果を、見え方に従って解決する。
-    /// `Owner` の間は、手札・デッキの出来事（`Mutate`・`Pick`・`Transform`・`Gathered`）を、効果の持ち主だけが知る `Event::Private` に包む [rule:visible.random-option-hidden] [arch:trace.private]。
+    /// `Owner` の間は、手札・デッキの出来事（`Mutate`・`Pick`・`Transform`・`Gathered`）を、効果の持ち主だけが知る `Event::Private` に包む [rule:visible.random-option-hidden]。
     /// 場・リーダー・PPの変化は盤面に見えるので包まない。
     fn exec_option(&mut self, db: &CardDb, effect: &Effect, reveal: OptionReveal, ctx: &mut Ctx) {
         if matches!(reveal, OptionReveal::Owner) {

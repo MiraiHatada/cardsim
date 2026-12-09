@@ -1,8 +1,8 @@
 # cardsim
 
-[日本語](README.md)
+[日本語](README.md) | English
 
-An unofficial simulator for Shadowverse: Worlds Beyond that runs on Windows.
+An unofficial Shadowverse: Worlds Beyond simulator for Windows.
 
 **Work in progress.** It is not released yet, so it may change a lot without notice.
 
@@ -16,16 +16,18 @@ Use [Issues](https://github.com/MiraiHatada/cardsim/issues) or email num4ta@gmai
 
 ## License
 
-Notices for third-party code are in [NOTICE](NOTICE).
-
 ### For all users
 
-- [PolyForm Noncommercial License 1.0.0](LICENSE) with [Additional Permissions](LICENSE-PERMISSIONS)
+- [PolyForm Noncommercial License 1.0.0](LICENSE) with [Additional Permission](LICENSE-PERMISSIONS)
 
-Anyone may use, modify and redistribute this software freely, as long as they do not sell it or its output. Using it for streaming, research, tournament preparation or coaching is fine even if you earn money from them. What may not be sold is this software and software based on it, services for using it, and its output (data, evaluation tables, trained computer opponents and so on). The exact terms are in the license files above.
+Anyone may use, modify and redistribute this software freely, as long as they do not sell it or its output. What may not be sold is this software and software based on it, services for using it, and its output (data, evaluation tables, trained computer opponents and so on). Using the software for streaming, research, tournament preparation or coaching is fine even if you earn money from them. However, the Additional Permission does not allow any use that the rules of the game or of a tournament forbid. The exact terms are in the license files above.
 
-This license is meant above all to keep a software environment for studying and practicing Shadowverse: Worlds Beyond available to everyone for free.
+This license carries the wish that tools for studying and practicing Shadowverse: Worlds Beyond will always remain open to every player, free of charge.
 
 ### For the copyright owner
 
 The owner of the copyright in the game (for example, Cygames, Inc.) may use this software under the [BSD-2-Clause](LICENSE-RIGHTS-HOLDER) terms instead of the terms above.
+
+### Notes
+
+Notices for third-party code are in [NOTICE](NOTICE).

@@ -253,6 +253,11 @@ fn the_first_edit_keeps_the_original_text_and_later_edits_do_not_change_it() {
     assert_eq!(edited.text, third);
     assert_eq!(edited.original_text.as_deref(), Some(first.as_str()));
     assert_eq!(edited.entry.result, ResultValue::FirstWins);
+    assert_eq!(
+        edited.entry.hash,
+        record_hash(&parse_record(&third).expect("the record reads")),
+        "the search columns are rewritten with the text"
+    );
 
     clean(&path);
 }
@@ -265,6 +270,13 @@ fn the_trash_hides_a_record_and_the_restore_brings_it_back() {
     let first = insert(&mut store, &canonical(RECORD));
     let second = insert(&mut store, &canonical(&changed(RECORD, "second", "draw")));
     store.trash_record(first).expect("the record is trashed");
+    assert!(
+        store
+            .record(first)
+            .expect("the trashed record reads")
+            .is_some(),
+        "a trashed record is still readable by id"
+    );
     let listed: Vec<RecordId> = store
         .list_records()
         .expect("the records are listed")
@@ -396,5 +408,72 @@ fn a_record_with_guesses_keeps_its_hash() {
         .update_record_text(other, &moved)
         .expect("a record without guesses takes any edit");
 
+    clean(&path);
+}
+
+/// 同じ記録に複数の仮定のシートを結べ、`id` の昇順で返す。
+#[test]
+fn the_guesses_of_a_record_come_in_id_order() {
+    let path = temp_store("record-guess-order");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    let id = insert(&mut store, &text);
+    let hash = record_hash(&parse_record(&text).expect("the record reads"));
+    let guess = |note: &str| {
+        format!(
+            "kamo 1 guess\nformat rotation environment:10.0\nrecord {hash}\n\n\
+             deck second source:assumed\ncard 201 count:1 ; {note}\nend-deck\n"
+        )
+    };
+    let first = store
+        .insert_guess(&guess("first"))
+        .expect("the first guess is linked")
+        .0;
+    let second = store
+        .insert_guess(&guess("second"))
+        .expect("the second guess is linked")
+        .0;
+    assert!(first < second);
+    let listed: Vec<_> = store
+        .guesses(id)
+        .expect("the guesses are listed")
+        .into_iter()
+        .map(|guess| guess.id)
+        .collect();
+    assert_eq!(listed, [first, second]);
+    clean(&path);
+}
+
+/// 観測の記録の席の `?`・`!` は、検索の欄にもそのまま入る。
+#[test]
+fn the_hidden_and_unreadable_seat_classes_are_kept() {
+    let path = temp_store("record-seat-marks");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = r#"kamo 1 record observed
+format rotation environment:10.0
+seat first player:"" agent:human class:!
+seat second player:"" agent:human class:?
+viewpoint none
+hand first:hidden second:hidden
+
+deck first source:observed
+card 101 count:1
+end-deck
+
+deck second source:observed
+card 201 count:1
+end-deck
+
+opening
+result unknown
+"#;
+    let id = insert(&mut store, text);
+    let entry = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .entry;
+    assert_eq!(entry.seats[0].class, SeatClass::Unread);
+    assert_eq!(entry.seats[1].class, SeatClass::Hidden);
     clean(&path);
 }

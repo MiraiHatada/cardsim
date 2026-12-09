@@ -39,7 +39,7 @@ impl ReferentGroups {
 
     /// `push_summoned` の、手札に加えたカードの版（`Target::Added`）。カードは `added_all` にも入り、`Value::AddedCost` は能力全体でそれを合計する。
     /// 加えたカードのまとまりは、最初に `Target::Added` を使うときに、その時点の加えたカード全部で作る。
-    /// `known_to` は加えた個体を知るプレイヤー [arch:trace.known-to]。
+    /// `known_to` は加えた個体を知るプレイヤー。
     pub(super) fn push_added(&mut self, id: InstanceId, known_to: SeatSet) {
         self.added_all.push(id);
         if self.added_read.replace(false) {
@@ -83,7 +83,7 @@ impl ReferentGroups {
         &self.added_all
     }
 
-    /// `old` を指している「それ」を `new` に付け替える。カードが手札から場へ出て新しいIDを得たときに呼ぶ [arch:reserve-state.instance-id]。
+    /// `old` を指している「それ」を `new` に付け替える。カードが手札から場へ出て新しいIDを得たときに呼ぶ。
     pub(super) fn reassign(&mut self, old: InstanceId, new: InstanceId) {
         for id in self
             .summoned

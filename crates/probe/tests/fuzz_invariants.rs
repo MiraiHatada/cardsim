@@ -1,5 +1,5 @@
 //! fuzz の不変条件のうち、盤面を壊すと落ちることを確かめる。
-//! 個体のIDの重複 [arch:reserve-state.instance-id]、リーダーエリアの枠 [rule:crest.leader-area-limit]、通しのターン番号と各自のターン数の対応、対局の途中で残った処理待ち。
+//! 個体のIDの重複、リーダーエリアの枠 [rule:crest.leader-area-limit]、通しのターン番号と各自のターン数の対応、対局の途中で残った処理待ち。
 //!
 //! `Game::check_instance_ids` は `Game` のメソッド。
 //! 残りの3つは `fuzz::check_*` の関数で、どれも `check_state` から呼ばれる。
@@ -136,6 +136,49 @@ fn two_units_on_the_board_that_share_an_id_fail_the_invariant() {
     let error = g.check_instance_ids().expect_err("two units with one id");
     assert_eq!(error.id, id);
     assert_eq!((error.first, error.zone), ("board", "board"));
+}
+
+/// 手札とデッキで同じIDを持つと落ちる。デッキも検査の対象であることの確認。
+#[test]
+fn a_hand_and_deck_that_share_an_id_fail_the_invariant() {
+    let db = db();
+    let mut g = game(&db);
+    let hand = g.player(Seat::First).hand[0].clone();
+    g.players[Seat::First.index()].deck.push(hand.clone());
+    let error = g
+        .check_instance_ids()
+        .expect_err("the same id in hand and deck");
+    assert_eq!(error.id, hand.id);
+    assert_eq!((error.first, error.zone), ("hand", "deck"));
+}
+
+/// 手札とクレストで同じIDを持つと落ちる。クレストも検査の対象であることの確認。
+#[test]
+fn a_hand_and_crest_that_share_an_id_fail_the_invariant() {
+    let db = db();
+    let mut g = game(&db);
+    let hand = g.player(Seat::First).hand[0].clone();
+    g.players[Seat::First.index()]
+        .leader_area
+        .crests
+        .push(crest(hand.id.0));
+    let error = g
+        .check_instance_ids()
+        .expect_err("the same id in hand and crests");
+    assert_eq!(error.id, hand.id);
+    assert_eq!((error.first, error.zone), ("hand", "crests"));
+}
+
+/// `Game::step` は、手を進めた後にIDの重複を debug のビルドで確かめる。
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "DuplicateInstanceId")]
+fn a_duplicate_id_fails_the_step_invariant() {
+    let db = db();
+    let mut g = game(&db);
+    let hand = g.player(Seat::First).hand[0].clone();
+    g.players[Seat::First.index()].deck.push(hand);
+    let _ = g.step(&db, Action::EndTurn);
 }
 
 /// リーダーエリアの枠：クレストと信仰を合わせて5つまで [rule:crest.leader-area-limit]。

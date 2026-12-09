@@ -263,9 +263,9 @@ impl Game {
 
     pub fn step(&mut self, db: &CardDb, action: Action) -> Result<(), ActionError> {
         // 与えた値で流すときは、指し手を試してから盤面を差し替える。
-        // 値が候補に無い・余ったならその指し手は失敗し、盤面は変えない [arch:random.value]。
+        // 値が候補に無い・余ったならその指し手は失敗し、盤面は変えない。
         if self.given.is_given() {
-            // 経過の記録は複製で写らない [arch:moments.off]。
+            // 経過の記録は複製で写らない。
             // 試す盤面へ移し、成否によらず戻す（`step_recording` は失敗なら `Err` を返すので、途中の経過は捨てられる）。
             let moments = core::mem::take(&mut self.moments);
             let mut trial = self.clone();
@@ -315,7 +315,7 @@ impl Game {
             _ => unreachable!("legal_actions only yields actions matching the phase"),
         }
         self.check_leaders();
-        // 個体のIDの一意性 [arch:reserve-state.instance-id]。テストが手で作った盤面も毎手確かめる。
+        // 個体のIDの一意性。テストが手で作った盤面も毎手確かめる。
         debug_assert_eq!(self.check_instance_ids(), Ok(()));
         Ok(())
     }
@@ -326,7 +326,7 @@ impl Game {
             if swap & (1 << i) == 0 {
                 continue;
             }
-            // 引き直すカードは、戻すカードを山札に入れる前に選ぶ（戻したカードは候補に入らない） [arch:random.deck]。
+            // 引き直すカードは、戻すカードを山札に入れる前に選ぶ（戻したカードは候補に入らない）。
             let card = self
                 .take_deck_card_any(seat)
                 .expect("deck has cards after the opening draw");
@@ -351,7 +351,7 @@ impl Game {
                 SeatSet::of(seat),
             );
         }
-        // 戻したカードは山札の集まりに加えるだけ。山札は順の無い集まりなので、混ぜる操作は無い [arch:random.deck]。
+        // 戻したカードは山札の集まりに加えるだけ。山札は順の無い集まりなので、混ぜる操作は無い。
         self.player_mut(seat).deck.extend(returned);
 
         match seat {
@@ -363,7 +363,7 @@ impl Game {
     fn start_turn(&mut self, db: &CardDb, seat: Seat) {
         self.turn += 1;
         self.phase = Phase::Main(seat);
-        // 値の行をどのターンの下に置くかを記録で分けられるようにする [arch:random.value]。
+        // 値の行をどのターンの下に置くかを記録で分けられるようにする。
         self.trace_turn_start(seat);
         // 【コンボ】はこのターンの間のプレイだけを数える [rule:combo.count]。
         for p in &mut self.players {
@@ -520,7 +520,7 @@ impl Game {
     }
 
     /// デッキが0枚でカードを引いた。ふつうは負けで、勝利のカードを持つなら勝ち [rule:zones.deck-out]。
-    /// 引く値（死神のカードか勝利のカードか）を1つ出してから決着する [arch:random.value]。
+    /// 引く値（死神のカードか勝利のカードか）を1つ出してから決着する。
     pub(crate) fn deck_out(&mut self, seat: Seat) {
         let value = crate::random::RandomValue::DeckOut {
             seat,
@@ -536,7 +536,7 @@ impl Game {
     }
 
     /// 1枚引く。手札に入ればそのカードの同一性IDを返す。
-    /// 山札は順の無い集まり [arch:random.deck] なので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
+    /// 山札は順の無い集まりなので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
     pub(crate) fn draw(&mut self, db: &CardDb, seat: Seat) -> Option<InstanceId> {
         let Some(card) = self.take_deck_card_any(seat) else {
             self.deck_out(seat);
@@ -655,7 +655,7 @@ impl Game {
             }
         };
         // 手札を離れることをここで積む（選ぶ段階の間も、手札にもう無い）。
-        // 場に出るカードの新しいIDは、場に出る時点で振る（Game::enter_board_played） [arch:reserve-state.instance-id]。
+        // 場に出るカードの新しいIDは、場に出る時点で振る（Game::enter_board_played）。
         let old = hand_card.id;
         // 払ったPPと、場に出るユニットの画面に出る値は観測者に見える。
         let entry = matches!(kind, CardKind::Follower | CardKind::Amulet)

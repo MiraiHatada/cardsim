@@ -1,4 +1,4 @@
-//! DBのファイルを開くことと、表の版 [arch:user-store.db] [arch:user-store.version]。
+//! DBのファイルを開くことと、表の版。
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,8 +8,9 @@ use rusqlite::{Connection, Transaction};
 use crate::record::{RECORDS_SCHEMA, upgrade_environments, upgrade_records, upgrade_seat_classes};
 
 /// 版を1つずつ上げる段。
-/// `MIGRATIONS[n]` は版 `n` のファイルを版 `n + 1` にする [arch:user-store.version]。
-/// 段は足すだけで、済んだ段を書き換えない。
+/// `MIGRATIONS[n]` は版 `n` のファイルを版 `n + 1` にする。
+/// 段は足すだけで、済んだ段の表の変え方と意味を書き換えない。
+/// 記録の原文を読む段は今の読み手で読むので、`.kamo` の文法を変えたら、その段に読む前の前処理を足す。
 const MIGRATIONS: &[Step] = &[
     Step::Sql(DECKS_SCHEMA),
     Step::Sql(RECORDS_SCHEMA),
@@ -32,10 +33,10 @@ enum Step {
     CardSetColumn,
 }
 
-/// このビルドが知っている表の版 [arch:user-store.version]。段の数と同じ。
+/// このビルドが知っている表の版。段の数と同じ。
 pub const STORE_VERSION: i64 = MIGRATIONS.len() as i64;
 
-/// 版0を1にする段：デッキの表 [arch:user-store.deck]。
+/// 版0を1にする段：デッキの表。
 const DECKS_SCHEMA: &str = "
 CREATE TABLE decks (
     id INTEGER PRIMARY KEY,
@@ -87,7 +88,7 @@ ALTER TABLE decks_with_class RENAME TO decks;
 ";
 
 /// 版4を5にする段：デッキの弾・リビジョン・一覧の連番の列を、組んだときの環境を表す `created_*` の名前へ変える。
-/// 値は変えない [arch:user-store.deck]。
+/// 値は変えない。
 const DECKS_CREATED_COLUMNS: &str = "
 ALTER TABLE decks RENAME COLUMN environment TO created_environment;
 ALTER TABLE decks RENAME COLUMN revision TO created_revision;
@@ -101,7 +102,7 @@ ALTER TABLE records RENAME COLUMN environment TO card_set;
 ALTER TABLE decks RENAME COLUMN created_environment TO created_card_set;
 ";
 
-/// 利用者のDB `user/cardsim.db` を開いたもの [arch:user-store.db]。
+/// 利用者のDB `user/cardsim.db` を開いたもの。
 pub struct UserStore {
     pub(crate) path: PathBuf,
     pub(crate) connection: Connection,
@@ -111,7 +112,7 @@ impl UserStore {
     /// `path` のDBを開く。無ければディレクトリとファイルを作る。
     ///
     /// 古い版のファイルは、残りの段を同じトランザクションの中で順に当てて今の版にする。
-    /// 知らない版はエラーにし、ファイルを変えない [arch:user-store.version]。
+    /// 知らない版はエラーにし、ファイルを変えない。
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -190,7 +191,7 @@ impl UserStore {
         &self.path
     }
 
-    /// 書き込みのトランザクションを始める [arch:user-store.write]。`commit` するまで表は変わらない。
+    /// 書き込みのトランザクションを始める。`commit` するまで表は変わらない。
     ///
     /// 行を入れた後に呼んだ側が検査し、そこでエラーを返せばトランザクションは捨てられる。
     pub fn write(&mut self) -> Result<StoreWrite<'_>, String> {
@@ -207,7 +208,7 @@ impl UserStore {
     }
 }
 
-/// 書き込みのトランザクション [arch:user-store.write]。
+/// 書き込みのトランザクション。
 /// `commit` するまで表は変わらず、捨てれば書いた行は残らない。
 pub struct StoreWrite<'a> {
     pub(crate) transaction: Transaction<'a>,
@@ -270,7 +271,7 @@ fn check_deck_classes(path: &Path, transaction: &Transaction<'_>) -> Result<(), 
     Ok(())
 }
 
-/// WALにして、画面と開発の道具が同時に開けるようにする [arch:user-store.db]。
+/// WALにして、画面と開発の道具が同時に開けるようにする。
 fn use_wal(path: &Path, connection: &Connection) -> Result<(), String> {
     let mode: String = connection
         .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
@@ -297,7 +298,7 @@ fn database_error(path: &Path, error: &rusqlite::Error) -> String {
     format!("{}: {error}", path.display())
 }
 
-/// UNIXの秒。時刻は shell のものがここで入る [arch:user-store.deck]。
+/// UNIXの秒。時刻は shell のものがここで入る。
 pub(crate) fn unix_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

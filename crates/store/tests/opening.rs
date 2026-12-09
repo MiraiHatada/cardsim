@@ -1249,6 +1249,63 @@ fn the_store_uses_wal() {
     clean(&path);
 }
 
+/// 表はデッキと記録の4つだけ。指し手・評価値・思考の候補の表は作らない。
+#[test]
+fn the_store_has_only_the_deck_and_record_tables() {
+    let path = temp_store("tables");
+    let store = UserStore::open(&path).expect("the store opens");
+    drop(store);
+    let connection = Connection::open(&path).expect("the database opens");
+    let mut statement = connection
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+             ORDER BY name",
+        )
+        .expect("the schema is readable");
+    let names: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .expect("the tables are listed")
+        .map(|name| name.expect("a table name"))
+        .collect();
+    assert_eq!(names, ["deck_cards", "decks", "guesses", "records"]);
+    clean(&path);
+}
+
+/// 外部キーを持つ列は `REFERENCES` を宣言し、効かせた接続では親の無い行を入れられない。
+#[test]
+fn the_store_declares_and_enforces_its_foreign_keys() {
+    let path = temp_store("foreign-keys");
+    let store = UserStore::open(&path).expect("the store opens");
+    drop(store);
+    let connection = Connection::open(&path).expect("the database opens");
+    for (table, parent) in [("deck_cards", "decks"), ("guesses", "records")] {
+        let sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("the schema is readable");
+        assert!(
+            sql.contains(&format!("REFERENCES {parent}")),
+            "{table} has no foreign key to {parent}: {sql}"
+        );
+    }
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .expect("foreign keys are on");
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO deck_cards (deck_id, card_id, count) VALUES (999, 1, 1)",
+                [],
+            )
+            .is_err(),
+        "a card row without its deck is inserted"
+    );
+    clean(&path);
+}
+
 /// 知らない版のDBはエラーにし、ファイルを変えない。
 #[test]
 fn an_unknown_version_is_an_error_and_leaves_the_file_alone() {

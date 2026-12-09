@@ -1,4 +1,4 @@
-//! 仮説の検査器 [arch:belief.check]。
+//! 仮説の検査器。
 //!
 //! 生成のモジュールを呼ばない。
 //! 仮説（相手のデッキのリストと、隠れた値を埋めた記録）が、観測者の知識と矛盾しないかを、知識の出来事をたどりながら調べる。
@@ -89,7 +89,8 @@ pub enum CheckKind {
     DeckSize,
     /// 起点グループの個体が、仮説のたどり直した状態から決まる個体と違う。
     HandGroup,
-    /// 持ち主だけが知る出来事が、仮説の手札で能力を働かせた結果と違う [rule:visible.hand-events] [arch:trace.private]。
+    /// 持ち主だけが知る出来事が仮説の手札で能力を働かせた結果と違う [rule:visible.hand-events]。
+    /// または、手札の変身の個体が当て先を評価した個体と違う。
     HandAbility,
     /// 結果を隠す選択肢の段の変化が、選択肢から選べるどの組とも、当て先を含めて一致しない [rule:visible.random-option-hidden]。
     HiddenOption,

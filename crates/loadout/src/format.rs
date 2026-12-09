@@ -74,7 +74,7 @@ impl FormatKind {
 
 /// 形式。
 /// 記録の見出しでは、対局した形式の語・環境・アンリミテッドの一覧の連番を持つ。
-/// デッキの `format` の行では、形式の語は目当ての形式、環境と一覧の連番は組んだときの環境を表す [arch:user-store.format]。
+/// デッキの `format` の行では、形式の語は目当ての形式、環境と一覧の連番は組んだときの環境を表す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Format {
     pub kind: FormatKind,

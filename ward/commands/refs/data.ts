@@ -8,6 +8,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isMissingFile } from "../../lib/fs.ts";
 import { trimEndWhitespace, trimWhitespace } from "../../lib/ja-style-read.ts";
 import { describeError, isRecord, parseJson } from "../../lib/json.ts";
 
@@ -46,7 +47,7 @@ export async function loadCardsAt(path: string): Promise<Cards> {
   try {
     bytes = await readFile(path);
   } catch (error) {
-    if (isNotFound(error)) {
+    if (isMissingFile(error)) {
       return unavailableCards();
     }
     throw new Error(`cannot read the card data ${path}: ${describeError(error)}`, {
@@ -120,7 +121,7 @@ async function readJsonIfPresent(path: string): Promise<unknown> {
   try {
     bytes = await readFile(path);
   } catch (error) {
-    if (isNotFound(error)) {
+    if (isMissingFile(error)) {
       return undefined;
     }
     throw new Error(`cannot read ${path}: ${describeError(error)}`, { cause: error });
@@ -335,11 +336,6 @@ function numberField(value: unknown, path: string, where: string): number {
     throw new Error(`cannot read the card data ${path}: ${where} is not a number`);
   }
   return value;
-}
-
-/** ファイルが無いだけの誤りか。 */
-function isNotFound(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 }
 
 /** UTF-8として読む。不正なバイトがあれば `undefined`。BOMは残す。 */

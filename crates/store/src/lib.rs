@@ -4,12 +4,11 @@
 //! デッキ1件が `decks` の1行で、そのカードはカードごとに枚数を添えて `deck_cards` の1行になる。
 //! `.damo` は取り込みと書き出しの形式だけ。
 //! 記録は `.kamo` の正規形の原文を `records` の1行に持ち、`.kamo` は取り込みと書き出しの形式だけ。
-//! 検索の欄は原文から作る [arch:user-store.record]。
+//! 検索の欄は原文から作る。
 //!
-//! DBのファイルと版は [arch:user-store.db] [arch:user-store.version]。
-//! デッキの表と列は [arch:user-store.deck]、取り込むときに確定する形式は [arch:user-store.format]。
-//! 書き込みの単位は [arch:user-store.write]、読み出しは [arch:user-store.export]、
-//! ごみ箱は [arch:user-store.trash]、記録と仮定のシートは [arch:user-store.record] が正。
+//! 表の版は `PRAGMA user_version` で持ち、古いファイルは残りの段を同じトランザクションの中で当てて今の版にする。
+//! 書き込みはトランザクションで行い、確定するまで表は変わらない。
+//! デッキと記録は消さずにごみ箱の印（`deleted_at`）を付け、戻すと印を消す。
 //!
 //! DBを開くのはこの crate だけ。
 //! `cardsim-app` がカードIDテーブルを知る検査を通したデッキを渡す。

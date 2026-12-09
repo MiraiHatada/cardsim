@@ -1,4 +1,4 @@
-//! 観測者の知識：`Trace` の射影と、観測者に見える盤面 [arch:belief.knowledge]。
+//! 観測者の知識：`Trace` の射影と、観測者に見える盤面。
 //!
 //! 射影は許可した欄だけを書き込む。`Event` の網羅の `match` で、ケースごとに、写す欄を1つずつ書き、写さない欄は理由を1行で書く。
 //! 観測者が知らない値は [`Reveal::Hidden`] で、値の代わりに何も持たない。
@@ -141,7 +141,7 @@ pub enum KnowledgeEvent {
         class: RandomClass,
         seat: Seat,
         n: Reveal<usize>,
-        /// 選んだ値。知る者は区分のとおり [arch:random.value]。
+        /// 選んだ値。知る者は `RandomClass` のとおり。
         value: Reveal<cardsim_core::RandomValue>,
         /// 山札から引いたカードとして選んだか（`DeckCard` のときだけ意味を持つ）。
         drew: bool,
@@ -193,7 +193,7 @@ impl HiddenIds {
 }
 
 /// `trace` を `seat` の目で射影する。観測者が結果を知らない乱数の出来事は、あったこと自体が秘密を表す（引いた回数が選んだ枚数に表れる）ので落とす。
-/// 持ち主だけが知る出来事は、ほかの者には無かったことになる [arch:trace.private] [rule:visible.hand-events]。
+/// 持ち主だけが知る出来事は、ほかの者には無かったことになる [rule:visible.hand-events]。
 pub fn project(trace: &Trace, seat: Seat) -> Vec<KnowledgeEvent> {
     let mut hidden = HiddenIds::default();
     trace
@@ -440,7 +440,7 @@ pub struct PlayerKnowledge {
 }
 
 impl PlayerKnowledge {
-    /// `game` から `seat` の知識を作る [arch:belief.knowledge]。
+    /// `game` から `seat` の知識を作る。
     pub fn observe(game: &Game, seat: Seat) -> Result<Self, KnowledgeError> {
         let trace = game.trace().ok_or(KnowledgeError::NoSetup)?;
         if game.is_resolving() {

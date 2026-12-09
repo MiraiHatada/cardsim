@@ -14,10 +14,12 @@ import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { arrayField, field, loadMetadata, stringField } from "../../lib/cargo-metadata.ts";
 import { DEVELOPMENT_MARK, readDevRepo } from "../../lib/devrepo.ts";
+import { listFiles } from "../../lib/git.ts";
 import { describeError } from "../../lib/json.ts";
 import { compareCodePoints } from "../../lib/order.ts";
-import { runProcess } from "../../lib/process.ts";
+import { type ProcessResult, runProcess } from "../../lib/process.ts";
 import { type Lexeme, lex } from "../../lib/rust-lex.ts";
+import { linesOf } from "../../lib/text.ts";
 
 /** コメントだけの変更なら何も選ばない設定ファイル。`[env]` の値が全パッケージのテストと `ward` に効くので、それ以外の変更は全項目を回す。 */
 const CARGO_CONFIG = ".cargo/config.toml";
@@ -236,15 +238,23 @@ export type Plan =
  */
 export async function changedFiles(root: string, base: string): Promise<readonly string[]> {
   const comparison = await branchPoint(root, base);
-  const diff = await gitText(root, ["diff", "--name-only", "--no-renames", comparison]);
-  const untracked = await gitText(root, ["ls-files", "--others", "--exclude-standard"]);
+  // 未追跡の一覧（`listFiles`）と同じく引用しない形で受ける。引用されたパスはどの置き場にも当たらない。
+  const diff = await gitText(root, [
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--name-only",
+    "--no-renames",
+    comparison,
+  ]);
+  const untracked = await listFiles(root, "untracked");
   return changedList(diff, untracked);
 }
 
-/** `git diff --name-only` と `git ls-files --others` の出力を合わせた、重なりの無い並び（名前の順）。 */
-export function changedList(diff: string, untracked: string): readonly string[] {
+/** `git diff --name-only` の出力と未追跡のファイルの並びを合わせた、重なりの無い並び（名前の順）。 */
+export function changedList(diff: string, untracked: readonly string[]): readonly string[] {
   const names = new Set<string>();
-  for (const line of [...linesOf(diff), ...linesOf(untracked)]) {
+  for (const line of [...linesOf(diff), ...untracked]) {
     if (line !== "") {
       names.add(line);
     }
@@ -260,6 +270,8 @@ export function changedList(diff: string, untracked: string): readonly string[] 
 export async function commentOnlyFiles(root: string, base: string): Promise<readonly string[]> {
   const comparison = await branchPoint(root, base);
   const text = await gitText(root, [
+    "-c",
+    "core.quotePath=false",
     "diff",
     "--name-only",
     "--no-renames",
@@ -535,7 +547,7 @@ export async function defaultBase(root: string): Promise<string> {
 
 /** `git -C root <args>` の標準出力。失敗はエラーにする。 */
 async function gitText(root: string, args: readonly string[]): Promise<string> {
-  let result;
+  let result: ProcessResult;
   try {
     result = await runProcess("git", ["-C", root, ...args], root);
   } catch (error) {
@@ -551,15 +563,6 @@ async function gitText(root: string, args: readonly string[]): Promise<string> {
 function extensionOf(file: string): string {
   const extension = extname(file);
   return extension.startsWith(".") ? extension.slice(1) : extension;
-}
-
-/** 行に分ける（`\n` で切り、行末の `\r` を落とし、最後の改行の後の空の行は作らない）。 */
-export function linesOf(text: string): readonly string[] {
-  const lines = text.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") {
-    lines.pop();
-  }
-  return lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 }
 
 const CARDS = "cardsim-cards";
@@ -650,8 +653,6 @@ export const PLACES: readonly Place[] = [
   place(".gitignore"),
   // Python の版。uv が読む。`ja-style` は変わった `.py` を読むときにこの版を使うが、版だけが変わっても見る行が無いので、何も回さない。
   place(".python-version"),
-  // ward-ignore refs: 検査のパターン
-  place("docs/arch/"),
   // ルールの項目と公式の文面のフィンガープリントは、`cardsim-raw` のテストが読む。
   // その1本だけを選び、パッケージのほかのテストにも依存のパッケージにも広げない。
   // ward-ignore refs: 検査のパターン
@@ -668,9 +669,9 @@ export const PLACES: readonly Place[] = [
   place("LICENSE"),
   place("NOTICE"),
   place("README.md"),
-  // カードのテストと、それに依存する app・runner・gui のテストが読む。
+  // カードのテストと、それに依存する app・gui のテストが読む。
   place("fixtures/decks/", [], [CARDS]),
-  // 数字の見本は実行ファイルに埋め込み、目のテストは実行時に読む。
+  // 製品に埋め込む学習した成果物の置き場。目のテストが読む。
   place("assets/", [], [VISION]),
 ];
 
@@ -699,10 +700,11 @@ export const KNOWN_ITEMS: readonly string[] = [
  * `.devrepo` の `[check]` の節から、開発のリポジトリにだけある場所を読む。目印が無い（公開版の）ときは空。
  * 形の誤りは、行の番号を添えたエラーにする。
  *
- * 行は「種類<TAB>値」で、種類は次の2つ。
+ * 行は「種類<TAB>値」で、種類は次の3つ。
  *
  * * `nothing`：値は場所の前置き。何も選ばない。
  * * `test-packages`：値は「前置き（空白）パッケージの並び（`,` 区切り）」。その場所のファイルを読むテストのパッケージを選ぶ。
+ * * `items`：値は「前置き（空白）検査の項目の並び（`,` 区切り）」。その場所のファイルの影響を受ける `check` の項目だけを選ぶ。
  */
 export async function loadCheckPlaces(root: string): Promise<readonly Place[]> {
   const repo = await readDevRepo(root);
@@ -740,6 +742,30 @@ export async function loadCheckPlaces(root: string): Promise<readonly Place[]> {
         );
       }
       places.push(place(prefix, [], packages));
+      continue;
+    }
+    if (entry.kind === "items") {
+      const split = entry.value.indexOf(" ");
+      const prefix = split <= 0 ? "" : entry.value.slice(0, split);
+      const items =
+        split <= 0
+          ? []
+          : entry.value
+              .slice(split + 1)
+              .split(",")
+              .filter((name) => name !== "");
+      if (prefix === "" || items.length === 0) {
+        throw new Error(
+          `${DEVELOPMENT_MARK}:${entry.line}: write a place and its check items separated by a space`,
+        );
+      }
+      const unknown = items.find((item) => !KNOWN_ITEMS.includes(item));
+      if (unknown !== undefined) {
+        throw new Error(
+          `${DEVELOPMENT_MARK}:${entry.line}: unknown check item in [check]: ${unknown}`,
+        );
+      }
+      places.push(place(prefix, items));
       continue;
     }
     throw new Error(`${DEVELOPMENT_MARK}:${entry.line}: unknown kind in [check]: ${entry.kind}`);

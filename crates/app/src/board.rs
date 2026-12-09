@@ -11,7 +11,7 @@
 //! 進化したフォロワーでも、印刷の値は進化前のカードの値にする（進化で増えた分も「変わった」として色を付けるため）。
 //!
 //! 数値とカードの種類は、開いたデータの `CardDb`（リビジョンを指定したなら巻き戻した定義）から読む。
-//! 名前・文面・画像のキー・タイプの名前は目録から読む [arch:revision.scope]。
+//! 名前・文面・画像のキー・タイプの名前は目録から読む。
 
 use cardsim_core::{
     Action, CardDb, CardDef, CardId, CardKind, Evolution, Game, InstanceId, Keywords, Outcome,
