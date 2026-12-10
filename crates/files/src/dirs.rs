@@ -1,10 +1,10 @@
-//! 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`・`recognition/`）の解決。
+//! 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`）の解決。
 //!
 //! 製品の既定のルートは `%LOCALAPPDATA%\cardsim`、開発のリポジトリは追跡する `.cargo/config.toml` の `CARDSIM_DATA_ROOT` が `<リポジトリ>/data` を指す。
 //! 環境に値があればそちらが勝つ。
 //! `cargo` と `pnpm ward` はこの設定を読み、子のプロセスに同じ値を渡す。
 //! 別のデータディレクトリは `--data-root` で渡す。
-//! ルートの下は `fetched/`・`cache/`・`user/`・`recognition/` に分かれる。
+//! ルートの下は `fetched/`・`cache/`・`user/` に分かれる。
 //! 開発だけのものは `dev` に置き、アプリは読まない。
 //!
 //! | ディレクトリ | 中身 |
@@ -12,7 +12,6 @@
 //! | `fetched/` | 公式から取ったもの（`cards.json`・`details/`・`images/`・`glossary.json`・`keywords.json`・`faq.json`・`history/`） |
 //! | `cache/` | 取得物から作り直せるもの（カードの目録 `catalog.bin`、目の索引 `eye/*.bin`） |
 //! | `user/` | 利用者が作るもの（`cardsim.db`・撮影の `eye/`） |
-//! | `recognition/` | 実機の画面から作った認識の成果物（数字の見本 `digits.bin`）。無ければその値は null |
 //! | `dev` | 開発だけのもの（`svlabo` などの取得物、目の素材 `eye`）。アプリは読まない |
 //!
 //! 言語ごとのディレクトリ（カードの一覧・詳細・用語集・キーワード・前の版）は [`DataLang`] を受け取る。
@@ -37,10 +36,6 @@ use cardsim_raw::{FAQ_FILE, IMAGES_DIR, cards_file, details_dir, history_dir, te
 /// データディレクトリのルートを指す環境変数。
 pub const ENV: &str = "CARDSIM_DATA_ROOT";
 
-/// 認識の成果物の置き場を、データディレクトリの `recognition/` から差し替える環境変数。
-/// 開発のリポジトリは、追跡する `.cargo/config.toml` がその checkout の `recognition/` に向ける。
-pub const RECOGNITION_ENV: &str = "CARDSIM_RECOGNITION_DIR";
-
 /// 設定のファイルの、ルートを指す項目の名前。
 pub const SETTINGS_KEY: &str = "data_root";
 
@@ -54,7 +49,6 @@ pub struct DataDirs {
     fetched: PathBuf,
     cache: PathBuf,
     user: PathBuf,
-    recognition: PathBuf,
 }
 
 impl DataDirs {
@@ -66,7 +60,6 @@ impl DataDirs {
             fetched: root.join("fetched"),
             cache: root.join("cache"),
             user: root.join("user"),
-            recognition: root.join("recognition"),
             root,
         }
     }
@@ -89,20 +82,6 @@ impl DataDirs {
     /// 利用者が作るもの。
     pub fn user(&self) -> &Path {
         &self.user
-    }
-
-    /// 実機の画面から作った認識の成果物。無ければ、その値は null にする。
-    pub fn recognition(&self) -> &Path {
-        &self.recognition
-    }
-
-    /// 認識の成果物の置き場を `dir` に差し替える。空の値は差し替えない。
-    #[must_use]
-    pub fn with_recognition(mut self, dir: Option<&OsStr>) -> Self {
-        if let Some(dir) = dir.filter(|value| !value.is_empty()) {
-            self.recognition = PathBuf::from(dir);
-        }
-        self
     }
 
     /// カードの一覧 `fetched/cards.json`（英語版は `fetched/cards_en.json`）。
@@ -258,7 +237,6 @@ impl DataDirs {
             std::env::var_os(ENV).as_deref(),
             std::env::var_os("LOCALAPPDATA").as_deref(),
         )
-        .map(|dirs| dirs.with_recognition(std::env::var_os(RECOGNITION_ENV).as_deref()))
     }
 
     /// 実行の環境変数・設定のファイル・`LOCALAPPDATA` から解く。
@@ -323,7 +301,6 @@ mod tests {
         assert_eq!(dirs.fetched(), Path::new("base/fetched"));
         assert_eq!(dirs.cache(), Path::new("base/cache"));
         assert_eq!(dirs.user(), Path::new("base/user"));
-        assert_eq!(dirs.recognition(), Path::new("base/recognition"));
         assert_eq!(
             dirs.cards_json(DataLang::Ja),
             Path::new("base/fetched/cards.json")
@@ -419,18 +396,5 @@ mod tests {
         assert_eq!(data_root("theme=dark\n"), None);
         assert_eq!(data_root("data_root=\n"), None);
         assert_eq!(data_root("data_root=x\n"), Some(PathBuf::from("x")));
-    }
-
-    #[test]
-    fn the_recognition_directory_can_be_moved_out_of_the_data_root() {
-        let dirs = DataDirs::new("base").with_recognition(Some(OsStr::new("repo/recognition")));
-        assert_eq!(dirs.recognition(), Path::new("repo/recognition"));
-        assert_eq!(dirs.user(), Path::new("base/user"));
-
-        // 値が無いか空なら、データディレクトリの下のまま。
-        let dirs = DataDirs::new("base").with_recognition(Some(OsStr::new("")));
-        assert_eq!(dirs.recognition(), Path::new("base/recognition"));
-        let dirs = DataDirs::new("base").with_recognition(None);
-        assert_eq!(dirs.recognition(), Path::new("base/recognition"));
     }
 }

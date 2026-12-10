@@ -671,7 +671,7 @@ export const PLACES: readonly Place[] = [
   place("README.md"),
   // カードのテストと、それに依存する app・gui のテストが読む。
   place("fixtures/decks/", [], [CARDS]),
-  // 製品に埋め込む学習した成果物の置き場。目のテストが読む。
+  // 実行ファイルに埋め込む成果物の置き場。目のテストが読む。
   place("assets/", [], [VISION]),
 ];
 

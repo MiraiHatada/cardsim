@@ -1,4 +1,6 @@
-//! 読み手の組み立てと、データディレクトリの数字の見本の扱い。
+//! 読み手の組み立てと、数字の見本の中身の扱い。
+
+use std::borrow::Cow;
 
 use cardsim_files::DataDirs;
 use cardsim_nerve::{Artifact, Hud};
@@ -30,9 +32,9 @@ fn empty_frame() -> Frame {
     }
 }
 
-/// 見本が無ければ成果物の不足として記録し、数字を読まずに組み立てと読みを続ける。
+/// 見本を渡さなければ成果物の不足に数え、誤りにしない。数字を読まずに組み立てと読みを続ける。
 #[test]
-fn a_missing_digits_file_is_missing_not_an_error() {
+fn a_missing_digit_sample_is_a_missing_artifact_not_an_error() {
     let root = data_root("missing");
     let dirs = DataDirs::new(&root);
     let built = ReaderConfig {
@@ -52,15 +54,13 @@ fn a_missing_digits_file_is_missing_not_an_error() {
     std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
 }
 
-/// 有るのに壊れた見本は、誤りとして返る。数字を読めない成果物にも数える。
+/// 形の合わない見本は誤りとして返り、成果物の不足にも数える。
 #[test]
-fn a_broken_digits_file_is_an_error() {
+fn broken_digit_samples_are_an_error_and_a_missing_artifact() {
     let root = data_root("broken");
     let dirs = DataDirs::new(&root);
-    std::fs::create_dir_all(dirs.recognition()).expect("the recognition directory");
-    std::fs::write(dirs.recognition().join("digits.bin"), b"not a digits file")
-        .expect("the broken digits file");
     let built = ReaderConfig {
+        digits: Some(Cow::Borrowed(&b"not a digits file"[..])),
         no_hand: true,
         no_board: true,
         no_ncc: true,
@@ -68,28 +68,7 @@ fn a_broken_digits_file_is_an_error() {
     }
     .build(&dirs, Box::new(std::io::sink()));
     assert!(built.reader.missing_artifacts().contains(&Artifact::Digits));
-    let error = built.error.expect("a broken digits file is an error");
+    let error = built.error.expect("a broken digit sample is an error");
     assert!(error.contains("bad magic"), "{error}");
-    std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
-}
-
-/// 名指した見本のパスに無いのは、打ち間違いを黙って通さないよう誤りにする。
-#[test]
-fn a_named_digits_file_that_is_missing_is_an_error() {
-    let root = data_root("named");
-    let dirs = DataDirs::new(&root);
-    let named = root.join("no-such-digits.bin");
-    let built = ReaderConfig {
-        digits: Some(named.clone()),
-        no_hand: true,
-        no_board: true,
-        no_ncc: true,
-        ..ReaderConfig::default()
-    }
-    .build(&dirs, Box::new(std::io::sink()));
-    let error = built
-        .error
-        .expect("a named digits file that is missing is an error");
-    assert!(error.contains(&named.display().to_string()), "{error}");
     std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
 }

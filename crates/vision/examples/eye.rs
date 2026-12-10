@@ -21,6 +21,10 @@ fn main() {
 #[cfg(windows)]
 use clap::{Args, Parser, Subcommand};
 
+/// 実行ファイルに埋め込む数字の見本（`assets/recognition/digits.bin`）。
+#[cfg(windows)]
+const EMBEDDED_DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digits.bin");
+
 #[cfg(windows)]
 #[derive(Parser)]
 #[command(
@@ -123,7 +127,7 @@ struct ReadArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Digit templates (default: recognition/digits.bin under the data root)"
+        help = "Digit samples file (default: the samples embedded in the executable)"
     )]
     digits: Option<std::path::PathBuf>,
     #[arg(
@@ -199,6 +203,21 @@ fn parse_center(raw: &str) -> Result<(f32, f32), String> {
     }
     Ok((x, y))
 }
+
+/// 数字の見本の中身。`named` があればそのファイルを読み、無ければ埋め込んだ見本を返す。
+/// 名指したファイルを読めないのは誤り（打ち間違いで黙って数字を失わせない）。
+#[cfg(windows)]
+fn digit_samples(
+    named: Option<&std::path::Path>,
+) -> Result<std::borrow::Cow<'static, [u8]>, String> {
+    match named {
+        Some(path) => std::fs::read(path)
+            .map(std::borrow::Cow::Owned)
+            .map_err(|error| format!("failed to read digits file '{}': {error}", path.display())),
+        None => Ok(std::borrow::Cow::Borrowed(EMBEDDED_DIGITS)),
+    }
+}
+
 #[cfg(windows)]
 fn win_main() -> Result<(), String> {
     let dirs = cardsim_files::DataDirs::from_env(None)?;
@@ -514,6 +533,7 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
     let image = image::open(&png_path)
         .map_err(|e| format!("failed to open image '{}': {e}", png_path.display()))?
         .into_rgba8();
+    let digits = digit_samples(digits.as_deref())?;
     let (width, height) = image.dimensions();
     let frame = cardsim_vision::serve::Frame {
         width,
@@ -529,7 +549,7 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
         images,
         index,
         board_index,
-        digits,
+        digits: Some(digits),
         board_gate,
         deck,
         class,
@@ -605,7 +625,7 @@ mod tests {
         "tribe_names": {}
     }"#;
 
-    /// 目録と、絵の索引と数字の見本を置いたデータディレクトリ。欠けていない成果物の基準になる。
+    /// 目録と絵の索引を置いたデータディレクトリ。欠けていない成果物の基準になる。
     fn data_dir_with_artifacts(name: &str) -> (std::path::PathBuf, cardsim_files::DataDirs) {
         let (root, dirs) = temporary_data_dir(name);
         let cards_path = root.join("cards.json");
@@ -625,27 +645,31 @@ mod tests {
             .expect("the test catalog has its image")
             .save(&dirs.eye_index())
             .expect("the art index is saved");
-        let digits = cardsim_vision::glyph::Digits {
-            samples: vec![cardsim_vision::glyph::Sample {
-                font: cardsim_vision::glyph::Font::Serif,
-                class: 0,
-                feat: vec![0.0; cardsim_vision::glyph::FEAT_LEN],
-            }],
-        };
-        std::fs::create_dir_all(dirs.recognition()).expect("the recognition directory");
-        std::fs::write(dirs.recognition().join("digits.bin"), digits.to_bytes())
-            .expect("the digit templates");
         (root, dirs)
     }
 
-    /// 成果物を何も指定しない組み立て。数字の見本もデータディレクトリの既定を使う。
+    /// テストの数字の見本の中身（1件）。
+    fn test_digits() -> std::borrow::Cow<'static, [u8]> {
+        std::borrow::Cow::Owned(
+            cardsim_vision::glyph::Digits {
+                samples: vec![cardsim_vision::glyph::Sample {
+                    font: cardsim_vision::glyph::Font::Serif,
+                    class: 0,
+                    feat: vec![0.0; cardsim_vision::glyph::FEAT_LEN],
+                }],
+            }
+            .to_bytes(),
+        )
+    }
+
+    /// 成果物のパスを何も指定しない組み立て。数字の見本だけは中身を渡す。
     fn plain_args(root: &std::path::Path) -> cardsim_vision::reader::ReaderConfig {
         cardsim_vision::reader::ReaderConfig {
             cards: Some(root.join("cards.json")),
             images: None,
             index: None,
             board_index: None,
-            digits: None,
+            digits: Some(test_digits()),
             board_gate: None,
             deck: None,
             class: None,
@@ -695,48 +719,6 @@ mod tests {
         let reading = cardsim_vision::serve::Reader::read(&mut *reader, &test_frame())
             .expect("read continues without the catalog");
         assert!(reading.hand.is_none(), "{:?}", reading.hand);
-        std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
-    }
-
-    /// 既定の置き場に数字の見本が無ければ `serve` は `digits` を出し、読みは数字を読まずに続ける。
-    #[test]
-    fn a_missing_digit_file_is_named_for_serve_and_read_continues() {
-        let (root, dirs) = data_dir_with_artifacts("no-digits");
-        std::fs::remove_file(dirs.recognition().join("digits.bin"))
-            .expect("the digits are removed");
-
-        let mut args = plain_args(&root);
-        args.no_hand = true;
-        let built = args.build(&dirs, Box::new(std::io::sink()));
-        assert_eq!(
-            cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
-            vec![cardsim_nerve::Artifact::Digits]
-        );
-        assert!(built.error.is_none(), "{:?}", built.error);
-        // 数字を読めないので、HUDの値は null のまま。
-        let mut reader = built.reader;
-        let reading = cardsim_vision::serve::Reader::read(&mut *reader, &test_frame())
-            .expect("read continues without the digits");
-        assert_eq!(reading.hud, cardsim_nerve::Hud::default());
-
-        let result = run_read(
-            ReadArgs {
-                png: test_png(&root),
-                digits: None,
-                cards: Some(root.join("cards.json")),
-                images: None,
-                deck: None,
-                class: None,
-                index: None,
-                board_index: None,
-                board_gate: None,
-                no_hand: true,
-                no_board: true,
-                no_ncc: true,
-            },
-            &dirs,
-        );
-        result.expect("read continues without the digits");
         std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
     }
 

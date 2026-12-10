@@ -25,6 +25,10 @@ fn main() {
 #[cfg(windows)]
 use clap::Parser;
 
+/// 実行ファイルに埋め込む数字の見本（`assets/recognition/digits.bin`）。
+#[cfg(windows)]
+const EMBEDDED_DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digits.bin");
+
 /// 目のプロセスの引数。撮影の元と間隔、読みの成果物のパスと盤面の照合の閾値を決める。
 #[cfg(windows)]
 #[derive(Parser)]
@@ -74,7 +78,11 @@ struct Cli {
         help = "Board index path (default: cache/eye/board.bin under the data root)"
     )]
     board_index: Option<std::path::PathBuf>,
-    #[arg(long, value_name = "PATH", help = "Digit templates")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Digit samples file (default: the samples embedded in the executable)"
+    )]
     digits: Option<std::path::PathBuf>,
     #[arg(
         long,
@@ -85,9 +93,24 @@ struct Cli {
     board_gate: Option<f32>,
 }
 
+/// 数字の見本の中身。`named` があればそのファイルを読み、無ければ埋め込んだ見本を返す。
+/// 名指したファイルを読めないのは誤り（打ち間違いで黙って数字を失わせない）。
+#[cfg(windows)]
+fn digit_samples(
+    named: Option<&std::path::Path>,
+) -> Result<std::borrow::Cow<'static, [u8]>, String> {
+    match named {
+        Some(path) => std::fs::read(path)
+            .map(std::borrow::Cow::Owned)
+            .map_err(|error| format!("failed to read digits file '{}': {error}", path.display())),
+        None => Ok(std::borrow::Cow::Borrowed(EMBEDDED_DIGITS)),
+    }
+}
+
 #[cfg(windows)]
 fn win_main() -> Result<(), String> {
     let args = Cli::parse();
+    let digits = digit_samples(args.digits.as_deref())?;
     let dirs = cardsim_vision::data_dirs()?;
     let capture: Box<dyn cardsim_vision::serve::Capture> = match args.session {
         Some(dir) => Box::new(cardsim_vision::serve::SessionSource::open(&dir)?),
@@ -98,7 +121,7 @@ fn win_main() -> Result<(), String> {
         images: args.images,
         index: args.index,
         board_index: args.board_index,
-        digits: args.digits,
+        digits: Some(digits),
         board_gate: args.board_gate,
         // 計測と枠の測定値は、開発のときに環境変数で頼む。
         timing: std::env::var_os("CARDSIM_EYE_TIMING").is_some(),
@@ -140,5 +163,27 @@ mod tests {
     fn the_argument_declaration_is_consistent() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    /// 埋め込んだ見本は今の形で読め、見本が1つ以上ある（形を変えたのに見本を作り直し忘れると落ちる）。
+    #[test]
+    fn the_embedded_digit_samples_are_readable() {
+        let digits = cardsim_vision::glyph::Digits::from_bytes(EMBEDDED_DIGITS)
+            .expect("the embedded digit samples have the current shape");
+        assert!(
+            !digits.samples.is_empty(),
+            "the embedded digit samples are not empty"
+        );
+    }
+
+    /// 名指した見本を読めないときは、パスを含む誤りになる。埋め込みへは戻さない。
+    #[test]
+    fn a_named_digits_file_that_cannot_be_read_is_an_error_with_its_path() {
+        let missing = std::env::temp_dir()
+            .join(format!("cardsim-eye-missing-{}", std::process::id()))
+            .join("digits.bin");
+        let error =
+            digit_samples(Some(&missing)).expect_err("a named digits file that cannot be read");
+        assert!(error.contains(&missing.display().to_string()), "{error}");
     }
 }

@@ -6,7 +6,6 @@
 //! 数字0〜9のほかに [`JUNK`] のクラス（アイコン、"／"、"×"、…）を持ち、数字でない形を形状だけで拒否できる。
 
 use image::RgbaImage;
-use std::path::Path;
 
 /// 特徴グリッドの高さ。
 pub const FEAT_H: usize = 20;
@@ -510,13 +509,6 @@ impl Digits {
     }
 }
 
-/// 数字の見本を `path` から読む。
-pub fn load_digits(path: &Path) -> Result<Digits, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| format!("failed to read digits file '{}': {e}", path.display()))?;
-    Digits::from_bytes(&bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,54 +582,5 @@ mod tests {
         let (counted, dropped) = segment_counting(&img, 100, Ink::Hud, tall);
         assert!(counted.is_empty());
         assert_eq!(dropped, 2);
-    }
-
-    /// `path` のファイルを読む。
-    #[test]
-    fn a_digits_file_is_read() {
-        let dir =
-            std::env::temp_dir().join(format!("cardsim-vision-digits-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temporary directory");
-        let path = dir.join("digits.bin");
-        let written = Digits {
-            samples: vec![Sample {
-                font: Font::Serif,
-                class: 4,
-                feat: vec![0.0; FEAT_LEN],
-            }],
-        };
-        std::fs::write(&path, written.to_bytes()).expect("write the digits");
-        let loaded = load_digits(&path).expect("the digits");
-        std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(loaded.samples.len(), 1);
-        assert_eq!(loaded.samples[0].class, 4);
-    }
-
-    /// 壊れた数字の見本はエラーになる。
-    #[test]
-    fn a_broken_digits_file_is_an_error() {
-        let dir =
-            std::env::temp_dir().join(format!("cardsim-vision-broken-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temporary directory");
-        let path = dir.join("digits.bin");
-        std::fs::write(&path, b"not a digits file").expect("write");
-        let error = load_digits(&path).expect_err("a broken file");
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(error.contains("bad magic"), "{error}");
-    }
-
-    /// ファイルが無ければ、そのパスを示すエラーになる。
-    #[test]
-    fn a_missing_digits_file_is_an_error() {
-        let dir =
-            std::env::temp_dir().join(format!("cardsim-vision-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temporary directory");
-        let path = dir.join("missing.bin");
-        let error = load_digits(&path).expect_err("the file is missing");
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(error.contains(&path.display().to_string()), "{error}");
     }
 }

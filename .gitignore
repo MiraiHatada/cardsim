@@ -1,16 +1,10 @@
-# Rust のビルド
 /target/
-
-# pnpm の依存
 node_modules/
 
-# 公式のサイトから取得したデータと画像。コミットも再配布もしない。
+# Data fetched from the official site. Never commit or redistribute it.
 /data/
 
-# 検査のログなど、作り直せる出力
 /out/
-
-# 利用者の DB のファイル
 *.db
 *.db-wal
 *.db-shm

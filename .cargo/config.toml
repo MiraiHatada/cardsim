@@ -1,5 +1,2 @@
-[alias]
-
 [env]
 CARDSIM_DATA_ROOT = { value = "data", relative = true }
-CARDSIM_RECOGNITION_DIR = { value = "recognition", relative = true }

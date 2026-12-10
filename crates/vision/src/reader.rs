@@ -1,9 +1,11 @@
 //! 読み手（WindowsのOCR・カードの目録・索引）の組み立て。
 //!
-//! 入口は成果物のパスを [`ReaderConfig`] に詰めて渡し、[`ReaderConfig::build`] がデータディレクトリの既定を解いて
-//! [`Reader`] を組む。撮った1枚を読むのは [`Reader::read`] で、欠けた成果物は [`Reader::missing_artifacts`] が返す。
+//! 入口は成果物のパスと数字の見本の中身を [`ReaderConfig`] に詰めて渡し、[`ReaderConfig::build`] がデータディレクトリの既定を解いて [`Reader`] を組む。
+//! 撮った1枚を読むのは [`Reader::read`] で、欠けた成果物は [`Reader::missing_artifacts`] が返す。
+//! 数字の見本のファイルを開くのは入口で、この lib は中身のバイト列を受け取るだけ。
 //! 警告と計測は標準出力・標準エラーに直に書かず、入口が渡す [`Write`] に出す。
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
@@ -38,13 +40,15 @@ pub fn open_catalog(
 
 /// 読み手を組むための成果物のパスと設定。
 /// 成果物のパスの `None` はデータディレクトリの既定。
+/// 数字の見本はパスではなく中身で渡す（入口が実行ファイルに埋め込んだ見本か、`--digits` のファイル）。
 #[derive(Clone, Debug, Default)]
 pub struct ReaderConfig {
     pub cards: Option<PathBuf>,
     pub images: Option<PathBuf>,
     pub index: Option<PathBuf>,
     pub board_index: Option<PathBuf>,
-    pub digits: Option<PathBuf>,
+    /// 数字の見本の中身。`None` なら数字を読まない。
+    pub digits: Option<Cow<'static, [u8]>>,
     pub board_gate: Option<f32>,
     pub deck: Option<PathBuf>,
     pub class: Option<Class>,
@@ -154,26 +158,21 @@ impl ReaderConfig {
             }
         };
 
-        // 既定の置き場に無いのは成果物の不足。名指したパスに無いのと、有るのに読めないのは誤り。
-        // 有るかを確かめられない（権限など）ときも読みに行き、誤りとして出す。
-        let explicit = digits.is_some();
-        let digits_path = digits.unwrap_or_else(|| dirs.recognition().join("digits.bin"));
-        let digits = if explicit || digits_path.try_exists().unwrap_or(true) {
-            match glyph::load_digits(&digits_path) {
+        // 数字の見本は入口が中身を渡す。渡されなければ成果物の不足に数え、数字を読まずに読みを続ける。
+        // 中身の形が合わないのは誤り。
+        let digits = match digits {
+            Some(bytes) => match glyph::Digits::from_bytes(&bytes) {
                 Ok(digits) => Some(digits),
                 Err(error) => {
                     artifacts.fail(error, Some(Artifact::Digits), &mut *log);
                     None
                 }
+            },
+            None => {
+                let _ = writeln!(log, "warning: no digit samples given, skipping the digits");
+                artifacts.note(Artifact::Digits);
+                None
             }
-        } else {
-            let _ = writeln!(
-                log,
-                "warning: digits file '{}' not found, skipping the digits",
-                digits_path.display()
-            );
-            artifacts.note(Artifact::Digits);
-            None
         };
 
         let index_path = match art::choose_index(index.as_deref(), &dirs.eye_index()) {
