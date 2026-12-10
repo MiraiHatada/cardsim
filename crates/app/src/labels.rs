@@ -6,17 +6,27 @@
 //! カードの名前・文面・タイプ名はカードのデータから来るので、ここには置かない。
 
 use cardsim_core::{CardKind, Class, Keywords, Outcome, Seat, SigilKind};
-pub use cardsim_locale::{CARD_BACK, StatRow};
+pub use cardsim_locale::{CARD_BACK, MenuName, ScreenName, StatRow};
 use cardsim_locale::{
-    CardKindName, ClassName, ExtraPpName, KeywordName, Locale, SeatName, SigilName,
+    CardKindName, ClassName, ExtraPpName, KeywordName, Locale, MatchKindName, SeatName, SigilName,
 };
 
-use crate::RecordId;
 use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
 use crate::interaction::{Button, ModePrompt};
 use crate::notice::{DeckRejection, Notice, RecordProblem};
 use crate::timeline::{ThoughtCandidateView, TimelineEntry};
+use crate::{
+    DeckTitle, Environment, MatchKind, PlayerName, RecordId, RecordOutcome, RecordPlayer,
+    RecordSummary,
+};
 use cardsim_deckcheck::DeckProblem;
+
+/// 一覧の欄の文と、薄い色で出すか。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordCell {
+    pub text: String,
+    pub muted: bool,
+}
 
 /// 場のカードが示すキーワードの語。並びは `Keywords::ALL` と同じビットの順で、画面はこの順に描く。
 ///
@@ -455,6 +465,297 @@ impl Labels {
         }
     }
 
+    // --- 記録の画面 ---
+
+    /// 一覧の列の見出し。
+    pub fn column_time(self) -> &'static str {
+        self.lang.column_time()
+    }
+
+    pub fn column_kind(self) -> &'static str {
+        self.lang.column_kind()
+    }
+
+    pub fn column_self(self) -> &'static str {
+        self.lang.record_self()
+    }
+
+    pub fn column_class(self) -> &'static str {
+        self.lang.record_class()
+    }
+
+    pub fn column_deck(self) -> &'static str {
+        self.lang.record_deck()
+    }
+    pub fn column_result(self) -> &'static str {
+        self.lang.column_result()
+    }
+
+    pub fn column_tags(self) -> &'static str {
+        self.lang.column_tags()
+    }
+
+    /// 「記録を開く」。
+    pub fn open_record(self) -> &'static str {
+        self.lang.open_record()
+    }
+
+    /// 「.kamo を取り込む」。
+    pub fn import_kamo(self) -> &'static str {
+        self.lang.import_kamo()
+    }
+
+    /// ウィンドウの題名に足す、開いた記録の名前。
+    pub fn record_title(self, id: &str) -> String {
+        self.lang.record_title(id)
+    }
+
+    /// 対戦の種類を locale の語に写す。
+    fn match_kind_name(self, kind: MatchKind) -> MatchKindName {
+        match kind {
+            MatchKind::Ranked => MatchKindName::Ranked,
+            MatchKind::Room => MatchKindName::Room,
+            MatchKind::Tournament => MatchKindName::Tournament,
+            MatchKind::Cpu => MatchKindName::Cpu,
+            MatchKind::Unknown => MatchKindName::Unknown,
+        }
+    }
+
+    /// 対戦の種類の呼び名。
+    pub fn match_kind(self, kind: MatchKind) -> &'static str {
+        self.lang.match_kind(self.match_kind_name(kind))
+    }
+
+    /// 勝敗の呼び名。
+    pub fn outcome(self, outcome: RecordOutcome) -> &'static str {
+        match outcome {
+            RecordOutcome::FirstWins => self.lang.result_first_wins(),
+            RecordOutcome::SecondWins => self.lang.result_second_wins(),
+            RecordOutcome::Draw => self.lang.result_draw(),
+            RecordOutcome::Unfinished => self.lang.result_unfinished(),
+            RecordOutcome::Unknown => self.lang.unknown(),
+        }
+    }
+
+    /// 年月日時分。
+    fn time_text(self, time: &crate::LocalTime) -> String {
+        self.lang
+            .date_time(time.year, time.month, time.day, time.hour, time.minute)
+    }
+
+    /// 一覧の日時の欄。対戦した時刻が無ければ、入れた時刻を薄い色で出す。
+    pub fn record_time_cell(self, summary: &RecordSummary) -> RecordCell {
+        match &summary.played_at {
+            Some(time) => RecordCell {
+                text: self.time_text(time),
+                muted: false,
+            },
+            None => RecordCell {
+                text: self.time_text(&summary.added_at),
+                muted: true,
+            },
+        }
+    }
+
+    /// 一覧の種類の欄。
+    pub fn record_kind_cell(self, summary: &RecordSummary) -> String {
+        self.match_kind(summary.match_kind).to_string()
+    }
+
+    /// 一覧の「自分」の欄。自分の席が決まらなければ「×」を薄い色で出す。
+    pub fn record_self_cell(self, summary: &RecordSummary) -> RecordCell {
+        RecordCell {
+            text: summary
+                .self_seat
+                .map_or(self.lang.record_no_self(), |seat| {
+                    self.lang.record_self_seat(self.seat_name(seat))
+                })
+                .to_string(),
+            muted: summary.self_seat.is_none(),
+        }
+    }
+
+    /// 席のプレイヤーの欄。名前の無い席は薄い色で出す。
+    pub fn record_player_cell(self, player: &RecordPlayer) -> RecordCell {
+        let (text, muted) = match &player.name {
+            PlayerName::Own => (self.lang.record_self(), false),
+            PlayerName::Named(name) => (name.as_str(), false),
+            PlayerName::Computer => (self.lang.record_computer(), true),
+            PlayerName::Unknown => (self.lang.record_blank(), true),
+        };
+        RecordCell {
+            text: text.to_string(),
+            muted,
+        }
+    }
+
+    /// 分かれば普通の色で、分からなければ横線を薄い色で出す欄。
+    fn known_cell(self, text: Option<&str>) -> RecordCell {
+        RecordCell {
+            text: text.unwrap_or(self.lang.record_blank()).to_string(),
+            muted: text.is_none(),
+        }
+    }
+
+    /// 一覧の席のクラスの欄。
+    pub fn record_class_cell(self, player: &RecordPlayer) -> RecordCell {
+        self.known_cell(player.deck_class.map(|class| self.class_name(class)))
+    }
+
+    /// 一覧の席のデッキの欄。
+    pub fn record_deck_cell(self, player: &RecordPlayer) -> RecordCell {
+        self.known_cell(player.deck_name.as_deref())
+    }
+    /// 一覧の勝敗の欄。
+    pub fn record_outcome_cell(self, summary: &RecordSummary) -> String {
+        self.outcome(summary.outcome).to_string()
+    }
+
+    /// 一覧のタグの欄。`#大会前` の形で空白で並べる。
+    pub fn record_tags_cell(self, summary: &RecordSummary) -> String {
+        let tags: Vec<String> = summary
+            .tags
+            .iter()
+            .map(|tag| self.lang.record_tag(tag))
+            .collect();
+        self.lang.record_tags(&tags)
+    }
+
+    /// 一覧の記録の件数。
+    pub fn record_count(self, count: usize) -> String {
+        self.lang.record_count(count)
+    }
+
+    /// 記録が1件も無いときの、一覧の所の文。
+    pub fn records_empty(self) -> &'static str {
+        self.lang.records_empty()
+    }
+
+    /// 記録を選んでいないときの、詳細の所の文。
+    pub fn record_choose(self) -> &'static str {
+        self.lang.record_choose()
+    }
+
+    /// 詳細の見出し。
+    pub fn record_summary_heading(self) -> &'static str {
+        self.lang.record_summary_heading()
+    }
+
+    /// 詳細の席の行。
+    fn record_seat_parts(self, player: &RecordPlayer) -> String {
+        let unknown = || self.lang.unknown().to_string();
+        let parts = vec![
+            self.record_player_cell(player).text,
+            self.lang.record_part(
+                self.lang.record_deck(),
+                player.deck_name.as_deref().unwrap_or(&unknown()),
+            ),
+            self.lang.record_part(
+                self.lang.record_class(),
+                player
+                    .deck_class
+                    .map_or_else(unknown, |class| self.class_name(class).to_string())
+                    .as_str(),
+            ),
+            self.lang
+                .record_part(self.lang.record_agent(), &player.agent),
+        ];
+        self.lang.record_parts(&parts)
+    }
+
+    /// 詳細に出す行（見出しと値）。
+    pub fn record_summary_lines(self, summary: &RecordSummary) -> Vec<(String, String)> {
+        let unknown = || self.lang.unknown().to_string();
+        let time = match &summary.played_at {
+            Some(time) => self.time_text(time),
+            None => {
+                let text = self.time_text(&summary.added_at);
+                format!("{text}{}", self.lang.added_time_mark())
+            }
+        };
+        let tags = self.record_tags_cell(summary);
+        let tags = if tags.is_empty() {
+            self.lang.record_none().to_string()
+        } else {
+            tags
+        };
+        let memo = if summary.memo.is_empty() {
+            self.lang.record_none().to_string()
+        } else {
+            summary.memo.clone()
+        };
+        vec![
+            (self.lang.column_time().to_string(), time),
+            (
+                self.lang.column_kind().to_string(),
+                self.match_kind(summary.match_kind).to_string(),
+            ),
+            (
+                self.lang.record_environment().to_string(),
+                summary
+                    .environment()
+                    .map_or_else(unknown, |environment| self.environment(environment)),
+            ),
+            (
+                self.seat(Seat::First).to_string(),
+                self.record_seat_parts(&summary.players[0]),
+            ),
+            (
+                self.seat(Seat::Second).to_string(),
+                self.record_seat_parts(&summary.players[1]),
+            ),
+            (
+                self.lang.record_result().to_string(),
+                self.outcome(summary.outcome).to_string(),
+            ),
+            (
+                self.lang.record_length_heading().to_string(),
+                self.lang.record_length(summary.turns, summary.steps),
+            ),
+            (
+                self.lang.record_branch_heading().to_string(),
+                self.lang.record_branch(summary.branch).to_string(),
+            ),
+            (self.lang.column_tags().to_string(), tags),
+            (self.lang.record_memo_heading().to_string(), memo),
+        ]
+    }
+
+    /// 一覧を読めなかった帯の文。
+    pub fn records_unreadable(self, error: &str) -> String {
+        self.lang.records_unreadable(error)
+    }
+
+    /// 一覧をもう一度読むボタン。
+    pub fn records_reload(self) -> &'static str {
+        self.lang.records_reload()
+    }
+
+    /// 記録を開けなかった帯の文。
+    pub fn record_open_failed(self, title: &str) -> String {
+        self.lang.record_open_failed(title)
+    }
+
+    /// 取り込めなかったファイルの行。
+    pub fn import_failure(self, path: &str, error: &str) -> String {
+        self.lang.import_failure(path, error)
+    }
+
+    /// 取り込みの失敗が多すぎるときの行。
+    pub fn import_more(self, count: usize) -> String {
+        self.lang.import_more(count)
+    }
+
+    /// 取り込みの結果。0の項目は出さない。
+    pub fn import_status(self, records: usize, guesses: usize, existing: usize) -> String {
+        self.lang.import_status(records, guesses, existing)
+    }
+
+    /// 帯の閉じるボタン。
+    pub fn band_close(self) -> &'static str {
+        self.lang.band_close()
+    }
+
     /// 開始画面の seed の欄。
     pub fn seed(self) -> &'static str {
         self.lang.seed()
@@ -480,12 +781,35 @@ impl Labels {
         self.lang.menu_title(name, key)
     }
 
-    // --- 対戦画面 ---
+    // --- 画面の枠 ---
 
     /// メニューバーの見出しとAltキーで使うアクセスキー。
-    pub fn menus(self) -> [(&'static str, char); 4] {
-        self.lang.menus()
+    pub fn menu(self, menu: MenuName) -> (&'static str, char) {
+        self.lang.menu(menu)
     }
+
+    /// 画面の名前。
+    pub fn screen_name(self, screen: ScreenName) -> &'static str {
+        self.lang.screen_name(screen)
+    }
+
+    /// まだ作っていない画面の中身の代わりに出す文。
+    pub fn screen_unavailable(self) -> &'static str {
+        self.lang.screen_unavailable()
+    }
+
+    /// ウィンドウの題名。`detail` は画面が足す語（開いている記録の名前など）。
+    pub fn window_title(self, screen: ScreenName, detail: Option<&str>) -> String {
+        self.lang.window_title(screen, detail)
+    }
+
+    /// カードデータの環境。
+    pub fn environment(self, environment: Environment) -> String {
+        self.lang
+            .environment(environment.card_set.number(), environment.revision)
+    }
+
+    // --- 対戦画面 ---
 
     /// 左のタブの見出し（`ids::play_tab` の番号の順）。欄が狭いので2行。
     pub fn tabs(self) -> [&'static str; 4] {
@@ -505,6 +829,16 @@ impl Labels {
     /// メニューの「終了」。
     pub fn menu_quit(self) -> String {
         self.lang.menu_quit()
+    }
+
+    /// メニューの「タブを閉じる」。
+    pub fn menu_close_tab(self) -> String {
+        self.lang.menu_close_tab()
+    }
+
+    /// タブの閉じるボタンのラベル。
+    pub fn tab_close(self) -> &'static str {
+        self.lang.tab_close()
     }
 
     /// メニューの「ターン終了」。
@@ -527,6 +861,11 @@ impl Labels {
         self.lang.menu_show_hidden()
     }
 
+    /// メニューの「名前を変更」。キーの印は画面が描く。
+    pub fn menu_rename(self) -> String {
+        self.lang.menu_rename()
+    }
+
     /// メニューの「バージョン情報」。
     pub fn menu_about(self) -> String {
         self.lang.menu_about()
@@ -547,29 +886,61 @@ impl Labels {
         self.lang.about(version)
     }
 
-    /// 対戦画面の題名。
+    /// 対局を始める前の見出し。
     pub fn play_title(self) -> &'static str {
         self.lang.play_title()
-    }
-
-    /// 記録から再開する対戦画面の題名。
-    pub fn play_window_title(self, record: &str) -> String {
-        self.lang.play_window_title(record)
-    }
-
-    /// 記録を開いた画面の題名。
-    pub fn replay_title(self) -> &'static str {
-        self.lang.replay_title()
-    }
-
-    /// 記録を開いた画面の題名（開いた記録の名前つき）。
-    pub fn replay_window_title(self, record: &str) -> String {
-        self.lang.replay_window_title(record)
     }
 
     /// ツールバーのボタンの説明。
     pub fn new_game(self) -> &'static str {
         self.lang.new_game()
+    }
+
+    /// 新しい対局のタブの名前。`number` はタブに付けた番号。
+    pub fn new_game_tab_name(self, number: usize) -> String {
+        self.lang.new_game_tab_name(number)
+    }
+
+    /// 対局のタブのツールチップに出すデッキの組み合わせ。先攻と後攻のデッキ名、無ければクラス名。
+    pub fn deck_matchup(self, [first, second]: &[DeckTitle; 2]) -> String {
+        let name = |title: &DeckTitle| {
+            title
+                .name
+                .clone()
+                .or_else(|| title.class.map(|class| self.class_name(class).to_string()))
+                .unwrap_or_else(|| self.lang.unknown().to_string())
+        };
+        self.lang.deck_versus(&name(first), &name(second))
+    }
+
+    /// タブを閉じる前の確認の文。
+    pub fn prompt_close_tab(self) -> &'static str {
+        self.lang.prompt_close_tab()
+    }
+
+    /// タブを閉じる前の確認の、保存して閉じるボタン。
+    pub fn prompt_save_and_close(self) -> &'static str {
+        self.lang.prompt_save_and_close()
+    }
+
+    /// タブを閉じる前の確認の、保存せずに閉じるボタン。
+    pub fn prompt_close_without_saving(self) -> &'static str {
+        self.lang.prompt_close_without_saving()
+    }
+
+    /// 確認のダイアログの、取り消すボタン。
+    pub fn prompt_cancel(self) -> &'static str {
+        self.lang.prompt_cancel()
+    }
+
+    /// ウィンドウを閉じる前の確認の文。`count` は保存していない対局の数。
+    pub fn prompt_quit_unsaved(self, count: usize) -> String {
+        self.lang.prompt_quit_unsaved(count)
+    }
+
+    /// ウィンドウを閉じる前の確認の、保存せずに終了するボタン。
+    pub fn prompt_quit_without_saving(self) -> &'static str {
+        self.lang.prompt_quit_without_saving()
     }
 
     /// ツールバーの「記録を保存」。

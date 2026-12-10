@@ -8,8 +8,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use cardsim_app::{
-    Annotated, CardEntry, CardId, DataDirs, Format, FormatKind, Generated, UserStore, check_deck,
-    export_deck, import_deck, load_deck, write_deck,
+    Annotated, CardEntry, CardId, DataDirs, DeckList, DeckSave, Format, FormatKind, Generated,
+    UserStore, check_deck, export_deck, import_deck, load_deck, save_deck, write_deck,
 };
 
 /// テストのデータディレクトリ。`name` ごとに分ける。
@@ -262,6 +262,128 @@ fn an_incomplete_deck_is_stored() {
         .expect("the deck is readable")
         .expect("stored");
     assert_eq!(stored.file.deck_list().total(), 39);
+    let _ = std::fs::remove_dir_all(dirs.root());
+}
+
+/// デッキのカードを1種だけ1枚減らした、39枚のデッキ。
+fn one_less(deck: &DeckList) -> DeckList {
+    let mut entries = entries(deck);
+    entries[0].1 -= 1;
+    DeckList::from_entries(deck.class(), entries)
+}
+
+/// デッキのカードを1種だけ1枚増やした、41枚のデッキ。
+fn one_more(deck: &DeckList) -> DeckList {
+    let mut entries = entries(deck);
+    entries[0].1 += 1;
+    DeckList::from_entries(deck.class(), entries)
+}
+
+/// デッキのカード1種を、`card` に差し替えたデッキ。
+fn with_card(deck: &DeckList, card: CardId) -> DeckList {
+    let mut entries = entries(deck);
+    entries[0].0 = card;
+    DeckList::from_entries(deck.class(), entries)
+}
+
+/// デッキのカードと枚数。
+fn entries(deck: &DeckList) -> Vec<(CardId, u32)> {
+    deck.entries()
+        .map(|(id, count)| {
+            (
+                id,
+                u32::try_from(count).expect("a deck has at most 40 cards"),
+            )
+        })
+        .collect()
+}
+
+/// `save_deck` は途中のデッキを受け、41枚のデッキを断り、保存の後の書き出しは最新の版になる。
+#[test]
+fn saving_a_deck_keeps_a_version_and_the_export_writes_the_latest() {
+    let cards = common::test_cards();
+    let dirs = temp_dirs("save-deck");
+    let deck = common::test_sword();
+    let full = deck.deck_list();
+    let source = write_damo(&dirs, "full.damo", &write_deck(&deck));
+    let mut store = open(&dirs);
+    let id = import_deck(&mut store, &source, &cards).expect("the deck imports");
+    assert_eq!(
+        store
+            .deck_versions(id)
+            .expect("the versions are listed")
+            .len(),
+        1
+    );
+
+    // 40枚に足りないデッキも、途中のデッキとして保存する。
+    let short = one_less(&full);
+    assert_eq!(short.total(), 39);
+    let saved = save_deck(&mut store, id, &short, latest(&cards), &cards)
+        .expect("the incomplete deck saves");
+    assert!(matches!(saved, DeckSave::Saved(_)), "{saved:?}");
+    assert_eq!(
+        store
+            .deck_versions(id)
+            .expect("the versions are listed")
+            .len(),
+        2
+    );
+
+    // 保存の後の書き出しは、最新の版の中身になる。
+    let exported = dirs.root().join("exported.damo");
+    export_deck(&store, id, &exported, cards.catalog()).expect("the deck exports");
+    let written = load_deck(&exported).expect("the exported deck is readable");
+    assert_eq!(written.deck_list().total(), 39);
+
+    // 40枚を超えるデッキは保存せず、版も増やさない。
+    let over = one_more(&full);
+    let error = save_deck(&mut store, id, &over, latest(&cards), &cards)
+        .expect_err("the deck has 41 cards");
+    assert!(error.contains("too many cards: 41"), "{error}");
+    assert_eq!(
+        store
+            .deck_versions(id)
+            .expect("the versions are listed")
+            .len(),
+        2,
+        "the refused deck adds no version"
+    );
+    let _ = std::fs::remove_dir_all(dirs.root());
+}
+
+/// `save_deck` は印刷IDを含むデッキを断り、版を増やさない。
+#[test]
+fn saving_a_deck_with_a_printing_id_is_refused_and_adds_no_version() {
+    let cards = common::table_cards(None);
+    let dirs = temp_dirs("save-printing-id");
+    let deck = common::require_deck("sword_knights");
+    let source = write_damo(&dirs, "sword_knights.damo", &write_deck(&deck));
+    let mut store = open(&dirs);
+    let id = import_deck(&mut store, &source, &cards).expect("the deck imports");
+    assert_eq!(
+        store
+            .deck_versions(id)
+            .expect("the versions are listed")
+            .len(),
+        1
+    );
+
+    let print = printing_id_that_differs(&cards);
+    let bad = with_card(&deck.deck_list(), CardId::new(print));
+    let format = deck.format().unwrap_or_else(|| latest(&cards));
+    let error =
+        save_deck(&mut store, id, &bad, format, &cards).expect_err("the deck has a printing id");
+    assert!(error.contains(&print.to_string()), "{error}");
+    assert!(error.contains("card definition id"), "{error}");
+    assert_eq!(
+        store
+            .deck_versions(id)
+            .expect("the versions are listed")
+            .len(),
+        1,
+        "the refused deck adds no version"
+    );
     let _ = std::fs::remove_dir_all(dirs.root());
 }
 

@@ -6,13 +6,16 @@
 
 | 一般名        | 種別             | 関心           | 主たる不変条件                                          |
 | ------------- | ---------------- | -------------- | ------------------------------------------------------- |
-| cardsim-store | Imperative Shell | 利用者のデータ | 対局記録は `.kamo` の原文が正で、ほかの欄はそこから作る |
+| cardsim-store | Imperative Shell | 利用者のデータ | 対局記録は `.kamo` の原文が正で、検索の欄はそこから作る |
 
 ## 不変条件
 
-- 対局記録の正は、正規形の `.kamo` の原文。検索に使う欄は原文から作る。
+- 対局記録の正は、正規形の `.kamo` の原文。原文に書いてある事柄の欄は、必ず原文から作る。
+- 原文に無い事柄は、DBだけが持つ。原文を書き換えても変わらない。
+- 保存したデッキの版は書き換えない。デッキを過去の版に戻すときも、その中身を新しい版として保存する。
 - 古い版のDBは、開くときに1つのトランザクションの中で最新の版へ移行する。
 - デッキと記録の削除は論理削除で行われる。
+- DBの時刻はUNIXの秒で持ち、画面に出すときに手元の時刻へ直す。
 
 ## 知識
 
@@ -29,7 +32,9 @@ use cardsim_store::UserStore;
 /// `.kamo` の記録を取り込み、DBに残った原文を読み直す。
 fn import(path: &Path, text: &str) -> Result<String, String> {
     let mut store = UserStore::open(path)?;
-    let id = store.insert_record(text)?;
+    let mut write = store.write()?;
+    let id = write.insert_record(text)?;
+    write.commit()?;
     let stored = store.record(id)?.ok_or_else(|| "the record is missing".to_string())?;
     Ok(stored.text)
 }

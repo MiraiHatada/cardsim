@@ -3,7 +3,9 @@
 このファイルは `pnpm ward crate-graph` が作る。手で直さない。
 `pnpm ward check` の `crate-graph` が `--check` で古さを見る。直すのは `pnpm ward crate-graph`。
 
-ルートのワークスペースの crate を段に分ける。段は依存の高さで、通常の依存は下の段だけを向く。道具は段の外に置く。図は製品と道具の2つで、図の中の名前は `cardsim-` を省く。表と検査の文は正式な名前で書く。性質（shell・スレッドを使う・純粋）は段と別の軸で、図では色で分ける。製品の図は通常の依存を描き、ほかの道でも届く矢印（段を飛ばして直に読む所。消すかを判断する材料）は細い灰色の破線にする。土台は下に何も持たず、どこから読んでもよい段なので、土台への矢印は描かない（crate ごとの表にはある）。
+ルートのワークスペースの crate を段に分ける。段は依存の高さで、通常の依存は下の段だけを向く。道具は段の外に置く。図は製品・画面の中・道具の3つで、図の中の名前は `cardsim-` を省く。表と検査の文は正式な名前で書く。性質（shell・スレッドを使う・純粋）は段と別の軸で、図では色で分ける。製品の図は通常の依存を描き、ほかの道でも届く矢印（段を飛ばして直に読む所。消すかを判断する材料）は細い灰色の破線にする。土台は下に何も持たず、どこから読んでもよい段なので、土台への矢印は描かない（crate ごとの表にはある）。
+
+画面（`cardsim-gui` と `cardsim-gui-*`）は、1つの入口をいくつもの crate に分けたもので、中だけの段を持つ。段の表と製品の図では1つの `cardsim-gui` にまとめる。
 
 ## 段の表
 
@@ -28,6 +30,17 @@
 
 bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を読み、窓口どうしは呼び合わない。
 
+## 画面の中の段
+
+画面の crate は、画面の中では下の段だけを、画面の外では `cardsim-app` だけを読む。画面の crate を読むのは画面の crate だけ。
+
+| 段 | crate | 共通すること |
+| --- | --- | --- |
+| 入口 | `cardsim-gui` | 引数を読み、画面を枠に登録する。bin を持つ |
+| 画面 | `cardsim-gui-play`・`cardsim-gui-records` | 左の一覧の行1つにつき1つ。ほかの画面を知らない |
+| 枠 | `cardsim-gui-frame` | ウィンドウ・メニュー・左の一覧と、画面が共有する状態。どの画面も知らない |
+| 部品 | `cardsim-gui-parts` | 色・絵・札など、どの画面も使う見た目。状態を持つビューを知らない |
+
 ## crate ごとの表
 
 | ディレクトリ | 区分 | 性質 | 種類 | bin | examples | 直接の内部依存（`dev`・`build` は印） |
@@ -47,7 +60,11 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/eye` | 入口 | shell | lib+bin | `cardsim-eye` | `window` | cardsim-vision, cardsim-app(dev), cardsim-nerve(dev) |
 | `crates/fetch` | サービス | shell | lib | — | `fetch-cards`, `fetch-faq` | cardsim-core, cardsim-data, cardsim-raw, cardsim-files(dev), cardsim-mock-site(dev) |
 | `crates/files` | サービス | shell | lib | — | `card` | cardsim-data, cardsim-kamo, cardsim-raw, cardsim-core(dev) |
-| `crates/gui` | 入口 | shell | lib+bin | `cardsim-gui`, `gui-ctl` | — | cardsim-app, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-raw(dev), cardsim-record(dev), cardsim-testcards(dev) |
+| `crates/gui` | 画面（入口） | shell | bin | `cardsim-gui`, `gui-ctl` | — | cardsim-app, cardsim-gui-frame, cardsim-gui-play, cardsim-gui-records, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-raw(dev), cardsim-testcards(dev) |
+| `crates/gui-frame` | 画面（枠） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
+| `crates/gui-parts` | 画面（部品） | shell | lib | — | — | cardsim-app |
+| `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
+| `crates/gui-records` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-eumenides(dev), cardsim-gui-play(dev), cardsim-kamo(dev), cardsim-testcards(dev) |
 | `crates/kamo` | 素材 | 純粋 | lib | — | `rewrite-decks` | cardsim-core, cardsim-loadout |
 | `crates/loadout` | 値 | 純粋 | lib | — | — | cardsim-core |
 | `crates/locale` | 土台 | 純粋 | lib | — | — | — |
@@ -161,6 +178,33 @@ graph TD
     class gui,eye,app,vision,fetch,files,store shell
     class arena,eumenides threaded
     class deckcheck,describe,drift,record,raw,cards,data,kamo,belief,encode,loadout,nerve,core,cv,locale pure
+```
+
+## 画面の中
+
+```mermaid
+graph TD
+    subgraph entry["入口"]
+        gui
+    end
+    subgraph screen["画面"]
+        gui-play
+        gui-records
+    end
+    subgraph frame["枠"]
+        gui-frame
+    end
+    subgraph parts["部品"]
+        gui-parts
+    end
+    gui --> gui-frame
+    gui --> gui-play
+    gui --> gui-records
+    gui-play --> gui-frame
+    gui-play --> gui-parts
+    gui-records --> gui-frame
+    gui-records --> gui-parts
+    gui-frame --> gui-parts
 ```
 
 ## 道具

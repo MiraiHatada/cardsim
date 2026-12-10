@@ -4,12 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
+use cardsim_core::{Class, Seat};
 use cardsim_kamo::{
     Hash, Origin, RecordKind, ResultValue, SeatClass, Viewpoint, parse_record, record_hash,
     write_record,
 };
-use cardsim_loadout::{FormatKind, LimitId};
-use cardsim_store::{RecordId, UserStore};
+use cardsim_loadout::{Environment, Format, FormatKind, LimitId};
+use cardsim_store::{DeckVersionId, MatchKind, NewDeck, PlayerId, RecordId, StoreWrite, UserStore};
 
 /// テストのDB `user/cardsim.db`。`name` ごとに分ける。
 fn temp_store(name: &str) -> PathBuf {
@@ -59,14 +60,66 @@ end
 result unfinished
 "#;
 
+/// 観測の記録。席のクラスは `!` と `?`。
+const OBSERVED: &str = r#"kamo 1 record observed
+format rotation environment:10.0
+seat first player:"" agent:human class:!
+seat second player:"" agent:human class:?
+viewpoint none
+hand first:hidden second:hidden
+
+deck first source:observed
+card 101 count:1
+end-deck
+
+deck second source:observed
+card 201 count:1
+end-deck
+
+opening
+result unknown
+"#;
+
 /// 原文を読んで書き直した正規形。
 fn canonical(text: &str) -> String {
     write_record(&parse_record(text).expect("the record reads"))
 }
 
-/// 記録を1件入れてIDを返す。
+/// 記録を入れてIDを返す。
 fn insert(store: &mut UserStore, text: &str) -> RecordId {
-    store.insert_record(text).expect("the record is inserted")
+    let mut write = store.write().expect("the write starts");
+    let id = write.insert_record(text).expect("the record is inserted");
+    write.commit().expect("the write commits");
+    id
+}
+
+/// 空のカードのデッキをDBに入れ、その最新の版のIDを返す。
+fn deck_version(store: &mut UserStore, name: &str, class: Class) -> DeckVersionId {
+    let format = Format::rotation(Environment::new(10, 0));
+    let id = {
+        let mut write = store.write().expect("the write starts");
+        let id = write
+            .insert_deck(&NewDeck {
+                name,
+                class,
+                format,
+                cards: &[],
+            })
+            .expect("the deck is inserted");
+        write.commit().expect("the write commits");
+        id
+    };
+    let deck = store.deck(id).expect("the deck reads").expect("stored");
+    assert_eq!(deck.id, id);
+    deck.version_id
+}
+
+/// プレイヤーを足してIDを返す。
+fn player(store: &mut UserStore, name: &str) -> PlayerId {
+    let mut write = store.write().expect("the write starts");
+    let id = write.insert_player(name).expect("the player is inserted");
+    write.commit().expect("the write commits");
+    id
 }
 
 /// アンリミテッドの記録は、一覧の連番を検索の欄に持つ。
@@ -191,19 +244,23 @@ fn a_branch_records_where_it_came_from() {
 fn text_that_does_not_read_or_is_not_canonical_is_refused() {
     let path = temp_store("record-refused");
     let mut store = UserStore::open(&path).expect("the store opens");
-    assert!(store.insert_record("not a record\n").is_err());
+    let mut write = store.write().expect("the write starts");
+    assert!(write.insert_record("not a record\n").is_err());
+    assert!(write.commit().is_err(), "a broken write did not commit");
     // 旧い形の `format` の行（`environment:<弾> revision:<リビジョン>`）。
     let not_canonical = RECORD.replace(
         "format rotation environment:10.0",
         "format rotation revision:0 environment:10",
     );
-    let error = store
+    let mut write = store.write().expect("the write starts");
+    let error = write
         .insert_record(&not_canonical)
         .expect_err("the record is not canonical");
     assert!(
         error.contains("environment:<card set>.<revision>"),
         "{error}"
     );
+    assert!(write.commit().is_err(), "a broken write did not commit");
     assert!(
         store
             .list_records()
@@ -299,7 +356,11 @@ fn the_trash_hides_a_record_and_the_restore_brings_it_back() {
         .iter()
         .map(|entry| entry.id)
         .collect();
-    assert_eq!(listed, [first, second]);
+    assert_eq!(
+        listed,
+        [second, first],
+        "the list is the newest first, then the largest id"
+    );
     assert!(
         store
             .trashed_records()
@@ -449,25 +510,7 @@ fn the_guesses_of_a_record_come_in_id_order() {
 fn the_hidden_and_unreadable_seat_classes_are_kept() {
     let path = temp_store("record-seat-marks");
     let mut store = UserStore::open(&path).expect("the store opens");
-    let text = r#"kamo 1 record observed
-format rotation environment:10.0
-seat first player:"" agent:human class:!
-seat second player:"" agent:human class:?
-viewpoint none
-hand first:hidden second:hidden
-
-deck first source:observed
-card 101 count:1
-end-deck
-
-deck second source:observed
-card 201 count:1
-end-deck
-
-opening
-result unknown
-"#;
-    let id = insert(&mut store, text);
+    let id = insert(&mut store, OBSERVED);
     let entry = store
         .record(id)
         .expect("the record reads")
@@ -475,5 +518,582 @@ result unknown
         .entry;
     assert_eq!(entry.seats[0].class, SeatClass::Unread);
     assert_eq!(entry.seats[1].class, SeatClass::Hidden);
+    clean(&path);
+}
+
+/// 原文に無い欄をすべて書き込み、読み直すと同じ値になる。
+/// 先攻と後攻に違う値を書き込む。同じ値なら成功にして `updated_at` を変えない。
+/// 原文を書き換えても欄は残り、欄は空に戻せる。
+#[test]
+fn the_fields_that_only_the_db_has_round_trip() {
+    let path = temp_store("record-fields");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let sword = deck_version(&mut store, "sword deck", Class::Sword);
+    let dragon = deck_version(&mut store, "dragon deck", Class::Dragon);
+    let first = player(&mut store, "first player");
+    let second = player(&mut store, "second player");
+    assert_ne!(first, second, "the two players are apart");
+    let text = canonical(RECORD);
+    let hash = record_hash(&parse_record(&text).expect("the record reads"));
+    let id = insert(&mut store, &text);
+
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_player(id, Seat::First, Some(first))
+            .expect("the first player is bound");
+        write
+            .set_record_player(id, Seat::Second, Some(second))
+            .expect("the second player is bound");
+        write
+            .set_record_deck_version(id, Seat::First, Some(sword))
+            .expect("the first deck is bound");
+        write
+            .set_record_deck_version(id, Seat::Second, Some(dragon))
+            .expect("the second deck is bound");
+        write
+            .set_record_match_kind(id, MatchKind::Ranked)
+            .expect("the kind is written");
+        write
+            .set_record_played_at(id, Some(1_700_000_000))
+            .expect("the time is written");
+        write
+            .set_record_memo(id, "1行目\n2行目")
+            .expect("the memo is written");
+        write
+            .set_record_name(id, "記録の名前")
+            .expect("the name is written");
+        write
+            .set_record_tags(id, &["b".to_string(), "a".to_string(), "a".to_string()])
+            .expect("the tags are written");
+        write.commit().expect("the write commits");
+    }
+    let stored = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    let entry = &stored.entry;
+    assert_eq!(entry.player_ids, [Some(first), Some(second)]);
+    assert_eq!(entry.deck_version_ids, [Some(sword), Some(dragon)]);
+    assert_eq!(entry.match_kind, MatchKind::Ranked);
+    assert_eq!(entry.played_at, Some(1_700_000_000));
+    assert_eq!(
+        entry.tags,
+        ["a".to_string(), "b".to_string()],
+        "the tags are trimmed, deduplicated and sorted"
+    );
+    assert_eq!(entry.memo, "1行目\n2行目");
+    assert_eq!(entry.name, "記録の名前");
+    assert_eq!(stored.text, text, "the text is not rewritten");
+    assert_eq!(entry.hash, hash, "the hash is not rewritten");
+
+    // 同じ値を書き直しても、`updated_at` は変わらない。
+    let time = entry.updated_at;
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_player(id, Seat::First, Some(first))
+            .expect("the same player is accepted");
+        write
+            .set_record_player(id, Seat::Second, Some(second))
+            .expect("the same player is accepted");
+        write
+            .set_record_deck_version(id, Seat::First, Some(sword))
+            .expect("the same deck is accepted");
+        write
+            .set_record_deck_version(id, Seat::Second, Some(dragon))
+            .expect("the same deck is accepted");
+        write
+            .set_record_match_kind(id, MatchKind::Ranked)
+            .expect("the same kind is accepted");
+        write
+            .set_record_played_at(id, Some(1_700_000_000))
+            .expect("the same time is accepted");
+        write
+            .set_record_memo(id, "1行目\n2行目")
+            .expect("the same memo is accepted");
+        write
+            .set_record_name(id, "記録の名前")
+            .expect("the same name is accepted");
+        write
+            .set_record_tags(id, &["a".to_string(), "b".to_string()])
+            .expect("the same tags are accepted");
+        write.commit().expect("the write commits");
+    }
+    assert_eq!(
+        store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .updated_at,
+        time,
+        "the same values do not touch the time"
+    );
+
+    // 原文の書き換えは、ここで足した欄を変えない。
+    let rewritten = canonical(&changed(&text, "edited sword", "unfinished"));
+    store
+        .update_record_text(id, &rewritten)
+        .expect("the text is rewritten");
+    let edited = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    assert_eq!(edited.text, rewritten, "the text is the edit");
+    assert_eq!(edited.entry.player_ids, [Some(first), Some(second)]);
+    assert_eq!(edited.entry.deck_version_ids, [Some(sword), Some(dragon)]);
+    assert_eq!(edited.entry.match_kind, MatchKind::Ranked);
+    assert_eq!(edited.entry.played_at, Some(1_700_000_000));
+    assert_eq!(edited.entry.tags, ["a".to_string(), "b".to_string()]);
+    assert_eq!(edited.entry.memo, "1行目\n2行目");
+    assert_eq!(edited.entry.name, "記録の名前");
+
+    // 欄は空に戻せる。
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_player(id, Seat::First, None)
+            .expect("the first player is cleared");
+        write
+            .set_record_player(id, Seat::Second, None)
+            .expect("the second player is cleared");
+        write
+            .set_record_deck_version(id, Seat::First, None)
+            .expect("the first deck is cleared");
+        write
+            .set_record_deck_version(id, Seat::Second, None)
+            .expect("the second deck is cleared");
+        write
+            .set_record_match_kind(id, MatchKind::Unknown)
+            .expect("the kind is cleared");
+        write
+            .set_record_played_at(id, None)
+            .expect("the time is cleared");
+        write.set_record_memo(id, "").expect("the memo is cleared");
+        write.set_record_name(id, "").expect("the name is cleared");
+        write
+            .set_record_tags(id, &[])
+            .expect("the tags are cleared");
+        write.commit().expect("the write commits");
+    }
+    let cleared = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    assert_eq!(cleared.entry.player_ids, [None, None]);
+    assert_eq!(cleared.entry.deck_version_ids, [None, None]);
+    assert_eq!(cleared.entry.match_kind, MatchKind::Unknown);
+    assert_eq!(cleared.entry.played_at, None);
+    assert!(cleared.entry.tags.is_empty(), "{:?}", cleared.entry.tags);
+    assert_eq!(cleared.entry.memo, "");
+    assert_eq!(cleared.entry.name, "");
+    clean(&path);
+}
+
+/// 記録の名前を書き、読み、消せる。無い記録とごみ箱の記録は誤り。
+/// 原文を書き換えても名前は残り、同じ値なら `updated_at` を変えない。
+#[test]
+fn a_record_name_round_trips_and_survives_a_text_edit() {
+    let path = temp_store("record-name");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    let id = insert(&mut store, &text);
+    assert_eq!(
+        store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .name,
+        "",
+        "a saved record starts without a name"
+    );
+
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_name(id, "付けた名前")
+            .expect("the name is written");
+        write.commit().expect("the write commits");
+    }
+    let named = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    assert_eq!(named.entry.name, "付けた名前");
+    assert_eq!(
+        store.list_records().expect("the records are listed")[0].name,
+        "付けた名前",
+        "the list reads the name too"
+    );
+    let time = named.entry.updated_at;
+
+    // 同じ値なら `updated_at` を変えない。
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_name(id, "付けた名前")
+            .expect("the same name is accepted");
+        write.commit().expect("the write commits");
+    }
+    assert_eq!(
+        store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .updated_at,
+        time,
+        "the same name does not touch the time"
+    );
+
+    // 原文を書き換えても名前は残る。
+    let rewritten = canonical(&changed(&text, "edited sword", "unfinished"));
+    store
+        .update_record_text(id, &rewritten)
+        .expect("the text is rewritten");
+    assert_eq!(
+        store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .name,
+        "付けた名前"
+    );
+
+    // 空にすると名前なしに戻る。
+    {
+        let mut write = store.write().expect("the write starts");
+        write.set_record_name(id, "").expect("the name is cleared");
+        write.commit().expect("the write commits");
+    }
+    assert_eq!(
+        store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .name,
+        ""
+    );
+
+    // 無い記録は断る。
+    let mut write = store.write().expect("the write starts");
+    let error = write
+        .set_record_name(RecordId::new(999), "名前")
+        .expect_err("the record does not exist");
+    assert!(error.contains("no record 999"), "{error}");
+    assert!(write.commit().is_err(), "a broken write did not commit");
+
+    // ごみ箱の記録も断る。
+    store.trash_record(id).expect("the record is trashed");
+    let mut write = store.write().expect("the write starts");
+    let error = write
+        .set_record_name(id, "名前")
+        .expect_err("the trashed record refuses a name");
+    assert!(error.contains("trash"), "{error}");
+    assert!(write.commit().is_err(), "a broken write did not commit");
+    clean(&path);
+}
+
+/// 記録の欄を1つ書き換える手続き。
+type Change<'a> = dyn Fn(&mut StoreWrite<'_>) -> Result<(), String> + 'a;
+
+/// どの欄も、値が変われば `updated_at` を直す。
+#[test]
+fn changing_any_field_touches_the_update_time() {
+    let path = temp_store("record-fields-updated");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let sword = deck_version(&mut store, "sword deck", Class::Sword);
+    let id = insert(&mut store, &canonical(RECORD));
+    let rewind = rusqlite::Connection::open(&path).expect("the database opens");
+    let changes: [(&str, &Change<'_>); 7] = [
+        ("player", &|write| {
+            write.set_record_player(id, Seat::First, Some(PlayerId::SELF))
+        }),
+        ("deck version", &|write| {
+            write.set_record_deck_version(id, Seat::First, Some(sword))
+        }),
+        ("match kind", &|write| {
+            write.set_record_match_kind(id, MatchKind::Room)
+        }),
+        ("time", &|write| write.set_record_played_at(id, Some(5))),
+        ("memo", &|write| write.set_record_memo(id, "memo")),
+        ("name", &|write| write.set_record_name(id, "name")),
+        ("tags", &|write| {
+            write.set_record_tags(id, &["tag".to_string()])
+        }),
+    ];
+    for (field, change) in changes {
+        rewind
+            .execute("UPDATE records SET updated_at = 1", [])
+            .expect("the time is rewound");
+        let mut write = store.write().expect("the write starts");
+        change(&mut write).expect("the field is written");
+        write.commit().expect("the write commits");
+        let stored = store.record(id).expect("the record reads").expect("stored");
+        assert!(stored.entry.updated_at > 1, "{field}");
+    }
+    drop(rewind);
+    clean(&path);
+}
+
+/// 一覧の各記録は、自分のタグだけを持つ。
+#[test]
+fn the_listed_records_carry_their_own_tags() {
+    let path = temp_store("record-tag-list");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let first = insert(&mut store, &canonical(RECORD));
+    let second = insert(&mut store, &canonical(&changed(RECORD, "second", "draw")));
+    let third = insert(
+        &mut store,
+        &canonical(&changed(RECORD, "third", "first-wins")),
+    );
+    let set_tags = |store: &mut UserStore, id: RecordId, tags: &[&str]| {
+        let tags: Vec<String> = tags.iter().map(std::string::ToString::to_string).collect();
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_tags(id, &tags)
+            .expect("the tags are written");
+        write.commit().expect("the write commits");
+    };
+    set_tags(&mut store, first, &["b", "a"]);
+    set_tags(&mut store, third, &["c"]);
+
+    let listed = store.list_records().expect("the records are listed");
+    assert_eq!(listed.len(), 3);
+    for entry in &listed {
+        let expected: &[&str] = match entry.id {
+            id if id == first => &["a", "b"],
+            id if id == third => &["c"],
+            _ => &[],
+        };
+        let expected: Vec<String> = expected
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect();
+        assert_eq!(entry.tags, expected, "{:?}", entry.id);
+    }
+    assert_eq!(listed[1].id, second);
+    clean(&path);
+}
+
+/// 無い記録にはどの欄も書き込めず、その取引は確定しない。
+#[test]
+fn a_missing_record_refuses_every_field() {
+    let path = temp_store("record-fields-missing");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = RecordId::new(999);
+    let mut write = store.write().expect("the write starts");
+    assert!(write.set_record_player(id, Seat::First, None).is_err());
+    assert!(
+        write
+            .set_record_deck_version(id, Seat::First, None)
+            .is_err()
+    );
+    assert!(write.set_record_match_kind(id, MatchKind::Unknown).is_err());
+    assert!(write.set_record_played_at(id, None).is_err());
+    assert!(write.set_record_memo(id, "memo").is_err());
+    assert!(write.set_record_name(id, "name").is_err());
+    assert!(write.set_record_tags(id, &[]).is_err());
+    assert!(write.commit().is_err(), "a broken write did not commit");
+    clean(&path);
+}
+
+/// ごみ箱の記録にはどの欄も書き込めない。戻すと書き込める。
+#[test]
+fn a_trashed_record_refuses_every_field() {
+    let path = temp_store("record-fields-trash");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = insert(&mut store, &canonical(RECORD));
+    store.trash_record(id).expect("the record is trashed");
+
+    let refused = |result: Result<(), String>| {
+        let error = result.expect_err("the trashed record refuses a write");
+        assert!(error.contains("trash"), "{error}");
+    };
+    {
+        let mut write = store.write().expect("the write starts");
+        refused(write.set_record_player(id, Seat::First, None));
+        refused(write.set_record_deck_version(id, Seat::First, None));
+        refused(write.set_record_match_kind(id, MatchKind::Ranked));
+        refused(write.set_record_played_at(id, Some(1)));
+        refused(write.set_record_memo(id, "memo"));
+        refused(write.set_record_name(id, "name"));
+        refused(write.set_record_tags(id, &[]));
+        assert!(write.commit().is_err(), "a broken write did not commit");
+    }
+
+    store.restore_record(id).expect("the record is restored");
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_memo(id, "戻した後")
+            .expect("the restored record takes a memo");
+        write.commit().expect("the write commits");
+    }
+    clean(&path);
+}
+
+/// 無いプレイヤーと無い版は断る。
+#[test]
+fn a_missing_player_or_deck_version_is_refused() {
+    let path = temp_store("record-fields-missing-ids");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = insert(&mut store, &canonical(RECORD));
+    let mut write = store.write().expect("the write starts");
+    let error = write
+        .set_record_player(id, Seat::First, Some(PlayerId::new(999)))
+        .expect_err("the player does not exist");
+    assert!(error.contains("no player 999"), "{error}");
+    let error = write
+        .set_record_deck_version(id, Seat::First, Some(DeckVersionId::new(999)))
+        .expect_err("the deck version does not exist");
+    assert!(error.contains("no deck version 999"), "{error}");
+    assert!(write.commit().is_err(), "a broken write did not commit");
+    clean(&path);
+}
+
+/// 原文の席のクラスと違うクラスのデッキの版は結べない。席のクラスが `?`・`!` なら結べる。
+#[test]
+fn a_deck_version_with_another_class_is_refused() {
+    let path = temp_store("record-fields-class");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let sword = deck_version(&mut store, "sword deck", Class::Sword);
+    let dragon = deck_version(&mut store, "dragon deck", Class::Dragon);
+    let id = insert(&mut store, &canonical(RECORD));
+    {
+        let mut write = store.write().expect("the write starts");
+        let error = write
+            .set_record_deck_version(id, Seat::First, Some(dragon))
+            .expect_err("the first seat is sword");
+        assert!(error.contains("class"), "{error}");
+        assert!(write.commit().is_err(), "a broken write did not commit");
+    }
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_deck_version(id, Seat::First, Some(sword))
+            .expect("the first seat is sword");
+        write
+            .set_record_deck_version(id, Seat::Second, Some(dragon))
+            .expect("the second seat is dragon");
+        write.commit().expect("the write commits");
+    }
+
+    // 観測の記録の、クラスが `?` の席にはどのクラスの版も結べる。
+    let observed = insert(&mut store, OBSERVED);
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_deck_version(observed, Seat::Second, Some(dragon))
+            .expect("a hidden seat takes any class");
+        write.commit().expect("the write commits");
+    }
+    clean(&path);
+}
+
+/// 結んだデッキの版と食い違うクラスへの原文の書き換えは断る。結びを外せば書き換えられる。
+#[test]
+fn a_text_rewrite_with_another_class_is_refused() {
+    let path = temp_store("record-fields-text-class");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let sword = deck_version(&mut store, "sword deck", Class::Sword);
+    let id = insert(&mut store, &canonical(RECORD));
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_deck_version(id, Seat::First, Some(sword))
+            .expect("the first deck is bound");
+        write.commit().expect("the write commits");
+    }
+    let conflict = canonical(&RECORD.replace("class:sword", "class:dragon"));
+    let error = store
+        .update_record_text(id, &conflict)
+        .expect_err("the first seat is bound to a sword deck");
+    assert!(error.contains("class"), "{error}");
+    assert_eq!(
+        store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .text,
+        canonical(RECORD),
+        "the refused edit leaves the text"
+    );
+
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_deck_version(id, Seat::First, None)
+            .expect("the first deck is unbound");
+        write.commit().expect("the write commits");
+    }
+    store
+        .update_record_text(id, &conflict)
+        .expect("the unbound record takes the edit");
+    clean(&path);
+}
+
+/// 一覧は、対戦した時刻（無ければ入れた時刻）の新しい順。時刻が同じなら `id` の大きい順。
+#[test]
+fn the_list_is_newest_first_and_then_by_the_largest_id() {
+    let path = temp_store("record-list-order");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    let now: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a time after the epoch")
+        .as_secs()
+        .try_into()
+        .expect("a time that fits in i64");
+    // 入れた時刻だけを持つ記録（対戦した時刻は分からない）。
+    let added = insert(&mut store, &text);
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    // 入れた時刻より新しい対戦した時刻を持つ記録を2つ、古い対戦した時刻を持つ記録を1つ。
+    let mixed = insert(&mut store, &text);
+    let times = [
+        (first, Some(now + 10)),
+        (second, Some(now + 10)),
+        (mixed, Some(now - 1000)),
+    ];
+    for (id, played_at) in times {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_played_at(id, played_at)
+            .expect("the time is written");
+        write.commit().expect("the write commits");
+    }
+
+    let listed: Vec<RecordId> = store
+        .list_records()
+        .expect("the records are listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(
+        listed,
+        [second, first, added, mixed],
+        "the played time sorts the list, then the added time, then the largest id"
+    );
+
+    // 対戦した時刻を消すと、入れた時刻の所に戻る。
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_played_at(first, None)
+            .expect("the time is cleared");
+        write.commit().expect("the write commits");
+    }
+    let listed: Vec<RecordId> = store
+        .list_records()
+        .expect("the records are listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(listed, [second, first, added, mixed]);
     clean(&path);
 }

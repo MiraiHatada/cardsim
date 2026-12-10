@@ -733,8 +733,8 @@ await test("a comment only cargo config is left out of a mixed change", () => {
   ok(itemsOf(planValue).includes("test"));
 });
 
-/** コメントだけの `cardsim-gui` のファイルは、`clippy` と `clippy-gui` を選ぶ。 */
-await test("a comment only gui change runs the control clippy", () => {
+/** 画面の crate のコメントだけのファイルは、`clippy` と `clippy-gui` を選ぶ。 */
+await test("a comment only gui change runs the control clippy", async () => {
   const file = "crates/gui/src/play/mod.rs";
   const planValue = plan([file], [file], smallGraph(), TEST_PLACES);
   const items = itemsOf(planValue);
@@ -745,6 +745,10 @@ await test("a comment only gui change runs the control clippy", () => {
   ok(!items.includes("gui-window"), items.join(","));
   deepStrictEqual(packagesOf(planValue), []);
   deepStrictEqual(programsOf(planValue), []);
+  // 入口のほかの画面の crate でも同じ。
+  const graph = await recordedGraph();
+  const part = "gui/src/lib.rs";
+  ok(itemsOf(plan([part], [part], graph, TEST_PLACES)).includes("clippy-gui"));
 });
 
 /** コメントだけのファイルと、振る舞いを変えるファイルが混ざったら、変える側だけをテストする。 */
@@ -827,9 +831,9 @@ await test("the package env splits the version", () => {
 await test("the package directories are relative to the root", async () => {
   const graph = await recordedGraph();
   strictEqual(graph.dirs.get("a"), "a");
-  strictEqual(graph.dirs.get("cardsim-gui"), "gui");
+  strictEqual(graph.dirs.get("cardsim-gui-play"), "gui");
   strictEqual(graph.packageOfManifest("C:\\w\\fetch\\Cargo.toml"), "cardsim-fetch");
-  ok(graph.hasLibrary("cardsim-gui"));
+  ok(graph.hasLibrary("cardsim-gui-play"));
 });
 
 /** 選ぶパッケージは `cargo metadata` の順で、`null` ならすべて。 */
@@ -839,7 +843,7 @@ await test("the selected packages keep the metadata order", async () => {
     "a",
     "cardsim-probe",
     "cardsim-fetch",
-    "cardsim-gui",
+    "cardsim-gui-play",
   ]);
   deepStrictEqual(graph.selectedPackages(["cardsim-fetch", "a"]), ["a", "cardsim-fetch"]);
 });

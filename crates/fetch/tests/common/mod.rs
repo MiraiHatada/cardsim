@@ -21,7 +21,7 @@ const FETCH: &str = "fetch it with `cargo run -p cardsim-fetch --example fetch-c
 
 /// 利用者のデータディレクトリ。
 /// 開発のリポジトリは `.cargo/config.toml` の `CARDSIM_DATA_ROOT` が `<リポジトリ>/data` を指す。
-pub fn data_dirs() -> &'static DataDirs {
+pub(crate) fn data_dirs() -> &'static DataDirs {
     static DIRS: OnceLock<DataDirs> = OnceLock::new();
     DIRS.get_or_init(|| {
         DataDirs::from_env(None).unwrap_or_else(|error| {
@@ -31,7 +31,7 @@ pub fn data_dirs() -> &'static DataDirs {
 }
 
 /// リポジトリのルート（`crates/fetch` の2つ上）。
-pub fn root() -> &'static Path {
+pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -43,7 +43,7 @@ pub fn root() -> &'static Path {
 }
 
 /// `fetched/<name>`。無ければ落ちる。
-pub fn require_raw_file(name: &str) -> PathBuf {
+pub(crate) fn require_raw_file(name: &str) -> PathBuf {
     let path = data_dirs().fetched().join(name);
     assert!(
         path.is_file(),
@@ -54,7 +54,7 @@ pub fn require_raw_file(name: &str) -> PathBuf {
 }
 
 /// 取得したカード一覧 `fetched/cards.json`。
-pub fn require_cards_json() -> PathBuf {
+pub(crate) fn require_cards_json() -> PathBuf {
     let path = data_dirs().cards_json(DataLang::Ja);
     assert!(
         path.is_file(),
@@ -65,13 +65,13 @@ pub fn require_cards_json() -> PathBuf {
 }
 
 /// `fetched/cards.json` を読んだカタログ。無ければ落ちる。
-pub fn require_catalog() -> CardCatalog {
+pub(crate) fn require_catalog() -> CardCatalog {
     let path = require_cards_json();
     cardsim_files::load_catalog(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
 }
 
 /// 弾 `number` の環境で使える弾の番号 [rule:deck.rotation]。`CardSet::card_sets` と同じ読み方。
-pub fn rotation_card_sets(number: u8) -> Vec<u8> {
+pub(crate) fn rotation_card_sets(number: u8) -> Vec<u8> {
     let first = number.saturating_sub(5).max(1);
     let mut card_sets = vec![0];
     card_sets.extend(first..=number);

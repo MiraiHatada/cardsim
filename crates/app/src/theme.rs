@@ -1,6 +1,6 @@
 //! 画面の明暗のテーマ。
 //!
-//! 色の値は `crates/gui` が持つ。このクレートは設定としてのテーマだけを持つ。
+//! 色の値は `crates/gui-parts` が持つ。このクレートは設定としてのテーマだけを持つ。
 
 /// 画面のテーマ。既定は明。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

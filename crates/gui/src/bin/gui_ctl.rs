@@ -239,7 +239,7 @@ fn main() {
         std::env::var("CARDSIM_GUI_PORT")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(cardsim_gui::DEFAULT_CONTROL_PORT)
+            .unwrap_or(cardsim_gui_frame::DEFAULT_CONTROL_PORT)
     });
     let timeout = Duration::from_secs(cli.timeout);
     if let Request::Spawn { args } = &cli.command {

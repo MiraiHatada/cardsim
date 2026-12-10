@@ -6,6 +6,7 @@
 //! 入力のカード・デッキ・記録は自作のカードで組み立て、`cards.json` と画像はテストの一時ディレクトリに書く。
 //! テストは同時に流せる（ウィンドウとポートは起動ごとに別）。
 
+#[path = "../../gui-play/tests/common/mod.rs"]
 mod common;
 
 use std::collections::BTreeSet;
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use cardsim_app::{Cards, DeckFile, GameSetup, PlayerRecord, Seat, Session};
 use cardsim_core::{Action, CardKind, Class};
-use cardsim_gui::ids;
+use cardsim_gui_play::ids;
 use image::RgbaImage;
 use serde_json::{Value, json};
 
@@ -978,19 +979,19 @@ fn the_menu_headings_open_and_close_with_clicks_and_hover() {
 
     let tree = gui.tree();
     let menu = gui
-        .element(&tree, "play-menu-0")
+        .element(&tree, "shell-menu-file")
         .expect("the menu heading is observed");
     assert_eq!(menu["role"].as_str(), Some("button"));
     assert_eq!(menu["label"].as_str(), Some("ファイル(F)"));
 
-    ctl(gui.port, &["click", "play-menu-0"]);
-    assert_eq!(gui.state()["menu_open"].as_u64(), Some(0));
+    ctl(gui.port, &["click", "shell-menu-file"]);
+    assert_eq!(gui.state()["menu_open"].as_str(), Some("file"));
 
-    ctl(gui.port, &["click", "play-menu-0"]);
+    ctl(gui.port, &["click", "shell-menu-file"]);
     assert_eq!(gui.state()["menu_open"], Value::Null);
 
     // 閉じているときは、見出しにマウスを置いても開かない。
-    ctl(gui.port, &["hover", "play-menu-1"]);
+    ctl(gui.port, &["hover", "shell-menu-screen"]);
     assert_eq!(gui.state()["menu_open"], Value::Null);
 
     // 開いたまま別の見出しへ動かすと、そちらが開く。`batch` の中でも効く。
@@ -998,10 +999,10 @@ fn the_menu_headings_open_and_close_with_clicks_and_hover() {
         gui.port,
         &[
             "batch",
-            r#"[{"cmd":"click","id":"play-menu-0"},{"cmd":"hover","id":"play-menu-1"},{"cmd":"state"}]"#,
+            r#"[{"cmd":"click","id":"shell-menu-file"},{"cmd":"hover","id":"shell-menu-screen"},{"cmd":"state"}]"#,
         ],
     );
-    assert_eq!(batch["steps"][2]["menu_open"].as_u64(), Some(1));
+    assert_eq!(batch["steps"][2]["menu_open"].as_str(), Some("screen"));
 
     gui.quit();
 }
@@ -1030,10 +1031,10 @@ fn a_pointer_exit_does_not_let_a_stale_hover_reopen_the_previous_menu() {
         gui.port,
         &[
             "batch",
-            r#"[{"cmd":"click","id":"play-menu-0"},{"cmd":"window","op":"mouse-exit"},{"cmd":"hover","id":"play-menu-1"},{"cmd":"state"}]"#,
+            r#"[{"cmd":"click","id":"shell-menu-file"},{"cmd":"window","op":"mouse-exit"},{"cmd":"hover","id":"shell-menu-screen"},{"cmd":"state"}]"#,
         ],
     );
-    assert_eq!(batch["steps"][3]["menu_open"].as_u64(), Some(1));
+    assert_eq!(batch["steps"][3]["menu_open"].as_str(), Some("screen"));
 
     gui.quit();
 }
@@ -1291,14 +1292,14 @@ mod cli {
             unsafe { wsa_last_error() }
         }
 
-        pub struct UnusedPort {
+        pub(super) struct UnusedPort {
             socket: usize,
             port: u16,
         }
 
         impl UnusedPort {
             /// 空いている番号を1つ `bind` し、`listen` しないまま持つ。
-            pub fn hold() -> Self {
+            pub(super) fn hold() -> Self {
                 let mut data = WsaData { _data: [0; 512] };
                 // SAFETY: `data` は `WSADATA` を受けるのに足りる大きさのスタック上のバッファ。
                 let started = unsafe { wsa_startup(0x0202, &raw mut data) };
@@ -1353,7 +1354,7 @@ mod cli {
             }
 
             /// 持っている番号。
-            pub fn number(&self) -> u16 {
+            pub(super) fn number(&self) -> u16 {
                 self.port
             }
         }

@@ -22,7 +22,7 @@ const FETCH: &str = "fetch it with `cargo run -p cardsim-fetch --example fetch-c
 
 /// 利用者のデータディレクトリ。
 /// 開発のリポジトリは `.cargo/config.toml` の `CARDSIM_DATA_ROOT` が `<リポジトリ>/data` を指す。
-pub fn data_dirs() -> &'static DataDirs {
+pub(crate) fn data_dirs() -> &'static DataDirs {
     static DIRS: OnceLock<DataDirs> = OnceLock::new();
     DIRS.get_or_init(|| {
         DataDirs::from_env(None).unwrap_or_else(|error| {
@@ -32,7 +32,7 @@ pub fn data_dirs() -> &'static DataDirs {
 }
 
 /// `fetched/<name>`。無ければ落ちる。
-pub fn require_raw_file(name: &str) -> PathBuf {
+pub(crate) fn require_raw_file(name: &str) -> PathBuf {
     let path = data_dirs().fetched().join(name);
     assert!(
         path.is_file(),
@@ -43,7 +43,7 @@ pub fn require_raw_file(name: &str) -> PathBuf {
 }
 
 /// 取得したカード一覧 `fetched/cards.json`。
-pub fn require_cards_json() -> PathBuf {
+pub(crate) fn require_cards_json() -> PathBuf {
     let path = data_dirs().cards_json(DataLang::Ja);
     assert!(
         path.is_file(),
@@ -54,7 +54,7 @@ pub fn require_cards_json() -> PathBuf {
 }
 
 /// 取得の形のJSONを変換して目録にする。目録の検査のエラーは変換のエラーに寄せる。
-pub fn catalog_from(json: &[u8]) -> Result<CardCatalog, ConvertError> {
+pub(crate) fn catalog_from(json: &[u8]) -> Result<CardCatalog, ConvertError> {
     let (imported, _) = convert(json)?;
     match CardCatalog::from_import(imported) {
         Ok(catalog) => Ok(catalog),

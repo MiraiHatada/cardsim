@@ -15,6 +15,9 @@ export const JSON_PLACES: readonly string[] = [
   "app",
   "vision",
   "gui",
+  "gui-frame",
+  "gui-play",
+  "gui-records",
   "mock-site",
 ];
 
@@ -75,16 +78,19 @@ export const ALLOWED: readonly AllowedCrate[] = [
   { name: "hashbrown", places: PURE_CRATES },
   { name: "foldhash", places: PURE_CRATES },
   // PNG
-  { name: "image", places: ["vision", "eye", "gui"] },
+  { name: "image", places: ["vision", "eye", "gui", "gui-parts", "gui-play"] },
   // 画像処理と、画像に字を描く。読み手と同じ処理を描く道具は `vision` の関数を呼ぶ。
   { name: "imageproc", places: ["vision"] },
   { name: "ab_glyph", places: ["vision"] },
   // Windows の API（画面の撮影など）
-  { name: "windows", places: ["vision", "eye", "gui"] },
+  { name: "windows", places: ["vision", "eye"] },
   // ウィンドウハンドル（`control` のウィンドウの大きさを、前面を取らずに頼む）。
-  { name: "raw-window-handle", places: ["gui"] },
+  { name: "raw-window-handle", places: ["gui-frame"] },
   // 画面。版は `=0.12.0` に固定する。
-  { name: "gpui-kit", places: ["gui"] },
+  {
+    name: "gpui-kit",
+    places: ["gui", "gui-frame", "gui-parts", "gui-play", "gui-records"],
+  },
   // 利用者のデータの SQLite（`bundled`）
   { name: "rusqlite", places: ["store"] },
   // Python のAPI

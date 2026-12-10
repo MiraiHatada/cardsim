@@ -72,12 +72,12 @@ await test("a temporary directory that cannot be created fails the program", asy
 
 /** 飛ばした重いテストの一覧は、実行の順（パッケージ、ターゲット）に並べる。 */
 await test("the skipped heavy programs are sorted like the run", () => {
-  const binaries = [binaryOf("cardsim-probe", "fuzz"), binaryOf("cardsim-gui", "replay")];
+  const binaries = [binaryOf("cardsim-probe", "fuzz"), binaryOf("cardsim-gui-play", "replay")];
   const [skipped] = splitHeavy(binaries, null, { kind: "skip" });
   deepStrictEqual(
     skipped.map((binary) => [binary.package, binary.target]),
     [
-      ["cardsim-gui", "replay"],
+      ["cardsim-gui-play", "replay"],
       ["cardsim-probe", "fuzz"],
     ],
   );
@@ -253,7 +253,7 @@ await test("a full check still runs the other heavy programs", async () => {
     pairs(selection.running),
     expected([
       ["a", "chosen"],
-      ["cardsim-gui", "replay"],
+      ["cardsim-gui-play", "replay"],
       ["cardsim-probe", "fuzz"],
     ]),
   );
@@ -273,7 +273,7 @@ await test("a full check runs the named packages heavy programs", async () => {
     pairs(selection.running),
     expected([
       ["cardsim-fetch", "fp"],
-      ["cardsim-gui", "replay"],
+      ["cardsim-gui-play", "replay"],
       ["cardsim-probe", "fuzz"],
     ]),
   );
@@ -297,11 +297,11 @@ await test("a workspace run skips the heavy programs", async () => {
   deepStrictEqual(
     pairs(selection.skipped),
     expected([
-      ["cardsim-gui", "replay"],
+      ["cardsim-gui-play", "replay"],
       ["cardsim-probe", "fuzz"],
     ]),
   );
-  const docPackages = new Set(["a", "cardsim-gui", "cardsim-fetch", "cardsim-probe"]);
+  const docPackages = new Set(["a", "cardsim-gui-play", "cardsim-fetch", "cardsim-probe"]);
   deepStrictEqual(selection.docPackages, docPackages);
   deepStrictEqual(docSelection(null, docPackages), ["--workspace"]);
   deepStrictEqual(docSelection(names(["a"]), new Set(["a"])), ["-p", "a"]);
@@ -309,10 +309,10 @@ await test("a workspace run skips the heavy programs", async () => {
 
 /** 重いテストだけのパッケージで、テストプログラムを1つも流さなくても、doc テストを回す。 */
 await test("a doctest gets a temporary directory without running programs", async () => {
-  const selection = await select(BUILD_GUI, names(["cardsim-gui"]), [], { kind: "skip" });
+  const selection = await select(BUILD_GUI, names(["cardsim-gui-play"]), [], { kind: "skip" });
   deepStrictEqual(selection.running, []);
-  deepStrictEqual(pairs(selection.skipped), expected([["cardsim-gui", "replay"]]));
-  deepStrictEqual(selection.docPackages, new Set(["cardsim-gui"]));
+  deepStrictEqual(pairs(selection.skipped), expected([["cardsim-gui-play", "replay"]]));
+  deepStrictEqual(selection.docPackages, new Set(["cardsim-gui-play"]));
   strictEqual(selection.temp, join(FIXTURE_ROOT, "target", "t"));
 });
 
@@ -367,7 +367,7 @@ await test("the serial and heavy lists keep their entries", () => {
   deepStrictEqual(
     HEAVY.map(([packageName, target]) => `${packageName} ${target}`),
     [
-      "cardsim-gui replay",
+      "cardsim-gui-play replay",
       "cardsim-probe candidate_observation",
       "cardsim-probe card_id_table_cards",
       "cardsim-probe fuzz",

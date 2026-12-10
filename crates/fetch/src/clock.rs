@@ -10,11 +10,11 @@ pub(crate) struct Instant {
 }
 
 impl Instant {
-    pub fn now() -> Instant {
+    pub(crate) fn now() -> Instant {
         Instant::of(SystemTime::now())
     }
 
-    pub fn of(time: SystemTime) -> Instant {
+    pub(crate) fn of(time: SystemTime) -> Instant {
         match time.duration_since(UNIX_EPOCH) {
             Ok(since) => Instant {
                 seconds: since.as_secs() as i64,
@@ -34,7 +34,7 @@ impl Instant {
     }
 
     /// `2026-11-16T12:34:56.123456+00:00`。マイクロ秒が0なら小数を書かない。
-    pub fn iso(self) -> String {
+    pub(crate) fn iso(self) -> String {
         let (date, h, m, s) = civil(self.seconds);
         if self.micros == 0 {
             format!("{date}T{h:02}:{m:02}:{s:02}+00:00")
@@ -44,7 +44,7 @@ impl Instant {
     }
 
     /// `2026-11-16T123456Z`（FAQの取得の時刻）。
-    pub fn compact(self) -> String {
+    pub(crate) fn compact(self) -> String {
         let (date, h, m, s) = civil(self.seconds);
         format!("{date}T{h:02}{m:02}{s:02}Z")
     }

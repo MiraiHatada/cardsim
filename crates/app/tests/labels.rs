@@ -2,11 +2,11 @@
 
 use cardsim_app::{
     Action, BoardCardView, BoardStats, Button, Cards, DeckFile, DeckProblem, DeckRejection,
-    GameSetup, HandView, Labels, Locale, Notice, PhaseView, PlayerRecord, Seat, SeatName, Session,
-    TimelineEntry, TimelineView, Visibility, describe_action,
+    DeckTitle, GameSetup, HandView, Labels, Locale, MenuName, Notice, PhaseView, PlayerRecord,
+    ScreenName, Seat, SeatName, Session, TimelineEntry, TimelineView, Visibility, describe_action,
 };
 use cardsim_core::{
-    CardId, CardKind, Evolution, InstanceId, Keywords, Phase, Pick, SigilKind, Target,
+    CardId, CardKind, Class, Evolution, InstanceId, Keywords, Phase, Pick, SigilKind, Target,
 };
 
 mod common;
@@ -93,6 +93,42 @@ fn the_turn_number_counts_the_turns_of_each_seat() {
     }
 }
 
+/// 対局のタブのデッキの組み合わせは、デッキ名を並べ、名前が無ければクラス名にする。
+#[test]
+fn the_deck_matchup_uses_the_deck_names_and_falls_back_to_the_classes() {
+    let labels = Labels::JA;
+    let mixed = [
+        DeckTitle {
+            name: Some("ランプ".to_string()),
+            class: Some(Class::Dragon),
+        },
+        DeckTitle {
+            name: None,
+            class: Some(Class::Sword),
+        },
+    ];
+    assert_eq!(labels.deck_matchup(&mixed), "ランプ 対 ロイヤル");
+    let unnamed = [
+        DeckTitle {
+            name: None,
+            class: Some(Class::Forest),
+        },
+        DeckTitle {
+            name: None,
+            class: None,
+        },
+    ];
+    assert_eq!(labels.deck_matchup(&unnamed), "エルフ 対 不明");
+}
+
+/// 新しい対局のタブの名前は番号を半角の括弧で添える。名前を変えるメニューの語も見る。
+#[test]
+fn a_new_game_tab_carries_its_number_and_the_menu_renames_it() {
+    let labels = Labels::JA;
+    assert_eq!(labels.new_game_tab_name(1), "新しい対局 (1)");
+    assert_eq!(labels.menu_rename(), "名前を変更");
+}
+
 #[test]
 fn english_falls_back_to_the_japanese_labels() {
     let ja = Labels::new(Locale::Ja);
@@ -142,7 +178,12 @@ fn english_falls_back_to_the_japanese_labels() {
     ] {
         assert_eq!(en.button(button, None), ja.button(button, None));
     }
-    assert_eq!(en.menus(), ja.menus());
+    for menu in MenuName::ALL {
+        assert_eq!(en.menu(menu), ja.menu(menu));
+    }
+    for screen in ScreenName::ALL {
+        assert_eq!(en.screen_name(screen), ja.screen_name(screen));
+    }
     assert_eq!(en.tabs(), ja.tabs());
 }
 

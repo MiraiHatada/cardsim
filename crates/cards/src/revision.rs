@@ -516,7 +516,7 @@ pub(crate) struct EnvironmentStore {
 
 impl EnvironmentStore {
     /// `id` が `patch` より前に持っていた能力と印刷された性質（登録されていれば）。
-    pub fn get(&self, patch: Environment, id: CardId) -> Option<&CardDef> {
+    pub(crate) fn get(&self, patch: Environment, id: CardId) -> Option<&CardDef> {
         self.entries
             .iter()
             .find(|old| old.patch == patch && old.def.id == id)

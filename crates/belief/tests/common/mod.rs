@@ -13,144 +13,144 @@ use cardsim_core::{
 };
 
 /// 何もしない1コストのフォロワー。番号 `1..=FOLLOWERS`。
-pub const FOLLOWERS: u32 = 6;
+pub(crate) const FOLLOWERS: u32 = 6;
 /// 自分の手札を1枚選んで、コストを-1する1コストのスペル。
-pub const PICK_SPELL: u32 = 7;
+pub(crate) const PICK_SPELL: u32 = 7;
 /// デッキのフォロワーを1枚場に出す1コストのスペル（候補の集まりが秘密の乱数）。
-pub const SUMMON_SPELL: u32 = 8;
+pub(crate) const SUMMON_SPELL: u32 = 8;
 /// 手札のカードを1枚ランダムに選んで、コストを-1する1コストのスペル。
-pub const RANDOM_PICK_SPELL: u32 = 9;
+pub(crate) const RANDOM_PICK_SPELL: u32 = 9;
 /// 手札のカードを素材にできる【融合】のスペル。融合すると1枚引く。
-pub const FUSE_SPELL: u32 = 10;
+pub(crate) const FUSE_SPELL: u32 = 10;
 /// 何もしない2コストのスペル。
-pub const BLANK_SPELL: u32 = 11;
+pub(crate) const BLANK_SPELL: u32 = 11;
 /// 1枚引く1コストのスペル。
-pub const DRAW_SPELL: u32 = 12;
+pub(crate) const DRAW_SPELL: u32 = 12;
 /// 手札のフォロワーを最大3枚ランダムに選んで、コストを-1する1コストのスペル（選ぶ数が手札の中身で決まる）。
-pub const RANDOM_FOLLOWERS_SPELL: u32 = 13;
+pub(crate) const RANDOM_FOLLOWERS_SPELL: u32 = 13;
 /// デッキからフォロワーを1枚引く1コストのスペル（絞って引く）。
-pub const DRAW_FOLLOWER_SPELL: u32 = 14;
+pub(crate) const DRAW_FOLLOWER_SPELL: u32 = 14;
 /// コスト5のフォロワー。PPが3以上あると【エンハンス】3でプレイできる。
-pub const ENHANCED: u32 = 21;
+pub(crate) const ENHANCED: u32 = 21;
 /// コスト1の3/3のフォロワー。
-pub const FAT: u32 = 22;
+pub(crate) const FAT: u32 = 22;
 /// 自分のデッキの名前が重複するカードを1枚ずつ残して消滅させる1コストのスペル。
-pub const DEDUPE_SPELL: u32 = 15;
+pub(crate) const DEDUPE_SPELL: u32 = 15;
 /// コスト4のフォロワー。
-pub const HEAVY: u32 = 20;
+pub(crate) const HEAVY: u32 = 20;
 /// 印刷のコストが5のフォロワー。
-pub const COSTLY: u32 = 30;
+pub(crate) const COSTLY: u32 = 30;
 /// 印刷のコストが2のフォロワー。
-pub const CHEAP: u32 = 31;
+pub(crate) const CHEAP: u32 = 31;
 /// コスト0のスペル：デッキの `COSTLY` のコストを3下げる。
-pub const DECK_DOWN_SPELL: u32 = 32;
+pub(crate) const DECK_DOWN_SPELL: u32 = 32;
 /// コスト0のスペル：デッキの `CHEAP` のコストを3上げる。
-pub const DECK_UP_SPELL: u32 = 33;
+pub(crate) const DECK_UP_SPELL: u32 = 33;
 /// コスト0のスペル：1枚引く。
-pub const FREE_DRAW_SPELL: u32 = 34;
+pub(crate) const FREE_DRAW_SPELL: u32 = 34;
 /// コスト0のスペル：コスト2以下のカードを1枚引く。
-pub const CHEAP_DRAW_SPELL: u32 = 35;
+pub(crate) const CHEAP_DRAW_SPELL: u32 = 35;
 /// 【ラストワード】を印刷した1コストのフォロワー。
-pub const LAST_WORDS_FOLLOWER: u32 = 40;
+pub(crate) const LAST_WORDS_FOLLOWER: u32 = 40;
 /// コスト0のスペル：選んだ手札のフォロワーに、与える `Trigger::Granted` のテキストを書き込む。
-pub const HAND_GRANT_SPELL: u32 = 41;
+pub(crate) const HAND_GRANT_SPELL: u32 = 41;
 /// コスト0のスペル：選んだ味方のユニットに、与える `Trigger::Granted` のテキストを書き込む。
-pub const BOARD_GRANT_SPELL: u32 = 42;
+pub(crate) const BOARD_GRANT_SPELL: u32 = 42;
 /// コスト0のスペル：選んだ敵のユニットに `Effect::LoseLastWords`。
-pub const BOARD_LOSE_WORDS_SPELL: u32 = 43;
+pub(crate) const BOARD_LOSE_WORDS_SPELL: u32 = 43;
 /// コスト0のスペル：選んだ敵のユニットに `Effect::LoseAbilities`。
-pub const BOARD_SILENCE_SPELL: u32 = 44;
+pub(crate) const BOARD_SILENCE_SPELL: u32 = 44;
 /// コスト0のスペル：選んだ手札のフォロワーに `Effect::LoseLastWords`。
-pub const HAND_LOSE_WORDS_SPELL: u32 = 45;
+pub(crate) const HAND_LOSE_WORDS_SPELL: u32 = 45;
 /// 1コストのフォロワー。プレイすると自身のコピーを1枚場に出す。
-pub const SELF_COPIER: u32 = 46;
+pub(crate) const SELF_COPIER: u32 = 46;
 /// コスト0のスペル：選んだ敵のユニットに `Effect::StealCopy`。
-pub const STEAL_SPELL: u32 = 47;
+pub(crate) const STEAL_SPELL: u32 = 47;
 /// コスト0のスペル：選んだ手札のフォロワーのコピーを場に出す。
-pub const HAND_COPY_SPELL: u32 = 48;
+pub(crate) const HAND_COPY_SPELL: u32 = 48;
 /// スペルブーストすると手札で `GROWN_TOKEN` に変身する1コストのスペル。
-pub const GROWING_SPELL: u32 = 49;
+pub(crate) const GROWING_SPELL: u32 = 49;
 /// `GROWING_SPELL` の変身先のトークン。1コストのスペルでデッキには入らない。
-pub const GROWN_TOKEN: u32 = 50;
+pub(crate) const GROWN_TOKEN: u32 = 50;
 /// コスト0のスペル：自分の手札をスペルブーストする。
-pub const BOOST_SPELL: u32 = 51;
+pub(crate) const BOOST_SPELL: u32 = 51;
 /// スペルブーストするとコストが1下がる3コストのフォロワー。
-pub const DISCOUNT_FOLLOWER: u32 = 52;
+pub(crate) const DISCOUNT_FOLLOWER: u32 = 52;
 /// コスト0のスペル：自分の手札のコスト1以下のカードすべてを `GROWN_TOKEN` に変身させる。
-pub const ZONE_TRANSFORM_SPELL: u32 = 53;
+pub(crate) const ZONE_TRANSFORM_SPELL: u32 = 53;
 /// コスト0のスペル：自分の手札とデッキの番号2のフォロワーすべてを番号3のフォロワーに変身させる。
-pub const KIND_TRANSFORM_SPELL: u32 = 54;
+pub(crate) const KIND_TRANSFORM_SPELL: u32 = 54;
 /// コスト0のフォロワー。【ファンファーレ】で手札のフォロワーを1枚選び、+1/+1する。
-pub const CHOOSE_BUFF_FOLLOWER: u32 = 55;
+pub(crate) const CHOOSE_BUFF_FOLLOWER: u32 = 55;
 /// コスト0のフォロワー。【ファンファーレ】で手札のフォロワーを1枚選び、`GROWN_TOKEN` に変身させる。
-pub const CHOOSE_TRANSFORM_FOLLOWER: u32 = 56;
+pub(crate) const CHOOSE_TRANSFORM_FOLLOWER: u32 = 56;
 /// コスト0のスペル：手札のフォロワーを1枚選び、+1/+1する。選べなければプレイできない。
-pub const CHOOSE_BUFF_SPELL: u32 = 57;
+pub(crate) const CHOOSE_BUFF_SPELL: u32 = 57;
 /// コスト0のスペル：`FUSE_SPELL` を1枚手札に加える。
-pub const ADD_FUSE_SPELL: u32 = 60;
+pub(crate) const ADD_FUSE_SPELL: u32 = 60;
 /// コスト0のスペル：相手のデッキのカードをランダムに1枚コピーする。
-pub const COPY_DECK_SPELL: u32 = 58;
+pub(crate) const COPY_DECK_SPELL: u32 = 58;
 /// コスト0のスペル：相手の手札のカードをランダムに1枚コピーする。
-pub const COPY_HAND_SPELL: u32 = 59;
+pub(crate) const COPY_HAND_SPELL: u32 = 59;
 /// コスト0のスペル：手札のコストが最小のカードを1枚、乱数で消滅させる（どのカードかは持ち主だけが知る）。
-pub const BANISH_HAND_SPELL: u32 = 61;
+pub(crate) const BANISH_HAND_SPELL: u32 = 61;
 /// コスト0のスペル：手札の証拠アミュレットを1枚、乱数で捨てる（候補と結果は持ち主だけが知る）。
-pub const DISCARD_CLUE_SPELL: u32 = 62;
+pub(crate) const DISCARD_CLUE_SPELL: u32 = 62;
 /// 証拠タイプのアミュレット。
-pub const CLUE_AMULET: u32 = 63;
+pub(crate) const CLUE_AMULET: u32 = 63;
 /// コスト0のスペル：手札の証拠アミュレットをすべて捨てる（どれを捨てたかは持ち主だけが知る）。
-pub const DISCARD_ALL_CLUES_SPELL: u32 = 64;
+pub(crate) const DISCARD_ALL_CLUES_SPELL: u32 = 64;
 /// コスト1のアミュレット。融合すると `FUSED_TOKEN` に変わる（変身先は観測者に知られない）。
-pub const FUSING_AMULET: u32 = 65;
+pub(crate) const FUSING_AMULET: u32 = 65;
 /// `FUSING_AMULET` の変身先のトークン。デッキには入らない。
-pub const FUSED_TOKEN: u32 = 66;
+pub(crate) const FUSED_TOKEN: u32 = 66;
 /// コスト0のスペル：手札のカードを1枚選び、相手のデッキのランダムなカードのコピーに変身させる。
-pub const DYNAMIC_TRANSFORM_SPELL: u32 = 67;
+pub(crate) const DYNAMIC_TRANSFORM_SPELL: u32 = 67;
 /// 手札のカード2枚を素材にできる【融合】のスペル。融合すると1枚引く。
-pub const DOUBLE_FUSE_SPELL: u32 = 68;
+pub(crate) const DOUBLE_FUSE_SPELL: u32 = 68;
 /// コスト0のスペル：手札から1枚を乱数で選んで覚え、その後デッキのカードのうち、元のコストが9以下のものを消滅させる。
-pub const CROSS_ZONE_SPELL: u32 = 69;
+pub(crate) const CROSS_ZONE_SPELL: u32 = 69;
 /// コスト0のスペル：手札のカードを1枚ランダムに捨てる。
-pub const RANDOM_DISCARD_SPELL: u32 = 70;
+pub(crate) const RANDOM_DISCARD_SPELL: u32 = 70;
 /// コスト0のフォロワー。【ファンファーレ】で手札のスペルを1枚ランダムに選び、`GROWN_TOKEN` に変身させる。
-pub const PROOF_FOLLOWER: u32 = 71;
+pub(crate) const PROOF_FOLLOWER: u32 = 71;
 /// コスト0のスペル：自分の手札に `ADDED_TOKEN` を1枚加える。
-pub const ADD_TOKEN_SPELL: u32 = 72;
+pub(crate) const ADD_TOKEN_SPELL: u32 = 72;
 /// `ADD_TOKEN_SPELL` が加えるコスト0のフォロワー。
-pub const ADDED_TOKEN: u32 = 73;
+pub(crate) const ADDED_TOKEN: u32 = 73;
 /// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、それに【必殺】【守護】からランダム1つを与える（結果は両者が知る）。
-pub const PUBLIC_OPTION_SPELL: u32 = 78;
+pub(crate) const PUBLIC_OPTION_SPELL: u32 = 78;
 /// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、それに【必殺】【守護】からランダム1つを与える（結果は持ち主だけが知る）。
-pub const PRIVATE_OPTION_SPELL: u32 = 79;
+pub(crate) const PRIVATE_OPTION_SPELL: u32 = 79;
 /// コスト0のスペル：自分の手札のフォロワー1枚を選び、それに【必殺】を与える。
 /// 公開なのは与えたキーワード（`Mutate` の `op`）だけで、選んだ手札のカードは隠れたまま [rule:choose.hand-hidden]。
-pub const HAND_KEYWORD_SPELL: u32 = 80;
+pub(crate) const HAND_KEYWORD_SPELL: u32 = 80;
 /// コスト0のスペル：`ADDED_TOKEN` を2枚手札に加え、それらに【必殺】【守護】からランダム1つを与える（結果は持ち主だけが知る）。
-pub const DOUBLE_OPTION_SPELL: u32 = 81;
+pub(crate) const DOUBLE_OPTION_SPELL: u32 = 81;
 /// コスト0のスペル：1枚引き、引いたカードに【必殺】【守護】からランダム1つを与える（結果は持ち主だけが知る）。
-pub const DRAW_OPTION_SPELL: u32 = 82;
+pub(crate) const DRAW_OPTION_SPELL: u32 = 82;
 /// コスト0のアミュレット。【自分のターン終了時】に `ADDED_TOKEN` を1枚加え、それに【必殺】【守護】からランダム1つを与える（結果は持ち主だけ）。
-pub const END_OPTION_AMULET: u32 = 83;
+pub(crate) const END_OPTION_AMULET: u32 = 83;
 /// コスト0のスペル：`ADDED_TOKEN` を2枚手札に加える。
-pub const ADD_TWO_SPELL: u32 = 84;
+pub(crate) const ADD_TWO_SPELL: u32 = 84;
 /// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、それに【必殺】【守護】からランダム1つを与え、
 /// 続けて+1/+1か+2/+2のどちらかを与える。同じ文に結果を隠す選択肢が2つあり、2つ目は同じまとまりを読む。
-pub const TWO_OPTION_SPELL: u32 = 85;
+pub(crate) const TWO_OPTION_SPELL: u32 = 85;
 /// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、手札をすべてデッキに戻してから、それに+1/+1か+2/+2のどちらかを与える。
 /// 当て先の個体は選択肢の前にデッキへ戻る（`mutate_reserve` はデッキの個体にも変化を当てる）。
-pub const RETURN_OPTION_SPELL: u32 = 86;
+pub(crate) const RETURN_OPTION_SPELL: u32 = 86;
 /// コスト0のスペル。1つ目の能力で `ADDED_TOKEN` を1枚加え、2つ目の能力でさらに1枚加えて【必殺】を与え、
 /// 同じ発動の前の能力が加えたカードに【守護】を与えてから、結果を隠す選択肢で加えたカードにキーワードをさらに与える。
 /// 選択肢のまとまりの後に、別のまとまり（`Target::AddedThisActivation`）の `Gathered` が積まれる。
-pub const ACTIVATION_OPTION_SPELL: u32 = 87;
+pub(crate) const ACTIVATION_OPTION_SPELL: u32 = 87;
 /// コスト0のスペル：手札のカードを1枚ランダムにデッキに戻す。
-pub const HAND_TO_DECK_SPELL: u32 = 74;
+pub(crate) const HAND_TO_DECK_SPELL: u32 = 74;
 /// コスト0のフォロワー。【ファンファーレ】で手札のフォロワーのうちコストが2以下のものを1枚ランダムに選び、`GROWN_TOKEN` に変身させる。
-pub const PROOF_CHEAP_FOLLOWER: u32 = 75;
+pub(crate) const PROOF_CHEAP_FOLLOWER: u32 = 75;
 /// コスト10のフォロワー。`CROSS_ZONE_SPELL` のデッキの消滅（元のコストが9以下）を受けない。
-pub const BIG: u32 = 76;
+pub(crate) const BIG: u32 = 76;
 /// コスト0のスペル：手札のカードを1枚選び、捨てる（選んだ個体と種類は両者に見える）。
-pub const DISCARD_CHOICE_SPELL: u32 = 77;
+pub(crate) const DISCARD_CHOICE_SPELL: u32 = 77;
 
 /// 【必殺】か【守護】からランダム1つを、手札に加えたカードに与える [rule:visible.random-option-hidden]。
 fn hidden_keyword(reveal: OptionReveal) -> Effect {
@@ -164,7 +164,7 @@ fn hidden_keyword(reveal: OptionReveal) -> Effect {
     )
 }
 
-pub fn db() -> CardDb {
+pub(crate) fn db() -> CardDb {
     let mut db = CardDb::new();
     for id in 1..=FOLLOWERS {
         db.insert(CardDef {
@@ -846,7 +846,7 @@ pub fn db() -> CardDb {
 }
 
 /// 並びどおりのカードにする。個体のIDは並びの位置の順に振る。IDはデッキのリストの位置で決まり、カードの種類とは無関係。
-pub fn reserve_cards(game: &mut Game, cards: &[u32]) -> Vec<ReserveCard> {
+pub(crate) fn reserve_cards(game: &mut Game, cards: &[u32]) -> Vec<ReserveCard> {
     cards
         .iter()
         .map(|&card| {
@@ -858,7 +858,7 @@ pub fn reserve_cards(game: &mut Game, cards: &[u32]) -> Vec<ReserveCard> {
 
 /// 先攻のターンの始まりで、手札とデッキを与えられたものにした、封をした盤面。山札は順の無い集まり。
 /// 個体のIDは、先攻の手札・先攻のデッキ・後攻の手札・後攻のデッキの順に、並びの位置で振る。
-pub fn world(
+pub(crate) fn world(
     db: &CardDb,
     first_hand: &[u32],
     first_deck: &[u32],
@@ -905,7 +905,7 @@ pub fn world(
 }
 
 /// 席の手札のうち、番号 `card` のカードがある位置。
-pub fn hand_index(game: &Game, seat: Seat, card: u32) -> usize {
+pub(crate) fn hand_index(game: &Game, seat: Seat, card: u32) -> usize {
     game.player(seat)
         .hand
         .iter()
@@ -913,13 +913,13 @@ pub fn hand_index(game: &Game, seat: Seat, card: u32) -> usize {
         .expect("the card is in the hand")
 }
 
-pub fn end_turn(game: &mut Game, db: &CardDb) {
+pub(crate) fn end_turn(game: &mut Game, db: &CardDb) {
     game.step(db, Action::EndTurn).expect("end the turn");
 }
 
 /// 次の指し手で `seat` の山札から `card` を引く値を与える。山札は順の無い集まりなので、特定のカードを引かせたいテストは値で選ぶ。
 /// 値は、山札にあるそのカードの状態も持つ。
-pub fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
+pub(crate) fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
     let state = game
         .player(seat)
         .deck
@@ -937,13 +937,13 @@ pub fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
 }
 
 /// 後攻の手札のカード `card` をプレイする。
-pub fn play(game: &mut Game, db: &CardDb, seat: Seat, card: u32) {
+pub(crate) fn play(game: &mut Game, db: &CardDb, seat: Seat, card: u32) {
     let hand = hand_index(game, seat, card);
     game.step(db, Action::Play { hand }).expect("play");
 }
 
 /// 後攻が手札の `index` 番へ、最後の手札のカードを素材に融合する。
-pub fn fuse(game: &mut Game, db: &CardDb, index: usize) {
+pub(crate) fn fuse(game: &mut Game, db: &CardDb, index: usize) {
     game.step(db, Action::Fuse { hand: index }).expect("fuse");
     let material = game.player(Seat::Second).hand.len() - 1;
     game.step(db, Action::Choose(Pick::Hand(material)))
@@ -953,7 +953,7 @@ pub fn fuse(game: &mut Game, db: &CardDb, index: usize) {
     }
 }
 
-pub fn choose_hand(game: &mut Game, db: &CardDb, index: usize) {
+pub(crate) fn choose_hand(game: &mut Game, db: &CardDb, index: usize) {
     game.step(db, Action::Choose(Pick::Hand(index)))
         .expect("choose a hand card");
 }

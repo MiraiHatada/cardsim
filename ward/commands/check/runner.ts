@@ -37,7 +37,7 @@ export const SERIAL: readonly (readonly [string, string])[] = [["cardsim-mock-si
  */
 export const HEAVY: readonly (readonly [string, string])[] = [
   // 伏せた手札の対局を指す。単独で約10秒。
-  ["cardsim-gui", "replay"],
+  ["cardsim-gui-play", "replay"],
   // 2つの seed で大会の全デッキ・全手の候補の観測を作り、付与・喪失の300局も回す。単独で約15秒。
   ["cardsim-probe", "candidate_observation"],
   // カードIDテーブルのカードで50局を全コアで回す。単独で約7秒。

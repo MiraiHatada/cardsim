@@ -22,19 +22,19 @@ required-features = ["control"]
 [features]
 default = []
 control = [
-    "dep:raw-window-handle",
-    "dep:serde",
+    "cardsim-gui-frame/control",
+    "cardsim-gui-play/control",
+    "cardsim-gui-records/control",
     "dep:serde_json",
-    "gpui-kit/test-support",
 ]
 
 [dependencies]
 clap.workspace = true
 cardsim-app = { path = "../app" }
+cardsim-gui-frame = { path = "../gui-frame" }
+cardsim-gui-play = { path = "../gui-play" }
+cardsim-gui-records = { path = "../gui-records" }
 gpui-kit = "=0.12.0"
-image = { workspace = true, features = ["png"] }
-raw-window-handle = { version = "0.6", optional = true }
-serde = { workspace = true, features = ["std", "derive"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
@@ -43,9 +43,9 @@ cardsim-files = { path = "../files" }
 cardsim-raw = { path = "../raw" }
 cardsim-eumenides = { path = "../eumenides" }
 cardsim-kamo = { path = "../kamo" }
-cardsim-record = { path = "../record" }
 cardsim-testcards = { path = "../testcards" }
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+image = { workspace = true, features = ["png"] }
 
 [lints]
 workspace = true

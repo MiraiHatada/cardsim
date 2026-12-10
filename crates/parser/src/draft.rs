@@ -29,7 +29,7 @@ const WIDTH: usize = 100;
 
 /// 下書きの生成に使うカードデータとパース結果。
 #[derive(Clone, Copy)]
-pub struct Item<'a> {
+pub(crate) struct Item<'a> {
     pub meta: &'a CardMeta,
     pub outcome: &'a Outcome,
 }
@@ -49,7 +49,7 @@ fn class_file(class: Class) -> (&'static str, &'static str) {
 }
 
 /// 生成したファイルのパスと内容。
-pub struct DraftFile {
+pub(crate) struct DraftFile {
     pub path: PathBuf,
     pub text: String,
     /// このファイルが持つカードの枚数。
@@ -57,7 +57,7 @@ pub struct DraftFile {
 }
 
 /// 指定した弾の下書きをクラスごとのファイルにまとめる。トークンも所属クラスのファイルに含める。
-pub fn draft_set(dir: &Path, set: u32, items: &[Item<'_>]) -> Vec<DraftFile> {
+pub(crate) fn draft_set(dir: &Path, set: u32, items: &[Item<'_>]) -> Vec<DraftFile> {
     let mut by_module: BTreeMap<&'static str, (&'static str, Vec<&Item<'_>>)> = BTreeMap::new();
     for item in items {
         let (module, title) = class_file(item.meta.def.class);

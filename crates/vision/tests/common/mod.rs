@@ -20,10 +20,10 @@ use cardsim_vision::serve::{
 };
 
 /// 詰まったときに落とすための待ちの上限。結果はこの長さに懸からない。
-pub const GUARD: Duration = Duration::from_secs(10);
+pub(crate) const GUARD: Duration = Duration::from_secs(10);
 
 /// テストが進める時計。`advance` した分だけ時間が進む。
-pub struct ManualClock {
+pub(crate) struct ManualClock {
     state: Mutex<ManualClockState>,
     changed: Condvar,
 }
@@ -40,7 +40,7 @@ struct ManualClockState {
 }
 
 impl ManualClock {
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(ManualClockState {
                 now: Duration::ZERO,
@@ -54,19 +54,19 @@ impl ManualClock {
     }
 
     /// 時間を `ms` 進める。進んだ分だけ、時計で待っているスレッドが動く。
-    pub fn advance(&self, ms: u64) {
+    pub(crate) fn advance(&self, ms: u64) {
         let mut state = self.state.lock().expect("the clock lock");
         state.now += Duration::from_millis(ms);
         self.changed.notify_all();
     }
 
-    pub fn now_ms(&self) -> u64 {
+    pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.state.lock().expect("the clock lock").now.as_millis())
             .unwrap_or(u64::MAX)
     }
 
     /// `wait_until` が待ちに入った回数。
-    pub fn wait_entries(&self) -> u64 {
+    pub(crate) fn wait_entries(&self) -> u64 {
         self.state.lock().expect("the clock lock").entries
     }
 
@@ -74,7 +74,7 @@ impl ManualClock {
     ///
     /// 待ちに入るのは、時刻を確かめた後、まだ期限に届いていないとき。
     /// 時計を進めてからもう一度待ちに入れば、その前の処理（印を書き出しのキューに載せるなど）は終わっている。
-    pub fn wait_for_entries(&self, count: u64, limit: Duration) -> bool {
+    pub(crate) fn wait_for_entries(&self, count: u64, limit: Duration) -> bool {
         let state = self.state.lock().expect("the clock lock");
         let (state, _) = self
             .changed
@@ -84,14 +84,14 @@ impl ManualClock {
     }
 
     /// `notify` の回数。命令が撮影の待ちを切り上げた回数。
-    pub fn notices(&self) -> u64 {
+    pub(crate) fn notices(&self) -> u64 {
         self.state.lock().expect("the clock lock").notice
     }
 
     /// `notify` が `count` 回に届くまで待つ。
     ///
     /// `notify` は `serve` が命令を撮影のスレッドのキューに載せた後に呼ぶので、戻れば命令は載っている。
-    pub fn wait_for_notices(&self, count: u64, limit: Duration) -> bool {
+    pub(crate) fn wait_for_notices(&self, count: u64, limit: Duration) -> bool {
         let state = self.state.lock().expect("the clock lock");
         let (state, _) = self
             .changed
@@ -101,7 +101,7 @@ impl ManualClock {
     }
 
     /// `count` 本のスレッドが `wait_until` で待つまで待つ。
-    pub fn wait_for_waiters(&self, count: usize, limit: Duration) -> bool {
+    pub(crate) fn wait_for_waiters(&self, count: usize, limit: Duration) -> bool {
         let state = self.state.lock().expect("the clock lock");
         let (state, _) = self
             .changed
@@ -111,7 +111,7 @@ impl ManualClock {
     }
 
     /// `serve` が終わりの印を立てて時計を起こすまで待つ。
-    pub fn wait_for_wake(&self, limit: Duration) -> bool {
+    pub(crate) fn wait_for_wake(&self, limit: Duration) -> bool {
         let state = self.state.lock().expect("the clock lock");
         let (state, _) = self
             .changed
@@ -156,33 +156,33 @@ impl Clock for ManualClock {
 }
 
 /// 書き出しを溜め、書かれたら待っている側を起こす。
-pub struct Buffer {
+pub(crate) struct Buffer {
     bytes: Mutex<Vec<u8>>,
     changed: Condvar,
 }
 
 impl Buffer {
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             bytes: Mutex::new(Vec::new()),
             changed: Condvar::new(),
         })
     }
 
-    pub fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         self.bytes.lock().expect("the buffer lock").clone()
     }
 
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.bytes()).into_owned()
     }
 
-    pub fn lines(&self) -> Vec<EyeLine> {
+    pub(crate) fn lines(&self) -> Vec<EyeLine> {
         lines(&self.text())
     }
 
     /// `check` が値を返すまで、書き出しが増えるのを待つ。
-    pub fn wait_for<T>(
+    pub(crate) fn wait_for<T>(
         &self,
         limit: Duration,
         mut check: impl FnMut(&[u8]) -> Option<T>,
@@ -196,7 +196,11 @@ impl Buffer {
     }
 
     /// 書かれた行が `check` の条件を満たすまで待つ。
-    pub fn wait_lines(&self, limit: Duration, mut check: impl FnMut(&[EyeLine]) -> bool) -> bool {
+    pub(crate) fn wait_lines(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&[EyeLine]) -> bool,
+    ) -> bool {
         self.wait_for(limit, |bytes| {
             check(&lines(&String::from_utf8_lossy(bytes))).then_some(())
         })
@@ -204,7 +208,7 @@ impl Buffer {
     }
 
     /// 書かれた文字が `check` の条件を満たすまで待つ（ログ用）。
-    pub fn wait_text(&self, limit: Duration, mut check: impl FnMut(&str) -> bool) -> bool {
+    pub(crate) fn wait_text(&self, limit: Duration, mut check: impl FnMut(&str) -> bool) -> bool {
         self.wait_for(limit, |bytes| {
             check(&String::from_utf8_lossy(bytes)).then_some(())
         })
@@ -214,7 +218,7 @@ impl Buffer {
 
 /// 撮影と読みの偽物がテストに知らせる合図。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
+pub(crate) enum Signal {
     /// 撮影の元が次の1枚を待っている（前の1枚は処理し終えた）。
     CaptureIdle,
     /// 撮影の元がこの時刻のフレームを返した。
@@ -233,28 +237,32 @@ pub enum Signal {
 
 /// 合図の記録。テストは記録が条件を満たすまで待つ。
 #[derive(Default)]
-pub struct Signals {
+pub(crate) struct Signals {
     seen: Mutex<Vec<Signal>>,
     changed: Condvar,
 }
 
 impl Signals {
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    pub fn push(&self, signal: Signal) {
+    pub(crate) fn push(&self, signal: Signal) {
         self.seen.lock().expect("the signal lock").push(signal);
         self.changed.notify_all();
     }
 
     /// 記録の今の写し。
-    pub fn seen_snapshot(&self) -> Vec<Signal> {
+    pub(crate) fn seen_snapshot(&self) -> Vec<Signal> {
         self.seen.lock().expect("the signal lock").clone()
     }
 
     /// 記録が `check` を満たすまで待つ。満たさなければ上限で false。
-    pub fn wait_for(&self, limit: Duration, mut check: impl FnMut(&[Signal]) -> bool) -> bool {
+    pub(crate) fn wait_for(
+        &self,
+        limit: Duration,
+        mut check: impl FnMut(&[Signal]) -> bool,
+    ) -> bool {
         let seen = self.seen.lock().expect("the signal lock");
         let (seen, _) = self
             .changed
@@ -265,7 +273,7 @@ impl Signals {
 }
 
 /// テストから撮影の元へ送る1枚。
-pub enum CaptureStep {
+pub(crate) enum CaptureStep {
     Frame(Frame),
     End,
 }
@@ -274,7 +282,7 @@ pub enum CaptureStep {
 ///
 /// `next` はテストが送るまで待つ。
 /// 返したら [`Signal::Captured`]、元が尽きたら [`Signal::SourceEnded`] を出し、次の1枚を待ち始めたら [`Signal::CaptureIdle`] を出す。
-pub struct ScriptedCapture {
+pub(crate) struct ScriptedCapture {
     steps: Receiver<CaptureStep>,
     signals: Arc<Signals>,
     one_by_one: bool,
@@ -284,7 +292,7 @@ pub struct ScriptedCapture {
 }
 
 impl ScriptedCapture {
-    pub fn new(one_by_one: bool, signals: Arc<Signals>) -> (Self, Sender<CaptureStep>) {
+    pub(crate) fn new(one_by_one: bool, signals: Arc<Signals>) -> (Self, Sender<CaptureStep>) {
         let (tx, rx) = std::sync::mpsc::channel();
         (
             Self {
@@ -336,7 +344,7 @@ impl Capture for ScriptedCapture {
 }
 
 /// 決まった読みを返す読み手。何枚目かを結果に入れ、読んだことを合図する。
-pub struct FakeReader {
+pub(crate) struct FakeReader {
     reads: usize,
     signals: Arc<Signals>,
     missing: Vec<Artifact>,
@@ -354,7 +362,7 @@ impl Reader for FakeReader {
     }
 }
 
-pub fn reader_factory(signals: Arc<Signals>) -> Box<dyn FnOnce() -> Box<dyn Reader> + Send> {
+pub(crate) fn reader_factory(signals: Arc<Signals>) -> Box<dyn FnOnce() -> Box<dyn Reader> + Send> {
     Box::new(move || {
         Box::new(FakeReader {
             reads: 0,
@@ -364,7 +372,7 @@ pub fn reader_factory(signals: Arc<Signals>) -> Box<dyn FnOnce() -> Box<dyn Read
     })
 }
 
-pub fn missing_reader_factory(
+pub(crate) fn missing_reader_factory(
     signals: Arc<Signals>,
     missing: Vec<Artifact>,
 ) -> Box<dyn FnOnce() -> Box<dyn Reader> + Send> {
@@ -378,7 +386,7 @@ pub fn missing_reader_factory(
 }
 
 /// 読み始めたことを合図し、ゲートが開くまで待つ読み手。
-pub struct GatedReader {
+pub(crate) struct GatedReader {
     reads: usize,
     signals: Arc<Signals>,
     gate: Arc<(Mutex<bool>, Condvar)>,
@@ -398,7 +406,7 @@ impl Reader for GatedReader {
     }
 }
 
-pub fn gated_reader_factory(
+pub(crate) fn gated_reader_factory(
     signals: Arc<Signals>,
     gate: Arc<(Mutex<bool>, Condvar)>,
 ) -> Box<dyn FnOnce() -> Box<dyn Reader> + Send> {
@@ -411,7 +419,7 @@ pub fn gated_reader_factory(
     })
 }
 
-pub fn reading(n: usize) -> Reading {
+pub(crate) fn reading(n: usize) -> Reading {
     Reading {
         scene: Scene::Battle,
         hud: cardsim_nerve::Hud {
@@ -428,12 +436,12 @@ pub fn reading(n: usize) -> Reading {
 }
 
 /// ゲート。開くまで待たせる。
-pub fn gate() -> Arc<(Mutex<bool>, Condvar)> {
+pub(crate) fn gate() -> Arc<(Mutex<bool>, Condvar)> {
     Arc::new((Mutex::new(false), Condvar::new()))
 }
 
 /// ゲートを開き、待っている側をすべて起こす。
-pub fn open_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
+pub(crate) fn open_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
     let (lock, ready) = &**gate;
     *lock.lock().expect("the gate lock") = true;
     ready.notify_all();
@@ -453,7 +461,7 @@ fn wait_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
 }
 
 /// 書き出しの先。ゲート・失敗・容量を切り替えられる。
-pub struct Sink {
+pub(crate) struct Sink {
     pub buffer: Arc<Buffer>,
     /// これを超える書き込みは失敗する。
     pub max_bytes: Option<usize>,
@@ -467,7 +475,7 @@ pub struct Sink {
 }
 
 impl Sink {
-    pub fn new(buffer: Arc<Buffer>, max_bytes: Option<usize>) -> Self {
+    pub(crate) fn new(buffer: Arc<Buffer>, max_bytes: Option<usize>) -> Self {
         Self {
             buffer,
             max_bytes,
@@ -478,14 +486,14 @@ impl Sink {
         }
     }
 
-    pub fn gated(buffer: Arc<Buffer>, gate: Arc<(Mutex<bool>, Condvar)>) -> Self {
+    pub(crate) fn gated(buffer: Arc<Buffer>, gate: Arc<(Mutex<bool>, Condvar)>) -> Self {
         Self {
             gate: Some(gate),
             ..Self::new(buffer, None)
         }
     }
 
-    pub fn failing_after_gate(
+    pub(crate) fn failing_after_gate(
         buffer: Arc<Buffer>,
         writes: usize,
         gate: Arc<(Mutex<bool>, Condvar)>,
@@ -530,7 +538,7 @@ impl Write for Sink {
     }
 }
 
-pub fn frame(value: u8, time_ms: u64) -> Frame {
+pub(crate) fn frame(value: u8, time_ms: u64) -> Frame {
     Frame {
         width: 2,
         height: 2,
@@ -540,7 +548,7 @@ pub fn frame(value: u8, time_ms: u64) -> Frame {
 }
 
 /// 変わるフレームを `count` 枚。間隔の保存（`max_gap_ms`）で全部が選ばれる時刻にする。
-pub fn changing_frames(count: usize) -> Vec<Frame> {
+pub(crate) fn changing_frames(count: usize) -> Vec<Frame> {
     (0..count)
         .map(|i| {
             // 隣り合うフレームの差を、変化の判定のしきい値より十分大きくする。
@@ -550,7 +558,7 @@ pub fn changing_frames(count: usize) -> Vec<Frame> {
         .collect()
 }
 
-pub fn base_config() -> ServeConfig {
+pub(crate) fn base_config() -> ServeConfig {
     ServeConfig {
         heartbeat_ms: 10,
         max_gap_ms: 1,
@@ -559,7 +567,7 @@ pub fn base_config() -> ServeConfig {
 }
 
 /// `serve` を別のスレッドで回す。終わりは返るのを待つ側で確かめる。
-pub fn start_serve(
+pub(crate) fn start_serve(
     input: PipeInput,
     output: Arc<Buffer>,
     log: Arc<Buffer>,
@@ -584,7 +592,7 @@ pub fn start_serve(
 }
 
 /// テストの入力。送られた行を順に返し、送り手が落ちたらEOFにする。
-pub struct PipeInput {
+pub(crate) struct PipeInput {
     rx: Receiver<Vec<u8>>,
     buffer: Vec<u8>,
     position: usize,
@@ -610,7 +618,7 @@ impl Read for PipeInput {
     }
 }
 
-pub fn pipe() -> (Sender<Vec<u8>>, PipeInput) {
+pub(crate) fn pipe() -> (Sender<Vec<u8>>, PipeInput) {
     let (tx, rx) = std::sync::mpsc::channel();
     (
         tx,
@@ -622,13 +630,13 @@ pub fn pipe() -> (Sender<Vec<u8>>, PipeInput) {
     )
 }
 
-pub fn lines(text: &str) -> Vec<EyeLine> {
+pub(crate) fn lines(text: &str) -> Vec<EyeLine> {
     text.split_inclusive('\n')
         .map(|line| read_event(line).unwrap_or_else(|error| panic!("{error}: {line:?}")))
         .collect()
 }
 
-pub fn statuses(lines: &[EyeLine]) -> Vec<&Status> {
+pub(crate) fn statuses(lines: &[EyeLine]) -> Vec<&Status> {
     lines
         .iter()
         .filter_map(|line| match &line.event {
@@ -638,7 +646,7 @@ pub fn statuses(lines: &[EyeLine]) -> Vec<&Status> {
         .collect()
 }
 
-pub fn readings(lines: &[EyeLine]) -> Vec<&Reading> {
+pub(crate) fn readings(lines: &[EyeLine]) -> Vec<&Reading> {
     lines
         .iter()
         .filter_map(|line| match &line.event {

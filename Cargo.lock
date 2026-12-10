@@ -1109,15 +1109,69 @@ dependencies = [
  "cardsim-core",
  "cardsim-eumenides",
  "cardsim-files",
+ "cardsim-gui-frame",
+ "cardsim-gui-play",
+ "cardsim-gui-records",
  "cardsim-kamo",
  "cardsim-raw",
- "cardsim-record",
  "cardsim-testcards",
  "clap",
  "gpui-kit",
  "image",
+ "serde_json",
+]
+
+[[package]]
+name = "cardsim-gui-frame"
+version = "0.1.0"
+dependencies = [
+ "cardsim-app",
+ "cardsim-gui-parts",
+ "gpui-kit",
  "raw-window-handle",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cardsim-gui-parts"
+version = "0.1.0"
+dependencies = [
+ "cardsim-app",
+ "gpui-kit",
+ "image",
+]
+
+[[package]]
+name = "cardsim-gui-play"
+version = "0.1.0"
+dependencies = [
+ "cardsim-app",
+ "cardsim-core",
+ "cardsim-eumenides",
+ "cardsim-files",
+ "cardsim-gui-frame",
+ "cardsim-gui-parts",
+ "cardsim-kamo",
+ "cardsim-record",
+ "cardsim-testcards",
+ "gpui-kit",
+ "image",
+ "serde_json",
+]
+
+[[package]]
+name = "cardsim-gui-records"
+version = "0.1.0"
+dependencies = [
+ "cardsim-app",
+ "cardsim-eumenides",
+ "cardsim-gui-frame",
+ "cardsim-gui-parts",
+ "cardsim-gui-play",
+ "cardsim-kamo",
+ "cardsim-testcards",
+ "gpui-kit",
  "serde_json",
 ]
 

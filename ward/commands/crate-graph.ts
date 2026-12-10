@@ -12,7 +12,14 @@ import { startCommand } from "../lib/arguments.ts";
 import { loadMetadata } from "../lib/cargo-metadata.ts";
 import { type CrateInfo, GROUPS, diagram, groupLabel, readCrates, table } from "../lib/crates.ts";
 import { describeError } from "../lib/json.ts";
-import { type Row, TABLE, layerTable, violations } from "../rules/layers.ts";
+import {
+  type Row,
+  TABLE,
+  foldScreens,
+  layerTable,
+  screenTable,
+  violations,
+} from "../rules/layers.ts";
 
 // ward-ignore refs: 図の出力先
 /** 図の出力先（リポジトリのルートから）。 */
@@ -66,7 +73,9 @@ export function document(crates: readonly CrateInfo[], layers: readonly Row[]): 
     "このファイルは `pnpm ward crate-graph` が作る。手で直さない。",
     "`pnpm ward check` の `crate-graph` が `--check` で古さを見る。直すのは `pnpm ward crate-graph`。",
     "",
-    "ルートのワークスペースの crate を段に分ける。段は依存の高さで、通常の依存は下の段だけを向く。道具は段の外に置く。図は製品と道具の2つで、図の中の名前は `cardsim-` を省く。表と検査の文は正式な名前で書く。性質（shell・スレッドを使う・純粋）は段と別の軸で、図では色で分ける。製品の図は通常の依存を描き、ほかの道でも届く矢印（段を飛ばして直に読む所。消すかを判断する材料）は細い灰色の破線にする。土台は下に何も持たず、どこから読んでもよい段なので、土台への矢印は描かない（crate ごとの表にはある）。",
+    "ルートのワークスペースの crate を段に分ける。段は依存の高さで、通常の依存は下の段だけを向く。道具は段の外に置く。図は製品・画面の中・道具の3つで、図の中の名前は `cardsim-` を省く。表と検査の文は正式な名前で書く。性質（shell・スレッドを使う・純粋）は段と別の軸で、図では色で分ける。製品の図は通常の依存を描き、ほかの道でも届く矢印（段を飛ばして直に読む所。消すかを判断する材料）は細い灰色の破線にする。土台は下に何も持たず、どこから読んでもよい段なので、土台への矢印は描かない（crate ごとの表にはある）。",
+    "",
+    "画面（`cardsim-gui` と `cardsim-gui-*`）は、1つの入口をいくつもの crate に分けたもので、中だけの段を持つ。段の表と製品の図では1つの `cardsim-gui` にまとめる。",
     "",
     "## 段の表",
     "",
@@ -82,10 +91,14 @@ export function document(crates: readonly CrateInfo[], layers: readonly Row[]): 
     "",
     "bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を読み、窓口どうしは呼び合わない。",
     "",
-    "## crate ごとの表",
+    "## 画面の中の段",
+    "",
+    "画面の crate は、画面の中では下の段だけを、画面の外では `cardsim-app` だけを読む。画面の crate を読むのは画面の crate だけ。",
     "",
   ].join("\n");
-  let text = `${header}\n${layerTable(layers)}\n${rules}\n${table(crates, layers)}`;
+  const perCrate = ["## crate ごとの表", ""].join("\n");
+  const folded = foldScreens(crates, layers);
+  let text = `${header}\n${layerTable(folded.table)}\n${rules}\n${screenTable(layers)}\n${perCrate}\n${table(crates, layers)}`;
   for (const group of GROUPS) {
     const picture = diagram(crates, layers, group);
     if (picture !== null) {

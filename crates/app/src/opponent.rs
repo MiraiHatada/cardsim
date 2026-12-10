@@ -1,10 +1,7 @@
-//! 人間と対局するCPU。描画を止めずに手を選べるよう、別スレッドで実行できる形にする。
+//! 人間と対局するCPU。描画を止めずに手を選べるよう、別のスレッドで実行できる形にする。
 //!
-//! [`Session::agent_turn`](crate::Session::agent_turn) が最新の盤面を複製して [`AgentTurn`] を作る。
-//! 別のスレッドで [`Opponent::think`] が [`AgentMove`] を返し、[`Session::apply_agent_move`](crate::Session::apply_agent_move) が選んだ手を履歴に追加する。
-//! 計算開始時と履歴の長さが異なる場合は、手を適用せず `false` を返す。
-
-use std::time::{Duration, Instant};
+//! [`Match::start_agent`](crate::Match::start_agent) が最新の盤面を複製して [`AgentTurn`] を仕事に渡す。
+//! 別のスレッドで [`AgentJob::think`](crate::AgentJob::think) が手を選び、[`Match::finish_agent`](crate::Match::finish_agent) が選んだ手を履歴に追加する。
 
 use cardsim_core::{Action, Game};
 use cardsim_eumenides::{Agent, GreedyAgent, RandomAgent};
@@ -36,64 +33,29 @@ impl AgentKind {
 }
 
 /// 対局相手のCPU。対局中は乱数の状態を保持する。
-pub struct Opponent {
-    kind: AgentKind,
+pub(crate) struct Opponent {
     agent: Box<dyn Agent + Send>,
 }
 
 impl Opponent {
-    pub fn new(kind: AgentKind, seed: u64) -> Self {
+    pub(crate) fn new(kind: AgentKind, seed: u64) -> Self {
         let agent: Box<dyn Agent + Send> = match kind {
             AgentKind::Greedy => Box::new(GreedyAgent::new(seed)),
             AgentKind::Random => Box::new(RandomAgent::new(seed)),
         };
-        Self { kind, agent }
+        Self { agent }
     }
 
-    pub fn kind(&self) -> AgentKind {
-        self.kind
-    }
-
-    /// `turn` の盤面で手を選ぶ。どのスレッドで呼んでもよい。
-    pub fn think(&mut self, cards: &Cards, turn: &AgentTurn) -> AgentMove {
-        let started = Instant::now();
-        let action = self.agent.act(cards.db(), &turn.game);
-        AgentMove {
-            base: turn.base,
-            action,
-            thought: think_record(self.agent.as_ref()),
-            elapsed: started.elapsed(),
-        }
+    /// `game` で手を選び、探索結果も返す。どのスレッドで呼んでもよい。
+    pub(crate) fn think(&mut self, cards: &Cards, game: &Game) -> (Action, Option<ThinkRecord>) {
+        let action = self.agent.act(cards.db(), game);
+        (action, think_record(self.agent.as_ref()))
     }
 }
 
-/// CPUが手を選ぶために複製した最新の盤面。
+/// CPUが手を選ぶために複製した盤面と、複製したときの履歴の版。
 #[derive(Clone, Debug)]
-pub struct AgentTurn {
+pub(crate) struct AgentTurn {
     pub(crate) game: Game,
-    /// 盤面を複製した時点の履歴の長さ。
-    pub(crate) base: usize,
-}
-
-impl AgentTurn {
-    /// 複製した盤面。
-    pub fn game(&self) -> &Game {
-        &self.game
-    }
-}
-
-/// CPUが選んだ手。
-#[derive(Clone, Debug)]
-pub struct AgentMove {
-    pub(crate) base: usize,
-    pub(crate) action: Action,
-    pub(crate) thought: Option<ThinkRecord>,
-    /// 手を選ぶのにかかった時間。
-    pub elapsed: Duration,
-}
-
-impl AgentMove {
-    pub fn action(&self) -> Action {
-        self.action
-    }
+    pub(crate) version: u64,
 }

@@ -47,13 +47,13 @@ mod imp {
     use windows::Storage::Streams::DataWriter;
     use windows::core::HSTRING;
 
-    pub struct Ocr {
+    pub(super) struct Ocr {
         engine: OcrEngine,
         max_dim: u32,
     }
 
     impl Ocr {
-        pub fn new(lang: &str) -> Option<Self> {
+        pub(super) fn new(lang: &str) -> Option<Self> {
             let language = Language::CreateLanguage(&HSTRING::from(lang)).ok()?;
             if !OcrEngine::IsLanguageSupported(&language).unwrap_or(false) {
                 return None;
@@ -63,11 +63,11 @@ mod imp {
             Some(Self { engine, max_dim })
         }
 
-        pub fn max_dim(&self) -> u32 {
+        pub(super) fn max_dim(&self) -> u32 {
             self.max_dim
         }
 
-        pub fn recognize(&self, rgba: &[u8], width: u32, height: u32) -> Vec<OcrLine> {
+        pub(super) fn recognize(&self, rgba: &[u8], width: u32, height: u32) -> Vec<OcrLine> {
             self.try_recognize(rgba, width, height).unwrap_or_default()
         }
 

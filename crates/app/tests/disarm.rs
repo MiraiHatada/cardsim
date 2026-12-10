@@ -182,7 +182,7 @@ fn an_arm_and_disarm_pair_is_folded_away() {
     std::fs::create_dir_all(&dir).expect("a place to write");
     let mut store = UserStore::open(&dir.join("user").join("cardsim.db")).expect("the store opens");
     let id = session
-        .save_record(&cards, &mut store)
+        .save_record(&cards, &mut store, None)
         .expect("the record writes");
     let stored = store
         .record(id)

@@ -55,26 +55,9 @@ fn an_opened_record_never_moves_on() {
             .step_agent(&cards, &mut GreedyAgent::new(3))
             .is_none()
     );
-    assert!(session.agent_turn().is_none());
     assert!(!session.disarm_extra_pp());
     session.goto(1);
     assert!(!session.resume(9), "the history stays");
-    assert_eq!(session.len(), len);
-}
-
-#[test]
-fn an_agent_move_is_not_applied_to_an_opened_record() {
-    let cards = common::test_cards();
-    let played = played(&cards, ["greedy", "greedy"], 12);
-    let turn = played.agent_turn().expect("the agent's turn");
-    let mut opponent = cardsim_app::Opponent::new(cardsim_app::AgentKind::Greedy, 3);
-    let agent_move = opponent.think(&cards, &turn);
-
-    let mut session = opened(&cards, &played);
-    session.goto_latest();
-    let len = session.len();
-    assert!(session.agent_turn().is_none());
-    assert!(!session.apply_agent_move(&cards, agent_move));
     assert_eq!(session.len(), len);
 }
 

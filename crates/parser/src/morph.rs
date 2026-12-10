@@ -23,7 +23,7 @@
 use cardsim_core::{Ability, Cond, Effect};
 
 /// 各能力の効果を変換する。
-pub fn best_shape_abilities(abilities: &mut [Ability]) {
+pub(crate) fn best_shape_abilities(abilities: &mut [Ability]) {
     for ability in abilities {
         let effect = std::mem::replace(&mut ability.effect, Effect::Seq(Vec::new()));
         ability.effect = best_shape(effect);
@@ -31,7 +31,7 @@ pub fn best_shape_abilities(abilities: &mut [Ability]) {
 }
 
 /// 効果を平坦化し、条件のスコープを補正して再度平坦化する。
-pub fn best_shape(effect: Effect) -> Effect {
+pub(crate) fn best_shape(effect: Effect) -> Effect {
     let effect = flatten(effect);
     flatten(unfold_complement(unfold_implied(effect)))
 }

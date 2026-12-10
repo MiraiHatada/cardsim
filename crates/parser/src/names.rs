@@ -130,7 +130,7 @@ impl Names {
 }
 
 /// 【…】のキーワード名 → ビット（静的なキーワードでないトークンは `None`）。
-pub fn keyword_of(token: &str) -> Option<Keywords> {
+pub(crate) fn keyword_of(token: &str) -> Option<Keywords> {
     Some(match token {
         "守護" => Keywords::WARD,
         "疾走" => Keywords::STORM,

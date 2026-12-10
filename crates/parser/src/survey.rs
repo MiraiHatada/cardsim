@@ -14,7 +14,7 @@ use crate::selection::{Selection, TargetCard, load, scope_line, selected};
 
 /// 見つかった形の種類。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     /// `If(c1, If(c2, X))`：`If` の直中に別の `If`（間に段が無い）。
     /// 2回の条件の判定を1回にするのは `Cond::And` だが、core には無い。
     NestedIf,
@@ -53,7 +53,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub(crate) const ALL: [Kind; 16] = [
         Kind::NestedIf,
         Kind::SameConditionPair,
         Kind::SameConditionFar,
@@ -73,7 +73,7 @@ impl Kind {
     ];
 
     /// 集計の表のための短いID。
-    pub fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Kind::NestedIf => "nested_if",
             Kind::SameConditionPair => "same_condition",
@@ -95,7 +95,7 @@ impl Kind {
     }
 
     /// 調査の出力の節の見出し。
-    pub fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             Kind::NestedIf => "an If directly inside an If (no step between)",
             Kind::SameConditionPair => "neighbouring Ifs with the same condition",
@@ -117,7 +117,7 @@ impl Kind {
     }
 
     /// この種類のカードがどうなるか、またはまだ変えられない理由。
-    pub fn proposal(self) -> &'static str {
+    pub(crate) fn proposal(self) -> &'static str {
         match self {
             Kind::NestedIf => "`Cond::And(c1, c2)` (needs a new Cond variant: the plan decides)",
             Kind::SameConditionPair => "one `If(c, Seq([A, B]))` (CARD only)",
@@ -148,7 +148,7 @@ impl Kind {
 
 /// スクリプト内で検出した構造の位置。
 #[derive(Clone, Debug)]
-pub struct Finding {
+pub(crate) struct Finding {
     pub kind: Kind,
     pub card: CardId,
     pub name: String,
@@ -160,7 +160,7 @@ pub struct Finding {
 }
 
 /// 1枚のカードのスクリプトの能力にある、すべての調べた形。
-pub fn scan(id: CardId, name: &str, abilities: &[Ability]) -> Vec<Finding> {
+pub(crate) fn scan(id: CardId, name: &str, abilities: &[Ability]) -> Vec<Finding> {
     let mut out = Vec::new();
     for (index, ability) in abilities.iter().enumerate() {
         let path = "effect".to_string();
@@ -616,7 +616,7 @@ fn same_program(left: &Effect, right: &Effect) -> bool {
 }
 
 /// 効果の `Debug` の最初の行を、読みやすい長さに切ったもの。
-pub fn short(effect: &Effect) -> String {
+pub(crate) fn short(effect: &Effect) -> String {
     let text = format!("{effect:?}");
     match text.char_indices().nth(160) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
@@ -625,7 +625,7 @@ pub fn short(effect: &Effect) -> String {
 }
 
 /// 能力の効果の最上位の段を短い名前で（同じ言い回しを別の木構造で書いたものをまとめるため）。
-pub fn step_names(effect: &Effect) -> Vec<String> {
+pub(crate) fn step_names(effect: &Effect) -> Vec<String> {
     match effect {
         Effect::Seq(steps) => steps.iter().map(variant_name).collect(),
         other => vec![variant_name(other)],

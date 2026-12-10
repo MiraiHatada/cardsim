@@ -23,6 +23,10 @@ members = [
     "crates/store",
     "crates/app",
     "crates/gui",
+    "crates/gui-frame",
+    "crates/gui-parts",
+    "crates/gui-play",
+    "crates/gui-records",
     "crates/probe",
     "crates/arena",
     "crates/eye",
@@ -60,6 +64,7 @@ cardsim-vision.opt-level = 2
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 allow_attributes_without_reason = "deny"

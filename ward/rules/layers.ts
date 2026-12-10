@@ -2,6 +2,9 @@
 //
 // 段は依存の高さを表す。通常の依存は自分より下の段だけを向き、同じ段の横の矢印も持たない。
 // 表は1行1 crate で、パッケージ名・段・性質を持つ。道具は段の外（`TOOL_PLACE`）に置く。
+//
+// 画面は1つの入口をいくつもの crate に分けたもので、その中だけの段（`ScreenLayer`）を持つ。
+// 外から見れば1つの入口なので、全体の段の表と図では `foldScreens` で1つにまとめる。
 // 検査と図はこの表を引数で受け、本物の表を持つのは `TABLE` だけ。
 import type { CrateInfo, Dep } from "../lib/crates.ts";
 
@@ -107,7 +110,45 @@ export interface ToolPlace {
   readonly kind: "tool";
 }
 
-export type Place = LayerPlace | ToolPlace;
+/** 画面の中の段。下から上へ並べる。 */
+export const SCREENS_BOTTOM_UP = ["parts", "frame", "screen", "entry"] as const;
+
+export type ScreenLayer = (typeof SCREENS_BOTTOM_UP)[number];
+
+/** 画面の中の段の表と図に上から並べる順。 */
+export const SCREENS_TOP_DOWN: readonly ScreenLayer[] = ["entry", "screen", "frame", "parts"];
+
+const SCREEN_LABELS: Readonly<Record<ScreenLayer, string>> = {
+  entry: "入口",
+  screen: "画面",
+  frame: "枠",
+  parts: "部品",
+};
+
+export function screenLabel(layer: ScreenLayer): string {
+  return SCREEN_LABELS[layer];
+}
+
+/** 画面の段に共通すること。 */
+const SCREEN_COMMON: Readonly<Record<ScreenLayer, string>> = {
+  entry: "引数を読み、画面を枠に登録する。bin を持つ",
+  screen: "左の一覧の行1つにつき1つ。ほかの画面を知らない",
+  frame: "ウィンドウ・メニュー・左の一覧と、画面が共有する状態。どの画面も知らない",
+  parts: "色・絵・札など、どの画面も使う見た目。状態を持つビューを知らない",
+};
+
+/** 画面の入口のパッケージ名。まとめた1つの名前にも使う。 */
+export const SCREENS = "cardsim-gui";
+
+/** 画面の crate が、画面の外で読むただ1つの窓口。 */
+export const SCREENS_INTERFACE = "cardsim-app";
+
+export interface ScreenPlace {
+  readonly kind: "screen";
+  readonly layer: ScreenLayer;
+}
+
+export type Place = LayerPlace | ScreenPlace | ToolPlace;
 
 /** 段に置く。 */
 export function inLayer(layer: Layer): Place {
@@ -117,19 +158,20 @@ export function inLayer(layer: Layer): Place {
 /** 段の外（道具）に置く。 */
 export const TOOL_PLACE: Place = { kind: "tool" };
 
-/** 製品の crate か（段にいるか）。 */
-export function isProduct(place: Place): place is LayerPlace {
-  return place.kind === "layer";
-}
-
 /** 検査の文に出す置き場の名前。 */
 export function placeLabel(place: Place): string {
-  return place.kind === "layer" ? place.layer : "tool";
+  if (place.kind === "tool") {
+    return "tool";
+  }
+  return place.kind === "layer" ? place.layer : `gui/${place.layer}`;
 }
 
 /** 表に出す置き場の名前。 */
 export function placeDocumentLabel(place: Place): string {
-  return place.kind === "layer" ? layerLabel(place.layer) : "道具";
+  if (place.kind === "tool") {
+    return "道具";
+  }
+  return place.kind === "layer" ? layerLabel(place.layer) : `画面（${screenLabel(place.layer)}）`;
 }
 
 /** 段の表の1行。 */
@@ -154,13 +196,22 @@ export function productRow(name: string, layer: Layer, nature: Nature): Row {
   return rowOf(name, inLayer(layer), nature, null);
 }
 
+/** 画面の crate。どれも shell。 */
+export function screenRow(name: string, layer: ScreenLayer): Row {
+  return rowOf(name, { kind: "screen", layer }, "shell", null);
+}
+
 export function toolRow(name: string, nature: Nature): Row {
   return rowOf(name, TOOL_PLACE, nature, null);
 }
 
 /** 本物の段の表。並びは段の中の順と、道具の順。 */
 export const TABLE: readonly Row[] = [
-  entryRow("cardsim-gui", "cardsim-app"),
+  screenRow("cardsim-gui", "entry"),
+  screenRow("cardsim-gui-play", "screen"),
+  screenRow("cardsim-gui-records", "screen"),
+  screenRow("cardsim-gui-frame", "frame"),
+  screenRow("cardsim-gui-parts", "parts"),
   entryRow("cardsim-eye", "cardsim-vision"),
   productRow("cardsim-app", "interface", "shell"),
   productRow("cardsim-vision", "interface", "shell"),
@@ -195,7 +246,45 @@ export function row(table: readonly Row[], name: string): Row | undefined {
   return table.find((candidate) => candidate.name === name);
 }
 
-/** 段の表を Markdown にする。上から下の順。 */
+/**
+ * 画面の crate を、窓口だけを読む1つの入口 `SCREENS` にまとめる。画面の crate が無ければそのまま返す。
+ */
+export function foldScreens(
+  crates: readonly CrateInfo[],
+  table: readonly Row[],
+): { readonly crates: readonly CrateInfo[]; readonly table: readonly Row[] } {
+  const isScreen = (name: string) => row(table, name)?.place.kind === "screen";
+  const entry = crates.find((info) => info.name === SCREENS);
+  if (entry === undefined || !isScreen(SCREENS)) {
+    return { crates, table };
+  }
+  const folded: CrateInfo = {
+    ...entry,
+    deps: [{ name: SCREENS_INTERFACE, alias: null, kinds: ["normal"] }],
+  };
+  return {
+    crates: [folded, ...crates.filter((info) => !isScreen(info.name))],
+    table: [
+      entryRow(SCREENS, SCREENS_INTERFACE),
+      ...table.filter((candidate) => candidate.place.kind !== "screen"),
+    ],
+  };
+}
+
+/** 画面の中の段の表を Markdown にする。上から下の順。 */
+export function screenTable(table: readonly Row[]): string {
+  const lines = ["| 段 | crate | 共通すること |", "| --- | --- | --- |"];
+  for (const layer of SCREENS_TOP_DOWN) {
+    const names = table
+      .filter((candidate) => candidate.place.kind === "screen" && candidate.place.layer === layer)
+      .map((candidate) => `\`${candidate.name}\``);
+    const crates = names.length === 0 ? "—" : names.join("・");
+    lines.push(`| ${screenLabel(layer)} | ${crates} | ${SCREEN_COMMON[layer]} |`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** 段の表を Markdown にする。上から下の順。画面の crate は `foldScreens` でまとめてから渡す。 */
 export function layerTable(table: readonly Row[]): string {
   const lines = ["| 段 | crate | 共通すること |", "| --- | --- | --- |"];
   for (const layer of TOP_DOWN) {
@@ -226,6 +315,10 @@ export function violations(crates: readonly CrateInfo[], table: readonly Row[]):
   }
   for (const info of crates) {
     const entry = row(table, info.name);
+    if (entry?.place.kind === "screen") {
+      checkScreen(info, entry.place, table, found);
+      continue;
+    }
     if (entry === undefined || entry.place.kind !== "layer") {
       continue;
     }
@@ -241,6 +334,12 @@ export function violations(crates: readonly CrateInfo[], table: readonly Row[]):
       if (depRow.place.kind === "tool") {
         found.push(
           `${info.name} (${layer}) -> ${dep.name} (tool): a product crate must not normally depend on a tool crate`,
+        );
+        continue;
+      }
+      if (depRow.place.kind === "screen") {
+        found.push(
+          `${info.name} (${layer}) -> ${dep.name} (${placeLabel(depRow.place)}): only a screen crate may normally read a screen crate`,
         );
         continue;
       }
@@ -262,6 +361,43 @@ export function violations(crates: readonly CrateInfo[], table: readonly Row[]):
     }
   }
   return found;
+}
+
+/** 画面の crate の通常の依存が、画面の下の段と窓口 `SCREENS_INTERFACE` だけか。bin を持つのは画面の入口だけ。 */
+function checkScreen(
+  info: CrateInfo,
+  place: ScreenPlace,
+  table: readonly Row[],
+  found: string[],
+): void {
+  const from = `${info.name} (${placeLabel(place)})`;
+  if (info.bins.length > 0 && place.layer !== "entry") {
+    found.push(`${from}: only an entry crate may have a bin`);
+  }
+  for (const dep of info.deps.filter(isNormal)) {
+    const depRow = row(table, dep.name);
+    if (depRow === undefined) {
+      continue;
+    }
+    const to = `${dep.name} (${placeLabel(depRow.place)})`;
+    if (depRow.place.kind !== "screen") {
+      if (dep.name !== SCREENS_INTERFACE) {
+        found.push(
+          `${from} -> ${to}: outside the screens, a screen crate reads only ${SCREENS_INTERFACE}`,
+        );
+      }
+      continue;
+    }
+    if (screenRank(depRow.place.layer) >= screenRank(place.layer)) {
+      found.push(
+        `${from} -> ${to}: a normal dependency must point to a lower layer of the screens`,
+      );
+    }
+  }
+}
+
+function screenRank(layer: ScreenLayer): number {
+  return SCREENS_BOTTOM_UP.indexOf(layer);
 }
 
 /**

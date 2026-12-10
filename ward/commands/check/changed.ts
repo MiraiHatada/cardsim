@@ -1,7 +1,7 @@
 // `--changed`：変更したファイルに関係する項目だけを選ぶ。
 //
 // 分からないファイルに触れたら全項目を回す。飛ばして見逃すより、余分に回す方を選ぶ。
-// 変わった行がすべてふつうのコメント（`//`）か空行の `.rs` は、テストに数えずに `fmt`・`clippy`・`refs`・`ja-style` を選ぶ（`cardsim-gui` なら `clippy-gui` も）。
+// 変わった行がすべてふつうのコメント（`//`）か空行の `.rs` は、テストに数えずに `fmt`・`clippy`・`refs`・`ja-style` を選ぶ（画面の crate なら `clippy-gui` も）。
 // doc コメント（`///`・`//!`）は doc テストと clap のヘルプに入りうるので、変われば読み分けずにテストに数える。
 // crate の直下の `README.md` だけの変更は文書として扱い、テストを選ばない（READMEは `include_str!` でコードに取り込まない決まり）。
 // `.cargo/config.toml` は、変わった行がすべて `#` のコメントか空行なら何も選ばない。
@@ -568,6 +568,11 @@ function extensionOf(file: string): string {
 const CARDS = "cardsim-cards";
 const VISION = "cardsim-vision";
 const GUI = "cardsim-gui";
+
+/** 画面の crate か（入口と、`cardsim-gui-` で始まるもの）。 */
+function isGui(packageName: string): boolean {
+  return packageName === GUI || packageName.startsWith(`${GUI}-`);
+}
 const RAW = "cardsim-raw";
 // ward-ignore refs: 図の出力先
 /** crate の依存の図（リポジトリのルートから）。 */
@@ -635,7 +640,7 @@ const WARD_ITEMS: readonly string[] = [
   "ward-deps",
 ];
 
-/** テストするパッケージに付いて回る項目。 */
+/** テストするパッケージに付いて回る項目。画面の crate はどれも `cardsim-gui` が読むので、変われば `cardsim-gui` も回る。 */
 const PACKAGE_ITEMS: readonly (readonly [string, readonly string[]])[] = [
   [GUI, ["clippy-gui", "gui-window", "gui-layers"]],
 ];
@@ -889,7 +894,7 @@ export function plan(
         // clippy はコメントを読む（`// SAFETY:` の注や doc の lint）。テストは選ばない。
         items.add("fmt");
         items.add("clippy");
-        if (packageName === GUI) {
+        if (isGui(packageName)) {
           items.add("clippy-gui");
         }
         comments.add(file);

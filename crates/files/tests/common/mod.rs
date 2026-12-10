@@ -14,7 +14,7 @@ const FETCH: &str = "fetch it with `cargo run -p cardsim-fetch --example fetch-c
 
 /// 利用者のデータディレクトリ。
 /// 開発のリポジトリは `.cargo/config.toml` の `CARDSIM_DATA_ROOT` が `<リポジトリ>/data` を指す。
-pub fn data_dirs() -> &'static DataDirs {
+pub(crate) fn data_dirs() -> &'static DataDirs {
     static DIRS: OnceLock<DataDirs> = OnceLock::new();
     DIRS.get_or_init(|| {
         DataDirs::from_env(None).unwrap_or_else(|error| {
@@ -24,7 +24,7 @@ pub fn data_dirs() -> &'static DataDirs {
 }
 
 /// 取得したカード一覧 `fetched/cards.json`。
-pub fn require_cards_json() -> PathBuf {
+pub(crate) fn require_cards_json() -> PathBuf {
     let path = data_dirs().cards_json(DataLang::Ja);
     assert!(
         path.is_file(),

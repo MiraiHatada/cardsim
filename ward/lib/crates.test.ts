@@ -3,7 +3,7 @@ import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { test } from "node:test";
 
 import { type CrateInfo, type Dep, crateInfo, depLabel, diagram, table } from "./crates.ts";
-import { type Row, productRow, toolRow } from "../rules/layers.ts";
+import { type Row, productRow, screenRow, toolRow } from "../rules/layers.ts";
 
 function dep(name: string, kinds: readonly string[]): Dep {
   return { name, alias: null, kinds: [...kinds].toSorted() };
@@ -28,6 +28,11 @@ function sample(): CrateInfo[] {
       deps: [],
     },
   ];
+}
+
+/** 依存だけを持つライブラリの crate。 */
+function crate(name: string, deps: readonly Dep[]): CrateInfo {
+  return { name, dir: `crates/${name}`, kind: "lib", bins: [], examples: [], deps };
 }
 
 function sampleTable(): readonly Row[] {
@@ -239,8 +244,40 @@ await test("the tool diagram puts the tools in one subgraph and dashes dev only 
   );
 });
 
+await test("the screens are one box in the product and have their own diagram", () => {
+  const app = dep("cardsim-app", ["normal"]);
+  const crates = [
+    crate("cardsim-app", []),
+    crate("cardsim-gui", [app, dep("cardsim-gui-parts", ["normal"])]),
+    crate("cardsim-gui-parts", [app]),
+  ];
+  const layers = [
+    screenRow("cardsim-gui", "entry"),
+    screenRow("cardsim-gui-parts", "parts"),
+    productRow("cardsim-app", "interface", "shell"),
+  ];
+  const product = diagram(crates, layers, "product") ?? "";
+  ok(product.includes("    gui --> app\n"));
+  ok(!product.includes("gui-parts"));
+  deepStrictEqual(
+    diagram(crates, layers, "screens"),
+    [
+      "graph TD",
+      '    subgraph entry["入口"]',
+      "        gui",
+      "    end",
+      '    subgraph parts["部品"]',
+      "        gui-parts",
+      "    end",
+      "    gui --> gui-parts",
+      "",
+    ].join("\n"),
+  );
+});
+
 await test("a group without crates has no diagram", () => {
   strictEqual(diagram(sample(), sampleTable(), "tool"), null);
+  strictEqual(diagram(sample(), sampleTable(), "screens"), null);
 });
 
 await test("the kind comes from the targets", () => {

@@ -7,27 +7,27 @@
 use cardsim_core::CardId;
 
 /// 許可リストのファイル（リポジトリのルートから）。報告の文に出す。
-pub const FILE: &str = "crates/parser/allowlist.txt";
+pub(crate) const FILE: &str = "crates/parser/allowlist.txt";
 
-pub struct Entry {
+pub(crate) struct Entry {
     pub id: CardId,
     pub reason: String,
 }
 
-pub struct Allowlist {
+pub(crate) struct Allowlist {
     entries: Vec<Entry>,
 }
 
 impl Allowlist {
-    pub fn load() -> Result<Self, String> {
+    pub(crate) fn load() -> Result<Self, String> {
         parse(include_str!("../allowlist.txt"))
     }
 
-    pub fn get(&self, id: CardId) -> Option<&Entry> {
+    pub(crate) fn get(&self, id: CardId) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &Entry> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter()
     }
 }

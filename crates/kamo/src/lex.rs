@@ -26,17 +26,17 @@ pub(crate) struct RawLine {
 
 impl RawLine {
     /// 最初の語。
-    pub fn first(&self) -> &str {
+    pub(crate) fn first(&self) -> &str {
         &self.words[0].text
     }
 
     /// 最初の語の列。
-    pub fn first_column(&self) -> u32 {
+    pub(crate) fn first_column(&self) -> u32 {
         self.words[0].column
     }
 
     /// 行の注釈。
-    pub fn annotations(&self) -> Annotations {
+    pub(crate) fn annotations(&self) -> Annotations {
         Annotations {
             before: self.before.clone(),
             generated: self
@@ -70,17 +70,17 @@ pub(crate) struct RawWord {
 
 impl RawWord {
     /// キー。
-    pub fn key(&self) -> Option<&str> {
+    pub(crate) fn key(&self) -> Option<&str> {
         self.key_end.map(|end| &self.text[..end])
     }
 
     /// 値。
-    pub fn value(&self) -> Option<&str> {
+    pub(crate) fn value(&self) -> Option<&str> {
         self.key_end.map(|end| &self.text[end + 1..])
     }
 
     /// 値を読むための見方。
-    pub fn token(&self, line: u32) -> Token<'_> {
+    pub(crate) fn token(&self, line: u32) -> Token<'_> {
         Token {
             text: self.value().unwrap_or(&self.text),
             quoted: self.quoted,
@@ -98,11 +98,11 @@ pub(crate) struct Args<'a> {
 }
 
 impl<'a> Args<'a> {
-    pub fn new(line: &'a RawLine) -> Self {
+    pub(crate) fn new(line: &'a RawLine) -> Self {
         Self::at(line, 0)
     }
 
-    pub fn at(line: &'a RawLine, index: usize) -> Self {
+    pub(crate) fn at(line: &'a RawLine, index: usize) -> Self {
         Self {
             line,
             index,
@@ -129,7 +129,7 @@ impl<'a> Args<'a> {
     }
 
     /// 位置の引数を読む。
-    pub fn positional(&mut self) -> Result<Token<'a>, ReadError> {
+    pub(crate) fn positional(&mut self) -> Result<Token<'a>, ReadError> {
         let word = self.next_word()?;
         if word.key_end.is_some() {
             return Err(ReadError::new(
@@ -142,17 +142,17 @@ impl<'a> Args<'a> {
     }
 
     /// 次の語。
-    pub fn peek_word(&self) -> Option<&'a RawWord> {
+    pub(crate) fn peek_word(&self) -> Option<&'a RawWord> {
         self.line.words.get(self.index)
     }
 
     /// 行の番号。
-    pub fn line_number(&self) -> u32 {
+    pub(crate) fn line_number(&self) -> u32 {
         self.line.number
     }
 
     /// 決まった順のキーを読む。
-    pub fn key(&mut self, expected: &str, valid: &[&str]) -> Result<Token<'a>, ReadError> {
+    pub(crate) fn key(&mut self, expected: &str, valid: &[&str]) -> Result<Token<'a>, ReadError> {
         let (key, token) = self.any_key(&[expected], valid)?;
         if key != expected {
             return Err(ReadError::new(
@@ -165,7 +165,7 @@ impl<'a> Args<'a> {
     }
 
     /// 決まった順のキーを、無くてもよいものとして読む。次がそのキーでなければ読まない。
-    pub fn optional_key(
+    pub(crate) fn optional_key(
         &mut self,
         expected: &str,
         valid: &[&str],
@@ -180,7 +180,7 @@ impl<'a> Args<'a> {
     }
 
     /// 決まった順のキーを、選べる名の中から読む。
-    pub fn any_key(
+    pub(crate) fn any_key(
         &mut self,
         expected: &[&str],
         valid: &[&str],
@@ -226,7 +226,7 @@ impl<'a> Args<'a> {
     }
 
     /// 行の終わりを確かめる。
-    pub fn finish(self, valid: &[&str]) -> Result<(), ReadError> {
+    pub(crate) fn finish(self, valid: &[&str]) -> Result<(), ReadError> {
         let Some(word) = self.line.words.get(self.index) else {
             return Ok(());
         };
@@ -654,21 +654,21 @@ pub(crate) struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
-    pub fn new(lines: &'a [RawLine]) -> Self {
+    pub(crate) fn new(lines: &'a [RawLine]) -> Self {
         Self { lines, index: 0 }
     }
 
-    pub fn next(&mut self) -> Option<&'a RawLine> {
+    pub(crate) fn next(&mut self) -> Option<&'a RawLine> {
         let line = self.lines.get(self.index)?;
         self.index += 1;
         Some(line)
     }
 
-    pub fn peek(&self) -> Option<&'a RawLine> {
+    pub(crate) fn peek(&self) -> Option<&'a RawLine> {
         self.lines.get(self.index)
     }
 
-    pub fn next_required(&mut self) -> Result<&'a RawLine, ReadError> {
+    pub(crate) fn next_required(&mut self) -> Result<&'a RawLine, ReadError> {
         if let Some(line) = self.next() {
             return Ok(line);
         }
@@ -679,7 +679,7 @@ impl<'a> Cursor<'a> {
         Err(ReadError::new(line, column, ErrorKind::NotCanonical))
     }
 
-    pub fn eof(&self) -> bool {
+    pub(crate) fn eof(&self) -> bool {
         self.index >= self.lines.len()
     }
 }

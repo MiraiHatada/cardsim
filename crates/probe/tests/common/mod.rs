@@ -14,12 +14,12 @@ use std::sync::OnceLock;
 use cardsim_core::CardDb;
 
 /// ビルドのカードIDテーブルとスクリプトから作った `CardDb`。名前は `card-<id>`。
-pub fn card_db() -> CardDb {
+pub(crate) fn card_db() -> CardDb {
     cardsim_cards::card_db()
 }
 
 /// リポジトリのルート（`crates/probe` の2つ上）。
-pub fn root() -> &'static Path {
+pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         Path::new(env!("CARGO_MANIFEST_DIR"))

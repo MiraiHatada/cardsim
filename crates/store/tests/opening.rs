@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use cardsim_core::Class;
 use cardsim_kamo::{SeatClass, parse_guess, parse_record, record_hash};
 use cardsim_loadout::{Environment, Format, FormatKind, LimitId};
-use cardsim_store::{DeckId, STORE_VERSION, UserStore};
+use cardsim_store::{DeckId, DeckVersionId, MatchKind, Player, PlayerId, STORE_VERSION, UserStore};
 use rusqlite::Connection;
 
 /// テストのDB `user/cardsim.db`。`name` ごとに分ける。
@@ -23,6 +23,18 @@ fn clean(path: &Path) {
         .and_then(Path::parent)
         .expect("the db is under the temporary root");
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 表 `table` の列の名前。
+fn columns_of(connection: &Connection, table: &str) -> Vec<String> {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .expect("the schema is readable");
+    statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("the columns read")
+        .map(|column| column.expect("a column"))
+        .collect()
 }
 
 /// 版1の表（デッキだけ）。
@@ -138,8 +150,8 @@ end-deck
 
 /// このビルドが書く版。段を足したらこの数も上げる。
 #[test]
-fn this_build_writes_version_six() {
-    assert_eq!(STORE_VERSION, 6);
+fn this_build_writes_version_nine() {
+    assert_eq!(STORE_VERSION, 9);
 }
 
 /// 新しいDBは、表を作って今の版にする。
@@ -153,7 +165,16 @@ fn a_new_store_gets_the_current_version_and_the_tables() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("the version is readable");
     assert_eq!(version, STORE_VERSION);
-    for table in ["decks", "deck_cards", "records", "guesses"] {
+    for table in [
+        "deck_tags",
+        "deck_version_cards",
+        "deck_versions",
+        "decks",
+        "guesses",
+        "players",
+        "record_tags",
+        "records",
+    ] {
         let found: i64 = connection
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -212,6 +233,18 @@ fn a_version_one_store_gains_the_record_tables_and_keeps_its_decks() {
         .map(|card| (card.value.id.raw(), card.value.count))
         .collect();
     assert_eq!(cards, [(101, 1)], "the card rows are kept");
+    // デッキの中身は版1に移る。
+    let versions = store
+        .deck_versions(DeckId::new(1))
+        .expect("the versions are listed");
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].number, 1);
+    assert_eq!(
+        versions[0].format,
+        Format::rotation(Environment::new(10, 0))
+    );
+    assert_eq!(versions[0].saved_at, 1, "the deck keeps its added time");
+    assert_eq!(versions[0].cards[0].id.raw(), 101);
     drop(store);
 
     let connection = Connection::open(&path).expect("the database opens");
@@ -302,6 +335,11 @@ fn a_version_two_store_upgrades_its_records() {
             .format(),
         Some(Format::rotation(Environment::new(10, 0)))
     );
+    let versions = store
+        .deck_versions(cardsim_store::DeckId::new(1))
+        .expect("the versions are listed");
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].saved_at, 1);
     let record = store
         .record(cardsim_store::RecordId::new(1))
         .expect("the record reads")
@@ -846,24 +884,49 @@ fn a_version_four_store_renames_the_deck_columns_and_keeps_the_values() {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("the version is readable");
     assert_eq!(version, STORE_VERSION);
-    let mut statement = connection
-        .prepare("PRAGMA table_info(decks)")
-        .expect("the schema is readable");
-    let columns: Vec<String> = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .expect("the columns read")
-        .map(|column| column.expect("a column"))
-        .collect();
-    for created in ["created_card_set", "created_revision", "created_limits"] {
+    // デッキの行は名前・クラス・メモ・時刻・ごみ箱の印を持ち、形式と組んだときの環境は版の列に移る。
+    let deck_columns = columns_of(&connection, "decks");
+    for kept in [
+        "name",
+        "class",
+        "memo",
+        "added_at",
+        "updated_at",
+        "deleted_at",
+    ] {
         assert!(
-            columns.iter().any(|column| column == created),
-            "{columns:?}"
+            deck_columns.iter().any(|column| column == kept),
+            "decks has {kept}: {deck_columns:?}"
+        );
+    }
+    for moved in [
+        "format",
+        "created_card_set",
+        "created_revision",
+        "created_limits",
+    ] {
+        assert!(
+            !deck_columns.iter().any(|column| column == moved),
+            "{moved} is not on decks: {deck_columns:?}"
+        );
+    }
+    let version_columns = columns_of(&connection, "deck_versions");
+    for kept in [
+        "created_card_set",
+        "created_revision",
+        "created_limits",
+        "format",
+        "saved_at",
+    ] {
+        assert!(
+            version_columns.iter().any(|column| column == kept),
+            "deck_versions has {kept}: {version_columns:?}"
         );
     }
     for old in ["created_environment", "environment", "revision", "limits"] {
         assert!(
-            !columns.iter().any(|column| column == old),
-            "{old} is renamed: {columns:?}"
+            !version_columns.iter().any(|column| column == old),
+            "{old} is not renamed into deck_versions: {version_columns:?}"
         );
     }
     clean(&path);
@@ -1092,15 +1155,11 @@ fn a_version_five_store_renames_the_columns_and_rewrites_the_format_rows() {
     drop(store);
 
     let connection = Connection::open(&path).expect("the database opens");
-    for (table, expected) in [("decks", "created_card_set"), ("records", "card_set")] {
-        let mut statement = connection
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .expect("the schema is readable");
-        let columns: Vec<String> = statement
-            .query_map([], |row| row.get::<_, String>(1))
-            .expect("the columns read")
-            .map(|column| column.expect("a column"))
-            .collect();
+    for (table, expected) in [
+        ("deck_versions", "created_card_set"),
+        ("records", "card_set"),
+    ] {
+        let columns = columns_of(&connection, table);
         assert!(
             columns.iter().any(|column| column == expected),
             "{table} has {expected}: {columns:?}"
@@ -1234,6 +1293,615 @@ fn a_version_two_store_keeps_the_annotation_of_the_version_row() {
     clean(&path);
 }
 
+/// 版6の表（デッキの中身が `decks` の行と `deck_cards` の表にある）。
+const VERSION_SIX_SCHEMA: &str = "
+CREATE TABLE decks (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    class TEXT NOT NULL,
+    format TEXT NOT NULL,
+    created_card_set INTEGER NOT NULL,
+    created_revision INTEGER NOT NULL,
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    created_limits INTEGER
+);
+CREATE TABLE deck_cards (
+    deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+    card_id INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (deck_id, card_id)
+);
+CREATE TABLE records (
+    id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL,
+    original_text TEXT,
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    hash TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    format TEXT NOT NULL,
+    card_set INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    limits INTEGER,
+    first_player TEXT NOT NULL,
+    first_agent TEXT NOT NULL,
+    first_deck_name TEXT,
+    first_class TEXT,
+    second_player TEXT NOT NULL,
+    second_agent TEXT NOT NULL,
+    second_deck_name TEXT,
+    second_class TEXT,
+    viewpoint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    turns INTEGER NOT NULL,
+    from_hash TEXT,
+    from_step INTEGER
+);
+CREATE TABLE guesses (
+    id INTEGER PRIMARY KEY,
+    record_id INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    added_at INTEGER NOT NULL
+);
+";
+
+/// 版6の表を作ったDB。`user_version` は6。
+fn create_version_six(path: &Path) -> Connection {
+    std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+    let connection = Connection::open(path).expect("the database opens");
+    connection
+        .execute_batch(VERSION_SIX_SCHEMA)
+        .expect("the version six tables are created");
+    connection
+        .pragma_update(None, "user_version", 6)
+        .expect("the version is written");
+    connection
+}
+
+/// 版6のファイルは、今あるデッキの中身を版1に移して版7になる。メモとタグは空から始まる。
+/// ごみ箱のデッキも同じ。
+#[test]
+fn a_version_six_store_moves_the_deck_contents_into_version_one() {
+    let path = temp_store("version-six");
+    let connection = create_version_six(&path);
+    connection
+        .execute(
+            "INSERT INTO decks
+             (id, name, class, format, created_card_set, created_revision, added_at, updated_at,
+              deleted_at, created_limits)
+             VALUES (1, 'trashed deck', 'sword', 'rotation', 10, 0, 7, 8, 42, NULL)",
+            [],
+        )
+        .expect("a trashed deck is written");
+    for (card, count) in [(101, 3), (102, 1)] {
+        connection
+            .execute(
+                "INSERT INTO deck_cards (deck_id, card_id, count) VALUES (1, ?1, ?2)",
+                [card, count],
+            )
+            .expect("a card is written");
+    }
+    connection
+        .execute(
+            "INSERT INTO decks
+             (id, name, class, format, created_card_set, created_revision, added_at, updated_at,
+              created_limits)
+             VALUES (2, 'unlimited deck', 'dragon', 'unlimited', 9, 1, 11, 12, 2)",
+            [],
+        )
+        .expect("a deck is written");
+    connection
+        .execute(
+            "INSERT INTO deck_cards (deck_id, card_id, count) VALUES (2, 201, 2)",
+            [],
+        )
+        .expect("a card is written");
+    drop(connection);
+
+    let store = UserStore::open(&path).expect("the store opens and migrates");
+    // ごみ箱のデッキも版1になる。
+    let trashed = store.trashed_decks().expect("the trash is listed");
+    assert_eq!(trashed.len(), 1);
+    let deck = &trashed[0];
+    assert_eq!(deck.id, DeckId::new(1));
+    assert_eq!(deck.name(), "trashed deck");
+    assert_eq!(deck.file.class(), Class::Sword);
+    assert_eq!(
+        deck.file.format(),
+        Some(Format::rotation(Environment::new(10, 0))),
+        "the format moved to version 1"
+    );
+    let cards: Vec<(u32, u32)> = deck
+        .file
+        .deck
+        .cards
+        .iter()
+        .map(|card| (card.value.id.raw(), card.value.count))
+        .collect();
+    assert_eq!(cards, [(101, 3), (102, 1)], "the card rows moved");
+    assert_eq!(deck.version_number, 1);
+    assert!(deck.tags.is_empty(), "{:?}", deck.tags);
+    assert_eq!(deck.memo, "");
+    let versions = store
+        .deck_versions(DeckId::new(1))
+        .expect("the versions are listed");
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].number, 1);
+    assert_eq!(
+        versions[0].format,
+        Format::rotation(Environment::new(10, 0))
+    );
+    assert_eq!(
+        versions[0].saved_at, 7,
+        "the version keeps the deck's added time"
+    );
+    let version_cards: Vec<(u32, u32)> = versions[0]
+        .cards
+        .iter()
+        .map(|card| (card.id.raw(), card.count))
+        .collect();
+    assert_eq!(version_cards, [(101, 3), (102, 1)]);
+    assert!(
+        store
+            .list_decks()
+            .expect("the live decks are listed")
+            .iter()
+            .all(|deck| deck.id != DeckId::new(1)),
+        "the trashed deck stays in the trash"
+    );
+    // アンリミテッドのデッキは一覧の連番も版に移る。
+    let live = store
+        .deck(DeckId::new(2))
+        .expect("the deck reads")
+        .expect("stored");
+    assert_eq!(
+        live.file.format(),
+        Some(Format::new(
+            FormatKind::Unlimited {
+                limits: LimitId::new(2)
+            },
+            Environment::new(9, 1)
+        ))
+    );
+    drop(store);
+
+    let connection = Connection::open(&path).expect("the database opens");
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version is readable");
+    assert_eq!(version, STORE_VERSION);
+    // `deck_cards` の表と、デッキから落とした列は無い。
+    let tables: Vec<String> = {
+        let mut statement = connection
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .expect("the schema is readable");
+        statement
+            .query_map([], |row| row.get(0))
+            .expect("the tables are listed")
+            .map(|name| name.expect("a table name"))
+            .collect()
+    };
+    assert!(
+        !tables.iter().any(|table| table == "deck_cards"),
+        "{tables:?}"
+    );
+    let deck_columns = columns_of(&connection, "decks");
+    for dropped in [
+        "format",
+        "created_card_set",
+        "created_revision",
+        "created_limits",
+    ] {
+        assert!(
+            !deck_columns.iter().any(|column| column == dropped),
+            "{dropped} is dropped: {deck_columns:?}"
+        );
+    }
+    assert!(
+        deck_columns.iter().any(|column| column == "memo"),
+        "decks has memo: {deck_columns:?}"
+    );
+    clean(&path);
+}
+
+/// 書き込みは、始めたときからロックを持つ。
+/// 読んでからロックを取る形だと、別のスレッドの書き込みと重なったときに待たずに失敗する。
+#[test]
+fn a_write_holds_the_lock_from_its_start() {
+    let path = temp_store("write-lock");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let other = Connection::open(&path).expect("the database opens");
+    other
+        .busy_timeout(std::time::Duration::ZERO)
+        .expect("the other connection does not wait");
+    let write = store.write().expect("the write starts");
+    assert!(
+        other.execute_batch("BEGIN IMMEDIATE").is_err(),
+        "the lock is taken before the first row"
+    );
+    write.commit().expect("the write commits");
+    other
+        .execute_batch("BEGIN IMMEDIATE; ROLLBACK")
+        .expect("the lock is released");
+    drop(other);
+    drop(store);
+    clean(&path);
+}
+
+/// 版7の表（デッキ・記録・仮定のシート。プレイヤーの表と、原文に無い記録の欄は無い）。
+const VERSION_SEVEN_SCHEMA: &str = "
+CREATE TABLE decks (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    class TEXT NOT NULL,
+    memo TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+CREATE TABLE deck_versions (
+    id INTEGER PRIMARY KEY,
+    deck_id INTEGER NOT NULL REFERENCES decks(id),
+    number INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    created_card_set INTEGER NOT NULL,
+    created_revision INTEGER NOT NULL,
+    created_limits INTEGER,
+    saved_at INTEGER NOT NULL,
+    UNIQUE (deck_id, number)
+);
+CREATE TABLE deck_version_cards (
+    version_id INTEGER NOT NULL REFERENCES deck_versions(id),
+    card_id INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (version_id, card_id)
+);
+CREATE TABLE deck_tags (
+    deck_id INTEGER NOT NULL REFERENCES decks(id),
+    tag TEXT NOT NULL,
+    PRIMARY KEY (deck_id, tag)
+);
+CREATE TABLE records (
+    id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL,
+    original_text TEXT,
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    hash TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    format TEXT NOT NULL,
+    card_set INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    limits INTEGER,
+    first_player TEXT NOT NULL,
+    first_agent TEXT NOT NULL,
+    first_deck_name TEXT,
+    first_class TEXT,
+    second_player TEXT NOT NULL,
+    second_agent TEXT NOT NULL,
+    second_deck_name TEXT,
+    second_class TEXT,
+    viewpoint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    turns INTEGER NOT NULL,
+    from_hash TEXT,
+    from_step INTEGER
+);
+CREATE TABLE guesses (
+    id INTEGER PRIMARY KEY,
+    record_id INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    added_at INTEGER NOT NULL
+);
+";
+
+/// 版7の記録の原文。今の文法の正規形。
+const VERSION_SEVEN_RECORD: &str = r#"kamo 1 record full
+format rotation environment:10.0
+seat first player:"Alice" agent:human class:sword
+seat second player:"Bob" agent:greedy class:dragon
+viewpoint none
+hand first:visible second:hidden
+
+deck first source:declared
+deck-name "test sword"
+card 101 count:1
+end-deck
+
+deck second source:declared
+deck-name "test dragon"
+card 201 count:1
+end-deck
+
+opening
+mulligan first return:-
+mulligan second return:-
+
+turn 1 first
+play hand:1 id:101
+end
+
+result unfinished
+"#;
+
+/// 版7の仮定のシートの原文。
+const VERSION_SEVEN_GUESS: &str = r"kamo 1 guess
+format rotation environment:10.0
+record 0123456789abcdef
+
+deck second source:assumed
+card 201 count:1
+end-deck
+";
+
+/// 版7の表を作ったDB。`user_version` は7。
+fn create_version_seven(path: &Path) -> Connection {
+    std::fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+    let connection = Connection::open(path).expect("the database opens");
+    connection
+        .execute_batch(VERSION_SEVEN_SCHEMA)
+        .expect("the version seven tables are created");
+    connection
+        .pragma_update(None, "user_version", 7)
+        .expect("the version is written");
+    connection
+}
+
+/// 版7の記録を1行入れる。検索の欄は版8の段が変えないので、本文に適合する値を書き込む。
+fn insert_version_seven_record(
+    connection: &Connection,
+    id: i64,
+    text: &str,
+    hash: &str,
+    deleted_at: Option<i64>,
+) {
+    connection
+        .execute(
+            "INSERT INTO records
+             (id, text, original_text, added_at, updated_at, deleted_at, hash, kind, format,
+              card_set, revision, first_player, first_agent, first_deck_name, first_class,
+              second_player, second_agent, second_deck_name, second_class, viewpoint, result,
+              steps, turns)
+             VALUES (?1, ?2, NULL, 1, 1, ?3, ?4, 'full', 'rotation', 10, 0,
+                     'Alice', 'human', 'test sword', 'sword', 'Bob', 'greedy',
+                     'test dragon', 'dragon', 'none', 'unfinished', 4, 1)",
+            rusqlite::params![id, text, deleted_at, hash],
+        )
+        .expect("a record is written");
+}
+
+/// 版7のファイルは、記録にプレイヤー・デッキの版・対戦の種類・時刻・タグ・メモの欄を足して版8になる。
+/// 今ある記録の原文・検索の欄・仮定のシートは変えず、足した欄は空から始まる。
+#[test]
+fn a_version_seven_store_gains_the_record_fields_and_keeps_its_rows() {
+    let path = temp_store("version-seven");
+    let connection = create_version_seven(&path);
+    insert_version_seven_record(
+        &connection,
+        1,
+        VERSION_SEVEN_RECORD,
+        "0123456789abcdef",
+        None,
+    );
+    insert_version_seven_record(
+        &connection,
+        2,
+        VERSION_SEVEN_RECORD,
+        "fedcba9876543210",
+        Some(42),
+    );
+    connection
+        .execute(
+            "INSERT INTO guesses (id, record_id, text, added_at) VALUES (1, 1, ?1, 1)",
+            [VERSION_SEVEN_GUESS],
+        )
+        .expect("a guess is written");
+    drop(connection);
+
+    let store = UserStore::open(&path).expect("the store opens and migrates");
+    assert_eq!(
+        store.players().expect("the players are listed"),
+        [Player {
+            id: PlayerId::SELF,
+            name: None
+        }],
+        "only the user's row is made"
+    );
+    let record = store
+        .record(cardsim_store::RecordId::new(1))
+        .expect("the record reads")
+        .expect("stored");
+    assert_eq!(record.text, VERSION_SEVEN_RECORD, "the text is kept");
+    assert_eq!(
+        record.entry.seats[0].player, "Alice",
+        "the search columns are kept"
+    );
+    assert_eq!(record.entry.seats[1].agent, "greedy");
+    assert_eq!(record.entry.result, cardsim_kamo::ResultValue::Unfinished);
+    assert_eq!(record.entry.steps, 4);
+    assert_eq!(record.entry.turns, 1);
+    assert_eq!(record.entry.hash.to_string(), "0123456789abcdef");
+    assert_eq!(record.entry.player_ids, [None, None]);
+    assert_eq!(record.entry.deck_version_ids, [None, None]);
+    assert_eq!(record.entry.match_kind, MatchKind::Unknown);
+    assert_eq!(record.entry.played_at, None);
+    assert!(record.entry.tags.is_empty(), "{:?}", record.entry.tags);
+    assert_eq!(record.entry.memo, "");
+    assert_eq!(record.original_text, None);
+
+    // ごみ箱の記録も同じく空の欄を持つ。
+    let trashed = store.trashed_records().expect("the trash is listed");
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0].id, cardsim_store::RecordId::new(2));
+    assert_eq!(trashed[0].match_kind, MatchKind::Unknown);
+    assert_eq!(trashed[0].player_ids, [None, None]);
+    assert_eq!(trashed[0].deck_version_ids, [None, None]);
+
+    // 仮定のシートは書き直さない。
+    let guesses = store
+        .guesses(cardsim_store::RecordId::new(1))
+        .expect("the guesses read");
+    assert_eq!(guesses.len(), 1);
+    assert_eq!(guesses[0].text, VERSION_SEVEN_GUESS);
+    drop(store);
+
+    let connection = Connection::open(&path).expect("the database opens");
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version is readable");
+    assert_eq!(version, STORE_VERSION);
+    let record_columns = columns_of(&connection, "records");
+    for added in [
+        "first_player_id",
+        "second_player_id",
+        "first_deck_version_id",
+        "second_deck_version_id",
+        "match_kind",
+        "played_at",
+        "memo",
+    ] {
+        assert!(
+            record_columns.iter().any(|column| column == added),
+            "records has {added}: {record_columns:?}"
+        );
+    }
+    clean(&path);
+}
+
+/// 版8で記録に足した表と欄。
+const VERSION_EIGHT_RECORD_FIELDS: &str = "
+CREATE TABLE players (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE,
+    CHECK (id = 1 OR name IS NOT NULL)
+);
+INSERT INTO players (id, name) VALUES (1, NULL);
+CREATE TABLE record_tags (
+    record_id INTEGER NOT NULL REFERENCES records(id),
+    tag TEXT NOT NULL,
+    PRIMARY KEY (record_id, tag)
+);
+ALTER TABLE records ADD COLUMN first_player_id INTEGER REFERENCES players(id);
+ALTER TABLE records ADD COLUMN second_player_id INTEGER REFERENCES players(id);
+ALTER TABLE records ADD COLUMN first_deck_version_id INTEGER REFERENCES deck_versions(id);
+ALTER TABLE records ADD COLUMN second_deck_version_id INTEGER REFERENCES deck_versions(id);
+ALTER TABLE records ADD COLUMN match_kind TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE records ADD COLUMN played_at INTEGER;
+ALTER TABLE records ADD COLUMN memo TEXT NOT NULL DEFAULT '';
+";
+
+/// 版8の表を作ったDB。`user_version` は8。
+fn create_version_eight(path: &Path) -> Connection {
+    let connection = create_version_seven(path);
+    connection
+        .execute_batch(VERSION_EIGHT_RECORD_FIELDS)
+        .expect("the version eight tables and columns are added");
+    connection
+        .pragma_update(None, "user_version", 8)
+        .expect("the version is written");
+    connection
+}
+
+/// 版8のファイルは、記録に名前の欄を足して版9になる。
+/// 今ある記録の名前は空で、ほかの欄はそのまま。
+#[test]
+fn a_version_eight_store_gains_the_record_names_and_keeps_its_rows() {
+    let path = temp_store("version-eight");
+    let connection = create_version_eight(&path);
+    insert_version_seven_record(
+        &connection,
+        1,
+        VERSION_SEVEN_RECORD,
+        "0123456789abcdef",
+        None,
+    );
+    insert_version_seven_record(
+        &connection,
+        2,
+        VERSION_SEVEN_RECORD,
+        "fedcba9876543210",
+        Some(42),
+    );
+    connection
+        .execute(
+            "INSERT INTO decks (id, name, class, memo, added_at, updated_at) \
+             VALUES (1, 'test deck', 'sword', '', 1, 1)",
+            [],
+        )
+        .expect("a deck is written");
+    connection
+        .execute(
+            "INSERT INTO deck_versions
+             (id, deck_id, number, format, created_card_set, created_revision, saved_at)
+             VALUES (1, 1, 1, 'rotation', 10, 0, 1)",
+            [],
+        )
+        .expect("a deck version is written");
+    connection
+        .execute(
+            "UPDATE records SET first_player_id = 1, first_deck_version_id = 1, \
+             match_kind = 'ranked', played_at = 1234, memo = 'メモ' WHERE id = 1",
+            [],
+        )
+        .expect("the version eight columns are written");
+    connection
+        .execute(
+            "INSERT INTO record_tags (record_id, tag) VALUES (1, 'tag')",
+            [],
+        )
+        .expect("a tag is written");
+    drop(connection);
+
+    let store = UserStore::open(&path).expect("the store opens and migrates");
+    let record = store
+        .record(cardsim_store::RecordId::new(1))
+        .expect("the record reads")
+        .expect("stored");
+    assert_eq!(record.entry.name, "", "the name starts empty");
+    assert_eq!(record.text, VERSION_SEVEN_RECORD, "the text is kept");
+    assert_eq!(record.entry.hash.to_string(), "0123456789abcdef");
+    assert_eq!(record.entry.seats[0].player, "Alice");
+    assert_eq!(record.entry.player_ids, [Some(PlayerId::SELF), None]);
+    assert_eq!(
+        record.entry.deck_version_ids,
+        [Some(DeckVersionId::new(1)), None]
+    );
+    assert_eq!(record.entry.match_kind, MatchKind::Ranked);
+    assert_eq!(record.entry.played_at, Some(1234));
+    assert_eq!(record.entry.memo, "メモ");
+    assert_eq!(record.entry.tags, ["tag".to_string()]);
+    assert_eq!(record.entry.added_at, 1);
+    assert_eq!(record.entry.updated_at, 1);
+
+    // ごみ箱の記録も名前は空。
+    let trashed = store.trashed_records().expect("the trash is listed");
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0].id, cardsim_store::RecordId::new(2));
+    assert_eq!(trashed[0].name, "");
+    assert_eq!(trashed[0].match_kind, MatchKind::Unknown);
+    drop(store);
+
+    let connection = Connection::open(&path).expect("the database opens");
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("the version is readable");
+    assert_eq!(version, STORE_VERSION);
+    let record_columns = columns_of(&connection, "records");
+    assert!(
+        record_columns.iter().any(|column| column == "name"),
+        "records has name: {record_columns:?}"
+    );
+    clean(&path);
+}
+
 /// 開いたDBはWALで、別の接続からも同じモードに見える。
 #[test]
 fn the_store_uses_wal() {
@@ -1249,7 +1917,7 @@ fn the_store_uses_wal() {
     clean(&path);
 }
 
-/// 表はデッキと記録の4つだけ。指し手・評価値・思考の候補の表は作らない。
+/// 表はデッキと記録のものだけ。指し手・評価値・思考の候補の表は作らない。
 #[test]
 fn the_store_has_only_the_deck_and_record_tables() {
     let path = temp_store("tables");
@@ -1267,7 +1935,19 @@ fn the_store_has_only_the_deck_and_record_tables() {
         .expect("the tables are listed")
         .map(|name| name.expect("a table name"))
         .collect();
-    assert_eq!(names, ["deck_cards", "decks", "guesses", "records"]);
+    assert_eq!(
+        names,
+        [
+            "deck_tags",
+            "deck_version_cards",
+            "deck_versions",
+            "decks",
+            "guesses",
+            "players",
+            "record_tags",
+            "records"
+        ]
+    );
     clean(&path);
 }
 
@@ -1278,7 +1958,13 @@ fn the_store_declares_and_enforces_its_foreign_keys() {
     let store = UserStore::open(&path).expect("the store opens");
     drop(store);
     let connection = Connection::open(&path).expect("the database opens");
-    for (table, parent) in [("deck_cards", "decks"), ("guesses", "records")] {
+    for (table, parent) in [
+        ("deck_versions", "decks"),
+        ("deck_version_cards", "deck_versions"),
+        ("deck_tags", "decks"),
+        ("guesses", "records"),
+        ("record_tags", "records"),
+    ] {
         let sql: String = connection
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -1291,18 +1977,47 @@ fn the_store_declares_and_enforces_its_foreign_keys() {
             "{table} has no foreign key to {parent}: {sql}"
         );
     }
+    // 記録の席のプレイヤーとデッキの版も、それぞれの表を指す。
+    {
+        let sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'records'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the schema is readable");
+        for parent in ["players", "deck_versions"] {
+            assert!(
+                sql.contains(&format!("REFERENCES {parent}")),
+                "records has no foreign key to {parent}: {sql}"
+            );
+        }
+    }
+    // デッキも版も消さないので、外部キーに連鎖の削除は付けない。
+    for table in ["deck_versions", "deck_version_cards", "deck_tags"] {
+        let sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("the schema is readable");
+        assert!(!sql.contains("CASCADE"), "{table} cascades: {sql}");
+    }
     connection
         .execute_batch("PRAGMA foreign_keys = ON")
         .expect("foreign keys are on");
-    assert!(
-        connection
-            .execute(
-                "INSERT INTO deck_cards (deck_id, card_id, count) VALUES (999, 1, 1)",
-                [],
-            )
-            .is_err(),
-        "a card row without its deck is inserted"
-    );
+    for sql in [
+        "INSERT INTO deck_versions (deck_id, number, format, created_card_set, created_revision, saved_at) \
+         VALUES (999, 1, 'rotation', 10, 0, 1)",
+        "INSERT INTO deck_version_cards (version_id, card_id, count) VALUES (999, 1, 1)",
+        "INSERT INTO deck_tags (deck_id, tag) VALUES (999, 'tag')",
+    ] {
+        assert!(
+            connection.execute(sql, []).is_err(),
+            "a row without its parent is inserted: {sql}"
+        );
+    }
     clean(&path);
 }
 

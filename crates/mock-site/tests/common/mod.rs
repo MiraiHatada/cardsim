@@ -13,7 +13,7 @@ use cardsim_files::DataDirs;
 
 /// 利用者のデータディレクトリ。
 /// 開発のリポジトリは `.cargo/config.toml` の `CARDSIM_DATA_ROOT` が `<リポジトリ>/data` を指す。
-pub fn data_dirs() -> &'static DataDirs {
+pub(crate) fn data_dirs() -> &'static DataDirs {
     static DIRS: OnceLock<DataDirs> = OnceLock::new();
     DIRS.get_or_init(|| {
         DataDirs::from_env(None).unwrap_or_else(|error| {
@@ -23,7 +23,7 @@ pub fn data_dirs() -> &'static DataDirs {
 }
 
 /// 取得したデータのルート。無ければ落ちる。
-pub fn require_data_dir() -> PathBuf {
+pub(crate) fn require_data_dir() -> PathBuf {
     let dirs = data_dirs();
     let cards = dirs.cards_json(DataLang::Ja);
     assert!(

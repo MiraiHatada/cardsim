@@ -6,6 +6,7 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use crate::{Locale, SeatName};
 
@@ -44,6 +45,16 @@ pub enum CardKindName {
     Crest,
 }
 
+/// 対戦の種類の呼び名。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchKindName {
+    Ranked,
+    Room,
+    Tournament,
+    Cpu,
+    Unknown,
+}
+
 /// キーワードの呼び名。
 ///
 /// 画面に札を出さないキーワードもこの enum に置き、`Locale::keyword` が `None` を返す。
@@ -66,6 +77,58 @@ pub enum KeywordName {
     BanishOnLeave,
     DamageCap3,
     ChoiceLock,
+}
+
+/// 左の一覧に並ぶ画面。並びは一覧の順。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ScreenName {
+    Home,
+    Play,
+    Deck,
+    Records,
+    Stats,
+    Import,
+    Arena,
+    Data,
+    Download,
+    Settings,
+}
+
+impl ScreenName {
+    pub const ALL: [ScreenName; 10] = [
+        ScreenName::Home,
+        ScreenName::Play,
+        ScreenName::Deck,
+        ScreenName::Records,
+        ScreenName::Stats,
+        ScreenName::Import,
+        ScreenName::Arena,
+        ScreenName::Data,
+        ScreenName::Download,
+        ScreenName::Settings,
+    ];
+}
+
+/// メニューバーの見出し。並びはバーの順。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuName {
+    File,
+    Screen,
+    Game,
+    Records,
+    View,
+    Help,
+}
+
+impl MenuName {
+    pub const ALL: [MenuName; 6] = [
+        MenuName::File,
+        MenuName::Screen,
+        MenuName::Game,
+        MenuName::Records,
+        MenuName::View,
+        MenuName::Help,
+    ];
 }
 
 /// プレイヤーの表の行。
@@ -938,14 +1001,53 @@ impl Locale {
     }
 
     /// メニューバーの見出しとAltキーで使うアクセスキー。
-    pub fn menus(self) -> [(&'static str, char); 4] {
+    pub fn menu(self, menu: MenuName) -> (&'static str, char) {
+        match (self, menu) {
+            (Locale::Ja | Locale::En, MenuName::File) => ("ファイル", 'F'),
+            (Locale::Ja | Locale::En, MenuName::Screen) => ("画面", 'W'),
+            (Locale::Ja | Locale::En, MenuName::Game) => ("対局", 'G'),
+            (Locale::Ja | Locale::En, MenuName::Records) => ("記録", 'R'),
+            (Locale::Ja | Locale::En, MenuName::View) => ("表示", 'V'),
+            (Locale::Ja | Locale::En, MenuName::Help) => ("ヘルプ", 'H'),
+        }
+    }
+
+    /// 画面の名前。
+    pub fn screen_name(self, screen: ScreenName) -> &'static str {
+        match (self, screen) {
+            (Locale::Ja | Locale::En, ScreenName::Home) => "ホーム",
+            (Locale::Ja | Locale::En, ScreenName::Play) => "盤面検証",
+            (Locale::Ja | Locale::En, ScreenName::Deck) => "デッキ編集",
+            (Locale::Ja | Locale::En, ScreenName::Records) => "記録",
+            (Locale::Ja | Locale::En, ScreenName::Stats) => "戦績",
+            (Locale::Ja | Locale::En, ScreenName::Import) => "取り込み",
+            (Locale::Ja | Locale::En, ScreenName::Arena) => "自動対戦",
+            (Locale::Ja | Locale::En, ScreenName::Data) => "データ管理",
+            (Locale::Ja | Locale::En, ScreenName::Download) => "ダウンロード",
+            (Locale::Ja | Locale::En, ScreenName::Settings) => "設定",
+        }
+    }
+
+    /// まだ作っていない画面の中身の代わりに出す文。
+    pub fn screen_unavailable(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => [
-                ("ファイル", 'F'),
-                ("対局", 'G'),
-                ("表示", 'V'),
-                ("ヘルプ", 'H'),
-            ],
+            Locale::Ja | Locale::En => "この画面はまだ使えません",
+        }
+    }
+
+    /// ウィンドウの題名。`detail` は画面が足す語（開いている記録の名前など）。
+    pub fn window_title(self, screen: ScreenName, detail: Option<&str>) -> String {
+        let screen = self.screen_name(screen);
+        match (self, detail) {
+            (Locale::Ja | Locale::En, None) => format!("cardsim {screen}"),
+            (Locale::Ja | Locale::En, Some(detail)) => format!("cardsim {screen} — {detail}"),
+        }
+    }
+
+    /// 弾と、弾の中の調整のリビジョン。
+    pub fn environment(self, card_set: u8, revision: u8) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("第{card_set}弾 Rev{revision}"),
         }
     }
 
@@ -982,6 +1084,20 @@ impl Locale {
         }
     }
 
+    /// メニューの「タブを閉じる」。
+    pub fn menu_close_tab(self) -> String {
+        match self {
+            Locale::Ja | Locale::En => "タブを閉じる(W)".to_string(),
+        }
+    }
+
+    /// タブの閉じるボタンのラベル。
+    pub fn tab_close(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "タブを閉じる",
+        }
+    }
+
     /// メニューの「ターン終了」。
     pub fn menu_end_turn(self) -> String {
         match self {
@@ -1010,6 +1126,13 @@ impl Locale {
         }
     }
 
+    /// メニューの「名前を変更」。キーの印は画面が描く。
+    pub fn menu_rename(self) -> String {
+        match self {
+            Locale::Ja | Locale::En => "名前を変更".to_string(),
+        }
+    }
+
     /// メニューの「バージョン情報」。
     pub fn menu_about(self) -> String {
         match self {
@@ -1034,38 +1157,14 @@ impl Locale {
     /// バージョン情報の通知。
     pub fn about(self, version: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{} {version}", self.play_title()),
+            Locale::Ja | Locale::En => format!("cardsim {version}"),
         }
     }
 
-    /// 対戦画面の題名。
+    /// 対局を始める前の見出し。
     pub fn play_title(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "cardsim 対戦",
-        }
-    }
-
-    /// 記録から再開する対戦画面の題名。
-    pub fn play_window_title(self, record: &str) -> String {
-        self.window_title(self.play_title(), record)
-    }
-
-    /// 記録を開いた画面の題名。
-    pub fn replay_title(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "cardsim 再生",
-        }
-    }
-
-    /// 記録を開いた画面の題名（開いた記録の名前つき）。
-    pub fn replay_window_title(self, record: &str) -> String {
-        self.window_title(self.replay_title(), record)
-    }
-
-    /// 題名に記録の名前を添える。
-    fn window_title(self, title: &str, record: &str) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{title} — {record}"),
         }
     }
 
@@ -1073,6 +1172,67 @@ impl Locale {
     pub fn new_game(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "新しい対局",
+        }
+    }
+
+    /// 新しい対局のタブの名前。`number` はタブに付けた番号。
+    pub fn new_game_tab_name(self, number: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{} ({number})", self.new_game()),
+        }
+    }
+
+    /// デッキの組み合わせ。先攻と後攻のデッキ名を並べる。
+    pub fn deck_versus(self, first: &str, second: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{first} 対 {second}"),
+        }
+    }
+
+    /// タブを閉じる前の確認の文。
+    pub fn prompt_close_tab(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "保存していない対局があります。タブを閉じますか？",
+        }
+    }
+
+    /// タブを閉じる前の確認の、保存して閉じるボタン。
+    pub fn prompt_save_and_close(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "保存して閉じる",
+        }
+    }
+
+    /// タブを閉じる前の確認の、保存せずに閉じるボタン。
+    pub fn prompt_close_without_saving(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "保存せずに閉じる",
+        }
+    }
+
+    /// 確認のダイアログの、取り消すボタン。
+    pub fn prompt_cancel(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "キャンセル",
+        }
+    }
+
+    /// ウィンドウを閉じる前の確認の文。`count` は保存していない対局の数。
+    pub fn prompt_quit_unsaved(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En if count <= 1 => {
+                "保存していない対局があります。終了しますか？".to_string()
+            }
+            Locale::Ja | Locale::En => {
+                format!("保存していない対局が{count}件あります。終了しますか？")
+            }
+        }
+    }
+
+    /// ウィンドウを閉じる前の確認の、保存せずに終了するボタン。
+    pub fn prompt_quit_without_saving(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "保存せずに終了する",
         }
     }
 
@@ -1578,6 +1738,350 @@ impl Locale {
     pub fn hand_reduced_text(self, count: usize) -> String {
         match self {
             Locale::Ja | Locale::En => format!("{}が{count}枚減った", self.hand_word()),
+        }
+    }
+
+    // --- 記録の画面 ---
+
+    /// 記録の一覧の「記録を開く」。
+    pub fn open_record(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "記録を開く",
+        }
+    }
+
+    /// 「.kamo を取り込む」。
+    pub fn import_kamo(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => ".kamo を取り込む",
+        }
+    }
+
+    /// ウィンドウの題名に足す、開いた記録の名前。
+    pub fn record_title(self, id: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("記録 #{id}"),
+        }
+    }
+
+    /// 一覧の「日時」の列の見出し。
+    pub fn column_time(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "日時",
+        }
+    }
+
+    /// 一覧の「種類」の列の見出し。
+    pub fn column_kind(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "種類",
+        }
+    }
+
+    /// 一覧の「自分」の列の欄。自分の席。
+    pub fn record_self_seat(self, seat: SeatName) -> &'static str {
+        match (self, seat) {
+            (Locale::Ja | Locale::En, SeatName::First) => "先",
+            (Locale::Ja | Locale::En, SeatName::Second) => "後",
+        }
+    }
+
+    /// 一覧の「自分」の列の欄。どの席が自分か決まっていない。
+    pub fn record_no_self(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "×",
+        }
+    }
+    /// 一覧の「勝敗」の列の見出し。
+    pub fn column_result(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "勝敗",
+        }
+    }
+
+    /// 一覧の「タグ」の列の見出し。
+    pub fn column_tags(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "タグ",
+        }
+    }
+
+    /// 対戦の種類の呼び名。
+    pub fn match_kind(self, kind: MatchKindName) -> &'static str {
+        match (self, kind) {
+            (Locale::Ja | Locale::En, MatchKindName::Ranked) => "ランクマッチ",
+            (Locale::Ja | Locale::En, MatchKindName::Room) => "ルームマッチ",
+            (Locale::Ja | Locale::En, MatchKindName::Tournament) => "大会",
+            (Locale::Ja | Locale::En, MatchKindName::Cpu) => "CPU",
+            (Locale::Ja | Locale::En, MatchKindName::Unknown) => "不明",
+        }
+    }
+
+    /// 先攻が勝った。
+    pub fn result_first_wins(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "先攻の勝ち",
+        }
+    }
+
+    /// 後攻が勝った。
+    pub fn result_second_wins(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "後攻の勝ち",
+        }
+    }
+
+    /// 引き分け。
+    pub fn result_draw(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "引き分け",
+        }
+    }
+
+    /// 途中。
+    pub fn result_unfinished(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "途中",
+        }
+    }
+
+    /// 分からない。
+    pub fn unknown(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "不明",
+        }
+    }
+
+    /// 「自分」。
+    pub fn record_self(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "自分",
+        }
+    }
+
+    /// 名前の無い、コンピュータの席。
+    pub fn record_computer(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "CPU",
+        }
+    }
+
+    /// 席の名前・クラス・デッキ名の分からない欄。
+    pub fn record_blank(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "—",
+        }
+    }
+    /// 年月日時分。`year` は西暦。
+    pub fn date_time(self, year: i32, month: u32, day: u32, hour: u32, minute: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => {
+                format!("{year:04}/{month:02}/{day:02} {hour:02}:{minute:02}")
+            }
+        }
+    }
+
+    /// 入れた時刻に付ける印。
+    pub fn added_time_mark(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "（入れた時刻）",
+        }
+    }
+
+    /// タグに付ける印。
+    pub fn record_tag(self, tag: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("#{tag}"),
+        }
+    }
+
+    /// タグを空白で並べる。
+    pub fn record_tags(self, tags: &[String]) -> String {
+        match self {
+            Locale::Ja | Locale::En => tags.join(" "),
+        }
+    }
+
+    /// 一覧の記録の件数。
+    pub fn record_count(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("記録 {count}件"),
+        }
+    }
+
+    /// 記録が1件も無いときの、一覧の所の文。
+    pub fn records_empty(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => {
+                "記録はまだありません。対局を保存するか、.kamo を取り込むと、ここに並びます"
+            }
+        }
+    }
+
+    /// 記録を選んでいないときの、詳細の所の文。
+    pub fn record_choose(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "記録を選ぶと、ここに詳細が出ます",
+        }
+    }
+
+    /// 詳細の見出し。
+    pub fn record_summary_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "選んだ記録の詳細",
+        }
+    }
+
+    /// 詳細の「環境」。
+    pub fn record_environment(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "環境",
+        }
+    }
+
+    /// 詳細の「結果」。
+    pub fn record_result(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "結果",
+        }
+    }
+
+    /// 詳細の「ターン数と手数」。
+    pub fn record_length_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "ターン数と手数",
+        }
+    }
+
+    /// 詳細の「分岐」。
+    pub fn record_branch_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "分岐",
+        }
+    }
+
+    /// 詳細の「デッキ」。相手の席にも出すので、一覧の列の見出しとは別の語。
+    pub fn record_deck(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "デッキ",
+        }
+    }
+
+    /// 詳細の「クラス」。
+    pub fn record_class(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "クラス",
+        }
+    }
+
+    /// 詳細の「操作」。
+    pub fn record_agent(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "操作",
+        }
+    }
+
+    /// 空の欄に出す「なし」。
+    pub fn record_none(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "なし",
+        }
+    }
+
+    /// 詳細の「メモ」。
+    pub fn record_memo_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "メモ",
+        }
+    }
+
+    /// 詳細のターン数と手数。
+    pub fn record_length(self, turns: u32, steps: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{turns}ターン・{steps}手"),
+        }
+    }
+
+    /// 分岐した記録か。
+    pub fn record_branch(self, branch: bool) -> &'static str {
+        match (self, branch) {
+            (Locale::Ja | Locale::En, true) => "分岐した記録",
+            (Locale::Ja | Locale::En, false) => "分岐していない記録",
+        }
+    }
+
+    /// 詳細の席の行の、名前・デッキ・クラス・操作をつなぐ。
+    pub fn record_parts(self, parts: &[String]) -> String {
+        match self {
+            Locale::Ja | Locale::En => parts.join(" ／ "),
+        }
+    }
+
+    /// 詳細の欄の1つ（「デッキ：ランプ v7」など）。
+    pub fn record_part(self, heading: &str, value: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{heading}：{value}"),
+        }
+    }
+
+    /// 一覧を読めなかった帯の文。
+    pub fn records_unreadable(self, error: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("一覧を読めませんでした：{error}"),
+        }
+    }
+
+    /// 一覧をもう一度読むボタン。
+    pub fn records_reload(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "もう一度読む",
+        }
+    }
+
+    /// 記録を開けなかった帯の文。
+    pub fn record_open_failed(self, title: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{title} を開けませんでした"),
+        }
+    }
+
+    /// 取り込めなかったファイルの行。
+    pub fn import_failure(self, path: &str, error: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{path}: {error}"),
+        }
+    }
+
+    /// 帯に並べる取り込みの失敗が多すぎるときの行。
+    pub fn import_more(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("ほか {count}件"),
+        }
+    }
+
+    /// 取り込みの結果。0の項目は出さない。
+    pub fn import_status(self, records: usize, guesses: usize, existing: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => {
+                let mut parts = Vec::new();
+                if records > 0 {
+                    parts.push(format!("{records}件を取り込みました"));
+                }
+                if guesses > 0 {
+                    parts.push(format!("仮定のシートを{guesses}件取り込みました"));
+                }
+                if existing > 0 {
+                    parts.push(format!("{existing}件はもうありました"));
+                }
+                parts.join("、")
+            }
+        }
+    }
+
+    /// 帯の閉じるボタン。
+    pub fn band_close(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "閉じる",
         }
     }
 

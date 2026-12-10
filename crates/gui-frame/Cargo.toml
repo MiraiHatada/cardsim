@@ -1,0 +1,28 @@
+[package]
+name = "cardsim-gui-frame"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[features]
+default = []
+control = [
+    "dep:raw-window-handle",
+    "dep:serde",
+    "dep:serde_json",
+    "gpui-kit/test-support",
+]
+
+[dependencies]
+cardsim-app = { path = "../app" }
+cardsim-gui-parts = { path = "../gui-parts" }
+gpui-kit = "=0.12.0"
+raw-window-handle = { version = "0.6", optional = true }
+serde = { workspace = true, features = ["std", "derive"], optional = true }
+serde_json = { workspace = true, features = ["std"], optional = true }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+
+[lints]
+workspace = true

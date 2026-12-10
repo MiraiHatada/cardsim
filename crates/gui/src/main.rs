@@ -1,6 +1,7 @@
-//! `cardsim-gui`：記録を開いて読む。`--play` なら人間が指す対局を始める。どちらも同じ対戦画面。
+//! `cardsim-gui`：記録の画面で一覧から記録を選んで開く。`--open`・`--open-record` は記録を直に開き、`--play` は人間が指す対局を始める。
 //!
 //! ```text
+//! cardsim-gui
 //! cardsim-gui --open <record.kamo> [--step N] [--hidden]
 //! cardsim-gui --open-record <id> [--step N] [--hidden]
 //! cardsim-gui --play [--seed N] [--delay MS] [--human first|second|both] [--agent greedy|random]
@@ -12,8 +13,9 @@
 //!             [--no-focus] [--control [PORT]]
 //! ```
 //!
+//! - 引数が無ければ、記録の画面を前に出して起動する。
 //! - `--open <record>`：記録を読むだけの対局を開く。誰も手を進めない。DBには入れない。
-//! - `--open-record <id>`：利用者のDB（`user/cardsim.db`）の記録をIDで開く。誰も手を進めない。
+//! - `--open-record <id>`：利用者のDB（`user/cardsim.db`）の記録をIDで開く。誰も手を進めない。題名は記録の名前、無ければ「記録 #<id>」。
 //! - `--step N`：最初に表示する盤面の手数（0は開始時の盤面）。
 //!   `--open` の既定は0、`--play --from` の既定は、値か合法手で再生が止まった記録ならその止まった手、それ以外は最後の手。
 //! - `--hidden`：手札をすべて表にする（記録の隠れた情報を見るため）。
@@ -29,6 +31,7 @@
 //!   既定は `<root>/fetched/cards.json`・`<root>/fetched/images`・`<root>/cache`。目録は無いか古ければ、起動のときに `cards.json` から作り直す。
 //! - `--import-deck <file.damo>`：デッキを検査して利用者のDB（`user/cardsim.db`）に入れ、デッキのIDを1行で出して終了する。
 //! - `--import-record <file.kamo>`：記録か仮定のシートを利用者のDBに入れ、IDを1行で出して終了する。
+//!   ごみ箱の外に同じハッシュの記録があれば、入れずに `record <id> is already imported` を出して終了する。
 //! - `--rehash-record <record.kamo>`：記録を流し直して `opening`・`end`・`result` の `hash` を書き直し、変わった・足した・変わらなかった区切りの数を1行で出して終了する。
 //! - `--theme` / `--lang`：この起動のテーマと言語。保存した設定より優先し、保存しない。
 //! - `--no-focus`：ウィンドウを開くときにキーボードのフォーカスを取らない。
@@ -47,11 +50,12 @@ use std::time::Duration;
 use clap::Parser;
 
 use cardsim_app::{
-    AgentKind, Cards, DataDirs, DataLang, Environment, Locale, OpenedRecord, RecordId, Session,
-    Settings, Theme, UserStore,
+    AgentKind, Cards, DataDirs, DataLang, Environment, Locale, Match, OpenedRecord, RecordId,
+    ScreenName, Settings, Theme, UserStore,
 };
-use cardsim_gui::play::{Humans, seed_from_time};
-use cardsim_gui::{PlayConfig, PlayOptions, PlayView};
+use cardsim_gui_frame::{ScreenEntry, SettingsStore, Shared, Shell, WindowMode};
+use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayTabs, seed_from_time};
+use cardsim_gui_records::RecordsView;
 
 struct Args {
     open: Option<PathBuf>,
@@ -109,7 +113,8 @@ impl RecordSource {
 #[derive(Parser)]
 #[command(
     name = "cardsim-gui",
-    about = "Opens a record to read, or starts a game a human plays. Both show the same battle screen"
+    about = "Opens the list of the saved records. --open and --open-record show one record to read, and --play starts a game a human plays",
+    group(clap::ArgGroup::new("game").args(["open", "open_record", "play"]).multiple(true))
 )]
 struct Cli {
     #[arg(
@@ -150,11 +155,13 @@ struct Cli {
     #[arg(
         long,
         value_name = "N",
+        requires = "game",
         help = "Move number of the board to show first (0 is the start; default: 0 for --open, the stopped move of a stopped record or the last move for --play --from)"
     )]
     step: Option<usize>,
     #[arg(
         long,
+        requires = "game",
         help = "Show every hand face up (to see the hidden information of a record)"
     )]
     hidden: bool,
@@ -226,7 +233,7 @@ struct Cli {
     control: Option<u16>,
 }
 
-/// `--control` だけのときのポート（`cardsim_gui::DEFAULT_CONTROL_PORT` と同じ数）。
+/// `--control` だけのときのポート（`cardsim_gui_frame::DEFAULT_CONTROL_PORT` と同じ数）。
 const DEFAULT_CONTROL_PORT_TEXT: &str = "7351";
 
 fn parse_humans(raw: &str) -> Result<Humans, String> {
@@ -309,7 +316,12 @@ fn open_record(cards: Cards, path: &Path) -> Result<OpenedRecord, String> {
 }
 
 /// 利用者のDBの記録をIDで読み、その記録の環境に合うカードデータを選ぶ。
-fn open_stored_record(cards: Cards, db: &Path, id: RecordId) -> Result<OpenedRecord, String> {
+/// 返す名前は、このときDBにある記録の名前。空の名前は `None`。
+fn open_stored_record(
+    cards: Cards,
+    db: &Path,
+    id: RecordId,
+) -> Result<(OpenedRecord, Option<String>), String> {
     if !db.is_file() {
         return Err(format!("{}: no user store", db.display()));
     }
@@ -317,11 +329,12 @@ fn open_stored_record(cards: Cards, db: &Path, id: RecordId) -> Result<OpenedRec
     let stored = store
         .record(id)?
         .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
+    let name = (!stored.entry.name.is_empty()).then(|| stored.entry.name.clone());
     let opened = cards.for_record_text(&stored.text)?;
     if let Some(notice) = rolled_back_notice(opened.rolled_back) {
         eprintln!("{notice}");
     }
-    Ok(opened)
+    Ok((opened, name))
 }
 
 /// 巻き戻したデータで開いたことを知らせる1行。巻き戻していなければ `None`。
@@ -406,6 +419,10 @@ fn main() {
                 println!("imported guess {guess} for record {record}");
                 return;
             }
+            Ok(cardsim_app::Imported::Existing(id)) => {
+                println!("record {id} is already imported");
+                return;
+            }
             Err(error) => fail(&error),
         }
     }
@@ -425,7 +442,7 @@ fn main() {
         }
     }
     // 記録を開くときは、その記録の環境に合うデータを先に選ぶ。
-    // ウィンドウはそのデータを持ち、新しい対局へ移っても替えない。
+    // 対戦画面はそのデータを持ち、ほかの画面は最新の環境のデータを使う。
     let source = if args.play {
         args.from
             .clone()
@@ -437,27 +454,43 @@ fn main() {
             .map(RecordSource::File)
             .or_else(|| args.open_record.map(RecordSource::Stored))
     };
-    let (cards, record) = match &source {
+    let latest = Arc::new(cards.clone());
+    let (cards, record, stored_name) = match &source {
         Some(RecordSource::File(path)) => {
             let action = if args.play { "continue" } else { "open" };
             let opened = open_record(cards, path)
                 .unwrap_or_else(|error| fail(&format!("cannot {action} the record: {error}")));
-            (opened.cards, Some(opened.record))
+            (Arc::new(opened.cards), Some(opened.record), None)
         }
         Some(RecordSource::Stored(id)) => {
             let action = if args.play { "continue" } else { "open" };
-            let opened = open_stored_record(cards, &dirs.user_db(), *id)
+            let (opened, name) = open_stored_record(cards, &dirs.user_db(), *id)
                 .unwrap_or_else(|error| fail(&format!("cannot {action} record {id}: {error}")));
-            (opened.cards, Some(opened.record))
+            (Arc::new(opened.cards), Some(opened.record), name)
         }
-        None => (cards, None),
+        None => (latest.clone(), None, None),
     };
     let settings = with_overrides(saved.clone(), args.theme, args.lang);
-    let labels = cardsim_app::Labels::new(settings.lang);
-    let theme = settings.theme;
-    // 開発用の口で動かすウィンドウは、ユーザーの作業の前に出さない。
-    let show = args.control.is_none();
+    let mode = WindowMode {
+        focus: args.focus,
+        // 開発用の口で動かすウィンドウは、ユーザーの作業の前に出さない。
+        show: args.control.is_none(),
+    };
+    let (record_title, name) = match (&source, args.play) {
+        (Some(RecordSource::Stored(id)), false) => (
+            Some(cardsim_app::Labels::new(settings.lang).record_title(&id.to_string())),
+            stored_name,
+        ),
+        (Some(source), false) => (Some(source.title_name()), None),
+        _ => (None, None),
+    };
 
+    // `--open`・`--open-record`・`--play` のどれも無ければ、記録の画面を前に出して起動する。
+    let first = if args.play || source.is_some() {
+        ScreenName::Play
+    } else {
+        ScreenName::Records
+    };
     let mut config = args.config.clone();
     let options = if args.play {
         let decks = UserStore::open(&dirs.user_db())
@@ -475,60 +508,55 @@ fn main() {
             ));
         }
         config.decks = [0, 1];
-        let initial_session = match &source {
+        let initial_match = match &source {
             Some(source) => {
                 let record = record.as_ref().expect("the record is read");
                 let humans = args.humans.map(Humans::seats);
-                let mut session = Session::default();
-                if let Err(error) = session.resume_record(
-                    &cards,
+                let matched = Match::resume_record(
+                    cards.clone(),
                     record,
                     &source.label(),
                     args.step,
                     humans,
-                    config.agent.name(),
-                ) {
+                    config.agent,
+                    seed_from_time(),
+                )
+                .unwrap_or_else(|error| {
                     eprintln!("cardsim-gui: cannot continue the record: {error}");
                     std::process::exit(1);
-                }
-                if !session.resume(seed_from_time()) {
-                    fail("cannot continue the record with a new random seed");
-                }
-                if let Some(seed) = session.seed() {
+                });
+                if let Some(seed) = matched.session().seed() {
                     config.seed = seed;
                 }
-                Some(session)
+                Some(matched)
             }
             None => None,
-        };
-        let title = match &source {
-            Some(source) => labels.play_window_title(&source.title_name()),
-            None => labels.play_title().to_string(),
         };
         PlayOptions {
             decks,
             config,
-            initial_session,
+            initial_match,
             show_hidden: false,
-            images_dir: Some(images),
-            user_db: dirs.user_db(),
-            title,
-            focus: args.focus,
-            show,
-            saved_settings: saved,
-            settings,
-            settings_path,
+            record_title,
+            name,
         }
     } else {
-        let Some(source) = &source else {
-            fail("--open <record>, --open-record <id> or --play is required");
-        };
-        let record = record.as_ref().expect("the record is read");
-        let mut session = Session::default();
-        if let Err(error) = session.open(&cards, record, &source.label()) {
-            fail(&format!("cannot open the record: {error}"));
-        }
-        session.goto(args.step.unwrap_or(0));
+        let initial_match = source.as_ref().map(|source| {
+            let record = record.as_ref().expect("the record is read");
+            let game = Match::open(
+                cards.clone(),
+                record,
+                &source.label(),
+                args.step.unwrap_or(0),
+                config.agent,
+                config.seed,
+            )
+            .unwrap_or_else(|error| fail(&format!("cannot open the record: {error}")));
+            match source {
+                RecordSource::Stored(id) => game.with_record(*id),
+                RecordSource::File(_) => game,
+            }
+        });
         // デッキは「新しい対局」へ移るときだけ使うので、DBが無ければ作らずに空で開く。
         let decks = if dirs.user_db().is_file() {
             UserStore::open(&dirs.user_db())
@@ -541,50 +569,59 @@ fn main() {
         PlayOptions {
             decks,
             config,
-            initial_session: Some(session),
+            initial_match,
             show_hidden: args.hidden,
-            images_dir: Some(images),
-            user_db: dirs.user_db(),
-            title: labels.replay_window_title(&source.title_name()),
-            focus: args.focus,
-            show,
-            saved_settings: saved,
-            settings,
-            settings_path,
+            record_title,
+            name,
         }
     };
-    let cards = Arc::new(cards);
+    let settings = SettingsStore::new(saved, settings, settings_path);
+    let user_db = dirs.user_db();
     let control = args.control;
 
-    gpui_kit::application().run(move |cx| {
-        cardsim_gui::init(cx);
-        cardsim_gui::set_theme(theme, cx);
-        let (window, view) = PlayView::open(cards, options, cx)
+    // メニューの印などの、部品が使うアイコン。
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.run(move |cx| {
+        cardsim_gui_frame::init(cx);
+        cardsim_gui_play::register(cx);
+        cardsim_gui_records::register(cx);
+        // 見えないウィンドウからOSのダイアログを出すと、ユーザーのほかのアプリを止める。
+        #[cfg(feature = "control")]
+        if control.is_some() {
+            cardsim_gui_frame::control::use_window_prompts(cx);
+        }
+        let shared = Shared::new(latest, user_db, Some(images), settings, cx);
+        // 作った画面はここに足す。盤面検証は、対局の無い状態（開始画面）でも登録する。
+        let screens = vec![
+            ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
+            ScreenEntry::new(|shared, _, cx| RecordsView::new(shared, cx)),
+        ];
+        let (window, shell) = cardsim_gui_frame::open(shared, screens, first, mode, cx)
             .unwrap_or_else(|error| fail(&format!("failed to open the window: {error}")));
-        serve(control, window, view, cx);
+        serve(control, window, shell, cx);
     });
 }
 
 #[cfg(feature = "control")]
-fn serve<V: cardsim_gui::control::Controlled>(
+fn serve(
     control: Option<u16>,
     window: gpui_kit::AnyWindowHandle,
-    view: gpui_kit::Entity<V>,
+    shell: gpui_kit::Entity<Shell>,
     cx: &mut gpui_kit::App,
 ) {
     if let Some(port) = control {
         // 見えないウィンドウには閉じる手段が口しか無いので、口が開かなければ起動を止める。
-        let port = cardsim_gui::control::serve(port, window, view, cx)
+        let port = cardsim_gui_frame::control::serve(port, window, shell, cx)
             .unwrap_or_else(|error| fail(&format!("control failed: {error}")));
         println!("[gui] control listening on 127.0.0.1:{port}");
     }
 }
 
 #[cfg(not(feature = "control"))]
-fn serve<V>(
+fn serve(
     control: Option<u16>,
     _window: gpui_kit::AnyWindowHandle,
-    _view: gpui_kit::Entity<V>,
+    _shell: gpui_kit::Entity<Shell>,
     _cx: &mut gpui_kit::App,
 ) {
     debug_assert!(control.is_none());
@@ -593,6 +630,7 @@ fn serve<V>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cardsim_app::Session;
 
     /// 起動の引数のテーマは保存した設定より優先し、ファイルには書き戻さない。
     #[test]
@@ -624,7 +662,7 @@ mod tests {
     fn the_bare_control_flag_uses_the_default_port() {
         assert_eq!(
             super::DEFAULT_CONTROL_PORT_TEXT.parse::<u16>(),
-            Ok(cardsim_gui::DEFAULT_CONTROL_PORT)
+            Ok(cardsim_gui_frame::DEFAULT_CONTROL_PORT)
         );
     }
 

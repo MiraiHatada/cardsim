@@ -1,96 +1,58 @@
 // `ward gui-layers` の判定。外部のプロセスは起こさず、一時ディレクトリの小さなツリーで確かめる。
-import { deepStrictEqual, strictEqual } from "node:assert";
+import { deepStrictEqual, rejects, strictEqual } from "node:assert";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-import { check, codeOnly, type Rules } from "./gui-layers.ts";
+import { check, codeOnly } from "./gui-layers.ts";
 
-const TEST_RULES: Rules = {
-  src: "src",
-  widgets: "widgets",
-  widgetDeps: ["palette", "widgets"],
-  screens: [
-    { dir: "play", view: "PlayView", viewFiles: ["mod.rs", "view.rs"] },
-    { dir: "deck", view: "DeckView", viewFiles: ["mod.rs", "view.rs"] },
-  ],
-};
-
-/** `files` を書いたツリーを作る。 */
-async function tree(files: readonly (readonly [string, string])[]): Promise<string> {
+/** `files` を書いたツリーを作って検査し、`パス:行` の並びを返す。 */
+async function problems(files: Readonly<Record<string, string>>): Promise<readonly string[]> {
   const root = await mkdtemp(join(tmpdir(), "gui-layers-"));
-  for (const [path, text] of files) {
-    const place = join(root, "src", path);
-    await mkdir(dirname(place), { recursive: true });
-    await writeFile(place, text);
-  }
-  return root;
-}
-
-/** 決まりを守ったツリー。部品はビューを読まず、ビューの側だけが `Context` を持つ。 */
-function clean(): (readonly [string, string])[] {
-  return [
-    ["widgets/mod.rs", "use crate::palette::Palette;\n"],
-    [
-      "play/view.rs",
-      "pub struct PlayView;\nfn f(cx: &Context<PlayView>) { cx.listener(|_, _: &(), _, _| {}); }\n",
-    ],
-    [
-      "play/row.rs",
-      "// PlayView を読まない。\nuse crate::widgets::Ui;\npub fn row(ui: Ui) {}\n#[cfg(test)]\nmod tests {\n    fn host(cx: &Context<Host>) {}\n}\n",
-    ],
-    ["deck/view.rs", "pub struct DeckView;\n"],
-  ];
-}
-
-/** ツリーを作って検査し、`パス:行` の並びを返す。 */
-async function problems(files: readonly (readonly [string, string])[]): Promise<readonly string[]> {
-  const root = await tree(files);
   try {
-    const found = await check(root, TEST_RULES);
-    return found.map((problem) => `${problem.path}:${problem.line}`);
+    await mkdir(join(root, "crates"));
+    for (const [path, text] of Object.entries(files)) {
+      const place = join(root, "crates", path);
+      await mkdir(dirname(place), { recursive: true });
+      await writeFile(place, text);
+    }
+    return (await check(root)).map((problem) => `${problem.path}:${problem.line}`);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }
 
-await test("a tree that keeps the layers passes", async () => {
-  deepStrictEqual(await problems(clean()), []);
+await test("every screen crate is checked and the others are not", async () => {
+  const leak = "fn f() {}\nfn g() { cards.catalog(); }\n";
+  deepStrictEqual(
+    await problems({
+      "gui/src/main.rs": leak,
+      "gui-play/src/board/row.rs": leak,
+      "guix/src/lib.rs": leak,
+      "app/src/lib.rs": leak,
+    }),
+    ["crates/gui/src/main.rs:2", "crates/gui-play/src/board/row.rs:2"],
+  );
 });
 
-await test("a part that reads the view or its context fails", async () => {
-  const files = clean();
-  files.push(["play/tile.rs", "fn tile(view: &PlayView) {}\n"]);
-  files.push(["play/leader.rs", "fn leader(cx: &mut Context<Foo>) {}\n"]);
-  deepStrictEqual(await problems(files), ["src/play/leader.rs:1", "src/play/tile.rs:1"]);
+await test("each way to the hidden information fails", async () => {
+  for (const line of [
+    "use cardsim_core::Seat;",
+    "session.game();",
+    "game.legal_actions(db);",
+    "describe_action(a);",
+    "cards.catalog();",
+    "cards.db();",
+  ]) {
+    deepStrictEqual(await problems({ "gui/src/main.rs": line }), ["crates/gui/src/main.rs:1"]);
+  }
+  deepStrictEqual(await problems({ "gui/src/main.rs": "// session.game()\nf();\n" }), []);
 });
 
-await test("widgets that read a screen fail", async () => {
-  const files = clean();
-  files.push([
-    "widgets/card.rs",
-    "use crate::play::Mark;\nuse super::super::x;\nfn f(cx: &Context<A>) {}\n",
-  ]);
-  deepStrictEqual(await problems(files), [
-    "src/widgets/card.rs:1",
-    "src/widgets/card.rs:2",
-    "src/widgets/card.rs:3",
-  ]);
+await test("a repository without a screen crate is an error", async () => {
+  await rejects(problems({ "app/src/lib.rs": "" }), /no screen crate/u);
 });
-
-await test("a screen that reads another screen fails", async () => {
-  const files = clean();
-  files.push(["deck/list.rs", "use crate::play::Mark;\n"]);
-  deepStrictEqual(await problems(files), ["src/deck/list.rs:1"]);
-});
-
-await test("reading core or the card list directly fails", async () => {
-  const files = clean();
-  files.push(["play/view.rs", "fn f() { cards.catalog(); }\nuse cardsim_core::Seat;\n"]);
-  deepStrictEqual(await problems(files), ["src/play/view.rs:1", "src/play/view.rs:2"]);
-});
-
 await test("comments and test items are not counted but strings are", () => {
   const source =
     '// cardsim_core\nfn f() { let _ = "cardsim_core"; }\n#[cfg(test)]\nmod tests { fn g() { cardsim_core(); } }\n';

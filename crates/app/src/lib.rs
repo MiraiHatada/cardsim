@@ -6,13 +6,13 @@
 //! | 型                | 役割                                         |
 //! | ----------------- | -------------------------------------------- |
 //! | [`Session`]       | 対局の履歴・再生位置・記録の作成             |
+//! | [`Match`]         | 対局の進行（開始・再開・CPUの手番）          |
 //! | [`BoardView`]     | 盤面に表示するカード・数値・画像のキー       |
 //! | [`Interaction`]   | 操作に対応する合法手と強調箇所               |
 //! | [`TimelineView`]  | 履歴のログと選択した手の `think` 候補        |
 //! | [`MomentView`]    | 1手の中の経過の出来事と直後の盤面            |
 //! | [`RecordLibrary`] | 保存した対局記録の見出し一覧                 |
 //! | [`Cards`]         | カードデータの保持と表示・操作用の情報の構築 |
-//! | [`Opponent`]      | 人間と対局するCPU                            |
 //! | [`Labels`]        | 画面に出す固定の文言とその言語               |
 //! | [`Settings`]      | 画面の設定（[`Theme`] と [`Locale`]）とデータのルートの読み書き |
 //! | [`DataDirs`]      | 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`） |
@@ -40,6 +40,7 @@ mod eye;
 mod interaction;
 pub mod labels;
 mod library;
+mod r#match;
 mod moments;
 mod notice;
 mod opponent;
@@ -58,16 +59,19 @@ pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError
 pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
 pub use deck::{
     deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
+    save_deck,
 };
 pub use eye::{Eye, EyeConfig, EyeError, EyePort, EyeUpdate, Job, StopReason};
 pub use interaction::{ActionEntry, Button, Interaction, ModeOption, ModePrompt, Place, Zone};
-pub use labels::{CARD_BACK, Labels, StatRow};
+pub use labels::{CARD_BACK, Labels, MenuName, RecordCell, ScreenName, StatRow};
 pub use library::{
-    Imported, RecordLibrary, RecordPlayer, RecordSummary, export_record, import_kamo,
+    ImportFailure, ImportReport, Imported, PlayerName, RecordLibrary, RecordOutcome, RecordPlayer,
+    RecordSummary, export_record, import_kamo, import_kamo_files, open_record,
 };
+pub use r#match::{AgentJob, AgentOutcome, DeckTitle, Match};
 pub use moments::{MomentEvent, MomentView};
 pub use notice::{DeckRejection, Notice, RecordProblem};
-pub use opponent::{AgentKind, AgentMove, AgentTurn, Opponent};
+pub use opponent::AgentKind;
 pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
 pub use session::{
     CandidateRecord, GameSetup, RecordError, Resume, Session, Step, ThinkRecord, think_record,
@@ -99,7 +103,8 @@ pub use cardsim_locale::{Locale, SeatName};
 
 // 利用者のDB（SQLite）。定義は `cardsim-store` にあり、画面はこの crate を通して使う。
 pub use cardsim_store::{
-    DeckId, GuessId, RecordEntry, RecordId, RecordSeat, StoredDeck, StoredGuess, StoredRecord,
+    DeckId, DeckSave, DeckVersion, DeckVersionId, GuessId, LocalTime, MatchKind, NewDeck, Player,
+    PlayerId, RecordEntry, RecordId, RecordSeat, StoreWrite, StoredDeck, StoredGuess, StoredRecord,
     UserStore,
 };
 

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::record::{RECORDS_SCHEMA, upgrade_environments, upgrade_records, upgrade_seat_classes};
 
@@ -18,6 +18,9 @@ const MIGRATIONS: &[Step] = &[
     Step::SeatClass,
     Step::Sql(DECKS_CREATED_COLUMNS),
     Step::CardSetColumn,
+    Step::Sql(DECK_VERSIONS_SCHEMA),
+    Step::Sql(RECORD_FIELDS_SCHEMA),
+    Step::Sql(RECORD_NAME_SCHEMA),
 ];
 
 /// 版を上げる段。
@@ -100,6 +103,78 @@ ALTER TABLE decks RENAME COLUMN limits TO created_limits;
 const CARD_SET_COLUMNS: &str = "
 ALTER TABLE records RENAME COLUMN environment TO card_set;
 ALTER TABLE decks RENAME COLUMN created_environment TO created_card_set;
+";
+
+/// 版6を7にする段：デッキの中身を、書き換えない版の表に移し、デッキにメモとタグを持たせる。
+///
+/// 今あるデッキの中身は版1になる。`saved_at` はデッキの `added_at`。
+/// 版の行とカードの行を書き換えるのは移行の段だけ。ほかの書き込みは行を足すだけ。
+const DECK_VERSIONS_SCHEMA: &str = "
+CREATE TABLE deck_versions (
+    id INTEGER PRIMARY KEY,
+    deck_id INTEGER NOT NULL REFERENCES decks(id),
+    number INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    created_card_set INTEGER NOT NULL,
+    created_revision INTEGER NOT NULL,
+    created_limits INTEGER,
+    saved_at INTEGER NOT NULL,
+    UNIQUE (deck_id, number)
+);
+CREATE TABLE deck_version_cards (
+    version_id INTEGER NOT NULL REFERENCES deck_versions(id),
+    card_id INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (version_id, card_id)
+);
+CREATE TABLE deck_tags (
+    deck_id INTEGER NOT NULL REFERENCES decks(id),
+    tag TEXT NOT NULL,
+    PRIMARY KEY (deck_id, tag)
+);
+INSERT INTO deck_versions
+    (deck_id, number, format, created_card_set, created_revision, created_limits, saved_at)
+    SELECT id, 1, format, created_card_set, created_revision, created_limits, added_at
+    FROM decks;
+INSERT INTO deck_version_cards (version_id, card_id, count)
+    SELECT v.id, c.card_id, c.count
+    FROM deck_cards c JOIN deck_versions v ON v.deck_id = c.deck_id;
+DROP TABLE deck_cards;
+ALTER TABLE decks ADD COLUMN memo TEXT NOT NULL DEFAULT '';
+ALTER TABLE decks DROP COLUMN format;
+ALTER TABLE decks DROP COLUMN created_card_set;
+ALTER TABLE decks DROP COLUMN created_revision;
+ALTER TABLE decks DROP COLUMN created_limits;
+";
+
+/// 版7を8にする段：記録に、席のプレイヤー・席のデッキの版・対戦の種類・対戦の時刻・タグ・メモを足す。
+///
+/// 「自分」は `players` のID 1の行で、名前は空（NULL）から始まる。
+/// 今ある記録の欄は空のままにする（取り込んだ記録か自分で指した記録かを原文から区別できない）。
+const RECORD_FIELDS_SCHEMA: &str = "
+CREATE TABLE players (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE,
+    CHECK (id = 1 OR name IS NOT NULL)
+);
+INSERT INTO players (id, name) VALUES (1, NULL);
+CREATE TABLE record_tags (
+    record_id INTEGER NOT NULL REFERENCES records(id),
+    tag TEXT NOT NULL,
+    PRIMARY KEY (record_id, tag)
+);
+ALTER TABLE records ADD COLUMN first_player_id INTEGER REFERENCES players(id);
+ALTER TABLE records ADD COLUMN second_player_id INTEGER REFERENCES players(id);
+ALTER TABLE records ADD COLUMN first_deck_version_id INTEGER REFERENCES deck_versions(id);
+ALTER TABLE records ADD COLUMN second_deck_version_id INTEGER REFERENCES deck_versions(id);
+ALTER TABLE records ADD COLUMN match_kind TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE records ADD COLUMN played_at INTEGER;
+ALTER TABLE records ADD COLUMN memo TEXT NOT NULL DEFAULT '';
+";
+
+/// 版8を9にする段：記録に名前を足す。空の名前は、名前を付けていない記録。
+const RECORD_NAME_SCHEMA: &str = "
+ALTER TABLE records ADD COLUMN name TEXT NOT NULL DEFAULT '';
 ";
 
 /// 利用者のDB `user/cardsim.db` を開いたもの。
@@ -192,19 +267,26 @@ impl UserStore {
     }
 
     /// 書き込みのトランザクションを始める。`commit` するまで表は変わらない。
+    /// 別のスレッドの接続が書いている間は、終わるのを待つ。
     ///
     /// 行を入れた後に呼んだ側が検査し、そこでエラーを返せばトランザクションは捨てられる。
     pub fn write(&mut self) -> Result<StoreWrite<'_>, String> {
         let db = self.path.display().to_string();
         let transaction = self
-            .connection
-            .transaction()
+            .write_transaction()
             .map_err(|error| format!("{db}: {error}"))?;
         Ok(StoreWrite {
             transaction,
             db,
             broken: false,
         })
+    }
+
+    /// 書き込みのロックを取ってからトランザクションを始める。
+    /// 読んでからロックを取る形では、間にほかの接続が書くと、待たずに失敗する。
+    pub(crate) fn write_transaction(&mut self) -> rusqlite::Result<Transaction<'_>> {
+        self.connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
     }
 }
 
@@ -229,6 +311,14 @@ impl StoreWrite<'_> {
         self.transaction
             .commit()
             .map_err(|error| format!("{}: {error}", self.db))
+    }
+
+    /// 途中で失敗したトランザクションは確定させない。
+    pub(crate) fn finish<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
     }
 }
 

@@ -10,26 +10,30 @@ import {
   type Layer,
   type Nature,
   type Row,
+  SCREENS_TOP_DOWN,
   TOP_DOWN,
+  foldScreens,
   layerLabel,
   natureClass,
   natureLabel,
   placeDocumentLabel,
   row,
+  screenLabel,
 } from "../rules/layers.ts";
 
 /** crate の種類。 */
 export type Kind = "lib" | "bin" | "lib+bin" | "cdylib";
 
 /** crate の区分。図はこの区分ごとに1つずつ描く。 */
-export type Group = "product" | "tool";
+export type Group = "product" | "screens" | "tool";
 
 /** 図を描く順の区分。 */
-export const GROUPS: readonly Group[] = ["product", "tool"];
+export const GROUPS: readonly Group[] = ["product", "screens", "tool"];
 
 /** 表と図に出す語。 */
 const GROUP_LABELS: Readonly<Record<Group, string>> = {
   product: "製品",
+  screens: "画面の中",
   tool: "道具",
 };
 
@@ -248,7 +252,11 @@ export function diagram(
   layers: readonly Row[],
   group: Group,
 ): string | null {
-  return group === "product" ? productDiagram(crates, layers) : toolDiagram(crates, layers);
+  if (group === "product") {
+    const folded = foldScreens(crates, layers);
+    return productDiagram(folded.crates, folded.table);
+  }
+  return group === "screens" ? screenDiagram(crates, layers) : toolDiagram(crates, layers);
 }
 
 function productDiagram(crates: readonly CrateInfo[], layers: readonly Row[]): string | null {
@@ -350,6 +358,36 @@ function productDiagram(crates: readonly CrateInfo[], layers: readonly Row[]): s
       .map((info) => short(info.name));
     if (members.length > 0) {
       lines.push(`    class ${members.join(",")} ${natureClass(nature)}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** 画面の crate の段と、画面の中の通常の依存。窓口はどの crate からも読めるので、矢印を描かない。 */
+function screenDiagram(crates: readonly CrateInfo[], layers: readonly Row[]): string | null {
+  const byName = new Map(crates.map((info) => [info.name, info]));
+  const groups = SCREENS_TOP_DOWN.map((layer) => ({
+    layer,
+    members: layers
+      .filter((candidate) => candidate.place.kind === "screen" && candidate.place.layer === layer)
+      .flatMap((candidate) => byName.get(candidate.name) ?? []),
+  })).filter((group) => group.members.length > 0);
+  if (groups.length === 0) {
+    return null;
+  }
+  const lines = ["graph TD"];
+  for (const group of groups) {
+    lines.push(`    subgraph ${group.layer}["${screenLabel(group.layer)}"]`);
+    for (const info of group.members) {
+      lines.push(`        ${short(info.name)}`);
+    }
+    lines.push("    end");
+  }
+  for (const info of groups.flatMap((group) => group.members)) {
+    for (const dep of info.deps) {
+      if (dep.kinds.includes("normal") && row(layers, dep.name)?.place.kind === "screen") {
+        lines.push(`    ${short(info.name)} --> ${short(dep.name)}`);
+      }
     }
   }
   return `${lines.join("\n")}\n`;

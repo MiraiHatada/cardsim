@@ -8,10 +8,13 @@ import {
   type Row,
   TABLE,
   entryRow,
+  foldScreens,
   inLayer,
   layerTable,
   productRow,
   row,
+  screenRow,
+  screenTable,
   toolRow,
   violations,
 } from "./layers.ts";
@@ -179,6 +182,89 @@ await test("an entry reads only its own interface and nothing else", () => {
     dep("cardsim-core", ["dev"]),
   ]);
   deepStrictEqual(violations(devOnly, sampleTable()), []);
+});
+
+/** 画面を4つの段に分けた表。窓口だけを読む形で組む。 */
+function screensTable(): Row[] {
+  return [
+    screenRow("cardsim-gui", "entry"),
+    screenRow("cardsim-gui-play", "screen"),
+    screenRow("cardsim-gui-deck", "screen"),
+    screenRow("cardsim-gui-frame", "frame"),
+    screenRow("cardsim-gui-parts", "parts"),
+    ...sampleTable().filter((candidate) => candidate.name !== "cardsim-gui"),
+  ];
+}
+
+/** `screensTable` の crate。`name` の依存だけを `deps` にする。 */
+function screens(name: string, deps: readonly Dep[], bins: readonly string[] = []): CrateInfo[] {
+  return screensTable().map((candidate) =>
+    candidate.name === name ? info(name, bins, deps) : info(candidate.name, [], []),
+  );
+}
+
+await test("a screen crate reads the lower layers of the screens and the interface", () => {
+  const all = ["play", "frame", "parts"].map((name) => dep(`cardsim-gui-${name}`, ["normal"]));
+  const app = dep("cardsim-app", ["normal"]);
+  deepStrictEqual(
+    violations(screens("cardsim-gui", [app, ...all], ["cardsim-gui"]), screensTable()),
+    [],
+  );
+  deepStrictEqual(
+    violations(
+      screens("cardsim-gui-play", [
+        dep("cardsim-gui-deck", ["normal"]),
+        dep("cardsim-gui", ["normal"]),
+      ]),
+      screensTable(),
+    ),
+    [
+      "cardsim-gui-play (gui/screen) -> cardsim-gui-deck (gui/screen): a normal dependency must point to a lower layer of the screens",
+      "cardsim-gui-play (gui/screen) -> cardsim-gui (gui/entry): a normal dependency must point to a lower layer of the screens",
+    ],
+  );
+  deepStrictEqual(
+    violations(
+      screens("cardsim-gui-frame", [dep("cardsim-core", ["normal"]), dep("cardsim-kamo", ["dev"])]),
+      screensTable(),
+    ),
+    [
+      "cardsim-gui-frame (gui/frame) -> cardsim-core (foundation): outside the screens, a screen crate reads only cardsim-app",
+    ],
+  );
+});
+
+await test("only the screens read a screen crate, and only their entry has a bin", () => {
+  deepStrictEqual(
+    violations(screens("cardsim-app", [dep("cardsim-gui-parts", ["normal"])]), screensTable()),
+    [
+      "cardsim-app (interface) -> cardsim-gui-parts (gui/parts): only a screen crate may normally read a screen crate",
+    ],
+  );
+  deepStrictEqual(violations(screens("cardsim-gui-play", [], ["play"]), screensTable()), [
+    "cardsim-gui-play (gui/screen): only an entry crate may have a bin",
+  ]);
+});
+
+await test("the screens fold into one entry that reads the interface", () => {
+  const folded = foldScreens(screens("cardsim-gui", []), screensTable());
+  deepStrictEqual(folded.table, sampleTable());
+  deepStrictEqual(
+    folded.crates.filter((candidate) => candidate.name.startsWith("cardsim-gui")),
+    [info("cardsim-gui", [], [dep("cardsim-app", ["normal"])])],
+  );
+  deepStrictEqual(
+    screenTable(screensTable())
+      .split("\n")
+      .slice(2, 6)
+      .map((line) => line.split("|")[2]),
+    [
+      " `cardsim-gui` ",
+      " `cardsim-gui-play`・`cardsim-gui-deck` ",
+      " `cardsim-gui-frame` ",
+      " `cardsim-gui-parts` ",
+    ],
+  );
 });
 
 await test("the pure and threaded crates are the pure list", () => {

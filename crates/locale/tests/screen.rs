@@ -1,8 +1,8 @@
 //! 画面の文言。期待値は実装を呼ばず、手で書いた文字列で確かめる。
 
 use cardsim_locale::{
-    CARD_BACK, CardKindName, ClassName, ExtraPpName, KeywordName, Locale, SeatName, SigilName,
-    StatRow,
+    CARD_BACK, CardKindName, ClassName, ExtraPpName, KeywordName, Locale, MenuName, ScreenName,
+    SeatName, SigilName, StatRow,
 };
 
 /// 語の enum のすべての値の文と、カードの裏の文字。札を出さないキーワードは `None`。
@@ -324,14 +324,41 @@ fn the_menu_status_and_panel_texts_read_as_written() {
     assert_eq!(Locale::Ja.turn_tag(2), "T2");
     assert_eq!(Locale::Ja.menu_title("題", 'F'), "題(F)");
     assert_eq!(
-        Locale::Ja.menus(),
+        MenuName::ALL.map(|menu| Locale::Ja.menu(menu)),
         [
             ("ファイル", 'F'),
+            ("画面", 'W'),
             ("対局", 'G'),
+            ("記録", 'R'),
             ("表示", 'V'),
             ("ヘルプ", 'H')
         ]
     );
+    assert_eq!(
+        ScreenName::ALL.map(|screen| Locale::Ja.screen_name(screen)),
+        [
+            "ホーム",
+            "盤面検証",
+            "デッキ編集",
+            "記録",
+            "戦績",
+            "取り込み",
+            "自動対戦",
+            "データ管理",
+            "ダウンロード",
+            "設定"
+        ]
+    );
+    assert_eq!(Locale::Ja.screen_unavailable(), "この画面はまだ使えません");
+    assert_eq!(
+        Locale::Ja.window_title(ScreenName::Deck, None),
+        "cardsim デッキ編集"
+    );
+    assert_eq!(
+        Locale::Ja.window_title(ScreenName::Play, Some("題")),
+        "cardsim 盤面検証 — 題"
+    );
+    assert_eq!(Locale::Ja.environment(10, 3), "第10弾 Rev3");
     assert_eq!(
         Locale::Ja.tabs(),
         [
@@ -348,18 +375,18 @@ fn the_menu_status_and_panel_texts_read_as_written() {
     assert_eq!(Locale::Ja.menu_cancel_selection(), "選択を解除(C)");
     assert_eq!(Locale::Ja.menu_resume_from_here(), "この盤面から続ける");
     assert_eq!(Locale::Ja.menu_show_hidden(), "非公開情報を表示(H)");
+    assert_eq!(Locale::Ja.menu_rename(), "名前を変更");
     assert_eq!(Locale::Ja.menu_about(), "バージョン情報(A)");
     assert_eq!(Locale::Ja.theme_light(), "明");
     assert_eq!(Locale::Ja.theme_dark(), "暗");
-    assert_eq!(Locale::Ja.about("1.2"), "cardsim 対戦 1.2");
+    assert_eq!(Locale::Ja.about("1.2"), "cardsim 1.2");
     assert_eq!(Locale::Ja.play_title(), "cardsim 対戦");
-    assert_eq!(Locale::Ja.play_window_title("記録"), "cardsim 対戦 — 記録");
-    assert_eq!(Locale::Ja.replay_title(), "cardsim 再生");
-    assert_eq!(
-        Locale::Ja.replay_window_title("記録"),
-        "cardsim 再生 — 記録"
-    );
+
     assert_eq!(Locale::Ja.new_game(), "新しい対局");
+    assert_eq!(Locale::Ja.tab_close(), "タブを閉じる");
+    assert_eq!(Locale::Ja.menu_close_tab(), "タブを閉じる(W)");
+    assert_eq!(Locale::Ja.new_game_tab_name(1), "新しい対局 (1)");
+    assert_eq!(Locale::Ja.new_game_tab_name(12), "新しい対局 (12)");
     assert_eq!(Locale::Ja.save_record(), "記録を保存");
     assert_eq!(Locale::Ja.end_turn(), "ターン終了");
     assert_eq!(Locale::Ja.show_hidden(), "非公開情報を表示");
@@ -521,4 +548,16 @@ fn english_falls_back_to_the_japanese_screen_texts() {
         "2 / 3（進化後 4 / 5）"
     );
     assert_eq!(Locale::En.extra_pp(ExtraPpName::Armed), "有効化中");
+}
+
+/// 取り込みの結果は、0の項目を出さない。仮定のシートだけでも、入れたことを言う。
+#[test]
+fn the_import_result_names_only_what_was_imported() {
+    let ja = Locale::Ja;
+    assert_eq!(ja.import_status(0, 0, 0), "");
+    assert_eq!(ja.import_status(0, 1, 0), "仮定のシートを1件取り込みました");
+    assert_eq!(
+        ja.import_status(2, 0, 1),
+        "2件を取り込みました、1件はもうありました"
+    );
 }

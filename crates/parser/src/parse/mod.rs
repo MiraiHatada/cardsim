@@ -36,7 +36,7 @@ use rules::{
 };
 
 use body::{Body, LastRef, Vars, parse_body};
-pub use cursor::Cur;
+pub(crate) use cursor::Cur;
 pub(crate) use printed::own_faith_text;
 use printed::{faith, static_fields};
 use segment::{
@@ -47,24 +47,24 @@ use segment::{
 /// 有効な文の規則の数（`usize::MAX` はすべて）。「規則n → 一致したカード」の曲線に使う。
 static RULE_LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-pub fn set_rule_limit(n: usize) {
+pub(crate) fn set_rule_limit(n: usize) {
     RULE_LIMIT.store(n, Ordering::Relaxed);
 }
 
-pub fn rule_count() -> usize {
+pub(crate) fn rule_count() -> usize {
     rules::RULES.len()
 }
 
 /// （規則の名前、一致した文の数）。`RULES` の順。
-pub fn rule_uses() -> Vec<(&'static str, usize)> {
+pub(crate) fn rule_uses() -> Vec<(&'static str, usize)> {
     rules::rule_uses()
 }
 
-pub fn reset_rule_uses() {
+pub(crate) fn reset_rule_uses() {
     rules::reset_rule_uses();
 }
 
-pub struct Ctx<'a> {
+pub(crate) struct Ctx<'a> {
     pub names: &'a Names,
     pub kind: CardKind,
     /// 読んでいるカード。クレスト自身の段がIDを持つ（`Effect::AddCrestCountdown`）。
@@ -84,7 +84,7 @@ pub(crate) const GRANT_TEXT_PLACEHOLDER: u8 = 200;
 const MAX_FUSION_MATERIALS: i32 = 8;
 
 impl<'a> Ctx<'a> {
-    pub fn new(names: &'a Names, kind: CardKind) -> Self {
+    pub(crate) fn new(names: &'a Names, kind: CardKind) -> Self {
         Ctx {
             names,
             kind,
@@ -224,7 +224,7 @@ pub struct Failure {
 
 /// 区切りの中の停止：印と、残った未読のテキスト。
 #[derive(Clone, Debug)]
-pub struct Unread {
+pub(crate) struct Unread {
     pub reason: String,
     pub rest: String,
 }
@@ -301,7 +301,7 @@ struct PreviousAbility {
     last: LastRef,
 }
 
-pub fn parse_card(meta: &CardMeta, names: &Names) -> Outcome {
+pub(crate) fn parse_card(meta: &CardMeta, names: &Names) -> Outcome {
     let text = cardsim_raw::markup(&meta.text);
     let markup = Markup::parse(&text);
     let mut ctx = Ctx::new(names, meta.def.kind);

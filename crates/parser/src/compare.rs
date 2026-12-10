@@ -9,7 +9,7 @@ use cardsim_core::{Ability, CardId, Cond, Effect, Keywords, OptionReveal};
 
 /// 照合用に効果を正規化する。単一要素の `Seq` と1回の繰り返しを内部の効果に置き換える。
 /// 入れ子の `Seq` は統合しない。パーサー側の平坦化は `morph.rs` が担当する。
-pub fn normalize_effect(effect: Effect) -> Effect {
+pub(crate) fn normalize_effect(effect: Effect) -> Effect {
     match effect {
         Effect::Seq(steps) => {
             let mut steps: Vec<Effect> = steps.into_iter().map(normalize_effect).collect();
@@ -253,7 +253,7 @@ pub(crate) fn implies(outer: &Cond, inner: &Cond) -> bool {
     }
 }
 
-pub fn normalize_ability(ability: Ability) -> Ability {
+pub(crate) fn normalize_ability(ability: Ability) -> Ability {
     let choices = ability.choices;
     let effect = normalize_effect(ability.effect);
     let effect = normalize_choice_guard(effect, &choices);
@@ -397,7 +397,7 @@ impl AbilityCounts {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Target<'a> {
+pub(crate) struct Target<'a> {
     pub id: CardId,
     pub abilities: &'a [Ability],
     pub enhance: &'a [u8],
@@ -411,7 +411,7 @@ pub struct Target<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Parsed<'a> {
+pub(crate) struct Parsed<'a> {
     pub abilities: &'a [Ability],
     pub enhance: &'a [u8],
     pub keywords: Keywords,
@@ -463,7 +463,7 @@ fn merge_same_trigger(abilities: Vec<Ability>) -> Vec<Ability> {
 }
 
 /// 同じトリガーの能力を統合し、照合用の正規化を施したスクリプトの能力の並び。
-pub fn normalize_script(abilities: &[Ability]) -> Vec<Ability> {
+pub(crate) fn normalize_script(abilities: &[Ability]) -> Vec<Ability> {
     merge_same_trigger(abilities.to_vec())
         .into_iter()
         .map(normalize_ability)
@@ -473,7 +473,7 @@ pub fn normalize_script(abilities: &[Ability]) -> Vec<Ability> {
 /// パース結果の能力を照合用に正規化する。
 /// スクリプトと共通の正規化に加え、`morph.rs` のパーサー専用の変換を適用する。
 /// 能力の統合で新たな入れ子や隣接する条件が生じるため、パース時に変換済みでも再適用する。
-pub fn normalize_parsed(abilities: &[Ability]) -> Vec<Ability> {
+pub(crate) fn normalize_parsed(abilities: &[Ability]) -> Vec<Ability> {
     merge_same_trigger(abilities.to_vec())
         .into_iter()
         .map(|mut ability| {
@@ -496,7 +496,7 @@ fn faith_link_agrees(target: &Target<'_>) -> bool {
 }
 
 /// スクリプトに信仰を読む・払う・能力を持たせる効果があるか。
-pub fn uses_faith(abilities: &[Ability]) -> bool {
+pub(crate) fn uses_faith(abilities: &[Ability]) -> bool {
     abilities
         .iter()
         .any(|ability| effect_uses_faith(&ability.effect))
@@ -528,7 +528,7 @@ fn effect_uses_faith(effect: &Effect) -> bool {
     }
 }
 
-pub fn compare(target: Target<'_>, parsed: Parsed<'_>) -> Check {
+pub(crate) fn compare(target: Target<'_>, parsed: Parsed<'_>) -> Check {
     let target_abilities = normalize_script(target.abilities);
     let parsed_abilities = normalize_parsed(parsed.abilities);
     let abilities_equal = target_abilities == parsed_abilities;

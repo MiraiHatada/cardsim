@@ -18,7 +18,7 @@ use cardsim_core::{Action, Game, Phase, Rng, Seat};
 use cardsim_testcards::TestDeck;
 
 /// 自作のカードの `Cards`。スクリプトは組み込まない。
-pub fn test_cards() -> Cards {
+pub(crate) fn test_cards() -> Cards {
     let db = cardsim_testcards::db();
     let catalog = cardsim_testcards::catalog_of(&db);
     let table = cardsim_testcards::table_of(&db);
@@ -26,7 +26,7 @@ pub fn test_cards() -> Cards {
 }
 
 /// カードIDテーブルとスクリプトから作った `Cards`。名前は `card-<id>`、文面は空。
-pub fn table_cards(environment: Option<Environment>) -> Cards {
+pub(crate) fn table_cards(environment: Option<Environment>) -> Cards {
     Cards::from_table(environment).unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -61,17 +61,17 @@ fn class(name: &str) -> Class {
 }
 
 /// 自作のカードのロイヤルのデッキ。
-pub fn test_sword() -> DeckFile {
+pub(crate) fn test_sword() -> DeckFile {
     deck_file(&cardsim_testcards::decks()[0])
 }
 
 /// 自作のカードのドラゴンのデッキ。
-pub fn test_dragon() -> DeckFile {
+pub(crate) fn test_dragon() -> DeckFile {
     deck_file(&cardsim_testcards::decks()[1])
 }
 
 /// `ArmExtraPp` を除くランダムな合法手で、`stop` を満たす盤面まで進める。
-pub fn drive_to(
+pub(crate) fn drive_to(
     session: &mut cardsim_app::Session,
     cards: &Cards,
     rng: &mut Rng,
@@ -102,7 +102,7 @@ pub fn drive_to(
 }
 
 /// 後攻がエクストラPPを有効化でき、その後にエクストラPPを払うプレイがあるか。
-pub fn can_arm_then_spend(game: &Game, cards: &Cards) -> bool {
+pub(crate) fn can_arm_then_spend(game: &Game, cards: &Cards) -> bool {
     if !matches!(game.phase, Phase::Main(Seat::Second))
         || !game.legal_actions(cards.db()).contains(&Action::ArmExtraPp)
     {
@@ -126,7 +126,7 @@ pub fn can_arm_then_spend(game: &Game, cards: &Cards) -> bool {
 }
 
 /// リポジトリのルート（`crates/app` の2つ上）。
-pub fn root() -> &'static Path {
+pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -138,7 +138,7 @@ pub fn root() -> &'static Path {
 }
 
 /// リポジトリのデッキ `fixtures/decks/<name>.damo`。無ければ落ちる。
-pub fn require_deck(name: &str) -> DeckFile {
+pub(crate) fn require_deck(name: &str) -> DeckFile {
     let path = root().join(format!("fixtures/decks/{name}.damo"));
     assert!(
         path.is_file(),

@@ -460,29 +460,29 @@ impl Np {
 
 /// `Np` の修飾のビット。
 pub(super) mod mods {
-    pub const CLASS: u32 = 1 << 0;
-    pub const TRIBE: u32 = 1 << 1;
-    pub const NOT_TRIBE: u32 = 1 << 2;
-    pub const NAMED: u32 = 1 << 3;
-    pub const KEYWORD: u32 = 1 << 4;
-    pub const ALLY_FILTER: u32 = 1 << 5;
-    pub const OTHER: u32 = 1 << 6;
-    pub const UNEVOLVED: u32 = 1 << 7;
-    pub const DAMAGED: u32 = 1 << 8;
-    pub const SUPER_EVOLVED: u32 = 1 << 9;
-    pub const LAST_WORDS: u32 = 1 << 10;
-    pub const SAME_NAME: u32 = 1 << 11;
-    pub const NOT_CHOSEN: u32 = 1 << 12;
-    pub const EXCEPT_ENGAGED: u32 = 1 << 13;
-    pub const MAX_LIFE: u32 = 1 << 14;
-    pub const MAX_ATK: u32 = 1 << 15;
-    pub const ATK_AT_MOST: u32 = 1 << 16;
-    pub const LIFE_AT_MOST: u32 = 1 << 17;
-    pub const LIFE_EXACT: u32 = 1 << 18;
-    pub const ORIGINAL_COST: u32 = 1 << 19;
-    pub const MAX_COST: u32 = 1 << 20;
-    pub const COST_EXACT: u32 = 1 << 21;
-    pub const SPELLBOOST: u32 = 1 << 22;
+    pub(crate) const CLASS: u32 = 1 << 0;
+    pub(crate) const TRIBE: u32 = 1 << 1;
+    pub(crate) const NOT_TRIBE: u32 = 1 << 2;
+    pub(crate) const NAMED: u32 = 1 << 3;
+    pub(crate) const KEYWORD: u32 = 1 << 4;
+    pub(crate) const ALLY_FILTER: u32 = 1 << 5;
+    pub(crate) const OTHER: u32 = 1 << 6;
+    pub(crate) const UNEVOLVED: u32 = 1 << 7;
+    pub(crate) const DAMAGED: u32 = 1 << 8;
+    pub(crate) const SUPER_EVOLVED: u32 = 1 << 9;
+    pub(crate) const LAST_WORDS: u32 = 1 << 10;
+    pub(crate) const SAME_NAME: u32 = 1 << 11;
+    pub(crate) const NOT_CHOSEN: u32 = 1 << 12;
+    pub(crate) const EXCEPT_ENGAGED: u32 = 1 << 13;
+    pub(crate) const MAX_LIFE: u32 = 1 << 14;
+    pub(crate) const MAX_ATK: u32 = 1 << 15;
+    pub(crate) const ATK_AT_MOST: u32 = 1 << 16;
+    pub(crate) const LIFE_AT_MOST: u32 = 1 << 17;
+    pub(crate) const LIFE_EXACT: u32 = 1 << 18;
+    pub(crate) const ORIGINAL_COST: u32 = 1 << 19;
+    pub(crate) const MAX_COST: u32 = 1 << 20;
+    pub(crate) const COST_EXACT: u32 = 1 << 21;
+    pub(crate) const SPELLBOOST: u32 = 1 << 22;
 }
 
 pub(super) fn take_np(cur: &mut Cur<'_>, ctx: &Ctx) -> Option<Np> {

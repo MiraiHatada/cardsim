@@ -4,7 +4,7 @@ use cardsim_core::{
 };
 
 /// 標準のテスト用カードを入れたカードDB。
-pub fn db() -> CardDb {
+pub(crate) fn db() -> CardDb {
     let mut db = CardDb::new();
     let cards = [
         CardDef {
@@ -137,28 +137,28 @@ pub fn db() -> CardDb {
 }
 
 /// カード `card` を `n` 枚並べたデッキを作る。
-pub fn deck(card: u32, n: usize) -> Vec<CardId> {
+pub(crate) fn deck(card: u32, n: usize) -> Vec<CardId> {
     vec![CardId::new(card); n]
 }
 
 /// デッキにあるカード。IDは `Game::alloc_id` で振る。
-pub fn deck_card(game: &mut Game, card: u32) -> ReserveCard {
+pub(crate) fn deck_card(game: &mut Game, card: u32) -> ReserveCard {
     ReserveCard::new(game.alloc_id(), CardId::new(card))
 }
 
 /// `card` を `n` 枚並べたデッキ。IDは1枚ずつ `Game::alloc_id` で振る。
-pub fn deck_cards(game: &mut Game, card: u32, n: usize) -> Vec<ReserveCard> {
+pub(crate) fn deck_cards(game: &mut Game, card: u32, n: usize) -> Vec<ReserveCard> {
     (0..n).map(|_| deck_card(game, card)).collect()
 }
 
 /// `game` の `seat` のデッキを `cards` に置き換える。IDは `Game::alloc_id` で振る。
-pub fn set_deck(game: &mut Game, seat: Seat, cards: &[u32]) {
+pub(crate) fn set_deck(game: &mut Game, seat: Seat, cards: &[u32]) {
     let deck: Vec<ReserveCard> = cards.iter().map(|&c| deck_card(game, c)).collect();
     player_mut(game, seat).deck = deck.into();
 }
 
 /// 与えたデッキと seed でゲームを作り、両方のマリガンを飛ばし（swap 0）、`Phase::Main(Seat::First)` のゲームを返す。
-pub fn build_game(db: &CardDb, decks: [Vec<CardId>; 2], seed: u64) -> Game {
+pub(crate) fn build_game(db: &CardDb, decks: [Vec<CardId>; 2], seed: u64) -> Game {
     let mut game = Game::new(db, decks, seed).expect("valid decks for build_game");
     game.step(db, Action::Mulligan { swap: 0 })
         .expect("first player mulligan");
@@ -169,7 +169,7 @@ pub fn build_game(db: &CardDb, decks: [Vec<CardId>; 2], seed: u64) -> Game {
 }
 
 /// `Action::EndTurn` を `n` 回行う。
-pub fn end_turns(game: &mut Game, db: &CardDb, n: usize) {
+pub(crate) fn end_turns(game: &mut Game, db: &CardDb, n: usize) {
     for _ in 0..n {
         game.step(db, Action::EndTurn)
             .expect("EndTurn should succeed");
@@ -177,7 +177,7 @@ pub fn end_turns(game: &mut Game, db: &CardDb, n: usize) {
 }
 
 /// 書き換え用に席のプレイヤーを取る。
-pub fn player_mut(game: &mut Game, seat: Seat) -> &mut Player {
+pub(crate) fn player_mut(game: &mut Game, seat: Seat) -> &mut Player {
     &mut game.players[seat.index()]
 }
 
@@ -185,17 +185,17 @@ pub fn player_mut(game: &mut Game, seat: Seat) -> &mut Player {
 const TEST_ID_BASE: u32 = 1 << 31;
 
 /// テストの番号 `n` の個体ID。`Game::alloc_id` が1回の対局の中で振るIDは `1 << 31` に届かないので、エンジンのIDと重ならない。
-pub fn test_id(n: u32) -> InstanceId {
+pub(crate) fn test_id(n: u32) -> InstanceId {
     InstanceId(TEST_ID_BASE + n)
 }
 
 /// テストの番号 `id` の `ReserveCard` を作る。
-pub fn make_hand_card(id: u32, card: u32) -> ReserveCard {
+pub(crate) fn make_hand_card(id: u32, card: u32) -> ReserveCard {
     ReserveCard::new(test_id(id), CardId::new(card))
 }
 
 /// 欄を明示して場の `Unit` を作る。IDはテストの番号を `test_id` に通す。
-pub fn make_unit(
+pub(crate) fn make_unit(
     id: u32,
     card: u32,
     kind: CardKind,
@@ -208,7 +208,7 @@ pub fn make_unit(
 }
 
 /// `Game::alloc_id` が振ったIDの場の `Unit`。
-pub fn make_unit_with_id(
+pub(crate) fn make_unit_with_id(
     id: InstanceId,
     card: u32,
     kind: CardKind,

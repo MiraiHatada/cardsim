@@ -17,9 +17,9 @@ use cardsim_files::deck_display_name;
 use cardsim_kamo::{
     Annotations, CardEntry, DeckFile, Generated, class_name, parse_deck, write_deck,
 };
-use cardsim_loadout::{Environment, Format, FormatWord};
+use cardsim_loadout::{DeckList, Environment, Format, FormatWord};
 use cardsim_record::{AgentRecord, DeckRecord, PlayerRecord};
-use cardsim_store::{DeckId, NewDeck, UserStore};
+use cardsim_store::{DeckId, DeckSave, NewDeck, UserStore};
 
 use crate::cards::Cards;
 
@@ -47,10 +47,7 @@ pub fn import_deck(store: &mut UserStore, source: &Path, cards: &Cards) -> Resul
     let name = deck_display_name(&file, source);
     let deck = file.deck_list();
     let format = file.format().unwrap_or_else(|| latest_format(cards));
-    // 形式の環境は、カードIDテーブルのパッチの範囲でなければならない。
-    check_environment(format.environment, cards.table())
-        .map_err(|error| format!("{}: {error}", source.display()))?;
-    // 同じカードの行が2つあれば1行にまとめる。表の組（`deck_id`・`card_id`）が1行を決める。
+    // 同じカードの行が2つあれば1行にまとめる。表の組（`version_id`・`card_id`）が1行を決める。
     let mut totals: BTreeMap<u32, u32> = BTreeMap::new();
     for entry in &file.deck.cards {
         let total = totals.entry(entry.value.id.raw()).or_default();
@@ -69,10 +66,48 @@ pub fn import_deck(store: &mut UserStore, source: &Path, cards: &Cards) -> Resul
             count,
         })
         .collect();
-    card_definition_ids(&deck, cards.table())
+    check_contents(&deck, format, cards)
         .map_err(|error| format!("{}: deck \"{name}\": {error}", source.display()))?;
+    let mut write = store.write()?;
+    let id = write.insert_deck(&NewDeck {
+        name: &name,
+        class: file.class(),
+        format,
+        cards: &rows,
+    })?;
+    write.commit()?;
+    Ok(id)
+}
+
+/// デッキの中身を版として保存する。
+///
+/// 検査は [`import_deck`] と同じ（印刷IDを断り、環境がカードIDテーブルの範囲にあるかと、形式のとおりかを確かめる）。
+/// 40枚に足りないことだけが問題なら、途中のデッキとして保存する。
+/// クラスは組んだデッキのものを使い、DBのデッキのクラスと違えばエラーにして何も書かない。
+/// 最新の版と形式の語とカードが同じなら、版を作らない。
+/// 検査に落ちたら何も書かない。
+pub fn save_deck(
+    store: &mut UserStore,
+    id: DeckId,
+    deck: &DeckList,
+    format: Format,
+    cards: &Cards,
+) -> Result<DeckSave, String> {
+    check_contents(deck, format, cards).map_err(|error| format!("deck {id}: {error}"))?;
+    let mut write = store.write()?;
+    let saved = write.save_deck(id, deck, format)?;
+    write.commit()?;
+    Ok(saved)
+}
+
+/// デッキの中身の検査。`import_deck` と `save_deck` が同じ検査を通る。
+/// 環境がカードIDテーブルの範囲にあるかを確かめ、印刷IDを断り、形式のとおりに検査する。
+/// 40枚に足りないことだけが問題なら通す。
+fn check_contents(deck: &DeckList, format: Format, cards: &Cards) -> Result<(), String> {
+    check_environment(format.environment, cards.table())?;
+    card_definition_ids(deck, cards.table()).map_err(|error| error.to_string())?;
     if let Err(problems) = check_deck_in(
-        &deck,
+        deck,
         cards.db(),
         cards.table(),
         format,
@@ -83,18 +118,10 @@ pub fn import_deck(store: &mut UserStore, source: &Path, cards: &Cards) -> Resul
                 .iter()
                 .map(|problem| describe_problem(problem, cards.catalog()))
                 .collect();
-            return Err(format!("{}: {}", source.display(), found.join("; ")));
+            return Err(found.join("; "));
         }
     }
-    let mut write = store.write()?;
-    let id = write.insert_deck(&NewDeck {
-        name: &name,
-        class: file.class(),
-        format,
-        cards: &rows,
-    })?;
-    write.commit()?;
-    Ok(id)
+    Ok(())
 }
 
 /// 表から正規形の `.damo` を書き出す。

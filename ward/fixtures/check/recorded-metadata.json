@@ -162,9 +162,9 @@
       "rust_version": null
     },
     {
-      "name": "cardsim-gui",
+      "name": "cardsim-gui-play",
       "version": "0.1.0",
-      "id": "path+file:///C:/w/gui#cardsim-gui@0.1.0",
+      "id": "path+file:///C:/w/gui#cardsim-gui-play@0.1.0",
       "license": null,
       "license_file": null,
       "description": null,
@@ -213,13 +213,13 @@
     "path+file:///C:/w/a#0.1.0",
     "path+file:///C:/w/probe#cardsim-probe@0.1.0",
     "path+file:///C:/w/fetch#cardsim-fetch@0.1.0",
-    "path+file:///C:/w/gui#cardsim-gui@0.1.0"
+    "path+file:///C:/w/gui#cardsim-gui-play@0.1.0"
   ],
   "workspace_default_members": [
     "path+file:///C:/w/a#0.1.0",
     "path+file:///C:/w/probe#cardsim-probe@0.1.0",
     "path+file:///C:/w/fetch#cardsim-fetch@0.1.0",
-    "path+file:///C:/w/gui#cardsim-gui@0.1.0"
+    "path+file:///C:/w/gui#cardsim-gui-play@0.1.0"
   ],
   "resolve": null,
   "target_directory": "C:\\w\\target",

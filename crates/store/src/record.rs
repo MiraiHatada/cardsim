@@ -12,10 +12,11 @@ use cardsim_kamo::{
     parse_guess, parse_record, record_hash, write_guess, write_record,
 };
 use cardsim_loadout::FormatKind;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::deck::{class_from_word, format_kind};
-use crate::open::{UserStore, unix_seconds};
+use crate::deck::{DeckVersionId, class_from_word, format_kind, trimmed_tags};
+use crate::open::{StoreWrite, UserStore, unix_seconds};
+use crate::player::PlayerId;
 
 /// 記録の変わらないID。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,8 +61,48 @@ pub struct RecordSeat {
     pub class: SeatClass,
 }
 
+/// 対戦の種類。原文には無く、DBだけが持つ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchKind {
+    /// ランクマッチ。
+    Ranked,
+    /// ルームマッチ。
+    Room,
+    /// 大会。
+    Tournament,
+    /// コンピュータとの対戦。
+    Cpu,
+    /// 分からない。
+    Unknown,
+}
+
+impl MatchKind {
+    /// 表に書く語。
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Ranked => "ranked",
+            Self::Room => "room",
+            Self::Tournament => "tournament",
+            Self::Cpu => "cpu",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "ranked" => Some(Self::Ranked),
+            "room" => Some(Self::Room),
+            "tournament" => Some(Self::Tournament),
+            "cpu" => Some(Self::Cpu),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
 /// 記録の表の1行の、原文を除いた欄。
-/// 検索の欄はすべて原文から作る。
+/// 原文に書いてある事柄の欄は、すべて原文から作る。
+/// 原文に無い事柄の欄は、DBだけが持つ。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordEntry {
     pub id: RecordId,
@@ -75,6 +116,20 @@ pub struct RecordEntry {
     pub revision: u32,
     /// 先攻・後攻の順。
     pub seats: [RecordSeat; 2],
+    /// 席ごとのプレイヤー（先攻・後攻の順）。当てていなければ `None`。
+    pub player_ids: [Option<PlayerId>; 2],
+    /// 席ごとに結んだデッキの版（先攻・後攻の順）。結んでいなければ `None`。
+    pub deck_version_ids: [Option<DeckVersionId>; 2],
+    /// 対戦の種類。
+    pub match_kind: MatchKind,
+    /// 対戦した時刻（UNIXの秒）。分からなければ `None`。
+    pub played_at: Option<i64>,
+    /// タグ。文字列の昇順。
+    pub tags: Vec<String>,
+    /// メモ。改行を含んでよい。
+    pub memo: String,
+    /// 名前。空なら名前なし。原文には無く、DBだけが持つ。
+    pub name: String,
     pub viewpoint: Viewpoint,
     pub result: ResultValue,
     /// 指し手の数。
@@ -173,33 +228,10 @@ CREATE TABLE guesses (
 const SEARCH_COLUMNS: &str = "id, added_at, updated_at, deleted_at, hash, kind, format, \
      card_set, revision, limits, first_player, first_agent, first_deck_name, first_class, \
      second_player, second_agent, second_deck_name, second_class, viewpoint, result, steps, \
-     turns, from_hash, from_step";
+     turns, from_hash, from_step, first_player_id, second_player_id, first_deck_version_id, \
+     second_deck_version_id, match_kind, played_at, memo, name";
 
 impl UserStore {
-    /// 記録を入れる。
-    /// 原文を読んで正規形に直し、検索の欄を作ってから書く。
-    /// 読めない原文は入れない。
-    pub fn insert_record(&mut self, text: &str) -> Result<RecordId, String> {
-        let (record, canonical) = canonical_record(text)?;
-        let values = SearchValues::of(&record)?;
-        let db = self.path.display().to_string();
-        let transaction = self
-            .connection
-            .transaction()
-            .map_err(|error| format!("{db}: {error}"))?;
-        let id = insert_row(&transaction, &canonical, &values).map_err(|error| {
-            if error.starts_with(&db) {
-                error
-            } else {
-                format!("{db}: {error}")
-            }
-        })?;
-        transaction
-            .commit()
-            .map_err(|error| format!("{db}: {error}"))?;
-        Ok(id)
-    }
-
     /// 1件の記録を読む。無ければ `None`。ごみ箱の中の記録も読める。
     pub fn record(&self, id: RecordId) -> Result<Option<StoredRecord>, String> {
         let db = self.path.display().to_string();
@@ -217,21 +249,68 @@ impl UserStore {
         };
         let text = raw.text.clone();
         let original_text = raw.original_text.clone();
+        let mut entry = raw.entry(&db)?;
+        entry.tags = record_tags(&self.connection, entry.id.raw())
+            .map_err(|error| format!("{db}: {error}"))?;
         Ok(Some(StoredRecord {
-            entry: raw.entry(&db)?,
+            entry,
             text,
             original_text,
         }))
     }
 
-    /// ごみ箱に入っていない記録を、`id` の昇順で返す。原文は読まない。
+    /// ハッシュが `hash` の記録の、原文を除いた欄を返す。無ければ `None`。ごみ箱の中の記録も探す。
+    /// 同じハッシュの記録が複数あれば、仮定のシートの結び方と同じく `id` の小さい方。
+    pub fn record_by_hash(&self, hash: Hash) -> Result<Option<RecordEntry>, String> {
+        let db = self.path.display().to_string();
+        let raw = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT {SEARCH_COLUMNS} FROM records WHERE hash = ?1 ORDER BY id LIMIT 1"
+                ),
+                params![hash.to_string()],
+                RawRecord::read_search,
+            )
+            .optional()
+            .map_err(|error| format!("{db}: {error}"))?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let mut entry = raw.entry(&db)?;
+        entry.tags = record_tags(&self.connection, entry.id.raw())
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(Some(entry))
+    }
+
+    /// ごみ箱の外に、ハッシュが `hash` の記録があるか。あれば、そのうちいちばん小さい `id` を返す。
+    ///
+    /// ごみ箱の中にだけ同じハッシュの記録があるときは `None`。
+    pub fn live_record_by_hash(&self, hash: Hash) -> Result<Option<RecordId>, String> {
+        let db = self.path.display().to_string();
+        self.connection
+            .query_row(
+                "SELECT id FROM records WHERE hash = ?1 AND deleted_at IS NULL ORDER BY id LIMIT 1",
+                params![hash.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|id| id.map(RecordId))
+            .map_err(|error| format!("{db}: {error}"))
+    }
+
+    /// ごみ箱に入っていない記録を、対戦した時刻（無ければ入れた時刻）の新しい順に返す。
+    /// 時刻が同じなら `id` の大きい順。原文は読まない。
     pub fn list_records(&self) -> Result<Vec<RecordEntry>, String> {
-        self.records("deleted_at IS NULL")
+        self.records(
+            "deleted_at IS NULL",
+            "COALESCE(played_at, added_at) DESC, id DESC",
+        )
     }
 
     /// ごみ箱の記録を、`id` の昇順で返す。原文は読まない。
     pub fn trashed_records(&self) -> Result<Vec<RecordEntry>, String> {
-        self.records("deleted_at IS NOT NULL")
+        self.records("deleted_at IS NOT NULL", "id")
     }
 
     /// 記録の原文を書き換える。
@@ -243,8 +322,7 @@ impl UserStore {
         let values = SearchValues::of(&record)?;
         let db = self.path.display().to_string();
         let transaction = self
-            .connection
-            .transaction()
+            .write_transaction()
             .map_err(|error| format!("{db}: {error}"))?;
         let current: Option<(String, Option<String>, String)> = transaction
             .query_row(
@@ -273,6 +351,8 @@ impl UserStore {
                 ));
             }
         }
+        // 結んだデッキの版のクラスと食い違う原文には書き換えない。
+        check_bound_deck_classes(&db, &transaction, id, &values)?;
         let original_text = original_text.unwrap_or(current_text);
         update_row(&transaction, id, &canonical, &original_text, &values)
             .map_err(|error| format!("{db}: {error}"))?;
@@ -324,8 +404,7 @@ impl UserStore {
         let hash = guess.record.value;
         let db = self.path.display().to_string();
         let transaction = self
-            .connection
-            .transaction()
+            .write_transaction()
             .map_err(|error| format!("{db}: {error}"))?;
         let record_id: Option<i64> = transaction
             .query_row(
@@ -384,10 +463,11 @@ impl UserStore {
         Ok(guesses)
     }
 
-    /// `condition` を満たす記録を `id` の昇順で返す。
-    fn records(&self, condition: &str) -> Result<Vec<RecordEntry>, String> {
+    /// `condition` を満たす記録を `order` の順に返す。タグは1回の問い合わせで読む。
+    fn records(&self, condition: &str, order: &str) -> Result<Vec<RecordEntry>, String> {
         let db = self.path.display().to_string();
-        let sql = format!("SELECT {SEARCH_COLUMNS} FROM records WHERE {condition} ORDER BY id");
+        let sql =
+            format!("SELECT {SEARCH_COLUMNS} FROM records WHERE {condition} ORDER BY {order}");
         let mut statement = self
             .connection
             .prepare(&sql)
@@ -400,7 +480,426 @@ impl UserStore {
             let raw = row.map_err(|error| format!("{db}: {error}"))?;
             records.push(raw.entry(&db)?);
         }
+        let mut tags =
+            record_tags_by_record(&self.connection).map_err(|error| format!("{db}: {error}"))?;
+        for record in &mut records {
+            record.tags = tags.remove(&record.id.raw()).unwrap_or_default();
+        }
         Ok(records)
+    }
+}
+
+impl StoreWrite<'_> {
+    /// 記録を入れる。
+    /// 原文を読んで正規形に直し、検索の欄を作ってから書く。
+    /// 読めない原文は入れない。
+    /// 原文に無い欄は書き込まない。同じ取引の中で `set_record_*` で続けて書き込める。
+    pub fn insert_record(&mut self, text: &str) -> Result<RecordId, String> {
+        let result = self.insert_record_row(text);
+        self.finish(result)
+    }
+
+    /// 記録の席のプレイヤーを変える。`None` なら当てるのをやめる。
+    /// 無いプレイヤーは断る。同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_player(
+        &mut self,
+        id: RecordId,
+        seat: Seat,
+        player: Option<PlayerId>,
+    ) -> Result<(), String> {
+        let result = self.set_player_row(id, seat, player);
+        self.finish(result)
+    }
+
+    /// 記録の席のデッキの版を変える。`None` なら結ぶのをやめる。
+    /// 無い版と、原文の席のクラスと食い違う版は断る。
+    /// 同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_deck_version(
+        &mut self,
+        id: RecordId,
+        seat: Seat,
+        version: Option<DeckVersionId>,
+    ) -> Result<(), String> {
+        let result = self.set_deck_version_row(id, seat, version);
+        self.finish(result)
+    }
+
+    /// 記録の対戦の種類を変える。同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_match_kind(&mut self, id: RecordId, kind: MatchKind) -> Result<(), String> {
+        let result = self.set_match_kind_row(id, kind);
+        self.finish(result)
+    }
+
+    /// 記録の対戦の時刻を変える。`None` なら分からない状態に戻す。
+    /// 同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_played_at(
+        &mut self,
+        id: RecordId,
+        played_at: Option<i64>,
+    ) -> Result<(), String> {
+        let result = self.set_played_at_row(id, played_at);
+        self.finish(result)
+    }
+
+    /// 記録のメモを変える。デッキのメモと同じく、前後の空白を落とさず改行もそのまま持つ。
+    /// 同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_memo(&mut self, id: RecordId, memo: &str) -> Result<(), String> {
+        let result = self.set_memo_row(id, memo);
+        self.finish(result)
+    }
+
+    /// 記録の名前を変える。空にすると名前なしに戻る。
+    /// 同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_name(&mut self, id: RecordId, name: &str) -> Result<(), String> {
+        let result = self.set_name_row(id, name);
+        self.finish(result)
+    }
+
+    /// 記録のタグをすべて置き換える。重なったタグは1つにまとめる。デッキのタグと同じ規則。
+    /// 同じ値なら成功にして `updated_at` を変えない。
+    pub fn set_record_tags(&mut self, id: RecordId, tags: &[String]) -> Result<(), String> {
+        let result = self.set_tags_row(id, tags);
+        self.finish(result)
+    }
+
+    fn insert_record_row(&mut self, text: &str) -> Result<RecordId, String> {
+        let db = &self.db;
+        let (record, canonical) = canonical_record(text)?;
+        let values = SearchValues::of(&record)?;
+        insert_row(&self.transaction, &canonical, &values).map_err(|error| {
+            if error.starts_with(db) {
+                error
+            } else {
+                format!("{db}: {error}")
+            }
+        })
+    }
+
+    fn set_player_row(
+        &mut self,
+        id: RecordId,
+        seat: Seat,
+        player: Option<PlayerId>,
+    ) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        let current = match seat {
+            Seat::First => head.first_player_id,
+            Seat::Second => head.second_player_id,
+        };
+        if current == player.map(PlayerId::raw) {
+            return Ok(());
+        }
+        if let Some(player) = player {
+            let found: Option<i64> = self
+                .transaction
+                .query_row(
+                    "SELECT id FROM players WHERE id = ?1",
+                    params![player.raw()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| format!("{db}: {error}"))?;
+            if found.is_none() {
+                return Err(format!("{db}: no player {player}"));
+            }
+        }
+        let column = match seat {
+            Seat::First => "first_player_id",
+            Seat::Second => "second_player_id",
+        };
+        self.transaction
+            .execute(
+                &format!("UPDATE records SET {column} = ?1, updated_at = ?2 WHERE id = ?3"),
+                params![player.map(PlayerId::raw), unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn set_deck_version_row(
+        &mut self,
+        id: RecordId,
+        seat: Seat,
+        version: Option<DeckVersionId>,
+    ) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        let current = match seat {
+            Seat::First => head.first_deck_version_id,
+            Seat::Second => head.second_deck_version_id,
+        };
+        if current == version.map(DeckVersionId::raw) {
+            return Ok(());
+        }
+        if let Some(version) = version {
+            let deck_class = version_class(&self.transaction, db, version)?;
+            let written = seat_class(match seat {
+                Seat::First => head.first_class.as_deref(),
+                Seat::Second => head.second_class.as_deref(),
+            });
+            if let Some(written) = written
+                && written != deck_class
+            {
+                return Err(format!(
+                    "{db}: record {id} has the {} class `{}`, but deck version {version} is `{}`",
+                    seat_word(seat),
+                    class_name(written),
+                    class_name(deck_class)
+                ));
+            }
+        }
+        let column = match seat {
+            Seat::First => "first_deck_version_id",
+            Seat::Second => "second_deck_version_id",
+        };
+        self.transaction
+            .execute(
+                &format!("UPDATE records SET {column} = ?1, updated_at = ?2 WHERE id = ?3"),
+                params![version.map(DeckVersionId::raw), unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn set_match_kind_row(&mut self, id: RecordId, kind: MatchKind) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        let current = MatchKind::from_word(&head.match_kind).ok_or_else(|| {
+            format!(
+                "{db}: record {id} has an unknown match kind `{}`",
+                head.match_kind
+            )
+        })?;
+        if current == kind {
+            return Ok(());
+        }
+        self.transaction
+            .execute(
+                "UPDATE records SET match_kind = ?1, updated_at = ?2 WHERE id = ?3",
+                params![kind.word(), unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn set_played_at_row(&mut self, id: RecordId, played_at: Option<i64>) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        if head.played_at == played_at {
+            return Ok(());
+        }
+        self.transaction
+            .execute(
+                "UPDATE records SET played_at = ?1, updated_at = ?2 WHERE id = ?3",
+                params![played_at, unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn set_memo_row(&mut self, id: RecordId, memo: &str) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        if head.memo == memo {
+            return Ok(());
+        }
+        self.transaction
+            .execute(
+                "UPDATE records SET memo = ?1, updated_at = ?2 WHERE id = ?3",
+                params![memo, unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn set_name_row(&mut self, id: RecordId, name: &str) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        if head.name == name {
+            return Ok(());
+        }
+        self.transaction
+            .execute(
+                "UPDATE records SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![name, unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn set_tags_row(&mut self, id: RecordId, tags: &[String]) -> Result<(), String> {
+        let db = &self.db;
+        let head = record_head(&self.transaction, db, id)?;
+        live_record(db, id, &head)?;
+        let tags = trimmed_tags(tags).map_err(|error| format!("{db}: {error}"))?;
+        let current =
+            record_tags(&self.transaction, id.raw()).map_err(|error| format!("{db}: {error}"))?;
+        if current == tags {
+            return Ok(());
+        }
+        self.transaction
+            .execute(
+                "DELETE FROM record_tags WHERE record_id = ?1",
+                params![id.raw()],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        {
+            let mut insert = self
+                .transaction
+                .prepare("INSERT INTO record_tags (record_id, tag) VALUES (?1, ?2)")
+                .map_err(|error| format!("{db}: {error}"))?;
+            for tag in &tags {
+                insert
+                    .execute(params![id.raw(), tag])
+                    .map_err(|error| format!("{db}: {error}"))?;
+            }
+        }
+        self.transaction
+            .execute(
+                "UPDATE records SET updated_at = ?1 WHERE id = ?2",
+                params![unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+}
+
+/// 書き換える記録の今の欄。
+struct RecordHead {
+    deleted_at: Option<i64>,
+    first_player_id: Option<i64>,
+    second_player_id: Option<i64>,
+    first_deck_version_id: Option<i64>,
+    second_deck_version_id: Option<i64>,
+    first_class: Option<String>,
+    second_class: Option<String>,
+    match_kind: String,
+    played_at: Option<i64>,
+    memo: String,
+    name: String,
+}
+
+/// 記録の今の欄を読む。無ければエラー。
+fn record_head(connection: &Connection, db: &str, id: RecordId) -> Result<RecordHead, String> {
+    connection
+        .query_row(
+            "SELECT deleted_at, first_player_id, second_player_id, first_deck_version_id, \
+             second_deck_version_id, first_class, second_class, match_kind, played_at, memo, name \
+             FROM records WHERE id = ?1",
+            params![id.raw()],
+            |row| {
+                Ok(RecordHead {
+                    deleted_at: row.get(0)?,
+                    first_player_id: row.get(1)?,
+                    second_player_id: row.get(2)?,
+                    first_deck_version_id: row.get(3)?,
+                    second_deck_version_id: row.get(4)?,
+                    first_class: row.get(5)?,
+                    second_class: row.get(6)?,
+                    match_kind: row.get(7)?,
+                    played_at: row.get(8)?,
+                    memo: row.get(9)?,
+                    name: row.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|error| format!("{db}: {error}"))?
+        .ok_or_else(|| format!("{db}: no record {id}"))
+}
+
+/// ごみ箱の記録への書き込みを断る。
+fn live_record(db: &str, id: RecordId, head: &RecordHead) -> Result<(), String> {
+    if head.deleted_at.is_some() {
+        return Err(format!(
+            "{db}: record {id} is in the trash; restore it first"
+        ));
+    }
+    Ok(())
+}
+
+/// 席のクラスの語を `Class` に戻す。`?`・`!` と空は `None`。
+fn seat_class(word: Option<&str>) -> Option<Class> {
+    word.and_then(class_from_word)
+}
+
+/// 席の語。
+fn seat_word(seat: Seat) -> &'static str {
+    match seat {
+        Seat::First => "first",
+        Seat::Second => "second",
+    }
+}
+
+/// 結んだデッキの版が属するデッキのクラス。無い版と知らない語はエラー。
+fn version_class(
+    connection: &Connection,
+    db: &str,
+    version: DeckVersionId,
+) -> Result<Class, String> {
+    let class: Option<String> = connection
+        .query_row(
+            "SELECT d.class FROM deck_versions v JOIN decks d ON d.id = v.deck_id \
+             WHERE v.id = ?1",
+            params![version.raw()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("{db}: {error}"))?;
+    let Some(class) = class else {
+        return Err(format!("{db}: no deck version {version}"));
+    };
+    class_from_word(&class)
+        .ok_or_else(|| format!("{db}: deck version {version} has an unknown class `{class}`"))
+}
+
+/// 書き換えた原文の席のクラスが、結んであるデッキのクラスと食い違えば断る。
+/// 席のクラスが `?`・`!` なら結んだままでよい。
+fn check_bound_deck_classes(
+    db: &str,
+    connection: &Connection,
+    id: RecordId,
+    values: &SearchValues,
+) -> Result<(), String> {
+    let bound: (Option<i64>, Option<i64>) = connection
+        .query_row(
+            "SELECT first_deck_version_id, second_deck_version_id FROM records WHERE id = ?1",
+            params![id.raw()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| format!("{db}: {error}"))?;
+    for (seat, version) in [(Seat::First, bound.0), (Seat::Second, bound.1)] {
+        let Some(version) = version else {
+            continue;
+        };
+        let deck_class = version_class(connection, db, DeckVersionId::new(version))?;
+        let Some(written) = seat_class_of(values.seats[seat.index()].class) else {
+            continue;
+        };
+        if written != deck_class {
+            return Err(format!(
+                "{db}: record {id} has the {} class `{}`, but deck version {version} is `{}`",
+                seat_word(seat),
+                class_name(written),
+                class_name(deck_class)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 検索の欄の席のクラスが具体的なら、そのクラス。
+fn seat_class_of(class: SeatClass) -> Option<Class> {
+    match class {
+        SeatClass::Class(class) => Some(class),
+        SeatClass::Hidden | SeatClass::Unread => None,
     }
 }
 
@@ -1135,6 +1634,14 @@ struct RawRecord {
     turns: i64,
     from_hash: Option<String>,
     from_step: Option<i64>,
+    first_player_id: Option<i64>,
+    second_player_id: Option<i64>,
+    first_deck_version_id: Option<i64>,
+    second_deck_version_id: Option<i64>,
+    match_kind: String,
+    played_at: Option<i64>,
+    memo: String,
+    name: String,
     text: String,
     original_text: Option<String>,
 }
@@ -1150,8 +1657,8 @@ impl RawRecord {
     /// `SEARCH_COLUMNS` と、それに続く `text`・`original_text` を読む。
     fn read_full(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         let mut record = Self::read(row)?;
-        record.text = row.get(24)?;
-        record.original_text = row.get(25)?;
+        record.text = row.get(32)?;
+        record.original_text = row.get(33)?;
         Ok(record)
     }
 
@@ -1181,6 +1688,14 @@ impl RawRecord {
             turns: row.get(21)?,
             from_hash: row.get(22)?,
             from_step: row.get(23)?,
+            first_player_id: row.get(24)?,
+            second_player_id: row.get(25)?,
+            first_deck_version_id: row.get(26)?,
+            second_deck_version_id: row.get(27)?,
+            match_kind: row.get(28)?,
+            played_at: row.get(29)?,
+            memo: row.get(30)?,
+            name: row.get(31)?,
             text: String::new(),
             original_text: None,
         })
@@ -1216,6 +1731,8 @@ impl RawRecord {
             .map_err(|_| format!("{db}: record {} has steps {}", self.id, self.steps))?;
         let turns = u32::try_from(self.turns)
             .map_err(|_| format!("{db}: record {} has turns {}", self.id, self.turns))?;
+        let match_kind = MatchKind::from_word(&self.match_kind)
+            .ok_or_else(|| error("match kind", &self.match_kind))?;
         let from = match (self.from_hash.as_deref(), self.from_step) {
             (Some(hash), Some(step)) => {
                 let record = parse_hash(hash).ok_or_else(|| error("from hash", hash))?;
@@ -1252,6 +1769,19 @@ impl RawRecord {
                     class: class(self.second_class.as_deref())?,
                 },
             ],
+            player_ids: [
+                self.first_player_id.map(PlayerId::new),
+                self.second_player_id.map(PlayerId::new),
+            ],
+            deck_version_ids: [
+                self.first_deck_version_id.map(DeckVersionId::new),
+                self.second_deck_version_id.map(DeckVersionId::new),
+            ],
+            match_kind,
+            played_at: self.played_at,
+            tags: Vec::new(),
+            memo: self.memo,
+            name: self.name,
             viewpoint: viewpoint_from_word(&self.viewpoint)
                 .ok_or_else(|| error("viewpoint", &self.viewpoint))?,
             result: result_from_word(&self.result).ok_or_else(|| error("result", &self.result))?,
@@ -1317,4 +1847,37 @@ fn result_from_word(word: &str) -> Option<ResultValue> {
         "unknown" => Some(ResultValue::Unknown),
         _ => None,
     }
+}
+
+/// 記録のタグ。文字列の昇順。
+fn record_tags(connection: &Connection, record: i64) -> Result<Vec<String>, String> {
+    let mut statement = connection
+        .prepare("SELECT tag FROM record_tags WHERE record_id = ?1 ORDER BY tag")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(params![record], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    let mut tags = Vec::new();
+    for tag in rows {
+        tags.push(tag.map_err(|error| error.to_string())?);
+    }
+    Ok(tags)
+}
+
+/// 表にあるタグを、記録のIDごとにまとめて読む。記録ごとに問い合わせない。
+fn record_tags_by_record(connection: &Connection) -> Result<BTreeMap<i64, Vec<String>>, String> {
+    let mut statement = connection
+        .prepare("SELECT record_id, tag FROM record_tags ORDER BY record_id, tag")
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut tags: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        let (record, tag) = row.map_err(|error| error.to_string())?;
+        tags.entry(record).or_default().push(tag);
+    }
+    Ok(tags)
 }

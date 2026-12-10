@@ -2,37 +2,105 @@
 //!
 //! 一覧はDBの `records` の行から作り、原文は読まない。
 //! 取り込みは `.kamo` の原文をDBに入れ、書き出しはDBの原文をそのまま書く。
-//! 並びは `id` の昇順（記録は書いた時刻を原文に持たない）。
+//! 一覧は、対戦した時刻（無ければ入れた時刻）の新しい順に並べる。
 
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use cardsim_kamo::{ResultValue, SeatClass, class_name};
-use cardsim_store::{GuessId, RecordEntry, RecordId, UserStore};
+use cardsim_kamo::{ResultValue, SeatClass, parse_record, record_hash};
+use cardsim_store::{
+    GuessId, LocalTime, MatchKind, Player, PlayerId, RecordEntry, RecordId, UserStore,
+};
+
+use crate::{AgentKind, Cards, Class, Environment, Match, Seat};
 
 /// 一覧に表示する対局記録の要約。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordSummary {
     pub id: RecordId,
+    /// 対局の環境の弾。
+    pub card_set: u32,
+    /// 対局の環境のリビジョン。
+    pub revision: u32,
+    /// 対戦の種類。
+    pub match_kind: MatchKind,
+    /// 対戦した時刻。分からなければ `None`。
+    pub played_at: Option<LocalTime>,
+    /// DBに入れた時刻。
+    pub added_at: LocalTime,
+    /// プレイヤーが「自分」の席がちょうど1つなら、その席。
+    pub self_seat: Option<Seat>,
     /// 先攻・後攻の順に並べたプレイヤーの情報。
     pub players: [RecordPlayer; 2],
-    /// 対局の終わり方（`unfinished` を含む）。
-    pub result: ResultValue,
+    /// 一覧と詳細に出す勝敗。
+    pub outcome: RecordOutcome,
     /// 記録にある指し手の数。
     pub steps: usize,
     /// 記録にある `turn` の行の数（両者の通算）。ターンが始まっていなければ0。
     pub turns: u32,
+    /// タグ。文字列の昇順。
+    pub tags: Vec<String>,
+    /// メモ。改行を含んでよい。
+    pub memo: String,
+    /// 分岐した記録か。
+    pub branch: bool,
 }
 
-/// プレイヤーのデッキ情報と操作担当の種別。
+impl RecordSummary {
+    /// 自分が勝ったか。自分の席が決まらないか、勝敗が付いていなければ `None`。
+    pub fn self_won(&self) -> Option<bool> {
+        let winner = match self.outcome {
+            RecordOutcome::FirstWins => Seat::First,
+            RecordOutcome::SecondWins => Seat::Second,
+            RecordOutcome::Draw | RecordOutcome::Unfinished | RecordOutcome::Unknown => {
+                return None;
+            }
+        };
+        self.self_seat.map(|seat| seat == winner)
+    }
+
+    /// 記録の環境。DBの値が環境の範囲の外なら `None`。
+    pub fn environment(&self) -> Option<Environment> {
+        Environment::try_new(
+            u8::try_from(self.card_set).ok()?,
+            u8::try_from(self.revision).ok()?,
+        )
+    }
+}
+
+/// プレイヤーのデッキ情報・名前と操作担当の種別。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordPlayer {
     /// 利用者が付けたデッキ名（カード名ではない）。
     pub deck_name: Option<String>,
-    /// 席のリーダーのクラスの語（`sword` など）。`?`・`!` の席は `None`。
-    pub deck_class: Option<String>,
+    /// 席のリーダーのクラス。`?`・`!` の席は `None`。
+    pub deck_class: Option<Class>,
+    /// 一覧に出す名前。
+    pub name: PlayerName,
     /// 操作担当の種別。`human`・`random`・`mcts` など。
     pub agent: String,
+}
+
+/// 席のプレイヤーの名前。上のものほど先に選ぶ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerName {
+    /// 「自分」を当てた席。付けた名前があっても、自分だと分かる方を出す。
+    Own,
+    /// 当てたプレイヤーの名前。当てていなければ、原文の `player`。
+    Named(String),
+    /// 名前の無い、コンピュータの席。
+    Computer,
+    Unknown,
+}
+/// 一覧と詳細に出す勝敗。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordOutcome {
+    FirstWins,
+    SecondWins,
+    Draw,
+    Unfinished,
+    Unknown,
 }
 
 /// DBから読んだ対局記録の要約と、読めなかった理由。
@@ -44,13 +112,13 @@ pub struct RecordLibrary {
 }
 
 impl RecordLibrary {
-    /// DBのごみ箱に入っていない記録を `id` の昇順に読む。
+    /// 利用者のDBのごみ箱に入っていない記録を、対戦した時刻の新しい順に読む。
     ///
     /// 対局の再生は行わない。
     pub fn open(store: &UserStore) -> Self {
-        match store.list_records() {
-            Ok(entries) => Self {
-                records: entries.into_iter().map(summary).collect(),
+        match entries(store) {
+            Ok(records) => Self {
+                records,
                 error: None,
             },
             Err(error) => Self {
@@ -59,24 +127,137 @@ impl RecordLibrary {
             },
         }
     }
+
+    /// 利用者のDBのパスから一覧を読む。
+    ///
+    /// DBのファイルが無ければ、作らずに空の一覧を返す。
+    pub fn read(db: &Path) -> Self {
+        if !db.is_file() {
+            return Self::default();
+        }
+        match UserStore::open(db) {
+            Ok(store) => Self::open(&store),
+            Err(error) => Self {
+                records: Vec::new(),
+                error: Some(error),
+            },
+        }
+    }
 }
 
-/// 表の1行から一覧の要約を作る。
-fn summary(entry: RecordEntry) -> RecordSummary {
-    RecordSummary {
+/// 表の行から一覧の要約を作る。
+fn entries(store: &UserStore) -> Result<Vec<RecordSummary>, String> {
+    let records = store.list_records()?;
+    let players = store.players()?;
+    records
+        .into_iter()
+        .map(|entry| summary(store, entry, &players))
+        .collect()
+}
+
+fn summary(
+    store: &UserStore,
+    entry: RecordEntry,
+    players: &[Player],
+) -> Result<RecordSummary, String> {
+    let name = |index: usize| {
+        let seat = &entry.seats[index];
+        let id = entry.player_ids[index];
+        if id == Some(PlayerId::SELF) {
+            return PlayerName::Own;
+        }
+        let bound = players
+            .iter()
+            .find(|player| Some(player.id) == id)
+            .and_then(|player| player.name.clone());
+        match bound.unwrap_or_else(|| seat.player.clone()) {
+            name if !name.trim().is_empty() => PlayerName::Named(name),
+            _ if matches!(seat.agent.as_str(), "human" | "unknown") => PlayerName::Unknown,
+            _ => PlayerName::Computer,
+        }
+    };
+    let self_seat = match entry.player_ids {
+        [Some(first), Some(second)] if first == PlayerId::SELF && second == PlayerId::SELF => None,
+        [Some(first), _] if first == PlayerId::SELF => Some(Seat::First),
+        [_, Some(second)] if second == PlayerId::SELF => Some(Seat::Second),
+        _ => None,
+    };
+    let class = |index: usize| match entry.seats[index].class {
+        SeatClass::Class(class) => Some(class),
+        SeatClass::Hidden | SeatClass::Unread => None,
+    };
+    Ok(RecordSummary {
         id: entry.id,
-        players: entry.seats.map(|seat| RecordPlayer {
-            deck_name: seat.deck_name,
-            deck_class: match seat.class {
-                SeatClass::Class(class) => Some(class_name(class).to_string()),
-                SeatClass::Hidden | SeatClass::Unread => None,
+        card_set: entry.card_set,
+        revision: entry.revision,
+        match_kind: entry.match_kind,
+        played_at: entry
+            .played_at
+            .map(|seconds| store.local_time(seconds))
+            .transpose()?,
+        added_at: store.local_time(entry.added_at)?,
+        self_seat,
+        players: [
+            RecordPlayer {
+                deck_name: entry.seats[0].deck_name.clone(),
+                deck_class: class(0),
+                name: name(0),
+                agent: entry.seats[0].agent.clone(),
             },
-            agent: seat.agent,
-        }),
-        result: entry.result,
+            RecordPlayer {
+                deck_name: entry.seats[1].deck_name.clone(),
+                deck_class: class(1),
+                name: name(1),
+                agent: entry.seats[1].agent.clone(),
+            },
+        ],
+        outcome: outcome(entry.result),
         steps: usize::try_from(entry.steps).unwrap_or(usize::MAX),
         turns: entry.turns,
+        tags: entry.tags,
+        memo: entry.memo,
+        branch: entry.from.is_some(),
+    })
+}
+
+/// 記録の結果を、表示する勝敗に写す。
+fn outcome(result: ResultValue) -> RecordOutcome {
+    match result {
+        ResultValue::FirstWins => RecordOutcome::FirstWins,
+        ResultValue::SecondWins => RecordOutcome::SecondWins,
+        ResultValue::Draw => RecordOutcome::Draw,
+        ResultValue::Unfinished => RecordOutcome::Unfinished,
+        ResultValue::Unknown => RecordOutcome::Unknown,
     }
+}
+/// 利用者のDBの記録を、見るだけの対局として先頭の盤面から開く。
+/// 返す名前は、このときDBにある記録の名前。空の名前は `None`。
+///
+/// カードデータを記録の環境に合わせて選び直してから `Match` を開く。
+/// 見るだけの対局ではCPUが動かないので、CPUの種類と seed には固定の値を渡す。
+pub fn open_record(
+    cards: &Cards,
+    db: &Path,
+    id: RecordId,
+) -> Result<(Match, Option<String>), String> {
+    if !db.is_file() {
+        return Err(format!("{}: no user store", db.display()));
+    }
+    let store = UserStore::open(db)?;
+    let stored = store
+        .record(id)?
+        .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
+    let name = (!stored.entry.name.is_empty()).then(|| stored.entry.name.clone());
+    let opened = cards.clone().for_record_text(&stored.text)?;
+    let game = Match::open(
+        Arc::new(opened.cards),
+        &opened.record,
+        &format!("record {id}"),
+        0,
+        AgentKind::Greedy,
+        0,
+    )?;
+    Ok((game.with_record(id), name))
 }
 
 /// `.kamo` を取り込んだ結果。
@@ -86,12 +267,54 @@ pub enum Imported {
     Record(RecordId),
     /// 仮定のシートを取り込み、この記録に結んだ。
     Guess { guess: GuessId, record: RecordId },
+    /// ごみ箱の外に同じハッシュの記録がもうあり、取り込まなかった。
+    Existing(RecordId),
+}
+
+/// 取り込めなかった `.kamo` と、その理由。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportFailure {
+    /// 取り込もうとしたファイル。
+    pub path: PathBuf,
+    /// 取り込めなかった理由。
+    pub error: String,
+}
+
+/// いくつもの `.kamo` を取り込んだ結果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    /// 入れた記録の数。
+    pub records: usize,
+    /// 入れた仮定のシートの数。
+    pub guesses: usize,
+    /// もうあった記録の数。
+    pub existing: usize,
+    /// 取り込めなかったファイルと理由。
+    pub failures: Vec<ImportFailure>,
+}
+
+/// `paths` の `.kamo` を順に取り込む。1つが失敗しても残りを続ける。
+pub fn import_kamo_files(store: &mut UserStore, paths: &[PathBuf]) -> ImportReport {
+    let mut report = ImportReport::default();
+    for path in paths {
+        match import_kamo(store, path) {
+            Ok(Imported::Record(_)) => report.records += 1,
+            Ok(Imported::Guess { .. }) => report.guesses += 1,
+            Ok(Imported::Existing(_)) => report.existing += 1,
+            Err(error) => report.failures.push(ImportFailure {
+                path: path.clone(),
+                error,
+            }),
+        }
+    }
+    report
 }
 
 /// `path` の `.kamo` をDBに入れる。
 /// 見出しが `record` なら記録、`guess` なら仮定のシートとして取り込む [kamo:guess]。
 /// 原文はDBが正規形に直して書く。
 /// 仮定のシートは結ぶ記録が無ければ入らない。
+/// ごみ箱の外に同じハッシュの記録があれば、入れずにその記録を返す [kamo:hash]。
 pub fn import_kamo(store: &mut UserStore, source: &Path) -> Result<Imported, String> {
     if !source.is_file() {
         return Err(format!("{}: not a file", source.display()));
@@ -105,7 +328,19 @@ pub fn import_kamo(store: &mut UserStore, source: &Path) -> Result<Imported, Str
     let text = std::fs::read_to_string(source)
         .map_err(|error| format!("{}: {error}", source.display()))?;
     let imported = match kamo_kind(&text) {
-        KamoKind::Record => store.insert_record(&text).map(Imported::Record),
+        KamoKind::Record => {
+            let record = parse_record(&text).map_err(|error| error.to_string())?;
+            let hash = record_hash(&record);
+            match store.live_record_by_hash(hash)? {
+                Some(id) => Ok(Imported::Existing(id)),
+                None => {
+                    let mut write = store.write()?;
+                    let id = write.insert_record(&text)?;
+                    write.commit()?;
+                    Ok(Imported::Record(id))
+                }
+            }
+        }
         KamoKind::Guess => store
             .insert_guess(&text)
             .map(|(guess, record)| Imported::Guess { guess, record }),

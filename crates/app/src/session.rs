@@ -3,7 +3,7 @@
 //! `Session` は行動と実行後の盤面を履歴に保存する。
 //! `Agent` が候補を記録した場合は探索結果も保存する。
 //! 対局の見出し・表示中の履歴の位置・記録の読み書きに関する通知（[Notice]）も管理する。
-//! GUIからの対局の操作は `Session` を通す。
+//! 画面からの対局の操作は [`Match`](crate::Match) を通す。
 //!
 //! 未確定のエクストラPPの有効化を解除する操作はゲームの行動ではない [rule:extra-pp.disarm]。
 //! 履歴には行動を持たない手として保存する。
@@ -11,6 +11,7 @@
 //! 間の行動を有効化前から再生して解除後と同じ盤面になる場合だけ記録できる。
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cardsim_core::state::OPENING_HAND;
 use cardsim_core::{Action, CardDb, CardId, Game, Moment, Phase, Seat, SetupError};
@@ -20,12 +21,12 @@ use cardsim_record::{
     AgentRecord, BodyLine, DeckRecord, PlayerRecord, Recorder, RecorderError, Replay, SeatInput,
     Stop, actions, move_count, move_values, note, refresh_annotations, replay,
 };
-use cardsim_store::{RecordId, UserStore};
+use cardsim_store::{DeckVersionId, MatchKind, PlayerId, RecordId, UserStore};
 
 use crate::board::Visibility;
 use crate::cards::Cards;
 use crate::notice::{Notice, RecordProblem};
-use crate::opponent::{AgentMove, AgentTurn};
+use crate::opponent::AgentTurn;
 
 /// 対局の開始条件と記録の見出しに使う情報。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +39,9 @@ pub struct GameSetup {
     pub decks: [Vec<CardId>; 2],
     /// 先攻・後攻の順に並べたプレイヤー情報。
     pub players: [PlayerRecord; 2],
+    /// 先攻・後攻の順に並べた、対局に使うデッキの版。結んでいなければ `None`。
+    /// [`GameSetup::new`] は空で作る。
+    pub deck_versions: [Option<DeckVersionId>; 2],
 }
 
 impl GameSetup {
@@ -51,7 +55,15 @@ impl GameSetup {
             seed: Some(seed),
             decks,
             players,
+            deck_versions: [None; 2],
         }
+    }
+
+    /// 席ごとに、対局に使うデッキの版を結ぶ。
+    #[must_use]
+    pub fn with_deck_versions(mut self, versions: [Option<DeckVersionId>; 2]) -> Self {
+        self.deck_versions = versions;
+        self
     }
 }
 
@@ -179,7 +191,12 @@ pub struct Resume {
 pub struct Session {
     steps: Vec<Step>,
     current: usize,
+    /// 履歴の版。手を足す・戻した所から先を消す・乱数を作り直す・記録を開く・記録から再開するたびに増える。
+    /// 表示位置を動かすだけでは増えない。
+    version: u64,
     setup: Option<GameSetup>,
+    /// 対局を始めた時刻（UNIXの秒）。記録の途中から再開した対局は、再開した時刻。
+    started_at: i64,
     /// 記録から再開した対局の由来（`from` の行）。画面の中で戻しただけなら `None`。
     origin: Option<OriginRecord>,
     notice: Option<Notice>,
@@ -221,7 +238,9 @@ impl Session {
                 moments: Vec::new(),
             }],
             current: 0,
+            version: 0,
             setup: Some(setup),
+            started_at: now_seconds(),
             origin: None,
             notice: None,
             mulligan_swaps: [false; OPENING_HAND],
@@ -246,6 +265,13 @@ impl Session {
     /// 対局の履歴が空か。
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
+    }
+
+    /// 履歴の版。手を足す・戻した所から先を消す・乱数を作り直す・記録を開く・記録から再開するたびに増える。
+    /// 表示位置を動かすだけでは増えない。
+    /// 考え始めたときの版と比べ、古い手を捨てる。
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// 画面の盤面。
@@ -380,6 +406,7 @@ impl Session {
         // 記録から開いた直後は、値を与えて流した盤面のままなので、続きを指す前に乱数を作り直す。
         self.steps[self.current].next_seed = Some(seed);
         self.needs_seed = false;
+        self.version += 1;
         if !after_record {
             self.notice = Some(Notice::Reseeded { step: self.current });
         }
@@ -431,7 +458,7 @@ impl Session {
 
     /// CPUが行動を選ぶために最新の盤面を複製する。
     /// セッションが空の場合、人間の手番、終局後、対局を進められない場合は `None`。
-    pub fn agent_turn(&self) -> Option<AgentTurn> {
+    pub(crate) fn agent_turn(&self) -> Option<AgentTurn> {
         if !self.can_advance() || self.is_empty() {
             return None;
         }
@@ -442,17 +469,23 @@ impl Session {
         }
         Some(AgentTurn {
             game,
-            base: self.steps.len(),
+            version: self.version,
         })
     }
 
-    /// [`Opponent::think`](crate::Opponent::think) が選んだ手を履歴の末尾に適用する。
-    /// 計算開始時と履歴の長さが異なる場合、対局を進められない場合、終局後、合法でない手の場合は `false`。
-    pub fn apply_agent_move(&mut self, cards: &Cards, agent_move: AgentMove) -> bool {
-        if agent_move.base != self.steps.len() || !self.can_advance() || self.is_over() {
+    /// 履歴の版が `version` のときに選んだ手を、履歴の末尾に適用する。
+    /// 版が変わった場合、対局を進められない場合、終局後、合法でない手の場合は手を捨てて `false`。
+    pub(crate) fn apply_agent_move(
+        &mut self,
+        cards: &Cards,
+        version: u64,
+        action: Action,
+        thought: Option<ThinkRecord>,
+    ) -> bool {
+        if version != self.version || !self.can_advance() || self.is_over() {
             return false;
         }
-        self.push_action(cards, agent_move.action, agent_move.thought)
+        self.push_action(cards, action, thought)
     }
 
     fn push_action(&mut self, cards: &Cards, action: Action, thought: Option<ThinkRecord>) -> bool {
@@ -536,6 +569,7 @@ impl Session {
         self.mulligan_swaps = [false; OPENING_HAND];
         self.read_only = true;
         self.needs_seed = false;
+        self.version += 1;
         self.setup = Some(setup_from_record(record));
         self.origin = None;
         self.notice = Some(Notice::RecordOpened {
@@ -675,7 +709,10 @@ impl Session {
         self.read_only = false;
         // 記録から開いた盤面は値を与えて流したものなので、続きを指す前に新しい乱数が要る。
         self.needs_seed = true;
+        self.version += 1;
         self.setup = Some(setup);
+        // 記録の途中から始めた対局の時刻は、再開したとき。
+        self.started_at = now_seconds();
         self.origin = Some(OriginRecord {
             record: cardsim_kamo::record_hash(record),
             step,
@@ -866,22 +903,87 @@ impl Session {
 
     /// 対局を利用者のDBに保存し、記録のIDを返す。
     /// 保存したことを通知に設定する。
+    ///
+    /// 記録の行と、原文に無い欄は同じ取引で書く。`name` が `None` なら名前は空になる。
+    /// 途中で落ちたら記録も残らない。
+    /// 人間の席がちょうど1つなら、その席のプレイヤーを「自分」に、対戦の種類を `cpu` にする。
+    /// 開いた記録を見るだけの対局は、自分の対局ではないので断る。
     pub fn save_record(
         &mut self,
         cards: &Cards,
         store: &mut UserStore,
+        name: Option<&str>,
     ) -> Result<RecordId, String> {
+        if self.read_only {
+            return Err("an opened record is only shown and cannot be saved".to_string());
+        }
         let record = self.to_record(cards).map_err(|error| error.to_string())?;
-        let id = store.insert_record(&write_record(&record))?;
+        let versions = self.record_deck_versions(store)?;
+        let humans = self.human_seats();
+        let started_at = self.started_at;
+        let mut write = store.write()?;
+        let id = write.insert_record(&write_record(&record))?;
+        write.set_record_name(id, name.unwrap_or(""))?;
+        if let Some(seat) = single_human(humans) {
+            write.set_record_player(id, seat, Some(PlayerId::SELF))?;
+            write.set_record_match_kind(id, MatchKind::Cpu)?;
+        }
+        for seat in [Seat::First, Seat::Second] {
+            if let Some(version) = versions[seat.index()] {
+                write.set_record_deck_version(id, seat, Some(version))?;
+            }
+        }
+        write.set_record_played_at(id, Some(started_at))?;
+        write.commit()?;
         self.notice = Some(Notice::RecordSaved { id });
         Ok(id)
+    }
+
+    /// この対局の席ごとのデッキの版。
+    /// 記録の途中から始めた対局は、元の記録（`from` のハッシュ）の席の版を写す。
+    fn record_deck_versions(
+        &self,
+        store: &UserStore,
+    ) -> Result<[Option<DeckVersionId>; 2], String> {
+        let mut versions = self
+            .setup
+            .as_ref()
+            .map_or([None; 2], |setup| setup.deck_versions);
+        if let Some(origin) = &self.origin
+            && let Some(source) = store.record_by_hash(origin.record)?
+        {
+            for seat in [Seat::First, Seat::Second] {
+                let index = seat.index();
+                versions[index] = source.deck_version_ids[index].or(versions[index]);
+            }
+        }
+        Ok(versions)
     }
 
     fn push(&mut self, step: Step) {
         self.steps.push(step);
         self.current = self.steps.len() - 1;
         self.mulligan_swaps = [false; OPENING_HAND];
+        self.version += 1;
     }
+}
+
+/// 人間の席がちょうど1つなら、その席。
+fn single_human(humans: [bool; 2]) -> Option<Seat> {
+    match humans {
+        [true, false] => Some(Seat::First),
+        [false, true] => Some(Seat::Second),
+        _ => None,
+    }
+}
+
+/// 今の時刻（UNIXの秒）。時刻は shell のこの crate が持つ。
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// 再生できた記録の席の山札。再生が席のクラスを確かめている。
@@ -904,6 +1006,7 @@ fn setup_from_record(record: &Record) -> GameSetup {
             player_from_record(record, Seat::First),
             player_from_record(record, Seat::Second),
         ],
+        deck_versions: [None; 2],
     }
 }
 
@@ -1212,6 +1315,24 @@ mod tests {
             }
         }
         panic!("no board where the extra PP can be armed");
+    }
+
+    /// 記録に残す時刻は、保存したときではなく対局を始めたとき。
+    #[test]
+    fn a_saved_record_keeps_the_time_the_game_started() {
+        let root = std::env::temp_dir().join(format!("cardsim-started-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (cards, mut session) = started(7);
+        assert!(session.apply(&cards, Action::Mulligan { swap: 0 }));
+        session.started_at = 1_700_000_000;
+        let mut store = UserStore::open(&root.join("cardsim.db")).expect("the store opens");
+        let id = session
+            .save_record(&cards, &mut store, None)
+            .expect("the record is saved");
+        let stored = store.record(id).expect("the record reads").expect("stored");
+        assert_eq!(stored.entry.played_at, Some(1_700_000_000));
+        drop(store);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

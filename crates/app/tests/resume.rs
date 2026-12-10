@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use cardsim_app::{
-    Cards, DeckFile, GameSetup, HandView, Notice, PlayerRecord, RecordProblem, Resume, Session,
-    Visibility,
+    AgentKind, Cards, DeckFile, GameSetup, HandView, Match, Notice, PlayerRecord, RecordProblem,
+    Resume, Session, Visibility,
 };
 use cardsim_core::{Action, CardId, Phase, Seat};
 use cardsim_eumenides::GreedyAgent;
@@ -845,35 +845,40 @@ fn continuing_at_the_last_board_needs_a_new_seed() {
 
 #[test]
 fn the_new_seed_changes_the_random_state_of_the_continuation() {
-    let cards = common::test_cards();
+    let cards = std::sync::Arc::new(common::test_cards());
     let (record, step) = played(&cards);
-    let mut first = Session::default();
-    first
-        .resume_from(
-            &cards,
-            &record,
-            &resume(step, Some([false, false]), "random"),
-        )
-        .expect("the record resumes");
-    assert!(first.resume(1));
-    let mut second = Session::default();
-    second
-        .resume_from(
-            &cards,
-            &record,
-            &resume(step, Some([false, false]), "random"),
-        )
-        .expect("the record resumes");
-    assert!(second.resume(2));
-    assert_eq!(first.game().state_hash(), second.game().state_hash());
+    let mut first = Match::resume_record(
+        cards.clone(),
+        &record,
+        "games.kamo",
+        Some(step),
+        Some([false, false]),
+        AgentKind::Random,
+        1,
+    )
+    .expect("the record resumes");
+    let mut second = Match::resume_record(
+        cards,
+        &record,
+        "games.kamo",
+        Some(step),
+        Some([false, false]),
+        AgentKind::Random,
+        2,
+    )
+    .expect("the record resumes");
+    assert_eq!(
+        first.session().game().state_hash(),
+        second.session().game().state_hash()
+    );
     assert_ne!(
         first
-            .agent_turn()
+            .start_agent()
             .expect("the agent's board")
             .game()
             .state_hash_with_internals(),
         second
-            .agent_turn()
+            .start_agent()
             .expect("the agent's board")
             .game()
             .state_hash_with_internals(),
