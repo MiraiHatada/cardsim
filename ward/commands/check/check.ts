@@ -41,7 +41,7 @@ import {
 } from "./changed.ts";
 import { type CheckKind, type Item, type WardTask, checkItems } from "./items.ts";
 import { type Row, formatSeconds, tableLines } from "./table.ts";
-import { type Flaky, failedListRange, slowestListStart } from "./libtest.ts";
+import { type Flaky, failedListRange, failureSections, slowestListStart } from "./libtest.ts";
 import { type Heavy, buildTests, mergeHeavy, runTests } from "./runner.ts";
 
 /** `--quick` が飛ばす項目。 */
@@ -369,27 +369,27 @@ export function skippedLines(rows: readonly Row[]): readonly string[] {
   return ["!! skipped:", ...skipped.map((row) => `  ${row.name} (${row.reason})`)];
 }
 
-/** 失敗した項目について出す行。 */
+/**
+ * 失敗した項目について出す行：libtest の落ちたテストの区画、`test` の落ちたプログラムの一覧、最後の `count` 行。
+ *
+ * ログは標準出力の後に標準エラーが続くので、ビルドの行が長いと、落ちたテストの名前は最後の `count` 行に入らない。
+ * 区画の間の出力は出さず、重なった行は1度だけ出す。
+ */
 export function failureTail(
   lines: readonly string[],
   count: number,
   name: string,
 ): readonly string[] {
   const end = name === "test" ? (slowestListStart(lines) ?? lines.length) : lines.length;
-  const tailStart = Math.max(0, end - count);
-  if (name !== "test") {
-    return lines.slice(tailStart, end);
+  const ranges = [...failureSections(lines)];
+  const list = name === "test" ? failedListRange(lines) : undefined;
+  if (list !== undefined) {
+    ranges.push(list);
   }
-  const list = failedListRange(lines);
-  if (list === undefined || list.end > end) {
-    return lines.slice(tailStart, end);
-  }
-  if (list.end <= tailStart) {
-    // 一覧と末尾の30行が離れている。間の出力は出さない。
-    return [...lines.slice(list.start, list.end), ...lines.slice(tailStart, end)];
-  }
-  // 一覧が末尾の30行に重なる。重なった行は1度だけ。
-  return lines.slice(Math.min(list.start, tailStart), end);
+  ranges.push({ start: Math.max(0, end - count), end });
+  return lines.filter(
+    (_, index) => index < end && ranges.some((range) => range.start <= index && index < range.end),
+  );
 }
 
 /** ログを行に分ける。無ければ空。 */
@@ -672,10 +672,10 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
         const logPath = join(logDir, `${row.name}.log`);
         console.log();
         const lines = await logLines(logPath);
-        const linesName =
-          row.name === "test" && failedListRange(lines) !== undefined
-            ? "the failed list and the last 30 lines"
-            : "the last 30 lines";
+        const hasFailures =
+          failureSections(lines).length > 0 ||
+          (row.name === "test" && failedListRange(lines) !== undefined);
+        const linesName = hasFailures ? "the failures and the last 30 lines" : "the last 30 lines";
         console.log(`--- ${row.name} (${logPath}) ${linesName} ---`);
         const tail = failureTail(lines, 30, row.name);
         if (tail.length === 0) {

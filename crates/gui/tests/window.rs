@@ -27,6 +27,9 @@ const PICTURE_COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [25
 /// カードの絵の色と見なす差（それぞれの成分）。
 const COLOR_TOLERANCE: i32 = 30;
 
+/// 場の5つの枠のうち、小さいウィンドウでも盤面の欄に収まる中ほどの2つ。
+const MIDDLE_SLOTS: [usize; 2] = [1, 2];
+
 fn player(deck: &DeckFile) -> PlayerRecord {
     cardsim_app::deck_player(deck, "greedy")
 }
@@ -202,32 +205,32 @@ impl Input {
         root
     }
 
-    /// `step` の盤面のカードの位置と絵のキー。
-    fn board_at(&self, step: usize) -> Vec<(String, String)> {
+    /// 相手の場の中ほどの2枚（`MIDDLE_SLOTS`）が別の絵のキーを持つ最初の手と、その2枚の要素IDと絵のキー。
+    ///
+    /// OSは画面より大きいウィンドウを作らないので、小さい画面では盤面の端のカードが隣の欄に隠れる。
+    /// 中ほどのカードだけを選び、画面の大きさによらず撮影に写るようにする。
+    fn step_with_two_middle_cards(&self) -> (usize, [(String, String); 2]) {
         let mut session = self.session.clone();
-        session.goto(step);
-        let board = self.cards.board(&session, session.visibility(false));
-        let mut cards = Vec::new();
-        for seat in [Seat::First, Seat::Second] {
-            for card in &board.seat(seat).board {
-                if let Some(key) = &card.image_key {
-                    cards.push((ids::board(seat, card.slot).to_string(), key.clone()));
-                }
-            }
-        }
-        cards
-    }
-
-    /// 絵のあるカードと絵の無いカードが同じ盤面に出る手。
-    fn step_with_picture_and_name(&self) -> usize {
         for step in 1..self.session.len() {
-            let cards = self.board_at(step);
-            let keys: BTreeSet<&str> = cards.iter().map(|(_, key)| key.as_str()).collect();
-            if cards.len() >= 2 && keys.len() >= 2 {
-                return step;
+            session.goto(step);
+            let board = self.cards.board(&session, session.visibility(false));
+            let card_at = |slot: usize| {
+                let card = board
+                    .seat(Seat::Second)
+                    .board
+                    .iter()
+                    .find(|card| card.slot == slot)?;
+                let key = card.image_key.clone()?;
+                Some((ids::board(Seat::Second, slot).to_string(), key))
+            };
+            let [left, right] = MIDDLE_SLOTS.map(card_at);
+            if let (Some(left), Some(right)) = (left, right)
+                && left.1 != right.1
+            {
+                return (step, [left, right]);
             }
         }
-        panic!("no step shows two different cards on the board");
+        panic!("no step shows two different cards in the middle of the board");
     }
 }
 
@@ -1128,10 +1131,8 @@ fn the_log_puts_the_current_step_at_its_top_when_opened_and_after_a_resize() {
 
 #[test]
 fn art_draws_pictures_where_loaded_and_names_where_missing() {
-    let input = Input::new("art-pixels", 7, 80);
-    let step = input.step_with_picture_and_name();
-    let cards = input.board_at(step);
-    let (_, picture_key) = cards.first().expect("a card on the board").clone();
+    let input = Input::new("art-pixels", 1, 80);
+    let (step, [(picture_id, picture_key), (name_id, _)]) = input.step_with_two_middle_cards();
     let images = input.images();
     write_stripes(&images.join(format!("{picture_key}.png")));
     let gui = Gui::spawn(
@@ -1156,56 +1157,45 @@ fn art_draws_pictures_where_loaded_and_names_where_missing() {
     let state = gui.state();
     let scale = state["scale"].as_f64().expect("a scale factor");
     let screen = state["art"].as_array().expect("the cards of the screen");
-    let picture: Vec<&Value> = screen
-        .iter()
-        .filter(|card| card["drawn"].as_str() == Some("picture"))
-        .collect();
-    let name: Vec<&Value> = screen
-        .iter()
-        .filter(|card| card["drawn"].as_str() == Some("name"))
-        .collect();
-    assert!(
-        !picture.is_empty(),
+    let drawn = |id: &str| {
+        screen
+            .iter()
+            .find(|card| card["id"].as_str() == Some(id))
+            .and_then(|card| card["drawn"].as_str())
+    };
+    assert_eq!(
+        drawn(&picture_id),
+        Some("picture"),
         "the card with a picture is drawn as a picture"
     );
-    assert!(
-        !name.is_empty(),
+    assert_eq!(
+        drawn(&name_id),
+        Some("name"),
         "the card without a picture falls back to its name"
-    );
-    assert!(
-        picture
-            .iter()
-            .any(|card| card["key"].as_str() == Some(picture_key.as_str())),
-        "the picture of {picture_key} is drawn"
     );
 
     let image = image::open(&shot_path)
         .expect("the shot is a PNG")
         .into_rgba8();
     let tree = gui.tree();
-    for card in picture {
-        let id = card["id"].as_str().expect("an id");
+    let bounds_of = |id: &str| {
         let element = gui.element(&tree, id).expect("the card's element");
-        let found = picture_colors_in(&image, pixel_bounds(&element, scale));
-        assert!(
-            found.len() >= 2,
-            "{id} draws {found:?} but not a multi-coloured picture"
-        );
-    }
-    for card in name {
-        let id = card["id"].as_str().expect("an id");
-        let element = gui.element(&tree, id).expect("the card's element");
-        let bounds = pixel_bounds(&element, scale);
-        let found = picture_colors_in(&image, bounds);
-        assert!(
-            found.is_empty(),
-            "{id} draws the name but shows the picture's colours {found:?}"
-        );
-        assert!(
-            has_marks_in(&image, bounds),
-            "{id} should draw the card's name, not a blank colour"
-        );
-    }
+        pixel_bounds(&element, scale)
+    };
+    let found = picture_colors_in(&image, bounds_of(&picture_id));
+    assert!(
+        found.len() >= 2,
+        "{picture_id} draws {found:?} but not a multi-coloured picture"
+    );
+    let found = picture_colors_in(&image, bounds_of(&name_id));
+    assert!(
+        found.is_empty(),
+        "{name_id} draws the name but shows the picture's colours {found:?}"
+    );
+    assert!(
+        has_marks_in(&image, bounds_of(&name_id)),
+        "{name_id} should draw the card's name, not a blank colour"
+    );
 
     gui.quit();
 }

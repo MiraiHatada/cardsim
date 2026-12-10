@@ -168,6 +168,25 @@ export function failedTestNames(output: string): readonly string[] {
   return names;
 }
 
+/** libtest の落ちたテストの区画（最初の `failures:` から、その後の `test result:` の行まで）の範囲。プログラムごとに1つ。 */
+export function failureSections(
+  lines: readonly string[],
+): readonly { readonly start: number; readonly end: number }[] {
+  const sections: { start: number; end: number }[] = [];
+  let start: number | undefined;
+  for (const [index, line] of lines.entries()) {
+    if (start === undefined) {
+      if (line === "failures:") {
+        start = index;
+      }
+    } else if (line.startsWith("test result: ")) {
+      sections.push({ start, end: index + 1 });
+      start = undefined;
+    }
+  }
+  return sections;
+}
+
 /** 最後の `error: N targets failed:` の一覧の範囲。無ければ `undefined`。 */
 export function failedListRange(
   lines: readonly string[],

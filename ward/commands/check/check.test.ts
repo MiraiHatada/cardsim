@@ -557,6 +557,34 @@ await test("the test tail keeps the failed list before the slowest list", () => 
   ok(other.some((line) => line.includes("slowest")));
 });
 
+/** 標準エラーのビルドの行が後ろに長く続いても、落ちたテストの名前と panic の文を出す。 */
+await test("the tail keeps the failed tests before a long build output", () => {
+  const section = [
+    "failures:",
+    "",
+    "---- a_window_opens stdout ----",
+    "thread 'a_window_opens' panicked at crates/gui/tests/window.rs:1:1:",
+    "the window is closed",
+    "",
+    "failures:",
+    "    a_window_opens",
+    "",
+    "test result: FAILED. 1 passed; 1 failed; 0 ignored",
+  ];
+  const lines = [
+    "running 2 tests",
+    "test a_window_closes ... ok",
+    ...section,
+    ...Array.from({ length: 40 }, (_, index) => `   Compiling crate-${index} v0.1.0`),
+    "error: test failed, to rerun pass `--test window`",
+  ];
+  const expected = [...section, ...lines.slice(-30)];
+  deepStrictEqual(failureTail(lines, 30, "gui-window"), expected);
+  deepStrictEqual(failureTail(lines, 30, "test"), expected);
+  // 区画が最後の行に重なっても、同じ行を2度出さない。
+  deepStrictEqual(failureTail(lines.slice(0, 20), 30, "gui-window"), lines.slice(0, 20));
+});
+
 /** 一覧と遅い一覧の見出しが離れていても、その間の通った出力は出さない。 */
 await test("the test tail does not print the gap after the failed list", () => {
   const lines: string[] = Array.from({ length: 10 }, (_, index) => `    early output ${index}`);
