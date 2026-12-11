@@ -354,6 +354,47 @@ fn the_summary_keeps_the_names_tags_and_memo_and_the_branch() {
     clean(&path);
 }
 
+/// 記録に付けた名前を読む。付けていない記録と、空に戻した記録は名前を持たない。
+#[test]
+fn the_summary_reads_the_name_of_a_record() {
+    let cards = common::test_cards();
+    let record = record(&cards, 7, 5);
+    let text = cardsim_kamo::write_record(&record);
+    let path = temp_store("record-name");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = insert(&mut store, &text);
+    let name_of = |store: &UserStore| {
+        RecordLibrary::open(store)
+            .records
+            .into_iter()
+            .find(|summary| summary.id == id)
+            .expect("the record is listed")
+            .name
+    };
+    assert_eq!(name_of(&store), None, "a record without a name has none");
+
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_name(id, "決勝 第3ゲーム")
+            .expect("the name is written");
+        write.commit().expect("the write commits");
+    }
+    assert_eq!(
+        name_of(&store).as_deref(),
+        Some("決勝 第3ゲーム"),
+        "the name is read"
+    );
+
+    {
+        let mut write = store.write().expect("the write starts");
+        write.set_record_name(id, "").expect("the name is cleared");
+        write.commit().expect("the write commits");
+    }
+    assert_eq!(name_of(&store), None, "an empty name is none");
+    clean(&path);
+}
+
 /// 席の名前は、自分・当てたプレイヤー・原文の `player` の順に選ぶ。
 /// どれも無い席は、コンピュータが指したかだけを言う。
 #[test]

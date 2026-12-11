@@ -44,6 +44,8 @@ mod r#match;
 mod moments;
 mod notice;
 mod opponent;
+mod record_choices;
+mod record_edit;
 mod rehash;
 mod session;
 mod settings;
@@ -65,13 +67,17 @@ pub use eye::{Eye, EyeConfig, EyeError, EyePort, EyeUpdate, Job, StopReason};
 pub use interaction::{ActionEntry, Button, Interaction, ModeOption, ModePrompt, Place, Zone};
 pub use labels::{CARD_BACK, Labels, MenuName, RecordCell, ScreenName, StatRow};
 pub use library::{
-    ImportFailure, ImportReport, Imported, PlayerName, RecordLibrary, RecordOutcome, RecordPlayer,
-    RecordSummary, export_record, import_kamo, import_kamo_files, open_record,
+    ImportError, ImportFailure, ImportReport, Imported, PlayerName, RecordLibrary, RecordOutcome,
+    RecordPlayer, RecordSummary, export_record, import_kamo, import_kamo_files, open_record,
 };
-pub use r#match::{AgentJob, AgentOutcome, DeckTitle, Match};
+pub use r#match::{AgentJob, AgentOutcome, DeckTitle, Match, RenameOutcome};
 pub use moments::{MomentEvent, MomentView};
 pub use notice::{DeckRejection, Notice, RecordProblem};
 pub use opponent::AgentKind;
+pub use record_choices::{
+    DeckChoice, DeckVersionChoice, PlayerChoice, RecordChoices, SeatChoices, record_choices,
+};
+pub use record_edit::{RecordEdit, SeatPlayer, edit_record};
 pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
 pub use session::{
     CandidateRecord, GameSetup, RecordError, Resume, Session, Step, ThinkRecord, think_record,
@@ -103,9 +109,9 @@ pub use cardsim_locale::{Locale, SeatName};
 
 // 利用者のDB（SQLite）。定義は `cardsim-store` にあり、画面はこの crate を通して使う。
 pub use cardsim_store::{
-    DeckId, DeckSave, DeckVersion, DeckVersionId, GuessId, LocalTime, MatchKind, NewDeck, Player,
-    PlayerId, RecordEntry, RecordId, RecordSeat, StoreWrite, StoredDeck, StoredGuess, StoredRecord,
-    UserStore,
+    DeckId, DeckSave, DeckVersion, DeckVersionId, DeckVersionLink, DeckVersionNumber, GuessId,
+    LocalTime, MatchKind, NewDeck, Player, PlayerId, RecordEntry, RecordId, RecordSeat, StoreWrite,
+    StoredDeck, StoredGuess, StoredRecord, UserStore,
 };
 
 // 画面が対局を始めるのに要る記録の見出しの型（席を誰がプレイするか、デッキ名とクラス）。

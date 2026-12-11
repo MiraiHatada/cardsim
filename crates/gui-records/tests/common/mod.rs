@@ -1,3 +1,8 @@
+#![expect(
+    dead_code,
+    reason = "the shared test helpers are not used by every test binary"
+)]
+
 //! 記録の画面のテストの入口。自作のカードで作った記録と、その記録を入れたDB。
 
 use std::path::{Path, PathBuf};
@@ -14,7 +19,11 @@ use cardsim_testcards::TestDeck;
 use gpui_kit::base::Root;
 use gpui_kit::prelude::*;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AnyWindowHandle, App, Bounds, Entity, TestAppContext, WindowBounds, WindowOptions};
+use gpui_kit::{
+    AnyWindowHandle, App, Bounds, Entity, InputEvent as _, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, px,
+    size,
+};
 
 /// 記録の画面と盤面検証を登録した、製品と同じ枠のウィンドウ。
 pub(crate) struct OpenedRecords {
@@ -92,6 +101,115 @@ impl OpenedRecords {
             window.find(id).selected().unwrap_or(false)
         })
         .expect("the window is open")
+    }
+
+    /// 最後に描いたフレームでの要素の位置と大きさ。
+    pub(crate) fn bounds(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<gpui_kit::ElementId>,
+    ) -> Bounds<Pixels> {
+        self.render(cx);
+        let id = id.into();
+        cx.update_window(self.handle, |_, window, _| window.find(id).bounds())
+            .expect("the window is open")
+    }
+
+    /// 座標の間をドラッグする（要素の木構造に出ない所を引く）。
+    pub(crate) fn drag(&self, cx: &mut TestAppContext, from: Point<Pixels>, to: Point<Pixels>) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| window.drag(from, to, cx))
+            .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// 座標をクリックする（要素の木構造に出ない所を叩く）。
+    pub(crate) fn click_at(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: window.modifiers(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: window.modifiers(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// 座標をダブルクリックする（要素の木構造に出ない所を叩く）。
+    pub(crate) fn double_click_at(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: window.modifiers(),
+                    click_count: 2,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: window.modifiers(),
+                    click_count: 2,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// 要素の上でホイールを回す。
+    pub(crate) fn scroll(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<gpui_kit::ElementId>,
+        delta: ScrollDelta,
+    ) {
+        self.render(cx);
+        let id = id.into();
+        cx.update_window(self.handle, |_, window, cx| window.scroll(id, delta, cx))
+            .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// ウィンドウの大きさを変える。
+    pub(crate) fn resize(&self, cx: &mut TestAppContext, width: f32, height: f32) {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.resize(size(px(width), px(height)));
+            window.bounds_changed(cx);
+        })
+        .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// 列の安定した名前と、今の幅（並びの順）。
+    pub(crate) fn columns(&self, cx: &TestAppContext) -> Vec<(&'static str, f32)> {
+        cx.update(|cx| self.view.read(cx).columns(cx))
     }
 }
 
@@ -215,7 +333,7 @@ pub(crate) fn open_records(
         };
         let screens = vec![
             ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
-            ScreenEntry::new(|shared, _, cx| RecordsView::new(shared, cx)),
+            ScreenEntry::new(RecordsView::new),
         ];
         let (window, shell) = gpui_kit::open_window(
             WindowOptions {

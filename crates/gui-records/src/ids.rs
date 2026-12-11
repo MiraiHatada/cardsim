@@ -11,16 +11,20 @@ pub const RECORDS_TOOLBAR: &str = "records-toolbar";
 pub const RECORDS_OPEN: &str = "records-open";
 /// ツールバーの「.kamo を取り込む」。
 pub const RECORDS_IMPORT: &str = "records-import";
-/// 一覧の箱（スクロールする所）。
-pub const RECORDS_LIST: &str = "records-list";
-/// 一覧の列の見出しの行。
-pub const RECORDS_HEADER: &str = "records-header";
 /// 記録が1件も無いときに一覧の所へ出す文。
 pub const RECORDS_EMPTY: &str = "records-empty";
-/// 詳細の欄。
-pub const RECORDS_SUMMARY: &str = "records-summary";
+/// 詳細の欄（キーの割り当てと、マウスの伝播を止める範囲）。
+pub const RECORDS_DETAIL: &str = "records-detail";
 /// 詳細の、記録を選んでいないときの文。
 pub const RECORDS_CHOOSE: &str = "records-choose";
+/// 詳細のスクロールする中身。
+pub const RECORDS_SUMMARY: &str = "records-summary";
+/// 詳細の名前の入力欄。
+pub const RECORDS_NAME_INPUT: &str = "records-name";
+/// 詳細のタグを足す入力欄。
+pub const RECORDS_TAG_INPUT: &str = "records-tag";
+/// 詳細のメモの入力欄。
+pub const RECORDS_MEMO_INPUT: &str = "records-memo";
 /// 帯。
 pub const RECORDS_BAND: &str = "records-band";
 /// 一覧を読めない帯。
@@ -34,12 +38,48 @@ pub const RECORDS_COUNT: &str = "records-count";
 /// ステータスバーの取り込みの結果。
 pub const RECORDS_IMPORTED: &str = "records-imported";
 
+/// 新しいプレイヤーの入力欄（先攻・後攻の順）。
+pub const NEW_PLAYER_INPUTS: [&str; 2] = ["records-new-player-0", "records-new-player-1"];
+
 /// 一覧の `index` 番目の行。
 pub fn row(index: usize) -> ElementId {
     id(format!("records-row-{index}"))
 }
 
-/// 詳細の `index` 番目の行。
+/// 詳細の `index` 番目の事実。
 pub fn summary_line(index: usize) -> ElementId {
     id(format!("records-summary-{index}"))
+}
+
+/// 詳細の `seat` 番目の席の、プレイヤーの選ぶ欄。
+pub fn seat_player(seat: usize) -> String {
+    format!("records-seat-{seat}-player")
+}
+
+/// 詳細の `seat` 番目の席の、デッキの選ぶ欄。
+pub fn seat_deck(seat: usize) -> String {
+    format!("records-seat-{seat}-deck")
+}
+
+/// 詳細の `seat` 番目の席の、デッキの版の選ぶ欄。
+pub fn seat_version(seat: usize) -> String {
+    format!("records-seat-{seat}-version")
+}
+
+/// 詳細の対戦の種類の選ぶ欄。
+pub const RECORDS_KIND: &str = "records-kind";
+
+/// 詳細の新しいプレイヤーの入力欄。
+pub fn new_player_input(seat: usize) -> &'static str {
+    NEW_PLAYER_INPUTS[seat]
+}
+
+/// 詳細の `index` 番目のタグの、外すボタン。
+pub fn tag_remove(index: usize) -> String {
+    format!("records-tag-remove-{index}")
+}
+
+/// 詳細の `index` 番目のタグの候補。
+pub fn tag_suggestion(index: usize) -> ElementId {
+    id(format!("records-tag-suggestion-{index}"))
 }

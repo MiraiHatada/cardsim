@@ -16,8 +16,8 @@ use crate::interaction::{Button, ModePrompt};
 use crate::notice::{DeckRejection, Notice, RecordProblem};
 use crate::timeline::{ThoughtCandidateView, TimelineEntry};
 use crate::{
-    DeckTitle, Environment, MatchKind, PlayerName, RecordId, RecordOutcome, RecordPlayer,
-    RecordSummary,
+    DeckTitle, Environment, ImportError, MatchKind, PlayerName, RecordId, RecordOutcome,
+    RecordPlayer, RecordSummary,
 };
 use cardsim_deckcheck::DeckProblem;
 
@@ -476,6 +476,16 @@ impl Labels {
         self.lang.column_kind()
     }
 
+    /// 一覧の「名前」の列の見出し。
+    pub fn column_name(self) -> &'static str {
+        self.lang.column_name()
+    }
+
+    /// 一覧の名前の欄。名前の無い記録は空。
+    pub fn record_name_cell(self, summary: &RecordSummary) -> String {
+        summary.name.clone().unwrap_or_default()
+    }
+
     pub fn column_self(self) -> &'static str {
         self.lang.record_self()
     }
@@ -562,6 +572,11 @@ impl Labels {
         self.match_kind(summary.match_kind).to_string()
     }
 
+    /// 「自分」。
+    pub fn record_self(self) -> &'static str {
+        self.lang.record_self()
+    }
+
     /// 一覧の「自分」の欄。自分の席が決まらなければ「×」を薄い色で出す。
     pub fn record_self_cell(self, summary: &RecordSummary) -> RecordCell {
         RecordCell {
@@ -597,14 +612,27 @@ impl Labels {
         }
     }
 
+    /// 詳細で、分からない値の代わりに出す横線。
+    pub fn record_blank(self) -> &'static str {
+        self.lang.record_blank()
+    }
+
     /// 一覧の席のクラスの欄。
     pub fn record_class_cell(self, player: &RecordPlayer) -> RecordCell {
         self.known_cell(player.deck_class.map(|class| self.class_name(class)))
     }
 
-    /// 一覧の席のデッキの欄。
+    /// 一覧の席のデッキの欄。版を結んであれば、今のデッキ名と版の番号を出す。
     pub fn record_deck_cell(self, player: &RecordPlayer) -> RecordCell {
-        self.known_cell(player.deck_name.as_deref())
+        match &player.deck_version {
+            Some(version) => RecordCell {
+                text: self
+                    .lang
+                    .record_deck_version(&version.deck_name, version.number),
+                muted: false,
+            },
+            None => self.known_cell(player.deck_name.as_deref()),
+        }
     }
     /// 一覧の勝敗の欄。
     pub fn record_outcome_cell(self, summary: &RecordSummary) -> String {
@@ -619,6 +647,31 @@ impl Labels {
             .map(|tag| self.lang.record_tag(tag))
             .collect();
         self.lang.record_tags(&tags)
+    }
+
+    /// 詳細の「デッキ」の見出し。
+    pub fn record_deck(self) -> &'static str {
+        self.lang.record_deck()
+    }
+
+    /// 詳細の「クラス」の見出し。
+    pub fn record_class(self) -> &'static str {
+        self.lang.record_class()
+    }
+
+    /// 詳細の「操作」の見出し。
+    pub fn record_agent(self) -> &'static str {
+        self.lang.record_agent()
+    }
+
+    /// 詳細の「メモ」の見出し。
+    pub fn record_memo_heading(self) -> &'static str {
+        self.lang.record_memo_heading()
+    }
+
+    /// タグの印。
+    pub fn record_tag(self, tag: &str) -> String {
+        self.lang.record_tag(tag)
     }
 
     /// 一覧の記録の件数。
@@ -641,68 +694,101 @@ impl Labels {
         self.lang.record_summary_heading()
     }
 
-    /// 詳細の席の行。
-    fn record_seat_parts(self, player: &RecordPlayer) -> String {
-        let unknown = || self.lang.unknown().to_string();
-        let parts = vec![
-            self.record_player_cell(player).text,
-            self.lang.record_part(
-                self.lang.record_deck(),
-                player.deck_name.as_deref().unwrap_or(&unknown()),
-            ),
-            self.lang.record_part(
-                self.lang.record_class(),
-                player
-                    .deck_class
-                    .map_or_else(unknown, |class| self.class_name(class).to_string())
-                    .as_str(),
-            ),
-            self.lang
-                .record_part(self.lang.record_agent(), &player.agent),
-        ];
-        self.lang.record_parts(&parts)
+    /// 詳細の「記録」の欄の見出し。
+    pub fn record_number_heading(self) -> &'static str {
+        self.lang.record_number_heading()
     }
 
-    /// 詳細に出す行（見出しと値）。
-    pub fn record_summary_lines(self, summary: &RecordSummary) -> Vec<(String, String)> {
+    /// 詳細の記録の番号。
+    pub fn record_number(self, id: &str) -> String {
+        self.lang.record_number(id)
+    }
+
+    /// 名前の入力欄が空のときに出す文。
+    pub fn record_name_placeholder(self) -> &'static str {
+        self.lang.record_name_placeholder()
+    }
+
+    /// 席のプレイヤーを決めない選択肢。
+    pub fn record_player_none(self) -> &'static str {
+        self.lang.record_player_none()
+    }
+
+    /// 席のプレイヤーの、新しく名前を書く選択肢。
+    pub fn record_player_new(self) -> &'static str {
+        self.lang.record_player_new()
+    }
+
+    /// 新しく名前を書く入力欄が空のときに出す文。
+    pub fn record_new_player_placeholder(self) -> &'static str {
+        self.lang.record_new_player_placeholder()
+    }
+
+    /// 席のクラスに合うデッキが無いときに出す文。
+    pub fn record_deck_none(self) -> &'static str {
+        self.lang.record_deck_none()
+    }
+
+    /// デッキの版の欄の見出し。
+    pub fn record_version(self) -> &'static str {
+        self.lang.record_version()
+    }
+
+    /// デッキの版の選択肢の文。
+    pub fn record_version_choice(self, number: u32) -> String {
+        self.lang.record_version_choice(number)
+    }
+
+    /// 原文の名前を出すときに付ける印。
+    pub fn record_unbound_hint(self, name: &str) -> String {
+        self.lang.record_unbound_hint(name)
+    }
+
+    /// タグを足す入力欄が空のときに出す文。
+    pub fn record_tag_add_placeholder(self) -> &'static str {
+        self.lang.record_tag_add_placeholder()
+    }
+
+    /// タグを外すボタンの読み上げ。
+    pub fn record_tag_remove(self, tag: &str) -> String {
+        self.lang.record_tag_remove(tag)
+    }
+
+    /// 詳細の欄を保存できなかった帯で、何に失敗したかを言う文。
+    pub fn record_detail_save_failed(self, title: &str) -> String {
+        self.lang.record_detail_save_failed(title)
+    }
+
+    /// 詳細の選択肢を読めなかった帯で、何に失敗したかを言う文。
+    pub fn record_choices_unreadable(self) -> &'static str {
+        self.lang.record_choices_unreadable()
+    }
+
+    /// 詳細の上に出す、読むだけの事実（記録の番号・取り込んだ日時・対戦した日時・環境・結果・ターン数と手数・分岐）。
+    pub fn record_facts(self, summary: &RecordSummary) -> Vec<(String, String)> {
         let unknown = || self.lang.unknown().to_string();
-        let time = match &summary.played_at {
-            Some(time) => self.time_text(time),
-            None => {
-                let text = self.time_text(&summary.added_at);
-                format!("{text}{}", self.lang.added_time_mark())
-            }
-        };
-        let tags = self.record_tags_cell(summary);
-        let tags = if tags.is_empty() {
-            self.lang.record_none().to_string()
-        } else {
-            tags
-        };
-        let memo = if summary.memo.is_empty() {
-            self.lang.record_none().to_string()
-        } else {
-            summary.memo.clone()
-        };
         vec![
-            (self.lang.column_time().to_string(), time),
             (
-                self.lang.column_kind().to_string(),
-                self.match_kind(summary.match_kind).to_string(),
+                self.lang.record_number_heading().to_string(),
+                self.lang.record_number(&summary.id.to_string()),
+            ),
+            // 取り込んだ日時はどの記録にもあるので上に置く。
+            (
+                self.lang.record_added_heading().to_string(),
+                self.time_text(&summary.added_at),
+            ),
+            (
+                self.lang.record_played_heading().to_string(),
+                summary
+                    .played_at
+                    .as_ref()
+                    .map_or_else(unknown, |time| self.time_text(time)),
             ),
             (
                 self.lang.record_environment().to_string(),
                 summary
                     .environment()
                     .map_or_else(unknown, |environment| self.environment(environment)),
-            ),
-            (
-                self.seat(Seat::First).to_string(),
-                self.record_seat_parts(&summary.players[0]),
-            ),
-            (
-                self.seat(Seat::Second).to_string(),
-                self.record_seat_parts(&summary.players[1]),
             ),
             (
                 self.lang.record_result().to_string(),
@@ -716,14 +802,12 @@ impl Labels {
                 self.lang.record_branch_heading().to_string(),
                 self.lang.record_branch(summary.branch).to_string(),
             ),
-            (self.lang.column_tags().to_string(), tags),
-            (self.lang.record_memo_heading().to_string(), memo),
         ]
     }
 
-    /// 一覧を読めなかった帯の文。
-    pub fn records_unreadable(self, error: &str) -> String {
-        self.lang.records_unreadable(error)
+    /// 一覧を読めなかった帯で、何に失敗したかを言う文。
+    pub fn records_unreadable(self) -> &'static str {
+        self.lang.records_unreadable()
     }
 
     /// 一覧をもう一度読むボタン。
@@ -731,19 +815,45 @@ impl Labels {
         self.lang.records_reload()
     }
 
-    /// 記録を開けなかった帯の文。
+    /// 記録を開けなかった帯で、何に失敗したかを言う文。
     pub fn record_open_failed(self, title: &str) -> String {
         self.lang.record_open_failed(title)
     }
 
-    /// 取り込めなかったファイルの行。
-    pub fn import_failure(self, path: &str, error: &str) -> String {
-        self.lang.import_failure(path, error)
+    /// 取り込めなかったファイルについて、何に失敗したかを言う文。
+    pub fn import_file_failed(self, file_name: &str) -> String {
+        self.lang.import_file_failed(file_name)
     }
 
-    /// 取り込みの失敗が多すぎるときの行。
+    /// 利用者のDBを開けず、`.kamo` の取り込みを始められなかったときに、何に失敗したかを言う文。
+    pub fn import_unavailable(self) -> &'static str {
+        self.lang.import_unavailable()
+    }
+
+    /// 取り込めなかった理由。
+    pub fn import_reason(self, error: &ImportError) -> String {
+        match error {
+            ImportError::NotFound => self.lang.import_not_found().to_string(),
+            ImportError::NotKamo => self.lang.import_not_kamo().to_string(),
+            ImportError::Unreadable(detail) => self.lang.import_unreadable(detail),
+            ImportError::Invalid(detail) => self.lang.import_invalid(detail),
+            ImportError::Save(detail) => self.lang.import_save_failed(detail),
+        }
+    }
+
+    /// 取り込みの失敗が多すぎるときに、帯に並べきれなかった数を言う行。
     pub fn import_more(self, count: usize) -> String {
         self.lang.import_more(count)
+    }
+
+    /// 帯の1行の読み上げ。
+    pub fn band_line(self, what: &str, why: &str) -> String {
+        self.lang.band_line(what, why)
+    }
+
+    /// 帯の読み上げ。
+    pub fn band_text(self, lines: &[String]) -> String {
+        self.lang.band_text(lines)
     }
 
     /// 取り込みの結果。0の項目は出さない。

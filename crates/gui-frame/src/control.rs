@@ -24,7 +24,7 @@
 //!
 //! コマンド（`{"cmd": …}`）：
 //! `ping`、`state`、`tree`（短い形は `format: "text"`）、`click {id}`、`click-at {x, y}`、`hover {id}`、`hover-at {x, y}`、
-//! `drag {from, to, steps, interval_ms}`、`key {key}`、`type {text}`、
+//! `drag {from, to, steps, interval_ms}`、`drag-at {x1, y1, x2, y2}`、`key {key}`、`type {text}`、
 //! `ime {id, op, text, cursor}`、`shot {path}`、`resize {width, height}`、`window {op: minimize|activate|mouse-exit}`、`batch {steps}`、`quit`。
 //! `batch` の step に `quit` と入れ子の `batch` は入れられない。
 //! どの応答も `{"ok", "ms", "frames", "result" | "error"}`。
@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::base::test_support;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::AnyInputState;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestInput, TestWindowExt as _};
 use gpui_kit::{
@@ -93,7 +93,8 @@ pub trait Controlled {
     {
     }
     /// ElementId `id` のテキスト入力。`ime` が使う。入力の無い画面は `None` を返す。
-    fn input(&self, _id: &str, _cx: &App) -> Option<Entity<InputState>> {
+    /// 1行の入力欄と、何行も書ける入力欄のどちらも返せる。
+    fn input(&self, _id: &str, _cx: &App) -> Option<AnyInputState> {
         None
     }
 }
@@ -134,6 +135,14 @@ enum Command {
         steps: Option<usize>,
         #[serde(default)]
         interval_ms: Option<u64>,
+    },
+    /// `(x1, y1)` で押し、`(x2, y2)` まで何回かに分けて動かして離す。
+    /// 要素の木構造に出ない所（表の列の境目やスクロールバー）を引くのに使う。
+    DragAt {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
     },
     Type {
         text: String,
@@ -178,6 +187,7 @@ impl Command {
             Command::Hover { .. } => "hover",
             Command::HoverAt { .. } => "hover-at",
             Command::Drag { .. } => "drag",
+            Command::DragAt { .. } => "drag-at",
             Command::Type { .. } => "type",
             Command::Key { .. } => "key",
             Command::Ime { .. } => "ime",
@@ -201,6 +211,7 @@ impl Command {
                 | Command::Hover { .. }
                 | Command::HoverAt { .. }
                 | Command::Drag { .. }
+                | Command::DragAt { .. }
                 | Command::Type { .. }
                 | Command::Key { .. }
                 | Command::Ime { .. }
@@ -691,6 +702,9 @@ async fn execute(
             result
         }
         Command::Shot { path } => shot(cx, window, view, &path).await,
+        Command::DragAt { x1, y1, x2, y2 } => {
+            drag_at(cx, window, point(px(x1), px(y1)), point(px(x2), px(y2))).await
+        }
         command => run(cx, port, window, view, requested, command),
     }
 }
@@ -880,7 +894,7 @@ fn run(
             other => Err(format!("unknown window op: {other}")),
         }),
         Command::Batch { .. } => Err("a batch cannot contain a batch".to_string()),
-        Command::Drag { .. } | Command::Shot { .. } => {
+        Command::Drag { .. } | Command::DragAt { .. } | Command::Shot { .. } => {
             unreachable!("`execute` runs the commands that wait")
         }
         Command::Quit => Ok(json!({ "quit": true })),
@@ -914,6 +928,52 @@ async fn drag(
             Ok((start, end))
         })
         .map_err(|error| error.to_string())??;
+    let (polls, move_ms) = drag_between(cx, window, start, end, steps, interval).await?;
+    Ok(json!({
+        "from": from,
+        "to": to,
+        "steps": steps,
+        "polls": polls,
+        "move_ms": move_ms,
+    }))
+}
+
+/// `Command::DragAt` を実行する。
+/// 要素の木構造に出ない所（表の列の境目やスクロールバー）を、指定の座標から引く。
+async fn drag_at(
+    cx: &mut AsyncApp,
+    window: AnyWindowHandle,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+) -> Result<Value, String> {
+    settle_before_pointer(cx, window)?;
+    cx.update_window(window, |_, window, cx| {
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+    })
+    .map_err(|error| error.to_string())?;
+    let (_, move_ms) = drag_between(cx, window, start, end, 12, Duration::from_millis(16)).await?;
+    Ok(json!({
+        "x1": start.x.as_f32(),
+        "y1": start.y.as_f32(),
+        "x2": end.x.as_f32(),
+        "y2": end.y.as_f32(),
+        "move_ms": move_ms,
+    }))
+}
+
+/// 押したまま `start` から `end` へ `steps` 回に分けて動かして離す。
+/// `interval` が0なら、移動のたびに次のフレームを待つ。
+///
+/// 待った回数と、動かし始めてから離すまでのミリ秒を返す。
+async fn drag_between(
+    cx: &mut AsyncApp,
+    window: AnyWindowHandle,
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    steps: usize,
+    interval: Duration,
+) -> Result<(usize, f64), String> {
     let started = Instant::now();
     let mut polls = 0usize;
     for step in 1..=steps {
@@ -965,13 +1025,7 @@ async fn drag(
         );
     })
     .map_err(|error| error.to_string())?;
-    Ok(json!({
-        "from": from,
-        "to": to,
-        "steps": steps,
-        "polls": polls,
-        "move_ms": started.elapsed().as_secs_f64() * 1000.0,
-    }))
+    Ok((polls, started.elapsed().as_secs_f64() * 1000.0))
 }
 
 fn visible_center(window: &Window, name: &str) -> Result<Point<Pixels>, String> {
@@ -1138,7 +1192,7 @@ fn click_at(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
 fn ime(
     window: &mut Window,
     id: &str,
-    state: Entity<InputState>,
+    state: AnyInputState,
     op: &str,
     text: &str,
     cursor: Option<usize>,
@@ -1149,6 +1203,25 @@ fn ime(
         .try_find(element_id(id.to_string()))
         .ok_or_else(|| format!("the input {id:?} is not observed"))?
         .bounds();
+    match state {
+        AnyInputState::Input(state) => ime_text(window, bounds, state, op, text, cursor, cx),
+        AnyInputState::Textarea(state) => ime_text(window, bounds, state, op, text, cursor, cx),
+        AnyInputState::Editor(_) | AnyInputState::Otp(_) => {
+            Err(format!("the input {id:?} is not a plain text field"))
+        }
+    }
+}
+
+/// 文字を打てる入力欄（`EntityInputHandler` を持つ型）に、変換の操作を送る。
+fn ime_text<V: gpui_kit::EntityInputHandler>(
+    window: &mut Window,
+    bounds: gpui_kit::Bounds<Pixels>,
+    state: Entity<V>,
+    op: &str,
+    text: &str,
+    cursor: Option<usize>,
+    cx: &mut App,
+) -> Result<Value, String> {
     let mut input = TestInput::new(ElementInputHandler::new(bounds, state), window);
     match op {
         "compose" => {

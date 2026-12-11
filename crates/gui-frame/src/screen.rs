@@ -147,7 +147,7 @@ pub(crate) trait ScreenHandle {
     #[cfg(feature = "control")]
     fn set_drag_frames(&self, on: bool, cx: &mut App);
     #[cfg(feature = "control")]
-    fn input(&self, id: &str, cx: &App) -> Option<Entity<gpui_kit::component::input::InputState>>;
+    fn input(&self, id: &str, cx: &App) -> Option<gpui_kit::component::input::AnyInputState>;
 }
 
 impl<S: Screen> ScreenHandle for Entity<S> {
@@ -201,7 +201,7 @@ impl<S: Screen> ScreenHandle for Entity<S> {
     }
 
     #[cfg(feature = "control")]
-    fn input(&self, id: &str, cx: &App) -> Option<Entity<gpui_kit::component::input::InputState>> {
+    fn input(&self, id: &str, cx: &App) -> Option<gpui_kit::component::input::AnyInputState> {
         self.read(cx).input(id, cx)
     }
 }

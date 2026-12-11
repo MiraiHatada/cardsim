@@ -11,6 +11,7 @@ use cardsim_gui_parts::{art::ArtStore, palette};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity};
 
+use crate::record_name::{self, RecordNames};
 use crate::request::{self, Requests};
 
 /// どの画面も使うもの。画面は作られるときに受け取る。
@@ -30,6 +31,8 @@ pub struct Shared {
     pub front: Entity<Front>,
     /// 画面から別の画面への頼み。枠が見張り、宛先へ渡す。
     pub requests: Entity<Requests>,
+    /// 記録の名前が変わったことの知らせ。受けたい画面が見張る。
+    pub record_names: Entity<RecordNames>,
 }
 
 impl Shared {
@@ -52,6 +55,7 @@ impl Shared {
                 screen: ScreenName::Home,
             }),
             requests: request::new(cx),
+            record_names: record_name::new(cx),
         }
     }
 }

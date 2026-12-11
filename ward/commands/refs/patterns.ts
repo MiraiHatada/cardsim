@@ -408,7 +408,6 @@ export function outsidePublic(path: string, words: Words | undefined): boolean {
         words.rootDocuments.some((name) => path === name) ||
         words.privateDirectories.some((directory) => path.startsWith(directory)))) ||
     isLabCrate(path) ||
-    path.startsWith("ml/") ||
     path.startsWith("tools/") ||
     (path.startsWith(".github/") && !path.startsWith(".github/workflows/")) ||
     path.startsWith("fixtures/eye/") ||

@@ -219,7 +219,6 @@ await test("the outside of the public version is not scanned", () => {
   strictEqual(outsidePublic(".github/workflows/ci.yml", WORDS), false);
   strictEqual(outsidePublic(".github/dependabot.yml", WORDS), true);
   strictEqual(outsidePublic("crates/lab/src/lib.rs", WORDS), false);
-  strictEqual(outsidePublic("ml/az_net.py", WORDS), true);
   strictEqual(outsidePublic("crates/cards/tests/fetched_card_text.rs", WORDS), true);
   strictEqual(outsidePublic("crates/cards/tests/other.rs", WORDS), false);
   strictEqual(outsidePublic("fixtures/eye/a.json", WORDS), true);

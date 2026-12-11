@@ -7,6 +7,7 @@ use cardsim_app::{RecordId, ScreenName};
 use cardsim_gui_frame::{Request, ShowScreen};
 use cardsim_gui_records::ids;
 use cardsim_kamo::{parse_record, write_record};
+use gpui_kit::{point, px};
 
 mod common;
 
@@ -38,6 +39,11 @@ fn screen(
     cx: &gpui_kit::TestAppContext,
 ) -> cardsim_gui_records::RecordsScreen {
     cx.update(|cx| opened.view.read(cx).screen())
+}
+
+/// 選んでいる記録。
+fn selected(opened: &common::OpenedRecords, cx: &gpui_kit::TestAppContext) -> Option<RecordId> {
+    cx.update(|cx| opened.view.read(cx).selected())
 }
 
 /// 記録の画面が前にあり、件数が合う。1回のクリックは選ぶだけで、何も預けない。
@@ -192,6 +198,13 @@ fn a_record_that_does_not_open_stays_on_the_records_screen_with_the_reason(
     );
     let newer = write_record(&parse_record(&newer).expect("the record reads"));
     let bad = common::insert(&mut store, &newer);
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_name(bad, "決勝 第3ゲーム")
+            .expect("the name is written");
+        write.commit().expect("the write commits");
+    }
     drop(store);
     let opened = common::open_records(cx, Arc::new(cards), root.join("user").join("cardsim.db"));
     // 新しいIDの記録が先頭に来る。
@@ -218,8 +231,8 @@ fn a_record_that_does_not_open_stays_on_the_records_screen_with_the_reason(
         .label(cx, ids::RECORDS_BAND)
         .expect("the band is labelled");
     assert!(
-        band.contains("を開けませんでした"),
-        "the band names the failure: {band}"
+        band.contains("決勝 第3ゲーム を開けませんでした"),
+        "the band names the record by its name: {band}"
     );
     assert!(
         band.contains("newer than the card data"),
@@ -353,6 +366,90 @@ fn a_row_shows_the_players_of_both_seats_without_a_known_self_seat(
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 記録に付けた名前を、日時の次の欄に出す。付けていない記録の欄は空で、横線も出さない。
+#[gpui_kit::test]
+fn a_row_shows_the_name_of_a_record_after_the_time(cx: &mut gpui_kit::TestAppContext) {
+    let cards = common::test_cards();
+    let root = common::temp_root("row-name");
+    let mut store = common::store(&root);
+    let text = write_record(&common::record(&cards, 7, 5));
+    let named = common::insert(&mut store, &text);
+    let unnamed = common::insert(&mut store, &text);
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_name(named, "決勝 第3ゲーム")
+            .expect("the name is written");
+        write.commit().expect("the write commits");
+    }
+    drop(store);
+    let opened = common::open_records(cx, Arc::new(cards), root.join("user").join("cardsim.db"));
+    let view = screen(&opened, cx);
+    assert!(
+        view.texts().iter().any(|text| text == "名前"),
+        "the list has the name heading"
+    );
+
+    let named_row = view
+        .rows
+        .iter()
+        .find(|row| row.id == named)
+        .expect("the named record is listed");
+    assert_eq!(named_row.name, "決勝 第3ゲーム");
+    assert!(
+        named_row.text.starts_with(&format!(
+            "{} {} {}",
+            named_row.time.text, named_row.name, named_row.kind
+        )),
+        "the name comes after the time: {}",
+        named_row.text
+    );
+    let index = view
+        .rows
+        .iter()
+        .position(|row| row.id == named)
+        .expect("the named record is listed");
+    assert!(
+        opened
+            .label(cx, ids::row(index))
+            .is_some_and(|label| label.contains("決勝 第3ゲーム")),
+        "the row is read with the name"
+    );
+
+    let unnamed_row = view
+        .rows
+        .iter()
+        .find(|row| row.id == unnamed)
+        .expect("the unnamed record is listed");
+    assert_eq!(unnamed_row.name, "", "the unnamed record has no name");
+    assert!(
+        unnamed_row
+            .text
+            .starts_with(&format!("{} {}", unnamed_row.time.text, unnamed_row.kind)),
+        "nothing is put between the time and the kind: {}",
+        unnamed_row.text
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 記録が1件も無いときは、一覧の所にその旨を出す。
+#[gpui_kit::test]
+fn an_empty_store_shows_the_empty_message(cx: &mut gpui_kit::TestAppContext) {
+    let cards = common::test_cards();
+    let root = common::temp_root("empty");
+    drop(common::store(&root));
+    let db = root.join("user").join("cardsim.db");
+    let opened = common::open_records(cx, Arc::new(cards), db);
+    let view = screen(&opened, cx);
+    assert!(view.empty, "the list is empty");
+    let message = opened
+        .label(cx, ids::RECORDS_EMPTY)
+        .expect("the empty message is shown");
+    assert!(!message.is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 一覧を読めないときは、閉じられない帯に「もう一度読む」を出す。
 #[gpui_kit::test]
 fn an_unreadable_store_shows_a_band_with_a_retry(cx: &mut gpui_kit::TestAppContext) {
@@ -421,7 +518,9 @@ fn importing_a_file_reloads_the_list_and_shows_the_result(cx: &mut gpui_kit::Tes
     assert_eq!(view.selected, Some(0), "the imported row is selected");
     let band = view.band.expect("the broken file is reported");
     assert!(
-        band.lines.iter().any(|line| line.contains("broken.kamo")),
+        band.lines
+            .iter()
+            .any(|line| line.what.contains("broken.kamo")),
         "{:?}",
         band.lines
     );
@@ -434,5 +533,201 @@ fn importing_a_file_reloads_the_list_and_shows_the_result(cx: &mut gpui_kit::Tes
     let first = ids::row(3);
     opened.click(cx, first);
     assert_eq!(screen(&opened, cx).import_result, None);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 取り込めなかったファイルの帯は、ファイル名を1回だけ出し、フォルダのパスを出さない。
+/// ×を押すと消える。
+#[gpui_kit::test]
+fn a_file_with_the_wrong_extension_is_reported_by_name_and_closes(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (opened, root, _record_ids) = opened(cx, "wrong-extension");
+    let cards = common::test_cards();
+    let path = root.join("qwen.kcpps");
+    std::fs::write(&path, write_record(&common::record(&cards, 9, 5))).expect("the record writes");
+    cx.update(|cx| {
+        opened
+            .view
+            .update(cx, |view, cx| view.import_paths(&[path], cx));
+    });
+    let view = screen(&opened, cx);
+    let band = view.band.expect("the refused file is reported");
+    assert_eq!(band.lines.len(), 1);
+    assert_eq!(band.lines[0].what, "qwen.kcpps を取り込めませんでした");
+    assert_eq!(band.lines[0].why, ".kamo のファイルではありません");
+    opened.render(cx);
+    let label = opened
+        .label(cx, ids::RECORDS_BAND)
+        .expect("the band is labelled");
+    assert_eq!(
+        label.matches("qwen.kcpps").count(),
+        1,
+        "the name is shown once: {label}"
+    );
+    assert!(
+        !label.contains(&root.display().to_string()),
+        "the directory is not shown: {label}"
+    );
+    assert!(opened.exists(cx, ids::RECORDS_BAND_CLOSE));
+    opened.click(cx, ids::RECORDS_BAND_CLOSE);
+    assert!(!opened.exists(cx, ids::RECORDS_BAND));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 取り込めなかったファイルが4つ以上なら、3つと「ほかN件」を並べる。
+#[gpui_kit::test]
+fn more_than_three_import_failures_are_summarized(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, _record_ids) = opened(cx, "many-failures");
+    let paths: Vec<PathBuf> = (0..5)
+        .map(|index| {
+            let path = root.join(format!("broken-{index}.txt"));
+            std::fs::write(&path, "not a .kamo file").expect("the file writes");
+            path
+        })
+        .collect();
+    cx.update(|cx| {
+        opened
+            .view
+            .update(cx, |view, cx| view.import_paths(&paths, cx));
+    });
+    let view = screen(&opened, cx);
+    let band = view.band.expect("the refused files are reported");
+    assert_eq!(band.lines.len(), 4);
+    assert_eq!(
+        band.lines
+            .iter()
+            .map(|line| line.what.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "broken-0.txt を取り込めませんでした",
+            "broken-1.txt を取り込めませんでした",
+            "broken-2.txt を取り込めませんでした",
+            "ほか 2件",
+        ]
+    );
+    for line in &band.lines[..3] {
+        assert_eq!(line.why, ".kamo のファイルではありません");
+    }
+    assert!(band.lines[3].why.is_empty());
+    opened.render(cx);
+    let label = opened
+        .label(cx, ids::RECORDS_BAND)
+        .expect("the band is labelled");
+    assert!(label.contains("ほか 2件"), "{label}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 一覧のキーは表が受ける。選択は `RecordId` のまま動き、左右では変わらない。
+/// Escで外れ、Enterで開く。画面を移って戻っても、ツールバーを押した後もキーは効く。
+#[gpui_kit::test]
+fn the_table_keys_move_the_selection_and_enter_opens(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, ids) = opened(cx, "keys");
+    opened.click(cx, ids::row(0));
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[2]),
+        "a click selects the row"
+    );
+
+    opened.press(cx, "down");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[1]),
+        "down moves to the next row"
+    );
+    opened.press(cx, "right");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[1]),
+        "right keeps the selection"
+    );
+    opened.press(cx, "up");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[2]),
+        "up moves to the previous row"
+    );
+    opened.press(cx, "end");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[0]),
+        "end moves to the last row"
+    );
+    opened.press(cx, "home");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[2]),
+        "home moves to the first row"
+    );
+    opened.press(cx, "pagedown");
+    assert_eq!(selected(&opened, cx), Some(ids[0]), "pagedown moves down");
+    opened.press(cx, "pageup");
+    assert_eq!(selected(&opened, cx), Some(ids[2]), "pageup moves up");
+
+    // ツールバーを押した後も、キーは一覧に効く。
+    opened.click_at(cx, point(px(700.), px(48.)));
+    opened.press(cx, "down");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[1]),
+        "the toolbar keeps the keys on the list"
+    );
+
+    // Escで選択を外すと、詳細は案内の文に戻る。
+    opened.press(cx, "escape");
+    assert_eq!(selected(&opened, cx), None, "escape clears the selection");
+    assert_eq!(screen(&opened, cx).detail, None);
+    assert!(opened.exists(cx, ids::RECORDS_CHOOSE));
+
+    // 選び直して開き、記録の画面へ戻ってもキーは効く。
+    opened.click(cx, ids::row(1));
+    opened.press(cx, "enter");
+    assert_eq!(opened.front(cx), ScreenName::Play, "enter opens the record");
+    cx.dispatch_action(opened.handle, ShowScreen(ScreenName::Records));
+    opened.render(cx);
+    opened.press(cx, "down");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(ids[0]),
+        "the keys work after returning to the list"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 記録を開けずに帯が出た後も、キーは一覧に効く。
+#[gpui_kit::test]
+fn the_keys_work_after_a_record_does_not_open(cx: &mut gpui_kit::TestAppContext) {
+    let cards = common::test_cards();
+    let root = common::temp_root("keys-after-failure");
+    let mut store = common::store(&root);
+    let record = common::record(&cards, 7, 5);
+    let text = write_record(&record);
+    let good = common::insert(&mut store, &text);
+    let played = record.format.value.environment;
+    let newer = text.replace(
+        &format!(
+            "format rotation environment:{}.{}",
+            played.card_set.number(),
+            played.revision
+        ),
+        "format rotation environment:99.0",
+    );
+    let bad = common::insert(&mut store, &newer);
+    drop(store);
+    let opened = common::open_records(cx, Arc::new(cards), root.join("user").join("cardsim.db"));
+
+    opened.click(cx, ids::row(0));
+    assert_eq!(selected(&opened, cx), Some(bad));
+    opened.press(cx, "enter");
+    assert_eq!(opened.front(cx), ScreenName::Records);
+    assert!(opened.exists(cx, ids::RECORDS_BAND));
+
+    opened.press(cx, "down");
+    assert_eq!(
+        selected(&opened, cx),
+        Some(good),
+        "the keys still move the selection"
+    );
     let _ = std::fs::remove_dir_all(root);
 }

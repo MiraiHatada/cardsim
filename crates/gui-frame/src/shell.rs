@@ -471,7 +471,7 @@ impl Shell {
         &self,
         id: &str,
         cx: &App,
-    ) -> Option<Entity<gpui_kit::component::input::InputState>> {
+    ) -> Option<gpui_kit::component::input::AnyInputState> {
         self.front_screen()?.input(id, cx)
     }
 }

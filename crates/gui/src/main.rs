@@ -423,7 +423,7 @@ fn main() {
                 println!("record {id} is already imported");
                 return;
             }
-            Err(error) => fail(&error),
+            Err(error) => fail(&format!("{}: {error}", source.display())),
         }
     }
     if let Some(path) = &args.rehash_record {
@@ -594,7 +594,7 @@ fn main() {
         // 作った画面はここに足す。盤面検証は、対局の無い状態（開始画面）でも登録する。
         let screens = vec![
             ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
-            ScreenEntry::new(|shared, _, cx| RecordsView::new(shared, cx)),
+            ScreenEntry::new(RecordsView::new),
         ];
         let (window, shell) = cardsim_gui_frame::open(shared, screens, first, mode, cx)
             .unwrap_or_else(|error| fail(&format!("failed to open the window: {error}")));

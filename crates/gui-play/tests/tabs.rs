@@ -9,6 +9,7 @@ use cardsim_app::{
 };
 use cardsim_gui_frame::Request;
 use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayView, ids};
+use cardsim_kamo::parse_record;
 use gpui_kit::test::{TestInput, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext, ElementInputHandler, Entity, Focusable as _, TestAppContext,
@@ -1746,4 +1747,268 @@ fn a_name_that_cannot_be_written_keeps_the_old_name_and_shows_why(cx: &mut TestA
         "the reason is shown where a failed save is shown"
     );
     let _ = std::fs::remove_dir_all(db);
+}
+
+/// 記録の名前の知らせを受けた側は、その記録を開いているタブの名前を替え、DBには書かない。
+#[gpui_kit::test]
+fn an_announced_name_reaches_the_tabs_of_the_same_record(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("sync-two-tabs");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    press(&opened, cx, "ctrl-s");
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    for _ in 0..2 {
+        let (game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+        put(&opened, cx, game, "記録", Some(id));
+        frame(cx, opened.handle);
+    }
+    assert_eq!(
+        tab_count(&opened, cx),
+        2,
+        "the saved game and the one opened record"
+    );
+    let announced = "知らせた名前";
+    cx.update(|cx| {
+        opened.record_names.update(cx, |names, cx| {
+            names.rename(id, Some(announced.to_string()), cx);
+        });
+    });
+    frame(cx, opened.handle);
+    for index in 0..2 {
+        assert_eq!(
+            tab_label(&opened, cx, index).as_deref(),
+            Some(announced),
+            "every tab of the record takes the announced name"
+        );
+    }
+    assert_eq!(
+        stored_name(&db, id),
+        "",
+        "the tab that receives the name does not write the DB"
+    );
+}
+
+/// 保存した後に手を進めた対局のタブは、知らせを受けても名前を替えない。次の保存で自分の名前を書く。
+#[gpui_kit::test]
+fn a_tab_with_unsaved_changes_keeps_its_name_until_it_saves(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("sync-unsaved");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    press(&opened, cx, "ctrl-s");
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+
+    let text = UserStore::open(&db)
+        .expect("the store opens")
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .text;
+    let record = parse_record(&text).expect("the stored record parses");
+    let mut resumed = Match::resume_record(
+        cards.clone(),
+        &record,
+        "test",
+        None,
+        Some([true, true]),
+        AgentKind::Greedy,
+        7,
+    )
+    .expect("the record resumes");
+    let actions = resumed.session().game().legal_actions(resumed.cards().db());
+    let action = actions.into_iter().next().expect("there is a move");
+    assert!(resumed.apply(action), "the move is legal");
+    put(&opened, cx, resumed, "再開", Some(id));
+    frame(cx, opened.handle);
+    // 読むだけのタブは、再開したタブとは別に開く。
+    let (read_only, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+    put(&opened, cx, read_only, "記録", Some(id));
+    frame(cx, opened.handle);
+    assert_eq!(
+        tab_count(&opened, cx),
+        3,
+        "the saved game, the resumed tab and the read-only tab"
+    );
+
+    let announced = "知らせた名前";
+    cx.update(|cx| {
+        opened.record_names.update(cx, |names, cx| {
+            names.rename(id, Some(announced.to_string()), cx);
+        });
+    });
+    frame(cx, opened.handle);
+    assert_eq!(
+        tab_label(&opened, cx, 2).as_deref(),
+        Some(announced),
+        "the read-only tab takes the name"
+    );
+    assert_eq!(
+        tab_label(&opened, cx, 1).as_deref(),
+        Some("新しい対局 (0)"),
+        "the tab with unsaved changes keeps its name"
+    );
+
+    // 名前を打ち直しても、保存するまではDBに書かれない。
+    select_tab(&opened, cx, 1);
+    rename(&opened, cx, "進めた後の名前");
+    assert_eq!(
+        stored_name(&db, id),
+        "",
+        "the deferred name is not written before the save"
+    );
+    press(&opened, cx, "ctrl-s");
+    frame(cx, opened.handle);
+    let names: Vec<String> = UserStore::open(&db)
+        .expect("the store opens")
+        .list_records()
+        .expect("the records are listed")
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect();
+    assert!(
+        names.iter().any(|name| name == "進めた後の名前"),
+        "the next save writes the tab's own name: {names:?}"
+    );
+}
+
+/// タブで付けた名前は、同じ記録を開いているほかのタブにも届き、DBにも書かれる。
+#[gpui_kit::test]
+fn renaming_a_tab_announces_the_name_to_the_other_tabs(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("sync-rename-tab");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    press(&opened, cx, "ctrl-s");
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    let (game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+    put(&opened, cx, game, "記録", Some(id));
+    frame(cx, opened.handle);
+    assert_eq!(tab_count(&opened, cx), 2);
+
+    select_tab(&opened, cx, 0);
+    rename(&opened, cx, "タブで付けた名前");
+    assert_eq!(
+        tab_label(&opened, cx, 0).as_deref(),
+        Some("タブで付けた名前")
+    );
+    assert_eq!(
+        tab_label(&opened, cx, 1).as_deref(),
+        Some("タブで付けた名前"),
+        "the other tab of the same record takes the name"
+    );
+    assert_eq!(
+        stored_name(&db, id),
+        "タブで付けた名前",
+        "the name is written to the DB"
+    );
+}
+
+/// 知らせは、その記録を開いていないタブには届かない。
+#[gpui_kit::test]
+fn an_announced_name_does_not_reach_another_record(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("sync-other-record");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    press(&opened, cx, "ctrl-s");
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    let text = UserStore::open(&db)
+        .expect("the store opens")
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .text;
+    let other = {
+        let mut store = UserStore::open(&db).expect("the store opens");
+        let mut write = store.write().expect("the write starts");
+        let id = write.insert_record(&text).expect("the record is inserted");
+        write.commit().expect("the write commits");
+        id
+    };
+    let (first, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+    put(&opened, cx, first, "記録 #1", Some(id));
+    frame(cx, opened.handle);
+    let (second, _) = cardsim_app::open_record(&cards, &db, other).expect("the record opens");
+    put(&opened, cx, second, "記録 #2", Some(other));
+    frame(cx, opened.handle);
+    assert_eq!(tab_count(&opened, cx), 3);
+    let announced = "知らせた名前";
+    cx.update(|cx| {
+        opened.record_names.update(cx, |names, cx| {
+            names.rename(id, Some(announced.to_string()), cx);
+        });
+    });
+    frame(cx, opened.handle);
+    assert_eq!(tab_label(&opened, cx, 1).as_deref(), Some(announced));
+    assert_eq!(
+        tab_label(&opened, cx, 2).as_deref(),
+        Some("記録 #2"),
+        "the tab of another record keeps its name"
+    );
+}
+
+/// DBに書けなかった名前は、ほかのタブに出さない。
+#[gpui_kit::test]
+fn a_name_that_could_not_be_written_is_not_announced(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("sync-write-failure");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    press(&opened, cx, "ctrl-s");
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    let (game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+    put(&opened, cx, game, "記録", Some(id));
+    frame(cx, opened.handle);
+    assert_eq!(tab_count(&opened, cx), 2);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+    }
+    select_tab(&opened, cx, 0);
+    rename(&opened, cx, "書けない名前");
+    assert_eq!(
+        tab_label(&opened, cx, 1).as_deref(),
+        Some("記録"),
+        "the other tab does not take a name that could not be written"
+    );
 }

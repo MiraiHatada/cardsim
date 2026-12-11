@@ -29,6 +29,24 @@ pub struct DeckTitle {
     pub class: Option<Class>,
 }
 
+/// 記録の名前を変えた結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameOutcome {
+    /// DBに書いた。ほかのタブにも知らせてよい。
+    Written,
+    /// 今の内容は記録に入っていない（まだ保存していない・保存した後に変化した）ので、次の保存で書く。
+    Deferred,
+    /// 書けなかった。失敗は通知に入れた。
+    Failed,
+}
+
+impl RenameOutcome {
+    /// 対局の名前を、[`Match::rename`] に渡した名前に変えてよいか。書けなかったときだけ偽。
+    pub fn accepted(self) -> bool {
+        !matches!(self, Self::Failed)
+    }
+}
+
 /// 対局。
 ///
 /// 対局の途中で違うカードデータを渡せないように、カードデータを自分で持ち、対局の間は替えない。
@@ -236,10 +254,10 @@ impl Match {
     ///
     /// まだ保存していない対局と、保存した後に変化した対局は、名前を次の保存で書くので何もしない。
     /// 前に保存した記録は別の内容なので、その名前は変えない。
-    /// 戻り値は、対局の名前を `name` に変えてよいか。書けなかったら [`Notice::RecordSaveFailed`] を通知に入れ、`false` を返す。
-    pub fn rename(&mut self, db: &Path, name: Option<&str>) -> bool {
-        let Some(id) = self.record.filter(|_| !self.has_unsaved_changes()) else {
-            return true;
+    /// 書けなかったら [`Notice::RecordSaveFailed`] を通知に入れ、[`RenameOutcome::Failed`] を返す。
+    pub fn rename(&mut self, db: &Path, name: Option<&str>) -> RenameOutcome {
+        let Some(id) = self.rename_target() else {
+            return RenameOutcome::Deferred;
         };
         let result = UserStore::open(db).and_then(|mut store| {
             let mut write = store.write()?;
@@ -247,12 +265,24 @@ impl Match {
             write.commit()
         });
         match result {
-            Ok(()) => true,
+            Ok(()) => RenameOutcome::Written,
             Err(error) => {
                 self.session.set_notice(Notice::RecordSaveFailed { error });
-                false
+                RenameOutcome::Failed
             }
         }
+    }
+
+    /// 名前をDBに書ける記録。今の内容がその記録に入っていて、変化が無ければ、その記録のID。
+    fn rename_target(&self) -> Option<RecordId> {
+        self.record.filter(|_| !self.has_unsaved_changes())
+    }
+
+    /// 名前が変わった記録が、この対局に入っているか。
+    ///
+    /// [`Match::rename`] が名前を書く記録と同じ判定を使う。
+    pub fn accepts_record_name(&self, id: RecordId) -> bool {
+        self.rename_target() == Some(id)
     }
 
     /// 保存していない変化があるか。

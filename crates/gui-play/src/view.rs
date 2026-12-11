@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cardsim_app::{
-    Action, Button as GameButton, Cards, Labels, Match, Notice, Place, RecordId, ScreenName,
-    Session, StoredDeck, Zone,
+    Action, Button as GameButton, Cards, Labels, Match, Notice, Place, RecordId, RenameOutcome,
+    ScreenName, Session, StoredDeck, Zone,
 };
 use gpui_kit::{App, Context, Entity, FocusHandle, Pixels, ScrollHandle, Size, Subscription};
 
-use cardsim_gui_frame::{Front, Shared};
+use cardsim_gui_frame::{Front, RecordNames, RecordRename, Shared};
 use cardsim_gui_parts::art::{ArtSize, ArtStore};
 
 use super::layout::FOLLOW_FRAMES;
@@ -99,7 +99,8 @@ pub struct PlayView {
     /// 前にある画面。
     front: Entity<Front>,
     /// 共有する状態の見張り。絵が届いたときとテーマが替わったときに表示データを作り直し、前に戻ったときにCPUを続けさせる。
-    _shared_observed: [Subscription; 3],
+    /// 記録の名前の知らせも受ける。
+    _shared_observed: [Subscription; 4],
     user_db: PathBuf,
     pub(super) focus: FocusHandle,
     pub(super) log_scroll: ScrollHandle,
@@ -130,6 +131,8 @@ pub struct PlayView {
     pub(super) labels: Labels,
     /// 利用者が付けた名前。開いた記録ならDBで付いている名前。付いていなければ `None`。
     pub(super) name: Option<String>,
+    /// 記録の名前が変わったことの知らせ。
+    record_names: Entity<RecordNames>,
     /// 開いた記録の、名前が無いときにタブへ出す語。
     pub(super) record_title: Option<String>,
     /// このタブの「新しい対局」の番号。記録のタブでは使わない。
@@ -146,6 +149,10 @@ impl PlayView {
         cx: &mut Context<Self>,
     ) -> Self {
         let game = options.initial_match;
+        let record_names = shared.record_names.clone();
+        let names_observed = cx.subscribe(&record_names, |this, _, event: &RecordRename, cx| {
+            this.record_renamed(event, cx);
+        });
         let shared_observed = [
             cx.observe(&shared.art, |this, _, cx| this.changed_screen(cx)),
             cx.observe(&shared.settings, |this, _, cx| this.changed_screen(cx)),
@@ -153,6 +160,7 @@ impl PlayView {
                 this.schedule_agent(cx);
                 this.changed_screen(cx);
             }),
+            names_observed,
         ];
         let mut view = Self {
             shared_cards: shared.cards.clone(),
@@ -183,6 +191,7 @@ impl PlayView {
             labels: shared.labels,
             name: options.name,
             record_title: options.record_title,
+            record_names,
             number,
             tab_in_front: true,
         };
@@ -456,15 +465,37 @@ impl PlayView {
     ///
     /// DBにすぐ書くか次の保存で書くかは [`Match::rename`] が決める。
     /// 書けなかったら元の名前のままにし、理由は保存の失敗と同じ所に出す。
+    /// DBに書いたら、`RecordNames` でほかのタブにも知らせる。
     /// 名前を付けただけでは、保存していない変化にはしない。
     pub(super) fn rename_to(&mut self, name: Option<String>, cx: &mut Context<Self>) {
-        let renamed = self
-            .game
-            .as_mut()
-            .is_none_or(|game| game.rename(&self.user_db, name.as_deref()));
-        if renamed {
-            self.name = name;
+        let outcome = match self.game.as_mut() {
+            Some(game) => game.rename(&self.user_db, name.as_deref()),
+            None => RenameOutcome::Deferred,
+        };
+        if outcome.accepted() {
+            self.name = name.clone();
         }
+        if outcome == RenameOutcome::Written
+            && let Some(id) = self.game.as_ref().and_then(Match::record)
+        {
+            self.record_names
+                .update(cx, |names, cx| names.rename(id, name, cx));
+        }
+        self.changed_screen(cx);
+    }
+
+    /// 別の画面が記録の名前を変えた。
+    ///
+    /// 名前を受け入れるのは、今の内容がその記録に入っているタブだけ（[`Match::accepts_record_name`]）。
+    /// 受けてもDBには書かない。
+    fn record_renamed(&mut self, rename: &RecordRename, cx: &mut Context<Self>) {
+        let Some(game) = self.game.as_ref() else {
+            return;
+        };
+        if !game.accepts_record_name(rename.id) || self.name == rename.name {
+            return;
+        }
+        self.name = rename.name.clone();
         self.changed_screen(cx);
     }
     pub fn set_show_hidden(&mut self, show_hidden: bool, cx: &mut Context<Self>) {

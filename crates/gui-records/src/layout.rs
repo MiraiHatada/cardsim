@@ -2,20 +2,21 @@
 
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, IntoElement, ParentElement, Render, Window, div, px};
+use gpui_kit::{Context, IntoElement, MouseButton, ParentElement, Render, Window, div, px};
 
 use cardsim_gui_parts::palette;
 
-use crate::view::{Move, RecordsView};
-use crate::{
-    FirstRow, ImportKamo, LastRow, NextRow, OpenRecord, PreviousRow, RECORDS_KEY_CONTEXT,
-    RecordsUi, ids,
-};
+use crate::view::RecordsView;
+use crate::{EscapeDetail, ImportKamo, OpenRecord, RECORDS_KEY_CONTEXT, RecordsUi, ids};
 
 impl Render for RecordsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette::current(cx);
-        self.refresh_screen();
+        self.refresh_screen(cx);
+        // 詳細の入力欄と選択肢を、描く前に用意する。
+        self.ensure_detail_fields(window, cx);
+        self.ensure_choices(cx);
+        self.sync_detail_fields(window, cx);
         let screen = self
             .screen_data()
             .cloned()
@@ -23,9 +24,8 @@ impl Render for RecordsView {
         if self.follow_remaining() > 0 {
             if let Some(index) = screen.selected {
                 self.advance_follow();
-                self.list_scroll()
-                    .scroll_to_item(index, gpui_kit::ScrollStrategy::Top);
-                // `uniform_list` のスクロールは次のフレームで効く。数フレームのあいだ頼み直す。
+                self.scroll_to_selected(index, cx);
+                // 表のスクロールは次のフレームで効く。数フレームのあいだ頼み直す。
                 cx.on_next_frame(window, |this, _, cx| this.changed_screen(cx));
             } else {
                 self.stop_follow();
@@ -35,30 +35,44 @@ impl Render for RecordsView {
             palette,
             labels: self.labels(),
         };
+        // 表の大きさは描いた後に決まる。スクロールバーを出すかが変わったら、次のフレームでもう一度描く。
+        let scrollbars = self.scrollbars(cx);
+        if scrollbars != self.scrollbar_visibility() {
+            self.set_scrollbars(scrollbars);
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let input = self.records_input(cx);
-        let scroll = self.list_scroll().clone();
+        let detail_input = self.detail_input(cx);
+        let tag_query = self
+            .tag_input()
+            .map(|state| state.read(cx).value().to_string())
+            .unwrap_or_default();
+        let new_players = [self.new_player_input(0), self.new_player_input(1)];
         div()
             .id(ids::RECORDS)
-            .track_focus(self.focus())
             .key_context(RECORDS_KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &NextRow, _, cx| {
-                this.move_selection(Move::Next, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousRow, _, cx| {
-                this.move_selection(Move::Previous, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FirstRow, _, cx| {
-                this.move_selection(Move::First, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LastRow, _, cx| {
-                this.move_selection(Move::Last, cx);
-            }))
             .on_action(cx.listener(|this, _: &OpenRecord, _, cx| {
                 this.open_selected(cx);
             }))
             .on_action(cx.listener(|this, _: &ImportKamo, _, cx| {
                 this.pick_and_import(cx);
             }))
+            .on_action(cx.listener(|this, _: &EscapeDetail, window, cx| {
+                this.escape_detail(window, cx);
+            }))
+            // ツールバーや帯を押した後も、キーは一覧に効かせる。
+            // 押した所へ既定でフォーカスが移るのを止めて、一覧へ戻す。
+            // 詳細の中では止めない（止めると入力欄に書けない）。詳細は押されたことをここへ伝えない。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    let focus = this.table_focus(cx);
+                    if !focus.is_focused(window) {
+                        window.focus(&focus, cx);
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -70,7 +84,7 @@ impl Render for RecordsView {
                 root.child(crate::band::band(
                     ui,
                     ids::RECORDS_READ_BAND,
-                    &[ui.labels.records_unreadable(&error)],
+                    &[crate::BandLine::new(ui.labels.records_unreadable(), error)],
                     false,
                     true,
                     &input,
@@ -91,8 +105,19 @@ impl Render for RecordsView {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(crate::list::panel(ui, &screen, &input, &scroll))
-                    .child(crate::summary::panel(ui, &screen)),
+                    .child(crate::list::panel(self.table(), scrollbars))
+                    .child(crate::summary::panel(
+                        ui,
+                        &screen,
+                        self.choices(),
+                        self.name_input(),
+                        self.memo_input(),
+                        self.tag_input(),
+                        new_players,
+                        &tag_query,
+                        &self.detail_focus,
+                        &detail_input,
+                    )),
             )
     }
 }

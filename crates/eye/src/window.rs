@@ -53,7 +53,7 @@ impl WindowSource {
             .is_some_and(|halt| halt.load(Ordering::Acquire))
     }
 
-    /// 前の撮影から間隔がたつまで待つ。待った後を次の起点にする。
+    /// 前の撮影の予定から間隔がたつまで待つ。予定の時刻を次の起点にする。
     ///
     /// 間隔が長くても、終わりの印が立ったら待つのをやめる。
     /// 待ちは [`WAIT_SLICE`] で区切り、区切りのたびに終わりの印と命令の合図を見る。
@@ -78,7 +78,13 @@ impl WindowSource {
                 self.clock.wait_until(deadline.min(now + WAIT_SLICE));
             }
         }
-        self.last = Some(self.clock.now());
+        let now = self.clock.now();
+        // 起きた時刻を起点にすると、待ちの粒度（Windows で約15ms）の遅れが毎回足される。
+        // 1間隔より遅れたら、続けて撮って追いつかず、今を起点にし直す。
+        self.last = Some(match self.last {
+            Some(last) if now < last + self.interval * 2 => last + self.interval,
+            _ => now,
+        });
         Ok(())
     }
 }
@@ -294,6 +300,28 @@ mod tests {
         assert!(result.is_ok());
         assert!(source.halted());
         assert_eq!(clock.now_ms(), 40, "the wait did not run to the interval");
+    }
+
+    /// 起きるのが遅れても次の予定はずれず、1間隔より遅れたら今を起点にし直す。
+    #[test]
+    fn a_late_wake_keeps_the_capture_schedule() {
+        let clock = ManualClock::new();
+        let mut source = WindowSource::new(capture::DEFAULT_PROCESS, None);
+        source.set_clock(clock.clone());
+        source.set_interval(250);
+        source.wait().expect("the first wait returns");
+        assert_eq!(source.last, Some(Duration::ZERO));
+        // 予定の250より15遅れて起きても、次の起点は250。
+        clock.advance(265);
+        source.wait().expect("the second wait returns");
+        assert_eq!(source.last, Some(Duration::from_millis(250)));
+        clock.advance(250);
+        source.wait().expect("the third wait returns");
+        assert_eq!(source.last, Some(Duration::from_millis(500)));
+        // 予定の750を2間隔以上過ぎた1200では、今を起点にする。
+        clock.advance(685);
+        source.wait().expect("the late wait returns");
+        assert_eq!(source.last, Some(Duration::from_millis(1200)));
     }
 
     /// 待ちの途中で命令の合図が立つと、間隔を待ち切らずに `Interrupted` を返す。

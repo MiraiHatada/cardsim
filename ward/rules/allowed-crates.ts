@@ -12,7 +12,6 @@ export const JSON_PLACES: readonly string[] = [
   "fetch",
   "files",
   "raw",
-  "app",
   "vision",
   "gui",
   "gui-frame",
@@ -93,7 +92,8 @@ export const ALLOWED: readonly AllowedCrate[] = [
   },
   // 利用者のデータの SQLite（`bundled`）
   { name: "rusqlite", places: ["store"] },
-  // Python のAPI
+  // 画面の設定のファイル（TOML）。`toml::Table` で読み書きし、`serde` の derive は使わない。
+  { name: "toml", places: ["app"] },
   // HTTP。同期で使い、非同期の実行器は入れない。
   { name: "ureq", places: ["fetch"] },
   // 取得物を Zip で持ち込む・書き出す。合意済みで、使う crate はまだ無い。

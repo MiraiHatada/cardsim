@@ -56,6 +56,13 @@ struct Cli {
     interval_ms: u64,
     #[arg(
         long,
+        value_name = "GIB",
+        default_value_t = 10,
+        help = "Stop saving a session when it reaches this many GiB"
+    )]
+    session_capacity_gib: u64,
+    #[arg(
+        long,
         value_name = "PATH",
         help = "Card catalog path (default: fetched/cards.json under the data root)"
     )]
@@ -140,6 +147,7 @@ fn win_main() -> Result<(), String> {
     let config = cardsim_vision::serve::ServeConfig {
         sessions_dir: Some(dirs.eye_sessions()),
         interval_ms: args.interval_ms,
+        session_capacity: args.session_capacity_gib.saturating_mul(1024 * 1024 * 1024),
         ..cardsim_vision::serve::ServeConfig::default()
     };
     cardsim_vision::serve::serve(

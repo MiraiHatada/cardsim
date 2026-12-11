@@ -4,6 +4,7 @@
 //! 読むのは `cardsim_app` の表示の型だけ。
 
 pub mod art;
+pub mod mark;
 pub mod palette;
 pub mod tabs;
 pub mod widgets;

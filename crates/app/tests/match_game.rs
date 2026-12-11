@@ -421,7 +421,10 @@ fn a_saved_game_renames_its_record_only_while_it_is_unchanged() {
     assert_eq!(matched.record(), Some(id));
 
     // 保存した後に変化が無ければ書ける。
-    assert!(matched.rename(&db, Some("直した名前")));
+    assert_eq!(
+        matched.rename(&db, Some("直した名前")),
+        cardsim_app::RenameOutcome::Written
+    );
     let store = UserStore::open(&db).expect("the store opens");
     assert_eq!(
         store
@@ -437,7 +440,10 @@ fn a_saved_game_renames_its_record_only_while_it_is_unchanged() {
     // 書けないDBでは、名前を変えずに失敗を通知する。
     let broken = root.join("not-a-store");
     std::fs::create_dir_all(&broken).expect("a directory in the place of the store");
-    assert!(!matched.rename(&broken, Some("失敗した名前")));
+    assert_eq!(
+        matched.rename(&broken, Some("失敗した名前")),
+        cardsim_app::RenameOutcome::Failed
+    );
     assert!(
         matches!(
             matched.session().notice(),
@@ -461,7 +467,10 @@ fn a_saved_game_renames_its_record_only_while_it_is_unchanged() {
     // 保存した後に手を進めた対局の名前は、次の保存で書く。前に保存した記録の名前は変えない。
     assert!(matched.apply(Action::Mulligan { swap: 0 }));
     assert!(matched.has_unsaved_changes());
-    assert!(matched.rename(&db, Some("進めた後の名前")));
+    assert_eq!(
+        matched.rename(&db, Some("進めた後の名前")),
+        cardsim_app::RenameOutcome::Deferred
+    );
     let store = UserStore::open(&db).expect("the store opens");
     assert_eq!(
         store

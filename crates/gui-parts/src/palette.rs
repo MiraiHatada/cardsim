@@ -39,6 +39,9 @@ pub struct Palette {
     /// 手番、選んだ手、結果。
     pub accent: Rgba,
     pub notice: Rgba,
+    /// 誤りの帯の地と下の線。帯の左の線と印は `down`。
+    pub error_background: Rgba,
+    pub error_line: Rgba,
     pub life: Rgba,
     pub pp: Rgba,
     /// カードの裏の縞。
@@ -130,6 +133,8 @@ pub const LIGHT: Palette = Palette {
     header: rgb(0x1f, 0x4e, 0x9c),
     accent: rgb(0x1f, 0x4e, 0x9c),
     notice: rgb(0xa0, 0x7c, 0x00),
+    error_background: rgb(0xfd, 0xec, 0xea),
+    error_line: rgb(0xe9, 0xb8, 0xb3),
     life: rgb(0x2e, 0x7d, 0x32),
     pp: rgb(0x1f, 0x4e, 0x9c),
     card_back: rgb(0x9a, 0xa6, 0xb8),
@@ -190,6 +195,8 @@ pub const DARK: Palette = Palette {
     header: rgb(0x7a, 0xa2, 0xdc),
     accent: rgb(0x7a, 0xa2, 0xdc),
     notice: rgb(0xd2, 0xbd, 0x6e),
+    error_background: rgb(0x43, 0x2b, 0x29),
+    error_line: rgb(0x6b, 0x42, 0x3e),
     life: rgb(0x74, 0xad, 0x78),
     pp: rgb(0x7a, 0xa2, 0xdc),
     card_back: rgb(0x4a, 0x54, 0x66),
@@ -250,6 +257,18 @@ pub fn set_theme(theme: Theme, cx: &mut App) {
         Theme::Dark => ThemeMode::Dark,
     };
     ComponentTheme::change(mode, None, cx);
+    // 表の部品は部品のテーマの色を使う。表の色だけを画面の配色に合わせ、ほかの部品の色は変えない。
+    let palette = Palette::of(theme);
+    ComponentTheme::update(cx, |theme| {
+        theme.colors.table = palette.panel.into();
+        theme.colors.table_even = palette.panel.into();
+        theme.colors.table_head = palette.panel2.into();
+        theme.colors.table_head_foreground = palette.muted.into();
+        theme.colors.table_hover = palette.hover.into();
+        theme.colors.table_active = palette.selected.into();
+        theme.colors.table_active_border = palette.accent.into();
+        theme.colors.table_row_border = palette.border.into();
+    });
 }
 
 /// いまのテーマ。
@@ -274,7 +293,7 @@ mod tests {
     #[test]
     fn the_light_theme_has_the_values_of_the_mock() {
         let palette = &LIGHT;
-        let fields: [(&str, Rgba, u32, u8); 56] = [
+        let fields: [(&str, Rgba, u32, u8); 58] = [
             ("background", palette.background, 0xececec, 255),
             ("side", palette.side, 0xe6e6e6, 255),
             ("panel", palette.panel, 0xffffff, 255),
@@ -287,6 +306,8 @@ mod tests {
             ("header", palette.header, 0x1f4e9c, 255),
             ("accent", palette.accent, 0x1f4e9c, 255),
             ("notice", palette.notice, 0xa07c00, 255),
+            ("error_background", palette.error_background, 0xfdecea, 255),
+            ("error_line", palette.error_line, 0xe9b8b3, 255),
             ("life", palette.life, 0x2e7d32, 255),
             ("pp", palette.pp, 0x1f4e9c, 255),
             ("card_back", palette.card_back, 0x9aa6b8, 255),
@@ -341,7 +362,7 @@ mod tests {
     #[test]
     fn the_dark_theme_has_the_values_of_the_mock() {
         let palette = &DARK;
-        let fields: [(&str, Rgba, u32, u8); 56] = [
+        let fields: [(&str, Rgba, u32, u8); 58] = [
             ("background", palette.background, 0x1f1f1f, 255),
             ("side", palette.side, 0x232323, 255),
             ("panel", palette.panel, 0x2a2a2a, 255),
@@ -354,6 +375,8 @@ mod tests {
             ("header", palette.header, 0x7aa2dc, 255),
             ("accent", palette.accent, 0x7aa2dc, 255),
             ("notice", palette.notice, 0xd2bd6e, 255),
+            ("error_background", palette.error_background, 0x432b29, 255),
+            ("error_line", palette.error_line, 0x6b423e, 255),
             ("life", palette.life, 0x74ad78, 255),
             ("pp", palette.pp, 0x7aa2dc, 255),
             ("card_back", palette.card_back, 0x4a5466, 255),

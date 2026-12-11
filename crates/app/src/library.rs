@@ -4,13 +4,16 @@
 //! 取り込みは `.kamo` の原文をDBに入れ、書き出しはDBの原文をそのまま書く。
 //! 一覧は、対戦した時刻（無ければ入れた時刻）の新しい順に並べる。
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cardsim_kamo::{ResultValue, SeatClass, parse_record, record_hash};
+use cardsim_kamo::{ResultValue, SeatClass, parse_guess, parse_record, record_hash};
 use cardsim_store::{
-    GuessId, LocalTime, MatchKind, Player, PlayerId, RecordEntry, RecordId, UserStore,
+    DeckVersionId, DeckVersionLink, GuessId, LocalTime, MatchKind, Player, PlayerId, RecordEntry,
+    RecordId, UserStore,
 };
 
 use crate::{AgentKind, Cards, Class, Environment, Match, Seat};
@@ -39,6 +42,8 @@ pub struct RecordSummary {
     pub steps: usize,
     /// 記録にある `turn` の行の数（両者の通算）。ターンが始まっていなければ0。
     pub turns: u32,
+    /// 記録に付けた名前。付いていなければ `None`。
+    pub name: Option<String>,
     /// タグ。文字列の昇順。
     pub tags: Vec<String>,
     /// メモ。改行を含んでよい。
@@ -72,7 +77,7 @@ impl RecordSummary {
 /// プレイヤーのデッキ情報・名前と操作担当の種別。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordPlayer {
-    /// 利用者が付けたデッキ名（カード名ではない）。
+    /// 利用者が付けたデッキ名（カード名ではない）。原文の名前で、版を結んでも変わらない。
     pub deck_name: Option<String>,
     /// 席のリーダーのクラス。`?`・`!` の席は `None`。
     pub deck_class: Option<Class>,
@@ -80,6 +85,10 @@ pub struct RecordPlayer {
     pub name: PlayerName,
     /// 操作担当の種別。`human`・`random`・`mcts` など。
     pub agent: String,
+    /// 席に当てたプレイヤー。当てていなければ `None`。
+    pub player_id: Option<PlayerId>,
+    /// 席に結んだデッキの版と、今のデッキ名・版の番号。結んでいなければ `None`。
+    pub deck_version: Option<DeckVersionLink>,
 }
 
 /// 席のプレイヤーの名前。上のものほど先に選ぶ。
@@ -149,9 +158,19 @@ impl RecordLibrary {
 fn entries(store: &UserStore) -> Result<Vec<RecordSummary>, String> {
     let records = store.list_records()?;
     let players = store.players()?;
+    // 席に結んだデッキの版は、記録ごとに聞かずにまとめて1回で読む。
+    let versions: Vec<DeckVersionId> = records
+        .iter()
+        .flat_map(|entry| entry.deck_version_ids.iter().flatten().copied())
+        .collect();
+    let links = store.deck_version_links(&versions)?;
+    let links: BTreeMap<DeckVersionId, DeckVersionLink> = links
+        .into_iter()
+        .map(|link| (link.version_id, link))
+        .collect();
     records
         .into_iter()
-        .map(|entry| summary(store, entry, &players))
+        .map(|entry| summary(store, entry, &players, &links))
         .collect()
 }
 
@@ -159,6 +178,7 @@ fn summary(
     store: &UserStore,
     entry: RecordEntry,
     players: &[Player],
+    links: &BTreeMap<DeckVersionId, DeckVersionLink>,
 ) -> Result<RecordSummary, String> {
     let name = |index: usize| {
         let seat = &entry.seats[index];
@@ -175,6 +195,9 @@ fn summary(
             _ if matches!(seat.agent.as_str(), "human" | "unknown") => PlayerName::Unknown,
             _ => PlayerName::Computer,
         }
+    };
+    let deck_version = |index: usize| {
+        entry.deck_version_ids[index].and_then(|version| links.get(&version).cloned())
     };
     let self_seat = match entry.player_ids {
         [Some(first), Some(second)] if first == PlayerId::SELF && second == PlayerId::SELF => None,
@@ -203,17 +226,22 @@ fn summary(
                 deck_class: class(0),
                 name: name(0),
                 agent: entry.seats[0].agent.clone(),
+                player_id: entry.player_ids[0],
+                deck_version: deck_version(0),
             },
             RecordPlayer {
                 deck_name: entry.seats[1].deck_name.clone(),
                 deck_class: class(1),
                 name: name(1),
                 agent: entry.seats[1].agent.clone(),
+                player_id: entry.player_ids[1],
+                deck_version: deck_version(1),
             },
         ],
         outcome: outcome(entry.result),
         steps: usize::try_from(entry.steps).unwrap_or(usize::MAX),
         turns: entry.turns,
+        name: (!entry.name.is_empty()).then(|| entry.name.clone()),
         tags: entry.tags,
         memo: entry.memo,
         branch: entry.from.is_some(),
@@ -271,13 +299,44 @@ pub enum Imported {
     Existing(RecordId),
 }
 
+/// 取り込めなかった `.kamo` の理由。ファイルのパスは持たない。
+///
+/// `Display` は英語で、`--import-record` の出力になる。画面に出す文は `cardsim-locale` が持つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportError {
+    /// ファイルが無い。パスがフォルダのときも。
+    NotFound,
+    /// 拡張子が `.kamo` でない。
+    NotKamo,
+    /// ファイルを読めない。中身は下の層の英語の文。
+    Unreadable(String),
+    /// 原文が `.kamo` として正しくない。中身は下の層の英語の文。
+    Invalid(String),
+    /// DBに入れられない。仮定のシートが結ぶ記録が無いときも。中身は下の層の英語の文。
+    Save(String),
+}
+
+impl fmt::Display for ImportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound => write!(formatter, "not a file"),
+            Self::NotKamo => write!(formatter, "not a .kamo file"),
+            Self::Unreadable(detail) => write!(formatter, "cannot read the file: {detail}"),
+            Self::Invalid(detail) => write!(formatter, "not a valid .kamo file: {detail}"),
+            Self::Save(detail) => write!(formatter, "cannot save: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
 /// 取り込めなかった `.kamo` と、その理由。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportFailure {
     /// 取り込もうとしたファイル。
     pub path: PathBuf,
     /// 取り込めなかった理由。
-    pub error: String,
+    pub error: ImportError,
 }
 
 /// いくつもの `.kamo` を取り込んだ結果。
@@ -315,37 +374,42 @@ pub fn import_kamo_files(store: &mut UserStore, paths: &[PathBuf]) -> ImportRepo
 /// 原文はDBが正規形に直して書く。
 /// 仮定のシートは結ぶ記録が無ければ入らない。
 /// ごみ箱の外に同じハッシュの記録があれば、入れずにその記録を返す [kamo:hash]。
-pub fn import_kamo(store: &mut UserStore, source: &Path) -> Result<Imported, String> {
+pub fn import_kamo(store: &mut UserStore, source: &Path) -> Result<Imported, ImportError> {
     if !source.is_file() {
-        return Err(format!("{}: not a file", source.display()));
+        return Err(ImportError::NotFound);
     }
     if !source
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("kamo"))
     {
-        return Err(format!("{}: not a .kamo file", source.display()));
+        return Err(ImportError::NotKamo);
     }
     let text = std::fs::read_to_string(source)
-        .map_err(|error| format!("{}: {error}", source.display()))?;
-    let imported = match kamo_kind(&text) {
+        .map_err(|error| ImportError::Unreadable(error.to_string()))?;
+    match kamo_kind(&text) {
         KamoKind::Record => {
-            let record = parse_record(&text).map_err(|error| error.to_string())?;
+            let record =
+                parse_record(&text).map_err(|error| ImportError::Invalid(error.to_string()))?;
             let hash = record_hash(&record);
-            match store.live_record_by_hash(hash)? {
+            match store.live_record_by_hash(hash).map_err(ImportError::Save)? {
                 Some(id) => Ok(Imported::Existing(id)),
                 None => {
-                    let mut write = store.write()?;
-                    let id = write.insert_record(&text)?;
-                    write.commit()?;
+                    let mut write = store.write().map_err(ImportError::Save)?;
+                    let id = write.insert_record(&text).map_err(ImportError::Save)?;
+                    write.commit().map_err(ImportError::Save)?;
                     Ok(Imported::Record(id))
                 }
             }
         }
-        KamoKind::Guess => store
-            .insert_guess(&text)
-            .map(|(guess, record)| Imported::Guess { guess, record }),
-    };
-    imported.map_err(|error| format!("{}: {error}", source.display()))
+        KamoKind::Guess => {
+            // 仮定のシートの原文の誤りは、DBの誤りと分けて返す。
+            parse_guess(&text).map_err(|error| ImportError::Invalid(error.to_string()))?;
+            store
+                .insert_guess(&text)
+                .map(|(guess, record)| Imported::Guess { guess, record })
+                .map_err(ImportError::Save)
+        }
+    }
 }
 
 /// `.kamo` の1行目が記録か仮定のシートか。

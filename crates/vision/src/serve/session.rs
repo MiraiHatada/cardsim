@@ -22,6 +22,9 @@ pub(super) struct SaveJob {
     pub frame: Arc<Frame>,
     /// `index.jsonl` の `reason` 欄に書く語。
     pub reason: &'static str,
+    /// 撮った時刻の、ファイル名の形とISOの形。保存が遅れても撮った時刻で名づける。
+    pub stem: String,
+    pub iso: String,
 }
 
 enum Job {
@@ -52,8 +55,15 @@ impl SessionHandle {
         })
     }
 
+    /// 撮影のスレッドが撮った直後に呼ぶ。時刻はここで取る。
     pub(super) fn save(&self, frame: Arc<Frame>, reason: &'static str) {
-        let _ = self.tx.send(Job::Save(SaveJob { frame, reason }));
+        let (stem, iso) = timefmt::now_pair();
+        let _ = self.tx.send(Job::Save(SaveJob {
+            frame,
+            reason,
+            stem,
+            iso,
+        }));
     }
 
     /// 残っている保存を書き切って止める。
@@ -110,16 +120,16 @@ fn write_loop(dir: &Path, capacity: u64, rx: &std::sync::mpsc::Receiver<Job>, sh
             shared.log("the session reached its capacity; stopped saving");
             continue;
         }
-        let (stem, iso) = timefmt::now_pair();
-        let path = unique_path(dir, &stem);
+        let path = unique_path(dir, &job.stem);
         if let Err(error) = std::fs::write(&path, &png) {
             shared.error(format!("failed to write '{}': {error}", path.display()));
             continue;
         }
         let path = path.to_string_lossy().replace('\\', "/");
         let line = format!(
-            "{{\"time\":\"{}\",\"path\":\"{}\",\"width\":{},\"height\":{},\"reason\":\"{}\"}}\n",
-            json_escape(&iso),
+            "{{\"time\":\"{}\",\"frame_ms\":{},\"path\":\"{}\",\"width\":{},\"height\":{},\"reason\":\"{}\"}}\n",
+            json_escape(&job.iso),
+            job.frame.time_ms,
             json_escape(&path),
             job.frame.width,
             job.frame.height,

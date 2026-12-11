@@ -1,0 +1,268 @@
+//! 記録の一覧の表。`DataTable` のデリゲート。
+//!
+//! 列の並びと幅は [`Column`] が持ち、ここは見出しと升を描き、文字に合わせた列の幅を測る。
+//! 表の状態は `RecordsView` が1つ持ち、表示データが変わったらデリゲートの表示データだけを入れ替える。
+//! `TableState::refresh` は列を作り直して引いた幅を戻すので、行が変わっただけでは呼ばない。
+
+use std::rc::Rc;
+
+use cardsim_app::{Labels, Seat};
+use cardsim_gui_parts::palette::{self, Palette};
+use cardsim_gui_parts::widgets::labelled;
+use gpui_kit::component::table::{Column as TableColumn, TableDelegate, TableState};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Div, Edges, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful,
+    TestSupportExt as _, Window, div, px, rems,
+};
+
+use crate::columns::Column;
+use crate::ids;
+use crate::screen::{RecordRow, RecordsScreen};
+
+/// 升の左右の余白。列の幅はこれを両側に含む。
+const CELL_PAD: f32 = 6.;
+/// 表が見出しの右に空ける、並べ替えの印の幅。並べ替えは使わないので、見出しの地で埋める。
+const SORT_GAP: f32 = 4.;
+/// 升の文字の大きさ。見本に揃える。
+const CELL_TEXT: f32 = 12.;
+
+/// 一覧の表のデリゲート。表示データだけを持つ。
+pub(crate) struct RecordsTable {
+    screen: Rc<RecordsScreen>,
+}
+
+impl RecordsTable {
+    pub(crate) fn new(screen: Rc<RecordsScreen>) -> Self {
+        Self { screen }
+    }
+
+    /// 表示データを入れ替える。列は作り直さないので、引いた幅はそのまま残る。
+    pub(crate) fn set_screen(&mut self, screen: Rc<RecordsScreen>) {
+        self.screen = screen;
+    }
+
+    fn row(&self, row_ix: usize) -> Option<&RecordRow> {
+        self.screen.rows.get(row_ix)
+    }
+
+    /// 席の地の色。
+    fn seat_color(palette: &'static Palette, seat: Seat) -> gpui_kit::Rgba {
+        match seat {
+            Seat::First => palette.seat_first,
+            Seat::Second => palette.seat_second,
+        }
+    }
+}
+
+/// [`Column`] から `DataTable` の列を作る。
+fn table_column(column: Column, labels: Labels) -> TableColumn {
+    let table_column = TableColumn::new(column.key(), column.heading(labels))
+        .width(px(column.width()))
+        .min_width(px(column.min_width()))
+        .max_width(px(Column::MAX_WIDTH))
+        .resizable(true)
+        .movable(false)
+        .selectable(false)
+        // 升の地を隣の列と切れずに敷くため、余白は升の中で取る（`CELL_PAD`）。
+        .paddings(Edges::all(px(0.)));
+    if column.fixed() {
+        table_column.fixed_left()
+    } else {
+        table_column
+    }
+}
+
+impl TableDelegate for RecordsTable {
+    fn columns_count(&self, _cx: &App) -> usize {
+        Column::ALL.len()
+    }
+
+    fn rows_count(&self, _cx: &App) -> usize {
+        self.screen.rows.len()
+    }
+
+    fn column(&self, col_ix: usize, _cx: &App) -> TableColumn {
+        let column = Column::at(col_ix).expect("BUG: invalid column index");
+        table_column(column, self.screen.labels)
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let palette = palette::current(cx);
+        let Some(column) = Column::at(col_ix) else {
+            return div();
+        };
+        div()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .mr(px(-SORT_GAP))
+            .flex()
+            .items_center()
+            .when_some(column.seat(), |header, seat| {
+                header.bg(Self::seat_color(palette, seat))
+            })
+            .child(
+                div()
+                    .h_full()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .px(px(CELL_PAD))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(CELL_TEXT))
+                            .child(column.heading(self.screen.labels).to_string()),
+                    ),
+            )
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        div().id(ids::row(row_ix))
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let palette = palette::current(cx);
+        let Some(column) = Column::at(col_ix) else {
+            return div().into_any_element();
+        };
+        let Some(row) = self.row(row_ix) else {
+            return div().into_any_element();
+        };
+        div()
+            .h_full()
+            .w_full()
+            .flex()
+            .items_center()
+            .when_some(column.seat(), |cell, seat| {
+                cell.bg(Self::seat_color(palette, seat))
+            })
+            .child(
+                div()
+                    .h_full()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .px(px(CELL_PAD))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(CELL_TEXT))
+                            .text_color(text_color(column, row, palette))
+                            .child(column.text(row).to_string()),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _cx: &App) -> Option<SharedString> {
+        Some(Column::at(col_ix)?.text(self.row(row_ix)?).into())
+    }
+
+    fn row_label(&self, row_ix: usize, _cx: &App) -> Option<SharedString> {
+        Some(self.row(row_ix)?.text.clone().into())
+    }
+
+    fn render_empty(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let palette = palette::current(cx);
+        if self.screen.empty {
+            labelled(
+                ids::RECORDS_EMPTY,
+                Role::Label,
+                self.screen.labels.records_empty(),
+            )
+            .text_size(px(CELL_TEXT))
+            .text_color(palette.muted)
+            .child(self.screen.labels.records_empty())
+            .test_support()
+            .into_any_element()
+        } else {
+            div().into_any_element()
+        }
+    }
+
+    /// 見出しと全部の行のうち、一番長い文字が切れずに収まる幅。
+    ///
+    /// 列の余白（`Column::paddings`）は0なので、升の中で空ける左右の余白をここで文字の幅に足す。
+    fn fit_column(
+        &mut self,
+        col_ix: usize,
+        window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> Option<Pixels> {
+        let column = Column::at(col_ix)?;
+        let mut widest = text_width(column.heading(self.screen.labels), window);
+        for row in &self.screen.rows {
+            widest = widest.max(text_width(column.text(row), window));
+        }
+        Some(widest + px(CELL_PAD * 2.))
+    }
+}
+
+/// 升の文字の色。文字は [`Column::text`] が持つ。
+fn text_color(column: Column, row: &RecordRow, palette: &'static Palette) -> gpui_kit::Rgba {
+    let [first, second] = &row.seats;
+    let cell = match column {
+        Column::Time => &row.time,
+        Column::SelfSeat => &row.own,
+        Column::FirstPlayer => &first.player,
+        Column::FirstClass => &first.class,
+        Column::FirstDeck => &first.deck,
+        Column::SecondPlayer => &second.player,
+        Column::SecondClass => &second.class,
+        Column::SecondDeck => &second.deck,
+        Column::Name | Column::Kind => return palette.text,
+        Column::Result => {
+            return match row.self_won {
+                Some(true) => palette.life,
+                Some(false) => palette.down,
+                None => palette.text,
+            };
+        }
+        Column::Tags => return palette.muted,
+    };
+    if cell.muted {
+        palette.muted
+    } else {
+        palette.text
+    }
+}
+
+/// 升と同じ字の形と大きさで、`text` を1行に組んだ幅。
+fn text_width(text: &str, window: &Window) -> Pixels {
+    let mut style = window.text_style();
+    style.font_size = rems(CELL_TEXT / 16.).into();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .layout_line(text, font_size, &[run], None)
+        .width
+}

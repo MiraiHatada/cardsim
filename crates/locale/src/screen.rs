@@ -1778,6 +1778,13 @@ impl Locale {
         }
     }
 
+    /// 一覧の「名前」の列の見出し。
+    pub fn column_name(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "名前",
+        }
+    }
+
     /// 一覧の「自分」の列の欄。自分の席。
     pub fn record_self_seat(self, seat: SeatName) -> &'static str {
         match (self, seat) {
@@ -1881,10 +1888,17 @@ impl Locale {
         }
     }
 
-    /// 入れた時刻に付ける印。
-    pub fn added_time_mark(self) -> &'static str {
+    /// 詳細の、対戦した日時の欄の見出し。
+    pub fn record_played_heading(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => "（入れた時刻）",
+            Locale::Ja | Locale::En => "対戦日時",
+        }
+    }
+
+    /// 詳細の、取り込んだ日時の欄の見出し。
+    pub fn record_added_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "取り込み日時",
         }
     }
 
@@ -1929,6 +1943,111 @@ impl Locale {
     pub fn record_summary_heading(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "選んだ記録の詳細",
+        }
+    }
+
+    /// 詳細の「記録」の欄の見出し。
+    pub fn record_number_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "記録",
+        }
+    }
+
+    /// 詳細の記録の番号。
+    pub fn record_number(self, id: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("#{id}"),
+        }
+    }
+
+    /// 名前の入力欄が空のときに出す文。
+    pub fn record_name_placeholder(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "名前を付ける",
+        }
+    }
+
+    /// 席のプレイヤーを決めない選択肢。
+    pub fn record_player_none(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "未設定",
+        }
+    }
+
+    /// 席のプレイヤーの、新しく名前を書く選択肢。
+    pub fn record_player_new(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "新しい名前…",
+        }
+    }
+
+    /// 新しく名前を書く入力欄が空のときに出す文。
+    pub fn record_new_player_placeholder(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "新しい名前",
+        }
+    }
+
+    /// 席のクラスに合うデッキが無いときに出す文。
+    pub fn record_deck_none(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "このクラスのデッキがありません",
+        }
+    }
+
+    /// デッキの版の欄の見出し。
+    pub fn record_version(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "版",
+        }
+    }
+
+    /// デッキの版の選択肢の文。
+    pub fn record_version_choice(self, number: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("v{number}"),
+        }
+    }
+
+    /// 一覧のデッキの欄に出す、結んだ版のデッキ名と番号。
+    pub fn record_deck_version(self, name: &str, number: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name} v{number}"),
+        }
+    }
+
+    /// 原文の名前を出すときに付ける印。
+    pub fn record_unbound_hint(self, name: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}（記録の名前）"),
+        }
+    }
+
+    /// タグを足す入力欄が空のときに出す文。
+    pub fn record_tag_add_placeholder(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "タグを追加 (Enter)",
+        }
+    }
+
+    /// タグを外すボタンの読み上げ。
+    pub fn record_tag_remove(self, tag: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("#{tag} を外す"),
+        }
+    }
+
+    /// 詳細の欄を保存できなかった帯で、何に失敗したかを言う文。
+    pub fn record_detail_save_failed(self, title: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{title} を保存できませんでした"),
+        }
+    }
+
+    /// 詳細の選択肢を読めなかった帯で、何に失敗したかを言う文。
+    pub fn record_choices_unreadable(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "選択肢を読めませんでした",
         }
     }
 
@@ -1981,13 +2100,6 @@ impl Locale {
         }
     }
 
-    /// 空の欄に出す「なし」。
-    pub fn record_none(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "なし",
-        }
-    }
-
     /// 詳細の「メモ」。
     pub fn record_memo_heading(self) -> &'static str {
         match self {
@@ -2005,29 +2117,15 @@ impl Locale {
     /// 分岐した記録か。
     pub fn record_branch(self, branch: bool) -> &'static str {
         match (self, branch) {
-            (Locale::Ja | Locale::En, true) => "分岐した記録",
-            (Locale::Ja | Locale::En, false) => "分岐していない記録",
+            (Locale::Ja | Locale::En, true) => "あり",
+            (Locale::Ja | Locale::En, false) => "なし",
         }
     }
 
-    /// 詳細の席の行の、名前・デッキ・クラス・操作をつなぐ。
-    pub fn record_parts(self, parts: &[String]) -> String {
+    /// 一覧を読めなかった帯で、何に失敗したかを言う文。
+    pub fn records_unreadable(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => parts.join(" ／ "),
-        }
-    }
-
-    /// 詳細の欄の1つ（「デッキ：ランプ v7」など）。
-    pub fn record_part(self, heading: &str, value: &str) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{heading}：{value}"),
-        }
-    }
-
-    /// 一覧を読めなかった帯の文。
-    pub fn records_unreadable(self, error: &str) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("一覧を読めませんでした：{error}"),
+            Locale::Ja | Locale::En => "一覧を読めませんでした",
         }
     }
 
@@ -2038,24 +2136,81 @@ impl Locale {
         }
     }
 
-    /// 記録を開けなかった帯の文。
+    /// 記録を開けなかった帯で、何に失敗したかを言う文。
     pub fn record_open_failed(self, title: &str) -> String {
         match self {
             Locale::Ja | Locale::En => format!("{title} を開けませんでした"),
         }
     }
 
-    /// 取り込めなかったファイルの行。
-    pub fn import_failure(self, path: &str, error: &str) -> String {
+    /// 取り込めなかったファイルについて、何に失敗したかを言う文。
+    pub fn import_file_failed(self, file_name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{path}: {error}"),
+            Locale::Ja | Locale::En => format!("{file_name} を取り込めませんでした"),
         }
     }
 
-    /// 帯に並べる取り込みの失敗が多すぎるときの行。
+    /// 利用者のDBを開けず、`.kamo` の取り込みを始められなかったときに、何に失敗したかを言う文。
+    pub fn import_unavailable(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => ".kamo を取り込めませんでした",
+        }
+    }
+
+    /// 取り込めなかった理由：ファイルが無い。
+    pub fn import_not_found(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "ファイルが見つかりません",
+        }
+    }
+
+    /// 取り込めなかった理由：拡張子が違う。
+    pub fn import_not_kamo(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => ".kamo のファイルではありません",
+        }
+    }
+
+    /// 取り込めなかった理由：ファイルを読めない。`detail` は下の層の英語の文。
+    pub fn import_unreadable(self, detail: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("ファイルを読めません（{detail}）"),
+        }
+    }
+
+    /// 取り込めなかった理由：原文が `.kamo` として正しくない。`detail` は下の層の英語の文。
+    pub fn import_invalid(self, detail: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("ファイルの中身を読み取れません（{detail}）"),
+        }
+    }
+
+    /// 取り込めなかった理由：DBに入れられない。`detail` は下の層の英語の文。
+    pub fn import_save_failed(self, detail: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("保存できませんでした（{detail}）"),
+        }
+    }
+
+    /// 取り込みの失敗が多すぎるときに、帯に並べきれなかった数を言う行。
     pub fn import_more(self, count: usize) -> String {
         match self {
             Locale::Ja | Locale::En => format!("ほか {count}件"),
+        }
+    }
+
+    /// 帯の1行の読み上げ。何に失敗したかと理由を「：」でつなぐ。理由が空なら何に失敗したかだけ。
+    pub fn band_line(self, what: &str, why: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En if why.is_empty() => what.to_string(),
+            Locale::Ja | Locale::En => format!("{what}：{why}"),
+        }
+    }
+
+    /// 帯の読み上げ。行を「 / 」でつなぐ。
+    pub fn band_text(self, lines: &[String]) -> String {
+        match self {
+            Locale::Ja | Locale::En => lines.join(" / "),
         }
     }
 

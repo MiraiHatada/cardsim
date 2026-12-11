@@ -752,10 +752,12 @@ impl cardsim_gui_frame::control::Controlled for PlayTabs {
         });
     }
 
-    fn input(&self, id: &str, _cx: &App) -> Option<Entity<InputState>> {
+    fn input(&self, id: &str, _cx: &App) -> Option<gpui_kit::component::input::AnyInputState> {
         if id != ids::TAB_EDIT {
             return None;
         }
-        self.editing.as_ref().map(|editing| editing.input.clone())
+        self.editing
+            .as_ref()
+            .map(|editing| gpui_kit::component::input::AnyInputState::Input(editing.input.clone()))
     }
 }

@@ -1489,18 +1489,24 @@ fn is_iso_time(text: &str) -> bool {
 
 /// `all` は撮ったフレームを全部、`changes` は変化の判定で選ばれたフレームだけを保存する。
 ///
-/// `index.jsonl` の行は、保存した時刻・パス・大きさ・理由を持つ。
+/// `index.jsonl` の行は、撮った時刻・撮影の経過ミリ秒・パス・大きさ・理由を持つ。
 #[test]
 fn the_session_modes_save_the_expected_frames() {
     // 1枚目は保存され、2枚目は変わっただけ、3枚目は落ち着いて保存、以下同じ。
     let values = [10u8, 20, 20, 30, 30];
-    for (mode, want, reasons) in [
+    for (mode, want, reasons, times) in [
         (
             "all",
             5usize,
             &["stable", "all", "stable", "all", "stable"][..],
+            &["0", "100", "200", "300", "400"][..],
         ),
-        ("changes", 3usize, &["stable", "stable", "stable"][..]),
+        (
+            "changes",
+            3usize,
+            &["stable", "stable", "stable"][..],
+            &["0", "200", "400"][..],
+        ),
     ] {
         let sessions = temporary_dir(&format!("modes-{mode}"));
         let (tx, input) = pipe();
@@ -1564,6 +1570,11 @@ fn the_session_modes_save_the_expected_frames() {
         let rows: Vec<&str> = text.lines().collect();
         let got: Vec<&str> = rows.iter().map(|line| index_text(line, "reason")).collect();
         assert_eq!(got, reasons, "{mode}: {text}");
+        let got: Vec<&str> = rows
+            .iter()
+            .map(|line| index_text(line, "frame_ms"))
+            .collect();
+        assert_eq!(got, times, "{mode}: {text}");
         let folder = dir.to_string_lossy().replace('\\', "/");
         for line in rows {
             assert_eq!(index_text(line, "width"), "2", "{line}");

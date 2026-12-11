@@ -113,6 +113,28 @@ pub struct DeckVersion {
     pub cards: Vec<CardEntry>,
 }
 
+/// 記録の席に結んだデッキの版の、一覧に出す欄。
+///
+/// デッキの今の名前を持つので、ごみ箱に入れたデッキの版でも名前を出せる。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeckVersionLink {
+    pub version_id: DeckVersionId,
+    pub deck_id: DeckId,
+    /// 今のデッキ名。
+    pub deck_name: String,
+    /// デッキごとの1から始まる版の番号。
+    pub number: u32,
+}
+
+/// デッキの版の番号だけ。選択肢を作るときに、版の中身を読まずに番号を並べる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeckVersionNumber {
+    pub deck_id: DeckId,
+    pub version_id: DeckVersionId,
+    /// デッキごとの1から始まる連番。
+    pub number: u32,
+}
+
 /// 版の保存の結果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeckSave {
@@ -213,6 +235,85 @@ impl UserStore {
             .map_err(|error| format!("{db}: {error}"))?;
         row.map(|row| row.into_version(&self.connection, &db))
             .transpose()
+    }
+
+    /// 版のIDから、一覧に出すデッキのID・今の名前・版の番号をまとめて読む。
+    ///
+    /// 版の中身は読まない。ごみ箱に入れたデッキの版も読める。無い版は返さない。
+    pub fn deck_version_links(
+        &self,
+        versions: &[DeckVersionId],
+    ) -> Result<Vec<DeckVersionLink>, String> {
+        let db = self.path.display().to_string();
+        let mut wanted: Vec<i64> = versions.iter().map(|version| version.0).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = std::iter::repeat_n("?", wanted.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "SELECT v.id, v.deck_id, d.name, v.number FROM deck_versions v \
+                 JOIN decks d ON d.id = v.deck_id WHERE v.id IN ({placeholders}) ORDER BY v.id"
+            ))
+            .map_err(|error| format!("{db}: {error}"))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(wanted), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|error| format!("{db}: {error}"))?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (version, deck, name, number) = row.map_err(|error| format!("{db}: {error}"))?;
+            links.push(DeckVersionLink {
+                version_id: DeckVersionId(version),
+                deck_id: DeckId(deck),
+                deck_name: name,
+                number: u32::try_from(number)
+                    .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
+            });
+        }
+        Ok(links)
+    }
+
+    /// 全デッキの版の番号を、デッキごとに番号の新しい順で返す。
+    ///
+    /// 版の中身は読まない。ごみ箱のデッキの版も含む。
+    pub fn deck_version_numbers(&self) -> Result<Vec<DeckVersionNumber>, String> {
+        let db = self.path.display().to_string();
+        let mut statement = self
+            .connection
+            .prepare("SELECT deck_id, id, number FROM deck_versions ORDER BY deck_id, number DESC")
+            .map_err(|error| format!("{db}: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|error| format!("{db}: {error}"))?;
+        let mut numbers = Vec::new();
+        for row in rows {
+            let (deck, version, number) = row.map_err(|error| format!("{db}: {error}"))?;
+            numbers.push(DeckVersionNumber {
+                deck_id: DeckId(deck),
+                version_id: DeckVersionId(version),
+                number: u32::try_from(number)
+                    .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
+            });
+        }
+        Ok(numbers)
     }
 
     /// デッキをごみ箱に入れる。完全に消す口は無い。

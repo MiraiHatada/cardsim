@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cardsim_app::{
-    CardEntry, Cards, DeckVersionId, Environment, Format, GameSetup, Imported, MatchKind, NewDeck,
-    Notice, PlayerId, RecordId, Seat, Session, UserStore, export_record, import_kamo,
+    CardEntry, Cards, DeckVersionId, Environment, Format, GameSetup, ImportError, Imported,
+    MatchKind, NewDeck, Notice, PlayerId, RecordId, Seat, Session, UserStore, export_record,
+    import_kamo,
 };
 use cardsim_kamo::{Record, parse_guess, parse_record, write_guess, write_record};
 
@@ -296,7 +297,10 @@ fn a_guess_file_is_imported_only_when_its_record_exists() {
     let missing_path = root.join("missing.kamo");
     std::fs::write(&missing_path, missing).expect("the guess writes");
     let error = import_kamo(&mut store, &missing_path).expect_err("the record does not exist");
-    assert!(error.contains("0000000000000000"), "{error}");
+    let ImportError::Save(detail) = error else {
+        panic!("a missing record is a save failure, got {error:?}");
+    };
+    assert!(detail.contains("0000000000000000"), "{detail}");
     assert_eq!(
         store.guesses(id).expect("the guesses are listed").len(),
         1,
@@ -306,22 +310,46 @@ fn a_guess_file_is_imported_only_when_its_record_exists() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// `.kamo` でないファイル、読めない原文、正規形でない原文は取り込まない。
+/// 無いファイル、`.kamo` でないファイル、読めないファイル、正しくない原文は取り込まず、それぞれの理由を返す。
 #[test]
-fn a_bad_record_file_is_not_imported() {
+fn a_bad_record_file_reports_why_it_is_not_imported() {
     let root = temp_dirs("refused");
     let mut store = open(&root);
     let (_, record) = played(&common::test_cards(), 11);
 
+    let missing = root.join("missing.kamo");
+    assert_eq!(
+        import_kamo(&mut store, &missing).expect_err("the file does not exist"),
+        ImportError::NotFound
+    );
+    let folder = root.join("folder.kamo");
+    std::fs::create_dir(&folder).expect("the directory makes");
+    assert_eq!(
+        import_kamo(&mut store, &folder).expect_err("a directory is not a file"),
+        ImportError::NotFound
+    );
+
     let wrong_extension = root.join("game.txt");
     cardsim_app::write_file(&root.join("game.kamo"), &record).expect("the record writes");
     std::fs::write(&wrong_extension, "kamo 1 record full\n").expect("the file writes");
-    let error = import_kamo(&mut store, &wrong_extension).expect_err("not a .kamo file");
-    assert!(error.contains(".kamo"), "{error}");
+    assert_eq!(
+        import_kamo(&mut store, &wrong_extension).expect_err("not a .kamo file"),
+        ImportError::NotKamo
+    );
+
+    let unreadable = root.join("unreadable.kamo");
+    std::fs::write(&unreadable, [0xffu8, 0xfe]).expect("the bytes write");
+    assert!(matches!(
+        import_kamo(&mut store, &unreadable).expect_err("the bytes are not UTF-8"),
+        ImportError::Unreadable(_)
+    ));
 
     let broken = root.join("broken.kamo");
     std::fs::write(&broken, "not a record\n").expect("the file writes");
-    assert!(import_kamo(&mut store, &broken).is_err());
+    assert!(matches!(
+        import_kamo(&mut store, &broken).expect_err("the text is not a record"),
+        ImportError::Invalid(_)
+    ));
 
     let not_canonical = root.join("not-canonical.kamo");
     let text = write_record(&record).replace(
@@ -329,7 +357,10 @@ fn a_bad_record_file_is_not_imported() {
         "format rotation revision:0 environment:",
     );
     std::fs::write(&not_canonical, text).expect("the file writes");
-    assert!(import_kamo(&mut store, &not_canonical).is_err());
+    assert!(matches!(
+        import_kamo(&mut store, &not_canonical).expect_err("the text is not canonical"),
+        ImportError::Invalid(_)
+    ));
 
     assert!(
         store
@@ -339,6 +370,25 @@ fn a_bad_record_file_is_not_imported() {
         "the refused records are not stored"
     );
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// 取り込めなかった理由の英語の文は、ファイルのパスを含まない。
+#[test]
+fn an_import_error_is_displayed_in_english_without_a_path() {
+    assert_eq!(ImportError::NotFound.to_string(), "not a file");
+    assert_eq!(ImportError::NotKamo.to_string(), "not a .kamo file");
+    assert_eq!(
+        ImportError::Unreadable("stream did not contain valid UTF-8".to_string()).to_string(),
+        "cannot read the file: stream did not contain valid UTF-8"
+    );
+    assert_eq!(
+        ImportError::Invalid("line 12: unknown action".to_string()).to_string(),
+        "not a valid .kamo file: line 12: unknown action"
+    );
+    assert_eq!(
+        ImportError::Save("database is locked".to_string()).to_string(),
+        "cannot save: database is locked"
+    );
 }
 
 /// 人間の席がちょうど1つなら、その席に「自分」を当て、対戦の種類を `cpu` にする。
@@ -565,8 +615,8 @@ fn importing_several_files_continues_past_a_failure_and_keeps_out_to_live_copies
     assert_eq!(report.failures.len(), 1, "the broken file is reported");
     assert_eq!(report.failures[0].path, broken);
     assert!(
-        !report.failures[0].error.is_empty(),
-        "the failure has a reason"
+        matches!(report.failures[0].error, ImportError::Invalid(_)),
+        "the failure has the reason of a broken file"
     );
     assert_eq!(
         store.list_records().expect("the records list").len(),

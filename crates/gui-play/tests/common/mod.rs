@@ -19,7 +19,7 @@ use cardsim_app::{
     Annotated, Annotations, CardEntry, Cards, Class, DataDirs, DeckBody, DeckFile, DeckId,
     DeckVersionId, PlayerRecord, ScreenName, StoredDeck, list_decks, load_deck,
 };
-use cardsim_gui_frame::{ScreenEntry, SettingsStore, Shared, Shell};
+use cardsim_gui_frame::{RecordNames, ScreenEntry, SettingsStore, Shared, Shell};
 use cardsim_gui_play::{PlayOptions, PlayTabs, PlayView};
 use cardsim_testcards::TestDeck;
 use gpui_kit::base::Root;
@@ -40,6 +40,8 @@ pub(crate) struct OpenedPlay {
     pub(crate) view: Entity<PlayView>,
     /// 画面から別の画面への頼み。
     pub(crate) requests: Entity<cardsim_gui_frame::Requests>,
+    /// 記録の名前が変わったことの知らせ。
+    pub(crate) record_names: Entity<RecordNames>,
 }
 
 /// 対戦画面を枠ごと開く。`images_dir` が `None` なら絵を読まず、`bounds` が `None` ならウィンドウを画面いっぱいにする。
@@ -56,6 +58,7 @@ pub(crate) fn open_play(
     cx.update(|cx| {
         let shared = Shared::new(cards, user_db, images_dir, SettingsStore::default(), cx);
         let requests = shared.requests.clone();
+        let record_names = shared.record_names.clone();
         let screens = vec![ScreenEntry::new(|shared, _, cx| {
             PlayTabs::new(shared, options, cx)
         })];
@@ -81,6 +84,7 @@ pub(crate) fn open_play(
             tabs,
             view,
             requests,
+            record_names,
         }
     })
 }

@@ -4,6 +4,8 @@
 //! 保存していないタブは閉じる印の場所に丸を出し、マウスがタブのどこかに乗ると×に替える。
 //! 名前を編集している間は、そのタブの名前の場所が入力欄になる。
 
+use std::rc::Rc;
+
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -11,6 +13,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px, svg,
 };
 
+use crate::mark::{UnsavedMark, close_mark};
 use crate::palette::Palette;
 use crate::widgets::{Handler, labelled, with_tooltip};
 
@@ -39,12 +42,8 @@ const TAB_PAD_RIGHT: f32 = 6.;
 /// 名前と印の間。
 const MARK_GAP: f32 = 6.;
 
-/// 閉じる印の枠の大きさと角の丸み。
+/// 閉じる印の枠の大きさ。
 const MARK_W: f32 = 18.;
-const MARK_RADIUS: f32 = 3.;
-
-/// 印の絵の大きさ。丸と×で同じにする。
-const MARK_ICON: f32 = 12.;
 
 /// 足すボタンの幅と高さ、絵の大きさ。
 const ADD_W: f32 = 30.;
@@ -69,13 +68,6 @@ const ACCENT_H: f32 = 2.;
 
 /// タブの右の縦線と、後ろのタブの下の線の太さ。
 const TAB_BORDER: f32 = 1.;
-
-/// ×の絵。24×24の升目の (12,12) が中心。
-const TAB_CLOSE_SVG: &str = r#"<svg viewBox="0 0 24 24"><path d="M4.5 4.5 19.5 19.5M19.5 4.5 4.5 19.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
-
-/// 丸の絵。×と同じ升目・同じ大きさで描く。
-const TAB_UNSAVED_SVG: &str =
-    r#"<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg>"#;
 
 /// ＋の絵。24×24の升目の (12,12) が中心。
 const TAB_ADD_SVG: &str = r#"<svg viewBox="0 0 24 24"><path d="M12 3V21M3 12H21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
@@ -443,112 +435,28 @@ fn tab(
     });
     if item.closable {
         let middle_close = input.close.clone();
+        let close = input.close.clone();
+        let close_id = id;
+        let press: Handler<()> = Rc::new(move |(), window, cx| close(&close_id, window, cx));
+        let unsaved = item.unsaved.then(|| UnsavedMark {
+            id: format!("{prefix}-tab-unsaved-{index}"),
+            reveal_on: group.clone(),
+        });
         tab = tab
             .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                 middle_close(&id, window, cx);
             })
-            .child(mark(palette, prefix, index, item, &group, input));
+            .child(close_mark(
+                palette,
+                format!("{prefix}-tab-close-{index}"),
+                input.close_label.clone(),
+                MARK_W,
+                unsaved,
+                press,
+            ));
     }
     let tab = with_tooltip(tab, item.tooltip.clone());
     tab.test_support().into_any_element()
-}
-
-/// 閉じる印の枠。保存していないタブは、マウスがタブに乗っていない間だけ丸を見せる。
-fn mark(
-    palette: &'static Palette,
-    prefix: &str,
-    index: usize,
-    item: &TabItem,
-    group: &str,
-    input: &TabBarInput,
-) -> AnyElement {
-    let id = item.id;
-    let close = input.close.clone();
-    let close_label = input.close_label.clone();
-    let group_hover = group.to_string();
-    let mark_group = format!("{prefix}-tab-mark-{index}");
-    let frame = labelled(
-        format!("{prefix}-tab-close-{index}"),
-        Role::Button,
-        close_label,
-    )
-    .group(mark_group.clone())
-    .flex_none()
-    .w(px(MARK_W))
-    .h(px(MARK_W))
-    .flex()
-    .items_center()
-    .justify_center()
-    .rounded(px(MARK_RADIUS))
-    .cursor_pointer()
-    .hover(|style| style.bg(palette.mark_hover))
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        close(&id, window, cx);
-    })
-    .child(mark_icon(
-        palette,
-        item.unsaved,
-        format!("{prefix}-tab-unsaved-{index}"),
-        group_hover,
-        mark_group,
-    ));
-    frame.test_support().into_any_element()
-}
-
-/// 丸と×を同じ枠に重ねる。丸は保存していないタブだけに出し、マウスがタブに乗ると×に替わる。
-fn mark_icon(
-    palette: &'static Palette,
-    unsaved: bool,
-    unsaved_id: String,
-    group: String,
-    mark_group: String,
-) -> AnyElement {
-    let cross = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(px(MARK_ICON))
-        .h(px(MARK_ICON))
-        .when(unsaved, |icon| {
-            let group = group.clone();
-            icon.opacity(0.)
-                .group_hover(group, |style| style.opacity(1.))
-        })
-        .child(
-            svg()
-                .data(TAB_CLOSE_SVG.as_bytes())
-                .size_full()
-                .text_color(palette.muted)
-                .group_hover(mark_group, |style| style.text_color(palette.text)),
-        );
-    let mut icon = div()
-        .relative()
-        .flex_none()
-        .w(px(MARK_ICON))
-        .h(px(MARK_ICON))
-        .child(cross);
-    if unsaved {
-        icon = icon.child(
-            div()
-                .id(unsaved_id)
-                .role(Role::Image)
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(px(MARK_ICON))
-                .h(px(MARK_ICON))
-                .group_hover(group, |style| style.opacity(0.))
-                .child(
-                    svg()
-                        .data(TAB_UNSAVED_SVG.as_bytes())
-                        .size_full()
-                        .text_color(palette.muted),
-                )
-                .test_support(),
-        );
-    }
-    icon.into_any_element()
 }
 
 /// 名前を編集しているタブ。入力欄がタブの名前の場所に入る。
@@ -882,13 +790,9 @@ mod tests {
     }
 
     #[test]
-    fn the_icons_share_the_view_box_and_center() {
-        for svg in [TAB_CLOSE_SVG, TAB_UNSAVED_SVG, TAB_ADD_SVG] {
-            assert!(svg.contains(r#"viewBox="0 0 24 24""#));
-        }
-        assert!(TAB_CLOSE_SVG.contains("M4.5 4.5 19.5 19.5"));
-        assert!(TAB_UNSAVED_SVG.contains(r#"cx="12" cy="12" r="6""#));
-        assert_eq!(MARK_ICON, ADD_ICON);
+    fn the_add_icon_centers_in_its_view_box() {
+        assert!(TAB_ADD_SVG.contains(r#"viewBox="0 0 24 24""#));
+        assert_eq!(crate::mark::MARK_ICON, ADD_ICON);
     }
 
     /// 編集していて、今の文字が `typed` のタブ。

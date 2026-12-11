@@ -8,8 +8,8 @@ use crate::view::RecordsView;
 use crate::{ImportKamo, OpenRecord, RecordsUi};
 
 impl Focusable for RecordsView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus().clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.table_focus(cx)
     }
 }
 

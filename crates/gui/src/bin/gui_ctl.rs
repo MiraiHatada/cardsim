@@ -125,6 +125,21 @@ enum Request {
         #[arg(value_name = "INTERVAL_MS", help = "Milliseconds between the moves")]
         interval_ms: Option<u64>,
     },
+    #[command(
+        name = "drag-at",
+        about = "Press at a position, move to another position and release"
+    )]
+    #[command(allow_negative_numbers = true)]
+    DragAt {
+        #[arg(value_name = "X1")]
+        x1: f32,
+        #[arg(value_name = "Y1")]
+        y1: f32,
+        #[arg(value_name = "X2")]
+        x2: f32,
+        #[arg(value_name = "Y2")]
+        y2: f32,
+    },
     #[command(about = "Press a key, e.g. right or home")]
     Key {
         #[arg(value_name = "KEY", allow_hyphen_values = true, help = "Key name")]
@@ -413,6 +428,9 @@ fn build_command(request: &Request) -> Value {
             command
         }
         Request::Key { key } => json!({ "cmd": "key", "key": key }),
+        Request::DragAt { x1, y1, x2, y2 } => {
+            json!({ "cmd": "drag-at", "x1": x1, "y1": y1, "x2": x2, "y2": y2 })
+        }
         Request::Type { text } => json!({ "cmd": "type", "text": text }),
         Request::Ime { id, op } => match op {
             ImeOp::Compose { text, cursor } => match cursor {

@@ -16,12 +16,14 @@ mod chrome;
 #[cfg(feature = "control")]
 pub mod control;
 pub mod ids;
+mod record_name;
 mod request;
 mod screen;
 mod shared;
 mod shell;
 
 pub use chrome::NAV_W;
+pub use record_name::{RecordNames, RecordRename};
 pub use request::{Request, Requests};
 pub use screen::{MenuItem, Screen, ScreenEntry, ScreenMenus};
 pub use shared::{Front, SettingsStore, Shared};

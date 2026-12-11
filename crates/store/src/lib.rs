@@ -23,7 +23,10 @@ mod player;
 mod record;
 mod time;
 
-pub use deck::{DeckId, DeckSave, DeckVersion, DeckVersionId, NewDeck, StoredDeck};
+pub use deck::{
+    DeckId, DeckSave, DeckVersion, DeckVersionId, DeckVersionLink, DeckVersionNumber, NewDeck,
+    StoredDeck,
+};
 pub use open::{STORE_VERSION, StoreWrite, UserStore};
 pub use player::{Player, PlayerId};
 pub use record::{

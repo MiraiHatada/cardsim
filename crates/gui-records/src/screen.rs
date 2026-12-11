@@ -1,9 +1,12 @@
 //! 記録の画面に描くもの。gpui を使わない。
 //!
-//! 一覧の行と詳細の文をここで組み立て、`texts()` が画面の文字を全部返す。
+//! 一覧の行と詳細の欄をここで組み立て、`texts()` が画面の文字を全部返す。
 //! 席・勝敗・並びの判断は `cardsim-app` が持ち、ここは `Labels` が返した文を並べるだけ。
 
-use cardsim_app::{Labels, RecordCell, RecordId, RecordLibrary, RecordSummary, Seat};
+use cardsim_app::{
+    DeckId, DeckVersionId, Labels, MatchKind, PlayerId, PlayerName, RecordCell, RecordId,
+    RecordLibrary, RecordSummary, Seat,
+};
 
 use crate::Band;
 
@@ -21,6 +24,8 @@ pub struct RecordRow {
     pub id: RecordId,
     /// 日時。対戦した時刻が無ければ入れた時刻で、薄い色で出す。
     pub time: RecordCell,
+    /// 記録の名前。付いていなければ空。
+    pub name: String,
     pub kind: String,
     /// 自分の席。決まらなければ「×」を薄い色で出す。
     pub own: RecordCell,
@@ -37,6 +42,7 @@ pub struct RecordRow {
 impl RecordRow {
     fn of(summary: &RecordSummary, labels: Labels) -> Self {
         let time = labels.record_time_cell(summary);
+        let name = labels.record_name_cell(summary);
         let kind = labels.record_kind_cell(summary);
         let own = labels.record_self_cell(summary);
         let seats = summary.players.each_ref().map(|player| RecordSeatCells {
@@ -46,7 +52,7 @@ impl RecordRow {
         });
         let outcome = labels.record_outcome_cell(summary);
         let tags = labels.record_tags_cell(summary);
-        let mut parts = vec![time.text.as_str(), &kind, &own.text];
+        let mut parts = vec![time.text.as_str(), &name, &kind, &own.text];
         for seat in &seats {
             parts.extend([&seat.player, &seat.class, &seat.deck].map(|cell| cell.text.as_str()));
         }
@@ -56,6 +62,7 @@ impl RecordRow {
         Self {
             id: summary.id,
             time,
+            name,
             kind,
             own,
             seats,
@@ -67,6 +74,105 @@ impl RecordRow {
     }
 }
 
+/// 詳細の、席ごとの欄。直せる値と、選ぶ欄に出す今の値を持つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordSeatDetail {
+    /// 当てたプレイヤー。当てていなければ `None`。
+    pub player_id: Option<PlayerId>,
+    /// プレイヤーの選ぶ欄に出す文。決めていない席（原文の名前を出すときも）は薄い色。
+    pub player: RecordCell,
+    pub class: RecordCell,
+    /// デッキの選ぶ欄に出す文。結んでいない席（原文の名前を出すときも）は薄い色。
+    pub deck: RecordCell,
+    /// 結んだデッキ。結んでいなければ `None`。
+    pub deck_id: Option<DeckId>,
+    /// 結んだデッキの版。結んでいなければ `None`。
+    pub version_id: Option<DeckVersionId>,
+    pub version_number: Option<u32>,
+    /// 操作の担当。読むだけ。
+    pub agent: String,
+}
+
+/// 選んだ記録の詳細。上は読むだけの事実、下は直せる欄。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordDetail {
+    pub id: RecordId,
+    /// 読むだけの事実（見出しと値）。
+    pub facts: Vec<(String, String)>,
+    pub name: Option<String>,
+    pub kind: MatchKind,
+    /// 先攻・後攻の順。
+    pub seats: [RecordSeatDetail; 2],
+    /// 付いているタグ。文字列の昇順。
+    pub tags: Vec<String>,
+    pub memo: String,
+}
+
+impl RecordDetail {
+    fn of(summary: &RecordSummary, labels: Labels) -> Self {
+        let seats = std::array::from_fn(|index| {
+            let player = &summary.players[index];
+            let player_cell = match player.player_id {
+                Some(PlayerId::SELF) => RecordCell {
+                    text: labels.record_self().to_string(),
+                    muted: false,
+                },
+                Some(_) => labels.record_player_cell(player),
+                None => match &player.name {
+                    PlayerName::Named(name) => RecordCell {
+                        text: labels.record_unbound_hint(name),
+                        muted: true,
+                    },
+                    _ => RecordCell {
+                        text: labels.record_player_none().to_string(),
+                        muted: true,
+                    },
+                },
+            };
+            // 版の番号は隣の版の欄が出すので、デッキの欄は名前だけ。
+            let deck_cell = match &player.deck_version {
+                Some(link) => RecordCell {
+                    text: link.deck_name.clone(),
+                    muted: false,
+                },
+                None => match player.deck_name.as_deref() {
+                    Some(name) if !name.trim().is_empty() => RecordCell {
+                        text: labels.record_unbound_hint(name),
+                        muted: true,
+                    },
+                    _ => RecordCell {
+                        text: labels.record_blank().to_string(),
+                        muted: true,
+                    },
+                },
+            };
+            let version = player
+                .deck_version
+                .as_ref()
+                .map(|link| (link.deck_id, link.version_id, link.number));
+            RecordSeatDetail {
+                player_id: player.player_id,
+                player: player_cell,
+                class: labels.record_class_cell(player),
+                deck: deck_cell,
+                deck_id: version.map(|(deck, _, _)| deck),
+                version_id: version.map(|(_, version, _)| version),
+                version_number: version.map(|(_, _, number)| number),
+                agent: player.agent.clone(),
+            }
+        });
+        Self {
+            id: summary.id,
+            facts: labels.record_facts(summary),
+            name: summary.name.clone(),
+            kind: summary.match_kind,
+            seats,
+            tags: summary.tags.clone(),
+            memo: summary.memo.clone(),
+        }
+    }
+}
+
 /// 記録の画面に描くもの。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordsScreen {
@@ -74,15 +180,15 @@ pub struct RecordsScreen {
     pub rows: Vec<RecordRow>,
     /// 選んでいる行（`rows` の添え字）。
     pub selected: Option<usize>,
-    /// 選んだ記録の詳細（見出しと値）。
-    pub summary: Option<Vec<(String, String)>>,
+    /// 選んだ記録の詳細。選んでいなければ `None`。
+    pub detail: Option<RecordDetail>,
     /// ステータスバーの左に出す件数。
     pub count: String,
     /// 一覧を読めて、記録が1件も無いか。
     pub empty: bool,
     /// 一覧を読めなかった理由。読めるまで消えない帯に出す。
     pub read_error: Option<String>,
-    /// 開けない・取り込めないときの帯。
+    /// 開けない・取り込めない・保存できないときの帯。
     pub band: Option<Band>,
     /// 直前に取り込んだ結果。
     pub import_result: Option<String>,
@@ -103,12 +209,12 @@ impl RecordsScreen {
             .map(|summary| RecordRow::of(summary, labels))
             .collect();
         let selected = selected.and_then(|id| rows.iter().position(|row| row.id == id));
-        let summary = selected.map(|index| labels.record_summary_lines(&library.records[index]));
+        let detail = selected.map(|index| RecordDetail::of(&library.records[index], labels));
         Self {
             labels,
             rows,
             selected,
-            summary,
+            detail,
             count: labels.record_count(library.records.len()),
             empty: library.records.is_empty() && library.error.is_none(),
             read_error: library.error.clone(),
@@ -124,6 +230,7 @@ impl RecordsScreen {
             labels.open_record().to_string(),
             labels.import_kamo().to_string(),
             labels.column_time().to_string(),
+            labels.column_name().to_string(),
             labels.column_kind().to_string(),
             labels.column_self().to_string(),
             labels.seat(Seat::First).to_string(),
@@ -139,20 +246,56 @@ impl RecordsScreen {
         }
         texts.extend(self.rows.iter().map(|row| row.text.clone()));
         texts.push(labels.record_summary_heading().to_string());
-        match &self.summary {
-            Some(lines) => texts.extend(
-                lines
-                    .iter()
-                    .flat_map(|(heading, value)| [heading.clone(), value.clone()]),
-            ),
+        match &self.detail {
+            Some(detail) => {
+                texts.extend(
+                    detail
+                        .facts
+                        .iter()
+                        .flat_map(|(heading, value)| [heading.clone(), value.clone()]),
+                );
+                texts.push(labels.column_name().to_string());
+                if let Some(name) = &detail.name {
+                    texts.push(name.clone());
+                }
+                texts.push(labels.record_name_placeholder().to_string());
+                texts.push(labels.column_kind().to_string());
+                texts.push(labels.match_kind(detail.kind).to_string());
+                for (index, seat) in detail.seats.iter().enumerate() {
+                    texts.push(
+                        labels
+                            .seat(if index == 0 {
+                                Seat::First
+                            } else {
+                                Seat::Second
+                            })
+                            .to_string(),
+                    );
+                    texts.push(seat.player.text.clone());
+                    texts.push(seat.class.text.clone());
+                    texts.push(seat.deck.text.clone());
+                    if let Some(number) = seat.version_number {
+                        texts.push(labels.record_version_choice(number));
+                    }
+                    texts.push(seat.agent.clone());
+                }
+                texts.push(labels.column_tags().to_string());
+                texts.extend(detail.tags.iter().cloned());
+                texts.push(labels.record_tag_add_placeholder().to_string());
+                texts.push(labels.record_memo_heading().to_string());
+                texts.push(detail.memo.clone());
+                texts.push(labels.record_player_none().to_string());
+                texts.push(labels.record_player_new().to_string());
+                texts.push(labels.record_version().to_string());
+            }
             None => texts.push(labels.record_choose().to_string()),
         }
-        texts.extend(
-            self.read_error
-                .iter()
-                .map(|error| labels.records_unreadable(error)),
-        );
-        texts.extend(self.band.iter().flat_map(|band| band.lines.iter().cloned()));
+        if let Some(error) = &self.read_error {
+            texts.push(labels.band_line(labels.records_unreadable(), error));
+        }
+        if let Some(band) = &self.band {
+            texts.extend(band.texts(labels));
+        }
         texts.extend(self.import_result.iter().cloned());
         texts
     }
