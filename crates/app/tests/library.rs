@@ -6,7 +6,7 @@ use cardsim_app::{
     Cards, Environment, GameSetup, Labels, Locale, MatchKind, PlayerId, PlayerName, RecordCell,
     RecordId, RecordLibrary, RecordOutcome, Seat, Session, UserStore,
 };
-use cardsim_record::move_count;
+use cardsim_record::action_count;
 
 mod common;
 
@@ -66,7 +66,7 @@ fn insert(store: &mut UserStore, text: &str) -> RecordId {
 fn the_library_lists_the_records_of_the_store() {
     let cards = common::test_cards();
     let record = record(&cards, 7, 5);
-    assert!(move_count(&record) > 0, "the record has actions");
+    assert!(action_count(&record) > 0, "the record has actions");
 
     let path = temp_store("list");
     let mut store = UserStore::open(&path).expect("the store opens");
@@ -96,9 +96,10 @@ fn the_library_lists_the_records_of_the_store() {
         Some(cardsim_app::Class::Sword)
     );
     assert_eq!(summary.outcome, RecordOutcome::Unfinished);
-    // seedが7の対局で5手を進めた記録を書き出して手で数えた値：マリガン2つ、1ターン目の `play` と `end`、2ターン目の `play` で指し手は5つ。
+    // seedが7の対局で指し手を5つ進めた記録を書き出し、手で数えた値。
+    // マリガン2つ、1ターン目の `end`、2ターン目の `play` で手数は4。2ターン目の有効化は手に数えない。
     // 最後の `turn` の行は2。
-    assert_eq!(summary.steps, 5);
+    assert_eq!(summary.steps, 4);
     assert_eq!(summary.turns, 2);
 
     // ごみ箱に入れた記録は一覧に出ない。
@@ -349,7 +350,7 @@ fn the_summary_keeps_the_names_tags_and_memo_and_the_branch() {
         .find(|summary| summary.id == other)
         .expect("the record is listed");
     assert_eq!(summary.players[0].name, PlayerName::Computer);
-    assert_eq!(summary.players[1].name, PlayerName::Unknown);
+    assert_eq!(summary.players[1].name, PlayerName::Blank);
     assert_eq!(summary.self_seat, None);
     clean(&path);
 }
@@ -416,7 +417,7 @@ fn the_name_of_a_seat_prefers_the_user_then_the_bound_player_then_the_file() {
         (
             &unnamed,
             [None, None],
-            [PlayerName::Computer, PlayerName::Unknown],
+            [PlayerName::Computer, PlayerName::Blank],
             ["CPU", "—"],
             "×",
         ),
@@ -548,5 +549,30 @@ fn opening_a_stored_record_selects_the_card_data_of_its_environment() {
         .err()
         .expect("the record does not exist");
     assert!(error.contains("999"), "{error}");
+    clean(&path);
+}
+
+/// 「不明」を当てた席は、一覧でその呼び名になる。
+#[test]
+fn the_unnamed_player_is_shown_in_the_list() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("unnamed-player");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = insert(&mut store, &text);
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_player(id, Seat::First, Some(PlayerId::UNKNOWN))
+            .expect("the unnamed player is bound");
+        write.commit().expect("the write commits");
+    }
+
+    let library = RecordLibrary::open(&store);
+    let summary = &library.records[0];
+    assert_eq!(summary.players[0].name, PlayerName::Unknown);
+    let cell = Labels::JA.record_player_cell(&summary.players[0]);
+    assert_eq!(cell.text, "不明");
+    assert!(!cell.muted, "the unnamed player is not a blank seat");
     clean(&path);
 }

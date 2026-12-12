@@ -1,4 +1,4 @@
-//! プレイヤーの表：「自分」の行と、足す・名前を変える・消す。
+//! プレイヤーの表：「自分」と「不明」の行と、足す・名前を変える・消す。
 
 use std::path::{Path, PathBuf};
 
@@ -64,18 +64,24 @@ fn listed(store: &UserStore) -> Vec<Player> {
     store.players().expect("the players are listed")
 }
 
-/// 新しいDBは「自分」の1行だけを持ち、足したプレイヤーはIDの昇順に並ぶ。
+/// 新しいDBは「不明」と「自分」の2行を持ち、足したプレイヤーはIDの昇順に並ぶ。
 #[test]
 fn players_start_with_the_user_and_are_listed_by_id() {
     let path = temp_store("players-new");
     let mut store = UserStore::open(&path).expect("the store opens");
     assert_eq!(
         listed(&store),
-        [Player {
-            id: PlayerId::SELF,
-            name: None
-        }],
-        "the user's row is the only one"
+        [
+            Player {
+                id: PlayerId::UNKNOWN,
+                name: None
+            },
+            Player {
+                id: PlayerId::SELF,
+                name: None
+            }
+        ],
+        "the unnamed player's row and the user's row are the only ones"
     );
 
     let alice = add(&mut store, " Alice ");
@@ -85,6 +91,10 @@ fn players_start_with_the_user_and_are_listed_by_id() {
     assert_eq!(
         listed(&store),
         [
+            Player {
+                id: PlayerId::UNKNOWN,
+                name: None
+            },
             Player {
                 id: PlayerId::SELF,
                 name: None
@@ -110,7 +120,7 @@ fn players_start_with_the_user_and_are_listed_by_id() {
         assert!(error.contains("already exists"), "{error}");
         assert!(write.commit().is_err(), "a broken write did not commit");
     }
-    assert_eq!(listed(&store).len(), 3);
+    assert_eq!(listed(&store).len(), 4);
     clean(&path);
 }
 
@@ -125,7 +135,7 @@ fn an_empty_whitespace_or_control_name_is_refused() {
         assert!(error.contains("player name"), "{error}");
         assert!(write.commit().is_err(), "a broken write did not commit");
     }
-    assert_eq!(listed(&store).len(), 1);
+    assert_eq!(listed(&store).len(), 2);
     clean(&path);
 }
 
@@ -143,7 +153,7 @@ fn the_user_can_be_renamed() {
         write.commit().expect("the write commits");
     }
     assert_eq!(
-        listed(&store)[0].name.as_deref(),
+        listed(&store)[1].name.as_deref(),
         Some("Me"),
         "the user's name is written"
     );
@@ -156,7 +166,7 @@ fn the_user_can_be_renamed() {
             .expect("the same name is accepted");
         write.commit().expect("the write commits");
     }
-    assert_eq!(listed(&store)[0].name.as_deref(), Some("Me"));
+    assert_eq!(listed(&store)[1].name.as_deref(), Some("Me"));
 
     // ほかのプレイヤーの名前は重ねられない。
     {
@@ -168,11 +178,21 @@ fn the_user_can_be_renamed() {
         assert!(write.commit().is_err(), "a broken write did not commit");
     }
     assert_eq!(
-        listed(&store)[0].name.as_deref(),
+        listed(&store)[1].name.as_deref(),
         Some("Me"),
         "the name stays"
     );
-    assert_eq!(listed(&store)[1].id, alice);
+    assert_eq!(listed(&store)[2].id, alice);
+
+    // 「不明」の行は名前を変えられない。
+    {
+        let mut write = store.write().expect("the write starts");
+        let error = write
+            .rename_player(PlayerId::UNKNOWN, "Someone")
+            .expect_err("the unnamed player cannot be renamed");
+        assert!(error.contains("unnamed"), "{error}");
+        assert!(write.commit().is_err(), "a broken write did not commit");
+    }
 
     // 無いプレイヤーの名前は変えられない。
     {
@@ -201,7 +221,7 @@ fn a_player_can_be_deleted_only_when_no_record_names_it() {
             .iter()
             .map(|player| player.id)
             .collect::<Vec<_>>(),
-        [PlayerId::SELF, bob]
+        [PlayerId::UNKNOWN, PlayerId::SELF, bob]
     );
 
     // 記録の席に当てたプレイヤーは消せない。
@@ -255,15 +275,19 @@ fn a_player_can_be_deleted_only_when_no_record_names_it() {
             .iter()
             .map(|player| player.id)
             .collect::<Vec<_>>(),
-        [PlayerId::SELF]
+        [PlayerId::UNKNOWN, PlayerId::SELF]
     );
 
-    // 「自分」と無いプレイヤーは消せない。
+    // 「自分」と「不明」と無いプレイヤーは消せない。
     let mut write = store.write().expect("the write starts");
     let error = write
         .delete_player(PlayerId::SELF)
         .expect_err("the user cannot be deleted");
     assert!(error.contains("user"), "{error}");
+    let error = write
+        .delete_player(PlayerId::UNKNOWN)
+        .expect_err("the unnamed player cannot be deleted");
+    assert!(error.contains("unnamed"), "{error}");
     assert!(write.delete_player(PlayerId::new(999)).is_err());
     assert!(write.commit().is_err(), "a broken write did not commit");
     clean(&path);

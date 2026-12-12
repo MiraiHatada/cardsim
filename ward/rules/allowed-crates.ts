@@ -28,6 +28,7 @@ export const PURE_CRATES: readonly string[] = [
   "encode",
   "eumenides",
   "belief",
+  "solve",
   "cv",
   "locale",
   "loadout",
@@ -48,6 +49,7 @@ export const NO_STD_CRATES: readonly string[] = [
   "cards",
   "data",
   "belief",
+  "solve",
   "encode",
   "locale",
   "loadout",
@@ -92,8 +94,8 @@ export const ALLOWED: readonly AllowedCrate[] = [
   },
   // 利用者のデータの SQLite（`bundled`）
   { name: "rusqlite", places: ["store"] },
-  // 画面の設定のファイル（TOML）。`toml::Table` で読み書きし、`serde` の derive は使わない。
-  { name: "toml", places: ["app"] },
+  // 設定のファイル（TOML）の読み書き。ファイルを扱う `files` だけが使い、`app` は値の意味だけを見る。`serde` の derive は使わない。
+  { name: "toml", places: ["files"] },
   // HTTP。同期で使い、非同期の実行器は入れない。
   { name: "ureq", places: ["fetch"] },
   // 取得物を Zip で持ち込む・書き出す。合意済みで、使う crate はまだ無い。

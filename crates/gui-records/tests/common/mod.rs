@@ -5,12 +5,14 @@
 
 //! 記録の画面のテストの入口。自作のカードで作った記録と、その記録を入れたDB。
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use cardsim_app::{
     AgentKind, Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, GameSetup,
-    Match, PlayerRecord, RecordId, ScreenName, Session, UserStore,
+    Match, PlayerRecord, RecordId, ScreenName, Session, Settings, UserStore,
 };
 use cardsim_gui_frame::{Requests, ScreenEntry, SettingsStore, Shared, Shell};
 use cardsim_gui_play::{PlayConfig, PlayOptions, PlayTabs, PlayView};
@@ -18,23 +20,33 @@ use cardsim_gui_records::RecordsView;
 use cardsim_testcards::TestDeck;
 use gpui_kit::base::Root;
 use gpui_kit::prelude::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Entity, InputEvent as _, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, px,
-    size,
+    MouseUpEvent, Pixels, Point, ScrollDelta, Subscription, TestAppContext, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
-/// 記録の画面と盤面検証を登録した、製品と同じ枠のウィンドウ。
+/// 記録の画面と対局検証を登録した、製品と同じ枠のウィンドウ。
 pub(crate) struct OpenedRecords {
     pub handle: AnyWindowHandle,
     pub shell: Entity<Shell>,
     pub view: Entity<RecordsView>,
     /// 画面から別の画面への頼み。
     pub requests: Entity<Requests>,
+    /// 設定。列の幅の保存を数えるテストが見張る。
+    pub settings: Entity<SettingsStore>,
+    /// 設定が知らせた回数。列の幅を保存するたびに1つ増える。
+    pub settings_changes: Rc<Cell<usize>>,
+    /// 設定の見張り。この枠が生きている間だけ数える。
+    _settings_observed: Subscription,
 }
 
 impl OpenedRecords {
+    /// 設定が知らせた回数。
+    pub(crate) fn settings_changes(&self) -> usize {
+        self.settings_changes.get()
+    }
     pub(crate) fn render(&self, cx: &mut TestAppContext) {
         cx.update_window(self.handle, |_, window, cx| window.render_frame(cx))
             .expect("the window is open");
@@ -120,6 +132,36 @@ impl OpenedRecords {
         self.render(cx);
         cx.update_window(self.handle, |_, window, cx| window.drag(from, to, cx))
             .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// `from` を押し、離さずに `to` まで動かす（引いている途中の状態にする）。
+    pub(crate) fn start_drag(
+        &self,
+        cx: &mut TestAppContext,
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+    ) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| {
+            window.pointer_move(from, None, cx);
+            window.pointer_down(from, MouseButton::Left, cx);
+            // 1回目の移動でドラッグが始まり、2回目から幅が変わる。
+            let middle = point(from.x + (to.x - from.x) / 2., from.y + (to.y - from.y) / 2.);
+            window.pointer_move(middle, Some(MouseButton::Left), cx);
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+        })
+        .expect("the window is open");
+        self.render(cx);
+    }
+
+    /// 押していたボタンを `at` で離す。
+    pub(crate) fn end_drag(&self, cx: &mut TestAppContext, at: Point<Pixels>) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| {
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .expect("the window is open");
         self.render(cx);
     }
 
@@ -311,18 +353,45 @@ pub(crate) fn insert(store: &mut UserStore, text: &str) -> RecordId {
     id
 }
 
-/// 記録の画面を前に出した枠。盤面検証も登録する（頼みの宛先）。
+/// 記録の画面を前に出した枠。対局検証も登録する（頼みの宛先）。
 pub(crate) fn open_records(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
     user_db: PathBuf,
 ) -> OpenedRecords {
+    open_records_with(cx, cards, user_db, SettingsStore::default())
+}
+
+/// `settings_path` の設定を読んで使う枠。列の幅の保存はそのファイルへ書く。
+pub(crate) fn open_records_with_settings(
+    cx: &mut TestAppContext,
+    cards: Arc<Cards>,
+    user_db: PathBuf,
+    settings_path: &Path,
+) -> OpenedRecords {
+    let (saved, warnings) = Settings::load(settings_path);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let store = SettingsStore::new(saved.clone(), saved, Some(settings_path.to_path_buf()));
+    open_records_with(cx, cards, user_db, store)
+}
+
+/// 記録の画面を前に出した枠。設定は `settings` を使う。
+pub(crate) fn open_records_with(
+    cx: &mut TestAppContext,
+    cards: Arc<Cards>,
+    user_db: PathBuf,
+    settings: SettingsStore,
+) -> OpenedRecords {
     cx.update(cardsim_gui_frame::init);
     cx.update(cardsim_gui_play::register);
     cx.update(cardsim_gui_records::register);
     cx.update(|cx| {
-        let shared = Shared::new(cards, user_db, None, SettingsStore::default(), cx);
+        let shared = Shared::new(cards, user_db, None, settings, cx);
         let requests = shared.requests.clone();
+        let settings = shared.settings.clone();
+        let changes = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&changes);
+        let observed = cx.observe(&settings, move |_, _| counted.set(counted.get() + 1));
         let options = PlayOptions {
             decks: Vec::new(),
             config: PlayConfig::default(),
@@ -353,23 +422,26 @@ pub(crate) fn open_records(
             shell,
             view,
             requests,
+            settings,
+            settings_changes: changes,
+            _settings_observed: observed,
         }
     })
 }
 
-/// 盤面検証が開いている記録の名前。
+/// 対局検証が開いている記録の名前。
 pub(crate) fn opened_record(opened: &OpenedRecords, cx: &TestAppContext) -> Option<String> {
     cx.update(|cx| {
         play(&opened.shell, cx).and_then(|play| play.read(cx).record_title().map(str::to_string))
     })
 }
 
-/// 盤面検証の前のタブ。
+/// 対局検証の前のタブ。
 pub(crate) fn play(shell: &Entity<Shell>, cx: &App) -> Option<Entity<PlayView>> {
     tabs(shell, cx).map(|tabs| tabs.read(cx).front_view().clone())
 }
 
-/// 盤面検証のタブの並び。
+/// 対局検証のタブの並び。
 pub(crate) fn tabs(shell: &Entity<Shell>, cx: &App) -> Option<Entity<PlayTabs>> {
     shell.read(cx).screen::<PlayTabs>()
 }

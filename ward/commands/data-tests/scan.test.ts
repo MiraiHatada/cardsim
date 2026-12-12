@@ -4,12 +4,12 @@ import { test } from "node:test";
 
 import { found } from "./testing.ts";
 
-/** `data_dirs()` から撮影の場所を引くテストは `captured_` を求める。 */
-await test("a captured place needs the captured prefix", () => {
+/** `data_dirs()` から開発の素材の撮影を引くテストは `captured_` を求める。 */
+await test("a development capture place needs the captured prefix", () => {
   const violations = found([
     [
       "crates/a/tests/fetched_probe.rs",
-      "#[test]\nfn a_test() {\n    let _ = data_dirs().eye_sessions();\n}\n",
+      "#[test]\nfn a_test() {\n    let _ = data_dirs().dev_eye_sessions();\n}\n",
     ],
   ]);
   ok(

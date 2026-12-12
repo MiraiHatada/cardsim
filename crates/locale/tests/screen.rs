@@ -154,11 +154,13 @@ fn the_start_texts_put_their_arguments_in_place() {
     assert_eq!(Locale::Ja.humans([true, false]), "先攻");
     assert_eq!(Locale::Ja.humans([false, true]), "後攻");
     assert_eq!(Locale::Ja.humans([false, false]), "なし");
+    assert_eq!(Locale::Ja.player("人間", Some("デッキ")), "人間 / デッキ");
     assert_eq!(
-        Locale::Ja.player("human", Some("デッキ")),
-        "human（デッキ）"
+        Locale::Ja.player("CPU（貪欲）", Some("テスト用ドラゴン（ランプ除去）")),
+        "CPU（貪欲）/ テスト用ドラゴン（ランプ除去）",
+        "the deck name keeps its own parentheses instead of nesting them"
     );
-    assert_eq!(Locale::Ja.player("human", None), "human");
+    assert_eq!(Locale::Ja.player("人間", None), "人間");
     assert_eq!(Locale::Ja.seat_deck(SeatName::First), "先攻のデッキ");
     assert_eq!(Locale::Ja.your_seat(), "あなたの席");
     assert_eq!(Locale::Ja.opponent(), "相手");
@@ -315,6 +317,31 @@ fn the_problem_texts_put_their_arguments_in_place() {
     );
 }
 
+/// 記録の「操作」の `agent` の語を、人間とCPUの種類の日本語の呼び名にする。
+#[test]
+fn the_agent_words_read_as_a_human_or_a_cpu_kind() {
+    assert_eq!(Locale::Ja.agent_name("human"), "人間");
+    assert_eq!(Locale::Ja.agent_name("greedy"), "CPU（貪欲）");
+    assert_eq!(Locale::Ja.agent_name("random"), "CPU（ランダム）");
+    assert_eq!(
+        Locale::Ja.agent_name("mcts"),
+        "CPU（mcts）",
+        "an unknown word is kept in the parentheses"
+    );
+}
+
+/// CPUの種類だけの呼び名。`agent_name` がこれを「CPU（…）」で包む。知らない語はそのまま残す。
+#[test]
+fn the_agent_kind_names_are_the_words_inside_the_cpu_parentheses() {
+    assert_eq!(Locale::Ja.agent_kind_name("greedy"), "貪欲");
+    assert_eq!(Locale::Ja.agent_kind_name("random"), "ランダム");
+    assert_eq!(
+        Locale::Ja.agent_kind_name("mcts"),
+        "mcts",
+        "an unknown word is kept as it is"
+    );
+}
+
 /// 開始画面の seed と着手間隔・メニュー・題・ステータスバー・対戦画面の欄の文。雛形は引数をそれぞれの位置に出す。
 #[test]
 fn the_menu_status_and_panel_texts_read_as_written() {
@@ -338,7 +365,7 @@ fn the_menu_status_and_panel_texts_read_as_written() {
         ScreenName::ALL.map(|screen| Locale::Ja.screen_name(screen)),
         [
             "ホーム",
-            "盤面検証",
+            "対局検証",
             "デッキ編集",
             "記録",
             "戦績",
@@ -356,7 +383,7 @@ fn the_menu_status_and_panel_texts_read_as_written() {
     );
     assert_eq!(
         Locale::Ja.window_title(ScreenName::Play, Some("題")),
-        "cardsim 盤面検証 — 題"
+        "cardsim 対局検証 — 題"
     );
     assert_eq!(Locale::Ja.environment(10, 3), "第10弾 Rev3");
     assert_eq!(
@@ -395,7 +422,10 @@ fn the_menu_status_and_panel_texts_read_as_written() {
         Locale::Ja.record_players(&["A".to_string(), "B".to_string()]),
         "先攻：A　後攻：B"
     );
-    assert_eq!(Locale::Ja.opponent_agent("CPU"), "相手：CPU");
+    assert_eq!(
+        Locale::Ja.opponent_agent("CPU（貪欲）"),
+        "相手：CPU（貪欲）"
+    );
     assert_eq!(Locale::Ja.step_number(3), "手 3");
     assert_eq!(Locale::Ja.hidden_state(true), "非公開情報：表示");
     assert_eq!(Locale::Ja.hidden_state(false), "非公開情報：隠す");
@@ -534,7 +564,7 @@ fn the_moment_texts_put_their_arguments_in_place() {
     assert_eq!(Locale::Ja.hand_reduced_text(3), "手札が3枚減った");
 }
 
-/// 英語の欄はまだ無いので、`Locale::En` でも日本語を返す。
+/// 英語の欄がまだ無い文は、`Locale::En` でも日本語を返す。
 #[test]
 fn english_falls_back_to_the_japanese_screen_texts() {
     assert_eq!(Locale::En.class_name(ClassName::Forest), "エルフ");
@@ -560,4 +590,39 @@ fn the_import_result_names_only_what_was_imported() {
         ja.import_status(2, 0, 1),
         "2件を取り込みました、1件はもうありました"
     );
+}
+
+/// 記録の絞り込みの欄の文。
+#[test]
+fn the_records_filter_wording() {
+    assert_eq!(Locale::Ja.records_filter_heading(), "絞り込み");
+    assert_eq!(Locale::Ja.records_filter_fold(), "«");
+    assert_eq!(Locale::Ja.records_filter_unfold(), "»");
+    assert_eq!(Locale::Ja.records_filter_strip(3), "絞り込み 3");
+    assert_eq!(Locale::Ja.records_filter_all(), "すべて");
+    assert_eq!(Locale::Ja.records_filter_player(), "プレイヤー");
+    assert_eq!(Locale::Ja.records_filter_kind(), "対戦の種類");
+    assert_eq!(Locale::Ja.records_filter_deck(), "自分のデッキ");
+    assert_eq!(Locale::Ja.records_filter_environment(), "環境");
+    assert_eq!(Locale::Ja.records_filter_period(), "期間");
+    assert_eq!(Locale::Ja.records_filter_days(7), "この7日");
+    assert_eq!(Locale::Ja.records_filter_days(30), "この30日");
+    assert_eq!(Locale::Ja.records_filter_days(90), "この90日");
+    assert_eq!(Locale::Ja.records_filter_opponent_class(), "相手のクラス");
+    assert_eq!(Locale::Ja.records_filter_tag(), "タグ");
+    assert_eq!(
+        Locale::Ja.records_filter_tag_row("大会前", 12),
+        "#大会前 12"
+    );
+    assert_eq!(Locale::Ja.records_filter_untagged(172), "タグなし 172件");
+    assert_eq!(Locale::Ja.records_filter_needs_self(3), "自分が未設定 3件");
+    assert_eq!(Locale::Ja.records_filter_clear(), "すべて外す");
+    assert_eq!(
+        Locale::Ja.records_filter_no_matches(),
+        "条件に合う記録はありません"
+    );
+    assert_eq!(Locale::Ja.records_filtered_count(84), "絞り込み：84件");
+    assert_eq!(Locale::Ja.records_filter_toggle(), "絞り込みの欄");
+    assert_eq!(Locale::Ja.record_player_unknown(), "不明");
+    assert_eq!(Locale::En.record_player_unknown(), "Unknown");
 }

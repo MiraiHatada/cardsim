@@ -1,6 +1,7 @@
-// 検査の項目の並び。順番は表の順で、どのチェックアウトでも同じ項目を並べる。
+// 検査の項目の並び。順番は表の順。組み込みの項目はどのチェックアウトでも同じで、開発のリポジトリでは `.devrepo` の `[items]` の項目を後ろに足す。
 //
 // `what` は表の What の欄に出す文。`-j` はどの回でも渡すので欄には書かない。
+import { DEVELOPMENT_MARK, type Entry, readDevRepo } from "../../lib/devrepo.ts";
 import type { Scope } from "./runner.ts";
 
 /** `check` と `fullcheck` の違い。 */
@@ -206,4 +207,80 @@ export function checkItems(jaBase: string): Item[] {
       build: "same",
     },
   ];
+}
+
+/** `.devrepo` の `[items]` の1行。開発のリポジトリにだけある検査の項目。 */
+export interface DevItem {
+  /** 項目の名前。表の Item の欄と、`--only`・`--skip`・`[check]` の `items` が使う。 */
+  readonly name: string;
+  /** 走らせるコマンドと引数。 */
+  readonly command: readonly string[];
+}
+
+/** 項目の名前の形。 */
+const DEV_ITEM_NAME = /^[a-z0-9-]+$/u;
+
+/**
+ * `.devrepo` の `[items]` の行を読む。コマンドは空白で区切って引数にする（引用符は扱わない）。
+ * 形に合わない名前・組み込みの項目と同じ名前・同じ節の中の重複・空のコマンドは、行の番号を添えたエラーにする。
+ */
+export function parseDevItems(
+  entries: readonly Entry[],
+  builtin: readonly string[],
+): readonly DevItem[] {
+  const items: DevItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const where = `${DEVELOPMENT_MARK}:${entry.line}`;
+    if (!DEV_ITEM_NAME.test(entry.kind)) {
+      throw new Error(
+        `${where}: the item name must be lower-case letters, digits and hyphens: ${entry.kind}`,
+      );
+    }
+    if (seen.has(entry.kind)) {
+      throw new Error(`${where}: the item ${entry.kind} is written twice`);
+    }
+    if (builtin.includes(entry.kind)) {
+      throw new Error(`${where}: the item ${entry.kind} is a built-in item`);
+    }
+    const words = entry.value.split(/\s+/u).filter((part) => part !== "");
+    if (words.length === 0) {
+      throw new Error(`${where}: the item ${entry.kind} has no command`);
+    }
+    seen.add(entry.kind);
+    items.push({ name: entry.kind, command: words });
+  }
+  return items;
+}
+
+/**
+ * `.devrepo` の `[items]` の節を読む。目印が無い（公開版の）ときと節が無いときは空。
+ * 形の誤りは、行の番号を添えたエラーにする。
+ */
+export async function loadDevItems(
+  root: string,
+  builtin: readonly string[],
+): Promise<readonly DevItem[]> {
+  const repo = await readDevRepo(root);
+  if (repo.shape === "public") {
+    return [];
+  }
+  const entries = repo.sections.get("items");
+  return entries === undefined ? [] : parseDevItems(entries, builtin);
+}
+
+/** `[items]` の1行を、組み込みの項目と同じ形の項目にする。表の What はコマンドそのもの。 */
+export function itemOfDevItem(dev: DevItem): Item {
+  return {
+    name: dev.name,
+    what: dev.command.join(" "),
+    task: { kind: "command", command: dev.command },
+    skipReason: "",
+    build: "skip",
+  };
+}
+
+/** 組み込みの項目の後ろに、`[items]` の項目を節に書いた順で足す。 */
+export function withDevItems(items: readonly Item[], devItems: readonly DevItem[]): Item[] {
+  return [...items, ...devItems.map(itemOfDevItem)];
 }

@@ -3,7 +3,8 @@
 use cardsim_app::{
     Action, BoardCardView, BoardStats, Button, Cards, DeckFile, DeckProblem, DeckRejection,
     DeckTitle, GameSetup, HandView, Labels, Locale, MenuName, Notice, PhaseView, PlayerRecord,
-    ScreenName, Seat, SeatName, Session, TimelineEntry, TimelineView, Visibility, describe_action,
+    ScreenName, Seat, SeatName, Session, ThoughtView, TimelineEntry, TimelineView, Visibility,
+    describe_action,
 };
 use cardsim_core::{
     CardId, CardKind, Class, Evolution, InstanceId, Keywords, Phase, Pick, SigilKind, Target,
@@ -13,6 +14,15 @@ mod common;
 
 fn player(deck: &DeckFile) -> PlayerRecord {
     cardsim_app::deck_player(deck, "human")
+}
+
+/// 思考の記録の見出しを試すための、候補を持たない思考。
+fn thought(agent: &str) -> ThoughtView {
+    ThoughtView {
+        agent: agent.to_string(),
+        summary: Some("summary".to_string()),
+        candidates: Vec::new(),
+    }
 }
 
 fn session(cards: &Cards, seed: u64) -> Session {
@@ -129,6 +139,36 @@ fn a_new_game_tab_carries_its_number_and_the_menu_renames_it() {
     assert_eq!(labels.menu_rename(), "名前を変更");
 }
 
+/// 記録の「操作」の語は、人間とCPUの種類の日本語の呼び名で出す。知らない語も括弧に入れて残す。
+#[test]
+fn the_agent_words_read_as_a_human_or_a_cpu_kind() {
+    assert_eq!(Labels::JA.agent_name("human"), "人間");
+    assert_eq!(Labels::JA.agent_name("greedy"), "CPU（貪欲）");
+    assert_eq!(Labels::JA.agent_name("random"), "CPU（ランダム）");
+    assert_eq!(Labels::JA.agent_name("az"), "CPU（az）");
+    assert_eq!(Labels::JA.agent_kind_name("greedy"), "貪欲");
+    assert_eq!(Labels::JA.agent_kind_name("random"), "ランダム");
+    assert_eq!(Labels::JA.agent_kind_name("az"), "az");
+}
+
+/// 思考の見出しは、`agent` の語をCPUの種類だけの呼び名にし、知らない語はそのまま残す。
+#[test]
+fn the_thought_heading_names_only_the_cpu_kind() {
+    assert_eq!(
+        Labels::JA.thought_heading(Some(&thought("greedy"))),
+        "思考の候補（貪欲）summary"
+    );
+    assert_eq!(
+        Labels::JA.thought_heading(Some(&thought("random"))),
+        "思考の候補（ランダム）summary"
+    );
+    assert_eq!(
+        Labels::JA.thought_heading(Some(&thought("mcts"))),
+        "思考の候補（mcts）summary"
+    );
+    assert_eq!(Labels::JA.thought_heading(None), "思考の候補");
+}
+
 #[test]
 fn english_falls_back_to_the_japanese_labels() {
     let ja = Labels::new(Locale::Ja);
@@ -165,8 +205,8 @@ fn english_falls_back_to_the_japanese_labels() {
     assert_eq!(en.position(3, 10), ja.position(3, 10));
     assert_eq!(en.leader_title(true), ja.leader_title(true));
     assert_eq!(
-        en.thought_heading(Some("mcts"), Some("summary")),
-        ja.thought_heading(Some("mcts"), Some("summary"))
+        en.thought_heading(Some(&thought("mcts"))),
+        ja.thought_heading(Some(&thought("mcts")))
     );
     for button in [
         Button::EndTurn,
@@ -184,6 +224,8 @@ fn english_falls_back_to_the_japanese_labels() {
     for screen in ScreenName::ALL {
         assert_eq!(en.screen_name(screen), ja.screen_name(screen));
     }
+    assert_eq!(en.agent_name("greedy"), ja.agent_name("greedy"));
+    assert_eq!(en.agent_kind_name("greedy"), ja.agent_kind_name("greedy"));
     assert_eq!(en.tabs(), ja.tabs());
 }
 

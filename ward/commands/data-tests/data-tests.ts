@@ -6,10 +6,13 @@
 // 接頭辞：
 //
 // * `fetched_` — `data/fetched`（公式サイトから取ったデータ）を読む。
-// * `captured_` — `data/dev/eye`（開発の素材）と `data/user/eye`（撮影）を読む。
+// * `captured_` — `data/dev/eye`（開発の素材）を読む。
 //
-// データを読む箇所は、共通の関数の名前（`FETCHED_FUNCTIONS`・`CAPTURED_FUNCTIONS`）と、`data_dirs()` から引いた場所の名前（`FETCHED_PLACES`・`CAPTURED_PLACES`）で見つける。
-// パスの文字列（`data/fetched`・`data/dev/eye`・`data/user/eye`）でも見つける。
+// `crates/` のテストは、本物のデータディレクトリの `user/` を読まない。接頭辞が `captured_` でも違反にする。
+// 開発の仕事が読む撮影は `data/dev/eye/sessions/` に写し、テストはそこから読む（`user/` はいつでも空にしてよい）。
+//
+// データを読む箇所は、共通の関数の名前（`FETCHED_FUNCTIONS`・`CAPTURED_FUNCTIONS`）と、`data_dirs()` から引いた場所の名前（`FETCHED_PLACES`・`CAPTURED_PLACES`・`USER_PLACES`）で見つける。
+// パスの文字列（`data/fetched`・`data/dev/eye`）と、`DataDirs::from_env(…)` から引いた `user/` の3つでも見つける。
 // 共通の関数を増やしたら一覧にも足す。
 // 足し忘れは、その関数の本体がデータを読むことで落ちる。
 //
@@ -36,8 +39,16 @@ import { scanSource } from "./scan.ts";
 
 /** `data/fetched` を読むテストの接頭辞。 */
 const FETCHED_PREFIX = "fetched_";
-/** `data/dev/eye` と `data/user/eye` を読むテストの接頭辞。 */
+/** `data/dev/eye` を読むテストの接頭辞。 */
 const CAPTURED_PREFIX = "captured_";
+
+/** `crates/` のテストが本物のデータディレクトリの `user/` を読んだときの文。置き場は `data/dev/eye/`。 */
+function userReadMessage(subject: string): string {
+  return (
+    `${subject} reads the real data directory's user/; ` +
+    "the captures for the tests are copied to data/dev/eye/sessions/"
+  );
+}
 
 /** 読み込んだソース。 */
 export interface SourceFile {
@@ -132,7 +143,13 @@ export function check(sources: readonly SourceFile[]): readonly Violation[] {
       true,
       constants.get(sourceRelative[0]) ?? [],
     );
-    if (scan.any()) {
+    if (scan.user) {
+      violations.push({
+        path,
+        line: scan.userLine,
+        message: userReadMessage("a test in `#[cfg(test)]`"),
+      });
+    } else if (scan.any()) {
       violations.push({
         path,
         line: scan.line ?? 0,
@@ -143,6 +160,14 @@ export function check(sources: readonly SourceFile[]): readonly Violation[] {
     }
   }
   for (const target of testTargets.values()) {
+    if (target.scan.user) {
+      violations.push({
+        path: target.path,
+        line: target.scan.userLine,
+        message: userReadMessage(`the test \`${target.name}\``),
+      });
+      continue;
+    }
     const fetchedName = target.name.startsWith(FETCHED_PREFIX);
     const capturedName = target.name.startsWith(CAPTURED_PREFIX);
     const prefixed = fetchedName || capturedName;

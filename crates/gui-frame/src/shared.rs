@@ -3,6 +3,7 @@
 //! 途中で変わるものは `Entity` で持つ。
 //! gpui は `Entity` を読むだけでは描き直さないので、使う画面が `cx.observe` で見張り、自分の表示データを作り直す。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -91,6 +92,56 @@ impl SettingsStore {
 
     pub fn theme(&self) -> Theme {
         self.current.theme
+    }
+
+    /// 列の幅。列の安定した名前から幅へ。
+    ///
+    /// 名前の一覧を知っているのは画面なので、知らない名前と当てられない幅は呼んだ側が捨てる。
+    pub fn column_widths(&self) -> &BTreeMap<String, f32> {
+        &self.current.record_columns
+    }
+
+    /// 列の幅をまとめて置き換え、設定のファイルに保存する。
+    ///
+    /// 置き場が無ければ値を覚えるだけで書かない。
+    /// 保存できなくても、覚えた値はそのまま使う。
+    pub fn set_column_widths(
+        &mut self,
+        widths: BTreeMap<String, f32>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.current.record_columns = widths.clone();
+        self.saved.record_columns = widths;
+        cx.notify();
+        self.save()
+    }
+
+    /// 記録の画面の絞り込みの欄を開いておくか。
+    pub fn record_filter_open(&self) -> bool {
+        self.current.record_filter_open
+    }
+
+    /// 絞り込みの欄を開くか畳むかを覚え、設定のファイルに保存する。
+    ///
+    /// 置き場が無ければ値を覚えるだけで書かない。
+    /// 保存できなくても、覚えた値はそのまま使う。
+    pub fn set_record_filter_open(
+        &mut self,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.current.record_filter_open = open;
+        self.saved.record_filter_open = open;
+        cx.notify();
+        self.save()
+    }
+
+    /// 覚えている値を設定のファイルに書く。置き場が無ければ書かない。
+    fn save(&self) -> Result<(), String> {
+        match &self.path {
+            Some(path) => self.saved.save(path),
+            None => Ok(()),
+        }
     }
 
     /// テーマを選び、設定のファイルに保存する。

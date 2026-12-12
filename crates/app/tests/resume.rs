@@ -12,7 +12,7 @@ use cardsim_app::{
 use cardsim_core::{Action, CardId, Phase, Seat};
 use cardsim_eumenides::GreedyAgent;
 use cardsim_kamo::{CardValue, Hash, Position, Record, Row, parse_record, write_record};
-use cardsim_record::{move_count, replay};
+use cardsim_record::{action_count, move_number, replay};
 
 mod common;
 
@@ -180,7 +180,7 @@ fn resuming_at_a_step_reproduces_the_board_and_drops_the_later_history() {
     let continued = session
         .to_record(&cards)
         .expect("the continued game is recordable");
-    assert_eq!(move_count(&continued), step + 1);
+    assert_eq!(action_count(&continued), step + 1);
     assert!(continued.from.is_some(), "the branch keeps its parent");
     assert!(
         !write_record(&continued).contains("reseed"),
@@ -253,7 +253,7 @@ fn a_step_outside_the_record_is_refused() {
         .resume_from(
             &cards,
             &record,
-            &resume(move_count(&record) + 1, None, "random"),
+            &resume(action_count(&record) + 1, None, "random"),
         )
         .expect_err("the step is outside the record");
     assert!(error.contains("out of range"), "{error}");
@@ -268,7 +268,7 @@ fn a_finished_game_cannot_be_continued() {
         .resume_from(
             &cards,
             &record,
-            &resume(move_count(&record), None, "random"),
+            &resume(action_count(&record), None, "random"),
         )
         .expect_err("the game is over");
     assert!(error.contains("already over"), "{error}");
@@ -419,7 +419,7 @@ fn a_divergence_at_the_step_does_not_block_the_resume() {
 fn the_problem_reported_is_the_first_one_before_the_board() {
     let cards = common::test_cards();
     let record = unfinished(&cards);
-    let steps = move_count(&record);
+    let moves = cardsim_record::move_count(&record);
     let (play, step) = first_play(&record);
 
     // 食い違いの無い記録：開いても、どの手から再開しても知らせは無い。
@@ -494,7 +494,7 @@ fn the_problem_reported_is_the_first_one_before_the_board() {
             "random",
         )
         .expect_err("the board after the drift cannot be trusted");
-    assert!(error.contains("drifts from step"), "{error}");
+    assert!(error.contains("drifts from move"), "{error}");
 
     // 止まった記録：開くと止まった理由を知らせ、止まった手から再開できる。その先は信用しない。
     let mut stopped = record;
@@ -516,7 +516,7 @@ fn the_problem_reported_is_the_first_one_before_the_board() {
             ..
         }) => {
             assert_eq!(*reported, step + 1);
-            assert_eq!(*count, steps);
+            assert_eq!(*count, moves);
         }
         other => panic!("expected the stopped move, got {other:?}"),
     }
@@ -565,6 +565,8 @@ fn a_mark_mismatch_does_not_hide_a_later_drift_or_stop() {
         .iter()
         .position(|&index| index == later)
         .expect("the later play's step");
+    // 知らせるのは手の番号（選択と有効化を数えない）なので、行の番号とは違うことがある。
+    let later_move = move_number(&record, later_step);
 
     // 先の手の席の印を相手の席にして、後の手のカードを別のカードにする。
     let replayed = replay(cards.db(), &record).expect("the record replays");
@@ -599,7 +601,7 @@ fn a_mark_mismatch_does_not_hide_a_later_drift_or_stop() {
         Some(Notice::RecordOpened {
             problem: Some(RecordProblem::CardDiffers { step: reported }),
             ..
-        }) => assert_eq!(*reported, later_step + 1),
+        }) => assert_eq!(*reported, later_move),
         other => panic!("expected the card drift, got {other:?}"),
     }
     // 印の食い違いを飛ばして、後のカードの食い違いで再開を断る。
@@ -614,7 +616,7 @@ fn a_mark_mismatch_does_not_hide_a_later_drift_or_stop() {
             "random",
         )
         .expect_err("the board after the card drift cannot be trusted");
-    assert!(error.contains("drifts from step"), "{error}");
+    assert!(error.contains("drifts from move"), "{error}");
 
     // 印の食い違いの後で再生が止まる記録でも、止まった手より後から再開しない。
     let mut stopped = record.clone();
@@ -649,7 +651,7 @@ fn a_mark_mismatch_does_not_hide_a_later_drift_or_stop() {
             "random",
         )
         .expect_err("the board after the stop cannot be trusted");
-    assert!(error.contains("stops at step"), "{error}");
+    assert!(error.contains("stops at move"), "{error}");
 }
 
 #[test]
@@ -730,7 +732,7 @@ fn resuming_a_stopped_record_starts_at_the_stopped_step() {
 fn resuming_an_unstopped_record_without_a_step_starts_at_the_last_step() {
     let cards = common::test_cards();
     let record = unfinished(&cards);
-    let last = move_count(&record);
+    let last = action_count(&record);
     let replayed = replay(cards.db(), &record).expect("the record replays");
     assert_eq!(replayed.stop(), None, "the record does not stop");
     assert_eq!(replayed.games.len(), last + 1, "one board for each step");
@@ -791,9 +793,11 @@ fn resuming_reports_the_annotation_mismatches() {
         }
         other => panic!("expected a resumed notice, got {other:?}"),
     }
+    // 知らせるのは手の番号（選択と有効化を数えない）なので、行の番号とは違うことがある。
+    let moves = move_number(&record, step - 1);
     assert_eq!(
         cardsim_app::Labels::JA.notice(session.notice().expect("a notice")),
-        format!("記録の{step}手目から再開した（注釈が目録と違う所が1か所）（games.kamo）")
+        format!("記録の{moves}手目から再開した（注釈が目録と違う所が1か所）（games.kamo）")
     );
 }
 
@@ -822,7 +826,7 @@ fn unfinished(cards: &Cards) -> Record {
 fn continuing_at_the_last_board_needs_a_new_seed() {
     let cards = common::test_cards();
     let record = unfinished(&cards);
-    let last = move_count(&record);
+    let last = action_count(&record);
     let mut session = Session::default();
     session
         .resume_from(

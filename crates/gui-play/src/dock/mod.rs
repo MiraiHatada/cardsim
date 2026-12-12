@@ -21,7 +21,7 @@ pub(super) struct DockInput {
     pub press: Handler<Action>,
     /// 盤面の外のボタンをクリックした。
     pub button: Handler<(GameButton, Option<Action>)>,
-    /// ログの `usize` 手目の行をクリックした。0は開始時の盤面。
+    /// ログの行をクリックした。`usize` は履歴の手の添え字で、0は開始時の盤面。
     pub go_to: Handler<usize>,
     /// ログの下の再生の操作をクリックした。
     pub navigate: Handler<Nav>,

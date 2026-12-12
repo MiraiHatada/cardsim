@@ -927,12 +927,19 @@ await test("a place that overlaps the code places is an error", async () => {
   });
 });
 
-/** 節の中の2つの前置きが重なるのも誤り。 */
-await test("two development places that overlap are an error", async () => {
+/** 節の中の場所どうしは入れ子になってよい。そのファイルは、当たった場所すべてを選ぶ。 */
+await test("nested development places select both", async () => {
   await inTemporaryRepo(
-    "[check]\nnothing\tprivate/\ntest-packages\tprivate/eye/ cardsim-vision\n",
+    "[check]\n" +
+      "items\tprivate/ vase\n" +
+      "test-packages\tprivate/eye/labels/ cardsim-vision\n" +
+      "[items]\n" +
+      "vase\trun check\n",
     async (root) => {
-      await rejectsWith(() => loadCheckPlaces(root), /overlaps/u);
+      const places = [...CODE_PLACES, ...(await loadCheckPlaces(root))];
+      const planValue = plan(["private/eye/labels/board/labels.json"], [], smallGraph(), places);
+      ok(itemsOf(planValue).includes("vase"), itemsOf(planValue).join(","));
+      deepStrictEqual(packagesOf(planValue), ["cardsim-vision"]);
     },
   );
 });
@@ -960,6 +967,19 @@ await test("an items place from the devrepo selects only its check items", async
     }
     deepStrictEqual(packagesOf(planValue), []);
   });
+});
+
+/** `items` の行は、同じ `.devrepo` の `[items]` の項目の名前も書ける。 */
+await test("an items line may name an item of the items section", async () => {
+  await inTemporaryRepo(
+    "[check]\nitems\tloop-tool/ yard\n[items]\nyard\trun check\n",
+    async (root) => {
+      const places = [...CODE_PLACES, ...(await loadCheckPlaces(root))];
+      const planValue = plan(["loop-tool/cli.ts"], [], smallGraph(), places);
+      ok(itemsOf(planValue).includes("yard"), itemsOf(planValue).join(","));
+      deepStrictEqual(packagesOf(planValue), []);
+    },
+  );
 });
 
 /** `items` の行は、場所と知っている項目の両方が要る。 */

@@ -9,6 +9,7 @@ publish.workspace = true
 cardsim-data = { path = "../data" }
 cardsim-kamo = { path = "../kamo" }
 cardsim-raw = { path = "../raw" }
+toml = "1"
 
 [dev-dependencies]
 cardsim-core = { path = "../core" }

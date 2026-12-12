@@ -410,7 +410,6 @@ export function outsidePublic(path: string, words: Words | undefined): boolean {
     isLabCrate(path) ||
     path.startsWith("tools/") ||
     (path.startsWith(".github/") && !path.startsWith(".github/workflows/")) ||
-    path.startsWith("fixtures/eye/") ||
     readsFetchedData(path) ||
     path === ".ignore" ||
     path === "zaako.config.json" ||

@@ -7,7 +7,26 @@ use gpui_kit::{Context, IntoElement, MouseButton, ParentElement, Render, Window,
 use cardsim_gui_parts::palette;
 
 use crate::view::RecordsView;
-use crate::{EscapeDetail, ImportKamo, OpenRecord, RECORDS_KEY_CONTEXT, RecordsUi, ids};
+use crate::{
+    EscapeDetail, ImportKamo, OpenRecord, RECORDS_KEY_CONTEXT, RecordsUi, ResetColumnWidths,
+    ToggleFilter, ids,
+};
+
+/// 欄の見出しの高さ。絞り込み・一覧・詳細の欄で、見出しの下の線の位置をそろえる。
+pub(super) const PANE_HEADING_H: f32 = 30.;
+
+/// 欄の見出しの帯。高さと下の線を欄どうしでそろえ、中身は呼ぶ側が足す。
+pub(super) fn pane_heading_row(palette: &'static palette::Palette) -> gpui_kit::Div {
+    div()
+        .flex_none()
+        .h(px(PANE_HEADING_H))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(palette.border)
+}
 
 impl Render for RecordsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -43,6 +62,7 @@ impl Render for RecordsView {
         }
         let input = self.records_input(cx);
         let detail_input = self.detail_input(cx);
+        let filter_input = self.filter_input(cx);
         let tag_query = self
             .tag_input()
             .map(|state| state.read(cx).value().to_string())
@@ -57,8 +77,14 @@ impl Render for RecordsView {
             .on_action(cx.listener(|this, _: &ImportKamo, _, cx| {
                 this.pick_and_import(cx);
             }))
+            .on_action(cx.listener(|this, _: &ResetColumnWidths, _, cx| {
+                this.reset_column_widths(cx);
+            }))
             .on_action(cx.listener(|this, _: &EscapeDetail, window, cx| {
                 this.escape_detail(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFilter, _, cx| {
+                this.toggle_filter(cx);
             }))
             // ツールバーや帯を押した後も、キーは一覧に効かせる。
             // 押した所へ既定でフォーカスが移るのを止めて、一覧へ戻す。
@@ -105,7 +131,8 @@ impl Render for RecordsView {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(crate::list::panel(self.table(), scrollbars))
+                    .child(crate::filter::panel(ui, &screen.filter, &filter_input))
+                    .child(crate::list::panel(ui, self.table(), scrollbars, &screen))
                     .child(crate::summary::panel(
                         ui,
                         &screen,

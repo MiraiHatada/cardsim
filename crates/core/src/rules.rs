@@ -263,7 +263,7 @@ impl Game {
 
     pub fn step(&mut self, db: &CardDb, action: Action) -> Result<(), ActionError> {
         // 与えた値で流すときは、指し手を試してから盤面を差し替える。
-        // 値が候補に無い・余ったならその指し手は失敗し、盤面は変えない。
+        // 値が尽きた・候補に無い・余ったならその指し手は失敗し、盤面は変えない。
         if self.given.is_given() {
             // 経過の記録は複製で写らない。
             // 試す盤面へ移し、成否によらず戻す（`step_recording` は失敗なら `Err` を返すので、途中の経過は捨てられる）。
@@ -276,9 +276,9 @@ impl Game {
                 self.moments = moments;
                 return result;
             }
-            if trial.given.failed() || trial.given.has_leftover() {
+            if let Err(error) = trial.given.outcome() {
                 self.moments = moments;
-                return Err(ActionError::RandomValue);
+                return Err(error);
             }
             *self = trial;
             self.moments = moments;

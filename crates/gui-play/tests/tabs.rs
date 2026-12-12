@@ -1,4 +1,4 @@
-//! 盤面検証のタブ：記録の出し入れ、新しい対局、後ろのタブのCPU、閉じる前の確認。
+//! 対局検証のタブ：記録の出し入れ、新しい対局、後ろのタブのCPU、閉じる前の確認。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +26,7 @@ fn config(humans: Humans) -> PlayConfig {
     }
 }
 
-/// 盤面検証を、対局を始める前の画面から開く。
+/// 対局検証を、対局を始める前の画面から開く。
 fn open(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
@@ -198,7 +198,7 @@ fn opened_record(cards: Arc<Cards>, seed: u64) -> Match {
     Match::open(cards, &record, "test", 0, AgentKind::Greedy, 1).expect("the record opens")
 }
 
-/// 記録を開く頼みを盤面検証へ出す。
+/// 記録を開く頼みを対局検証へ出す。
 fn put(
     opened: &common::OpenedPlay,
     cx: &mut TestAppContext,
@@ -1102,7 +1102,7 @@ fn f2_renames_the_tab_in_front(cx: &mut TestAppContext) {
     assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("h"));
     assert_eq!(
         cx.update(|cx| opened.shell.read(cx).title().to_string()),
-        "cardsim 盤面検証 — h"
+        "cardsim 対局検証 — h"
     );
 }
 
@@ -1196,7 +1196,7 @@ fn clicking_a_place_without_focus_commits_the_name(cx: &mut TestAppContext) {
     press(&opened, cx, "f2");
     assert!(editing(&opened, cx), "the keys of the board work again");
 }
-/// 編集の間は、盤面検証のキーが1つも効かない。終えた後はまた効く。
+/// 編集の間は、対局検証のキーが1つも効かない。終えた後はまた効く。
 #[gpui_kit::test]
 fn the_board_keys_do_not_work_while_renaming(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());

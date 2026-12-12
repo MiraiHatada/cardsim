@@ -7,7 +7,7 @@ use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, RandomAgent};
 use cardsim_kamo::{Record, Row};
 use cardsim_loadout::Environment;
 use cardsim_probe::fuzz;
-use cardsim_record::{Format, Recorder, SeatInput, move_count, replay};
+use cardsim_record::{Format, Recorder, SeatInput, action_count, replay};
 
 mod common;
 
@@ -169,7 +169,7 @@ fn recorded_games_replay_exactly() {
                 setup.seed
             );
             assert!(replayed.agrees());
-            assert_eq!(replayed.games.len(), move_count(&record) + 1);
+            assert_eq!(replayed.games.len(), action_count(&record) + 1);
             // `end` と `result` のハッシュは16桁の小文字の16進。
             for line in &record.body {
                 if let Row::End(end) = &line.row {

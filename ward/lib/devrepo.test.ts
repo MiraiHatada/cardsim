@@ -51,6 +51,11 @@ await test("a devrepo is read into sections of a kind and a value", () => {
   deepStrictEqual(entries[1], { kind: "avoided-word-ascii", value: " sp ace ", line: 5 });
 });
 
+await test("the items section is known and read like the other sections", () => {
+  const sections = parseDevRepo("[items]\nyard\trun check\n");
+  deepStrictEqual(sections.get("items"), [{ kind: "yard", value: "run check", line: 2 }]);
+});
+
 await test("a devrepo with a shape error names the line", () => {
   for (const [text, expected] of [
     ["[other]\nkind\tvalue\n", /:1: unknown section/u],

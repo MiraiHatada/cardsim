@@ -436,7 +436,7 @@ await test("scope of files", () => {
   assert.equal(inScope("README.md"), true);
   assert.equal(inScope("crates/kamo/spec.md"), true);
   assert.equal(inScope("crates/kamo/notes.md"), true);
-  assert.equal(inScope("fixtures/eye/notes.md"), false);
+  assert.equal(inScope("vase/eye/notes.md"), false);
   assert.equal(inScope(["dev", "sessions", "sample.md"].join("/")), false);
   assert.equal(inScope("notes/sample.md"), false);
   assert.equal(inScope("fixtures/decks/sample.json"), false);

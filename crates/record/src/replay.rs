@@ -8,7 +8,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use cardsim_core::{CardDb, CardId, Event, Game, RandomValue, Seat};
+use cardsim_core::{ActionError, CardDb, CardId, Event, Game, RandomValue, Seat};
 use cardsim_kamo::{
     ActionCard, AttackTarget, BodyLine, CardValue, ChoosePick, Position, Record, Row, board_hash,
     row_to_action,
@@ -20,7 +20,7 @@ use crate::recorder::result_value;
 /// 再生が止まった理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
-    /// 値の行が候補に無い・種類が違う・足りない・余る、引いたかの語が合わない。
+    /// 値の行が合わない。記録の値が尽きた（足りない）、候補に無い・種類が違う・余る、または引いたかの語が合わない。
     Value,
     /// 指し手が合法でない。
     Illegal,
@@ -170,12 +170,13 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
         next.give_values(values.iter().map(|(value, _)| value.clone()).collect());
         match next.step(db, action) {
             Ok(()) => {}
-            Err(cardsim_core::ActionError::RandomValue) => {
+            // 記録の値が尽きたのも候補に無いのも、記録の誤りとして同じに止める。
+            Err(ActionError::RandomValue | ActionError::NeedsValue(_)) => {
                 first_value_mismatch = Some(step);
                 stop_line = Some(index);
                 break;
             }
-            Err(cardsim_core::ActionError::Illegal) => {
+            Err(ActionError::Illegal) => {
                 first_illegal = Some(step);
                 stop_line = Some(index);
                 break;

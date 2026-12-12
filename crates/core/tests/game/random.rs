@@ -577,27 +577,12 @@ mod values {
     }
 
     #[test]
-    fn a_missing_or_extra_value_fails_and_keeps_the_board() {
-        let db = spell_db(Effect::Draw(2.into()), None);
-        let game = castable(&db, &[1, 2, 3], 5);
+    fn an_extra_value_fails_and_keeps_the_board() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 6);
         let before = game.state_hash();
-        // 値1つで2枚引こうとする。
-        let mut missing = game.clone();
-        missing.give_values(vec![RandomValue::DeckCard {
-            seat: Seat::First,
-            card: CardId::new(1),
-            state: None,
-        }]);
-        assert_eq!(
-            missing.step(&db, Action::Play { hand: 0 }),
-            Err(cardsim_core::ActionError::RandomValue)
-        );
-        assert_eq!(missing.state_hash(), before);
         // 1枚しか引かない指し手に2つの値を与える。
-        let db1 = spell_db(Effect::Draw(1.into()), None);
-        let mut game1 = castable(&db1, &[1, 2, 3], 6);
-        let before1 = game1.state_hash();
-        game1.give_values(vec![
+        game.give_values(vec![
             RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(1),
@@ -610,10 +595,255 @@ mod values {
             },
         ]);
         assert_eq!(
-            game1.step(&db1, Action::Play { hand: 0 }),
+            game.step(&db, Action::Play { hand: 0 }),
             Err(cardsim_core::ActionError::RandomValue)
         );
-        assert_eq!(game1.state_hash(), before1);
+        assert_eq!(game.state_hash(), before);
+    }
+
+    #[test]
+    fn a_step_without_a_random_takes_an_empty_value_list() {
+        let db = db();
+        let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        player_mut(&mut game, Seat::First).hand = vec![make_hand_card(900, 1)];
+        game.give_values(Vec::new());
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("playing a follower draws no value");
+        assert_eq!(game.player(Seat::First).board.len(), 1);
+    }
+
+    /// 値の列が尽きたら、その最初の引きの候補を返す。盤面は変えず、返った候補をそれぞれ与えると選ばれるユニットが変わる。
+    #[test]
+    fn an_empty_value_list_returns_the_candidates_of_the_first_pick() {
+        let db = spell_db(Effect::DestroyRandomEnemyFollowers(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 4);
+        enemy(
+            &mut game,
+            &[
+                (500, 2, 5, cardsim_core::Keywords::NONE),
+                (501, 3, 5, cardsim_core::Keywords::NONE),
+            ],
+        );
+        let before = game.state_hash();
+        game.give_values(Vec::new());
+        let request = match game.step(&db, Action::Play { hand: 0 }) {
+            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+            other => panic!("the pick asks for a value: {other:?}"),
+        };
+        assert_eq!(request.class, cardsim_core::RandomClass::Public);
+        assert_eq!(request.seat, Seat::First, "the active seat picks");
+        let expected = [
+            RandomValue::Unit {
+                seat: Seat::Second,
+                position: 0,
+                card: CardId::new(2),
+            },
+            RandomValue::Unit {
+                seat: Seat::Second,
+                position: 1,
+                card: CardId::new(3),
+            },
+        ];
+        assert_eq!(
+            request.candidates, expected,
+            "the candidates are the enemy board in order"
+        );
+        assert_eq!(game.state_hash(), before, "the board does not change");
+        // 候補をそれぞれ1つ与えると、その位置のユニットが破壊される。
+        for (position, candidate) in expected.iter().enumerate() {
+            let mut applied = game.clone();
+            applied.give_values(vec![candidate.clone()]);
+            applied
+                .step(&db, Action::Play { hand: 0 })
+                .expect("the candidate resolves the pick");
+            let board = &applied.player(Seat::Second).board;
+            assert_eq!(board.len(), 1, "one follower is destroyed");
+            assert_eq!(
+                board[0].card,
+                CardId::new(if position == 0 { 3 } else { 2 }),
+                "the candidate picks the other follower"
+            );
+        }
+    }
+
+    /// 2回引く指し手では、1つ目の値を決めないと2つ目の候補が決まらない。1つ目だけ与えると、2つ目の引きで止まってその候補を返す。
+    #[test]
+    fn the_second_draw_asks_for_its_own_candidates() {
+        let db = spell_db(Effect::Draw(2.into()), None);
+        let mut game = castable(&db, &[1, 2], 5);
+        let before = game.state_hash();
+        game.give_values(vec![RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: None,
+        }]);
+        let request = match game.step(&db, Action::Play { hand: 0 }) {
+            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+            other => panic!("the second draw asks for a value: {other:?}"),
+        };
+        assert_eq!(request.class, cardsim_core::RandomClass::Constrained);
+        assert_eq!(request.seat, Seat::First);
+        assert_eq!(
+            request.candidates,
+            [RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(2),
+                state: None,
+            }],
+            "the candidates are the rest of the deck"
+        );
+        assert_eq!(game.state_hash(), before, "the board does not change");
+    }
+
+    /// 引きの要求は、起きた通しのターン番号と、山札の全部から引くだけの引きかを持つ。
+    #[test]
+    fn a_request_says_its_turn_and_whether_it_takes_the_whole_deck() {
+        let request_of = |db: &CardDb, game: &mut Game, action: Action| {
+            game.give_values(Vec::new());
+            match game.step(db, action) {
+                Err(cardsim_core::ActionError::NeedsValue(request)) => *request,
+                other => panic!("the action asks for a value: {other:?}"),
+            }
+        };
+
+        // 自分のターンの引き。山札の全部から1枚選ぶだけの引き。
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 2, 3], 1);
+        let turn = game.turn;
+        let request = request_of(&db, &mut game, Action::Play { hand: 0 });
+        assert_eq!(request.turn, turn, "the draw happens in the current turn");
+        assert_eq!(request.seat, Seat::First);
+        assert!(request.any_deck_card, "a plain draw takes the whole deck");
+
+        // 条件つきの引き。山札の全部から引く引きではない。
+        let db = spell_db(Effect::DrawFiltered(CardFilter::ANY, 1), None);
+        let mut game = castable(&db, &[1, 2, 3], 1);
+        let turn = game.turn;
+        let request = request_of(&db, &mut game, Action::Play { hand: 0 });
+        assert_eq!(request.turn, turn);
+        assert_eq!(request.seat, Seat::First);
+        assert!(
+            !request.any_deck_card,
+            "a filtered draw does not take the whole deck"
+        );
+
+        // ターンを渡した後の相手の引き。相手のターンの番号になる。
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        let turn = game.turn;
+        let request = request_of(&db, &mut game, Action::EndTurn);
+        assert_eq!(
+            request.turn,
+            turn + 1,
+            "the enemy's turn start draw happens in the next turn"
+        );
+        assert_eq!(request.seat, Seat::Second);
+        assert!(request.any_deck_card);
+    }
+
+    /// 先の引きで値が候補に無く、その値が後の引きで使われ、さらに後の引きで列が尽きたら、先に起きた失敗を返す。
+    #[test]
+    fn a_value_missing_from_the_first_pick_fails_before_a_later_draw_runs_out() {
+        use cardsim_core::effect::Target;
+
+        let two_options = || {
+            vec![
+                Effect::Damage(Target::EnemyLeader, 1.into()),
+                Effect::Damage(Target::EnemyLeader, 2.into()),
+            ]
+        };
+        let three_options = || {
+            vec![
+                Effect::Damage(Target::EnemyLeader, 1.into()),
+                Effect::Damage(Target::EnemyLeader, 2.into()),
+                Effect::Damage(Target::EnemyLeader, 3.into()),
+            ]
+        };
+        // 2つから1つ選ぶ → 3つから1つ選ぶ → 山札から1枚引く。
+        let db = spell_db(
+            Effect::Seq(vec![
+                Effect::RandomOptions(OptionReveal::Both, 1, two_options()),
+                Effect::RandomOptions(OptionReveal::Both, 1, three_options()),
+                Effect::Draw(1.into()),
+            ]),
+            None,
+        );
+        let deck_candidates = [
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(1),
+                state: None,
+            },
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(2),
+                state: None,
+            },
+            RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(3),
+                state: None,
+            },
+        ];
+
+        // 1回目の引きの候補は `Choice(0)`・`Choice(1)` だけ。
+        // `Choice(2)` は候補に無いので1回目で失敗し、列に残ったまま2回目の引きに使われ、3回目の引き（山札）で列が尽きる。
+        // 返るのは、流れの中で先に起きた「候補に無い」の方。
+        let mut missing = castable(&db, &[1, 2, 3], 1);
+        let before = missing.state_hash();
+        missing.give_values(vec![RandomValue::Choice(2)]);
+        assert_eq!(
+            missing.step(&db, Action::Play { hand: 0 }),
+            Err(cardsim_core::ActionError::RandomValue),
+            "the value missing from the first pick fails before the last draw runs out"
+        );
+        assert_eq!(missing.state_hash(), before, "the board does not change");
+
+        // 1回目と2回目にそれぞれ候補の値を与えると、3回目の引き（山札）で列が尽きる。
+        // この形で、上の指し手が3回目の引きまで進んでいることを確かめる。
+        let mut control = castable(&db, &[1, 2, 3], 1);
+        control.give_values(vec![RandomValue::Choice(0), RandomValue::Choice(2)]);
+        let request = match control.step(&db, Action::Play { hand: 0 }) {
+            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+            other => panic!("the last draw asks for a value: {other:?}"),
+        };
+        assert_eq!(request.class, cardsim_core::RandomClass::Constrained);
+        assert_eq!(request.seat, Seat::First);
+        assert_eq!(
+            request.candidates, deck_candidates,
+            "the candidates are the three cards of the deck in order"
+        );
+        assert_eq!(control.state_hash(), before, "the board does not change");
+    }
+
+    /// 山札の候補は、同じカードが枚数だけ並ぶ。重なりが重みになる。
+    #[test]
+    fn the_draw_candidates_repeat_the_same_card() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        let mut game = castable(&db, &[1, 1, 2], 6);
+        game.give_values(Vec::new());
+        let request = match game.step(&db, Action::Play { hand: 0 }) {
+            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+            other => panic!("the draw asks for a value: {other:?}"),
+        };
+        let one = RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(1),
+            state: None,
+        };
+        assert_eq!(
+            request.candidates,
+            [
+                one.clone(),
+                one,
+                RandomValue::DeckCard {
+                    seat: Seat::First,
+                    card: CardId::new(2),
+                    state: None,
+                },
+            ],
+            "one candidate per card in the deck, duplicates included"
+        );
     }
 
     #[test]

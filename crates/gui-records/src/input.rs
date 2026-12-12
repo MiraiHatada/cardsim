@@ -7,6 +7,7 @@ use cardsim_gui_parts::widgets::Handler;
 use gpui_kit::Context;
 
 use crate::edit::PlayerPick;
+use crate::screen::FilterValue;
 use crate::view::RecordsView;
 
 /// 一覧・ツールバー・帯へ渡す入力。
@@ -20,6 +21,19 @@ pub(super) struct RecordsInput {
     pub close_band: Handler<()>,
     /// 一覧をもう一度読む。
     pub retry: Handler<()>,
+}
+
+/// 絞り込みの欄へ渡す入力。
+#[derive(Clone)]
+pub(super) struct FilterInput {
+    /// 条件を1つ変える。
+    pub value: Handler<FilterValue>,
+    /// 効いている条件をすべて外す。
+    pub clear: Handler<()>,
+    /// 欄を畳む。
+    pub fold: Handler<()>,
+    /// 畳んだ帯を開く。
+    pub unfold: Handler<()>,
 }
 
 /// 詳細の直せる欄へ渡す入力。
@@ -47,6 +61,18 @@ impl RecordsView {
             import: Rc::new(cx.listener(|this, (): &(), _, cx| this.pick_and_import(cx))),
             close_band: Rc::new(cx.listener(|this, (): &(), _, cx| this.close_band(cx))),
             retry: Rc::new(cx.listener(|this, (): &(), _, cx| this.refresh(cx))),
+        }
+    }
+
+    /// 絞り込みの欄へ渡す入力を束ねる。
+    pub(super) fn filter_input(&self, cx: &Context<Self>) -> FilterInput {
+        FilterInput {
+            value: Rc::new(
+                cx.listener(|this, value: &FilterValue, _, cx| this.apply_filter(value, cx)),
+            ),
+            clear: Rc::new(cx.listener(|this, (): &(), _, cx| this.clear_filter(cx))),
+            fold: Rc::new(cx.listener(|this, (): &(), _, cx| this.set_filter_open(false, cx))),
+            unfold: Rc::new(cx.listener(|this, (): &(), _, cx| this.set_filter_open(true, cx))),
         }
     }
 

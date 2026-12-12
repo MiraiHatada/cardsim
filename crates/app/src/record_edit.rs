@@ -116,6 +116,7 @@ pub fn edit_record(db: &Path, id: RecordId, edit: &RecordEdit) -> Result<(), Str
 /// 書いた名前のプレイヤー。前後の空白を落とした名前が空なら誤り。
 ///
 /// 「自分」の行に付けた名前と同じなら「自分」。
+/// 決まった行の呼び名（どの言語の「自分」「不明」も）なら、その行。同じ呼び名の別のプレイヤーを作ると、選択肢で見分けられない。
 fn named_player(
     write: &mut cardsim_store::StoreWrite<'_>,
     players: &[cardsim_store::Player],
@@ -124,6 +125,14 @@ fn named_player(
     let name = name.trim();
     if name.is_empty() {
         return Err("the player name is empty".to_string());
+    }
+    for locale in crate::Locale::ALL {
+        if name == locale.record_self() {
+            return Ok(PlayerId::SELF);
+        }
+        if name == locale.record_player_unknown() {
+            return Ok(PlayerId::UNKNOWN);
+        }
     }
     if let Some(self_name) = players
         .iter()

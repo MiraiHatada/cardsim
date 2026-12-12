@@ -25,7 +25,7 @@ use cardsim_app::{
 use cardsim_core::{Phase, Pick, Target, ViewEvent};
 use cardsim_eumenides::{Agent, GreedyAgent};
 use cardsim_gui_parts::art::{ArtSize, Drawn};
-use cardsim_gui_play::{Humans, Metrics, Panel};
+use cardsim_gui_play::{DELAYS_MS, Humans, Metrics, Panel};
 use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView, ids};
 use cardsim_kamo::{Position, Row};
 use gpui_kit::{
@@ -261,8 +261,8 @@ fn the_setup_screen_starts_a_game_at_the_mulligan(cx: &mut TestAppContext) {
         assert!(view.read(cx).session().is_none());
         window.click(ids::play_deck(Seat::Second, 2), cx);
         assert_eq!(view.read(cx).config().decks, [0, 2]);
-        window.click(ids::PLAY_HUMAN_BOTH, cx);
         window.click(ids::play_agent("random"), cx);
+        window.click(ids::PLAY_HUMAN_BOTH, cx);
         window.click(ids::PLAY_SEED_UP, cx);
         window.render_frame(cx);
         assert_eq!(window.find(ids::PLAY_SEED).value(), Some("2"));
@@ -300,6 +300,74 @@ fn the_setup_screen_starts_a_game_at_the_mulligan(cx: &mut TestAppContext) {
         cx.update(|cx| view.read(cx).session().is_some()),
         "the game stays in its tab"
     );
+}
+
+/// 開始画面で「両方」を選んでいる間は、CPUの種類と着手間隔を押せず、設定も変わらない。
+/// 「先攻」に戻すと、前の選択がそのまま押せるようになる。
+#[gpui_kit::test]
+fn choosing_two_humans_disables_the_cpu_settings(cx: &mut TestAppContext) {
+    let (handle, view) = open(
+        cx,
+        Arc::new(common::test_cards()),
+        common::test_decks(),
+        config(Humans::First),
+    );
+    let previous_delay = Duration::from_millis(DELAYS_MS[2]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(
+            window.find(ids::play_agent("greedy")).disabled(),
+            Some(true),
+            "the CPU kind is selectable while one seat is the CPU"
+        );
+        // 前の選択を、既定の着手間隔とは違う値にしておく。
+        window.click(ids::play_delay(DELAYS_MS[2]), cx);
+        window.render_frame(cx);
+        let previous_agent = view.read(cx).config().agent;
+        assert_eq!(view.read(cx).config().delay, previous_delay);
+        window.click(ids::PLAY_HUMAN_BOTH, cx);
+        window.render_frame(cx);
+        for kind in AgentKind::ALL {
+            assert_eq!(
+                window.find(ids::play_agent(kind.name())).disabled(),
+                Some(true),
+                "the CPU kind {} is not selectable with two human seats",
+                kind.name()
+            );
+        }
+        for ms in DELAYS_MS {
+            assert_eq!(
+                window.find(ids::play_delay(ms)).disabled(),
+                Some(true),
+                "the delay {ms} is not selectable with two human seats"
+            );
+        }
+        // 押しても設定は変わらない。
+        window.click(ids::play_agent("random"), cx);
+        window.click(ids::play_delay(0), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).config().agent, previous_agent);
+        assert_eq!(view.read(cx).config().delay, previous_delay);
+        // 「先攻」に戻すと、前の選択が戻って押せるようになる。
+        window.click(ids::PLAY_HUMAN_FIRST, cx);
+        window.render_frame(cx);
+        assert_ne!(
+            window.find(ids::play_agent("greedy")).disabled(),
+            Some(true)
+        );
+        assert_ne!(
+            window.find(ids::play_delay(DELAYS_MS[2])).disabled(),
+            Some(true)
+        );
+        assert_eq!(view.read(cx).config().agent, previous_agent);
+        assert_eq!(view.read(cx).config().delay, previous_delay);
+        window.click(ids::play_agent("random"), cx);
+        window.click(ids::play_delay(0), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).config().agent, AgentKind::Random);
+        assert_eq!(view.read(cx).config().delay, Duration::ZERO);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -1605,7 +1673,7 @@ fn the_game_is_saved_as_a_record(cx: &mut TestAppContext) {
             .expect("the notice names the record id");
         let session = view.read(cx).session().unwrap();
         let record = session.to_record(&cards).expect("a record");
-        assert_eq!(cardsim_record::move_count(&record), session.len() - 1);
+        assert_eq!(cardsim_record::action_count(&record), session.len() - 1);
         // 記録は対局に使った環境を持つ。
         assert_eq!(record.format.value.environment, cards.data_environment());
 
@@ -1945,21 +2013,24 @@ fn the_title_names_the_opened_record_until_a_new_game(cx: &mut TestAppContext) {
     };
     let opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
     let title = |cx: &mut TestAppContext| cx.update(|cx| opened.shell.read(cx).title().to_string());
-    assert_eq!(title(cx), "cardsim 盤面検証 — game.kamo");
+    assert_eq!(title(cx), "cardsim 対局検証 — game.kamo");
     cx.dispatch_action(opened.handle, cardsim_gui_play::NewGame);
-    assert_eq!(title(cx), "cardsim 盤面検証");
+    assert_eq!(title(cx), "cardsim 対局検証");
 }
 
 #[gpui_kit::test]
 fn stepping_back_and_forward_redraws_the_position_and_the_log(cx: &mut TestAppContext) {
     let (handle, view) = mulliganed(cx);
-    let last = cx.update(|cx| view.read(cx).screen().expect("a game").last_step());
+    let (last, moves) = cx.update(|cx| {
+        let screen = view.read(cx).screen().expect("a game");
+        (screen.last_step(), screen.timeline.moves)
+    });
     assert!(last >= 2, "the mulligans make two steps");
     let before = metrics(cx, &view);
     press_drawn(cx, handle, "home");
     assert_eq!(
         drawn_value(cx, handle, ids::PLAY_POSITION),
-        Some(format!("0 / {last}手"))
+        Some(format!("0 / {moves}手"))
     );
     assert_eq!(drawn_selected(cx, handle, ids::play_step(0)), Some(true));
     let after = metrics(cx, &view);
@@ -1979,7 +2050,7 @@ fn stepping_back_and_forward_redraws_the_position_and_the_log(cx: &mut TestAppCo
     press_drawn(cx, handle, "right");
     assert_eq!(
         drawn_value(cx, handle, ids::PLAY_POSITION),
-        Some(format!("1 / {last}手"))
+        Some(format!("1 / {moves}手"))
     );
     assert_eq!(drawn_selected(cx, handle, ids::play_step(1)), Some(true));
 }
@@ -2424,6 +2495,87 @@ fn the_opponent_move_redraws_the_status_and_the_board(cx: &mut TestAppContext) {
         moved.panel_renders(Panel::Field(Seat::Second))
             > thinking.panel_renders(Panel::Field(Seat::Second))
     );
+}
+
+/// 相手のCPUは、ステータスバー・プレイヤーの見出し・リーダーの読み上げ名・思考の見出しのどれでも日本語の呼び名で出す。
+#[gpui_kit::test]
+fn the_opponent_reads_as_a_cpu_kind_in_the_status_bar_and_the_headings(cx: &mut TestAppContext) {
+    let (handle, view) = mulliganed_against_the_agent(cx);
+    let players = cx.update(|cx| view.read(cx).screen().expect("a game").players.clone());
+    assert_eq!(
+        players,
+        ["人間 / test sword", "CPU（貪欲）/ test dragon"],
+        "the player headings join the name and the deck with a middle dot"
+    );
+    draw(cx, handle);
+    let heading = cx
+        .update_window(handle, |_, window, _| {
+            window
+                .find(ids::leader(Seat::Second))
+                .label()
+                .map(str::to_string)
+        })
+        .unwrap();
+    assert!(
+        heading
+            .as_deref()
+            .is_some_and(|line| line.contains("CPU（貪欲）/ test dragon")),
+        "the leader heading names the CPU in Japanese: {heading:?}"
+    );
+    assert_eq!(
+        drawn_value(cx, handle, ids::PLAY_OPPONENT).as_deref(),
+        Some("相手：CPU（貪欲）")
+    );
+    let texts = cx.update(|cx| view.read(cx).screen().expect("a game").texts());
+    assert!(
+        texts.iter().any(|text| text == "思考の候補（貪欲）"),
+        "the thought heading names the kind without the agent word: {texts:?}"
+    );
+}
+
+/// 両方の席を人間が指す対局では、ステータスバーに「相手：…」を出さない。
+#[gpui_kit::test]
+fn a_game_between_two_humans_shows_no_opponent(cx: &mut TestAppContext) {
+    let (handle, view) = mulliganed(cx);
+    draw(cx, handle);
+    assert!(
+        !cx.update(|cx| view.read(cx).screen().expect("a game").has_opponent),
+        "the display data knows that no seat is the CPU"
+    );
+    assert!(
+        !drawn_exists(cx, handle, ids::PLAY_OPPONENT),
+        "the status bar does not name an opponent that is not in the game"
+    );
+}
+
+/// 開始画面の設定が「先攻」でも、記録の途中から両方を人間にして続けた対局では「相手：…」を出さない。
+#[gpui_kit::test]
+fn a_record_resumed_between_two_humans_shows_no_opponent(cx: &mut TestAppContext) {
+    let cards = common::test_cards();
+    let decks = common::test_decks();
+    let (path, step, _) = recorded_game(&cards, &decks);
+    let cards = Arc::new(cards);
+    let mut resumed = Session::default();
+    resumed
+        .resume_file(&cards, &path, Some(step), Some([true, true]), "greedy")
+        .expect("the record resumes");
+    assert!(resumed.resume(9), "the continued game starts a new random");
+    let (handle, view) = open_with(cx, cards, decks, config(Humans::First), Some(resumed));
+    assert_eq!(
+        cx.update(|cx| view
+            .read(cx)
+            .session()
+            .expect("the resumed game")
+            .human_seats()),
+        [true, true],
+        "the continued game says both seats are human"
+    );
+    draw(cx, handle);
+    assert!(
+        !drawn_exists(cx, handle, ids::PLAY_OPPONENT),
+        "the setup setting does not put a CPU into the status bar of a game with two humans"
+    );
+    std::fs::remove_file(&path).ok();
 }
 
 #[gpui_kit::test]

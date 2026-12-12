@@ -177,7 +177,15 @@ export function functionViolations(
         scan.mergeAt(constant.scan, lineAt(starts, at));
       }
     }
-    if (scan.any() && !dataFunctions().includes(found.name)) {
+    if (scan.user) {
+      violations.push({
+        path: file,
+        line: scan.userLine,
+        message:
+          `\`${found.name}\` reads the real data directory's user/; ` +
+          "the captures for the tests are copied to data/dev/eye/sessions/",
+      });
+    } else if (scan.any() && !dataFunctions().includes(found.name)) {
       violations.push({
         path: file,
         line: scan.line ?? lineAt(starts, found.start),
@@ -264,7 +272,11 @@ function dataConstants(lexemes: readonly Lexeme[], measured: string): readonly D
           const scan = scanLexemes(lexemes, from, to, []);
           const split = splitPath(measured, starts, from, to, []);
           if (split !== undefined) {
-            scan.mark(split.fetched, split.line);
+            if (split.user) {
+              scan.markUser(split.line);
+            } else {
+              scan.mark(split.fetched, split.line);
+            }
           }
           if (scan.any()) {
             constants.push({ name, scan });

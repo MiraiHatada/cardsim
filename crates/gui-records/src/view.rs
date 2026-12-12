@@ -3,25 +3,25 @@
 //! 一覧は `cardsim-app` の [`RecordLibrary`] で読み、選んでいる記録は行の位置ではなく `RecordId` で覚える。
 //! 開くのは [`cardsim_app::open_record`] で、成功したら枠の `Shared::requests` に預ける。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cardsim_app::{
-    Cards, Labels, RecordChoices, RecordId, RecordLibrary, ScreenName, UserStore,
-    import_kamo_files, open_record,
+    Cards, Labels, RecordChoices, RecordFilter, RecordFilterChoices, RecordId, RecordLibrary,
+    ScreenName, open_record,
 };
-use cardsim_gui_frame::{Front, RecordNames, Request, Requests, Shared};
+use cardsim_gui_frame::{Front, RecordNames, Request, Requests, SettingsStore, Shared};
 use gpui_kit::base::ScrollbarHandle as _;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Subscription,
-    Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, Subscription, Window,
 };
 
 use crate::columns::Column;
 use crate::edit::{MemoField, NameField, NewPlayerField, TagField};
-use crate::screen::RecordsScreen;
+use crate::filtering::now_seconds;
+use crate::screen::{RecordsScreen, ScreenFilter};
 use crate::table::RecordsTable;
 
 /// 選んだ行を一覧の見える所へ動かすフレーム数。表のスクロールは次のフレームで効く。
@@ -78,6 +78,8 @@ pub struct RecordsView {
     cards: Arc<Cards>,
     /// 画面から別の画面への頼み。
     requests: Entity<Requests>,
+    /// 設定。列の幅と、絞り込みの欄を開いているかを読み、保存する。
+    pub(super) settings: Entity<SettingsStore>,
     /// 前にある画面。前に出たときに読み直す。
     front: Entity<Front>,
     /// 画面の文言の言語。
@@ -89,9 +91,9 @@ pub struct RecordsView {
     /// 開けない・取り込めない・保存できないときの帯。
     pub(super) band: Option<Band>,
     /// 直前に取り込んだ結果。
-    import_result: Option<String>,
+    pub(super) import_result: Option<String>,
     /// 一覧の表。スクロールの位置・列の幅・選んだ行を持つ。
-    table: Entity<TableState<RecordsTable>>,
+    pub(super) table: Entity<TableState<RecordsTable>>,
     /// 向きごとにスクロールバーを出すか。表の大きさは描いた後に決まるので、次のフレームで合わせる。
     scrollbars: (bool, bool),
     /// 選んだ行を一覧の見える所へ動かす残りのフレーム数。
@@ -128,15 +130,36 @@ pub struct RecordsView {
     pub(super) choices_key: Option<(RecordId, u64)>,
     /// 一覧を読み直すたびに進める版。選択肢を読み直すきっかけ。
     pub(super) list_revision: u64,
+    /// 絞り込みの条件。画面を移って戻っても残り、アプリを閉じると消える（保存しない）。
+    pub(super) filter: RecordFilter,
+    /// 絞り込みの欄の選択肢。絞り込む前の全部の記録から作る。
+    pub(super) filter_choices: RecordFilterChoices,
 }
 
 impl RecordsView {
     pub fn new(shared: Shared, window: &mut gpui_kit::Window, cx: &mut Context<Self>) -> Self {
         let library = RecordLibrary::read(&shared.user_db);
         let labels = shared.labels;
-        let screen = Rc::new(RecordsScreen::build(&library, None, None, None, labels));
+        let filter = RecordFilter::default();
+        let filter_choices = RecordFilterChoices::of(&library.records);
+        let open = shared.settings.read(cx).record_filter_open();
+        let screen = Rc::new(RecordsScreen::build(
+            &library,
+            &ScreenFilter {
+                filter: &filter,
+                choices: &filter_choices,
+                open,
+                now: now_seconds(),
+            },
+            None,
+            None,
+            None,
+            labels,
+        ));
+        // 保存した列の幅を、起動のときの列に当てる。
+        let widths = Column::applied_widths(shared.settings.read(cx).column_widths());
         let table = cx.new(|cx| {
-            TableState::new(RecordsTable::new(Rc::clone(&screen)), window, cx)
+            TableState::new(RecordsTable::new(Rc::clone(&screen), widths), window, cx)
                 .row_selectable(true)
                 .col_selectable(false)
                 .cell_selectable(false)
@@ -169,6 +192,7 @@ impl RecordsView {
             user_db: shared.user_db,
             cards: shared.cards,
             requests: shared.requests,
+            settings: shared.settings,
             front: shared.front,
             labels,
             library,
@@ -194,35 +218,28 @@ impl RecordsView {
             choices: None,
             choices_key: None,
             list_revision: 0,
+            filter,
+            filter_choices,
         };
         view.observed = Some(cx.observe_self(|this, _| this.revision += 1));
         view
     }
 
     /// 表示データ。テストと `gui-ctl state` が読む。
-    pub fn screen(&self) -> RecordsScreen {
+    pub fn screen(&self, cx: &App) -> RecordsScreen {
         RecordsScreen::build(
             &self.library,
+            &ScreenFilter {
+                filter: &self.filter,
+                choices: &self.filter_choices,
+                open: self.filter_open(cx),
+                now: now_seconds(),
+            },
             self.selected,
             self.band.clone(),
             self.import_result.clone(),
             self.labels,
         )
-    }
-
-    /// 列の安定した名前と、今の幅（並びの順）。
-    pub fn columns(&self, cx: &App) -> Vec<(&'static str, f32)> {
-        let table = self.table.read(cx);
-        Column::ALL
-            .iter()
-            .enumerate()
-            .map(|(index, column)| {
-                let width = table
-                    .col_width(index)
-                    .map_or_else(|| column.width(), gpui_kit::Pixels::as_f32);
-                (column.key(), width)
-            })
-            .collect()
     }
 
     /// 選んだ行を一覧の見える所へ動かす残りのフレーム数。
@@ -296,20 +313,27 @@ impl RecordsView {
     }
 
     /// 一覧を読み直す。選んだ記録はIDで覚えているので、行の位置がずれても選んだまま。
-    /// 無くなっていたら、選んでいない状態に戻す。
+    /// 無くなるか条件に適合しなくなっていたら、選んでいない状態に戻す。
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.library = RecordLibrary::read(&self.user_db);
+        self.filter_choices = RecordFilterChoices::of(&self.library.records);
         self.list_revision = self.list_revision.wrapping_add(1);
         if let Some(id) = self.selected
             && !self.library.records.iter().any(|summary| summary.id == id)
         {
-            self.selected = None;
-            self.name_field = None;
-            self.memo_field = None;
-            self.tag_field = None;
-            self.new_player_fields = [None, None];
+            self.clear_selection();
         }
+        self.drop_unmatched_selection();
         self.changed_screen(cx);
+    }
+
+    /// 記録の選択を外し、詳細の入力欄を捨てる。
+    pub(super) fn clear_selection(&mut self) {
+        self.selected = None;
+        self.name_field = None;
+        self.memo_field = None;
+        self.tag_field = None;
+        self.new_player_fields = [None, None];
     }
 
     /// 選んでいる記録。
@@ -331,7 +355,6 @@ impl RecordsView {
             .as_ref()
             .and_then(|screen| screen.rows.get(index))
             .map(|row| row.id)
-            .or_else(|| self.library.records.get(index).map(|summary| summary.id))
     }
 
     /// 1回のクリックは選ぶだけ。ダブルクリックは選んでから開く。
@@ -368,14 +391,13 @@ impl RecordsView {
                 }
             }
             TableEvent::DoubleClickedRow(index) => self.press_row(*index, true, window, cx),
+            // 境目を引き終えたときと、ダブルクリックで合わせたときだけ届く。引いている途中には届かない。
+            TableEvent::ColumnWidthsChanged(widths) => self.save_column_widths(widths, cx),
             TableEvent::ClearSelection => {
                 if self.selected.take().is_some() {
                     self.import_result = None;
                     self.follow = 0;
-                    self.name_field = None;
-                    self.memo_field = None;
-                    self.tag_field = None;
-                    self.new_player_fields = [None, None];
+                    self.clear_selection();
                     self.changed_screen(cx);
                 }
             }
@@ -388,7 +410,7 @@ impl RecordsView {
         self.screen_data.as_ref().and_then(|screen| screen.selected)
     }
 
-    /// 選んだ記録を盤面検証で開き、枠に預ける。
+    /// 選んだ記録を対局検証で開き、枠に預ける。
     /// 開けなければ画面を移さず、帯に理由を出す。
     pub fn open_selected(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else {
@@ -421,101 +443,8 @@ impl RecordsView {
                 self.follow = FOLLOW_FRAMES;
             }
         }
-        // 開けたら盤面検証へ移る。この画面も描き直して、前の帯を消す。
+        // 開けたら対局検証へ移る。この画面も描き直して、前の帯を消す。
         self.changed_screen(cx);
-    }
-
-    /// `.kamo` をいくつも取り込む。1つが失敗しても残りを続ける。
-    ///
-    /// 入れた記録が1つだけなら、その行を選ぶ。
-    pub fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let before: Vec<RecordId> = self
-            .library
-            .records
-            .iter()
-            .map(|summary| summary.id)
-            .collect();
-        let report = match UserStore::open(&self.user_db) {
-            Ok(mut store) => import_kamo_files(&mut store, paths),
-            Err(error) => {
-                self.band = Some(Band {
-                    lines: vec![BandLine::new(self.labels.import_unavailable(), error)],
-                });
-                self.changed_screen(cx);
-                return;
-            }
-        };
-        self.import_result = Some(self.labels.import_status(
-            report.records,
-            report.guesses,
-            report.existing,
-        ))
-        .filter(|text| !text.is_empty());
-        self.refresh(cx);
-        if report.records == 1 {
-            let fresh: Vec<RecordId> = self
-                .library
-                .records
-                .iter()
-                .map(|summary| summary.id)
-                .filter(|id| !before.contains(id))
-                .collect();
-            if let [id] = fresh.as_slice() {
-                self.selected = Some(*id);
-            }
-        }
-        self.band = if report.failures.is_empty() {
-            None
-        } else {
-            let mut lines: Vec<BandLine> = report
-                .failures
-                .iter()
-                .take(3)
-                .map(|failure| {
-                    BandLine::new(
-                        self.labels.import_file_failed(&file_name(&failure.path)),
-                        self.labels.import_reason(&failure.error),
-                    )
-                })
-                .collect();
-            if let Some(more) = report.failures.len().checked_sub(3)
-                && more > 0
-            {
-                lines.push(BandLine::new(self.labels.import_more(more), ""));
-            }
-            Some(Band { lines })
-        };
-        self.changed_screen(cx);
-    }
-
-    /// ファイルを選ばせ、選ばれた `.kamo` を取り込む。やめたら何もしない。
-    ///
-    /// OSのダイアログを出すので、`gui-ctl` からは押さない。
-    pub(super) fn pick_and_import(&mut self, cx: &mut Context<Self>) {
-        let options = PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(self.labels.import_kamo().into()),
-        };
-        let receiver = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let chosen = receiver.await;
-            this.update(cx, |this, cx| {
-                if let Ok(Ok(Some(paths))) = chosen {
-                    this.import_paths(&paths, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// 帯を閉じる。一覧を読めない帯は画面の `read_error` が持つので、ここでは消せない。
-    pub(super) fn close_band(&mut self, cx: &mut Context<Self>) {
-        if self.band.take().is_some() {
-            self.changed_screen(cx);
-        }
     }
 
     /// この画面が前にあるか。
@@ -536,7 +465,7 @@ impl RecordsView {
             return;
         }
         let previous = self.screen_data.as_ref().and_then(|screen| screen.selected);
-        let screen = Rc::new(self.screen());
+        let screen = Rc::new(self.screen(cx));
         if screen.selected.is_some() && screen.selected != previous {
             self.follow = FOLLOW_FRAMES;
         }
@@ -567,12 +496,4 @@ impl RecordsView {
     pub(super) fn screen_data(&self) -> Option<&Rc<RecordsScreen>> {
         self.screen_data.as_ref()
     }
-}
-
-/// 取り込めなかったファイルの表示名。
-fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }

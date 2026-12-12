@@ -61,7 +61,7 @@ fn screen(
     opened: &common::OpenedRecords,
     cx: &gpui_kit::TestAppContext,
 ) -> cardsim_gui_records::RecordsScreen {
-    cx.update(|cx| opened.view.read(cx).screen())
+    cx.update(|cx| opened.view.read(cx).screen(cx))
 }
 
 /// 名前を付けた記録の、一覧の中の行。
@@ -262,6 +262,17 @@ fn the_bound_deck_shows_its_name_and_the_version_apart(cx: &mut gpui_kit::TestAp
     let detail = screen(&opened, cx).detail.expect("the record is selected");
     assert_eq!(detail.seats[0].deck.text, "ランプ");
     assert_eq!(detail.seats[0].version_number, Some(1));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 詳細の「操作」は、`agent` の語ではなく日本語の呼び名を出す。
+#[gpui_kit::test]
+fn the_agent_row_shows_the_japanese_names(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, _records, _db) = opened(cx, "agent-names");
+    opened.click(cx, ids::row(0));
+    let detail = screen(&opened, cx).detail.expect("the record is selected");
+    assert_eq!(detail.seats[0].agent, "CPU（貪欲）");
+    assert_eq!(detail.seats[1].agent, "人間");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -892,7 +903,7 @@ fn a_later_save_writes_the_text_that_could_not_be_saved(cx: &mut gpui_kit::TestA
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 「詳細」で直した名前は、その記録を開いている盤面検証のタブにすぐ出る。
+/// 「詳細」で直した名前は、その記録を開いている対局検証のタブにすぐ出る。
 #[gpui_kit::test]
 fn the_name_edited_in_the_detail_reaches_the_open_tab(cx: &mut gpui_kit::TestAppContext) {
     let (opened, root, records, db) = opened(cx, "detail-to-tab");

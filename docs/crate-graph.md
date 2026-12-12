@@ -16,7 +16,7 @@
 | サービス | `cardsim-fetch`・`cardsim-files`・`cardsim-store`・`cardsim-arena` | アプリケーションサービス。サイト・DB・ファイル・対局を回す |
 | 対局者 | `cardsim-eumenides` | エージェント（時刻・スレッドを使い、I/Oを行わない） |
 | 組み合わせ | `cardsim-deckcheck`・`cardsim-describe`・`cardsim-drift`・`cardsim-record`・`cardsim-raw` | 素材を組み合わせて答えか別の形を作る |
-| 素材 | `cardsim-cards`・`cardsim-data`・`cardsim-kamo`・`cardsim-belief`・`cardsim-encode` | core と値だけを読み、それぞれ1つのことを知る |
+| 素材 | `cardsim-cards`・`cardsim-data`・`cardsim-kamo`・`cardsim-belief`・`cardsim-solve`・`cardsim-encode` | core と値だけを読み、それぞれ1つのことを知る |
 | 値 | `cardsim-loadout`・`cardsim-nerve` | 対局に持ち込む値と、プロセスの間で受け渡す値 |
 | 土台 | `cardsim-core`・`cardsim-cv`・`cardsim-locale` | 下に何も持たない |
 
@@ -71,9 +71,10 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/mock-site` | 道具 | shell | lib+bin | `cardsim-mock-site` | — | cardsim-data(dev), cardsim-files(dev) |
 | `crates/nerve` | 値 | 純粋 | lib | — | `lines` | cardsim-core |
 | `crates/parser` | 道具 | shell | lib | — | `probe` | cardsim-cards, cardsim-core, cardsim-data, cardsim-files, cardsim-raw |
-| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_strength`, `fusion_probe`, `fuzz`, `make_random_az`, `match`, `plan_count`, `prof_az` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-encode(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-testcards(dev) |
+| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_strength`, `fusion_probe`, `fuzz`, `lethal`, `make_random_az`, `match`, `plan_count`, `prof_az` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-encode(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-solve(dev), cardsim-testcards(dev) |
 | `crates/raw` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-data, cardsim-files(dev) |
 | `crates/record` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-kamo(dev+normal), cardsim-loadout, cardsim-eumenides(dev), cardsim-testcards(dev) |
+| `crates/solve` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-cards(dev) |
 | `crates/store` | サービス | shell | lib | — | — | cardsim-core, cardsim-kamo, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/testcards` | 道具 | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data |
 | `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-core, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
@@ -111,6 +112,7 @@ graph TD
         data
         kamo
         belief
+        solve
         encode
     end
     subgraph value["値"]
@@ -177,7 +179,7 @@ graph TD
     classDef pure fill:#d6e8f5,color:#000
     class gui,eye,app,vision,fetch,files,store shell
     class arena,eumenides threaded
-    class deckcheck,describe,drift,record,raw,cards,data,kamo,belief,encode,loadout,nerve,core,cv,locale pure
+    class deckcheck,describe,drift,record,raw,cards,data,kamo,belief,solve,encode,loadout,nerve,core,cv,locale pure
 ```
 
 ## 画面の中
@@ -238,6 +240,7 @@ graph TD
     probe -.-> encode
     probe -.-> locale
     probe -.-> record
+    probe -.-> solve
     probe -.-> testcards
     testcards --> cards
     testcards --> core

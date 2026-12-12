@@ -132,11 +132,11 @@ pub struct RecordEntry {
     pub name: String,
     pub viewpoint: Viewpoint,
     pub result: ResultValue,
-    /// 指し手の数。
+    /// 手数。選択とエクストラPPの有効化・解除は数えない。
     pub steps: u32,
     /// `turn` の行の数（両者の通算）。
     pub turns: u32,
-    /// 分岐元の記録のハッシュと、共有する手の数。
+    /// 分岐元の記録のハッシュと、共有する指し手の数（選択も数える）。
     pub from: Option<Origin>,
     pub added_at: i64,
     pub updated_at: i64,
@@ -1027,6 +1027,35 @@ pub(crate) fn upgrade_environments(transaction: &rusqlite::Transaction<'_>) -> R
     update_guess_hashes(transaction, &old_hash_by_id, &hashes, |text| {
         Ok(upgrade_format_line(text))
     })
+}
+
+/// 版10の記録の `steps` を、原文から選択とエクストラPPの有効化を数えない手数に数え直す。
+///
+/// 原文は変えず、検索の欄の `steps` だけを書き換える。
+/// 読めない原文があれば、その記録のIDを出して段を止める。
+pub(crate) fn upgrade_move_counts(transaction: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let rows: Vec<(i64, String)> = {
+        let mut statement = transaction
+            .prepare("SELECT id, text FROM records ORDER BY id")
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?
+    };
+    for (id, text) in rows {
+        let record = parse_record(&text).map_err(|error| format!("record {id}: {error}"))?;
+        let steps = u32::try_from(cardsim_record::move_count(&record))
+            .map_err(|_| format!("record {id} has too many steps"))?;
+        transaction
+            .execute(
+                "UPDATE records SET steps = ?1 WHERE id = ?2",
+                params![steps, id],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// 移行する記録の並び：`(id, 原文, 保存してあるハッシュ)`。

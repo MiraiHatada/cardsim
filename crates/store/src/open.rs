@@ -5,7 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::record::{RECORDS_SCHEMA, upgrade_environments, upgrade_records, upgrade_seat_classes};
+use crate::record::{
+    RECORDS_SCHEMA, upgrade_environments, upgrade_move_counts, upgrade_records,
+    upgrade_seat_classes,
+};
 
 /// 版を1つずつ上げる段。
 /// `MIGRATIONS[n]` は版 `n` のファイルを版 `n + 1` にする。
@@ -21,6 +24,8 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(DECK_VERSIONS_SCHEMA),
     Step::Sql(RECORD_FIELDS_SCHEMA),
     Step::Sql(RECORD_NAME_SCHEMA),
+    Step::UnknownPlayer,
+    Step::MoveCount,
 ];
 
 /// 版を上げる段。
@@ -34,6 +39,10 @@ enum Step {
     SeatClass,
     /// 版5→6。弾の意味の列を `card_set`・`created_card_set` にし、記録と仮定のシートの `format` の行を `environment:<弾>.<リビジョン>` に直す。
     CardSetColumn,
+    /// 版9→10。「不明」の行を足す。既存の行と記録は変えない。
+    UnknownPlayer,
+    /// 版10→11。記録の `steps` を、選択とエクストラPPの有効化を数えない手数に原文から数え直す。
+    MoveCount,
 }
 
 /// このビルドが知っている表の版。段の数と同じ。
@@ -177,6 +186,22 @@ const RECORD_NAME_SCHEMA: &str = "
 ALTER TABLE records ADD COLUMN name TEXT NOT NULL DEFAULT '';
 ";
 
+/// 版9を10にする段：プレイヤーの表に「不明」（ID -1、名前は空）の行を足す。
+///
+/// 「自分」（ID 1）と同じく、名前の空の行を許すように検査を組み直す。
+/// 利用者が足した行と、席が参照する行は変えない。
+const UNKNOWN_PLAYER_SCHEMA: &str = "
+CREATE TABLE players_with_unknown (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE,
+    CHECK (id IN (1, -1) OR name IS NOT NULL)
+);
+INSERT INTO players_with_unknown (id, name) SELECT id, name FROM players;
+INSERT INTO players_with_unknown (id, name) VALUES (-1, NULL);
+DROP TABLE players;
+ALTER TABLE players_with_unknown RENAME TO players;
+";
+
 /// 利用者のDB `user/cardsim.db` を開いたもの。
 pub struct UserStore {
     pub(crate) path: PathBuf,
@@ -245,6 +270,11 @@ impl UserStore {
                         upgrade_environments(&transaction)
                             .map_err(|error| format!("{}: {error}", path.display()))?;
                     }
+                    Step::UnknownPlayer => transaction
+                        .execute_batch(UNKNOWN_PLAYER_SCHEMA)
+                        .map_err(|error| database_error(path, &error))?,
+                    Step::MoveCount => upgrade_move_counts(&transaction)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
                 }
             }
             transaction

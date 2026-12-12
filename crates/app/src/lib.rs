@@ -14,7 +14,7 @@
 //! | [`RecordLibrary`] | 保存した対局記録の見出し一覧                 |
 //! | [`Cards`]         | カードデータの保持と表示・操作用の情報の構築 |
 //! | [`Labels`]        | 画面に出す固定の文言とその言語               |
-//! | [`Settings`]      | 画面の設定（[`Theme`] と [`Locale`]）とデータのルートの読み書き |
+//! | [`Settings`]      | 画面の設定（[`Theme`]・[`Locale`]・記録の一覧の列の幅）とデータのルートの読み書き |
 //! | [`DataDirs`]      | 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`） |
 //! | [`UserStore`]     | 利用者のDB（`cardsim-store` の型を出し直す。デッキと記録の表） |
 //! | [`EyePort`]       | 目を起こし、握手を確かめ、読んだ1件を渡し、止める |
@@ -46,6 +46,7 @@ mod notice;
 mod opponent;
 mod record_choices;
 mod record_edit;
+mod record_filter;
 mod rehash;
 mod session;
 mod settings;
@@ -78,6 +79,10 @@ pub use record_choices::{
     DeckChoice, DeckVersionChoice, PlayerChoice, RecordChoices, SeatChoices, record_choices,
 };
 pub use record_edit::{RecordEdit, SeatPlayer, edit_record};
+pub use record_filter::{
+    FilterDeck, FilterPeriod, FilterPlayer, FilterTag, PlayerFilter, RecordFilter,
+    RecordFilterChoices, TagFilter,
+};
 pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
 pub use session::{
     CandidateRecord, GameSetup, RecordError, Resume, Session, Step, ThinkRecord, think_record,

@@ -48,8 +48,13 @@ pub(super) fn toolbar(ui: RecordsUi, screen: &RecordsScreen, input: &RecordsInpu
         .into_any_element()
 }
 
-/// ステータスバーの左：記録の件数と、直前に取り込んだ結果。
-pub(super) fn status(ui: RecordsUi, count: String, import: Option<String>) -> AnyElement {
+/// ステータスバーの左：記録の件数と、条件が効いているときの絞り込んだ後の件数、直前に取り込んだ結果。
+pub(super) fn status(
+    ui: RecordsUi,
+    count: String,
+    filtered: Option<String>,
+    import: Option<String>,
+) -> AnyElement {
     h_flex()
         .size_full()
         .gap(px(16.))
@@ -61,6 +66,13 @@ pub(super) fn status(ui: RecordsUi, count: String, import: Option<String>) -> An
                 .child(count)
                 .test_support(),
         )
+        .when_some(filtered, |bar, text| {
+            bar.child(
+                labelled(ids::RECORDS_FILTERED, Role::Status, text.clone())
+                    .child(text)
+                    .test_support(),
+            )
+        })
         .when_some(import, |bar, text| {
             bar.child(
                 labelled(ids::RECORDS_IMPORTED, Role::Status, text.clone())

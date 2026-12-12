@@ -82,7 +82,7 @@ pub struct SelectionState {
     pub hovered: Option<Action>,
 }
 
-/// 盤面検証のタブ1つ分の状態。対局は多くても1つ。
+/// 対局検証のタブ1つ分の状態。対局は多くても1つ。
 pub struct PlayView {
     /// 最新の環境のカードデータ。対局を開いていないときに使う。
     pub(super) shared_cards: Arc<Cards>,
@@ -137,7 +137,7 @@ pub struct PlayView {
     pub(super) record_title: Option<String>,
     /// このタブの「新しい対局」の番号。記録のタブでは使わない。
     pub(super) number: usize,
-    /// タブが前にあるか。盤面検証が前にあっても、後ろのタブは考え始めない。
+    /// タブが前にあるか。対局検証が前にあっても、後ろのタブは考え始めない。
     pub(super) tab_in_front: bool,
 }
 
@@ -295,7 +295,7 @@ impl PlayView {
 
     /// この画面が前にあるか。
     ///
-    /// 盤面検証が前にあり、かつ自分のタブが前にあるときだけ真。
+    /// 対局検証が前にあり、かつ自分のタブが前にあるときだけ真。
     pub(super) fn in_front(&self, cx: &App) -> bool {
         self.tab_in_front && self.front.read(cx).screen() == ScreenName::Play
     }

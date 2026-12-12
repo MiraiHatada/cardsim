@@ -17,7 +17,8 @@ use std::time::Duration;
 mod common;
 
 use cardsim_app::{
-    Cards, DeckFile, GameSetup, Labels, Match, PlayerRecord, Seat, Session, StoredDeck, Zone,
+    Cards, DeckFile, GameSetup, Labels, Match, PlayerRecord, Seat, Session, StoredDeck,
+    TimelineEntry, Zone,
 };
 use cardsim_core::{Action, Phase, Pick, Rng, ViewEvent};
 use cardsim_eumenides::GreedyAgent;
@@ -172,6 +173,18 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         let current = |cx: &mut gpui_kit::App| view.read(cx).session().unwrap().current();
         let timeline = view.read(cx).screen().expect("a game").timeline.clone();
         let last_display = timeline.total.saturating_sub(1);
+        let last_move = timeline.moves;
+        // 表示の行の手の番号（選択と有効化・解除を数えない）。隠した手は行を持たない。
+        let move_at = |display: usize| {
+            timeline
+                .entries
+                .iter()
+                .find_map(|entry| match entry {
+                    TimelineEntry::Step { index, number, .. } if *index == display => *number,
+                    _ => None,
+                })
+                .expect("the display step has a move number")
+        };
         let step3 = display_step(&timeline, 3);
         let step2 = display_step(&timeline, 2);
         let visible: Vec<usize> = (0..timeline.total)
@@ -182,7 +195,7 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         assert_eq!(current(cx), 0);
         assert_eq!(
             window.find(ids::PLAY_POSITION).value(),
-            Some(position_text(0, last_display).as_str())
+            Some(position_text(0, last_move).as_str())
         );
         // 先頭では戻れない。
         window.click(ids::PLAY_PREVIOUS, cx);
@@ -239,7 +252,7 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         assert_eq!(window.find(ids::play_step(step2)).selected(), Some(false));
         assert_eq!(
             window.find(ids::PLAY_POSITION).value(),
-            Some(position_text(step3, last_display).as_str())
+            Some(position_text(move_at(step3), last_move).as_str())
         );
 
         // 表示上の手を順に進めてから開始時まで戻す。隠した手は飛ばす。
@@ -693,6 +706,8 @@ fn a_drifted_record_shows_the_notice(cx: &mut TestAppContext) {
     session
         .open(&cards, &record, "drift.kamo")
         .expect("the record replays");
+    // 表示する手数は選択と有効化を数えない。
+    let reported = cardsim_record::move_number(&record, step);
     let (handle, _view) = open(cx, Arc::new(cards), session, false);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -702,8 +717,7 @@ fn a_drifted_record_shows_the_notice(cx: &mut TestAppContext) {
             notice.value(),
             Some(
                 format!(
-                    "{}手目の盤面のハッシュが記録と違う（カードデータやシムの版の違い、記録の手直しなどで起きる。記録を今のシムで流し直せるなら --rehash-record で書き直せる）（drift.kamo）",
-                    step + 1
+                    "{reported}手目の盤面のハッシュが記録と違う（カードデータやシムの版の違い、記録の手直しなどで起きる。記録を今のシムで流し直せるなら --rehash-record で書き直せる）（drift.kamo）"
                 )
                 .as_str()
             )

@@ -36,3 +36,34 @@ await test("a data path in a python comment is not a read", () => {
   ]);
   deepStrictEqual(violations, []);
 });
+
+/** 本物の `user/` を読む Python のテストは、接頭辞があっても落ちる。 */
+await test("a python test that reads the real user place is a violation with any prefix", () => {
+  const violations = found([
+    ["crates/a/tests/test_captured_plain.py", 'SNAPS = ROOT / "data" / "user" / "eye" / "snaps"\n'],
+  ]);
+  ok(
+    violations.some(
+      (line) =>
+        line.includes("test_captured_plain.py:1:") &&
+        line.includes("reads the real data directory's user/") &&
+        line.includes("data/dev/eye/sessions/"),
+    ),
+    violations.join("\n"),
+  );
+});
+
+/** ほかのデータを先に読んでいても、後ろの `user/` を見落とさず、その行を言う。 */
+await test("a python read of user is found after another data read", () => {
+  const violations = found([
+    [
+      "crates/a/tests/test_captured_plain.py",
+      'CARDS = ROOT / "data" / "fetched" / "cards.json"\n' +
+        'SNAPS = ROOT / "data" / "user" / "eye" / "snaps"\n',
+    ],
+  ]);
+  ok(
+    violations.some((line) => line.includes("test_captured_plain.py:2:") && line.includes("user/")),
+    violations.join("\n"),
+  );
+});

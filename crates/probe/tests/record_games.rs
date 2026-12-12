@@ -6,7 +6,7 @@ use cardsim_files::{read_file, write_file};
 use cardsim_kamo::{CardValue, Hash, Record, Row, parse_record, write_record};
 use cardsim_loadout::{Environment, Format};
 use cardsim_probe::fuzz;
-use cardsim_record::{Recorder, SeatInput, move_count, refresh_annotations, replay};
+use cardsim_record::{Recorder, SeatInput, action_count, refresh_annotations, replay};
 
 mod common;
 
@@ -125,7 +125,7 @@ fn a_changed_end_hash_and_an_illegal_row_are_reported() {
     let db = cardsim_testcards::db();
     let setup = test_setup(3);
     let record = play_and_record(&db, &setup, [Kind::Greedy, Kind::Greedy]);
-    let moves = move_count(&record);
+    let moves = action_count(&record);
     assert!(moves > 4);
 
     let mut drifted = record.clone();

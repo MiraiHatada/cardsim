@@ -132,6 +132,8 @@ pub const PLAY_PHASE: &str = "play-phase";
 pub const PLAY_NOTICE: &str = "play-notice";
 /// 相手のCPUの思考状況の表示。`value` は表示文字列。
 pub const PLAY_STATUS: &str = "play-status";
+/// 対局画面のステータスバーに出す相手のCPUの呼び名。`value` は表示文字列。
+pub const PLAY_OPPONENT: &str = "play-opponent";
 /// 新しい対局（始める前の画面へ）。
 pub const PLAY_NEW: &str = "play-new";
 /// 記録を保存する。
@@ -181,7 +183,7 @@ pub fn play_candidate(index: usize) -> ElementId {
     id(format!("play-candidate-{index}"))
 }
 
-/// 対戦ログの `index` 手目の行。0は対戦開始。
+/// 対戦ログの、表示の行の添え字が `index` の行。0は対戦開始。
 pub fn play_step(index: usize) -> ElementId {
     id(format!("play-step-{index}"))
 }

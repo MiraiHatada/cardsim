@@ -1564,13 +1564,14 @@ impl Game {
     ) -> Result<Self, SetupError> {
         let rng = GameRng::new(0);
         let game = Self::setup(db, decks, rng, GivenValues::new(values))?;
-        if game.given.failed() || game.given.has_leftover() {
+        if game.given.failed() {
             return Err(SetupError::RandomValue);
         }
         Ok(game)
     }
 
     /// 次の指し手で使う値の列を置く。置いた指し手の後に値が余ったら、その指し手は失敗する。
+    /// 列が尽きた所で乱数が引かれたら、指し手は `ActionError::NeedsValue` でその引きの候補を返す。
     pub fn give_values(&mut self, values: Vec<RandomValue>) {
         self.given.give(values);
     }

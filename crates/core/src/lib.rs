@@ -34,7 +34,7 @@ pub use effect::{
     Effect, EvolveKind, FusionFilter, OptionReveal, Trigger, Value,
 };
 pub use moments::{AttackTarget, Moment, ViewEvent};
-pub use random::RandomValue;
+pub use random::{RandomRequest, RandomValue};
 pub use rng::Rng;
 pub use rules::{EVOLVE_TURN, SUPER_EVOLVE_TURN};
 pub use state::{

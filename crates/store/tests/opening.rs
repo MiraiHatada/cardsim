@@ -150,8 +150,8 @@ end-deck
 
 /// このビルドが書く版。段を足したらこの数も上げる。
 #[test]
-fn this_build_writes_version_nine() {
-    assert_eq!(STORE_VERSION, 9);
+fn this_build_writes_the_current_store_version() {
+    assert_eq!(STORE_VERSION, 11);
 }
 
 /// 新しいDBは、表を作って今の版にする。
@@ -1709,11 +1709,17 @@ fn a_version_seven_store_gains_the_record_fields_and_keeps_its_rows() {
     let store = UserStore::open(&path).expect("the store opens and migrates");
     assert_eq!(
         store.players().expect("the players are listed"),
-        [Player {
-            id: PlayerId::SELF,
-            name: None
-        }],
-        "only the user's row is made"
+        [
+            Player {
+                id: PlayerId::UNKNOWN,
+                name: None
+            },
+            Player {
+                id: PlayerId::SELF,
+                name: None
+            }
+        ],
+        "the user's row and the unnamed player's row are made"
     );
     let record = store
         .record(cardsim_store::RecordId::new(1))
@@ -1773,6 +1779,59 @@ fn a_version_seven_store_gains_the_record_fields_and_keeps_its_rows() {
             "records has {added}: {record_columns:?}"
         );
     }
+    clean(&path);
+}
+
+/// 版8のファイルを開くと、「不明」の行ができ、手数は選択と有効化を数えない数に直る。
+/// 利用者が足したプレイヤーと、記録の席は変えない。
+#[test]
+fn a_version_eight_store_adds_the_unnamed_player_and_recounts_the_moves() {
+    let path = temp_store("version-eight-unnamed");
+    let connection = create_version_eight(&path);
+    // 指し手4つと、プレイに続く選択の行、後攻の有効化の行が1行ずつある記録。
+    // 版8の手数は選択と有効化も数えるので6。
+    let text = VERSION_SEVEN_RECORD.replace(
+        "play hand:1 id:101\nend",
+        "play hand:1 id:101\nchoose enemy:1 id:101\nend\n\nturn 1 second\narm-extra-pp",
+    );
+    insert_version_seven_record(&connection, 1, &text, "0123456789abcdef", None);
+    connection
+        .execute("UPDATE records SET steps = 6", [])
+        .expect("the old step count is written");
+    // 利用者が足したプレイヤーを、先攻の席に当ててある。
+    connection
+        .execute("INSERT INTO players (id, name) VALUES (2, 'Alice')", [])
+        .expect("a player is written");
+    connection
+        .execute("UPDATE records SET first_player_id = 2", [])
+        .expect("the player is bound to the seat");
+    drop(connection);
+
+    let store = UserStore::open(&path).expect("the store opens and migrates");
+    assert_eq!(
+        store
+            .players()
+            .expect("the players are listed")
+            .into_iter()
+            .map(|player| (player.id, player.name))
+            .collect::<Vec<_>>(),
+        [
+            (PlayerId::UNKNOWN, None),
+            (PlayerId::SELF, None),
+            (PlayerId::new(2), Some("Alice".to_string()))
+        ],
+        "the named row is kept and the unnamed row is added"
+    );
+    let record = store
+        .record(cardsim_store::RecordId::new(1))
+        .expect("the record reads")
+        .expect("stored");
+    assert_eq!(
+        record.entry.steps, 4,
+        "the choice and the arm are not moves"
+    );
+    assert_eq!(record.entry.player_ids, [Some(PlayerId::new(2)), None]);
+    assert_eq!(record.entry.seats[0].player, "Alice", "the text is kept");
     clean(&path);
 }
 

@@ -113,10 +113,16 @@ pub(super) fn setup_panel(
                 }),
         );
     }
+    // 両方の席を人間が指すときは、CPUの種類と着手間隔を使わない。行は残し、押せない灰色にする。
+    let no_cpu = config.humans == Humans::Both;
     let mut agents = h_flex().gap(px(6.)).child(
         div()
             .w(px(80.))
-            .text_color(palette.header)
+            .text_color(if no_cpu {
+                palette.muted
+            } else {
+                palette.header
+            })
             .child(labels.opponent()),
     );
     for kind in AgentKind::ALL {
@@ -124,11 +130,12 @@ pub(super) fn setup_panel(
         agents = agents.child(
             Button::new(ids::play_agent(kind.name()))
                 .small()
-                .label(kind.name())
+                .label(labels.agent_kind_name(kind.name()))
                 .when(
-                    config.agent == kind,
+                    !no_cpu && config.agent == kind,
                     gpui_kit::component::button::ButtonVariants::primary,
                 )
+                .disabled(no_cpu)
                 .on_click(move |_, window, cx| {
                     change(&SetupChange::Agent(kind), window, cx);
                 }),
@@ -137,7 +144,11 @@ pub(super) fn setup_panel(
     let mut delays = h_flex().gap(px(6.)).child(
         div()
             .w(px(80.))
-            .text_color(palette.header)
+            .text_color(if no_cpu {
+                palette.muted
+            } else {
+                palette.header
+            })
             .child(labels.agent_delay()),
     );
     for ms in DELAYS_MS {
@@ -146,9 +157,11 @@ pub(super) fn setup_panel(
             Button::new(ids::play_delay(ms))
                 .small()
                 .label(labels.delay_ms(ms))
-                .when(config.delay == Duration::from_millis(ms), |button| {
-                    button.primary()
-                })
+                .when(
+                    !no_cpu && config.delay == Duration::from_millis(ms),
+                    gpui_kit::component::button::ButtonVariants::primary,
+                )
+                .disabled(no_cpu)
                 .on_click(move |_, window, cx| {
                     change(&SetupChange::Delay(ms), window, cx);
                 }),
@@ -234,17 +247,6 @@ mod tests {
 
     use super::*;
 
-    /// 部品の入力を文字の並びに書き留める。
-    fn recording(log: &Rc<RefCell<Vec<String>>>) -> SetupInput {
-        let (a, b) = (log.clone(), log.clone());
-        SetupInput {
-            change: Rc::new(move |change: &SetupChange, _, _| {
-                a.borrow_mut().push(format!("{change:?}"));
-            }),
-            start: Rc::new(move |(), _, _| b.borrow_mut().push("start".to_string())),
-        }
-    }
-
     /// DBから読んだデッキ1件。カードは要らない（この部品は名前だけを出す）。
     fn stored(name: &str, id: i64) -> StoredDeck {
         StoredDeck {
@@ -272,6 +274,23 @@ mod tests {
         log: Rc<RefCell<Vec<String>>>,
     }
 
+    impl Host {
+        /// 押された変更を書き留め、このホストの設定へ当てる。押せないボタンは何も返さない。
+        fn input(&self, cx: &mut Context<Self>) -> SetupInput {
+            SetupInput {
+                change: Rc::new(cx.listener(|this, change: &SetupChange, _, cx| {
+                    this.log.borrow_mut().push(format!("{change:?}"));
+                    change.apply(&mut this.config);
+                    cx.notify();
+                })),
+                start: Rc::new(cx.listener(|this, (): &(), _, cx| {
+                    this.log.borrow_mut().push("start".to_string());
+                    cx.notify();
+                })),
+            }
+        }
+    }
+
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let ui = Ui {
@@ -279,7 +298,7 @@ mod tests {
                 labels: Labels::JA,
                 art: &self.art,
             };
-            let input = recording(&self.log);
+            let input = self.input(cx);
             div()
                 .size_full()
                 .child(setup_panel(ui, &self.config, &self.decks, None, &input))
@@ -325,15 +344,19 @@ mod tests {
     }
 
     /// 各ボタンは、押した項目の変更を返す。設定そのものは返さない。
+    /// 両方の席が人間の間は、CPUの種類と着手間隔のボタンを押しても何も返さない。
     #[gpui_kit::test]
     fn each_button_reports_its_change(cx: &mut TestAppContext) {
         let (handle, log) = open(cx, PlayConfig::default());
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click(ids::play_deck(Seat::Second, 0), cx);
-            window.click(ids::PLAY_HUMAN_BOTH, cx);
             window.click(ids::play_agent("random"), cx);
             window.click(ids::play_delay(0), cx);
+            window.click(ids::PLAY_HUMAN_BOTH, cx);
+            window.click(ids::play_agent("greedy"), cx);
+            window.click(ids::play_delay(400), cx);
+            window.click(ids::PLAY_HUMAN_FIRST, cx);
             window.click(ids::PLAY_SEED_UP, cx);
             window.click(ids::PLAY_SEED_DOWN, cx);
             window.click(ids::PLAY_START, cx);
@@ -343,14 +366,59 @@ mod tests {
             *log.borrow(),
             [
                 "Deck(Second, 0)",
-                "Humans(Both)",
                 "Agent(Random)",
                 "Delay(0)",
+                "Humans(Both)",
+                "Humans(First)",
                 "SeedUp",
                 "SeedDown",
                 "start",
             ]
         );
+    }
+
+    /// 両方の席が人間の間は、CPUの種類と着手間隔のボタンが押せない。先攻に戻すと押せる。
+    #[gpui_kit::test]
+    fn choosing_two_humans_disables_the_cpu_rows(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, PlayConfig::default());
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_ne!(
+                window.find(ids::play_agent("greedy")).disabled(),
+                Some(true),
+                "the CPU kind is selectable while one seat is the CPU"
+            );
+            window.click(ids::PLAY_HUMAN_BOTH, cx);
+            window.render_frame(cx);
+            for kind in AgentKind::ALL {
+                assert_eq!(
+                    window.find(ids::play_agent(kind.name())).disabled(),
+                    Some(true),
+                    "the CPU kind {} is not selectable with two human seats",
+                    kind.name()
+                );
+            }
+            for ms in DELAYS_MS {
+                assert_eq!(
+                    window.find(ids::play_delay(ms)).disabled(),
+                    Some(true),
+                    "the delay {ms} is not selectable with two human seats"
+                );
+            }
+            window.click(ids::PLAY_HUMAN_FIRST, cx);
+            window.render_frame(cx);
+            assert_ne!(
+                window.find(ids::play_agent("greedy")).disabled(),
+                Some(true),
+                "the CPU kind is selectable again"
+            );
+            assert_ne!(
+                window.find(ids::play_delay(400)).disabled(),
+                Some(true),
+                "the delay is selectable again"
+            );
+        })
+        .expect("the window is open");
     }
 
     /// ボタンには、DBが持つデッキの名前を出す（ファイルのパスではない）。
@@ -370,6 +438,21 @@ mod tests {
             assert_eq!(
                 window.find(ids::play_deck(Seat::Second, 0)).label(),
                 Some("保管したデッキ")
+            );
+        })
+        .expect("the window is open");
+    }
+
+    /// CPUの種類のボタンには、`agent` の語ではなく日本語の種類の名前を出す。要素IDは語のまま。
+    #[gpui_kit::test]
+    fn the_agent_buttons_show_the_cpu_kind_in_japanese(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, PlayConfig::default());
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(ids::play_agent("greedy")).label(), Some("貪欲"));
+            assert_eq!(
+                window.find(ids::play_agent("random")).label(),
+                Some("ランダム")
             );
         })
         .expect("the window is open");

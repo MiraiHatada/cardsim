@@ -173,11 +173,12 @@ impl PlayView {
                     .child(log_pane(ui, &screen.timeline, &self.log_scroll, &input))
                     .into_any_element()
             }
-            Panel::Status => status(
-                ui,
-                &screen,
-                self.game.as_ref().map_or("", |game| game.agent().name()),
-            ),
+            Panel::Status => {
+                let opponent = self.game.as_ref().map_or_else(String::new, |game| {
+                    ui.labels.agent_name(game.agent().name())
+                });
+                status(ui, &screen, &opponent)
+            }
             Panel::Field(seat) => board::board_row(ui, &screen, seat, &self.board_input(cx)),
             Panel::Hand(seat) => h_flex()
                 .w_full()

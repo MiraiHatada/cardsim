@@ -1,9 +1,11 @@
 //! 記録の一覧の表。`DataTable` のデリゲート。
 //!
 //! 列の並びと幅は [`Column`] が持ち、ここは見出しと升を描き、文字に合わせた列の幅を測る。
+//! 列に当てる幅は設定に保存したものから始め、引いた後は表が知らせる幅を持つ。
 //! 表の状態は `RecordsView` が1つ持ち、表示データが変わったらデリゲートの表示データだけを入れ替える。
 //! `TableState::refresh` は列を作り直して引いた幅を戻すので、行が変わっただけでは呼ばない。
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use cardsim_app::{Labels, Seat};
@@ -22,24 +24,46 @@ use crate::screen::{RecordRow, RecordsScreen};
 
 /// 升の左右の余白。列の幅はこれを両側に含む。
 const CELL_PAD: f32 = 6.;
+/// 表が空のときの文言の、上の余白。
+const EMPTY_TOP: f32 = 4.;
 /// 表が見出しの右に空ける、並べ替えの印の幅。並べ替えは使わないので、見出しの地で埋める。
 const SORT_GAP: f32 = 4.;
 /// 升の文字の大きさ。見本に揃える。
 const CELL_TEXT: f32 = 12.;
 
-/// 一覧の表のデリゲート。表示データだけを持つ。
+/// 一覧の表のデリゲート。表示データと、列に当てる幅を持つ。
 pub(crate) struct RecordsTable {
     screen: Rc<RecordsScreen>,
+    /// 列の安定した名前から、当てる幅へ。無い列は [`Column::width`]。
+    widths: BTreeMap<&'static str, f32>,
 }
 
 impl RecordsTable {
-    pub(crate) fn new(screen: Rc<RecordsScreen>) -> Self {
-        Self { screen }
+    pub(crate) fn new(screen: Rc<RecordsScreen>, widths: BTreeMap<&'static str, f32>) -> Self {
+        Self { screen, widths }
     }
 
     /// 表示データを入れ替える。列は作り直さないので、引いた幅はそのまま残る。
     pub(crate) fn set_screen(&mut self, screen: Rc<RecordsScreen>) {
         self.screen = screen;
+    }
+
+    /// 列に当てる幅を置き換える。列は作り直さないので、今の幅は変わらない。
+    pub(crate) fn set_widths(&mut self, widths: BTreeMap<&'static str, f32>) {
+        self.widths = widths;
+    }
+
+    /// 列に当てる幅を全部捨てる。呼んだ側が `TableState::refresh` で列を作り直す。
+    pub(crate) fn clear_widths(&mut self) {
+        self.widths.clear();
+    }
+
+    /// この列に当てる幅。
+    fn width(&self, column: Column) -> f32 {
+        self.widths
+            .get(column.key())
+            .copied()
+            .unwrap_or_else(|| column.width())
     }
 
     fn row(&self, row_ix: usize) -> Option<&RecordRow> {
@@ -55,10 +79,10 @@ impl RecordsTable {
     }
 }
 
-/// [`Column`] から `DataTable` の列を作る。
-fn table_column(column: Column, labels: Labels) -> TableColumn {
+/// [`Column`] から `DataTable` の列を作る。`width` はこの列に当てる幅。
+fn table_column(column: Column, labels: Labels, width: f32) -> TableColumn {
     let table_column = TableColumn::new(column.key(), column.heading(labels))
-        .width(px(column.width()))
+        .width(px(width))
         .min_width(px(column.min_width()))
         .max_width(px(Column::MAX_WIDTH))
         .resizable(true)
@@ -84,7 +108,7 @@ impl TableDelegate for RecordsTable {
 
     fn column(&self, col_ix: usize, _cx: &App) -> TableColumn {
         let column = Column::at(col_ix).expect("BUG: invalid column index");
-        table_column(column, self.screen.labels)
+        table_column(column, self.screen.labels, self.width(column))
     }
 
     fn render_th(
@@ -198,9 +222,26 @@ impl TableDelegate for RecordsTable {
                 Role::Label,
                 self.screen.labels.records_empty(),
             )
+            .flex_none()
+            .px(px(CELL_PAD))
+            .pt(px(EMPTY_TOP))
             .text_size(px(CELL_TEXT))
             .text_color(palette.muted)
             .child(self.screen.labels.records_empty())
+            .test_support()
+            .into_any_element()
+        } else if self.screen.no_matches {
+            labelled(
+                ids::RECORDS_NO_MATCHES,
+                Role::Label,
+                self.screen.labels.record_filter_no_matches(),
+            )
+            .flex_none()
+            .px(px(CELL_PAD))
+            .pt(px(EMPTY_TOP))
+            .text_size(px(CELL_TEXT))
+            .text_color(palette.muted)
+            .child(self.screen.labels.record_filter_no_matches())
             .test_support()
             .into_any_element()
         } else {

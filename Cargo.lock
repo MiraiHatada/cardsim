@@ -1099,6 +1099,7 @@ dependencies = [
  "cardsim-raw",
  "clap",
  "serde_json",
+ "toml 1.1.8+spec-1.1.0",
 ]
 
 [[package]]
@@ -1241,6 +1242,7 @@ dependencies = [
  "cardsim-loadout",
  "cardsim-locale",
  "cardsim-record",
+ "cardsim-solve",
  "cardsim-testcards",
  "clap",
 ]
@@ -1265,6 +1267,14 @@ dependencies = [
  "cardsim-kamo",
  "cardsim-loadout",
  "cardsim-testcards",
+]
+
+[[package]]
+name = "cardsim-solve"
+version = "0.1.0"
+dependencies = [
+ "cardsim-cards",
+ "cardsim-core",
 ]
 
 [[package]]

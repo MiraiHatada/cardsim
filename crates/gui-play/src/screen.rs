@@ -17,6 +17,8 @@ pub struct PlayScreen {
     /// 画面の下側に表示する席。人間が操作する席を置き、両方を操作する場合は先攻。
     pub bottom: Seat,
     pub operable: bool,
+    /// 相手（CPU）の席が1つでもあるか。ステータスバーの「相手：…」を出すか。
+    pub has_opponent: bool,
     /// 開いた記録を読むだけの対局か。
     pub read_only: bool,
     pub over: bool,
@@ -88,13 +90,9 @@ impl PlayScreen {
         let players = [Seat::First, Seat::Second].map(|seat| {
             session.setup().map_or_else(String::new, |setup| {
                 let player = &setup.players[seat.index()];
-                let who = if player.agent.kind == "human" {
-                    labels.table_head(true).to_string()
-                } else {
-                    player.agent.kind.clone()
-                };
+                let name = labels.agent_name(&player.agent.kind);
                 labels.player(
-                    &who,
+                    &name,
                     player.deck.as_ref().and_then(|deck| deck.name.as_deref()),
                 )
             })
@@ -135,6 +133,7 @@ impl PlayScreen {
             notice: session.notice().cloned(),
             bottom,
             operable: interaction.operable(),
+            has_opponent: humans.contains(&false),
             read_only: session.is_read_only(),
             over: session.is_over(),
             thinking,
@@ -170,13 +169,13 @@ impl PlayScreen {
             .status(self.thinking, self.over, self.operable, self.read_only)
     }
 
-    /// 手の位置の文字。`total` は開始時の盤面を含む数なので、最後の手は `total - 1`。
+    /// 手の位置の文字。選択と、エクストラPPの有効化・解除を数えない手数で、開始時の盤面は0。
     pub fn position(&self) -> String {
         self.labels
-            .position(self.timeline.current, self.last_step())
+            .position(self.timeline.current_move, self.timeline.moves)
     }
 
-    /// 最後の手（0は開始時の盤面）。
+    /// 最後の表示の行（0は開始時の盤面）。`timeline.current` と同じ、表示の行の添え字。
     pub fn last_step(&self) -> usize {
         self.timeline.total.saturating_sub(1)
     }
@@ -243,7 +242,7 @@ impl PlayScreen {
             texts.push(labels.record_players(&self.players));
         }
         if let Some(thought) = &self.timeline.thought {
-            texts.push(labels.thought_heading(Some(&thought.agent), thought.summary.as_deref()));
+            texts.push(labels.thought_heading(Some(thought)));
             texts.extend(
                 thought
                     .candidates

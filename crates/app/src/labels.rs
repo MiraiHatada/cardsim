@@ -14,10 +14,10 @@ use cardsim_locale::{
 use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
 use crate::interaction::{Button, ModePrompt};
 use crate::notice::{DeckRejection, Notice, RecordProblem};
-use crate::timeline::{ThoughtCandidateView, TimelineEntry};
+use crate::timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry};
 use crate::{
-    DeckTitle, Environment, ImportError, MatchKind, PlayerName, RecordId, RecordOutcome,
-    RecordPlayer, RecordSummary,
+    DeckTitle, Environment, FilterPeriod, ImportError, MatchKind, PlayerName, RecordId,
+    RecordOutcome, RecordPlayer, RecordSummary,
 };
 use cardsim_deckcheck::DeckProblem;
 
@@ -113,7 +113,14 @@ impl Labels {
         match entry {
             TimelineEntry::Mulligan => self.lang.mulligan_log(),
             TimelineEntry::Turn { turn, seat } => self.lang.turn_log(*turn, self.seat_name(*seat)),
-            TimelineEntry::Step { index, description } => self.lang.step_row(*index, description),
+            TimelineEntry::Step {
+                number,
+                description,
+                ..
+            } => match number {
+                Some(number) => self.lang.step_row(*number, description),
+                None => description.clone(),
+            },
             TimelineEntry::ExtraPpArmed { description } => description.clone(),
             TimelineEntry::Moment { description, .. } => self.lang.moment_row(description),
         }
@@ -229,9 +236,9 @@ impl Labels {
         self.lang.humans(humans)
     }
 
-    /// 対局の見出しのプレイヤー。誰が指すかの名前とデッキの名前。
-    pub fn player(self, agent: &str, deck: Option<&str>) -> String {
-        self.lang.player(agent, deck)
+    /// 対局の見出しのプレイヤー。誰が指すかの呼び名とデッキの名前。
+    pub fn player(self, name: &str, deck: Option<&str>) -> String {
+        self.lang.player(name, deck)
     }
 
     /// 対局の開始画面の席のラベル。
@@ -299,9 +306,12 @@ impl Labels {
         self.lang.joined_tribes(tribes)
     }
 
-    /// 思考の見出し。`agent` は [`Agent`](cardsim_eumenides::Agent) の名前で、分からなければ `None`。`summary` は思考の記録の要約。
-    pub fn thought_heading(self, agent: Option<&str>, summary: Option<&str>) -> String {
-        self.lang.thought_heading(agent, summary)
+    /// 思考の見出し。`thought` の `agent` の語をCPUの種類だけの呼び名にし、要約を添える。
+    pub fn thought_heading(self, thought: Option<&ThoughtView>) -> String {
+        self.lang.thought_heading(
+            thought.map(|thought| self.agent_kind_name(&thought.agent)),
+            thought.and_then(|thought| thought.summary.as_deref()),
+        )
     }
 
     /// 探索の候補の1行。
@@ -515,6 +525,11 @@ impl Labels {
         self.lang.import_kamo()
     }
 
+    /// 「列の幅を元に戻す」。
+    pub fn reset_column_widths(self) -> &'static str {
+        self.lang.reset_column_widths()
+    }
+
     /// ウィンドウの題名に足す、開いた記録の名前。
     pub fn record_title(self, id: &str) -> String {
         self.lang.record_title(id)
@@ -594,9 +609,10 @@ impl Labels {
     pub fn record_player_cell(self, player: &RecordPlayer) -> RecordCell {
         let (text, muted) = match &player.name {
             PlayerName::Own => (self.lang.record_self(), false),
+            PlayerName::Unknown => (self.lang.record_player_unknown(), false),
             PlayerName::Named(name) => (name.as_str(), false),
             PlayerName::Computer => (self.lang.record_computer(), true),
-            PlayerName::Unknown => (self.lang.record_blank(), true),
+            PlayerName::Blank => (self.lang.record_blank(), true),
         };
         RecordCell {
             text: text.to_string(),
@@ -664,6 +680,16 @@ impl Labels {
         self.lang.record_agent()
     }
 
+    /// CPUの種類だけの呼び名。開始画面の選択肢と思考の欄の見出しに出す。
+    pub fn agent_kind_name(self, agent: &str) -> &str {
+        self.lang.agent_kind_name(agent)
+    }
+
+    /// `agent` の語の呼び名。人間とCPUの種類を日本語にし、知らない語は括弧に入れて残す。
+    pub fn agent_name(self, agent: &str) -> String {
+        self.lang.agent_name(agent)
+    }
+
     /// 詳細の「メモ」の見出し。
     pub fn record_memo_heading(self) -> &'static str {
         self.lang.record_memo_heading()
@@ -672,6 +698,113 @@ impl Labels {
     /// タグの印。
     pub fn record_tag(self, tag: &str) -> String {
         self.lang.record_tag(tag)
+    }
+
+    /// 「不明」。
+    pub fn record_player_unknown(self) -> &'static str {
+        self.lang.record_player_unknown()
+    }
+
+    // --- 絞り込みの欄 ---
+
+    /// 絞り込みの欄の見出し。
+    pub fn record_filter_heading(self) -> &'static str {
+        self.lang.records_filter_heading()
+    }
+
+    /// 絞り込みの欄を畳むボタンの記号。
+    pub fn record_filter_fold(self) -> &'static str {
+        self.lang.records_filter_fold()
+    }
+
+    /// 畳んだ絞り込みの帯を開くボタンの記号。
+    pub fn record_filter_unfold(self) -> &'static str {
+        self.lang.records_filter_unfold()
+    }
+
+    /// 畳んだ絞り込みの帯の読み上げ。`count` は効いている条件の数。
+    pub fn record_filter_strip(self, count: usize) -> String {
+        self.lang.records_filter_strip(count)
+    }
+
+    /// 欄で条件を選んでいないときの「すべて」。
+    pub fn record_filter_all(self) -> &'static str {
+        self.lang.records_filter_all()
+    }
+
+    /// 「プレイヤー」の欄。
+    pub fn record_filter_player(self) -> &'static str {
+        self.lang.records_filter_player()
+    }
+
+    /// 「対戦の種類」の欄。
+    pub fn record_filter_kind(self) -> &'static str {
+        self.lang.records_filter_kind()
+    }
+
+    /// 「自分のデッキ」の欄。
+    pub fn record_filter_deck(self) -> &'static str {
+        self.lang.records_filter_deck()
+    }
+
+    /// 「環境」の欄。
+    pub fn record_filter_environment(self) -> &'static str {
+        self.lang.records_filter_environment()
+    }
+
+    /// 「期間」の欄。
+    pub fn record_filter_period(self) -> &'static str {
+        self.lang.records_filter_period()
+    }
+
+    /// 期間の選択肢。
+    pub fn record_filter_period_choice(self, period: FilterPeriod) -> String {
+        self.lang.records_filter_days(period.days())
+    }
+
+    /// 「相手のクラス」の欄。
+    pub fn record_filter_opponent_class(self) -> &'static str {
+        self.lang.records_filter_opponent_class()
+    }
+
+    /// 「タグ」の欄。
+    pub fn record_filter_tag(self) -> &'static str {
+        self.lang.records_filter_tag()
+    }
+
+    /// タグの一覧の1行。`count` はそのタグを持つ記録の数。
+    pub fn record_filter_tag_row(self, tag: &str, count: usize) -> String {
+        self.lang.records_filter_tag_row(tag, count)
+    }
+
+    /// タグの一覧の「タグなし」の1行。
+    pub fn record_filter_untagged(self, count: usize) -> String {
+        self.lang.records_filter_untagged(count)
+    }
+
+    /// 「自分が未設定」の1行。
+    pub fn record_filter_needs_self(self, count: usize) -> String {
+        self.lang.records_filter_needs_self(count)
+    }
+
+    /// 効いている条件をすべて外す。
+    pub fn record_filter_clear(self) -> &'static str {
+        self.lang.records_filter_clear()
+    }
+
+    /// 条件に適合する記録が無いときに一覧に出す文。
+    pub fn record_filter_no_matches(self) -> &'static str {
+        self.lang.records_filter_no_matches()
+    }
+
+    /// ステータスバーの、絞り込んだ後の件数。
+    pub fn record_filtered_count(self, count: usize) -> String {
+        self.lang.records_filtered_count(count)
+    }
+
+    /// メニューの「絞り込みの欄」。
+    pub fn record_filter_toggle(self) -> &'static str {
+        self.lang.records_filter_toggle()
     }
 
     /// 一覧の記録の件数。
@@ -1078,9 +1211,9 @@ impl Labels {
         self.lang.record_players(players)
     }
 
-    /// ステータスバーの相手のCPU。
-    pub fn opponent_agent(self, agent: &str) -> String {
-        self.lang.opponent_agent(agent)
+    /// ステータスバーの相手のCPU。`name` は [`Self::agent_name`] の呼び名。
+    pub fn opponent_agent(self, name: &str) -> String {
+        self.lang.opponent_agent(name)
     }
 
     /// ステータスバーの手数。

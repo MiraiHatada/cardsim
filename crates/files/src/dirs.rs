@@ -19,7 +19,7 @@
 //! 画像は英語版を取らない（英語の絵は日本語と別の中身）。
 //! FAQは日本語だけ。
 //!
-//! ルートの解決の順は、起動の引数 `--data-root`、`CARDSIM_DATA_ROOT`、設定のファイルの `data_root=`、既定の `%LOCALAPPDATA%\cardsim`。
+//! ルートの解決の順は、起動の引数 `--data-root`、`CARDSIM_DATA_ROOT`、設定のファイルの `data_root`、既定の `%LOCALAPPDATA%\cardsim`。
 //! `LOCALAPPDATA` も無ければ、どこを見たかを含むエラーにする。
 //!
 //! この型を `cardsim-app` ではなくここに置くのは、取得の例（`cardsim-fetch`）も同じディレクトリを解き、サービスの段の `cardsim-fetch` は窓口の段の `cardsim-app` を読まないため。
@@ -32,6 +32,8 @@ use std::path::{Path, PathBuf};
 
 use cardsim_data::DataLang;
 use cardsim_raw::{FAQ_FILE, IMAGES_DIR, cards_file, details_dir, history_dir, terms_file};
+
+use crate::settings::{SettingValue, SettingsContents};
 
 /// データディレクトリのルートを指す環境変数。
 pub const ENV: &str = "CARDSIM_DATA_ROOT";
@@ -169,6 +171,11 @@ impl DataDirs {
         self.dev().join("eye").join("cases")
     }
 
+    /// 開発の目の素材の撮影 `data/dev/eye/sessions/`。製品が撮る先の `data/user/eye/sessions/` とは別に置く。
+    pub fn dev_eye_sessions(&self) -> PathBuf {
+        self.dev().join("eye").join("sessions")
+    }
+
     /// 開発の目の素材から切り出した見本。
     pub fn dev_eye_samples(&self) -> PathBuf {
         self.dev().join("eye").join("samples")
@@ -222,7 +229,7 @@ impl DataDirs {
         }
         Err(format!(
             "cannot decide the data root: --data-root is not given, {ENV} is not set, \
-             the settings file has no `{SETTINGS_KEY}=`, and LOCALAPPDATA is not set"
+             the settings file has no `{SETTINGS_KEY}`, and LOCALAPPDATA is not set"
         ))
     }
 
@@ -245,44 +252,28 @@ impl DataDirs {
     }
 }
 
-/// 設定のファイルの場所 `%APPDATA%\cardsim\settings.txt`。
+/// 設定のファイルの場所 `%APPDATA%\cardsim\settings.toml`。
 pub fn settings_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|dir| Path::new(&dir).join(DEFAULT_DIR).join("settings.txt"))
+    std::env::var_os("APPDATA").map(|dir| Path::new(&dir).join(DEFAULT_DIR).join("settings.toml"))
 }
 
-/// 設定のファイルの `data_root=` の値。
+/// 設定のファイルの `data_root` の値。
 /// 無いか読めなければ `None`。
-/// 同じ項目が複数あれば最後の値を採る（設定の読み方と同じ）。
 pub fn settings_data_root() -> Option<PathBuf> {
     settings_data_root_at(&settings_path()?)
 }
 
-/// `path` の設定の `data_root=` の値。無いか読めなければ `None`。
+/// `path` の設定の `data_root` の値。無いか読めなければ `None`。
+///
+/// 文法の誤り・型の違い・空の文字列も `None`。
 pub fn settings_data_root_at(path: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(path).ok()?;
-    data_root(&text)
-}
-
-/// 設定の本文の `data_root=` の値。空の値は無いものとして扱う。
-pub fn data_root(text: &str) -> Option<PathBuf> {
-    let mut found = None;
-    for line in text.lines() {
-        let line = line.trim();
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() != SETTINGS_KEY {
-            continue;
-        }
-        found = data_root_value(value);
+    let SettingsContents::Table(table) = crate::settings::read(path) else {
+        return None;
+    };
+    match table.get(SETTINGS_KEY) {
+        Some(SettingValue::String(text)) if !text.is_empty() => Some(PathBuf::from(text)),
+        _ => None,
     }
-    found
-}
-
-/// 設定の `data_root=` の右側の値。空なら `None`。
-pub fn data_root_value(value: &str) -> Option<PathBuf> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
 #[cfg(test)]
@@ -335,6 +326,7 @@ mod tests {
         assert_eq!(dirs.eye_snaps(), Path::new("base/user/eye/snaps"));
         assert_eq!(dirs.dev(), Path::new("base/dev"));
         assert_eq!(dirs.dev_eye_cases(), Path::new("base/dev/eye/cases"));
+        assert_eq!(dirs.dev_eye_sessions(), Path::new("base/dev/eye/sessions"));
         assert_eq!(dirs.dev_eye_samples(), Path::new("base/dev/eye/samples"));
         assert_eq!(dirs.dev_eye_frames(), Path::new("base/dev/eye/frames"));
         assert_eq!(dirs.dev_svlabo(), Path::new("base/dev/svlabo"));
@@ -386,15 +378,5 @@ mod tests {
         for source in ["--data-root", ENV, SETTINGS_KEY, "LOCALAPPDATA"] {
             assert!(error.contains(source), "{error}");
         }
-    }
-
-    /// 設定の `data_root=` を、最後の値を採って読む。
-    #[test]
-    fn the_settings_file_supplies_the_root() {
-        let text = "theme=dark\ndata_root=C:\\one\ndata_root=C:\\two\n";
-        assert_eq!(data_root(text), Some(PathBuf::from("C:\\two")));
-        assert_eq!(data_root("theme=dark\n"), None);
-        assert_eq!(data_root("data_root=\n"), None);
-        assert_eq!(data_root("data_root=x\n"), Some(PathBuf::from("x")));
     }
 }

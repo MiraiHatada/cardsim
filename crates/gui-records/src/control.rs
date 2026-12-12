@@ -11,7 +11,7 @@ use crate::ids;
 
 impl Controlled for RecordsView {
     fn state(&self, cx: &App) -> Value {
-        let screen = self.screen();
+        let screen = self.screen(cx);
         let columns: Vec<Value> = self
             .columns(cx)
             .into_iter()

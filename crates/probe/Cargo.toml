@@ -26,6 +26,7 @@ cardsim-describe = { path = "../describe" }
 cardsim-encode = { path = "../encode" }
 cardsim-locale = { path = "../locale" }
 cardsim-record = { path = "../record" }
+cardsim-solve = { path = "../solve" }
 cardsim-testcards = { path = "../testcards" }
 clap.workspace = true
 

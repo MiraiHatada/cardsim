@@ -1,4 +1,4 @@
-//! 記録の画面。保存した対局の一覧を出し、選んだ記録の詳細を出し、盤面検証で開く。
+//! 記録の画面。保存した対局の一覧を出し、選んだ記録の詳細を出し、対局検証で開く。
 //!
 //! | 役割                                             | 実装                                           |
 //! | ------------------------------------------------ | ---------------------------------------------- |
@@ -9,7 +9,7 @@
 //! | 枠に渡すもの（メニュー・ステータスバー）         | `in_frame.rs`                                  |
 //!
 //! 記録を開くのは `cardsim-app` の [`cardsim_app::open_record`] で、成功したら枠の `Shared::requests` に預ける。
-//! この画面は盤面検証の型を知らない。
+//! この画面は対局検証の型を知らない。
 //! 席・勝敗・並びの判断は `cardsim-app` が持つ。
 
 use gpui_kit::{App, KeyBinding, NoAction};
@@ -20,7 +20,10 @@ mod columns;
 mod control;
 mod edit;
 mod fields;
+mod filter;
+mod filtering;
 pub mod ids;
+mod importing;
 mod in_frame;
 mod input;
 mod layout;
@@ -32,7 +35,10 @@ mod toolbar;
 mod view;
 
 pub use edit::PlayerPick;
-pub use screen::{RecordDetail, RecordRow, RecordSeatCells, RecordSeatDetail, RecordsScreen};
+pub use screen::{
+    FilterField, FilterItem, FilterKind, FilterPanel, FilterSlot, FilterValue, RecordDetail,
+    RecordRow, RecordSeatCells, RecordSeatDetail, RecordsScreen, ScreenFilter,
+};
 pub use view::{Band, BandLine, RecordsView};
 
 /// 部品が描くのに使う、画面に共通のもの。`render` の始めに1つ作り、部品へ値で渡す。
@@ -54,12 +60,16 @@ pub const RECORDS_DETAIL_KEY_CONTEXT: &str = "RecordsDetail";
 gpui_kit::actions!(
     records,
     [
-        /// 選んだ記録を盤面検証で開く（Enter。一覧にフォーカスがあるときだけ）。
+        /// 選んだ記録を対局検証で開く（Enter。一覧にフォーカスがあるときだけ）。
         OpenRecord,
         /// `.kamo` を取り込む。
         ImportKamo,
+        /// 全部の列の幅を既定に戻し、設定から列の幅の行を消す。
+        ResetColumnWidths,
         /// 詳細の欄でEscを押した。書きかけの名前（記録の名前か新しいプレイヤーの名前）を取り消すか、一覧へフォーカスを戻す。
         EscapeDetail,
+        /// 絞り込みの欄を開くか畳む。メニューの「表示(V)」の「絞り込みの欄」から。
+        ToggleFilter,
     ]
 );
 

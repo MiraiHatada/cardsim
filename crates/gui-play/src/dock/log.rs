@@ -34,26 +34,32 @@ pub(crate) fn log_pane(
     for entry in &timeline.entries {
         let line = ui.labels.log_row(entry);
         log = log.child(match entry {
-            TimelineEntry::Step { index, .. } => {
+            TimelineEntry::Step { index, number, .. } => {
                 let index = *index;
                 let step = timeline.session_step(index).unwrap_or(index);
                 let selected = index == current;
                 let go_to = input.go_to.clone();
-                labelled(ids::play_step(index), Role::ListItem, line.clone())
+                let row = labelled(ids::play_step(index), Role::ListItem, line.clone())
                     .aria_selected(selected)
                     .px(px(6.))
                     .py(px(2.))
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .text_size(px(13.))
-                    .when(selected, |row| {
-                        row.bg(palette.selected).text_color(palette.accent)
-                    })
-                    .hover(|row| row.bg(palette.hover))
-                    .on_click(move |_, window, cx| go_to(&step, window, cx))
-                    .child(line)
-                    .test_support()
-                    .into_any_element()
+                    .text_size(px(13.));
+                // 手ではない行（エクストラPPの有効化・解除）は、消費が確定した有効化と同じ色で出す。
+                let row = if number.is_some() {
+                    row
+                } else {
+                    row.text_color(palette.accent)
+                };
+                row.when(selected, |row| {
+                    row.bg(palette.selected).text_color(palette.accent)
+                })
+                .hover(|row| row.bg(palette.hover))
+                .on_click(move |_, window, cx| go_to(&step, window, cx))
+                .child(line)
+                .test_support()
+                .into_any_element()
             }
             // 消費が確定したエクストラPPの有効化。手ではないので行を押しても動かさない。
             TimelineEntry::ExtraPpArmed { .. } => div()
@@ -151,6 +157,7 @@ mod tests {
                 TimelineEntry::Mulligan,
                 TimelineEntry::Step {
                     index: 0,
+                    number: Some(0),
                     description: "start".to_string(),
                 },
                 TimelineEntry::Turn {
@@ -159,15 +166,19 @@ mod tests {
                 },
                 TimelineEntry::Step {
                     index: 1,
+                    number: Some(1),
                     description: "one".to_string(),
                 },
                 TimelineEntry::Step {
                     index: 2,
+                    number: Some(2),
                     description: "two".to_string(),
                 },
             ],
             1,
             3,
+            2,
+            1,
             None,
         )
     }

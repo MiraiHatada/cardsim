@@ -229,6 +229,7 @@ export const TABLE: readonly Row[] = [
   productRow("cardsim-data", "material", "pure"),
   productRow("cardsim-kamo", "material", "pure"),
   productRow("cardsim-belief", "material", "pure"),
+  productRow("cardsim-solve", "material", "pure"),
   productRow("cardsim-encode", "material", "pure"),
   productRow("cardsim-loadout", "value", "pure"),
   productRow("cardsim-nerve", "value", "pure"),

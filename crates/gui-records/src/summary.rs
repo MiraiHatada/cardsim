@@ -88,15 +88,7 @@ pub(super) fn panel(
         .border_color(palette.border)
         .bg(palette.panel)
         .child(
-            div()
-                .flex_none()
-                .px(px(10.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(palette.border)
-                .flex()
-                .items_center()
-                .gap(px(8.))
+            crate::layout::pane_heading_row(palette)
                 .child(pane_heading(palette, labels.record_summary_heading())),
         )
         .child(
@@ -364,7 +356,7 @@ fn seat_box(
         .into_any_element()
 }
 
-/// プレイヤーの選択肢。「未設定」「自分」、区切り、知っている名前、区切り、「新しい名前…」。
+/// プレイヤーの選択肢。「未設定」「自分」「不明」、区切り、知っている名前、区切り、「新しい名前…」。
 fn player_items(
     labels: cardsim_app::Labels,
     seat: &RecordSeatDetail,
@@ -382,6 +374,14 @@ fn player_items(
             labels.record_self(),
             seat.player_id == Some(PlayerId::SELF),
             on(&input.player, (seat_index, PlayerPick::SelfSeat)),
+        ),
+        SelectItem::pick(
+            labels.record_player_unknown(),
+            seat.player_id == Some(PlayerId::UNKNOWN),
+            on(
+                &input.player,
+                (seat_index, PlayerPick::Player(PlayerId::UNKNOWN)),
+            ),
         ),
     ];
     let players: Vec<&cardsim_app::PlayerChoice> = choices

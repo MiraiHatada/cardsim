@@ -8,6 +8,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::action::ActionError;
 use crate::card::CardId;
 use crate::rng::Rng;
 use crate::state::{Game, InstanceId, ReserveState, Seat};
@@ -67,6 +68,24 @@ impl RandomValue {
     }
 }
 
+/// 与えた値の列が尽きた所の引き。呼ぶ側はその候補から次に与える値を選ぶ。
+///
+/// 値の列が尽きた後の最初の引きだけを表す（1回目の値が決まらないと、2回目の候補は決まらない）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RandomRequest {
+    /// 乱数の区分。結果を誰が知るか。
+    pub class: RandomClass,
+    /// 乱数を引く側の席。`trace_random` に渡す席で、山札から引くなら山札の持ち主。
+    pub seat: Seat,
+    /// この引きが起きた通しのターン番号。
+    pub turn: u32,
+    /// 山札の全部から1枚引くだけの引きか（`take_deck_card_any` から来たか）。
+    /// 条件つきの引き・山札から場に出す・写す・捨てるは偽。
+    pub any_deck_card: bool,
+    /// その引きの候補。core が並べたままの順で、同じ値は重なった数だけ並ぶ。重みはこの重なりで表す。
+    pub candidates: Vec<RandomValue>,
+}
+
 /// 対局の乱数。`Game` が持つ。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GameRng(Rng);
@@ -87,8 +106,26 @@ pub(crate) struct GivenValues(Option<alloc::boxed::Box<GivenQueue>>);
 struct GivenQueue {
     /// 前から順に使う値。
     queue: Vec<RandomValue>,
-    /// 与えた値が候補に無い・種類が違う・尽きたときに立つ。`Game::step` が指し手を失敗させる。
-    failed: bool,
+    /// 最初に起きた失敗。尽きたのと候補に無いのが両方起きたら、流れの中で先に起きた方を残す。
+    failure: Option<GivenFailure>,
+}
+
+/// 与えた値で流したときの失敗。
+#[derive(Clone, Debug)]
+enum GivenFailure {
+    /// 与えた値が候補に無い・種類が違う。
+    Value,
+    /// 与えた値の列が尽きた所の引き。
+    NeedsValue(RandomRequest),
+}
+
+impl GivenQueue {
+    /// 最初の失敗だけを残す。
+    fn fail(&mut self, failure: GivenFailure) {
+        if self.failure.is_none() {
+            self.failure = Some(failure);
+        }
+    }
 }
 
 impl GivenValues {
@@ -96,7 +133,7 @@ impl GivenValues {
     pub(crate) fn new(values: Vec<RandomValue>) -> Self {
         Self(Some(alloc::boxed::Box::new(GivenQueue {
             queue: values,
-            failed: false,
+            failure: None,
         })))
     }
 
@@ -104,7 +141,7 @@ impl GivenValues {
     pub(crate) fn give(&mut self, values: Vec<RandomValue>) {
         self.0 = Some(alloc::boxed::Box::new(GivenQueue {
             queue: values,
-            failed: false,
+            failure: None,
         }));
     }
 
@@ -114,29 +151,61 @@ impl GivenValues {
     }
 
     /// 次の値を使う。候補に無い・種類が違う・尽きたなら失敗にして候補の先頭を返す（呼んだ側の解決は続くが、`Game::step` が盤面ごと捨てる）。
-    fn take(&mut self, candidates: &[RandomValue]) -> RandomValue {
+    /// 尽きたときは、その引きの `class`・`seat`・`turn`・`any_deck_card`・候補を [`RandomRequest`] に残す。
+    fn take(
+        &mut self,
+        class: RandomClass,
+        seat: Seat,
+        turn: u32,
+        any_deck_card: bool,
+        candidates: &[RandomValue],
+    ) -> RandomValue {
         let Some(given) = self.0.as_mut() else {
             unreachable!("take is called only in the given-value mode")
         };
-        if given
-            .queue
-            .first()
-            .is_some_and(|next| candidates.contains(next))
-        {
-            return given.queue.remove(0);
+        if given.queue.is_empty() {
+            // 残るのは最初の失敗だけなので、候補を写すのもそのときだけ（流し直すたびに通る道）。
+            if given.failure.is_none() {
+                given.fail(GivenFailure::NeedsValue(RandomRequest {
+                    class,
+                    seat,
+                    turn,
+                    any_deck_card,
+                    candidates: candidates.to_vec(),
+                }));
+            }
+            return candidates[0].clone();
         }
-        given.failed = true;
+        let next = given.queue[0].clone();
+        if candidates.contains(&next) {
+            given.queue.remove(0);
+            return next;
+        }
+        given.fail(GivenFailure::Value);
         candidates[0].clone()
     }
 
-    /// 与えた値が余っているか。
-    pub(crate) fn has_leftover(&self) -> bool {
-        self.0.as_ref().is_some_and(|given| !given.queue.is_empty())
+    /// 与えた値で流せなかったか（失敗したか、値が余った）。
+    pub(crate) fn failed(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|given| given.failure.is_some() || !given.queue.is_empty())
     }
 
-    /// 指し手の途中で失敗したか。
-    pub(crate) fn failed(&self) -> bool {
-        self.0.as_ref().is_some_and(|given| given.failed)
+    /// 試した指し手の結果。失敗していれば最初の失敗を返す。
+    /// 失敗が無く値が余っていれば、指し手に与えた値が多すぎるので `ActionError::RandomValue`。
+    pub(crate) fn outcome(&self) -> Result<(), ActionError> {
+        let Some(given) = self.0.as_ref() else {
+            return Ok(());
+        };
+        match &given.failure {
+            Some(GivenFailure::Value) => Err(ActionError::RandomValue),
+            Some(GivenFailure::NeedsValue(request)) => {
+                Err(ActionError::NeedsValue(Box::new(request.clone())))
+            }
+            None if given.queue.is_empty() => Ok(()),
+            None => Err(ActionError::RandomValue),
+        }
     }
 }
 
@@ -206,7 +275,7 @@ impl Game {
             "a random pick needs at least one candidate"
         );
         let value = if self.given.is_given() {
-            self.given.take(candidates)
+            self.given.take(class, seat, self.turn, false, candidates)
         } else {
             let index = self.rng.0.below(candidates.len());
             candidates[index].clone()
@@ -239,7 +308,7 @@ impl Game {
         if indices.is_empty() {
             return None;
         }
-        let (value, position) = self.pick_deck_card(seat, indices);
+        let (value, position) = self.pick_deck_card(RandomClass::Constrained, seat, indices, false);
         self.trace_random(RandomClass::Constrained, seat, indices.len(), value, drew);
         let index = indices[position];
         Some(self.player_mut(seat).deck.remove(index))
@@ -253,7 +322,7 @@ impl Game {
         }
         let (value, position) = if self.given.is_given() {
             let indices: Vec<usize> = (0..len).collect();
-            self.pick_deck_card(seat, &indices)
+            self.pick_deck_card(RandomClass::Constrained, seat, &indices, true)
         } else {
             let chosen = self.rng.0.below(len);
             let value = self.deck_value(seat, chosen);
@@ -264,10 +333,18 @@ impl Game {
     }
 
     /// 候補から1枚選び、その値と候補の中の位置を返す。乱数の記録は呼ぶ側が積む。
-    fn pick_deck_card(&mut self, seat: Seat, indices: &[usize]) -> (RandomValue, usize) {
+    fn pick_deck_card(
+        &mut self,
+        class: RandomClass,
+        seat: Seat,
+        indices: &[usize],
+        any_deck_card: bool,
+    ) -> (RandomValue, usize) {
         if self.given.is_given() {
             let candidates = self.deck_values(seat, indices);
-            let value = self.given.take(&candidates);
+            let value = self
+                .given
+                .take(class, seat, self.turn, any_deck_card, &candidates);
             let position = Self::position_of(&candidates, &value);
             (value, position)
         } else {

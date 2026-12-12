@@ -2,11 +2,13 @@
 
 use cardsim_core::{CardDb, CardDef, CardId, CardKind, Class, Game};
 use cardsim_kamo::{
-    AttackTarget, BodyLine, CardValue, Hash, Record, RecordKind, ResultValue, Row, SeatClass,
-    TurnRow, ValueRow, parse_record, write_record,
+    AttackTarget, BodyLine, CardValue, ChoosePick, ChooseRow, Hash, Record, RecordKind,
+    ResultValue, Row, SeatClass, TurnRow, ValueRow, parse_record, write_record,
 };
 use cardsim_loadout::Environment;
-use cardsim_record::{Format, Recorder, ReplayError, SeatInput, replay};
+use cardsim_record::{
+    Format, Recorder, ReplayError, SeatInput, action_count, move_count, move_number, replay,
+};
 
 fn db() -> CardDb {
     let mut db = CardDb::new();
@@ -206,7 +208,7 @@ fn a_replay_reproduces_the_record() {
     assert!(replayed.agrees());
     assert_eq!(
         replayed.games.len(),
-        cardsim_record::move_count(&record) + 1
+        cardsim_record::action_count(&record) + 1
     );
 }
 
@@ -1251,5 +1253,114 @@ fn a_deck_out_at_the_turn_start_ends_with_the_turn_and_the_draw() {
     assert_eq!(
         record.result.value.hash,
         Some(cardsim_kamo::board_hash(&game))
+    );
+}
+
+/// 手数はプレイとそれに続く選択を1手と数える。選択の行は、直前の手の番号になる。
+#[test]
+fn a_choice_is_not_counted_as_a_move() {
+    let (_, mut record) = recorded_game();
+    // このテストは選択の数え方だけを確かめるので、記録に残った有効化の行は外す。
+    record
+        .body
+        .retain(|line| !matches!(line.row, Row::ArmExtraPp));
+    let play = record
+        .body
+        .iter()
+        .position(|line| matches!(line.row, Row::Play(_)))
+        .expect("the game has a play");
+    // 手で数える：この記録にはまだ選択の行が無い。`play` の行の指し手の番号（0から）は、それより前の指し手の行の数。
+    let action_index = record.body[..play]
+        .iter()
+        .filter(|line| line.row.is_move())
+        .count();
+    let before = action_count(&record);
+    assert_eq!(move_count(&record), before, "the game has no choice row");
+
+    // 最初のプレイの直後に、そのプレイに続く選択の行を入れる。
+    let choice = BodyLine::new(Row::Choose(ChooseRow {
+        pick: ChoosePick::Mode(0),
+    }));
+    record.body.insert(play + 1, choice);
+
+    assert_eq!(action_count(&record), before + 1);
+    assert_eq!(
+        move_count(&record),
+        before,
+        "the choice joins the play before it"
+    );
+    assert_eq!(
+        move_number(&record, action_index),
+        action_index + 1,
+        "the play's own move"
+    );
+    assert_eq!(
+        move_number(&record, action_index + 1),
+        action_index + 1,
+        "the choice is in the same move as the play"
+    );
+    assert_eq!(
+        move_number(&record, action_index + 2),
+        action_index + 2,
+        "the next action is the next move"
+    );
+    assert_eq!(move_number(&record, 0), 1, "the first action");
+    assert_eq!(
+        move_number(&record, usize::MAX),
+        before,
+        "past the end is the last move"
+    );
+}
+
+/// エクストラPPの有効化は手に数えない。番号も直前の手と同じになる。
+#[test]
+fn the_extra_pp_arm_is_not_counted_as_a_move() {
+    let (_, mut record) = recorded_game();
+    let play = record
+        .body
+        .iter()
+        .position(|line| matches!(line.row, Row::Play(_)))
+        .expect("the game has a play");
+    // 手で数える：有効化を入れる所より前の、手として数える行動の数。
+    let moves_before = record.body[..play]
+        .iter()
+        .filter(|line| {
+            matches!(
+                line.row,
+                Row::Mulligan(_)
+                    | Row::Play(_)
+                    | Row::Attack(_)
+                    | Row::Evolve(_)
+                    | Row::SuperEvolve(_)
+                    | Row::Engage(_)
+                    | Row::Fuse(_)
+                    | Row::End(_)
+            )
+        })
+        .count();
+    let arm_action = record.body[..play]
+        .iter()
+        .filter(|line| line.row.is_move())
+        .count();
+    let actions_before = action_count(&record);
+    let before = move_count(&record);
+
+    record.body.insert(play, BodyLine::new(Row::ArmExtraPp));
+
+    assert_eq!(
+        action_count(&record),
+        actions_before + 1,
+        "the arm is an action row"
+    );
+    assert_eq!(move_count(&record), before, "the arm is not a move");
+    assert_eq!(
+        move_number(&record, arm_action),
+        moves_before,
+        "the arm has the number of the move before it"
+    );
+    assert_eq!(
+        move_number(&record, arm_action + 1),
+        moves_before + 1,
+        "the play after the arm is the next move"
     );
 }

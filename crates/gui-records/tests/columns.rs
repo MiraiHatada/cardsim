@@ -1,10 +1,12 @@
-//! 記録の一覧の列：並び・幅・左に固定する列・横に流れる形。
+//! 記録の一覧の列：並び・幅・左に固定する列・横に流れる形・幅の保存。
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cardsim_app::{RecordId, ScreenName};
-use cardsim_gui_frame::ShowScreen;
+use cardsim_app::{MenuName, RecordId, ScreenName, Settings};
+use cardsim_gui_frame::{MenuItem, Screen, ShowScreen};
+use cardsim_gui_records::ResetColumnWidths;
 use cardsim_kamo::write_record;
 use gpui_kit::{AppContext as _, ElementId, ScrollDelta, TestAppContext, point, px};
 
@@ -26,10 +28,19 @@ const KEYS: [&str; 12] = [
     "tags",
 ];
 
-/// 名前を付けた記録と付けていない記録を入れたDBで、記録の画面を開く。
+/// 既定の幅（`Column::width`）。並びは [`KEYS`] と同じ。
+const DEFAULT_WIDTHS: [f32; 12] = [
+    124., 160., 90., 36., 80., 78., 90., 80., 78., 90., 76., 100.,
+];
+
+/// 設定のファイルの `[records.columns]` に `columns` を書いて、そのファイルで記録の画面を開く。
 ///
-/// 一覧は新しいIDから並ぶので、名前を付けた記録（最後に入れたもの）が先頭の行になる。
-fn opened(cx: &mut TestAppContext, name: &str) -> (common::OpenedRecords, PathBuf, Vec<RecordId>) {
+/// 返すのは枠、一時のルート、設定のファイル、入れた記録のID。
+fn opened_with_columns(
+    cx: &mut TestAppContext,
+    name: &str,
+    columns: &str,
+) -> (common::OpenedRecords, PathBuf, PathBuf, Vec<RecordId>) {
     let cards = common::test_cards();
     let root = common::temp_root(name);
     let mut store = common::store(&root);
@@ -43,9 +54,27 @@ fn opened(cx: &mut TestAppContext, name: &str) -> (common::OpenedRecords, PathBu
         write.commit().expect("the write commits");
     }
     drop(store);
+    let settings_path = root.join("settings.toml");
+    let text = format!("theme = \"light\"\n\n[records.columns]\n{columns}");
+    std::fs::write(&settings_path, text).expect("the settings are written");
     let db = root.join("user").join("cardsim.db");
-    let opened = common::open_records(cx, Arc::new(cards), db);
+    let opened = common::open_records_with_settings(cx, Arc::new(cards), db, &settings_path);
+    (opened, root, settings_path, ids)
+}
+
+/// 名前を付けた記録と付けていない記録を入れたDBで、記録の画面を開く。
+///
+/// 一覧は新しいIDから並ぶので、名前を付けた記録（最後に入れたもの）が先頭の行になる。
+fn opened(cx: &mut TestAppContext, name: &str) -> (common::OpenedRecords, PathBuf, Vec<RecordId>) {
+    let (opened, root, _settings, ids) = opened_with_columns(cx, name, "");
     (opened, root, ids)
+}
+
+/// 設定のファイルの列の幅。保存した形（名前から幅へ）。
+fn saved_widths(path: &Path) -> BTreeMap<String, f32> {
+    let (settings, warnings) = Settings::load(path);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    settings.record_columns
 }
 
 /// 列の見出しの要素のID。`DataTable` が付ける。
@@ -78,10 +107,7 @@ fn the_columns_follow_the_mocked_order_and_widths(cx: &mut TestAppContext) {
     assert_eq!(keys, KEYS, "the columns are in the mocked order");
     let widths: Vec<f32> = columns.iter().map(|(_, width)| *width).collect();
     assert_eq!(
-        widths,
-        [
-            124., 160., 90., 36., 80., 78., 90., 80., 78., 90., 76., 100.
-        ],
+        widths, DEFAULT_WIDTHS,
         "the columns start at the mocked widths"
     );
     assert_eq!(
@@ -156,7 +182,7 @@ fn the_widths_survive_a_reload_an_import_a_theme_switch_and_a_visit_to_another_s
     opened.render(cx);
     assert_eq!(width(&opened, cx, "name"), 210., "a theme switch keeps it");
 
-    // 盤面検証へ移って戻る。
+    // 対局検証へ移って戻る。
     cx.dispatch_action(opened.handle, ShowScreen(ScreenName::Play));
     opened.render(cx);
     assert_eq!(opened.front(cx), ScreenName::Play);
@@ -167,7 +193,7 @@ fn the_widths_survive_a_reload_an_import_a_theme_switch_and_a_visit_to_another_s
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 境目のダブルクリックで、一番長い名前が切れずに収まる幅になる。
+/// 境目のダブルクリックで、一番長い名前が切れずに収まる幅になり、その幅が設定に保存される。
 #[gpui_kit::test]
 fn fitting_the_name_column_fits_the_longest_name(cx: &mut TestAppContext) {
     let cards = common::test_cards();
@@ -184,8 +210,10 @@ fn fitting_the_name_column_fits_the_longest_name(cx: &mut TestAppContext) {
         write.commit().expect("the write commits");
     }
     drop(store);
+    let settings = root.join("settings.toml");
+    std::fs::write(&settings, "theme = \"light\"\n").expect("the settings are written");
     let db = root.join("user").join("cardsim.db");
-    let opened = common::open_records(cx, Arc::new(cards), db);
+    let opened = common::open_records_with_settings(cx, Arc::new(cards), db, &settings);
     opened.render(cx);
 
     let name_header = opened.bounds(cx, header(1));
@@ -203,6 +231,11 @@ fn fitting_the_name_column_fits_the_longest_name(cx: &mut TestAppContext) {
         "the name is not padded: width {name_width}, text {text_width}"
     );
     assert_eq!(width(&opened, cx, "kind"), 90., "the kind keeps its width");
+    assert_eq!(
+        saved_widths(&settings)["name"],
+        name_width.round(),
+        "the fitted width is saved in whole pixels"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -252,5 +285,162 @@ fn scrolling_sideways_keeps_the_time_and_name_headers(cx: &mut TestAppContext) {
         player_after.origin.x.as_f32()
     );
     assert_eq!(width(&opened, cx, "name"), 160., "scrolling keeps widths");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 設定に保存した幅を、起動のときに列へ当てる。
+#[gpui_kit::test]
+fn the_saved_widths_are_applied_at_start(cx: &mut TestAppContext) {
+    let (opened, root, _settings, _ids) =
+        opened_with_columns(cx, "saved-widths", "name = 300.0\ntime = 60.0\n");
+    assert_eq!(width(&opened, cx, "name"), 300.);
+    assert_eq!(width(&opened, cx, "time"), 60.);
+    assert_eq!(
+        width(&opened, cx, "kind"),
+        DEFAULT_WIDTHS[2],
+        "a column without a saved width keeps the default"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 知らない名前と、列に当てられない幅は捨て、その列は既定の幅で出す。
+#[gpui_kit::test]
+fn an_unknown_name_and_a_width_out_of_range_use_the_defaults(cx: &mut TestAppContext) {
+    let (opened, root, _settings, _ids) = opened_with_columns(
+        cx,
+        "dropped-widths",
+        "name = 30.0\nkind = 500.0\ntime = nan\nresult = inf\nfavourite = 100.0\n",
+    );
+    for (column, default) in KEYS.iter().zip(DEFAULT_WIDTHS) {
+        assert_eq!(
+            width(&opened, cx, column),
+            default,
+            "the {column} column is at its default"
+        );
+    }
+    assert_eq!(
+        opened.columns(cx).len(),
+        KEYS.len(),
+        "no unknown column is added"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 境目を引き終えると、引いた列の幅だけを設定に保存する。
+#[gpui_kit::test]
+fn finishing_a_drag_saves_only_the_changed_column(cx: &mut TestAppContext) {
+    let (opened, root, settings, _ids) = opened_with_columns(cx, "save-drag", "");
+    assert_eq!(saved_widths(&settings), BTreeMap::new());
+
+    drag_name_boundary(&opened, cx, 50.);
+    let saved = saved_widths(&settings);
+    assert_eq!(
+        saved.len(),
+        1,
+        "only the dragged column is saved: {saved:?}"
+    );
+    assert_eq!(saved["name"], 210., "the dragged column is saved");
+    let text = std::fs::read_to_string(&settings).expect("the settings are written");
+    assert!(
+        text.contains("[records.columns]"),
+        "the changed column has its table: {text}"
+    );
+    assert!(
+        !text.contains("time"),
+        "the untouched columns are not written: {text}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 既定の幅に戻すと、その列は書かず、全部が既定なら `[records.columns]` の表ごと消える。
+#[gpui_kit::test]
+fn a_width_back_at_the_default_leaves_no_column_table(cx: &mut TestAppContext) {
+    let (opened, root, settings, _ids) = opened_with_columns(cx, "save-default", "");
+    drag_name_boundary(&opened, cx, 50.);
+    assert_eq!(saved_widths(&settings)["name"], 210.);
+
+    drag_name_boundary(&opened, cx, -50.);
+    assert_eq!(width(&opened, cx, "name"), DEFAULT_WIDTHS[1]);
+    assert_eq!(
+        saved_widths(&settings),
+        BTreeMap::new(),
+        "the column back at its default is not written"
+    );
+    let text = std::fs::read_to_string(&settings).expect("the settings are written");
+    assert!(
+        !text.contains("[records.columns]"),
+        "the table is gone when every column is at its default: {text}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 引いている途中は保存せず、離したときに1回だけ保存する。
+#[gpui_kit::test]
+fn a_width_is_not_saved_while_the_boundary_is_still_being_dragged(cx: &mut TestAppContext) {
+    let (opened, root, settings, _ids) = opened_with_columns(cx, "no-mid-drag-save", "");
+    let name = opened.bounds(cx, header(1));
+    let from = point(name.right() - px(1.), name.center().y);
+    let to = point(from.x + px(50.), from.y);
+    opened.start_drag(cx, from, to);
+    assert_eq!(
+        opened.settings_changes(),
+        0,
+        "the width is not saved while the boundary is held"
+    );
+    assert_eq!(
+        saved_widths(&settings),
+        BTreeMap::new(),
+        "the settings file is untouched while the boundary is held"
+    );
+
+    opened.end_drag(cx, to);
+    assert_eq!(
+        opened.settings_changes(),
+        1,
+        "the width is saved once when the boundary is let go"
+    );
+    assert_eq!(saved_widths(&settings)["name"], 210.);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// メニュー「記録」に「列の幅を元に戻す」がある。
+#[gpui_kit::test]
+fn the_records_menu_has_the_reset_item(cx: &mut TestAppContext) {
+    let (opened, root, _ids) = opened(cx, "reset-menu");
+    let menus = cx.update(|cx| opened.view.read(cx).menus(cx));
+    let (name, items) = menus.own.expect("the records menu");
+    assert_eq!(name, MenuName::Records);
+    assert!(
+        items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action { label, .. } if label == "列の幅を元に戻す"
+        )),
+        "the reset item is in the menu"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 「列の幅を元に戻す」で、全部の列が既定に戻り、設定から列の行が消える。
+#[gpui_kit::test]
+fn resetting_the_widths_restores_the_defaults_and_clears_the_settings(cx: &mut TestAppContext) {
+    let (opened, root, settings, _ids) =
+        opened_with_columns(cx, "reset-widths", "name = 300.0\ntime = 60.0\n");
+    assert_eq!(width(&opened, cx, "name"), 300.);
+
+    cx.dispatch_action(opened.handle, ResetColumnWidths);
+    opened.render(cx);
+    for (column, default) in KEYS.iter().zip(DEFAULT_WIDTHS) {
+        assert_eq!(
+            width(&opened, cx, column),
+            default,
+            "the {column} column is back at its default"
+        );
+    }
+    assert_eq!(
+        saved_widths(&settings),
+        BTreeMap::new(),
+        "the column rows are gone from the settings"
+    );
+    assert_eq!(opened.settings_changes(), 1, "the reset is saved once");
     let _ = std::fs::remove_dir_all(root);
 }

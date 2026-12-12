@@ -3,6 +3,7 @@
 //! 画面は、押した回数を数えるだけの作り物を使う。
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -213,9 +214,9 @@ fn a_screen_that_does_not_exist_yet_says_so_and_still_takes_the_keys(cx: &mut Te
 #[gpui_kit::test]
 fn the_title_follows_the_screen_in_front_and_its_detail(cx: &mut TestAppContext) {
     let opened = open(cx, SettingsStore::default());
-    assert_eq!(opened.title(cx), "cardsim 盤面検証");
+    assert_eq!(opened.title(cx), "cardsim 対局検証");
     cx.dispatch_action(opened.handle, Count);
-    assert_eq!(opened.title(cx), "cardsim 盤面検証 — 1");
+    assert_eq!(opened.title(cx), "cardsim 対局検証 — 1");
     cx.dispatch_action(opened.handle, ShowScreen(ScreenName::Records));
     assert_eq!(opened.title(cx), "cardsim 記録");
 }
@@ -284,7 +285,7 @@ fn the_access_keys_open_only_the_menus_of_the_screen_in_front(cx: &mut TestAppCo
 fn the_screen_menu_moves_between_the_screens(cx: &mut TestAppContext) {
     let opened = open(cx, SettingsStore::default());
     cx.dispatch_action(opened.handle, OpenMenu(MenuName::Screen));
-    // ホーム、盤面検証、デッキ編集の順。
+    // ホーム、対局検証、デッキ編集の順。
     opened.choose(cx, 2);
     assert_eq!(opened.front(cx), ScreenName::Deck);
     assert_eq!(opened.menu(cx), None);
@@ -317,7 +318,7 @@ fn temp_settings(name: &str, saved: &Settings) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cardsim-theme-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temporary directory");
-    let path = dir.join("settings.txt");
+    let path = dir.join("settings.toml");
     saved.save(&path).expect("the settings are written");
     path
 }
@@ -326,7 +327,7 @@ fn settings(theme: Theme, lang: Locale) -> Settings {
     Settings {
         theme,
         lang,
-        data_root: None,
+        ..Settings::default()
     }
 }
 
@@ -385,6 +386,44 @@ fn a_failure_to_save_the_settings_is_shown(cx: &mut TestAppContext) {
     cx.dispatch_action(opened.handle, ThemeDark);
     assert_eq!(cx.update(|cx| palette::theme(cx)), Theme::Dark);
     assert!(opened.exists(cx, ids::SHELL_NOTICE));
+}
+
+/// 列の幅を置くと、設定のファイルに保存し、読み直すと同じ値になる。
+#[gpui_kit::test]
+fn column_widths_are_saved_to_the_settings_file(cx: &mut TestAppContext) {
+    let light = settings(Theme::Light, Locale::Ja);
+    let path = temp_settings("columns", &light);
+    let store = cx.update(|cx| {
+        cx.new(|_| SettingsStore::new(light.clone(), light.clone(), Some(path.clone())))
+    });
+    let widths: BTreeMap<String, f32> =
+        [("name".to_string(), 210.), ("time".to_string(), 100.)].into();
+    let result =
+        cx.update(|cx| store.update(cx, |store, cx| store.set_column_widths(widths.clone(), cx)));
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        cx.update(|cx| store.read(cx).column_widths().clone()),
+        widths
+    );
+    let (saved, warnings) = Settings::load(&path);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(saved.record_columns, widths);
+    assert_eq!(saved.theme, Theme::Light, "the other fields are kept");
+}
+
+/// 置き場の無い `SettingsStore` は、列の幅を覚えるだけでファイルを書かない。
+#[gpui_kit::test]
+fn column_widths_need_no_file_when_the_store_has_no_place(cx: &mut TestAppContext) {
+    let light = settings(Theme::Light, Locale::Ja);
+    let store = cx.update(|cx| cx.new(|_| SettingsStore::new(light.clone(), light.clone(), None)));
+    let widths: BTreeMap<String, f32> = [("name".to_string(), 210.)].into();
+    let result =
+        cx.update(|cx| store.update(cx, |store, cx| store.set_column_widths(widths.clone(), cx)));
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        cx.update(|cx| store.read(cx).column_widths().clone()),
+        widths
+    );
 }
 
 /// 何も持たない画面。頼みの宛先でない画面として開く。

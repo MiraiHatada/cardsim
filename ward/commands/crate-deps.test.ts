@@ -293,7 +293,7 @@ await test("the recorded root workspace passes", async () => {
     const dependencies = checkDependencies(metadata, "C:\\w");
     strictEqual(noStd.code, 0, reportText(noStd));
     strictEqual(dependencies.code, 0, reportText(dependencies));
-    ok(reportText(noStd).includes("no `extern crate std` in 14 crates"), reportText(noStd));
+    ok(reportText(noStd).includes("no `extern crate std` in 15 crates"), reportText(noStd));
     ok(reportText(dependencies).includes("0 external in 1 crates"), reportText(dependencies));
   } finally {
     await rm(root, { recursive: true, force: true });

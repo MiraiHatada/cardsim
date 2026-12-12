@@ -65,7 +65,9 @@ fn the_log_groups_steps_like_the_viewer() {
         .entries
         .iter()
         .filter_map(|entry| match entry {
-            TimelineEntry::Step { index, description } => Some((*index, description.as_str())),
+            TimelineEntry::Step {
+                index, description, ..
+            } => Some((*index, description.as_str())),
             _ => None,
         })
         .collect();
@@ -405,6 +407,62 @@ fn the_opponent_extra_pp_arm_and_disarm_leave_no_trace() {
         arm + 1,
         spend_position,
         "the arm is immediately before the spending step"
+    );
+}
+
+/// 隠した有効化と解除は、相手の見る手の番号に欠けを残さない。
+#[test]
+fn a_hidden_arm_and_disarm_leave_no_gap_in_the_move_numbers() {
+    let cards = common::test_cards();
+    let Some(mut session) = find_session(&cards, |game| common::can_arm_then_spend(game, &cards))
+    else {
+        panic!("no position where the second player can arm and spend the extra PP");
+    };
+    let opponent = Visibility::for_seats([true, false], false);
+    let labels = cardsim_app::Labels::JA;
+    let before = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+
+    // 後攻が有効化して解除し、見える手を1つ進める。
+    assert!(session.apply(&cards, Action::ArmExtraPp));
+    assert!(session.disarm_extra_pp());
+    let visible = session
+        .game()
+        .legal_actions(cards.db())
+        .into_iter()
+        .find(|action| !matches!(action, Action::ArmExtraPp | Action::Choose(_)))
+        .expect("a visible action");
+    assert!(session.apply(&cards, visible));
+    let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);
+
+    assert_eq!(
+        timeline.moves,
+        before.moves + 1,
+        "only the visible action is a move"
+    );
+    let numbers: Vec<Option<usize>> = timeline
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            TimelineEntry::Step { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        numbers.iter().all(Option::is_some),
+        "the hidden arm and disarm have no row: {numbers:?}"
+    );
+    let numbers: Vec<usize> = numbers.into_iter().flatten().collect();
+    assert_eq!(numbers.first(), Some(&0), "the start is move 0");
+    assert_eq!(
+        numbers.last(),
+        Some(&timeline.moves),
+        "the last row is the last move"
+    );
+    assert!(
+        numbers
+            .windows(2)
+            .all(|pair| pair[0] == pair[1] || pair[0] + 1 == pair[1]),
+        "the move numbers have no gap: {numbers:?}"
     );
 }
 

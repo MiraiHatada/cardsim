@@ -578,11 +578,15 @@ impl Locale {
         }
     }
 
-    /// 対局の見出しのプレイヤー。誰が指すかの名前とデッキの名前。
-    pub fn player(self, agent: &str, deck: Option<&str>) -> String {
+    /// 対局の見出しのプレイヤー。`name` は誰が指すかの呼び名（[`Self::agent_name`]）で、デッキの名前をスラッシュでつなぐ。
+    pub fn player(self, name: &str, deck: Option<&str>) -> String {
         match (self, deck) {
-            (Locale::Ja | Locale::En, Some(deck)) => format!("{agent}（{deck}）"),
-            (Locale::Ja | Locale::En, None) => agent.to_string(),
+            (Locale::Ja | Locale::En, Some(deck)) => {
+                // 全角の閉じ括弧は字の右半分が空白なので、空白を足すとスラッシュの左だけが広く空く。
+                let gap = if name.ends_with('）') { "" } else { " " };
+                format!("{name}{gap}/ {deck}")
+            }
+            (Locale::Ja | Locale::En, None) => name.to_string(),
         }
     }
 
@@ -680,7 +684,7 @@ impl Locale {
         }
     }
 
-    /// 思考の見出し。
+    /// 思考の見出し。`agent` はCPUの種類だけの呼び名（[`Self::agent_kind_name`]）。
     pub fn thought_heading(self, agent: Option<&str>, summary: Option<&str>) -> String {
         match (self, agent, summary) {
             (Locale::Ja | Locale::En, Some(agent), Some(summary)) => {
@@ -1016,7 +1020,7 @@ impl Locale {
     pub fn screen_name(self, screen: ScreenName) -> &'static str {
         match (self, screen) {
             (Locale::Ja | Locale::En, ScreenName::Home) => "ホーム",
-            (Locale::Ja | Locale::En, ScreenName::Play) => "盤面検証",
+            (Locale::Ja | Locale::En, ScreenName::Play) => "対局検証",
             (Locale::Ja | Locale::En, ScreenName::Deck) => "デッキ編集",
             (Locale::Ja | Locale::En, ScreenName::Records) => "記録",
             (Locale::Ja | Locale::En, ScreenName::Stats) => "戦績",
@@ -1270,10 +1274,10 @@ impl Locale {
         }
     }
 
-    /// ステータスバーの相手のCPU。
-    pub fn opponent_agent(self, agent: &str) -> String {
+    /// ステータスバーの相手のCPU。`name` は [`Self::agent_name`] の呼び名。
+    pub fn opponent_agent(self, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{}：{agent}", self.opponent()),
+            Locale::Ja | Locale::En => format!("{}：{name}", self.opponent()),
         }
     }
 
@@ -1757,6 +1761,13 @@ impl Locale {
         }
     }
 
+    /// 記録の一覧の「列の幅を元に戻す」。
+    pub fn reset_column_widths(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "列の幅を元に戻す",
+        }
+    }
+
     /// ウィンドウの題名に足す、開いた記録の名前。
     pub fn record_title(self, id: &str) -> String {
         match self {
@@ -1913,6 +1924,154 @@ impl Locale {
     pub fn record_tags(self, tags: &[String]) -> String {
         match self {
             Locale::Ja | Locale::En => tags.join(" "),
+        }
+    }
+
+    /// 「不明」の呼び名。
+    pub fn record_player_unknown(self) -> &'static str {
+        match self {
+            Locale::Ja => "不明",
+            Locale::En => "Unknown",
+        }
+    }
+
+    /// 絞り込みの欄の見出し。
+    pub fn records_filter_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "絞り込み",
+        }
+    }
+
+    /// 絞り込みの欄を畳むボタンの記号。
+    pub fn records_filter_fold(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "«",
+        }
+    }
+
+    /// 畳んだ絞り込みの帯を開くボタンの記号。
+    pub fn records_filter_unfold(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "»",
+        }
+    }
+
+    /// 畳んだ絞り込みの帯の読み上げ。`count` は効いている条件の数。
+    pub fn records_filter_strip(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{} {count}", self.records_filter_heading()),
+        }
+    }
+
+    /// 絞り込みの「すべて」。その欄で条件を選んでいない状態。
+    pub fn records_filter_all(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "すべて",
+        }
+    }
+
+    /// 絞り込みの「プレイヤー」の欄。
+    pub fn records_filter_player(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "プレイヤー",
+        }
+    }
+
+    /// 絞り込みの「対戦の種類」の欄。
+    pub fn records_filter_kind(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "対戦の種類",
+        }
+    }
+
+    /// 絞り込みの「自分のデッキ」の欄。
+    pub fn records_filter_deck(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "自分のデッキ",
+        }
+    }
+
+    /// 絞り込みの「環境」の欄。
+    pub fn records_filter_environment(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "環境",
+        }
+    }
+
+    /// 絞り込みの「期間」の欄。
+    pub fn records_filter_period(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "期間",
+        }
+    }
+
+    /// 絞り込みの期間の選択肢。`days` は日数（7・30・90）。
+    pub fn records_filter_days(self, days: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("この{days}日"),
+        }
+    }
+
+    /// 絞り込みの「相手のクラス」の欄。
+    pub fn records_filter_opponent_class(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "相手のクラス",
+        }
+    }
+
+    /// 絞り込みの「タグ」の欄。
+    pub fn records_filter_tag(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "タグ",
+        }
+    }
+
+    /// 絞り込みのタグの一覧の1行。`count` はそのタグを持つ記録の数。
+    pub fn records_filter_tag_row(self, tag: &str, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{} {count}", self.record_tag(tag)),
+        }
+    }
+
+    /// 絞り込みのタグの一覧の「タグなし」の1行。`count` はタグを持たない記録の数。
+    pub fn records_filter_untagged(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("タグなし {count}件"),
+        }
+    }
+
+    /// 絞り込みの「自分が未設定」の1行。`count` はその記録の数。
+    pub fn records_filter_needs_self(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("自分が未設定 {count}件"),
+        }
+    }
+
+    /// 効いている条件をすべて外す。
+    pub fn records_filter_clear(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "すべて外す",
+        }
+    }
+
+    /// 条件に適合する記録が無いときに一覧に出す文。
+    pub fn records_filter_no_matches(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "条件に合う記録はありません",
+        }
+    }
+
+    /// ステータスバーの、絞り込んだ後の件数。条件が効いているときだけ出す。
+    pub fn records_filtered_count(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("絞り込み：{count}件"),
+        }
+    }
+
+    /// メニューの、絞り込みの欄を開くか畳む項目。
+    pub fn records_filter_toggle(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "絞り込みの欄",
         }
     }
 
@@ -2097,6 +2256,30 @@ impl Locale {
     pub fn record_agent(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "操作",
+        }
+    }
+
+    /// CPUの種類だけの呼び名。
+    ///
+    /// `--agent` の語を、開始画面の選択肢と思考の欄の見出しに出す形にする。
+    /// 知らない語は捨てずにその語のまま出し、[`Self::agent_name`] が「CPU（…）」で包む。
+    pub fn agent_kind_name(self, agent: &str) -> &str {
+        match (self, agent) {
+            (Locale::Ja | Locale::En, "greedy") => "貪欲",
+            (Locale::Ja | Locale::En, "random") => "ランダム",
+            (Locale::Ja | Locale::En, other) => other,
+        }
+    }
+
+    /// `agent` の語の呼び名。
+    ///
+    /// 人間と、画面から選べるCPUの種類（`--agent` の語）を日本語にする。
+    /// 記録の詳細の「操作」と、対局のステータスバー・プレイヤーの見出しに出す。
+    /// 知らない語は捨てずに、その語を括弧に入れてCPUの種類として出す。
+    pub fn agent_name(self, agent: &str) -> String {
+        match (self, agent) {
+            (Locale::Ja | Locale::En, "human") => "人間".to_string(),
+            (Locale::Ja | Locale::En, kind) => format!("CPU（{}）", self.agent_kind_name(kind)),
         }
     }
 

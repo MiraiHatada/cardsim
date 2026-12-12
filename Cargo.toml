@@ -11,6 +11,7 @@ members = [
     "crates/parser",
     "crates/cards",
     "crates/belief",
+    "crates/solve",
     "crates/eumenides",
     "crates/encode",
     "crates/kamo",
@@ -55,6 +56,7 @@ debug = "line-tables-only"
 cardsim-core.opt-level = 2
 cardsim-cards.opt-level = 2
 cardsim-belief.opt-level = 2
+cardsim-solve.opt-level = 2
 cardsim-eumenides.opt-level = 2
 cardsim-encode.opt-level = 2
 cardsim-data.opt-level = 2

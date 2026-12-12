@@ -208,7 +208,7 @@ impl Recorder {
         self.moves == 0
     }
 
-    /// 別の記録から分かれたことを書く [kamo:header]。`step` は元の記録と共有する手の数。
+    /// 別の記録から分かれたことを書く [kamo:header]。`step` は元の記録と共有する指し手の数（選択も数える）。
     pub fn set_origin(&mut self, record: Hash, step: u32) {
         self.record.from = Some(Annotated::new(Origin { record, step }));
     }

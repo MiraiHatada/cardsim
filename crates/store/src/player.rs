@@ -1,6 +1,7 @@
 //! プレイヤーの表。
 //!
 //! 記録の席に当てるプレイヤーの一覧。「自分」は決まったID 1の行で、名前は空から始まる。
+//! 「不明」も決まった行で、名前を持たず、名前を付けられず、消せない。
 //! 名前は重ならず、どの記録にも当たっていなければ消せる。
 
 use std::fmt;
@@ -17,6 +18,10 @@ pub struct PlayerId(i64);
 impl PlayerId {
     /// 利用者自身の行。消せない。
     pub const SELF: Self = Self(1);
+
+    /// 不明。名前を持たず、名前を付けられず、消せない。
+    /// 利用者が足す行には SQLite が正の rowid を振るので、負の値はどの利用者の行とも重ならない。
+    pub const UNKNOWN: Self = Self(-1);
 
     /// 表の `id` の値から作る。
     pub const fn new(raw: i64) -> Self {
@@ -39,7 +44,7 @@ impl fmt::Display for PlayerId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Player {
     pub id: PlayerId,
-    /// 名前。利用者がまだ付けていなければ `None`（「自分」の行だけが空でありうる）。
+    /// 名前。利用者がまだ付けていなければ `None`（「自分」と「不明」の行だけが空でありうる）。
     pub name: Option<String>,
 }
 
@@ -71,14 +76,14 @@ impl StoreWrite<'_> {
         self.finish(result)
     }
 
-    /// プレイヤーの名前を変える。「自分」も変えられる。
+    /// プレイヤーの名前を変える。「自分」も変えられる。「不明」は変えられない。
     /// 同じ名前なら成功にして何もしない。
     pub fn rename_player(&mut self, id: PlayerId, name: &str) -> Result<(), String> {
         let result = self.rename_player_row(id, name);
         self.finish(result)
     }
 
-    /// プレイヤーを消す。「自分」と、いずれかの記録の席に当てたプレイヤー（ごみ箱の記録も数える）は消せない。
+    /// プレイヤーを消す。「自分」と「不明」、いずれかの記録の席に当てたプレイヤー（ごみ箱の記録も数える）は消せない。
     pub fn delete_player(&mut self, id: PlayerId) -> Result<(), String> {
         let result = self.delete_player_row(id);
         self.finish(result)
@@ -100,6 +105,11 @@ impl StoreWrite<'_> {
 
     fn rename_player_row(&mut self, id: PlayerId, name: &str) -> Result<(), String> {
         let db = &self.db;
+        if id == PlayerId::UNKNOWN {
+            return Err(format!(
+                "{db}: player {id} is the unnamed player and cannot be renamed"
+            ));
+        }
         let current: Option<Option<String>> = self
             .transaction
             .query_row(
@@ -137,6 +147,11 @@ impl StoreWrite<'_> {
                 "{db}: player {id} is the user and cannot be deleted"
             ));
         }
+        if id == PlayerId::UNKNOWN {
+            return Err(format!(
+                "{db}: player {id} is the unnamed player and cannot be deleted"
+            ));
+        }
         let exists: Option<i64> = self
             .transaction
             .query_row(
@@ -171,13 +186,18 @@ impl StoreWrite<'_> {
     /// `name` を持つプレイヤーのID。`except` のプレイヤーは数えない。
     fn named_player(&self, name: &str, except: Option<PlayerId>) -> Result<Option<i64>, String> {
         let db = &self.db;
-        self.transaction
-            .query_row(
+        let found = match except {
+            Some(except) => self.transaction.query_row(
                 "SELECT id FROM players WHERE name = ?1 AND id != ?2",
-                params![name, except.map_or(-1, PlayerId::raw)],
+                params![name, except.raw()],
                 |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| format!("{db}: {error}"))
+            ),
+            None => self.transaction.query_row(
+                "SELECT id FROM players WHERE name = ?1",
+                params![name],
+                |row| row.get(0),
+            ),
+        };
+        found.optional().map_err(|error| format!("{db}: {error}"))
     }
 }

@@ -17,18 +17,29 @@ export function pythonViolations(file: string, rest: string, source: string): re
   while (bare.startsWith("test_")) {
     bare = bare.slice("test_".length);
   }
-  if (reads[0] && !prefixed) {
+  if (reads.user) {
     return [
       {
         path: file,
-        line: reads[1],
+        line: reads.line,
+        message:
+          `the Python test \`${name}\` reads the real data directory's user/; ` +
+          "the captures for the tests are copied to data/dev/eye/sessions/",
+      },
+    ];
+  }
+  if (reads.reads && !prefixed) {
+    return [
+      {
+        path: file,
+        line: reads.line,
         message:
           `the Python test \`${name}\` reads the data; rename it to ` +
           `test_fetched_${bare} or test_captured_${bare}`,
       },
     ];
   }
-  if (prefixed && !reads[0]) {
+  if (prefixed && !reads.reads) {
     return [
       {
         path: file,
@@ -40,9 +51,14 @@ export function pythonViolations(file: string, rest: string, source: string): re
   return [];
 }
 
-/** Python の中のデータのパス。`(読むか, 行)`。 */
-function pythonReads(source: string): readonly [boolean, number | undefined] {
+/** Python のソースがデータを読むか、本物の `user/` を読むかと、その行。`user/` を読むならその行、読まないなら最初にデータを読む行を返す。 */
+function pythonReads(source: string): {
+  readonly reads: boolean;
+  readonly user: boolean;
+  readonly line: number | undefined;
+} {
   const lines = source.split("\n");
+  let first: number | undefined;
   for (let index = 0; index < lines.length; index += 1) {
     const code = (lines[index] ?? "").split("#")[0] ?? "";
     const literal = code.includes('"data"') || code.includes("'data'");
@@ -53,10 +69,16 @@ function pythonReads(source: string): readonly [boolean, number | undefined] {
       code.includes("data/user/eye") ||
       (literal && part)
     ) {
-      return [true, index + 1];
+      first ??= index + 1;
+      if (
+        code.includes("data/user/") ||
+        (literal && ['"user"', "'user'"].some((text) => code.includes(text)))
+      ) {
+        return { reads: true, user: true, line: index + 1 };
+      }
     }
   }
-  return [false, undefined];
+  return { reads: first !== undefined, user: false, line: first };
 }
 
 /** 文字列リテラルの内側。接頭辞（`b`・`c`・`r`）・raw 文字列の `#`・引用符を落とす。 */

@@ -38,7 +38,7 @@ fn screen(
     opened: &common::OpenedRecords,
     cx: &gpui_kit::TestAppContext,
 ) -> cardsim_gui_records::RecordsScreen {
-    cx.update(|cx| opened.view.read(cx).screen())
+    cx.update(|cx| opened.view.read(cx).screen(cx))
 }
 
 /// 選んでいる記録。
@@ -59,7 +59,7 @@ fn a_click_selects_only_and_the_count_is_shown(cx: &mut gpui_kit::TestAppContext
         .expect("the count is labelled");
     assert_eq!(count, "記録 3件");
 
-    // 1回のクリックは選ぶだけ。頼みを預けると盤面検証が前に出るので、前にある画面が変わらないことを見る。
+    // 1回のクリックは選ぶだけ。頼みを預けると対局検証が前に出るので、前にある画面が変わらないことを見る。
     opened.click(cx, ids::row(0));
     assert_eq!(opened.front(cx), ScreenName::Records);
     let selected = cx.update(|cx| opened.view.read(cx).selected());
@@ -69,7 +69,7 @@ fn a_click_selects_only_and_the_count_is_shown(cx: &mut gpui_kit::TestAppContext
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Enter は選んだ記録を盤面検証で開く。
+/// Enter は選んだ記録を対局検証で開く。
 #[gpui_kit::test]
 fn enter_opens_the_selected_record_in_the_play_screen(cx: &mut gpui_kit::TestAppContext) {
     let (opened, root, ids) = opened(cx, "enter");
@@ -89,7 +89,7 @@ fn enter_opens_the_selected_record_in_the_play_screen(cx: &mut gpui_kit::TestApp
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// ダブルクリックは、その行を選んで盤面検証で開く。
+/// ダブルクリックは、その行を選んで対局検証で開く。
 #[gpui_kit::test]
 fn a_double_click_opens_the_record_under_the_pointer(cx: &mut gpui_kit::TestAppContext) {
     let (opened, root, ids) = opened(cx, "double-click");
@@ -241,7 +241,7 @@ fn a_record_that_does_not_open_stays_on_the_records_screen_with_the_reason(
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 盤面検証が新しい記録を開くと、前に開けなかった記録の帯は残らない。
+/// 対局検証が新しい記録を開くと、前に開けなかった記録の帯は残らない。
 #[gpui_kit::test]
 fn an_opened_record_clears_the_band_of_an_earlier_failure(cx: &mut gpui_kit::TestAppContext) {
     let cards = Arc::new(common::test_cards());
@@ -263,7 +263,7 @@ fn an_opened_record_clears_the_band_of_an_earlier_failure(cx: &mut gpui_kit::Tes
     drop(store);
     let opened = common::open_records(cx, cards.clone(), root.join("user").join("cardsim.db"));
 
-    // 盤面検証に、保存していない対局を置いてから戻る。
+    // 対局検証に、保存していない対局を置いてから戻る。
     let mut game = common::started(&cards, 11);
     let action = *game
         .session()
@@ -293,7 +293,7 @@ fn an_opened_record_clears_the_band_of_an_earlier_failure(cx: &mut gpui_kit::Tes
     opened.press(cx, "enter");
     assert!(opened.exists(cx, ids::RECORDS_BAND), "the band is shown");
 
-    // 次は開ける。盤面検証へ移り、帯は残らない。
+    // 次は開ける。対局検証へ移り、帯は残らない。
     opened.click(cx, ids::row(1));
     opened.press(cx, "enter");
     assert_eq!(

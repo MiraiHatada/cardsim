@@ -121,12 +121,26 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
 }
 
 /// ステータスバーの左に出す状態：手番か結果、状況、通知、相手・seed・手数・非公開情報。
+/// 相手（CPU）の席が無ければ「相手：…」は出さない。
 /// 読むだけのとき、相手のCPUの設定は記録の相手でないので、記録の両方のプレイヤーを出す。
 /// 記録のずれは別の行に出す。
-/// `opponent` は相手のCPUの名前。
+/// `opponent` は相手のCPUの呼び名（`Labels::agent_name`）。
 pub(super) fn status(ui: Ui, screen: &PlayScreen, opponent: &str) -> AnyElement {
     let palette = ui.palette;
     let labels = ui.labels;
+    let opponent_line = if screen.read_only {
+        Some(labels.record_players(&screen.players).into_any_element())
+    } else if screen.has_opponent {
+        let text = labels.opponent_agent(opponent);
+        Some(
+            labelled(ids::PLAY_OPPONENT, Role::Status, text.clone())
+                .child(text)
+                .test_support()
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
     h_flex()
         .size_full()
         .gap(px(16.))
@@ -165,11 +179,7 @@ pub(super) fn status(ui: Ui, screen: &PlayScreen, opponent: &str) -> AnyElement 
             },
         )
         .child(div().flex_1())
-        .child(if screen.read_only {
-            labels.record_players(&screen.players)
-        } else {
-            labels.opponent_agent(opponent)
-        })
+        .children(opponent_line)
         .when_some(screen.seed, |bar, seed| {
             let text = labels.seed_value(seed);
             bar.child(
@@ -178,22 +188,17 @@ pub(super) fn status(ui: Ui, screen: &PlayScreen, opponent: &str) -> AnyElement 
                     .test_support(),
             )
         })
-        .child(labels.step_number(screen.timeline.total.saturating_sub(1)))
+        .child(labels.step_number(screen.timeline.moves))
         .child(labels.hidden_state(screen.show_hidden))
         .into_any_element()
 }
-/// 手の位置（表示中の手 / 手数）。
+/// 手の位置（表示中の手 / 手数）。選択と、エクストラPPの有効化・解除を数えない。
 pub(super) fn position(ui: Ui, timeline: &TimelineView) -> impl IntoElement {
     div()
         .px(px(6.))
         .text_size(px(12.))
         .text_color(ui.palette.muted)
-        .child(ui.labels.position(timeline.current, last_step(timeline)))
-}
-
-/// 最後の手（0は開始時の盤面）。
-fn last_step(timeline: &TimelineView) -> usize {
-    timeline.total.saturating_sub(1)
+        .child(ui.labels.position(timeline.current_move, timeline.moves))
 }
 
 /// `|◀ ◀ ▶ ▶|` の4つ。ツールバーとログの欄の下で同じ働きをする。端の手では動けない向きをクリックできない。

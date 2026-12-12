@@ -1,6 +1,9 @@
 //! プレイヤーの決断。番号は行動をした時点の位置を指す（手札の並び、場の並び＝古さの順）。
 
+use alloc::boxed::Box;
+
 use crate::effect::MAX_MODES;
+use crate::random::RandomRequest;
 use crate::state::{MAX_BOARD, MAX_HAND, OPENING_HAND, Pick};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,10 +151,12 @@ impl Action {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionError {
     /// `Game::legal_actions` に存在しない行動。
     Illegal,
-    /// 与えた値が乱数の候補に無い・種類が違う・尽きた、または指し手の後に余った。
+    /// 与えた値が乱数の候補に無い・種類が違う、または指し手の後に余った。
     RandomValue,
+    /// 与えた値の列が尽きた所で乱数が引かれようとした。中の [`RandomRequest`] は、その最初の引きと候補。
+    NeedsValue(Box<RandomRequest>),
 }

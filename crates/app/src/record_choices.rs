@@ -98,7 +98,7 @@ pub fn record_choices(
     })
 }
 
-/// 「自分」と、一覧の記録のどれかの席に当たっているプレイヤー。
+/// 「自分」と、一覧の記録のどれかの席に当たっている名前のあるプレイヤー。
 fn player_choices(store: &UserStore, library: &RecordLibrary) -> Result<Vec<PlayerChoice>, String> {
     let bound: Vec<PlayerId> = library
         .records
@@ -108,13 +108,14 @@ fn player_choices(store: &UserStore, library: &RecordLibrary) -> Result<Vec<Play
                 .players
                 .iter()
                 .filter_map(|player| player.player_id)
-                .filter(|id| *id != PlayerId::SELF)
+                .filter(|id| *id != PlayerId::SELF && *id != PlayerId::UNKNOWN)
         })
         .collect();
     let mut named: Vec<PlayerChoice> = store
         .players()?
         .into_iter()
-        .filter(|player| player.id != PlayerId::SELF && bound.contains(&player.id))
+        .filter(|player| player.id != PlayerId::SELF && player.id != PlayerId::UNKNOWN)
+        .filter(|player| bound.contains(&player.id))
         .map(|player| PlayerChoice {
             id: player.id,
             name: player.name,

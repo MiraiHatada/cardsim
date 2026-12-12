@@ -19,7 +19,7 @@ use cardsim_eumenides::Agent;
 use cardsim_kamo::{Hash, Record, SeatClass, row_to_action, write_record};
 use cardsim_record::{
     AgentRecord, BodyLine, DeckRecord, PlayerRecord, Recorder, RecorderError, Replay, SeatInput,
-    Stop, actions, move_count, move_values, note, refresh_annotations, replay,
+    Stop, action_count, actions, move_count, move_values, note, refresh_annotations, replay,
 };
 use cardsim_store::{DeckVersionId, MatchKind, PlayerId, RecordId, UserStore};
 
@@ -178,7 +178,7 @@ impl From<RecorderError> for RecordError {
 pub struct Resume {
     /// 読み込み元のラベル。通知に使う。
     pub source: String,
-    /// 再開する盤面の手数。0は開始時の盤面。
+    /// 再開する盤面までに進める指し手の数（選択も数える）。0は開始時の盤面。
     pub step: usize,
     /// 人間が操作する席。`None` なら `step` の盤面で行動する席。
     pub humans: Option<[bool; 2]>,
@@ -214,7 +214,7 @@ pub struct Session {
 struct OriginRecord {
     /// 元の記録のハッシュ。
     record: Hash,
-    /// 元の記録と共有する手の数。
+    /// 元の記録と共有する指し手の数（選択も数える）。
     step: usize,
 }
 
@@ -256,6 +256,17 @@ impl Session {
 
     pub fn step(&self, index: usize) -> Option<&Step> {
         self.steps.get(index)
+    }
+
+    /// 履歴の `index` 番目の盤面の手数。選択と、エクストラPPの有効化・解除を数えない。
+    /// `index` が末尾より後なら、最後の盤面の手数。
+    pub fn move_number(&self, index: usize) -> usize {
+        self.steps
+            .iter()
+            .skip(1)
+            .take(index)
+            .filter(|step| step.action.is_some_and(cardsim_record::counts_as_move))
+            .count()
     }
 
     pub fn len(&self) -> usize {
@@ -399,7 +410,7 @@ impl Session {
             self.steps.truncate(self.current + 1);
             self.mulligan_swaps = [false; OPENING_HAND];
             if let Some(origin) = &mut self.origin {
-                // 元の記録と共有する手は、戻した所まで。
+                // 元の記録と共有する指し手は、戻した所まで。
                 origin.step = origin.step.min(self.current);
             }
         }
@@ -408,7 +419,9 @@ impl Session {
         self.needs_seed = false;
         self.version += 1;
         if !after_record {
-            self.notice = Some(Notice::Reseeded { step: self.current });
+            self.notice = Some(Notice::Reseeded {
+                step: self.move_number(self.current),
+            });
         }
         true
     }
@@ -573,7 +586,12 @@ impl Session {
         self.setup = Some(setup_from_record(record));
         self.origin = None;
         self.notice = Some(Notice::RecordOpened {
-            problem: record_problem(&replayed, record, move_count(record), ProblemKind::Noticed),
+            problem: record_problem(
+                &replayed,
+                record,
+                action_count(record),
+                ProblemKind::Noticed,
+            ),
             annotations: annotation_mismatches(cards, record),
             source: source.to_string(),
         });
@@ -586,7 +604,7 @@ impl Session {
         self.open(cards, &record, &path.display().to_string())
     }
 
-    /// 記録の `resume.step` 手目の盤面から再開する。
+    /// 記録の指し手を `resume.step` 個進めた盤面から再開する。
     ///
     /// `resume.humans` で指定した席を人間が操作し、そのほかの席は `resume.agent` に任せる。
     /// `humans` が `None` なら `step` の盤面で行動する席を人間が操作する。
@@ -649,15 +667,15 @@ impl Session {
         if let Some(untrusted) = record_problem(replayed, record, step, ProblemKind::Untrusted) {
             return Err(match untrusted {
                 RecordProblem::StartDiffers => format!(
-                    "the board at step {step} cannot be trusted (the start of the replay differs from the record)"
+                    "the board after action {step} cannot be trusted (the start of the replay differs from the record)"
                 ),
                 RecordProblem::ValueDiffers { step: stopped, .. }
                 | RecordProblem::Illegal { step: stopped, .. } => format!(
-                    "the board at step {step} cannot be trusted (the replay stops at step {stopped})"
+                    "the board after action {step} cannot be trusted (the replay stops at move {stopped})"
                 ),
                 RecordProblem::CardDiffers { step: drifted }
                 | RecordProblem::HashDiffers { step: drifted } => format!(
-                    "the board at step {step} cannot be trusted (the replay drifts from step {drifted})"
+                    "the board after action {step} cannot be trusted (the replay drifts from move {drifted})"
                 ),
                 RecordProblem::MarkDiffers { .. } | RecordProblem::ResultDiffers => {
                     unreachable!("the trust analysis ignores the mark and the result")
@@ -718,7 +736,7 @@ impl Session {
             step,
         });
         self.notice = Some(Notice::RecordResumed {
-            step,
+            step: shown_step(record, step),
             problem,
             annotations: annotation_mismatches(cards, record),
             source: source.clone(),
@@ -726,8 +744,8 @@ impl Session {
         Ok(())
     }
 
-    /// 記録の `step` 手目の盤面から再開する。
-    /// `step` が `None` なら、値か合法手の食い違いで止まった記録はその止まった手、それ以外は最後の手にする。
+    /// 記録の指し手を `step` 個進めた盤面から再開する。
+    /// `step` が `None` なら、値か合法手の食い違いで止まった記録は止まった指し手の直前の盤面、それ以外は最後の盤面にする。
     /// 止まった盤面から分岐で続けられるようにするため。
     pub fn resume_record(
         &mut self,
@@ -745,7 +763,7 @@ impl Session {
             let replayed = replay(cards.db(), record).map_err(|error| error.to_string())?;
             let step = replayed
                 .stop()
-                .map_or_else(|| move_count(record), |(step, _)| step);
+                .map_or_else(|| action_count(record), |(step, _)| step);
             let resume = Resume {
                 source: source.to_string(),
                 step,
@@ -766,8 +784,8 @@ impl Session {
         )
     }
 
-    /// 記録のファイルの `step` 手目の盤面から再開する。
-    /// `step` が `None` なら、値か合法手の食い違いで止まった記録はその止まった手、それ以外は最後の手にする。
+    /// 記録のファイルの指し手を `step` 個進めた盤面から再開する。
+    /// `step` が `None` なら、値か合法手の食い違いで止まった記録は止まった指し手の直前の盤面、それ以外は最後の盤面にする。
     /// 止まった盤面から分岐で続けられるようにするため。
     pub fn resume_file(
         &mut self,
@@ -838,8 +856,8 @@ impl Session {
             cards.game_format(),
         )?;
         if let Some(origin) = &self.origin {
-            // 親の記録と共有する手のうち、有効化と解除の対で落とした分を引く。
-            // 親の末尾の手が有効化だったとき、解除と対にして落とすと共有する手も1つ減る。
+            // 親の記録と共有する指し手のうち、有効化と解除の対で落とした分を引く。
+            // 親の末尾の指し手が有効化だったとき、解除と対にして落とすと共有する指し手も1つ減る。
             let shared = origin.step.min(self.steps.len() - 1);
             let folded = (1..=shared).filter(|&index| dropped[index]).count();
             let step = shared - folded;
@@ -879,7 +897,7 @@ impl Session {
             db.contains(id).then(|| db.get(id).name.as_str())
         });
         // 作った記録が履歴の盤面を作り直せることを確かめる。
-        // 有効化と解除は記録に無いので、比べる盤面は記録に残した手の数で数える。
+        // 有効化と解除は記録に無いので、比べる盤面は記録に残した指し手の数で数える。
         let replayed = replay(db, &record).map_err(|_| RecordError::StepMismatch { step: 0 })?;
         let mut recorded = 0;
         for (index, step) in self.steps.iter().enumerate() {
@@ -1187,21 +1205,21 @@ fn annotation_mismatches(cards: &Cards, record: &Record) -> usize {
 enum ProblemKind {
     /// 開いた・再開したときの知らせ。止まった理由、カード、ハッシュ、印、結果の順。
     Noticed,
-    /// `up_to` 手目の盤面を信用できない理由。印と結果は盤面を変えないので見ない。
+    /// 指し手を `up_to` 個進めた盤面を信用できない理由。印と結果は盤面を変えないので参照しない。
     Untrusted,
 }
 
-/// 再生結果と記録の不一致。`up_to` 手目の盤面までのものを返す。
+/// 再生結果と記録の不一致。指し手を `up_to` 個進めた盤面までのものを返す。
 ///
 /// [`ProblemKind::Noticed`] は、止まった理由、カード、ハッシュ、印、結果の順に探し、最初の不一致を返す。
-/// 止まった手が `up_to` の次の手でも返す（その盤面から先を読めないため）。
-/// 全体を見るときは `up_to` に [`move_count`] を渡す。
-/// 結果の食い違いは `up_to` が最後の手のときだけ返す。
+/// 止まった指し手が `up_to` 個の直後の指し手でも返す（その盤面から先を読めないため）。
+/// 全体を見るときは `up_to` に [`action_count`] を渡す。
+/// 結果の食い違いは `up_to` が指し手の総数のときだけ返す。
 ///
-/// [`ProblemKind::Untrusted`] は、`up_to` 手目の盤面を信用できない理由だけを返す。
-/// 止まった手が `up_to` の次の手なら、その盤面は信用できる。
-/// 止まった手が `up_to` より後でも、`up_to` より前にカードかハッシュの食い違いがあれば返す。
-/// 再生は止まった手より後を読まないので、食い違いが止まった手より後になることは無い。
+/// [`ProblemKind::Untrusted`] は、指し手を `up_to` 個進めた盤面を信用できない理由だけを返す。
+/// 止まった指し手が `up_to` 個の直後の指し手なら、その盤面は信用できる。
+/// 止まった指し手がさらに後でも、`up_to` 個の中にカードかハッシュの食い違いがあれば返す。
+/// 再生は止まった指し手より後を読まないので、食い違いが止まった指し手より後になることは無い。
 fn record_problem(
     replayed: &Replay,
     record: &Record,
@@ -1211,10 +1229,13 @@ fn record_problem(
     if !replayed.initial_hash_matches {
         return Some(RecordProblem::StartDiffers);
     }
+    // `up_to` は指し手の数、再生の食い違いの添え字は指し手の番号（0から）。表示する手数は選択と有効化・解除を数えない。
+    let total = action_count(record);
     let steps = move_count(record);
+    let shown = |index: usize| cardsim_record::move_number(record, index);
     if matches!(kind, ProblemKind::Untrusted) {
         if let Some((index, stop)) = replayed.stop().filter(|(index, _)| *index < up_to) {
-            let step = index + 1;
+            let step = shown(index);
             return Some(match stop {
                 Stop::Value => RecordProblem::ValueDiffers { step, steps },
                 Stop::Illegal => RecordProblem::Illegal { step, steps },
@@ -1226,31 +1247,39 @@ fn record_problem(
             .filter(|&index| index < up_to)
             .min()?;
         return Some(if replayed.first_card_mismatch == Some(drift) {
-            RecordProblem::CardDiffers { step: drift + 1 }
+            RecordProblem::CardDiffers { step: shown(drift) }
         } else {
-            RecordProblem::HashDiffers { step: drift + 1 }
+            RecordProblem::HashDiffers { step: shown(drift) }
         });
     }
     if let Some((index, stop)) = replayed.stop().filter(|(index, _)| *index <= up_to) {
-        let step = index + 1;
+        let step = shown(index);
         return Some(match stop {
             Stop::Value => RecordProblem::ValueDiffers { step, steps },
             Stop::Illegal => RecordProblem::Illegal { step, steps },
         });
     }
     if let Some(index) = replayed.first_card_mismatch.filter(|&index| index < up_to) {
-        return Some(RecordProblem::CardDiffers { step: index + 1 });
+        return Some(RecordProblem::CardDiffers { step: shown(index) });
     }
     if let Some(index) = replayed.first_hash_mismatch.filter(|&index| index < up_to) {
-        return Some(RecordProblem::HashDiffers { step: index + 1 });
+        return Some(RecordProblem::HashDiffers { step: shown(index) });
     }
     if let Some(index) = replayed.first_mark_mismatch.filter(|&index| index < up_to) {
-        return Some(RecordProblem::MarkDiffers { step: index + 1 });
+        return Some(RecordProblem::MarkDiffers { step: shown(index) });
     }
-    if up_to == steps && !replayed.result_matches {
+    if up_to == total && !replayed.result_matches {
         return Some(RecordProblem::ResultDiffers);
     }
     None
+}
+
+/// 指し手を `actions` 個再生した盤面の手数。選択と、エクストラPPの有効化・解除を数えない。
+fn shown_step(record: &Record, actions: usize) -> usize {
+    match actions {
+        0 => 0,
+        actions => cardsim_record::move_number(record, actions - 1),
+    }
 }
 
 /// 有効化の印だけを除いた盤面が同じか。有効化と解除の間の盤面は、その印だけが違う。

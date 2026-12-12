@@ -20,6 +20,7 @@ import { compareCodePoints } from "../../lib/order.ts";
 import { type ProcessResult, runProcess } from "../../lib/process.ts";
 import { type Lexeme, lex } from "../../lib/rust-lex.ts";
 import { linesOf } from "../../lib/text.ts";
+import { parseDevItems } from "./items.ts";
 
 /** コメントだけの変更なら何も選ばない設定ファイル。`[env]` の値が全パッケージのテストと `ward` に効くので、それ以外の変更は全項目を回す。 */
 const CARGO_CONFIG = ".cargo/config.toml";
@@ -578,7 +579,7 @@ const RAW = "cardsim-raw";
 /** crate の依存の図（リポジトリのルートから）。 */
 export const CRATE_GRAPH_PATH = "docs/crate-graph.md";
 
-/** パッケージの外の場所。パスの先頭で見分け、最初に当たった場所を使う。 */
+/** パッケージの外の場所。パスの先頭で見分け、当たった場所すべてを使う（入れ子になった場所も両方を使う）。 */
 export interface Place {
   readonly prefix: string;
   readonly items: readonly string[];
@@ -710,6 +711,11 @@ export const KNOWN_ITEMS: readonly string[] = [
  * * `nothing`：値は場所の前置き。何も選ばない。
  * * `test-packages`：値は「前置き（空白）パッケージの並び（`,` 区切り）」。その場所のファイルを読むテストのパッケージを選ぶ。
  * * `items`：値は「前置き（空白）検査の項目の並び（`,` 区切り）」。その場所のファイルの影響を受ける `check` の項目だけを選ぶ。
+ *
+ * `items` には組み込みの項目の名前に加えて、同じ `.devrepo` の `[items]` の項目の名前を書ける。
+ *
+ * この節の場所どうしは入れ子になってよい（`vase/` と `vase/eye/labels/`）。そのファイルは、当たった場所すべてを選ぶ。
+ * コードが持つ場所（[`PLACES`]）と重なる前置きは誤り。
  */
 export async function loadCheckPlaces(root: string): Promise<readonly Place[]> {
   const repo = await readDevRepo(root);
@@ -720,6 +726,9 @@ export async function loadCheckPlaces(root: string): Promise<readonly Place[]> {
   if (entries === undefined) {
     throw new Error(`${DEVELOPMENT_MARK}: the section [check] is missing`);
   }
+  const devItemNames = parseDevItems(repo.sections.get("items") ?? [], KNOWN_ITEMS).map(
+    (item) => item.name,
+  );
   const places: Place[] = [];
   for (const entry of entries) {
     if (entry.kind === "nothing") {
@@ -764,7 +773,9 @@ export async function loadCheckPlaces(root: string): Promise<readonly Place[]> {
           `${DEVELOPMENT_MARK}:${entry.line}: write a place and its check items separated by a space`,
         );
       }
-      const unknown = items.find((item) => !KNOWN_ITEMS.includes(item));
+      const unknown = items.find(
+        (item) => !KNOWN_ITEMS.includes(item) && !devItemNames.includes(item),
+      );
       if (unknown !== undefined) {
         throw new Error(
           `${DEVELOPMENT_MARK}:${entry.line}: unknown check item in [check]: ${unknown}`,
@@ -784,16 +795,26 @@ export async function loadCheckPlaces(root: string): Promise<readonly Place[]> {
         );
       }
     }
-    for (let earlier = 0; earlier < index; earlier += 1) {
-      const other = places[earlier]?.prefix ?? "";
-      if (prefixesOverlap(prefix, other)) {
-        throw new Error(
-          `${DEVELOPMENT_MARK}:${entries[index]?.line ?? 0}: the place ${prefix} overlaps the place ${other}`,
-        );
-      }
-    }
   }
   return places;
+}
+
+/**
+ * `--changed` が使う場所の全部。コードが持つ場所に、`.devrepo` の `[check]` の場所を続ける。
+ * `.devrepo` が変わったら `[items]` の項目もすべて選ぶ。足した項目や直したコマンドを、一度も回さずに取り込まないため。
+ */
+export async function loadPlaces(root: string): Promise<readonly Place[]> {
+  const repo = await readDevRepo(root);
+  const devItemNames =
+    repo.shape === "public"
+      ? []
+      : parseDevItems(repo.sections.get("items") ?? [], KNOWN_ITEMS).map((item) => item.name);
+  const code = PLACES.map((entry) =>
+    entry.prefix === DEVELOPMENT_MARK
+      ? { ...entry, items: [...entry.items, ...devItemNames] }
+      : entry,
+  );
+  return [...code, ...(await loadCheckPlaces(root))];
 }
 
 /** 2つの前置きのどちらかが他方で始まるか。 */
@@ -864,22 +885,25 @@ export function plan(
       };
     }
     const rust = extension === "rs";
-    const found = places.find((candidate) => file.startsWith(candidate.prefix));
-    if (found !== undefined) {
+    // 前置きが入れ子になった場所（`vase/` と `vase/eye/labels/`）は、どちらも選ぶ。
+    const found = places.filter((candidate) => file.startsWith(candidate.prefix));
+    if (found.length > 0) {
       if (rust && commentFiles.has(file)) {
         items.add("fmt");
         items.add("clippy");
         comments.add(file);
         continue;
       }
-      for (const item of found.items) {
-        items.add(item);
-      }
-      for (const packageName of found.packages) {
-        packages.add(packageName);
-      }
-      for (const program of found.programs) {
-        programs.set(`${program.package}\u0000${program.target}`, program);
+      for (const matched of found) {
+        for (const item of matched.items) {
+          items.add(item);
+        }
+        for (const packageName of matched.packages) {
+          packages.add(packageName);
+        }
+        for (const program of matched.programs) {
+          programs.set(`${program.package}\u0000${program.target}`, program);
+        }
       }
     } else if (extension === "md" && !file.includes("/")) {
       // ルートの文書は `refs` だけ。

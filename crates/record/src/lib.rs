@@ -38,12 +38,44 @@ pub fn actions(record: &Record) -> Vec<Action> {
     record.body.iter().filter_map(row_to_action).collect()
 }
 
-/// `record` の指し手の数。再生と同じく、`Action` にできる行だけを数える（[`actions`] の長さ）。
-pub fn move_count(record: &Record) -> usize {
+/// `record` の指し手の数（選択も数える）。最後まで再生できたときの盤面の数は、これに1を足したもの。
+pub fn action_count(record: &Record) -> usize {
     record
         .body
         .iter()
         .filter(|line| row_to_action(line).is_some())
+        .count()
+}
+
+/// その行動を手として数えるか。
+///
+/// 選択とエクストラPPの有効化は、手に付随する操作なので数えない。
+/// 解除は `Action` ではないので、呼ぶ側は行動の無い盤面を数えない。
+pub fn counts_as_move(action: Action) -> bool {
+    !matches!(action, Action::Choose(_) | Action::ArmExtraPp)
+}
+
+/// `record` の手数。プレイとそれに続く選択を1手と数えるので、選択（[`Action::Choose`]）は数えない。
+/// エクストラPPの有効化も数えない（[`counts_as_move`]）。
+pub fn move_count(record: &Record) -> usize {
+    record
+        .body
+        .iter()
+        .filter_map(row_to_action)
+        .filter(|action| counts_as_move(*action))
+        .count()
+}
+
+/// `record` の `action_index` 番目の指し手（0から）を再生し終えた盤面の手数。
+/// 選択と有効化は直前の手に含めるので、それらを再生した盤面の手数は直前の手の盤面と同じ。
+/// `action_index` が末尾より後なら [`move_count`] と同じ。
+pub fn move_number(record: &Record, action_index: usize) -> usize {
+    record
+        .body
+        .iter()
+        .filter_map(row_to_action)
+        .take(action_index.saturating_add(1))
+        .filter(|action| counts_as_move(*action))
         .count()
 }
 

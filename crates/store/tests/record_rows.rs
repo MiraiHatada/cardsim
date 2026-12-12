@@ -214,7 +214,7 @@ fn a_record_round_trips_with_its_search_columns() {
     clean(&path);
 }
 
-/// `from` の行を持つ記録は、分岐元のハッシュと手数を検索の欄に書く。
+/// `from` の行を持つ記録は、分岐元のハッシュと指し手の数を検索の欄に書く。
 #[test]
 fn a_branch_records_where_it_came_from() {
     let path = temp_store("record-from");

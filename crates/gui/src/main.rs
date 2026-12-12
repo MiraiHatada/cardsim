@@ -10,14 +10,15 @@
 //!             [--human first|second|both] [--agent greedy|random]
 //! cardsim-gui --rehash-record <record.kamo>
 //! 共通：      [--data <cards.json>] [--images <dir>] [--cache <dir>] [--theme light|dark] [--lang ja|en]
-//!             [--no-focus] [--control [PORT]]
+//!             [--settings <PATH>] [--no-focus] [--control [PORT]]
 //! ```
 //!
 //! - 引数が無ければ、記録の画面を前に出して起動する。
 //! - `--open <record>`：記録を読むだけの対局を開く。誰も手を進めない。DBには入れない。
 //! - `--open-record <id>`：利用者のDB（`user/cardsim.db`）の記録をIDで開く。誰も手を進めない。題名は記録の名前、無ければ「記録 #<id>」。
-//! - `--step N`：最初に表示する盤面の手数（0は開始時の盤面）。
-//!   `--open` の既定は0、`--play --from` の既定は、値か合法手で再生が止まった記録ならその止まった手、それ以外は最後の手。
+//! - `--step N`：最初に表示する盤面の位置。記録の指し手の数で数え、選択も1つと数える（0は開始時の盤面）。
+//!   画面に出す「N手目」は選択とエクストラPPの有効化・解除を数えないので、`--step` の数と一致しないことがある。
+//!   `--open` の既定は0、`--play --from` の既定は、値か合法手で再生が止まった記録なら止まった指し手の直前の盤面、それ以外は最後の盤面。
 //! - `--hidden`：手札をすべて表にする（記録の隠れた情報を見るため）。
 //! - `--play --from <record>`：記録の続きを、時刻から作った新しい乱数で指す。DBには入れない。
 //! - `--play --from-record <id>`：DBの記録の続きを、時刻から作った新しい乱数で指す。
@@ -26,7 +27,7 @@
 //! - `--from <record>`：`--play` と組で、記録の途中から対局を続ける。`--human` を書かなければ指定した盤面で行動する席を人間が操作する。
 //!   明示した場合はその指定に従う。
 //! - `--data-root`：利用者のデータディレクトリのルート（`fetched/`・`cache/`・`user/`）。
-//!   既定は環境変数 `CARDSIM_DATA_ROOT`、設定のファイルの `data_root=`、`%LOCALAPPDATA%\cardsim` の順。
+//!   既定は環境変数 `CARDSIM_DATA_ROOT`、設定のファイルの `data_root`、`%LOCALAPPDATA%\cardsim` の順。
 //! - `--data` / `--images` / `--cache`：カードデータ・絵・目録の `.bin` のディレクトリを、ルートの下とは別に指す。
 //!   既定は `<root>/fetched/cards.json`・`<root>/fetched/images`・`<root>/cache`。目録は無いか古ければ、起動のときに `cards.json` から作り直す。
 //! - `--import-deck <file.damo>`：デッキを検査して利用者のDB（`user/cardsim.db`）に入れ、デッキのIDを1行で出して終了する。
@@ -34,6 +35,8 @@
 //!   ごみ箱の外に同じハッシュの記録があれば、入れずに `record <id> is already imported` を出して終了する。
 //! - `--rehash-record <record.kamo>`：記録を流し直して `opening`・`end`・`result` の `hash` を書き直し、変わった・足した・変わらなかった区切りの数を1行で出して終了する。
 //! - `--theme` / `--lang`：この起動のテーマと言語。保存した設定より優先し、保存しない。
+//! - `--settings <PATH>`：読むのも書くのもこの設定のファイル。
+//!   既定は `%APPDATA%\cardsim\settings.toml`。`--control` で起こしたときは、`--settings` が無ければ設定のファイルを読まず、書かない。
 //! - `--no-focus`：ウィンドウを開くときにキーボードのフォーカスを取らない。
 //! - `--control [PORT]`（`--features control` のときだけ。無いビルドでは起動を止める）：`gui-ctl` がウィンドウを操作するポートを開く（127.0.0.1、既定は7351、`0` は空きポート）。
 //!   開いたポートを標準出力に書く。ウィンドウは見えない状態で開く。見るには `gui-ctl window activate`。
@@ -81,6 +84,8 @@ struct Args {
     theme: Option<Theme>,
     /// この起動の言語。保存した設定より優先する。
     lang: Option<Locale>,
+    /// この起動が読み書きする設定のファイル。
+    settings: Option<PathBuf>,
 }
 
 /// 開く記録の場所。外から受け取ったファイルか、利用者のDBのID。
@@ -180,7 +185,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "dir",
-        help = "Root of the user's data (fetched/, cache/ and user/); default: CARDSIM_DATA_ROOT, the data_root= line of the settings, then %LOCALAPPDATA%\\cardsim"
+        help = "Root of the user's data (fetched/, cache/ and user/); default: CARDSIM_DATA_ROOT, the data_root of the settings, then %LOCALAPPDATA%\\cardsim"
     )]
     data_root: Option<PathBuf>,
     #[arg(
@@ -223,6 +228,12 @@ struct Cli {
     theme: Option<Theme>,
     #[arg(long, value_name = "LANG", value_parser = parse_lang, help = "Language for this launch: ja or en (not saved)")]
     lang: Option<Locale>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Settings file to read and save (default: %APPDATA%\\cardsim\\settings.toml; with --control, none unless this is given)"
+    )]
+    settings: Option<PathBuf>,
     #[arg(long, help = "Do not take the keyboard focus when the window opens")]
     no_focus: bool,
     #[arg(
@@ -296,6 +307,7 @@ fn parse_args() -> Args {
         control: cli.control,
         theme: cli.theme,
         lang: cli.lang,
+        settings: cli.settings,
     }
 }
 
@@ -359,10 +371,23 @@ fn with_overrides(mut settings: Settings, theme: Option<Theme>, lang: Option<Loc
     settings
 }
 
+/// この起動が読み書きする設定のファイル。
+///
+/// `--settings` があればそのファイル。
+/// `--control` で起こしたときは、`--settings` が無ければユーザーの設定を読まず、書かない（`None`）。
+/// そうでなければ `%APPDATA%\cardsim\settings.toml`（`APPDATA` が無ければ `None`）。
+fn settings_path(control: Option<u16>, settings: Option<PathBuf>) -> Option<PathBuf> {
+    match settings {
+        Some(path) => Some(path),
+        None if control.is_some() => None,
+        None => Settings::path(),
+    }
+}
+
 fn main() {
     let args = parse_args();
     // 保存した設定に、起動の引数を重ねる。引数の値は保存しない。
-    let settings_path = Settings::path();
+    let settings_path = settings_path(args.control, args.settings.clone());
     let (saved, warnings) = settings_path
         .as_deref()
         .map_or_else(|| (Settings::default(), Vec::new()), Settings::load);
@@ -591,7 +616,7 @@ fn main() {
             cardsim_gui_frame::control::use_window_prompts(cx);
         }
         let shared = Shared::new(latest, user_db, Some(images), settings, cx);
-        // 作った画面はここに足す。盤面検証は、対局の無い状態（開始画面）でも登録する。
+        // 作った画面はここに足す。対局検証は、対局の無い状態（開始画面）でも登録する。
         let screens = vec![
             ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
             ScreenEntry::new(RecordsView::new),
@@ -638,11 +663,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cardsim-main-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temporary directory");
-        let path = dir.join("settings.txt");
+        let path = dir.join("settings.toml");
         Settings {
             theme: Theme::Dark,
             lang: Locale::Ja,
-            data_root: None,
+            ..Settings::default()
         }
         .save(&path)
         .expect("the settings are written");
@@ -664,6 +689,26 @@ mod tests {
             super::DEFAULT_CONTROL_PORT_TEXT.parse::<u16>(),
             Ok(cardsim_gui_frame::DEFAULT_CONTROL_PORT)
         );
+    }
+
+    /// 試しの窓は、`--settings` が無ければユーザーの設定を読まず、書かない。
+    #[test]
+    fn the_control_window_without_settings_leaves_the_users_settings_alone() {
+        assert_eq!(settings_path(Some(7351), None), None);
+    }
+
+    /// `--settings` は、読むのも書くのもそのファイル。
+    #[test]
+    fn a_named_settings_file_is_used_for_reading_and_writing() {
+        let path = PathBuf::from("out").join("scratch").join("settings.toml");
+        assert_eq!(settings_path(None, Some(path.clone())), Some(path.clone()));
+        assert_eq!(settings_path(Some(7351), Some(path.clone())), Some(path));
+    }
+
+    /// `--control` の無い起動は `%APPDATA%` の設定のファイルを使う。
+    #[test]
+    fn a_plain_launch_uses_the_users_settings_file() {
+        assert_eq!(settings_path(None, None), Settings::path());
     }
 
     /// 自作のカードの `Cards` で2手進めた記録。

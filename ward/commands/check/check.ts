@@ -1,7 +1,8 @@
 // `pnpm ward check` と `pnpm ward fullcheck`：チェックアウトのすべての検査をまとめて走らせる。
 //
 // 項目（表の Item 列と、`--only` / `--skip` が取る名前）は `items.ts` が持つ。
-// 扱うのはルートのワークスペースだけで、どの項目も公開版の中でそのまま動く。
+// 開発のリポジトリでは `.devrepo` の `[items]` の項目を組み込みの項目の後ろに足す。
+// 組み込みの項目はルートのワークスペースを扱い、公開版でもそのまま動く。`[items]` の項目は公開版に入らない開発の道具を回す。
 //
 // `--changed [<基点>]` は、基点（既定は `main`）との分岐点からの差分に関係する項目だけを回す。回さない項目は飛ばしたものとして表に並ぶ。
 // `--quick` は `fmt`・`clippy`・`clippy-gui` を飛ばす。`--changed` でルールを実装するディレクトリが変わったときは、`check` でも重いテストを流す。
@@ -29,17 +30,23 @@ import { UsageError } from "../../lib/usage.ts";
 import {
   type Plan,
   type Program,
-  PLACES,
   branchPoint,
   changedFiles,
   commentOnlyFiles,
   defaultBase,
   Graph,
-  loadCheckPlaces,
+  loadPlaces,
   plan,
   touchesRules,
 } from "./changed.ts";
-import { type CheckKind, type Item, type WardTask, checkItems } from "./items.ts";
+import {
+  type CheckKind,
+  type Item,
+  type WardTask,
+  checkItems,
+  loadDevItems,
+  withDevItems,
+} from "./items.ts";
 import { type Row, formatSeconds, tableLines } from "./table.ts";
 import { type Flaky, failedListRange, failureSections, slowestListStart } from "./libtest.ts";
 import { type Heavy, buildTests, mergeHeavy, runTests } from "./runner.ts";
@@ -426,7 +433,7 @@ async function changePlan(
   const files = await changedFiles(root, base);
   const commentOnly = await commentOnlyFiles(root, base);
   const graph = await Graph.load(root);
-  const places = [...PLACES, ...(await loadCheckPlaces(root))];
+  const places = await loadPlaces(root);
   const planValue = plan(files, commentOnly, graph, places);
   return {
     heavy: mergeHeavy(heavy, heavyScope(planValue, files, graph)),
@@ -466,7 +473,14 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     // `ja-style` の基点は `--changed` と同じ分岐点。`--changed` を付けなくても、分岐点からの差分を見る。
     const jaBase =
       changed === undefined ? await defaultBase(root) : await branchPoint(root, changed);
-    const items = checkItems(jaBase);
+    const builtinItems = checkItems(jaBase);
+    const items = withDevItems(
+      builtinItems,
+      await loadDevItems(
+        root,
+        builtinItems.map((item) => item.name),
+      ),
+    );
     const names = items.map((item) => item.name);
     const unknown = unknownItemMessage(names, only, skip);
     if (unknown !== undefined) {
@@ -621,7 +635,7 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
             what = command.join(" ");
           }
           const full = withJobs(command, item.build !== "skip", jobs);
-          result = await runCommand(full[0] ?? "", full.slice(1), root);
+          result = await runItemCommand(full, root);
           break;
         }
         default: {
@@ -738,6 +752,25 @@ export function skipReasonOf(
     return item.skipReason;
   }
   return undefined;
+}
+
+/**
+ * コマンドの項目を走らせる。先頭が `pnpm` なら、`pnpm ward check` を起こした pnpm を使う。
+ * Node はシェルを通さずに Windows の `pnpm.cmd` を起こせないため。
+ */
+async function runItemCommand(command: readonly string[], root: string): Promise<RunResult> {
+  const program = command[0] ?? "";
+  const args = command.slice(1);
+  if (program !== "pnpm") {
+    return await runCommand(program, args, root);
+  }
+  let pnpm: PnpmCommand;
+  try {
+    pnpm = await currentPnpm();
+  } catch (error) {
+    return { code: 1, log: Buffer.from(`${describeError(error)}\n`) };
+  }
+  return await runCommand(pnpm.program, [...pnpm.prefix, ...args], root);
 }
 
 /** コマンド1つを走らせ、終了コードとログ（標準出力と標準エラー）を返す。 */

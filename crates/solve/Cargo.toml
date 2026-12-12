@@ -1,0 +1,15 @@
+[package]
+name = "cardsim-solve"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-core = { path = "../core" }
+
+[dev-dependencies]
+cardsim-cards = { path = "../cards" }
+
+[lints]
+workspace = true

@@ -11,6 +11,7 @@ mod options;
 mod run;
 
 pub mod fuzz;
+pub mod positions;
 
 pub use card_data::card_db;
 pub use cardsim_arena::AgentKind;

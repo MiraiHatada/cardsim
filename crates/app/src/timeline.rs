@@ -23,10 +23,15 @@ pub enum TimelineEntry {
     Mulligan,
     /// 席ごとのターン番号とプレイヤーの見出し。
     Turn { turn: u32, seat: Seat },
-    /// 表示上の添え字と行動の説明文。
-    Step { index: usize, description: String },
-    /// 消費が確定したエクストラPPの有効化。
-    /// 行動ではないので手の番号を持たない [rule:extra-pp.arm-hidden]。
+    /// 行動の行。
+    /// `index` は表示の行の添え字（選択も1行）。
+    /// `number` は利用者に見せる手の番号。選択の行は直前の手の番号を持ち、エクストラPPの有効化・解除の行は持たない。
+    Step {
+        index: usize,
+        number: Option<usize>,
+        description: String,
+    },
+    /// 消費が確定した、隠していたエクストラPPの有効化。手ではないので手の番号を持たない [rule:extra-pp.arm-hidden]。
     ExtraPpArmed { description: String },
     /// 手の途中の経過。`step` は表示上の手の添え字、`index` は見える経過の中の添え字。
     Moment {
@@ -43,8 +48,12 @@ pub struct TimelineView {
     pub entries: Vec<TimelineEntry>,
     /// 表示中の手の表示上の添え字。0は開始時の盤面。
     pub current: usize,
-    /// 表示する手の数（開始時の盤面を含む）。
+    /// 表示の行の数（開始時の盤面を含む）。選択も1行と数える。
     pub total: usize,
+    /// 手数（選択と、エクストラPPの有効化・解除を数えない）。開始時の盤面を含まない。
+    pub moves: usize,
+    /// 表示中の盤面の手数。開始時の盤面は0。
+    pub current_move: usize,
     /// 表示位置の手に記録された探索結果。
     pub thought: Option<ThoughtView>,
     /// 表示上の手の添え字から、履歴の手の添え字への対応。
@@ -76,16 +85,21 @@ pub struct ThoughtCandidateView {
 
 impl TimelineView {
     /// 表示上の手の添え字と履歴の手の添え字が同じ並びのビューを作る。隠した手が無いときとテスト用。
+    /// `moves` は選択と有効化・解除を数えない手数、`current_move` は表示中の手数。
     pub fn from_entries(
         entries: Vec<TimelineEntry>,
         current: usize,
         total: usize,
+        moves: usize,
+        current_move: usize,
         thought: Option<ThoughtView>,
     ) -> Self {
         Self {
             entries,
             current,
             total,
+            moves,
+            current_move,
             thought,
             session_steps: (0..total).collect(),
             session_current: current,
@@ -141,8 +155,14 @@ impl TimelineView {
         let mut entries = Vec::with_capacity(steps.len());
         let mut session_steps = Vec::with_capacity(steps.len());
         let mut current = 0;
+        let mut current_move = 0;
+        // 選択とエクストラPPの有効化・解除は、手に付随する操作なので手数に入れない。
+        let mut moves = 0;
         let mut last_group: Option<Group> = None;
         for (index, step) in steps.iter().enumerate() {
+            if step.action.is_some_and(cardsim_record::counts_as_move) {
+                moves += 1;
+            }
             let before = if index == 0 {
                 &steps[0].game
             } else {
@@ -191,14 +211,22 @@ impl TimelineView {
             } else {
                 labels.disarm().to_string()
             };
+            // エクストラPPの有効化と解除は手ではないので、手の番号を付けない。
+            let number = match step.action {
+                Some(Action::ArmExtraPp) => None,
+                None if index > 0 => None,
+                _ => Some(moves),
+            };
             entries.push(TimelineEntry::Step {
                 index: display,
+                number,
                 description,
             });
             session_steps.push(index);
             // 表示中の手が隠れていれば、その直前の見える手を表示する。
             if index <= raw_current {
                 current = display;
+                current_move = moves;
             }
             // その手の中の経過を、起きた順に行動の下へ出す。
             // 見る側が知らない経過は出さず、添え字も出した経過だけで数える（隠した経過の数を添え字から読ませない）。
@@ -265,6 +293,8 @@ impl TimelineView {
             entries,
             current,
             total,
+            moves,
+            current_move,
             thought,
             session_steps,
             session_current: raw_current,

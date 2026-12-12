@@ -86,13 +86,13 @@ fn a_folded_arm_at_the_branch_point_lowers_the_origin_step() {
     let Some(mut parent_session) = (0..40u64).find_map(armed_position) else {
         panic!("no position where the second player may arm the extra PP");
     };
-    // 親の記録の最後の手を有効化にする。
+    // 親の記録の最後の指し手を有効化にする。
     assert!(parent_session.apply(&cards, Action::ArmExtraPp));
     let parent = parent_session.to_record(&cards).expect("the parent writes");
-    let parent_moves = cardsim_record::move_count(&parent);
+    let parent_moves = cardsim_record::action_count(&parent);
 
     // 親の最後から続け、すぐ解除する。
-    // 有効化は親の手なので、解除と対にして落とすと共有する手も1つ減る。
+    // 有効化は親の指し手なので、解除と対にして落とすと共有する指し手も1つ減る。
     let mut continued = Session::default();
     continued
         .resume_from(
@@ -110,7 +110,7 @@ fn a_folded_arm_at_the_branch_point_lowers_the_origin_step() {
     assert!(continued.disarm_extra_pp());
     let child = continued.to_record(&cards).expect("the child writes");
     assert_eq!(
-        cardsim_record::move_count(&child),
+        cardsim_record::action_count(&child),
         parent_moves - 1,
         "the folded arm leaves one move fewer"
     );
@@ -156,7 +156,7 @@ fn an_arm_and_disarm_pair_is_folded_away() {
     let steps_before = session.len();
 
     let record = session.to_record(&cards).expect("a disarm folds away");
-    assert_eq!(cardsim_record::move_count(&record), steps_before - 3);
+    assert_eq!(cardsim_record::action_count(&record), steps_before - 3);
 
     let mut reopened = Session::default();
     reopened
@@ -233,7 +233,7 @@ fn an_attack_between_the_arm_and_the_disarm_is_kept() {
     let steps_before = session.len();
 
     let record = session.to_record(&cards).expect("a disarm folds away");
-    assert_eq!(cardsim_record::move_count(&record), steps_before - 3);
+    assert_eq!(cardsim_record::action_count(&record), steps_before - 3);
 
     let mut reopened = Session::default();
     reopened

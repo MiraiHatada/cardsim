@@ -15,10 +15,7 @@ pub(crate) fn think_pane(ui: Ui, timeline: &TimelineView) -> AnyElement {
     let palette = ui.palette;
     let labels = ui.labels;
     let thought = timeline.thought.as_ref();
-    let heading = labels.thought_heading(
-        thought.map(|thought| thought.agent.as_str()),
-        thought.and_then(|thought| thought.summary.as_deref()),
-    );
+    let heading = labels.thought_heading(thought);
     let mut candidates = v_flex()
         .id(ids::PLAY_THOUGHT)
         .flex_1()

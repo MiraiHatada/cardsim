@@ -221,7 +221,6 @@ await test("the outside of the public version is not scanned", () => {
   strictEqual(outsidePublic("crates/lab/src/lib.rs", WORDS), false);
   strictEqual(outsidePublic("crates/cards/tests/fetched_card_text.rs", WORDS), true);
   strictEqual(outsidePublic("crates/cards/tests/other.rs", WORDS), false);
-  strictEqual(outsidePublic("fixtures/eye/a.json", WORDS), true);
   strictEqual(outsidePublic("fixtures/decks/a.damo", WORDS), false);
   strictEqual(outsidePublic("README.md", WORDS), false);
   strictEqual(outsidePublic("PRIVATE.md", WORDS), true);

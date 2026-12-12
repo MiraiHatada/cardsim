@@ -9,7 +9,7 @@ use std::path::Path;
 use cardsim_core::state::OPENING_HAND;
 use cardsim_core::{CardDb, CardId, RandomValue, Seat, SetupError};
 use cardsim_kamo::{Hash, Record, Row, board_hash, row_text, row_to_action};
-use cardsim_record::{ReplayError, Stop, move_count, replay, result_value};
+use cardsim_record::{ReplayError, Stop, action_count, replay, result_value};
 
 use crate::cards::{Cards, RecordDataError};
 
@@ -60,7 +60,7 @@ pub enum RehashError {
     /// 再生を始められない。
     Replay(ReplayError),
     /// 流し直しが止まったか、行のカードか席の印が盤面と合わない。
-    /// `step` は止まった手（1から）、`opening` の下の値の行なら0。
+    /// `step` は止まった行動の番号（1から。選択も数える、開発の口の `--step` と同じ数え方）、`opening` の下の値の行なら0。
     /// `line` はその行の語の並び。
     Stopped {
         step: usize,
@@ -99,12 +99,12 @@ impl std::fmt::Display for RehashError {
                 step,
                 line: Some(line),
                 reason,
-            } => write!(f, "the replay stops at move {step} ({line}): {reason}"),
+            } => write!(f, "the replay stops at action {step} ({line}): {reason}"),
             Self::Stopped {
                 step,
                 line: None,
                 reason,
-            } => write!(f, "the replay stops at move {step}: {reason}"),
+            } => write!(f, "the replay stops at action {step}: {reason}"),
             Self::ResultDiffers => write!(f, "the replayed result is not the record's result"),
             Self::RecordFile(error) => write!(f, "{error}"),
         }
@@ -179,8 +179,8 @@ fn rehash(record: &Record, db: &CardDb) -> Result<RehashedRecord, RehashError> {
     }
     debug_assert_eq!(
         replayed.games.len(),
-        move_count(record) + 1,
-        "a complete replay has one board per move"
+        action_count(record) + 1,
+        "a complete replay has one board per action"
     );
 
     let mut rewritten = record.clone();

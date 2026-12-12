@@ -15,7 +15,7 @@ import { linesOf } from "./text.ts";
 export const DEVELOPMENT_MARK = ".devrepo";
 
 /** 知っている節の名前。節を足すときは、この一覧に1行足す。 */
-const SECTION_NAMES: readonly string[] = ["check", "refs"];
+const SECTION_NAMES: readonly string[] = ["check", "items", "refs"];
 
 /** 節の中の1行。 */
 export interface Entry {

@@ -97,6 +97,8 @@ impl Controlled for PlayView {
                 "position": screen.position(),
                 "current": screen.timeline.current,
                 "last": screen.last_step(),
+                "current_move": screen.timeline.current_move,
+                "moves": screen.timeline.moves,
                 "notice": screen.notice.as_ref().map(|notice| screen.labels.notice(notice)),
                 "thinking": screen.thinking,
                 "over": screen.over,

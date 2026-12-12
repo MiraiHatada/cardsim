@@ -30,15 +30,19 @@ pub struct RecordSummary {
     pub match_kind: MatchKind,
     /// 対戦した時刻。分からなければ `None`。
     pub played_at: Option<LocalTime>,
+    /// 対戦した時刻（UNIXの秒）。分からなければ `None`。期間の絞り込みに使う。
+    pub played_at_seconds: Option<i64>,
     /// DBに入れた時刻。
     pub added_at: LocalTime,
+    /// DBに入れた時刻（UNIXの秒）。対戦した時刻の無い記録では、期間の絞り込みにこれを使う。
+    pub added_at_seconds: i64,
     /// プレイヤーが「自分」の席がちょうど1つなら、その席。
     pub self_seat: Option<Seat>,
     /// 先攻・後攻の順に並べたプレイヤーの情報。
     pub players: [RecordPlayer; 2],
     /// 一覧と詳細に出す勝敗。
     pub outcome: RecordOutcome,
-    /// 記録にある指し手の数。
+    /// 記録にある手数。選択とエクストラPPの有効化・解除は数えない（[`cardsim_record::counts_as_move`]）。
     pub steps: usize,
     /// 記録にある `turn` の行の数（両者の通算）。ターンが始まっていなければ0。
     pub turns: u32,
@@ -72,6 +76,28 @@ impl RecordSummary {
             u8::try_from(self.revision).ok()?,
         )
     }
+
+    /// この記録の時刻（UNIXの秒）。対戦した時刻が無ければDBに入れた時刻。
+    pub fn time_seconds(&self) -> i64 {
+        self.played_at_seconds.unwrap_or(self.added_at_seconds)
+    }
+
+    /// 「自分が未設定」の記録か。
+    ///
+    /// どちらの席のプレイヤーも「自分」でなく、プレイヤーを当てていない人間の席（操作担当が `human` か `unknown`）があるときに当たる。
+    /// コンピュータの席は、プレイヤーを当てていなくても数えない。
+    pub fn self_unset(&self) -> bool {
+        if self
+            .players
+            .iter()
+            .any(|player| player.player_id == Some(PlayerId::SELF))
+        {
+            return false;
+        }
+        self.players.iter().any(|player| {
+            player.player_id.is_none() && matches!(player.agent.as_str(), "human" | "unknown")
+        })
+    }
 }
 
 /// プレイヤーのデッキ情報・名前と操作担当の種別。
@@ -96,11 +122,14 @@ pub struct RecordPlayer {
 pub enum PlayerName {
     /// 「自分」を当てた席。付けた名前があっても、自分だと分かる方を出す。
     Own,
+    /// 「不明」を当てた席。
+    Unknown,
     /// 当てたプレイヤーの名前。当てていなければ、原文の `player`。
     Named(String),
     /// 名前の無い、コンピュータの席。
     Computer,
-    Unknown,
+    /// 名前の無い、人間の席。横線だけを出す。
+    Blank,
 }
 /// 一覧と詳細に出す勝敗。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,13 +215,16 @@ fn summary(
         if id == Some(PlayerId::SELF) {
             return PlayerName::Own;
         }
+        if id == Some(PlayerId::UNKNOWN) {
+            return PlayerName::Unknown;
+        }
         let bound = players
             .iter()
             .find(|player| Some(player.id) == id)
             .and_then(|player| player.name.clone());
         match bound.unwrap_or_else(|| seat.player.clone()) {
             name if !name.trim().is_empty() => PlayerName::Named(name),
-            _ if matches!(seat.agent.as_str(), "human" | "unknown") => PlayerName::Unknown,
+            _ if matches!(seat.agent.as_str(), "human" | "unknown") => PlayerName::Blank,
             _ => PlayerName::Computer,
         }
     };
@@ -218,7 +250,9 @@ fn summary(
             .played_at
             .map(|seconds| store.local_time(seconds))
             .transpose()?,
+        played_at_seconds: entry.played_at,
         added_at: store.local_time(entry.added_at)?,
+        added_at_seconds: entry.added_at,
         self_seat,
         players: [
             RecordPlayer {

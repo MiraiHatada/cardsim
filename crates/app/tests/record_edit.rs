@@ -212,7 +212,7 @@ fn a_written_name_reuses_the_player_with_the_same_trimmed_name() {
     )
     .expect("the name is written");
     let players = store.players().expect("the players read");
-    assert_eq!(players.len(), 2, "the user and Alice");
+    assert_eq!(players.len(), 3, "the user, the unnamed player, and Alice");
     let alice = players
         .iter()
         .find(|player| player.name.as_deref() == Some("Alice"))
@@ -234,7 +234,7 @@ fn a_written_name_reuses_the_player_with_the_same_trimmed_name() {
         [Some(alice), Some(alice)],
         "both seats are the same player"
     );
-    assert_eq!(store.players().expect("the players read").len(), 2);
+    assert_eq!(store.players().expect("the players read").len(), 3);
 
     // 空の名前は誤りで、プレイヤーも席も増えない。
     let error = edit_record(
@@ -252,7 +252,7 @@ fn a_written_name_reuses_the_player_with_the_same_trimmed_name() {
         .expect("the record reads")
         .expect("the record is stored");
     assert_eq!(stored.entry.player_ids, [Some(alice), Some(alice)]);
-    assert_eq!(store.players().expect("the players read").len(), 2);
+    assert_eq!(store.players().expect("the players read").len(), 3);
     clean(&path);
 }
 
@@ -273,8 +273,8 @@ fn a_failed_edit_leaves_no_new_player() {
     assert!(error.contains("999"), "{error}");
     assert_eq!(
         store.players().expect("the players read").len(),
-        1,
-        "only the user is left"
+        2,
+        "only the user and the unnamed player are left"
     );
     clean(&path);
 }
@@ -533,4 +533,74 @@ fn the_list_shows_the_bound_deck_with_its_version() {
     assert_eq!(cell.text, "ランプ v1");
     assert!(!cell.muted, "the bound deck is known");
     clean(&db);
+}
+
+/// 「不明」は、両方の席に当ててよい。
+#[test]
+fn the_unnamed_player_can_be_bound_to_both_seats() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("unnamed-both");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = insert(&mut store, &text);
+
+    for seat in [Seat::First, Seat::Second] {
+        edit_record(
+            &path,
+            id,
+            &RecordEdit::Player {
+                seat,
+                player: SeatPlayer::Player(PlayerId::UNKNOWN),
+            },
+        )
+        .expect("the unnamed player is bound");
+    }
+    let stored = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    assert_eq!(
+        stored.entry.player_ids,
+        [Some(PlayerId::UNKNOWN), Some(PlayerId::UNKNOWN)],
+        "both seats are the unnamed player"
+    );
+    clean(&path);
+}
+
+/// 新しい名前に決まった行の呼び名を書くと、別のプレイヤーを作らずにその行を当てる。
+#[test]
+fn writing_the_unnamed_label_binds_the_unnamed_player() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("unnamed-label");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let id = insert(&mut store, &text);
+    let before = store.players().expect("the players read").len();
+
+    for (seat, name) in [(Seat::First, " 不明 "), (Seat::Second, "Unknown")] {
+        edit_record(
+            &path,
+            id,
+            &RecordEdit::Player {
+                seat,
+                player: SeatPlayer::Named(name.to_string()),
+            },
+        )
+        .expect("the label is accepted");
+    }
+    let stored = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    assert_eq!(
+        stored.entry.player_ids,
+        [Some(PlayerId::UNKNOWN), Some(PlayerId::UNKNOWN)],
+        "both labels bind the fixed row"
+    );
+    assert_eq!(
+        store.players().expect("the players read").len(),
+        before,
+        "no player named after the label is made"
+    );
+    clean(&path);
 }
