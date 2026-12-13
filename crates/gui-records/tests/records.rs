@@ -65,7 +65,7 @@ fn a_click_selects_only_and_the_count_is_shown(cx: &mut gpui_kit::TestAppContext
     let selected = cx.update(|cx| opened.view.read(cx).selected());
     assert_eq!(selected, Some(ids[2]), "the largest id is first");
     let view = screen(&opened, cx);
-    assert_eq!(view.selected, Some(0));
+    assert_eq!(view.selected_rows, [0]);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -163,8 +163,8 @@ fn a_reload_keeps_the_selected_record_even_when_its_row_moves(cx: &mut gpui_kit:
         "the new row is not selected"
     );
     assert_eq!(
-        view.selected,
-        Some(2),
+        view.selected_rows,
+        [2],
         "the selected record's row stays selected"
     );
     assert_eq!(
@@ -515,7 +515,7 @@ fn importing_a_file_reloads_the_list_and_shows_the_result(cx: &mut gpui_kit::Tes
         Some(imported),
         "the one imported record is selected"
     );
-    assert_eq!(view.selected, Some(0), "the imported row is selected");
+    assert_eq!(view.selected_rows, [0], "the imported row is selected");
     let band = view.band.expect("the broken file is reported");
     assert!(
         band.lines

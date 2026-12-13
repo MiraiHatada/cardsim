@@ -225,6 +225,7 @@ fn the_deck_field_keeps_the_records_of_that_deck_in_the_user_seat() {
         deck_id: deck,
         deck_name: "ランプ".to_string(),
         number: 3,
+        deleted: false,
     });
     assert!(filter.matches(&linked, NOW));
     assert!(
@@ -239,6 +240,7 @@ fn the_deck_field_keeps_the_records_of_that_deck_in_the_user_seat() {
         deck_id: deck,
         deck_name: "ランプ".to_string(),
         number: 3,
+        deleted: false,
     });
     assert!(!filter.matches(&opponent, NOW));
 }
@@ -415,6 +417,7 @@ fn the_choices_are_made_from_every_record() {
         deck_id: deck,
         deck_name: "ランプ".to_string(),
         number: 3,
+        deleted: false,
     });
     first.tags = vec!["配信".to_string(), "大会前".to_string()];
     let mut second = own_first(NOW);
@@ -425,6 +428,7 @@ fn the_choices_are_made_from_every_record() {
         deck_id: deck,
         deck_name: "ランプ".to_string(),
         number: 4,
+        deleted: false,
     });
     second.tags = vec!["配信".to_string()];
     second.match_kind = MatchKind::Cpu;

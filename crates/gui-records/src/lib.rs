@@ -15,10 +15,13 @@
 use gpui_kit::{App, KeyBinding, NoAction};
 
 mod band;
+mod batch;
+mod batch_panel;
 mod columns;
 #[cfg(feature = "control")]
 mod control;
 mod edit;
+mod exporting;
 mod fields;
 mod filter;
 mod filtering;
@@ -29,15 +32,19 @@ mod input;
 mod layout;
 mod list;
 mod screen;
+mod selection;
 mod summary;
 mod table;
 mod toolbar;
+mod trash;
+mod trash_panel;
 mod view;
 
 pub use edit::PlayerPick;
 pub use screen::{
-    FilterField, FilterItem, FilterKind, FilterPanel, FilterSlot, FilterValue, RecordDetail,
-    RecordRow, RecordSeatCells, RecordSeatDetail, RecordsScreen, ScreenFilter,
+    BulkDeck, BulkPanel, BulkVersion, FilterField, FilterItem, FilterKind, FilterPanel, FilterSlot,
+    FilterValue, RecordDetail, RecordRow, RecordSeatCells, RecordSeatDetail, RecordsScreen,
+    ScreenState, Selection, TrashPanel,
 };
 pub use view::{Band, BandLine, RecordsView};
 
@@ -64,12 +71,30 @@ gpui_kit::actions!(
         OpenRecord,
         /// `.kamo` を取り込む。
         ImportKamo,
+        /// 選んだ記録を `.kamo` に書き出す。1件なら保存先を、2件以上ならフォルダを選ぶ。
+        ExportRecords,
         /// 全部の列の幅を既定に戻し、設定から列の幅の行を消す。
         ResetColumnWidths,
         /// 詳細の欄でEscを押した。書きかけの名前（記録の名前か新しいプレイヤーの名前）を取り消すか、一覧へフォーカスを戻す。
         EscapeDetail,
         /// 絞り込みの欄を開くか畳む。メニューの「表示(V)」の「絞り込みの欄」から。
         ToggleFilter,
+        /// 絞り込みに適合する行を全部選ぶ（Ctrl＋A。一覧にフォーカスがあるときだけ）。
+        SelectAllRecords,
+        /// 修飾なしの↑。動く端から1行上を選ぶ。
+        MoveUp,
+        /// 修飾なしの↓。動く端から1行下を選ぶ。
+        MoveDown,
+        /// Shift＋↑。起点はそのままで、動く端を1行上へ動かす。
+        ExtendUp,
+        /// Shift＋↓。起点はそのままで、動く端を1行下へ動かす。
+        ExtendDown,
+        /// 選んだ記録をごみ箱へ入れる（Delete。一覧にフォーカスがあるときだけ）。
+        TrashRecords,
+        /// 直前にごみ箱へ入れたひとまとまりを戻す（Ctrl＋Z。一覧にフォーカスがあるときだけ）。
+        UndoTrash,
+        /// 「記録(R)」メニューの「ごみ箱…」で、ごみ箱のダイアログを開く。
+        OpenTrash,
     ]
 );
 
@@ -81,6 +106,17 @@ pub fn register(cx: &mut App) {
         // 表は左右のキーで列を選ぶ。一覧では列を選ばないので、表のコンテキストで止める。
         KeyBinding::new("left", NoAction, Some(RECORDS_TABLE_KEY_CONTEXT)),
         KeyBinding::new("right", NoAction, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        // 複数の選択のキー。修飾キーつきのクリックはキーの割り当てでなく、行の要素から画面へ送る。
+        KeyBinding::new("ctrl-a", SelectAllRecords, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        // 表の↑↓は表が選んだ1行から動くので、動く端から動かす画面の操作で置き換える。
+        KeyBinding::new("up", MoveUp, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        KeyBinding::new("down", MoveDown, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        KeyBinding::new("shift-up", ExtendUp, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        KeyBinding::new("shift-down", ExtendDown, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        // ごみ箱へ入れるキーと元に戻すキーは、一覧にフォーカスがあるときだけ効く。
+        // 詳細の入力欄のDeleteとCtrl＋Zは入力欄のもので、記録は変えない。
+        KeyBinding::new("delete", TrashRecords, Some(RECORDS_TABLE_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-z", UndoTrash, Some(RECORDS_TABLE_KEY_CONTEXT)),
         // 詳細の中のEscは、書きかけの名前を取り消すか、一覧へフォーカスを戻す。
         KeyBinding::new("escape", EscapeDetail, Some(RECORDS_DETAIL_KEY_CONTEXT)),
     ]);

@@ -26,6 +26,14 @@ impl RecordChoices {
     pub fn deck_choices(&self, seat: usize) -> &[DeckChoice] {
         &self.seats[seat].decks
     }
+
+    /// `id` のデッキ。どちらかの席の選択肢にあれば返す。
+    pub fn deck(&self, id: DeckId) -> Option<&DeckChoice> {
+        self.seats
+            .iter()
+            .flat_map(|seat| &seat.decks)
+            .find(|deck| deck.id == id)
+    }
 }
 
 /// 席のクラスに合うデッキの選択肢。
@@ -96,6 +104,37 @@ pub fn record_choices(
         seats: [decks_for(0), decks_for(1)],
         tags,
     })
+}
+
+/// まとめて直すときの「自分のデッキ」の選択肢。
+///
+/// 選んだ記録のうち「自分」の席があるもの全部で、その席のクラスに適合するデッキだけ。
+/// 自分の席がある記録が無ければ空。
+pub fn bulk_deck_choices(choices: &RecordChoices, records: &[&RecordSummary]) -> Vec<DeckChoice> {
+    if records.iter().all(|summary| summary.self_seat.is_none()) {
+        return Vec::new();
+    }
+    let mut decks: Vec<&DeckChoice> = Vec::new();
+    for seat in &choices.seats {
+        for deck in &seat.decks {
+            if !decks.iter().any(|known| known.id == deck.id) {
+                decks.push(deck);
+            }
+        }
+    }
+    decks
+        .into_iter()
+        .filter(|deck| {
+            records.iter().all(|summary| {
+                summary.self_seat.is_none_or(|seat| {
+                    summary.players[seat.index()]
+                        .deck_class
+                        .is_none_or(|class| class == deck.class)
+                })
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// 「自分」と、一覧の記録のどれかの席に当たっている名前のあるプレイヤー。

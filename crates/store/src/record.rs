@@ -12,7 +12,7 @@ use cardsim_kamo::{
     parse_guess, parse_record, record_hash, write_guess, write_record,
 };
 use cardsim_loadout::FormatKind;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::deck::{DeckVersionId, class_from_word, format_kind, trimmed_tags};
 use crate::open::{StoreWrite, UserStore, unix_seconds};
@@ -188,6 +188,9 @@ pub struct StoredGuess {
 }
 
 /// 版0のファイルと、版1のファイルに足す記録の表。
+///
+/// 移行の手順を保つため、ここでは `records.id` に `AUTOINCREMENT` を付けない。
+/// 版12から版13へ移すときに表を作り直して付ける。
 pub(crate) const RECORDS_SCHEMA: &str = "
 CREATE TABLE records (
     id INTEGER PRIMARY KEY,
@@ -260,7 +263,7 @@ impl UserStore {
     }
 
     /// ハッシュが `hash` の記録の、原文を除いた欄を返す。無ければ `None`。ごみ箱の中の記録も探す。
-    /// 同じハッシュの記録が複数あれば、仮定のシートの結び方と同じく `id` の小さい方。
+    /// 同じハッシュの記録が複数あれば、ごみ箱の記録も含めて `id` の小さい方。
     pub fn record_by_hash(&self, hash: Hash) -> Result<Option<RecordEntry>, String> {
         let db = self.path.display().to_string();
         let raw = self
@@ -308,9 +311,10 @@ impl UserStore {
         )
     }
 
-    /// ごみ箱の記録を、`id` の昇順で返す。原文は読まない。
+    /// ごみ箱の記録を、入れた新しい順に返す。同じ秒でも、後から入れたものが先。
+    /// 原文は読まない。
     pub fn trashed_records(&self) -> Result<Vec<RecordEntry>, String> {
-        self.records("deleted_at IS NOT NULL", "id")
+        self.records("deleted_at IS NOT NULL", "trash_order DESC, id DESC")
     }
 
     /// 記録の原文を書き換える。
@@ -362,40 +366,38 @@ impl UserStore {
         Ok(())
     }
 
-    /// 記録をごみ箱に入れる。完全に消す口は無い。
+    /// 記録をごみ箱に入れる。
     pub fn trash_record(&mut self, id: RecordId) -> Result<(), String> {
-        let db = self.path.display().to_string();
-        let changed = self
-            .connection
-            .execute(
-                "UPDATE records SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
-                params![unix_seconds(), id.0],
-            )
-            .map_err(|error| format!("{db}: {error}"))?;
-        if changed == 0 {
-            return Err(format!("{db}: no record {id}"));
-        }
-        Ok(())
+        let mut write = self.write()?;
+        write.trash_record(id)?;
+        write.commit()
     }
 
     /// ごみ箱の記録を戻す。
     pub fn restore_record(&mut self, id: RecordId) -> Result<(), String> {
-        let db = self.path.display().to_string();
-        let changed = self
-            .connection
-            .execute(
-                "UPDATE records SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
-                params![unix_seconds(), id.0],
-            )
-            .map_err(|error| format!("{db}: {error}"))?;
-        if changed == 0 {
-            return Err(format!("{db}: no record {id}"));
-        }
-        Ok(())
+        let mut write = self.write()?;
+        write.restore_record(id)?;
+        write.commit()
+    }
+
+    /// ごみ箱の記録を完全に消す。ごみ箱に無い記録は断る。
+    pub fn delete_record(&mut self, id: RecordId) -> Result<(), String> {
+        let mut write = self.write()?;
+        write.delete_record(id)?;
+        write.commit()
+    }
+
+    /// ごみ箱の記録をすべて完全に削除し、削除した件数を返す。ごみ箱の外の記録は残す。
+    pub fn empty_trash(&mut self) -> Result<usize, String> {
+        let mut write = self.write()?;
+        let deleted = write.empty_trash()?;
+        write.commit()?;
+        Ok(deleted)
     }
 
     /// 仮定のシートを、その `record` のハッシュが指す記録に結んで入れる [kamo:guess]。
-    /// 同じハッシュの記録が複数あれば `id` の小さい方に結ぶ。
+    /// 同じハッシュの記録が複数あれば、ごみ箱の外の記録を先に選び、その中で `id` の小さい方に結ぶ。
+    /// ごみ箱の外に無ければ、ごみ箱の記録の `id` の小さい方に結ぶ。
     /// 結んだ記録のIDも返す。
     /// 結ぶ記録が無ければ入れない。
     pub fn insert_guess(&mut self, text: &str) -> Result<(GuessId, RecordId), String> {
@@ -408,7 +410,8 @@ impl UserStore {
             .map_err(|error| format!("{db}: {error}"))?;
         let record_id: Option<i64> = transaction
             .query_row(
-                "SELECT id FROM records WHERE hash = ?1 ORDER BY id LIMIT 1",
+                "SELECT id FROM records WHERE hash = ?1 \
+                 ORDER BY deleted_at IS NOT NULL, id LIMIT 1",
                 params![hash.to_string()],
                 |row| row.get(0),
             )
@@ -497,6 +500,86 @@ impl StoreWrite<'_> {
     pub fn insert_record(&mut self, text: &str) -> Result<RecordId, String> {
         let result = self.insert_record_row(text);
         self.finish(result)
+    }
+
+    /// 記録をごみ箱に入れる。無い記録は断る。
+    pub fn trash_record(&mut self, id: RecordId) -> Result<(), String> {
+        let result = self.set_deleted_at_row(id, Some(unix_seconds()));
+        self.finish(result)
+    }
+
+    /// ごみ箱の記録を戻す。無い記録は断る。
+    pub fn restore_record(&mut self, id: RecordId) -> Result<(), String> {
+        let result = self.set_deleted_at_row(id, None);
+        self.finish(result)
+    }
+
+    /// ごみ箱の記録を完全に消す。ごみ箱に無い記録は断る。
+    ///
+    /// 記録を指す行（仮定のシート・タグ）も同じ取引で消す。プレイヤーとデッキは残す。
+    pub fn delete_record(&mut self, id: RecordId) -> Result<(), String> {
+        let result = self.delete_record_row(id);
+        self.finish(result)
+    }
+
+    /// ごみ箱の記録をすべて完全に削除し、削除した件数を返す。ごみ箱の外の記録は残す。
+    ///
+    /// 記録を指す行（仮定のシート・タグ）も同じ取引で消す。プレイヤーとデッキは残す。
+    pub fn empty_trash(&mut self) -> Result<usize, String> {
+        let result = self.empty_trash_rows();
+        self.finish(result)
+    }
+
+    fn set_deleted_at_row(&mut self, id: RecordId, deleted_at: Option<i64>) -> Result<(), String> {
+        let db = &self.db;
+        // ごみ箱に入れた順番は、今のいちばん大きい値の次にする。秒が同じでも前後が決まる。
+        let changed = self
+            .transaction
+            .execute(
+                "UPDATE records SET deleted_at = ?1, updated_at = ?2, \
+                 trash_order = CASE WHEN ?1 IS NULL THEN NULL \
+                 ELSE (SELECT COALESCE(MAX(trash_order), 0) + 1 FROM records) END \
+                 WHERE id = ?3",
+                params![deleted_at, unix_seconds(), id.raw()],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        if changed == 0 {
+            return Err(format!("{db}: no record {id}"));
+        }
+        Ok(())
+    }
+
+    fn delete_record_row(&mut self, id: RecordId) -> Result<(), String> {
+        let db = &self.db;
+        let deleted: Option<Option<i64>> = self
+            .transaction
+            .query_row(
+                "SELECT deleted_at FROM records WHERE id = ?1",
+                params![id.raw()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("{db}: {error}"))?;
+        match deleted {
+            None => return Err(format!("{db}: no record {id}")),
+            Some(None) => {
+                return Err(format!("{db}: record {id} is not in the trash"));
+            }
+            Some(Some(_)) => {}
+        }
+        delete_record_rows(&self.transaction, db, Some(id))?;
+        self.transaction
+            .execute("DELETE FROM records WHERE id = ?1", params![id.raw()])
+            .map_err(|error| format!("{db}: {error}"))?;
+        Ok(())
+    }
+
+    fn empty_trash_rows(&mut self) -> Result<usize, String> {
+        let db = &self.db;
+        delete_record_rows(&self.transaction, db, None)?;
+        self.transaction
+            .execute("DELETE FROM records WHERE deleted_at IS NOT NULL", [])
+            .map_err(|error| format!("{db}: {error}"))
     }
 
     /// 記録の席のプレイヤーを変える。`None` なら当てるのをやめる。
@@ -1530,6 +1613,29 @@ fn update_migrated_row(
             ],
         )
         .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// 記録を指す行（仮定のシート・タグ）を消す。`record` が `None` なら、ごみ箱の記録の分を全部消す。
+///
+/// `records` の行は呼ぶ側が消す。プレイヤーとデッキは記録の行が指す先で、消さない。
+fn delete_record_rows(
+    transaction: &Transaction<'_>,
+    db: &str,
+    record: Option<RecordId>,
+) -> Result<(), String> {
+    let condition = match record {
+        Some(_) => "record_id = ?1",
+        None => "record_id IN (SELECT id FROM records WHERE deleted_at IS NOT NULL)",
+    };
+    for table in ["guesses", "record_tags"] {
+        let sql = format!("DELETE FROM {table} WHERE {condition}");
+        let result = match record {
+            Some(id) => transaction.execute(&sql, params![id.raw()]),
+            None => transaction.execute(&sql, []),
+        };
+        result.map_err(|error| format!("{db}: {error}"))?;
+    }
     Ok(())
 }
 

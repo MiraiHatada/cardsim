@@ -124,6 +124,8 @@ pub struct DeckVersionLink {
     pub deck_name: String,
     /// デッキごとの1から始まる版の番号。
     pub number: u32,
+    /// デッキがごみ箱にあるか。
+    pub deleted: bool,
 }
 
 /// デッキの版の番号だけ。選択肢を作るときに、版の中身を読まずに番号を並べる。
@@ -168,12 +170,12 @@ const VERSION_COLUMNS: &str = "id, deck_id, number, format, created_card_set, \
 impl UserStore {
     /// ごみ箱に入っていないデッキを、`id` の昇順で返す。
     pub fn list_decks(&self) -> Result<Vec<StoredDeck>, String> {
-        self.decks("d.deleted_at IS NULL")
+        self.decks("d.deleted_at IS NULL", "d.id")
     }
 
-    /// ごみ箱のデッキを、`id` の昇順で返す。
+    /// ごみ箱のデッキを、入れた新しい順に返す。同じ秒でも、後から入れたものが先。
     pub fn trashed_decks(&self) -> Result<Vec<StoredDeck>, String> {
-        self.decks("d.deleted_at IS NOT NULL")
+        self.decks("d.deleted_at IS NOT NULL", "d.trash_order DESC, d.id DESC")
     }
 
     /// 1件のデッキを読む。無ければ `None`。ごみ箱の中のデッキも読める。
@@ -257,8 +259,9 @@ impl UserStore {
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT v.id, v.deck_id, d.name, v.number FROM deck_versions v \
-                 JOIN decks d ON d.id = v.deck_id WHERE v.id IN ({placeholders}) ORDER BY v.id"
+                "SELECT v.id, v.deck_id, d.name, v.number, d.deleted_at IS NOT NULL \
+                 FROM deck_versions v JOIN decks d ON d.id = v.deck_id \
+                 WHERE v.id IN ({placeholders}) ORDER BY v.id"
             ))
             .map_err(|error| format!("{db}: {error}"))?;
         let rows = statement
@@ -268,18 +271,21 @@ impl UserStore {
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, i64>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             })
             .map_err(|error| format!("{db}: {error}"))?;
         let mut links = Vec::new();
         for row in rows {
-            let (version, deck, name, number) = row.map_err(|error| format!("{db}: {error}"))?;
+            let (version, deck, name, number, deleted) =
+                row.map_err(|error| format!("{db}: {error}"))?;
             links.push(DeckVersionLink {
                 version_id: DeckVersionId(version),
                 deck_id: DeckId(deck),
                 deck_name: name,
                 number: u32::try_from(number)
                     .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
+                deleted,
             });
         }
         Ok(links)
@@ -319,10 +325,13 @@ impl UserStore {
     /// デッキをごみ箱に入れる。完全に消す口は無い。
     pub fn trash_deck(&mut self, id: DeckId) -> Result<(), String> {
         let db = self.path.display().to_string();
+        // ごみ箱に入れた順番は、今のいちばん大きい値の次にする。秒が同じでも前後が決まる。
         let changed = self
             .connection
             .execute(
-                "UPDATE decks SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+                "UPDATE decks SET deleted_at = ?1, updated_at = ?1, \
+                 trash_order = (SELECT COALESCE(MAX(trash_order), 0) + 1 FROM decks) \
+                 WHERE id = ?2",
                 params![unix_seconds(), id.0],
             )
             .map_err(|error| format!("{db}: {error}"))?;
@@ -338,7 +347,8 @@ impl UserStore {
         let changed = self
             .connection
             .execute(
-                "UPDATE decks SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
+                "UPDATE decks SET deleted_at = NULL, trash_order = NULL, updated_at = ?1 \
+                 WHERE id = ?2",
                 params![unix_seconds(), id.0],
             )
             .map_err(|error| format!("{db}: {error}"))?;
@@ -348,11 +358,11 @@ impl UserStore {
         Ok(())
     }
 
-    /// `condition` を満たすデッキを `id` の昇順で返す。
-    fn decks(&self, condition: &str) -> Result<Vec<StoredDeck>, String> {
+    /// `order` の順に、`condition` を満たすデッキを返す。
+    fn decks(&self, condition: &str, order: &str) -> Result<Vec<StoredDeck>, String> {
         let db = self.path.display().to_string();
         let sql = format!(
-            "SELECT {DECK_COLUMNS} FROM decks d {LATEST_VERSION} WHERE {condition} ORDER BY d.id"
+            "SELECT {DECK_COLUMNS} FROM decks d {LATEST_VERSION} WHERE {condition} ORDER BY {order}"
         );
         let rows: Vec<Row> = {
             let mut statement = self

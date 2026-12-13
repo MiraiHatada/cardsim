@@ -151,7 +151,7 @@ end-deck
 /// このビルドが書く版。段を足したらこの数も上げる。
 #[test]
 fn this_build_writes_the_current_store_version() {
-    assert_eq!(STORE_VERSION, 11);
+    assert_eq!(STORE_VERSION, 13);
 }
 
 /// 新しいDBは、表を作って今の版にする。
@@ -1958,6 +1958,273 @@ fn a_version_eight_store_gains_the_record_names_and_keeps_its_rows() {
         record_columns.iter().any(|column| column == "name"),
         "records has name: {record_columns:?}"
     );
+    clean(&path);
+}
+
+/// 版9の欄：記録の名前。
+const VERSION_NINE_RECORD_NAME: &str = "
+ALTER TABLE records ADD COLUMN name TEXT NOT NULL DEFAULT '';
+";
+
+/// 版10の表：プレイヤーに「不明」（ID -1、名前は空）の行を足し、名無しの行を許す。
+const VERSION_TEN_PLAYERS: &str = "
+CREATE TABLE players_with_unknown (
+    id INTEGER PRIMARY KEY,
+    name TEXT UNIQUE,
+    CHECK (id IN (1, -1) OR name IS NOT NULL)
+);
+INSERT INTO players_with_unknown (id, name) SELECT id, name FROM players;
+INSERT INTO players_with_unknown (id, name) VALUES (-1, NULL);
+DROP TABLE players;
+ALTER TABLE players_with_unknown RENAME TO players;
+";
+
+/// 版11の表を作ったDB。`user_version` は11。
+fn create_version_eleven(path: &Path) -> Connection {
+    let connection = create_version_eight(path);
+    connection
+        .execute_batch(VERSION_NINE_RECORD_NAME)
+        .expect("the version nine column is added");
+    connection
+        .execute_batch(VERSION_TEN_PLAYERS)
+        .expect("the version ten table is created");
+    connection
+        .pragma_update(None, "user_version", 11)
+        .expect("the version is written");
+    connection
+}
+
+/// 版11の記録を1行入れる。`deleted_at` のある行はごみ箱にある。
+fn insert_version_eleven_record(connection: &Connection, id: i64, deleted_at: Option<i64>) {
+    connection
+        .execute(
+            "INSERT INTO records
+             (id, text, added_at, updated_at, deleted_at, hash, kind, format, card_set, revision,
+              first_player, first_agent, first_deck_name, first_class, second_player,
+              second_agent, second_deck_name, second_class, viewpoint, result, steps, turns)
+             VALUES (?1, ?2, 1, 1, ?3, ?4, 'full', 'rotation', 10, 0,
+                     'Alice', 'human', 'test sword', 'sword', 'Bob', 'human',
+                     'test dragon', 'dragon', 'none', 'unfinished', 4, 1)",
+            rusqlite::params![id, VERSION_SEVEN_RECORD, deleted_at, format!("{id:016x}")],
+        )
+        .expect("a record is written");
+}
+
+/// 版11のデッキを1行入れる。`deleted_at` のあるデッキはごみ箱にある。
+/// ごみ箱の一覧は最新の版を結合して読むので、版1も入れる。
+fn insert_version_eleven_deck(connection: &Connection, id: i64, deleted_at: Option<i64>) {
+    connection
+        .execute(
+            "INSERT INTO decks (id, name, class, memo, added_at, updated_at, deleted_at)
+             VALUES (?1, 'a deck', 'sword', '', 1, 1, ?2)",
+            rusqlite::params![id, deleted_at],
+        )
+        .expect("a deck is written");
+    connection
+        .execute(
+            "INSERT INTO deck_versions
+             (id, deck_id, number, format, created_card_set, created_revision, saved_at)
+             VALUES (?1, ?1, 1, 'rotation', 10, 0, 1)",
+            [id],
+        )
+        .expect("a deck version is written");
+}
+
+/// 版11のファイルは、ごみ箱の行の `deleted_at` をそのまま順番にして版12になる。
+/// もとからごみ箱にある行は、`deleted_at` の新しい順（同じ秒なら `id` の大きい順）に並ぶ。
+/// 開いた後にごみ箱へ入れた行は、もとからある行より前に並ぶ。
+#[test]
+fn a_version_eleven_store_orders_the_trash_by_when_its_rows_went_in() {
+    let path = temp_store("version-eleven");
+    let connection = create_version_eleven(&path);
+    // 記録2と3は同じ秒に、記録1はその後にごみ箱へ入った。記録4はまだごみ箱の外にある。
+    for (id, deleted_at) in [(1, Some(40)), (2, Some(30)), (3, Some(30)), (4, None)] {
+        insert_version_eleven_record(&connection, id, deleted_at);
+    }
+    // デッキ1はデッキ2より後にごみ箱へ入り、デッキ3はまだごみ箱の外にある。
+    for (id, deleted_at) in [(1, Some(50)), (2, Some(20)), (3, None)] {
+        insert_version_eleven_deck(&connection, id, deleted_at);
+    }
+    drop(connection);
+
+    let mut store = UserStore::open(&path).expect("the store opens and migrates");
+    let trashed: Vec<i64> = store
+        .trashed_records()
+        .expect("the record trash is listed")
+        .iter()
+        .map(|record| record.id.raw())
+        .collect();
+    assert_eq!(
+        trashed,
+        [1, 3, 2],
+        "the rows from the old trash are ordered by deleted_at, the same second by id"
+    );
+    let decks: Vec<i64> = store
+        .trashed_decks()
+        .expect("the deck trash is listed")
+        .iter()
+        .map(|deck| deck.id.raw())
+        .collect();
+    assert_eq!(
+        decks,
+        [1, 2],
+        "the decks from the old trash are ordered by deleted_at"
+    );
+
+    store
+        .trash_record(cardsim_store::RecordId::new(4))
+        .expect("the record is trashed");
+    store
+        .trash_deck(DeckId::new(3))
+        .expect("the deck is trashed");
+    let trashed: Vec<i64> = store
+        .trashed_records()
+        .expect("the record trash is listed")
+        .iter()
+        .map(|record| record.id.raw())
+        .collect();
+    assert_eq!(
+        trashed,
+        [4, 1, 3, 2],
+        "a record put into the trash now comes first"
+    );
+    let decks: Vec<i64> = store
+        .trashed_decks()
+        .expect("the deck trash is listed")
+        .iter()
+        .map(|deck| deck.id.raw())
+        .collect();
+    assert_eq!(
+        decks,
+        [3, 1, 2],
+        "a deck put into the trash now comes first"
+    );
+    drop(store);
+    clean(&path);
+}
+
+/// 版12で足す欄：デッキと記録をごみ箱へ入れた順番。
+const VERSION_TWELVE_TRASH_ORDER: &str = "
+ALTER TABLE decks ADD COLUMN trash_order INTEGER;
+ALTER TABLE records ADD COLUMN trash_order INTEGER;
+UPDATE decks SET trash_order = deleted_at WHERE deleted_at IS NOT NULL;
+UPDATE records SET trash_order = deleted_at WHERE deleted_at IS NOT NULL;
+";
+
+/// 版12の表を作ったDB。`user_version` は12。
+fn create_version_twelve(path: &Path) -> Connection {
+    let connection = create_version_eleven(path);
+    connection
+        .execute_batch(VERSION_TWELVE_TRASH_ORDER)
+        .expect("the version twelve columns are added");
+    connection
+        .pragma_update(None, "user_version", 12)
+        .expect("the version is written");
+    connection
+}
+
+/// 版12のDBを開いて記録の表を作り直しても、記録の内容と番号は変わらない。
+/// 仮定のシートとタグは同じ記録に、席は同じプレイヤーとデッキの版に結び付いたままになる。
+/// 最大の番号の記録を完全に削除しても、次に入れた記録にはそれより大きい番号が付く。
+#[test]
+fn a_version_twelve_store_rebuilds_the_records_without_reusing_a_number() {
+    let path = temp_store("version-twelve-records");
+    let connection = create_version_twelve(&path);
+    // ごみ箱の外に記録1、ごみ箱に記録5。5がいちばん大きい。
+    insert_version_seven_record(
+        &connection,
+        1,
+        VERSION_SEVEN_RECORD,
+        "0123456789abcdef",
+        None,
+    );
+    insert_version_seven_record(
+        &connection,
+        5,
+        VERSION_SEVEN_RECORD,
+        "fedcba9876543210",
+        Some(30),
+    );
+    insert_version_eleven_deck(&connection, 1, None);
+    connection
+        .execute_batch(
+            "UPDATE records SET trash_order = 30 WHERE id = 5;
+             UPDATE records SET first_player_id = 1, first_deck_version_id = 1 WHERE id = 1;
+             INSERT INTO record_tags (record_id, tag) VALUES (1, 'live'), (5, 'gone');",
+        )
+        .expect("the rows that point at the records are written");
+    connection
+        .execute(
+            "INSERT INTO guesses (id, record_id, text, added_at) VALUES (1, 1, ?1, 1)",
+            [VERSION_SEVEN_GUESS],
+        )
+        .expect("a guess is written");
+    drop(connection);
+
+    let mut store = UserStore::open(&path).expect("the store opens and migrates");
+    let live = store
+        .record(cardsim_store::RecordId::new(1))
+        .expect("the record reads")
+        .expect("the record is kept");
+    assert_eq!(live.text, VERSION_SEVEN_RECORD, "the record text is kept");
+    assert_eq!(
+        live.entry.player_ids,
+        [Some(PlayerId::SELF), None],
+        "the player of the seat is kept"
+    );
+    assert_eq!(
+        live.entry.deck_version_ids,
+        [Some(DeckVersionId::new(1)), None],
+        "the deck version of the seat is kept"
+    );
+    assert_eq!(live.entry.tags, ["live".to_string()], "the tags are kept");
+    let guesses = store
+        .guesses(cardsim_store::RecordId::new(1))
+        .expect("the guesses read");
+    assert_eq!(guesses.len(), 1, "the guess stays bound to the record");
+    assert_eq!(
+        guesses[0].record_id,
+        cardsim_store::RecordId::new(1),
+        "the guess points at the same record"
+    );
+    let trashed = store.trashed_records().expect("the trash is listed");
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(
+        trashed[0].id,
+        cardsim_store::RecordId::new(5),
+        "the trashed record keeps its number"
+    );
+    assert_eq!(trashed[0].deleted_at, Some(30), "the trash mark is kept");
+    assert_eq!(trashed[0].tags, ["gone".to_string()]);
+
+    // 移行時の最大の番号5を消してから記録を入れる。SQLiteが5を記憶していれば、次の番号は6になる。
+    store
+        .delete_record(cardsim_store::RecordId::new(5))
+        .expect("the trashed record is deleted");
+    let mut write = store.write().expect("the write starts");
+    let next = write
+        .insert_record(VERSION_SEVEN_RECORD)
+        .expect("the record is inserted");
+    write.commit().expect("the write commits");
+    assert_eq!(
+        next,
+        cardsim_store::RecordId::new(6),
+        "the number above the old largest is used"
+    );
+    // その6を完全に消しても、次は7で、6を使い回さない。
+    store.trash_record(next).expect("the record is trashed");
+    store.delete_record(next).expect("the record is deleted");
+    let mut write = store.write().expect("the write starts");
+    let after = write
+        .insert_record(VERSION_SEVEN_RECORD)
+        .expect("the record is inserted");
+    write.commit().expect("the write commits");
+    assert_eq!(
+        after,
+        cardsim_store::RecordId::new(7),
+        "the number of the deleted record is not reused"
+    );
+    drop(store);
     clean(&path);
 }
 

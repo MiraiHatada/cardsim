@@ -181,11 +181,45 @@ impl RecordLibrary {
             },
         }
     }
+
+    /// 利用者のDBのごみ箱の記録を、入れた新しい順に読む。
+    ///
+    /// DBのファイルが無ければ、作らずに空の一覧を返す。
+    pub fn read_trash(db: &Path) -> Self {
+        if !db.is_file() {
+            return Self::default();
+        }
+        match UserStore::open(db) {
+            Ok(store) => match trash_entries(&store) {
+                Ok(records) => Self {
+                    records,
+                    error: None,
+                },
+                Err(error) => Self {
+                    records: Vec::new(),
+                    error: Some(error),
+                },
+            },
+            Err(error) => Self {
+                records: Vec::new(),
+                error: Some(error),
+            },
+        }
+    }
 }
 
 /// 表の行から一覧の要約を作る。
 fn entries(store: &UserStore) -> Result<Vec<RecordSummary>, String> {
-    let records = store.list_records()?;
+    summaries(store, store.list_records()?)
+}
+
+/// ごみ箱の記録の行から一覧の要約を作る。並びは表が返したとおり（入れた新しい順）。
+fn trash_entries(store: &UserStore) -> Result<Vec<RecordSummary>, String> {
+    summaries(store, store.trashed_records()?)
+}
+
+/// 表の行から、一覧に出す要約を順に作る。
+fn summaries(store: &UserStore, records: Vec<RecordEntry>) -> Result<Vec<RecordSummary>, String> {
     let players = store.players()?;
     // 席に結んだデッキの版は、記録ごとに聞かずにまとめて1回で読む。
     let versions: Vec<DeckVersionId> = records
@@ -231,12 +265,7 @@ fn summary(
     let deck_version = |index: usize| {
         entry.deck_version_ids[index].and_then(|version| links.get(&version).cloned())
     };
-    let self_seat = match entry.player_ids {
-        [Some(first), Some(second)] if first == PlayerId::SELF && second == PlayerId::SELF => None,
-        [Some(first), _] if first == PlayerId::SELF => Some(Seat::First),
-        [_, Some(second)] if second == PlayerId::SELF => Some(Seat::Second),
-        _ => None,
-    };
+    let self_seat = self_seat(entry.player_ids);
     let class = |index: usize| match entry.seats[index].class {
         SeatClass::Class(class) => Some(class),
         SeatClass::Hidden | SeatClass::Unread => None,
@@ -280,6 +309,18 @@ fn summary(
         memo: entry.memo,
         branch: entry.from.is_some(),
     })
+}
+
+/// 席に当てたプレイヤーから、「自分」の席を決める。
+///
+/// どちらの席も「自分」でないか、両方の席が「自分」なら `None`。
+pub(crate) fn self_seat(players: [Option<PlayerId>; 2]) -> Option<Seat> {
+    match players {
+        [Some(first), Some(second)] if first == PlayerId::SELF && second == PlayerId::SELF => None,
+        [Some(first), _] if first == PlayerId::SELF => Some(Seat::First),
+        [_, Some(second)] if second == PlayerId::SELF => Some(Seat::Second),
+        _ => None,
+    }
 }
 
 /// 記録の結果を、表示する勝敗に写す。
@@ -466,20 +507,130 @@ fn kamo_kind(text: &str) -> KamoKind {
     }
 }
 
-/// `id` の記録の原文を `path` に書く。既にあるファイルは上書きしない。
-pub fn export_record(store: &UserStore, id: RecordId, path: &Path) -> Result<(), String> {
+/// 書き出せなかった記録と、その理由。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportFailure {
+    /// 書き出そうとした記録。
+    pub id: RecordId,
+    /// 書こうとしたパス。
+    pub path: PathBuf,
+    /// 書けなかった理由。
+    pub error: String,
+}
+
+/// いくつもの記録を書き出した結果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    /// 書けた記録の数。
+    pub written: usize,
+    /// 書けなかった記録と理由。
+    pub failures: Vec<ExportFailure>,
+}
+
+/// `ids` の記録を `dir` に1件ずつ書き出す。
+///
+/// ファイル名は [`export_file_name`]。同じ名前のファイルがあれば、その記録は書かずに誤りにして残りを続ける。
+pub fn export_records(store: &UserStore, ids: &[RecordId], dir: &Path) -> ExportReport {
+    let mut report = ExportReport::default();
+    for id in ids {
+        match export_file_name(store, *id) {
+            Ok(name) => {
+                let path = dir.join(name);
+                match export_record(store, *id, &path) {
+                    Ok(()) => report.written += 1,
+                    Err(error) => report.failures.push(ExportFailure {
+                        id: *id,
+                        path,
+                        error,
+                    }),
+                }
+            }
+            Err(error) => report.failures.push(ExportFailure {
+                id: *id,
+                path: dir.to_path_buf(),
+                error,
+            }),
+        }
+    }
+    report
+}
+
+/// 記録を書き出すときのファイル名。`<対戦日時 YYYY-MM-DD_HHMM>_<記録のID>.kamo`。
+///
+/// 対戦日時が無ければ、取り込み日時を使う。
+pub fn export_file_name(store: &UserStore, id: RecordId) -> Result<String, String> {
     let stored = store.record(id)?.ok_or_else(|| {
         format!(
             "{}: no record {id} in the user store",
             store.path().display()
         )
     })?;
-    if path.exists() {
-        return Err(format!(
-            "{}: already exists; refusing to overwrite",
-            path.display()
-        ));
+    export_name(store, id, &stored.entry)
+}
+
+/// 記録の欄から、書き出すときのファイル名を作る。
+fn export_name(store: &UserStore, id: RecordId, entry: &RecordEntry) -> Result<String, String> {
+    let time = store.local_time(entry.played_at.unwrap_or(entry.added_at))?;
+    Ok(format!(
+        "{:04}-{:02}-{:02}_{:02}{:02}_{id}.kamo",
+        time.year, time.month, time.day, time.hour, time.minute
+    ))
+}
+
+/// `id` の記録の原文を `path` に書く。既にあるファイルは上書きしない。
+pub fn export_record(store: &UserStore, id: RecordId, path: &Path) -> Result<(), String> {
+    write_record_file(store, id, path, false)
+}
+
+/// `id` の記録の原文を `path` に書く。既にあるファイルは置き換える。
+///
+/// OSの保存のダイアログは置き換えてよいかを利用者に確かめてから名前を返すので、1件の書き出しでその名前に書くときに使う。
+pub fn export_record_replacing(store: &UserStore, id: RecordId, path: &Path) -> Result<(), String> {
+    write_record_file(store, id, path, true)
+}
+
+/// 記録の原文を `path` に書く。`replace` が真なら既にあるファイルを置き換え、偽なら断る。
+fn write_record_file(
+    store: &UserStore,
+    id: RecordId,
+    path: &Path,
+    replace: bool,
+) -> Result<(), String> {
+    let stored = store.record(id)?.ok_or_else(|| {
+        format!(
+            "{}: no record {id} in the user store",
+            store.path().display()
+        )
+    })?;
+    if !replace {
+        return write_new_file(path, stored.text.as_bytes());
     }
+    // 隣に書いてから名前を替える。書けなかったときに、利用者の元のファイルを残すため。
+    // 前に落ちたときの残りや、関係の無いファイルが隣にあっても書けるよう、空いている名前を探す。
+    let part = (0..PART_TRIES)
+        .map(|n| {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            if n > 0 {
+                name.push(format!(".{n}"));
+            }
+            name.push(".part");
+            path.with_file_name(name)
+        })
+        .find(|part| !part.exists())
+        .ok_or_else(|| format!("{}: no free name for the temporary file", path.display()))?;
+    write_new_file(&part, stored.text.as_bytes())?;
+    if let Err(error) = std::fs::rename(&part, path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+/// 上書きの書き出しで、隣の一時ファイルの名前を探す回数。
+const PART_TRIES: usize = 100;
+
+/// 新しいファイルを作って書く。既にあれば断り、書けなければ作ったファイルを消す。
+fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut out = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -494,7 +645,7 @@ pub fn export_record(store: &UserStore, id: RecordId, path: &Path) -> Result<(),
         }
         Err(error) => return Err(format!("{}: {error}", path.display())),
     };
-    if let Err(error) = out.write_all(stored.text.as_bytes()) {
+    if let Err(error) = out.write_all(bytes) {
         drop(out);
         let _ = std::fs::remove_file(path);
         return Err(format!("{}: {error}", path.display()));

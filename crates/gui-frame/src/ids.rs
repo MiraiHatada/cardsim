@@ -40,6 +40,7 @@ pub fn nav(screen: ScreenName) -> ElementId {
 pub(crate) fn menu_key(menu: MenuName) -> &'static str {
     match menu {
         MenuName::File => "file",
+        MenuName::Edit => "edit",
         MenuName::Screen => "screen",
         MenuName::Game => "game",
         MenuName::Records => "records",

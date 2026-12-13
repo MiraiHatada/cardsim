@@ -11,10 +11,11 @@ use std::rc::Rc;
 use cardsim_app::{Labels, Seat};
 use cardsim_gui_parts::palette::{self, Palette};
 use cardsim_gui_parts::widgets::labelled;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column as TableColumn, TableDelegate, TableState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Div, Edges, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful,
+    App, ClickEvent, Div, Edges, IntoElement, ParentElement, Pixels, Role, SharedString, Stateful,
     TestSupportExt as _, Window, div, px, rems,
 };
 
@@ -23,24 +24,49 @@ use crate::ids;
 use crate::screen::{RecordRow, RecordsScreen};
 
 /// 升の左右の余白。列の幅はこれを両側に含む。
-const CELL_PAD: f32 = 6.;
+pub(crate) const CELL_PAD: f32 = 6.;
 /// 表が空のときの文言の、上の余白。
 const EMPTY_TOP: f32 = 4.;
 /// 表が見出しの右に空ける、並べ替えの印の幅。並べ替えは使わないので、見出しの地で埋める。
 const SORT_GAP: f32 = 4.;
 /// 升の文字の大きさ。見本に揃える。
-const CELL_TEXT: f32 = 12.;
+pub(crate) const CELL_TEXT: f32 = 12.;
+/// 行の高さ。`DataTable` の `Size::XSmall` に揃える。
+pub(crate) const ROW_H: f32 = 26.;
 
 /// 一覧の表のデリゲート。表示データと、列に当てる幅を持つ。
 pub(crate) struct RecordsTable {
     screen: Rc<RecordsScreen>,
     /// 列の安定した名前から、当てる幅へ。無い列は [`Column::width`]。
     widths: BTreeMap<&'static str, f32>,
+    /// 修飾キーつきのクリックを画面へ送る。表は範囲の選択も足し引きもできない。
+    press: Option<RowClickHandler>,
 }
 
+/// 修飾キーつきの行のクリックの種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowClick {
+    /// Ctrl＋クリック。1件ずつ足し引きする。
+    Toggle,
+    /// Shift＋クリック。起点からの範囲を選ぶ。
+    Range,
+}
+
+/// 行のクリックを画面の操作へ渡す関数。
+/// 行の番号、クリックの種類、2回目のクリックか。
+pub(crate) type RowClickHandler = Rc<dyn Fn(usize, RowClick, bool, &mut Window, &mut App)>;
+
 impl RecordsTable {
-    pub(crate) fn new(screen: Rc<RecordsScreen>, widths: BTreeMap<&'static str, f32>) -> Self {
-        Self { screen, widths }
+    pub(crate) fn new(
+        screen: Rc<RecordsScreen>,
+        widths: BTreeMap<&'static str, f32>,
+        press: RowClickHandler,
+    ) -> Self {
+        Self {
+            screen,
+            widths,
+            press: Some(press),
+        }
     }
 
     /// 表示データを入れ替える。列は作り直さないので、引いた幅はそのまま残る。
@@ -68,14 +94,6 @@ impl RecordsTable {
 
     fn row(&self, row_ix: usize) -> Option<&RecordRow> {
         self.screen.rows.get(row_ix)
-    }
-
-    /// 席の地の色。
-    fn seat_color(palette: &'static Palette, seat: Seat) -> gpui_kit::Rgba {
-        match seat {
-            Seat::First => palette.seat_first,
-            Seat::Second => palette.seat_second,
-        }
     }
 }
 
@@ -129,7 +147,7 @@ impl TableDelegate for RecordsTable {
             .flex()
             .items_center()
             .when_some(column.seat(), |header, seat| {
-                header.bg(Self::seat_color(palette, seat))
+                header.bg(seat_color(palette, seat))
             })
             .child(
                 div()
@@ -154,9 +172,32 @@ impl TableDelegate for RecordsTable {
         &mut self,
         row_ix: usize,
         _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        div().id(ids::row(row_ix))
+        let mut row = div().id(ids::row(row_ix));
+        // 表が持つ選択は1行だけなので、複数の選択は行の地をここで塗る。色は表の選択と同じ。
+        if self.screen.selected_rows.contains(&row_ix) {
+            let theme = cx.theme();
+            row = row.bg(if theme.list.active_highlight {
+                theme.tokens.table_active
+            } else {
+                theme.tokens.accent
+            });
+        }
+        if let Some(press) = self.press.clone() {
+            row = row.on_click(move |event: &ClickEvent, window, cx| {
+                let modifiers = event.modifiers();
+                let click = if modifiers.shift {
+                    RowClick::Range
+                } else if modifiers.secondary(cx) || modifiers.control {
+                    RowClick::Toggle
+                } else {
+                    return;
+                };
+                press(row_ix, click, event.click_count() == 2, window, cx);
+            });
+        }
+        row
     }
 
     fn render_td(
@@ -179,7 +220,7 @@ impl TableDelegate for RecordsTable {
             .flex()
             .items_center()
             .when_some(column.seat(), |cell, seat| {
-                cell.bg(Self::seat_color(palette, seat))
+                cell.bg(seat_color(palette, seat))
             })
             .child(
                 div()
@@ -267,8 +308,20 @@ impl TableDelegate for RecordsTable {
     }
 }
 
+/// 席の地の色。
+pub(crate) fn seat_color(palette: &'static Palette, seat: Seat) -> gpui_kit::Rgba {
+    match seat {
+        Seat::First => palette.seat_first,
+        Seat::Second => palette.seat_second,
+    }
+}
+
 /// 升の文字の色。文字は [`Column::text`] が持つ。
-fn text_color(column: Column, row: &RecordRow, palette: &'static Palette) -> gpui_kit::Rgba {
+pub(crate) fn text_color(
+    column: Column,
+    row: &RecordRow,
+    palette: &'static Palette,
+) -> gpui_kit::Rgba {
     let [first, second] = &row.seats;
     let cell = match column {
         Column::Time => &row.time,

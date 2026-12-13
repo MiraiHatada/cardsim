@@ -34,11 +34,11 @@ pub(crate) struct MenuInput {
 }
 
 /// メニューバー。アクセスキーの文字に下線を引く。
-/// `open` は開いているメニューとその中身。
+/// `open` は開いているメニューとその中身。`menus` の真偽は、そのメニューに項目があるか（無ければ薄くする）。
 pub(crate) fn menu_bar(
     palette: &'static Palette,
     labels: Labels,
-    menus: &[MenuName],
+    menus: &[(MenuName, bool)],
     open: Option<(MenuName, &Entity<PopupMenu>)>,
     input: &MenuInput,
 ) -> AnyElement {
@@ -52,7 +52,7 @@ pub(crate) fn menu_bar(
         .border_b_1()
         .border_color(palette.border)
         .text_size(px(13.));
-    for &menu in menus {
+    for &(menu, enabled) in menus {
         let popup = open
             .filter(|(opened, _)| *opened == menu)
             .map(|(_, popup)| popup.clone());
@@ -73,19 +73,22 @@ pub(crate) fn menu_bar(
             .flex()
             .items_center()
             .rounded(px(3.))
+            .when(!enabled, |heading| heading.opacity(0.4))
             .when(popup.is_some(), |heading| heading.bg(palette.menu_open))
-            .hover(|style| style.bg(palette.hover))
+            .when(enabled, |heading| {
+                heading.hover(|style| style.bg(palette.hover))
+            })
             .child(
                 StyledText::new(title.clone()).with_highlights([(key_at..key_at + 1, underline)]),
             );
         let (toggle, hover_open) = (input.toggle.clone(), input.hover_open.clone());
-        bar = bar.child(
-            div()
-                .id(ids::menu(menu))
-                .relative()
-                .role(Role::Button)
-                .aria_label(title)
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        let item = div()
+            .id(ids::menu(menu))
+            .relative()
+            .role(Role::Button)
+            .aria_label(title)
+            .when(enabled, |item| {
+                item.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     cx.stop_propagation();
                     toggle(&menu, window, cx);
                 })
@@ -94,17 +97,18 @@ pub(crate) fn menu_bar(
                         hover_open(&menu, window, cx);
                     }
                 })
-                .child(heading)
-                .when_some(popup, |item, popup| {
-                    item.child(deferred(
-                        anchored()
-                            .anchor(Anchor::TopLeft)
-                            .snap_to_window_with_margin(px(8.))
-                            .child(div().occlude().mt(px(2.)).child(popup)),
-                    ))
-                })
-                .test_support(),
-        );
+            })
+            .child(heading)
+            .when_some(popup, |item, popup| {
+                item.child(deferred(
+                    anchored()
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(div().occlude().mt(px(2.)).child(popup)),
+                ))
+            })
+            .test_support();
+        bar = bar.child(item);
     }
     bar.into_any_element()
 }

@@ -50,6 +50,7 @@ impl PlayView {
                 labels.menu_show_hidden(),
                 ToggleHidden,
             )],
+            ..ScreenMenus::default()
         }
     }
 

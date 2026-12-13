@@ -1,20 +1,25 @@
-// OpenCV 4.14.0の次のファイルをRustへ移し、変えたもの。OpenCVの部分の条件はApache-2.0。
+// OpenCV 4.14.0の次のファイルをRustへ移し、変更を加えたもの。OpenCVの部分の条件はApache-2.0。
 // - `modules/imgproc/src/smooth.dispatch.cpp`・`smooth.simd.hpp`：ガウスのぼかし（`GaussianBlur`）。
-// - `modules/imgproc/src/resize.cpp`：拡大縮小（`resize`）。
-// - `modules/imgproc/src/color_rgb.simd.hpp`・`color.simd_helpers.hpp`：灰色への変換（`cvtColor` の `COLOR_RGB2GRAY`）。
+// - `modules/imgproc/src/resize.cpp`：SIFTの画像ピラミッドを作る拡大と縮小（`resize` の `INTER_LINEAR` の2倍と `INTER_NEAREST` の半分）。
 // 元の著作権の表示：
 //
 // `smooth.dispatch.cpp`・`smooth.simd.hpp`：
+// /*M///////////////////////////////////////////////////////////////////////////////////////
+//
+//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
+//
+//  By downloading, copying, installing or using the software you agree to this license.
+//  If you do not agree to this license, do not download, install,
+//  copy or use the software.
+//
+//
+//                           License Agreement
+//                For Open Source Computer Vision Library
+//
 // Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
 // Copyright (C) 2009, Willow Garage Inc., all rights reserved.
 // Copyright (C) 2014-2015, Itseez Inc., all rights reserved.
 // Copyright (C) 2025, Advanced Micro Devices, all rights reserved.
-//
-// `resize.cpp`：
-// Copyright (C) 2000-2008, 2017, Intel Corporation, all rights reserved.
-// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
-// Copyright (C) 2014-2015, Itseez Inc., all rights reserved.
-//
 // Third party copyrights are property of their respective owners.
 //
 // Redistribution and use in source and binary forms, with or without modification,
@@ -41,14 +46,216 @@
 // or tort (including negligence or otherwise) arising in any way out of
 // the use of this software, even if advised of the possibility of such damage.
 //
-// 灰色への変換の元の表示：
-// This file is part of OpenCV project.
-// It is subject to the license terms in the LICENSE file found in the top-level directory
-// of this distribution and at http://opencv.org/license.html
-//! 灰色の画像と、灰色への変換・ぼかし・拡大縮小。
+//M*/
+//
+// `resize.cpp`：
+// /*M///////////////////////////////////////////////////////////////////////////////////////
+//
+//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
+//
+//  By downloading, copying, installing or using the software you agree to this license.
+//  If you do not agree to this license, do not download, install,
+//  copy or use the software.
+//
+//
+//                           License Agreement
+//                For Open Source Computer Vision Library
+//
+// Copyright (C) 2000-2008, 2017, Intel Corporation, all rights reserved.
+// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
+// Copyright (C) 2014-2015, Itseez Inc., all rights reserved.
+// Third party copyrights are property of their respective owners.
+//
+// Redistribution and use in source and binary forms, with or without modification,
+// are permitted provided that the following conditions are met:
+//
+//   * Redistribution's of source code must retain the above copyright notice,
+//     this list of conditions and the following disclaimer.
+//
+//   * Redistribution's in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * The name of the copyright holders may not be used to endorse or promote products
+//     derived from this software without specific prior written permission.
+//
+// This software is provided by the copyright holders and contributors "as is" and
+// any express or implied warranties, including, but not limited to, the implied
+// warranties of merchantability and fitness for a particular purpose are disclaimed.
+// In no event shall the Intel Corporation or contributors be liable for any direct,
+// indirect, incidental, special, exemplary, or consequential damages
+// (including, but not limited to, procurement of substitute goods or services;
+// loss of use, data, or profits; or business interruption) however caused
+// and on any theory of liability, whether in contract, strict liability,
+// or tort (including negligence or otherwise) arising in any way out of
+// the use of this software, even if advised of the possibility of such damage.
+//
+//M*/
+//! 8ビットの画像の型と、OpenCV 4.14.0の `imgproc` の関数。
 //!
-//! OpenCV 4.14.0の `cvtColor`・`GaussianBlur`・`resize` の手順に合わせた。
-//! 端の扱いはOpenCVの既定（ぼかしは `BORDER_REFLECT_101`、拡大の `resize` は端の複製）。
+//! - 灰色の画像（[`GrayImage`]）と、SIFTが使うぼかし（`GaussianBlur`）。
+//! - [`resize`]：拡大縮小（`resize` の `INTER_AREA` と `INTER_CUBIC`）。
+//! - [`color`]：RGBから灰色とHSVへの変換（`cvtColor`）。
+//! - [`templmatch`]：見本の照合（`matchTemplate` の `TM_CCOEFF_NORMED`）。
+//! - [`warp`]：アフィン変換（`warpAffine` の `INTER_LINEAR`）。
+//!
+//! 端の扱いはOpenCVの既定。ぼかしは `BORDER_REFLECT_101`。
+//! `INTER_CUBIC` と双線形の拡大（どちらかの軸を拡大する `INTER_AREA` を含む）は端の画素の複製。
+//! どちらの軸も拡大しない `INTER_AREA` は画像に収まる範囲の面積の重み、`warpAffine` は0。色の変換は画素ごとで、端を扱わない。
+
+pub mod color;
+pub mod resize;
+pub mod templmatch;
+pub mod warp;
+
+pub use color::{gray_from_rgb8, rgb_to_gray8, rgb_to_hsv8};
+pub use resize::{Interpolation, resize};
+pub use templmatch::{MatchScores, match_template};
+pub use warp::warp_affine;
+
+/// 8ビットの画像のチャンネル数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channels {
+    /// 1チャンネル（灰色）。
+    One,
+    /// 3チャンネル（RGBの並び）。
+    Three,
+}
+
+impl Channels {
+    /// 1画素の値の数（チャンネル数）。
+    pub fn count(self) -> usize {
+        match self {
+            Self::One => 1,
+            Self::Three => 3,
+        }
+    }
+}
+
+/// 8ビットの画像への参照。行優先で詰まっている。
+#[derive(Clone, Copy, Debug)]
+pub struct Image8<'a> {
+    data: &'a [u8],
+    width: usize,
+    height: usize,
+    channels: Channels,
+}
+
+impl<'a> Image8<'a> {
+    /// 画素の並びから作る。長さが `width * height * channels` でなければ `None`。
+    pub fn new(data: &'a [u8], width: usize, height: usize, channels: Channels) -> Option<Self> {
+        let pixels = width.checked_mul(height)?;
+        if pixels == 0 || data.len() != pixels.checked_mul(channels.count())? {
+            return None;
+        }
+        Some(Self {
+            data,
+            width,
+            height,
+            channels,
+        })
+    }
+
+    /// 1チャンネルの画像として作る。
+    pub fn gray(data: &'a [u8], width: usize, height: usize) -> Option<Self> {
+        Self::new(data, width, height, Channels::One)
+    }
+
+    /// 3チャンネル（RGBの並び）の画像として作る。
+    pub fn rgb(data: &'a [u8], width: usize, height: usize) -> Option<Self> {
+        Self::new(data, width, height, Channels::Three)
+    }
+
+    pub fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn channels(&self) -> Channels {
+        self.channels
+    }
+
+    /// 1画素の値の数（チャンネル数）。
+    pub fn channels_count(&self) -> usize {
+        self.channels.count()
+    }
+}
+
+/// 画素を所有する8ビットの画像。関数が作った画像を返すのに使う。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image8Buf {
+    data: Vec<u8>,
+    width: usize,
+    height: usize,
+    channels: Channels,
+}
+
+impl Image8Buf {
+    /// `width * height * channels` 個の0の画素から作る。大きさが0なら `None`。
+    pub fn zeroed(width: usize, height: usize, channels: Channels) -> Option<Self> {
+        let pixels = width.checked_mul(height)?;
+        if pixels == 0 {
+            return None;
+        }
+        Some(Self {
+            data: vec![0; pixels.checked_mul(channels.count())?],
+            width,
+            height,
+            channels,
+        })
+    }
+
+    /// 画素の並びから作る。長さが `width * height * channels` でなければ `None`。
+    pub fn from_vec(
+        data: Vec<u8>,
+        width: usize,
+        height: usize,
+        channels: Channels,
+    ) -> Option<Self> {
+        let pixels = width.checked_mul(height)?;
+        if pixels == 0 || data.len() != pixels.checked_mul(channels.count())? {
+            return None;
+        }
+        Some(Self {
+            data,
+            width,
+            height,
+            channels,
+        })
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    pub fn channels(&self) -> Channels {
+        self.channels
+    }
+
+    /// 1画素の値の数（チャンネル数）。
+    pub fn channels_count(&self) -> usize {
+        self.channels.count()
+    }
+}
 
 /// 画素の並び。`u8` か `f32` のどちらでも受け取る。
 #[derive(Clone, Copy, Debug)]
@@ -108,25 +315,6 @@ impl<'a> GrayImage<'a> {
             },
         }
     }
-}
-
-/// RGB（8ビット、行優先）を、OpenCVの `cvtColor`（`COLOR_RGB2GRAY`）と同じ係数で灰色にする。
-///
-/// 係数はBT.601の0.299・0.587・0.114を14ビットで表したもの（R=4899・G=9617・B=1868）。
-pub fn gray_from_rgb8(rgb: &[u8], width: usize, height: usize) -> Option<Vec<f32>> {
-    let pixels = width.checked_mul(height)?;
-    if pixels == 0 || rgb.len() != pixels.checked_mul(3)? {
-        return None;
-    }
-    let mut out = Vec::with_capacity(pixels);
-    for pixel in rgb.as_chunks::<3>().0 {
-        let value = i32::from(pixel[0]) * 4899
-            + i32::from(pixel[1]) * 9617
-            + i32::from(pixel[2]) * 1868
-            + (1 << 13);
-        out.push(f32::from((value >> 14) as u8));
-    }
-    Some(out)
 }
 
 /// crateの中で使う、詰まった `f32` の画像。
@@ -654,11 +842,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn rgb_to_gray_uses_the_opencv_weights() {
-        let gray = gray_from_rgb8(&[255, 0, 0, 0, 255, 0, 0, 0, 255], 3, 1).expect("three pixels");
-        assert_eq!(gray, vec![76.0, 150.0, 29.0]);
     }
 }

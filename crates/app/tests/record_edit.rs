@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use cardsim_app::{
-    CardEntry, CardId, Cards, Class, DeckId, DeckList, DeckSave, DeckVersionId, Environment,
-    Format, GameSetup, MatchKind, NewDeck, PlayerId, RecordEdit, RecordId, RecordLibrary, Seat,
-    SeatPlayer, Session, UserStore, edit_record, record_choices,
+    BulkEdit, BulkSummary, BulkTag, CardEntry, CardId, Cards, Class, DeckId, DeckList, DeckSave,
+    DeckVersionId, Environment, Format, GameSetup, MatchKind, NewDeck, PlayerId, RecordEdit,
+    RecordId, RecordLibrary, Seat, SeatPlayer, Session, UserStore, bulk_deck_choices, bulk_summary,
+    delete_record, edit_record, edit_records, empty_trash, record_choices, restore_records,
 };
 
 mod common;
@@ -91,6 +92,17 @@ fn summary(store: &UserStore, id: RecordId) -> cardsim_app::RecordSummary {
         .into_iter()
         .find(|summary| summary.id == id)
         .expect("the record is listed")
+}
+
+/// 選んだ記録から作る、まとめて直す欄の要約。
+fn bulk(store: &UserStore, ids: &[RecordId]) -> BulkSummary {
+    let library = RecordLibrary::open(store);
+    let chosen: Vec<&cardsim_app::RecordSummary> = library
+        .records
+        .iter()
+        .filter(|summary| ids.contains(&summary.id))
+        .collect();
+    bulk_summary(&chosen)
 }
 
 /// 先攻を「自分」にした記録で、後攻を「自分」にすると、先攻は「決めない」になる。
@@ -349,12 +361,13 @@ fn the_deck_choices_keep_the_seat_class_and_show_bound_versions_of_trashed_decks
         .find(|summary| summary.id == id)
         .expect("the record is listed");
     assert_eq!(
-        row.players[0]
-            .deck_version
-            .as_ref()
-            .map(|link| (link.deck_name.as_str(), link.number)),
-        Some(("古いロイヤル", 1)),
-        "a trashed deck keeps its name"
+        row.players[0].deck_version.as_ref().map(|link| (
+            link.deck_name.as_str(),
+            link.number,
+            link.deleted
+        )),
+        Some(("古いロイヤル", 1, true)),
+        "a trashed deck keeps its name and says it is in the trash"
     );
 
     let choices = record_choices(&store, &library, Some(id)).expect("the choices read");
@@ -601,6 +614,527 @@ fn writing_the_unnamed_label_binds_the_unnamed_player() {
         store.players().expect("the players read").len(),
         before,
         "no player named after the label is made"
+    );
+    clean(&path);
+}
+
+/// まとめて直すと、選んだ記録すべての種類が変わり、原文は1文字も変わらない。
+#[test]
+fn a_bulk_kind_edit_reaches_every_chosen_record() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-kind");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
+
+    edit_records(&path, &ids, &BulkEdit::MatchKind(MatchKind::Tournament))
+        .expect("the kind changes on every record");
+    for id in &ids {
+        let stored = store
+            .record(*id)
+            .expect("the record reads")
+            .expect("the record is stored");
+        assert_eq!(stored.entry.match_kind, MatchKind::Tournament);
+        assert_eq!(stored.text, text, "the original text is unchanged");
+    }
+    clean(&path);
+}
+
+/// タグはまとめて足しても重ならず、まとめて外すと選んだ記録だけから消える。
+#[test]
+fn the_bulk_tags_are_added_once_and_removed_from_every_chosen_record() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-tags");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
+
+    for _ in 0..2 {
+        edit_records(&path, &ids, &BulkEdit::TagAdd("#大会前".to_string()))
+            .expect("the tag is added");
+    }
+    for id in &ids {
+        assert_eq!(
+            summary(&store, *id).tags,
+            ["大会前"],
+            "the tag is not added twice"
+        );
+    }
+
+    edit_records(&path, &ids[..2], &BulkEdit::TagRemove("大会前".to_string()))
+        .expect("the tag is removed from the chosen records");
+    assert!(summary(&store, ids[0]).tags.is_empty());
+    assert!(summary(&store, ids[1]).tags.is_empty());
+    assert_eq!(
+        summary(&store, ids[2]).tags,
+        ["大会前"],
+        "the record left out keeps the tag"
+    );
+    clean(&path);
+}
+
+/// 「自分」の席のデッキは、自分の席がある記録のその席だけに書かれる。ほかの席と、自分の席が無い記録は変わらない。
+#[test]
+fn the_bulk_deck_version_goes_only_to_the_self_seat() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-deck");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    let other = insert(&mut store, &text);
+    for id in [first, second] {
+        edit_record(
+            &path,
+            id,
+            &RecordEdit::Player {
+                seat: Seat::First,
+                player: SeatPlayer::SelfSeat,
+            },
+        )
+        .expect("the first seat is the user");
+    }
+    edit_record(
+        &path,
+        other,
+        &RecordEdit::Player {
+            seat: Seat::First,
+            player: SeatPlayer::Named("Alice".to_string()),
+        },
+    )
+    .expect("the other record has a named player");
+    let (_, version) = add_deck(&mut store, "ランプ", Class::Sword);
+
+    edit_records(
+        &path,
+        &[first, second, other],
+        &BulkEdit::SelfDeckVersion(Some(version)),
+    )
+    .expect("the version is written to the self seats");
+    for id in [first, second] {
+        assert_eq!(
+            summary(&store, id)
+                .players
+                .each_ref()
+                .map(|player| player.deck_version.as_ref().map(|link| link.version_id)),
+            [Some(version), None],
+            "the self seat changes and the other seat does not"
+        );
+    }
+    assert_eq!(
+        summary(&store, other)
+            .players
+            .each_ref()
+            .map(|player| player.deck_version.as_ref().map(|link| link.version_id)),
+        [None, None],
+        "a record without a self seat is untouched"
+    );
+    for id in [first, second, other] {
+        assert_eq!(
+            store
+                .record(id)
+                .expect("the record reads")
+                .expect("the record is stored")
+                .text,
+            text,
+            "the original text is unchanged"
+        );
+    }
+    clean(&path);
+}
+
+/// ごみ箱の記録を混ぜてまとめて直すと、何も変わらない。
+#[test]
+fn a_bulk_edit_with_a_trashed_record_changes_nothing() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-trash");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let live = insert(&mut store, &text);
+    let trashed = insert(&mut store, &text);
+    store.trash_record(trashed).expect("the record is trashed");
+
+    let error = edit_records(
+        &path,
+        &[live, trashed],
+        &BulkEdit::MatchKind(MatchKind::Tournament),
+    )
+    .expect_err("a trashed record is refused");
+    assert!(error.contains("trash"), "{error}");
+    assert_eq!(
+        summary(&store, live).match_kind,
+        MatchKind::Unknown,
+        "the live record is unchanged"
+    );
+    assert_eq!(
+        store
+            .record(trashed)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .match_kind,
+        MatchKind::Unknown,
+        "the trashed record is unchanged"
+    );
+    clean(&path);
+}
+
+/// まとめて直す欄の数は、選んだ記録から手で数えた値と一致する。
+#[test]
+fn the_bulk_summary_counts_the_self_seats_and_the_tags() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-summary");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
+    edit_record(
+        &path,
+        ids[0],
+        &RecordEdit::Player {
+            seat: Seat::First,
+            player: SeatPlayer::SelfSeat,
+        },
+    )
+    .expect("the first record has a self seat");
+    edit_record(
+        &path,
+        ids[1],
+        &RecordEdit::Player {
+            seat: Seat::Second,
+            player: SeatPlayer::SelfSeat,
+        },
+    )
+    .expect("the second record has a self seat");
+    for (id, tag) in [
+        (ids[0], "大会前"),
+        (ids[0], "配信"),
+        (ids[1], "大会前"),
+        (ids[1], "あと"),
+    ] {
+        edit_record(&path, id, &RecordEdit::TagAdd(tag.to_string())).expect("the tag is added");
+    }
+
+    assert_eq!(
+        bulk(&store, &ids),
+        BulkSummary {
+            records: 3,
+            self_seats: 2,
+            kind: Some(MatchKind::Unknown),
+            self_deck: None,
+            self_version: None,
+            tags: vec![
+                BulkTag {
+                    tag: "大会前".to_string(),
+                    records: 2,
+                },
+                BulkTag {
+                    tag: "あと".to_string(),
+                    records: 1,
+                },
+                BulkTag {
+                    tag: "配信".to_string(),
+                    records: 1,
+                },
+            ],
+        }
+    );
+    clean(&path);
+}
+
+/// まとめて直す欄の種類は、選んだ記録の種類が全部同じならその種類。
+#[test]
+fn the_bulk_summary_kind_is_the_kind_they_share() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-kind-summary");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
+    assert_eq!(
+        bulk(&store, &ids).kind,
+        Some(MatchKind::Unknown),
+        "the three records have the same kind"
+    );
+
+    edit_record(&path, ids[0], &RecordEdit::MatchKind(MatchKind::Tournament))
+        .expect("the kind changes");
+    assert_eq!(bulk(&store, &ids).kind, None, "one record differs");
+
+    for id in [ids[1], ids[2]] {
+        edit_record(&path, id, &RecordEdit::MatchKind(MatchKind::Tournament))
+            .expect("the kind changes");
+    }
+    assert_eq!(bulk(&store, &ids).kind, Some(MatchKind::Tournament));
+    clean(&path);
+}
+
+/// まとめて直す欄の自分のデッキと版は、自分の席がある記録のそれが全部同じならその値。
+/// デッキが揃って版が揃わなければ、デッキだけを持つ。自分の席が無い記録は数えない。
+#[test]
+fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-self-deck-summary");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
+    for id in [ids[0], ids[1]] {
+        edit_record(
+            &path,
+            id,
+            &RecordEdit::Player {
+                seat: Seat::Second,
+                player: SeatPlayer::SelfSeat,
+            },
+        )
+        .expect("the second seat is the user");
+    }
+    let (deck, first) = add_deck(&mut store, "連携", Class::Dragon);
+    let second = {
+        let mut write = store.write().expect("the write starts");
+        let saved = write
+            .save_deck(
+                deck,
+                &DeckList::from_entries(Class::Dragon, [(CardId::new(1), 1)]),
+                Format::rotation(Environment::new(10, 0)),
+            )
+            .expect("the second version saves");
+        write.commit().expect("the write commits");
+        match saved {
+            DeckSave::Saved(version) => version,
+            DeckSave::Unchanged(_) => panic!("other cards make a new version"),
+        }
+    };
+    let summary = bulk(&store, &ids);
+    assert_eq!(summary.self_deck, None, "no self seat binds a deck yet");
+    assert_eq!(summary.self_version, None);
+
+    for id in [ids[0], ids[1]] {
+        edit_record(
+            &path,
+            id,
+            &RecordEdit::DeckVersion {
+                seat: Seat::Second,
+                version: Some(first),
+            },
+        )
+        .expect("the version binds");
+    }
+    let summary = bulk(&store, &ids);
+    assert_eq!(summary.self_deck, Some(deck));
+    assert_eq!(summary.self_version, Some(first));
+
+    edit_record(
+        &path,
+        ids[1],
+        &RecordEdit::DeckVersion {
+            seat: Seat::Second,
+            version: Some(second),
+        },
+    )
+    .expect("the version binds");
+    let summary = bulk(&store, &ids);
+    assert_eq!(summary.self_deck, Some(deck), "the deck still agrees");
+    assert_eq!(summary.self_version, None, "two versions do not agree");
+
+    edit_record(
+        &path,
+        ids[1],
+        &RecordEdit::DeckVersion {
+            seat: Seat::Second,
+            version: Some(first),
+        },
+    )
+    .expect("the version binds");
+    edit_record(
+        &path,
+        ids[2],
+        &RecordEdit::DeckVersion {
+            seat: Seat::Second,
+            version: Some(second),
+        },
+    )
+    .expect("the version binds");
+    assert_eq!(
+        bulk(&store, &ids).self_version,
+        Some(first),
+        "a record without a self seat is not counted"
+    );
+
+    edit_record(
+        &path,
+        ids[1],
+        &RecordEdit::DeckVersion {
+            seat: Seat::Second,
+            version: None,
+        },
+    )
+    .expect("the version is removed");
+    let summary = bulk(&store, &ids);
+    assert_eq!(
+        summary.self_deck, None,
+        "an unset deck is a value that differs from a bound one"
+    );
+    assert_eq!(summary.self_version, None);
+    clean(&path);
+}
+
+/// まとめて直すときのデッキは、自分の席がある記録の全部で、その席のクラスに適合するものだけ。
+#[test]
+fn the_bulk_deck_choices_fit_every_self_seat() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-deck-choices");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let sword = insert(&mut store, &text);
+    let dragon = insert(&mut store, &text);
+    let unset = insert(&mut store, &text);
+    edit_record(
+        &path,
+        sword,
+        &RecordEdit::Player {
+            seat: Seat::First,
+            player: SeatPlayer::SelfSeat,
+        },
+    )
+    .expect("the sword record has a self seat");
+    edit_record(
+        &path,
+        dragon,
+        &RecordEdit::Player {
+            seat: Seat::Second,
+            player: SeatPlayer::SelfSeat,
+        },
+    )
+    .expect("the dragon record has a self seat");
+    add_deck(&mut store, "sword-b", Class::Sword);
+    add_deck(&mut store, "dragon-a", Class::Dragon);
+    add_deck(&mut store, "sword-a", Class::Sword);
+
+    let library = RecordLibrary::open(&store);
+    let choices = record_choices(&store, &library, None).expect("the choices read");
+    let summary = |id| {
+        library
+            .records
+            .iter()
+            .find(|summary| summary.id == id)
+            .expect("the record is listed")
+    };
+    let names = |records: &[&cardsim_app::RecordSummary]| {
+        bulk_deck_choices(&choices, records)
+            .into_iter()
+            .map(|deck| deck.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&[summary(sword), summary(unset)]),
+        ["sword-a", "sword-b"],
+        "the decks of the self seat's class"
+    );
+    assert!(
+        names(&[summary(sword), summary(dragon)]).is_empty(),
+        "no deck fits a self seat of one class and a self seat of another"
+    );
+    assert!(
+        names(&[summary(unset)]).is_empty(),
+        "no deck is offered when no chosen record has a self seat"
+    );
+    clean(&path);
+}
+
+/// 選んだ記録がまとめてごみ箱へ入り、戻すと全部が帰る。ごみ箱の記録が混ざると何も変わらない。
+#[test]
+fn the_chosen_records_go_to_the_trash_and_come_back_together() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("bulk-trash-write");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    let third = insert(&mut store, &text);
+
+    edit_records(&path, &[first, second], &BulkEdit::Trash).expect("the records are trashed");
+    let listed: Vec<RecordId> = store
+        .list_records()
+        .expect("the records are listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(listed, [third], "only the chosen records leave the list");
+    let trashed: Vec<RecordId> = store
+        .trashed_records()
+        .expect("the trash is listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(trashed.len(), 2, "the chosen records are in the trash");
+
+    let error = edit_records(&path, &[third, first], &BulkEdit::Trash)
+        .expect_err("a trashed record is refused");
+    assert!(error.contains("trash"), "{error}");
+    assert!(
+        store.record(third).expect("the record reads").is_some(),
+        "the live record stays"
+    );
+
+    restore_records(&path, &[first, second]).expect("the records are restored");
+    assert!(
+        store
+            .trashed_records()
+            .expect("the trash is listed")
+            .is_empty(),
+        "the trash is empty"
+    );
+    let listed: Vec<RecordId> = store
+        .list_records()
+        .expect("the records are listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(listed.len(), 3, "both records come back");
+    assert!(listed.contains(&first) && listed.contains(&second));
+
+    let error = restore_records(&path, &[third]).expect_err("a live record is not restored");
+    assert!(error.contains("not in the trash"), "{error}");
+    clean(&path);
+}
+
+/// ごみ箱の記録は完全に消せて、空にするとごみ箱の外の記録は残る。
+#[test]
+fn a_trashed_record_is_deleted_for_good_and_the_trash_can_be_emptied() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("delete-trash");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    let live = insert(&mut store, &text);
+    store.trash_record(first).expect("the record is trashed");
+    store.trash_record(second).expect("the record is trashed");
+
+    delete_record(&path, first).expect("the trashed record is deleted");
+    let trashed: Vec<RecordId> = store
+        .trashed_records()
+        .expect("the trash is listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(trashed, [second], "only the chosen record is gone");
+
+    assert_eq!(
+        empty_trash(&path).expect("the trash is emptied"),
+        1,
+        "one trashed record is deleted"
+    );
+    let listed: Vec<RecordId> = store
+        .list_records()
+        .expect("the records are listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(listed, [live], "the record outside the trash stays");
+    assert_eq!(empty_trash(&path).expect("the empty trash"), 0);
+    assert!(
+        delete_record(&path, live).is_err(),
+        "a live record is refused"
     );
     clean(&path);
 }

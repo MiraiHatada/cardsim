@@ -1,8 +1,19 @@
-//! 問い：局面と、中身の見えないカードの集まり。
+//! 問い：局面と、中身の見えないカードの集まりと、目標。
 
 use cardsim_core::{Game, InstanceId, Seat, UnordSet};
 
 use crate::{SolveError, seat_of};
+
+/// このターンの目標。解くプレイヤーが必ず達成できるかを調べる。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// このターンに勝つ。
+    Lethal,
+    /// 相手の場のフォロワーを全部いなくする。
+    ///
+    /// アミュレットは数えない。このターンに勝った局面も達成と数える。
+    ClearBoard,
+}
 
 /// 中身の見えないカードの集まり。個体のIDで持つ。
 ///
@@ -65,24 +76,40 @@ impl HiddenCards {
     }
 }
 
-/// 問い：局面と、中身の見えないカードの集まり。
+/// 問い：局面と、中身の見えないカードの集まりと、目標。
 #[derive(Clone, Debug)]
 pub struct Question {
     game: Game,
     hidden: HiddenCards,
+    goal: Goal,
 }
 
 impl Question {
-    /// 本人の立場の問い。解くのは手番のプレイヤー。
+    /// 本人の立場の問い。解くのは手番のプレイヤーで、目標はリーサル。
     pub fn own(game: Game) -> Result<Self, SolveError> {
         let seat = seat_of(&game).ok_or(SolveError::NotATurn)?;
         let hidden = HiddenCards::own(&game, seat);
-        Ok(Self { game, hidden })
+        Ok(Self {
+            game,
+            hidden,
+            goal: Goal::Lethal,
+        })
     }
 
-    /// 中身の見えないカードを指定した問い。今は「本人」と同じ集まりだけを解ける。
+    /// 中身の見えないカードを指定した問い。今は「本人」と同じ集まりだけを解ける。目標はリーサル。
     pub fn with_hidden(game: Game, hidden: HiddenCards) -> Self {
-        Self { game, hidden }
+        Self {
+            game,
+            hidden,
+            goal: Goal::Lethal,
+        }
+    }
+
+    /// 目標を替える。
+    #[must_use]
+    pub fn with_goal(mut self, goal: Goal) -> Self {
+        self.goal = goal;
+        self
     }
 
     pub fn game(&self) -> &Game {
@@ -91,5 +118,9 @@ impl Question {
 
     pub fn hidden(&self) -> &HiddenCards {
         &self.hidden
+    }
+
+    pub fn goal(&self) -> Goal {
+        self.goal
     }
 }

@@ -354,6 +354,7 @@ fn the_menu_status_and_panel_texts_read_as_written() {
         MenuName::ALL.map(|menu| Locale::Ja.menu(menu)),
         [
             ("ファイル", 'F'),
+            ("編集", 'E'),
             ("画面", 'W'),
             ("対局", 'G'),
             ("記録", 'R'),
@@ -625,4 +626,64 @@ fn the_records_filter_wording() {
     assert_eq!(Locale::Ja.records_filter_toggle(), "絞り込みの欄");
     assert_eq!(Locale::Ja.record_player_unknown(), "不明");
     assert_eq!(Locale::En.record_player_unknown(), "Unknown");
+}
+
+/// まとめて直す欄の文。
+#[test]
+fn the_record_bulk_wording() {
+    let ja = Locale::Ja;
+    assert_eq!(ja.record_selection_count(3), "3件を選択中");
+    assert_eq!(ja.record_bulk_heading(3), "3件をまとめて直す");
+    assert_eq!(ja.record_bulk_mixed(), "複数の値");
+    assert_eq!(
+        ja.record_bulk_ids(&["#182".to_string(), "#180".to_string()], 0),
+        "#182・#180"
+    );
+    assert_eq!(
+        ja.record_bulk_ids(&["#182".to_string(), "#180".to_string()], 12),
+        "#182・#180 ほか 12件"
+    );
+    assert_eq!(ja.date(2026, 12, 5), "2026/12/05");
+    assert_eq!(
+        ja.date_range(2026, 12, 5, 2026, 12, 7),
+        "2026/12/05 〜 2026/12/07"
+    );
+    assert_eq!(ja.record_bulk_self_seats(2), "自分の席がある2件だけに書く");
+    assert_eq!(ja.record_bulk_tag_add(), "タグを足す");
+    assert_eq!(ja.record_bulk_tag_count("大会前", 3), "#大会前 3件");
+    assert_eq!(ja.record_bulk_note(), "名前・席・メモは1件ずつ直す。");
+    assert_eq!(
+        ja.record_bulk_save_failed(3),
+        "3件をまとめて直せませんでした"
+    );
+    assert_eq!(
+        ja.record_bulk_no_self_seat(),
+        "自分の席がある記録はありません"
+    );
+
+    let en = Locale::En;
+    assert_eq!(en.record_selection_count(3), "3 selected");
+    assert_eq!(en.record_bulk_heading(3), "Edit 3 records");
+    assert_eq!(en.record_bulk_mixed(), "Multiple values");
+    assert_eq!(
+        en.record_bulk_ids(&["#182".to_string(), "#180".to_string()], 12),
+        "#182, #180 and 12 more"
+    );
+    assert_eq!(en.date(2026, 12, 5), "2026-12-05");
+}
+
+/// 書き出しの文。
+#[test]
+fn the_export_wording() {
+    let ja = Locale::Ja;
+    assert_eq!(ja.export_selected(), "書き出す");
+    assert_eq!(ja.export_kamo(), ".kamo に書き出す…");
+    assert_eq!(ja.export_bulk(3), "⇩ 3件を書き出す…");
+    assert_eq!(ja.export_status(3), "3件を書き出しました");
+    assert_eq!(
+        ja.export_file_failed("2026-12-12_0900_3.kamo"),
+        "2026-12-12_0900_3.kamo を書き出せませんでした"
+    );
+    assert_eq!(ja.export_unavailable(), "書き出せませんでした");
+    assert_eq!(Locale::En.export_status(2), "Exported 2 records");
 }

@@ -26,6 +26,8 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(RECORD_NAME_SCHEMA),
     Step::UnknownPlayer,
     Step::MoveCount,
+    Step::TrashOrder,
+    Step::Sql(RECORDS_AUTOINCREMENT_SCHEMA),
 ];
 
 /// 版を上げる段。
@@ -43,6 +45,9 @@ enum Step {
     UnknownPlayer,
     /// 版10→11。記録の `steps` を、選択とエクストラPPの有効化を数えない手数に原文から数え直す。
     MoveCount,
+    /// 版11→12。デッキと記録に、ごみ箱へ入れた順番の列を足す。
+    /// 今ごみ箱にある行は、`deleted_at` をそのまま順番にする。
+    TrashOrder,
 }
 
 /// このビルドが知っている表の版。段の数と同じ。
@@ -202,6 +207,79 @@ DROP TABLE players;
 ALTER TABLE players_with_unknown RENAME TO players;
 ";
 
+/// 版11を12にする段：デッキと記録に、ごみ箱へ入れた順番の列を足す。
+///
+/// `deleted_at` は秒までしか持たないので、同じ秒に入れたものの前後を決められない。
+/// 移行前からごみ箱にある行は、`deleted_at` を `trash_order` に写す。
+/// 移行後は `deleted_at` の新しい順（同じ秒なら `id` の大きい順）に並ぶ。
+const TRASH_ORDER_SCHEMA: &str = "
+ALTER TABLE decks ADD COLUMN trash_order INTEGER;
+ALTER TABLE records ADD COLUMN trash_order INTEGER;
+UPDATE decks SET trash_order = deleted_at WHERE deleted_at IS NOT NULL;
+UPDATE records SET trash_order = deleted_at WHERE deleted_at IS NOT NULL;
+";
+
+/// 版12を13にする段：記録の番号を使い回さないように、表を作り直して `records.id` に `AUTOINCREMENT` を付ける。
+///
+/// `INTEGER PRIMARY KEY` だけでは、最大の番号の行を消すと次の行に同じ番号を振ることがある。
+/// 番号を使い回すと、消した記録のタブを開いたまま名前を変えたときに、別の記録の名前を書き換えてしまう。
+/// 採番はSQLiteに任せる。`guesses`・`record_tags` の行と、それらが指す記録のIDは変えない。
+/// 表を作り直す間は `UserStore::open` が外部キー制約を無効にする。
+const RECORDS_AUTOINCREMENT_SCHEMA: &str = "
+CREATE TABLE records_with_ids (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    original_text TEXT,
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    hash TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    format TEXT NOT NULL,
+    card_set INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    limits INTEGER,
+    first_player TEXT NOT NULL,
+    first_agent TEXT NOT NULL,
+    first_deck_name TEXT,
+    first_class TEXT,
+    second_player TEXT NOT NULL,
+    second_agent TEXT NOT NULL,
+    second_deck_name TEXT,
+    second_class TEXT,
+    viewpoint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    turns INTEGER NOT NULL,
+    from_hash TEXT,
+    from_step INTEGER,
+    first_player_id INTEGER REFERENCES players(id),
+    second_player_id INTEGER REFERENCES players(id),
+    first_deck_version_id INTEGER REFERENCES deck_versions(id),
+    second_deck_version_id INTEGER REFERENCES deck_versions(id),
+    match_kind TEXT NOT NULL DEFAULT 'unknown',
+    played_at INTEGER,
+    memo TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    trash_order INTEGER
+);
+INSERT INTO records_with_ids (
+    id, text, original_text, added_at, updated_at, deleted_at, hash, kind, format, card_set,
+    revision, limits, first_player, first_agent, first_deck_name, first_class, second_player,
+    second_agent, second_deck_name, second_class, viewpoint, result, steps, turns, from_hash,
+    from_step, first_player_id, second_player_id, first_deck_version_id,
+    second_deck_version_id, match_kind, played_at, memo, name, trash_order
+)
+SELECT id, text, original_text, added_at, updated_at, deleted_at, hash, kind, format, card_set,
+    revision, limits, first_player, first_agent, first_deck_name, first_class, second_player,
+    second_agent, second_deck_name, second_class, viewpoint, result, steps, turns, from_hash,
+    from_step, first_player_id, second_player_id, first_deck_version_id,
+    second_deck_version_id, match_kind, played_at, memo, name, trash_order
+FROM records;
+DROP TABLE records;
+ALTER TABLE records_with_ids RENAME TO records;
+";
+
 /// 利用者のDB `user/cardsim.db` を開いたもの。
 pub struct UserStore {
     pub(crate) path: PathBuf,
@@ -275,6 +353,9 @@ impl UserStore {
                         .map_err(|error| database_error(path, &error))?,
                     Step::MoveCount => upgrade_move_counts(&transaction)
                         .map_err(|error| format!("{}: {error}", path.display()))?,
+                    Step::TrashOrder => transaction
+                        .execute_batch(TRASH_ORDER_SCHEMA)
+                        .map_err(|error| database_error(path, &error))?,
                 }
             }
             transaction

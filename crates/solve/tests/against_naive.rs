@@ -8,14 +8,14 @@ use cardsim_core::{
     Action, ActionError, CardDb, CardId, Game, Outcome, Phase, RandomClass, RandomRequest,
     RandomValue, Seat,
 };
-use cardsim_solve::{Answer, Question, solve};
+use cardsim_solve::{Answer, Goal, Question, solve};
 
 use common::*;
 
 /// 素朴な解き方の結果。
 #[derive(Clone, Copy, Debug, Default)]
 struct Naive {
-    /// 勝てる手順のうち最も短いものの長さ。
+    /// 目標を達成できる手順のうち最も短いものの長さ。
     win: Option<u32>,
     /// 深さか節の数の上限に当たった。
     cut: bool,
@@ -26,19 +26,32 @@ struct Naive {
 /// 乱数の値の分岐で、先へ進めない理由。
 #[derive(Clone, Copy, Debug)]
 enum Stop {
-    /// この値では何手でも勝てない。
+    /// この値では何手かけても達成できない。
     Never,
     /// 中身の見えないカードの値。
     Hidden,
 }
 
-/// 素朴な解き方。表を使わず、深さを広げず、渡された深さまで全部を再帰で調べる。
+/// 素朴な解き方。表を使わず、深さを広げず、渡された深さまで全部を再帰で調べる。目標はリーサル。
 fn naive_search(
     db: &CardDb,
     game: &Game,
     seat: Seat,
     turn: u32,
     depth: u32,
+    budget: &mut usize,
+) -> Naive {
+    naive_search_with_goal(db, game, seat, turn, depth, Goal::Lethal, budget)
+}
+
+/// 目標を指定した素朴な解き方。表を使わず、深さを広げず、渡された深さまで全部を再帰で調べる。
+fn naive_search_with_goal(
+    db: &CardDb,
+    game: &Game,
+    seat: Seat,
+    turn: u32,
+    depth: u32,
+    goal: Goal,
     budget: &mut usize,
 ) -> Naive {
     if *budget == 0 {
@@ -48,7 +61,7 @@ fn naive_search(
         };
     }
     *budget -= 1;
-    if is_win(game, seat, turn) {
+    if reaches_goal(game, seat, turn, goal) {
         return Naive {
             win: Some(0),
             ..Naive::default()
@@ -69,7 +82,17 @@ fn naive_search(
             cut = true;
             continue;
         }
-        let result = naive_action(db, game, action, seat, turn, depth - cost, cost, budget);
+        let result = naive_action(
+            db,
+            game,
+            action,
+            seat,
+            turn,
+            depth - cost,
+            cost,
+            goal,
+            budget,
+        );
         hidden |= result.hidden;
         if let Some(length) = result.win {
             best = Some(best.map_or(length, |old| old.min(length)));
@@ -83,7 +106,11 @@ fn naive_search(
     }
 }
 
-/// 行動のすべての乱数の分岐を調べ、どの分岐でも勝てるときだけ勝ちにする。
+/// 行動のすべての乱数の分岐を調べ、どの分岐でも目標を達成できるときだけ達成できるとする。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the recursion carries the action, the goal, the values and the budget"
+)]
 fn naive_action(
     db: &CardDb,
     game: &Game,
@@ -92,6 +119,7 @@ fn naive_action(
     turn: u32,
     remaining: u32,
     cost: u32,
+    goal: Goal,
     budget: &mut usize,
 ) -> Naive {
     let mut values = Vec::new();
@@ -103,7 +131,7 @@ fn naive_action(
                 ..Naive::default()
             };
         }
-        // 何手でも勝てない値が1つでもあれば、この行動は勝てない。
+        // 何手かけても達成できない値が1つでもあれば、この行動では達成できない。
         Err(Stop::Never) => return Naive::default(),
         Ok(()) => {}
     }
@@ -111,10 +139,10 @@ fn naive_action(
     let mut cut = false;
     let mut hidden = false;
     for leaf in leaves {
-        if is_win(&leaf, seat, turn) {
+        if reaches_goal(&leaf, seat, turn, goal) {
             continue;
         }
-        let child = naive_search(db, &leaf, seat, turn, remaining, budget);
+        let child = naive_search_with_goal(db, &leaf, seat, turn, remaining, goal, budget);
         hidden |= child.hidden;
         match child.win {
             Some(length) => longest = longest.max(length),
@@ -136,7 +164,7 @@ fn naive_action(
 }
 
 /// 行動の乱数の値をすべて並べ、終わった盤面を `leaves` に置く。
-/// 中身の見えないカードの値は `Stop::Hidden`、この値では何手でも勝てないなら `Stop::Never`。
+/// 中身の見えないカードの値は `Stop::Hidden`、この値では何手かけても達成できないなら `Stop::Never`。
 fn naive_values(
     db: &CardDb,
     game: &Game,
@@ -159,7 +187,7 @@ fn naive_values(
                 return Err(Stop::Never);
             }
             let candidates: Vec<RandomValue> = if request.any_deck_card && request.seat != seat {
-                // 相手の山札の全部から1枚引くだけの乱数は、何を引いたかが勝ちに関わらない。
+                // 相手の山札の全部から1枚引くだけの乱数は、何を引いても目標を達成できるかは変わらない。
                 // 先頭の1枚で代表させて先へ進む。
                 vec![request.candidates[0].clone()]
             } else if is_hidden(&request, seat) {
@@ -214,6 +242,27 @@ fn is_win(game: &Game, seat: Seat, turn: u32) -> bool {
         game.phase,
         Phase::Over(Outcome::Win(winner)) if winner == seat && game.turn == turn
     )
+}
+
+/// この局面で目標を達成したか。`solve` の判定を呼ばず、テストの側で書く。
+fn reaches_goal(game: &Game, seat: Seat, turn: u32, goal: Goal) -> bool {
+    if is_win(game, seat, turn) {
+        // 勝てば相手の場は意味を失うので、フォロワーを全部いなくする目標でも勝ちを達成と数える。
+        return true;
+    }
+    match goal {
+        Goal::Lethal => false,
+        // 問いのターンのうち、行動を処理し終えた局面だけを数える。選ぶ途中は含めない。アミュレットは数えない。
+        Goal::ClearBoard => {
+            matches!(game.phase, Phase::Main(s) if s == seat)
+                && game.turn == turn
+                && game
+                    .player(seat.other())
+                    .board
+                    .iter()
+                    .all(|unit| !unit.is_follower() || unit.is_dead())
+        }
+    }
 }
 
 fn is_terminal(game: &Game, seat: Seat, turn: u32) -> bool {
@@ -363,5 +412,104 @@ fn the_solver_matches_the_naive_search_on_small_positions() {
     println!(
         "compared {positions} positions with the naive search, {found} found, \
          {compared_hidden} with replaced hidden cards"
+    );
+}
+
+#[test]
+fn the_clear_board_solver_matches_the_naive_search_on_small_positions() {
+    let db = db();
+    let mut positions = 0;
+    let mut found = 0;
+    let mut found_with_actions = 0;
+    let mut compared_hidden = 0;
+    for seed in 0..8u64 {
+        for game in simulate(&db, 100 + seed) {
+            let game = reduce(game);
+            let seat = match game.phase {
+                Phase::Main(seat) => seat,
+                Phase::Choosing(seat) => seat,
+                _ => continue,
+            };
+            let question = Question::own(game.clone())
+                .expect("the position is inside a turn")
+                .with_goal(Goal::ClearBoard);
+            let solution = solve(&db, &question, |_| true).expect("the position is supported");
+
+            // 相手の見えないカードを丸ごと別のカードに替えても、答えと調べた局面の数は変わらない。
+            let mut replaced = game.clone();
+            replace_hidden_cards(&mut replaced, seat);
+            let other = solve(
+                &db,
+                &Question::own(replaced)
+                    .expect("a turn")
+                    .with_goal(Goal::ClearBoard),
+                |_| true,
+            )
+            .expect("the position is supported");
+            assert_eq!(
+                solution.answer, other.answer,
+                "seed {seed}, turn {}, seat {seat:?}: the answer depends on the hidden cards",
+                game.turn
+            );
+            assert_eq!(
+                solution.steps, other.steps,
+                "seed {seed}, turn {}, seat {seat:?}: the work depends on the hidden cards",
+                game.turn
+            );
+            compared_hidden += 1;
+
+            let mut budget = 50_000;
+            let naive = naive_search_with_goal(
+                &db,
+                &game,
+                seat,
+                game.turn,
+                5,
+                Goal::ClearBoard,
+                &mut budget,
+            );
+            if naive.cut {
+                continue;
+            }
+            positions += 1;
+            match &solution.answer {
+                Answer::Found(plan) => {
+                    assert_eq!(
+                        naive.win,
+                        Some(plan.length()),
+                        "seed {seed}, turn {}, seat {seat:?}: the solver cleared the board in {} actions, the naive {}",
+                        game.turn,
+                        plan.length(),
+                        naive.win.map_or("none".to_string(), |n| n.to_string()),
+                    );
+                    found += 1;
+                    if plan.length() > 0 {
+                        found_with_actions += 1;
+                    }
+                }
+                Answer::NoWin { hidden_branches: _ } => {
+                    assert_eq!(
+                        naive.win, None,
+                        "seed {seed}, turn {}, seat {seat:?}: the naive cleared the board",
+                        game.turn
+                    );
+                }
+                Answer::Unknown { .. } => panic!("the solve was not cut off"),
+            }
+        }
+    }
+    assert!(positions >= 80, "too few compared positions: {positions}");
+    assert!(found >= 8, "too few found positions: {found}");
+    assert!(
+        found_with_actions >= 8,
+        "too few found positions that need an action: {found_with_actions}"
+    );
+    assert!(
+        compared_hidden >= 80,
+        "too few positions compared with replaced hidden cards: {compared_hidden}"
+    );
+    println!(
+        "compared {positions} positions with the naive search for the clear board, {found} found \
+         ({found_with_actions} with actions), {compared_hidden} with replaced hidden cards"
     );
 }

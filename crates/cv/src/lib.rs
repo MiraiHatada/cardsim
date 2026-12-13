@@ -2,7 +2,9 @@
 //!
 //! 不変条件は `README.md` が持つ。モジュールはOpenCVのモジュールの区切りに対応する：
 //!
-//! - [`imgproc`]：灰色の画像、ぼかし、拡大縮小（`GaussianBlur`・`resize`）。
+//! - [`imgproc`]：画像の型、拡大縮小（`resize`）、色の変換（`cvtColor`）、見本の照合
+//!   （`matchTemplate`）、アフィン変換（`warpAffine`）、SIFTが使うぼかし（`GaussianBlur`）。
+//! - [`core`]：画素ごとの演算（`absdiff`・`inRange`）。
 //! - [`features`]：SIFT（`features2d`）。記述子の次元は [`features::DESCRIPTOR_DIM`]。
 //! - [`flann`]：乱択のKD木と総当たりの近傍。
 //! - [`geometry`]：相似変換のRANSAC（`calib3d` の `estimateAffinePartial2D`）。
@@ -11,6 +13,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod core;
 pub mod features;
 pub mod flann;
 pub mod geometry;

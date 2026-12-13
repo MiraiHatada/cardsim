@@ -8,6 +8,7 @@ use gpui_kit::Context;
 
 use crate::edit::PlayerPick;
 use crate::screen::FilterValue;
+use crate::trash_panel::TrashInput;
 use crate::view::RecordsView;
 
 /// 一覧・ツールバー・帯へ渡す入力。
@@ -17,6 +18,10 @@ pub(super) struct RecordsInput {
     pub open: Handler<()>,
     /// `.kamo` を取り込む。
     pub import: Handler<()>,
+    /// 選んだ記録をごみ箱へ入れる。
+    pub trash: Handler<()>,
+    /// 選んだ記録を書き出す。
+    pub export: Handler<()>,
     /// 帯を閉じる。
     pub close_band: Handler<()>,
     /// 一覧をもう一度読む。
@@ -53,12 +58,31 @@ pub(super) struct DetailInput {
     pub tag_remove: Handler<String>,
 }
 
+/// まとめて直す欄へ渡す入力。
+#[derive(Clone)]
+pub(super) struct BulkInput {
+    /// 対戦の種類を変える。
+    pub kind: Handler<MatchKind>,
+    /// 自分の席のデッキを変える。
+    pub deck: Handler<DeckId>,
+    /// 自分の席のデッキの版を変える。
+    pub version: Handler<DeckVersionId>,
+    /// 選んだ記録をごみ箱へ入れる。
+    pub trash: Handler<()>,
+    /// 選んだ記録を書き出す。
+    pub export: Handler<()>,
+    /// タグを外す。
+    pub tag_remove: Handler<String>,
+}
+
 impl RecordsView {
     /// 部品へ渡す入力を束ねる。
     pub(super) fn records_input(&self, cx: &Context<Self>) -> RecordsInput {
         RecordsInput {
             open: Rc::new(cx.listener(|this, (): &(), _, cx| this.open_selected(cx))),
             import: Rc::new(cx.listener(|this, (): &(), _, cx| this.pick_and_import(cx))),
+            trash: Rc::new(cx.listener(|this, (): &(), _, cx| this.trash_selected(cx))),
+            export: Rc::new(cx.listener(|this, (): &(), _, cx| this.export_selected(cx))),
             close_band: Rc::new(cx.listener(|this, (): &(), _, cx| this.close_band(cx))),
             retry: Rc::new(cx.listener(|this, (): &(), _, cx| this.refresh(cx))),
         }
@@ -99,6 +123,43 @@ impl RecordsView {
             tag_remove: Rc::new(cx.listener(|this, tag: &String, _, cx| {
                 this.remove_tag(tag, cx);
             })),
+        }
+    }
+
+    /// まとめて直す欄へ渡す入力を束ねる。
+    pub(super) fn bulk_input(&self, cx: &Context<Self>) -> BulkInput {
+        BulkInput {
+            kind: Rc::new(
+                cx.listener(|this, kind: &MatchKind, _, cx| this.select_bulk_kind(*kind, cx)),
+            ),
+            deck: Rc::new(cx.listener(|this, deck: &DeckId, _, cx| {
+                this.select_bulk_deck(*deck, cx);
+            })),
+            version: Rc::new(cx.listener(|this, version: &DeckVersionId, _, cx| {
+                this.select_bulk_version(*version, cx);
+            })),
+            trash: Rc::new(cx.listener(|this, (): &(), _, cx| this.trash_selected(cx))),
+            export: Rc::new(cx.listener(|this, (): &(), _, cx| this.export_selected(cx))),
+            tag_remove: Rc::new(cx.listener(|this, tag: &String, _, cx| {
+                this.remove_bulk_tag(tag, cx);
+            })),
+        }
+    }
+
+    /// ごみ箱のダイアログへ渡す入力を束ねる。
+    pub(super) fn trash_input(&self, cx: &Context<Self>) -> TrashInput {
+        TrashInput {
+            select: Rc::new(
+                cx.listener(|this, index: &usize, _, cx| this.select_trash(*index, cx)),
+            ),
+            restore: Rc::new(cx.listener(|this, (): &(), _, cx| this.restore_trash(cx))),
+            delete: Rc::new(
+                cx.listener(|this, (): &(), window, cx| this.ask_delete_trash(window, cx)),
+            ),
+            empty: Rc::new(
+                cx.listener(|this, (): &(), window, cx| this.ask_empty_trash(window, cx)),
+            ),
+            close: Rc::new(cx.listener(|this, (): &(), window, cx| this.close_trash(window, cx))),
         }
     }
 }

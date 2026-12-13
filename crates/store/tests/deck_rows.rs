@@ -271,6 +271,41 @@ fn the_trash_hides_a_deck_and_the_restore_brings_it_back() {
     clean(&path);
 }
 
+/// ごみ箱のデッキは、入れた新しい順に並ぶ。同じ秒でも、後から入れたものが先。
+#[test]
+fn the_deck_trash_lists_the_deck_that_went_in_last_first() {
+    let path = temp_store("deck-trash-order");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let [sword, _] = cardsim_testcards::decks();
+    let rows = rows(&sword);
+    let first = insert(&mut store, &new_deck("一", Class::Sword, &rows));
+    let second = insert(&mut store, &new_deck("二", Class::Sword, &rows));
+    let third = insert(&mut store, &new_deck("三", Class::Sword, &rows));
+    // IDの順でも逆順でもない並びで入れる。
+    for id in [third, first, second] {
+        store.trash_deck(id).expect("the deck is trashed");
+    }
+    // どれも同じ秒に入れたことにする。秒だけでは前後が決まらない。
+    let connection = Connection::open(&path).expect("the database opens");
+    connection
+        .execute("UPDATE decks SET deleted_at = 1000", [])
+        .expect("the trash time is made the same");
+    drop(connection);
+
+    let trashed: Vec<DeckId> = store
+        .trashed_decks()
+        .expect("the trash is listed")
+        .iter()
+        .map(|deck| deck.id)
+        .collect();
+    assert_eq!(
+        trashed,
+        [second, first, third],
+        "the deck that went in last is first"
+    );
+    clean(&path);
+}
+
 /// 確定していないトランザクションは、書いた行を残さない。
 #[test]
 fn a_write_that_is_not_committed_leaves_no_rows() {

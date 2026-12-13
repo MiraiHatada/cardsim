@@ -12,6 +12,7 @@ impl RecordsView {
     ///
     /// 入れた記録が1つだけなら、その行を選ぶ。
     pub fn import_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.clear_results();
         let before: Vec<RecordId> = self
             .library
             .records
@@ -44,7 +45,7 @@ impl RecordsView {
                 .filter(|id| !before.contains(id))
                 .collect();
             if let [id] = fresh.as_slice() {
-                self.selected = Some(*id);
+                self.select_only(*id);
                 // 絞り込みに適合しない記録は選ばない（見えない記録をメニューから開かせない）。
                 self.drop_unmatched_selection();
             }
@@ -77,6 +78,10 @@ impl RecordsView {
     ///
     /// OSのダイアログを出すので、`gui-ctl` からは押さない。
     pub(super) fn pick_and_import(&mut self, cx: &mut Context<Self>) {
+        // ごみ箱のダイアログが開いている間は、後ろの一覧を変えない。
+        if self.trash_open {
+            return;
+        }
         let options = PathPromptOptions {
             files: true,
             directories: false,

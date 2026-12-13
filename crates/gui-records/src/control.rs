@@ -45,12 +45,25 @@ impl Controlled for RecordsView {
         });
         json!({
             "count": self.count(),
-            "selected": self.selected().map(cardsim_app::RecordId::raw),
+            "selected": self.selected.iter().map(|id| id.raw()).collect::<Vec<_>>(),
+            "anchor": self.anchor.map(cardsim_app::RecordId::raw),
+            "cursor": self.cursor.map(cardsim_app::RecordId::raw),
             "columns": columns,
             "texts": screen.texts(),
             "band": screen.band.as_ref().map(|band| band.texts(screen.labels)),
             "read_error": screen.read_error,
             "import": screen.import_result,
+            "trash_result": screen.trash_result,
+            "export": screen.export_result,
+            "trash_open": self.trash_open,
+            "trash": self
+                .trash_library
+                .records
+                .iter()
+                .map(|summary| summary.id.raw())
+                .collect::<Vec<_>>(),
+            "trash_selected": self.trash_selected.map(cardsim_app::RecordId::raw),
+            "can_undo": self.can_undo(),
             "detail": detail,
         })
     }
@@ -64,6 +77,11 @@ impl Controlled for RecordsView {
         if id == ids::RECORDS_TAG_INPUT {
             return self
                 .tag_input()
+                .map(|input| AnyInputState::Input(input.clone()));
+        }
+        if id == ids::RECORDS_BULK_TAG_INPUT {
+            return self
+                .bulk_tag_input()
                 .map(|input| AnyInputState::Input(input.clone()));
         }
         if id == ids::RECORDS_MEMO_INPUT {

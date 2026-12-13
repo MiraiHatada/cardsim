@@ -195,6 +195,72 @@ impl OpenedRecords {
         self.render(cx);
     }
 
+    /// 修飾キーを押したまま、要素の中心をクリックする。
+    pub(crate) fn modifier_click(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<gpui_kit::ElementId>,
+        modifiers: gpui_kit::Modifiers,
+    ) {
+        self.modifier_press(cx, id, modifiers, 1);
+    }
+
+    /// 修飾キーを押したまま、要素の中心をもう一度押す（2回目のクリックとして届く）。
+    pub(crate) fn modifier_double_click(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<gpui_kit::ElementId>,
+        modifiers: gpui_kit::Modifiers,
+    ) {
+        self.modifier_press(cx, id, modifiers, 2);
+    }
+
+    fn modifier_press(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<gpui_kit::ElementId>,
+        modifiers: gpui_kit::Modifiers,
+        click_count: usize,
+    ) {
+        self.render(cx);
+        let id = id.into();
+        cx.update_window(self.handle, |_, window, cx| {
+            let position = window.find(id).bounds().center();
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers,
+                    click_count,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            // キーを離す。残すと、後の修飾なしのクリックが同じキーつきで届く。
+            window.dispatch_event(
+                gpui_kit::ModifiersChangedEvent {
+                    modifiers: gpui_kit::Modifiers::default(),
+                    capslock: gpui_kit::Capslock::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("the window is open");
+        self.render(cx);
+    }
+
     /// 座標をダブルクリックする（要素の木構造に出ない所を叩く）。
     pub(crate) fn double_click_at(&self, cx: &mut TestAppContext, position: Point<Pixels>) {
         self.render(cx);

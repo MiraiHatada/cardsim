@@ -25,7 +25,7 @@ impl NodeId {
 pub enum Next {
     /// 次の節。
     Node(NodeId),
-    /// この分岐で勝つ。
+    /// この分岐で目標を達成する（リーサルの問いなら勝ち）。
     Win,
 }
 
@@ -86,8 +86,18 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// ルートの節。空の手順（最初から目標を達成している問い）ではパニックする。
     pub fn root(&self) -> NodeId {
+        assert!(
+            !self.nodes.is_empty(),
+            "an empty plan has no node to start from"
+        );
         self.root
+    }
+
+    /// 手順に行動が無いか。最初から目標を達成している問いでだけ真。
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     /// 節。`id` は [`Plan::root`] か [`Next::Node`] から得たもの。
@@ -98,6 +108,15 @@ impl Plan {
     /// 最も長い分岐での自分の行動の数。`Action::Choose` は数えない。
     pub fn length(&self) -> u32 {
         self.length
+    }
+
+    /// 行動の無い手順。問いの局面が最初から目標を達成しているときの答え。
+    pub(crate) fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            root: NodeId::new(0),
+            length: 0,
+        }
     }
 
     /// ルートから届く節だけを残し、番号を振り直す。探索の途中で作った届かない節を落とす。

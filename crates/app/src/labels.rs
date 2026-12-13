@@ -525,9 +525,139 @@ impl Labels {
         self.lang.import_kamo()
     }
 
+    /// ツールバーの「書き出す」。
+    pub fn export_selected(self) -> &'static str {
+        self.lang.export_selected()
+    }
+
+    /// メニューの「.kamo に書き出す…」。
+    pub fn export_kamo(self) -> &'static str {
+        self.lang.export_kamo()
+    }
+
+    /// まとめて直す欄の、選んだ記録を書き出すボタン。
+    pub fn export_bulk(self, count: usize) -> String {
+        self.lang.export_bulk(count)
+    }
+
+    /// 書き出した結果。
+    pub fn export_status(self, count: usize) -> String {
+        self.lang.export_status(count)
+    }
+
+    /// 書き出せなかったファイルについて、何に失敗したかを言う文。
+    pub fn export_file_failed(self, name: &str) -> String {
+        self.lang.export_file_failed(name)
+    }
+
+    /// 書き出しを始められなかったときに、何に失敗したかを言う文。
+    pub fn export_unavailable(self) -> &'static str {
+        self.lang.export_unavailable()
+    }
+
     /// 「列の幅を元に戻す」。
     pub fn reset_column_widths(self) -> &'static str {
         self.lang.reset_column_widths()
+    }
+
+    /// ツールバーとメニューの「ごみ箱へ」。
+    pub fn trash_records(self) -> &'static str {
+        self.lang.trash_records()
+    }
+
+    /// まとめて直す欄の「n件をごみ箱へ」。
+    pub fn trash_bulk(self, count: usize) -> String {
+        self.lang.trash_bulk(count)
+    }
+
+    /// ごみ箱へ入れた直後に、ステータスバーの左へ出す文。
+    pub fn trash_status(self, count: usize) -> String {
+        self.lang.trash_status(count)
+    }
+
+    /// メニューの「元に戻す」。
+    pub fn trash_undo(self) -> &'static str {
+        self.lang.trash_undo()
+    }
+
+    /// 「記録(R)」メニューの「ごみ箱…」。
+    pub fn trash_open(self) -> &'static str {
+        self.lang.trash_open()
+    }
+
+    /// ごみ箱のダイアログの題。
+    pub fn trash_title(self, count: usize) -> String {
+        self.lang.trash_title(count)
+    }
+
+    /// ごみ箱のダイアログの「元に戻す」。
+    pub fn trash_restore(self) -> &'static str {
+        self.lang.trash_restore()
+    }
+
+    /// ごみ箱のダイアログの「完全に削除…」。
+    pub fn trash_delete(self) -> &'static str {
+        self.lang.trash_delete()
+    }
+
+    /// ごみ箱のダイアログの「ごみ箱を空にする…」。
+    pub fn trash_empty(self) -> &'static str {
+        self.lang.trash_empty()
+    }
+
+    /// ごみ箱のダイアログの「閉じる」。
+    pub fn trash_close(self) -> &'static str {
+        self.lang.trash_close()
+    }
+
+    /// 完全に削除する前に聞く文。
+    pub fn trash_confirm_delete(self, count: usize) -> String {
+        self.lang.trash_confirm_delete(count)
+    }
+
+    /// 確認ダイアログの「完全に削除」ボタン。
+    pub fn trash_confirm_delete_button(self) -> &'static str {
+        self.lang.trash_confirm_delete_button()
+    }
+
+    /// 確認ダイアログの「空にする」ボタン。
+    pub fn trash_confirm_empty_button(self) -> &'static str {
+        self.lang.trash_confirm_empty_button()
+    }
+
+    /// 記録をごみ箱へ入れられなかったときに出す文。
+    pub fn record_trash_failed(self, count: usize) -> String {
+        self.lang.record_trash_failed(count)
+    }
+
+    /// 記録をごみ箱から戻せなかったときに出す文。
+    pub fn trash_restore_failed(self, count: usize) -> String {
+        self.lang.trash_restore_failed(count)
+    }
+
+    /// ごみ箱の記録を完全に削除できなかったときに出す文。
+    pub fn trash_delete_failed(self) -> &'static str {
+        self.lang.trash_delete_failed()
+    }
+
+    /// ごみ箱を空にできなかったときに出す文。
+    pub fn trash_empty_failed(self) -> &'static str {
+        self.lang.trash_empty_failed()
+    }
+
+    /// ごみ箱を読めなかったときに出す文。
+    pub fn trash_unreadable(self) -> &'static str {
+        self.lang.trash_unreadable()
+    }
+
+    /// ごみ箱が空のときに一覧の代わりに出す文。
+    pub fn trash_empty_list(self) -> &'static str {
+        self.lang.trash_empty_list()
+    }
+
+    /// 詳細のデッキの欄に出す、ごみ箱に入れたデッキの名前。
+    pub fn record_deck_in_trash(self, name: &str) -> String {
+        self.lang.record_deck_in_trash(name)
     }
 
     /// ウィンドウの題名に足す、開いた記録の名前。
@@ -812,6 +942,72 @@ impl Labels {
         self.lang.record_count(count)
     }
 
+    /// ステータスバーの、選んでいる記録の数。
+    pub fn record_selection_count(self, count: usize) -> String {
+        self.lang.record_selection_count(count)
+    }
+
+    /// まとめて直す欄の見出し。`count` は選んだ記録の数。
+    pub fn record_bulk_heading(self, count: usize) -> String {
+        self.lang.record_bulk_heading(count)
+    }
+
+    /// まとめて直す欄で、選んだ記録の値が揃わないときの見出し。
+    pub fn record_bulk_mixed(self) -> &'static str {
+        self.lang.record_bulk_mixed()
+    }
+
+    /// まとめて直す欄に並べる記録のID。`more` は並べなかった記録の数。
+    pub fn record_bulk_ids(self, ids: &[String], more: usize) -> String {
+        self.lang.record_bulk_ids(ids, more)
+    }
+
+    /// まとめて直す欄の、日付の範囲。
+    pub fn record_date_range(self, from: &crate::LocalTime, to: &crate::LocalTime) -> String {
+        self.lang
+            .date_range(from.year, from.month, from.day, to.year, to.month, to.day)
+    }
+
+    /// まとめて直す欄の、自分の席がある記録の数。
+    pub fn record_bulk_self_seats(self, count: usize) -> String {
+        self.lang.record_bulk_self_seats(count)
+    }
+
+    /// まとめて直す欄の「自分のデッキ」の見出し。
+    pub fn record_bulk_self_deck(self) -> &'static str {
+        self.lang.record_bulk_self_deck()
+    }
+
+    /// まとめて直す欄の、タグを足す入力欄が空のときに出す文。
+    pub fn record_bulk_tag_placeholder(self) -> &'static str {
+        self.lang.record_bulk_tag_placeholder()
+    }
+
+    /// まとめて直す欄の「タグを足す」の見出し。
+    pub fn record_bulk_tag_add(self) -> &'static str {
+        self.lang.record_bulk_tag_add()
+    }
+
+    /// まとめて直す欄の、タグとそのタグが付いている記録の数。
+    pub fn record_bulk_tag_count(self, tag: &str, count: usize) -> String {
+        self.lang.record_bulk_tag_count(tag, count)
+    }
+
+    /// まとめて直す欄の、1件ずつ直すものの注記。
+    pub fn record_bulk_note(self) -> &'static str {
+        self.lang.record_bulk_note()
+    }
+
+    /// まとめて直せなかった帯で、何に失敗したかを言う文。
+    pub fn record_bulk_save_failed(self, count: usize) -> String {
+        self.lang.record_bulk_save_failed(count)
+    }
+
+    /// 自分の席がある記録が1件も無いときに、自分のデッキの欄に出す文。
+    pub fn record_bulk_no_self_seat(self) -> &'static str {
+        self.lang.record_bulk_no_self_seat()
+    }
+
     /// 記録が1件も無いときの、一覧の所の文。
     pub fn records_empty(self) -> &'static str {
         self.lang.records_empty()
@@ -830,6 +1026,11 @@ impl Labels {
     /// 詳細の「記録」の欄の見出し。
     pub fn record_number_heading(self) -> &'static str {
         self.lang.record_number_heading()
+    }
+
+    /// 詳細とまとめて直す欄の「対戦日時」の見出し。
+    pub fn record_played_heading(self) -> &'static str {
+        self.lang.record_played_heading()
     }
 
     /// 詳細の記録の番号。

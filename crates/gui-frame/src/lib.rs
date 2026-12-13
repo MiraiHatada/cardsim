@@ -88,6 +88,7 @@ pub fn init(cx: &mut App) {
 fn menu_key(menu: MenuName) -> &'static str {
     match menu {
         MenuName::File => "alt-f",
+        MenuName::Edit => "alt-e",
         MenuName::Screen => "alt-w",
         MenuName::Game => "alt-g",
         MenuName::Records => "alt-r",

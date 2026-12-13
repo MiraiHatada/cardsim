@@ -122,6 +122,47 @@ fn an_empty_store_lists_no_records() {
     clean(&path);
 }
 
+/// ごみ箱の一覧は、入れた新しい順に並ぶ。同じ秒でも、IDの大小ではなく後から入れたものが先。
+#[test]
+fn the_trash_lists_the_records_that_went_in_last_first() {
+    let cards = common::test_cards();
+    let text = cardsim_kamo::write_record(&record(&cards, 7, 5));
+    let path = temp_store("trash-order");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+
+    // IDの大きい記録を先、小さい記録を後で入れる。秒がそろうまで入れ直す。
+    // 秒が違えばどちらの並べ方でも同じ順になるので、同じ秒で確かめる。
+    let mut same_second = false;
+    for _ in 0..64 {
+        store.trash_record(second).expect("the record is trashed");
+        store.trash_record(first).expect("the record is trashed");
+        let trashed = store.trashed_records().expect("the trash is listed");
+        same_second = trashed.len() == 2 && trashed[0].deleted_at == trashed[1].deleted_at;
+        if same_second {
+            break;
+        }
+        store.restore_record(first).expect("the record is restored");
+        store
+            .restore_record(second)
+            .expect("the record is restored");
+    }
+    assert!(same_second, "the two moves did not fit in one second");
+
+    let ids: Vec<_> = RecordLibrary::read_trash(&path)
+        .records
+        .iter()
+        .map(|summary| summary.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [first, second],
+        "the record that went in last is first"
+    );
+    clean(&path);
+}
+
 /// DBのパスから一覧を読む。DBのファイルが無ければ、作らずに空の一覧を返す。
 #[test]
 fn a_missing_store_lists_nothing_and_is_not_created() {

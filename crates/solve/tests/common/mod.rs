@@ -6,8 +6,8 @@
 //! 手で書いた局面の作り方。カードはカードIDテーブルとスクリプトだけを読む。
 
 use cardsim_core::{
-    Action, BoardLoss, CardDb, CardId, CardKind, Evolution, Game, Held, InstanceId, Keywords,
-    Phase, Player, ReserveCard, Seat, Unit,
+    Action, BoardLoss, CardDb, CardId, CardKind, Crest, Evolution, Game, Held, InstanceId,
+    Keywords, Phase, Player, ReserveCard, Seat, Unit,
 };
 use cardsim_solve::Question;
 
@@ -199,6 +199,18 @@ pub(crate) fn set_amulet(game: &mut Game, seat: Seat, card: u32, entered_turn: u
 pub(crate) fn set_ep(game: &mut Game, seat: Seat, ep: u8, sep: u8) {
     game.players[seat.index()].ep = ep;
     game.players[seat.index()].sep = sep;
+}
+
+/// カウントダウンの無いクレストをリーダーエリアに置く。IDは `Game::alloc_id` で振る。
+pub(crate) fn set_crest(game: &mut Game, seat: Seat, card: u32) {
+    let crest = Crest {
+        id: game.alloc_id(),
+        card: CardId::new(card),
+        countdown: None,
+        once_used: false,
+        options_used: 0,
+    };
+    game.players[seat.index()].leader_area.crests.push(crest);
 }
 
 pub(crate) fn own(game: &Game) -> Question {

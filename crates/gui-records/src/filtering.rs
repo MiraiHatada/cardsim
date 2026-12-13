@@ -4,7 +4,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cardsim_app::Notice;
+use cardsim_app::{Notice, RecordId};
 use gpui_kit::{App, Context};
 
 use crate::screen::FilterValue;
@@ -52,19 +52,34 @@ impl RecordsView {
         self.changed_screen(cx);
     }
 
-    /// 選んでいる記録が条件に適合しなければ、選択を外して詳細を空にする。
+    /// 記録の選択と範囲の起点・動く端から、条件に適合しなくなった記録を落とす。
+    ///
+    /// 起点が消えたら、次は選んでいる記録のうち表の並びで先頭の行にする。動く端も同じ行にする。
     pub(super) fn drop_unmatched_selection(&mut self) {
-        let Some(id) = self.selected else {
+        if self.selected.is_empty() && self.anchor.is_none() && self.cursor.is_none() {
             return;
-        };
+        }
         let now = now_seconds();
-        let matches = self
+        let visible: Vec<RecordId> = self
             .library
             .records
             .iter()
-            .find(|summary| summary.id == id)
-            .is_some_and(|summary| self.filter.matches(summary, now));
-        if !matches {
+            .filter(|summary| self.filter.matches(summary, now))
+            .map(|summary| summary.id)
+            .collect();
+        self.selected.retain(|id| visible.contains(id));
+        let first = visible
+            .iter()
+            .find(|id| self.selected.contains(id))
+            .copied();
+        let anchor_missing = self.anchor.is_some_and(|anchor| !visible.contains(&anchor));
+        if anchor_missing {
+            self.anchor = first;
+        }
+        if anchor_missing || self.cursor.is_some_and(|cursor| !visible.contains(&cursor)) {
+            self.cursor = self.anchor.or(first);
+        }
+        if self.selected.is_empty() {
             self.clear_selection();
         }
     }
@@ -85,6 +100,10 @@ impl RecordsView {
 
     /// メニューの「表示(V)」の「絞り込みの欄」で、欄の開閉を切り替える。
     pub(super) fn toggle_filter(&mut self, cx: &mut Context<Self>) {
+        // ごみ箱のダイアログを開いている間は、後ろの絞り込みの欄を変えない。
+        if self.trash_open {
+            return;
+        }
         let open = !self.filter_open(cx);
         self.set_filter_open(open, cx);
     }

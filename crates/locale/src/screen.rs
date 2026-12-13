@@ -113,6 +113,7 @@ impl ScreenName {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuName {
     File,
+    Edit,
     Screen,
     Game,
     Records,
@@ -121,8 +122,9 @@ pub enum MenuName {
 }
 
 impl MenuName {
-    pub const ALL: [MenuName; 6] = [
+    pub const ALL: [MenuName; 7] = [
         MenuName::File,
+        MenuName::Edit,
         MenuName::Screen,
         MenuName::Game,
         MenuName::Records,
@@ -1008,6 +1010,7 @@ impl Locale {
     pub fn menu(self, menu: MenuName) -> (&'static str, char) {
         match (self, menu) {
             (Locale::Ja | Locale::En, MenuName::File) => ("ファイル", 'F'),
+            (Locale::Ja | Locale::En, MenuName::Edit) => ("編集", 'E'),
             (Locale::Ja | Locale::En, MenuName::Screen) => ("画面", 'W'),
             (Locale::Ja | Locale::En, MenuName::Game) => ("対局", 'G'),
             (Locale::Ja | Locale::En, MenuName::Records) => ("記録", 'R'),
@@ -1761,6 +1764,54 @@ impl Locale {
         }
     }
 
+    /// ツールバーの「書き出す」。
+    pub fn export_selected(self) -> &'static str {
+        match self {
+            Locale::Ja => "書き出す",
+            Locale::En => "Export",
+        }
+    }
+
+    /// メニューの「.kamo に書き出す…」。
+    pub fn export_kamo(self) -> &'static str {
+        match self {
+            Locale::Ja => ".kamo に書き出す…",
+            Locale::En => "Export as .kamo…",
+        }
+    }
+
+    /// まとめて直す欄の、選んだ記録を書き出すボタン。記号を先頭に付ける。
+    pub fn export_bulk(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("⇩ {count}件を書き出す…"),
+            Locale::En => format!("⇩ Export {count} records…"),
+        }
+    }
+
+    /// 書き出した結果。
+    pub fn export_status(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件を書き出しました"),
+            Locale::En => format!("Exported {count} records"),
+        }
+    }
+
+    /// 書き出せなかったファイルについて、何に失敗したかを言う文。
+    pub fn export_file_failed(self, name: &str) -> String {
+        match self {
+            Locale::Ja => format!("{name} を書き出せませんでした"),
+            Locale::En => format!("Could not export {name}"),
+        }
+    }
+
+    /// 書き出しを始められなかったときに、何に失敗したかを言う文。
+    pub fn export_unavailable(self) -> &'static str {
+        match self {
+            Locale::Ja => "書き出せませんでした",
+            Locale::En => "Could not export",
+        }
+    }
+
     /// 記録の一覧の「列の幅を元に戻す」。
     pub fn reset_column_widths(self) -> &'static str {
         match self {
@@ -2079,6 +2130,300 @@ impl Locale {
     pub fn record_count(self, count: usize) -> String {
         match self {
             Locale::Ja | Locale::En => format!("記録 {count}件"),
+        }
+    }
+
+    /// ステータスバーの、選んでいる記録の数。
+    pub fn record_selection_count(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件を選択中"),
+            Locale::En => format!("{count} selected"),
+        }
+    }
+
+    /// まとめて直す欄の見出し。`count` は選んだ記録の数。
+    pub fn record_bulk_heading(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件をまとめて直す"),
+            Locale::En => format!("Edit {count} records"),
+        }
+    }
+
+    /// まとめて直す欄で、選んだ記録の値が揃わないときの見出し。
+    pub fn record_bulk_mixed(self) -> &'static str {
+        match self {
+            Locale::Ja => "複数の値",
+            Locale::En => "Multiple values",
+        }
+    }
+
+    /// まとめて直す欄に並べる記録のID。`more` は並べなかった記録の数。
+    pub fn record_bulk_ids(self, ids: &[String], more: usize) -> String {
+        match self {
+            Locale::Ja => {
+                let mut text = ids.join("・");
+                if more > 0 {
+                    text.push_str(&format!(" ほか {more}件"));
+                }
+                text
+            }
+            Locale::En => {
+                let mut text = ids.join(", ");
+                if more > 0 {
+                    text.push_str(&format!(" and {more} more"));
+                }
+                text
+            }
+        }
+    }
+
+    /// 日付。時刻は出さない。
+    pub fn date(self, year: i32, month: u32, day: u32) -> String {
+        match self {
+            Locale::Ja => format!("{year:04}/{month:02}/{day:02}"),
+            Locale::En => format!("{year:04}-{month:02}-{day:02}"),
+        }
+    }
+
+    /// 日付の範囲。
+    pub fn date_range(
+        self,
+        from_year: i32,
+        from_month: u32,
+        from_day: u32,
+        to_year: i32,
+        to_month: u32,
+        to_day: u32,
+    ) -> String {
+        let from = self.date(from_year, from_month, from_day);
+        let to = self.date(to_year, to_month, to_day);
+        match self {
+            Locale::Ja => format!("{from} 〜 {to}"),
+            Locale::En => format!("{from} – {to}"),
+        }
+    }
+
+    /// まとめて直す欄の、自分の席がある記録の数。
+    pub fn record_bulk_self_seats(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("自分の席がある{count}件だけに書く"),
+            Locale::En => format!("Only records with you in a seat ({count})"),
+        }
+    }
+
+    /// まとめて直す欄の「自分のデッキ」の見出し。どちらの席かは記録ごとに違うので、席の名前でなく「自分」で呼ぶ。
+    pub fn record_bulk_self_deck(self) -> &'static str {
+        match self {
+            Locale::Ja => "自分のデッキ",
+            Locale::En => "Your deck",
+        }
+    }
+
+    /// まとめて直す欄の、タグを足す入力欄が空のときに出す文。
+    pub fn record_bulk_tag_placeholder(self) -> &'static str {
+        match self {
+            Locale::Ja => "タグ (Enter)",
+            Locale::En => "Tag (Enter)",
+        }
+    }
+
+    /// まとめて直す欄の「タグを足す」の見出し。
+    pub fn record_bulk_tag_add(self) -> &'static str {
+        match self {
+            Locale::Ja => "タグを足す",
+            Locale::En => "Add a tag",
+        }
+    }
+
+    /// まとめて直す欄の、タグとそのタグが付いている記録の数。
+    pub fn record_bulk_tag_count(self, tag: &str, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{} {count}件", self.record_tag(tag)),
+            Locale::En => format!("{} · {count}", self.record_tag(tag)),
+        }
+    }
+
+    /// まとめて直す欄の、1件ずつ直すものの注記。
+    pub fn record_bulk_note(self) -> &'static str {
+        match self {
+            Locale::Ja => "名前・席・メモは1件ずつ直す。",
+            Locale::En => "Names, seats and memos are edited one record at a time.",
+        }
+    }
+
+    /// まとめて直せなかった帯で、何に失敗したかを言う文。
+    pub fn record_bulk_save_failed(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件をまとめて直せませんでした"),
+            Locale::En => format!("Could not edit {count} records"),
+        }
+    }
+
+    /// 自分の席がある記録が1件も無いときに、自分のデッキの欄に出す文。
+    pub fn record_bulk_no_self_seat(self) -> &'static str {
+        match self {
+            Locale::Ja => "自分の席がある記録はありません",
+            Locale::En => "No record has you in a seat",
+        }
+    }
+
+    /// ツールバーとメニューの「ごみ箱へ」。
+    pub fn trash_records(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱へ",
+            Locale::En => "Move to trash",
+        }
+    }
+
+    /// まとめて直す欄の「n件をごみ箱へ」。記号を先頭に付ける。
+    pub fn trash_bulk(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("🗑 {count}件をごみ箱へ"),
+            Locale::En => format!("🗑 Move {count} to the trash"),
+        }
+    }
+
+    /// ごみ箱へ入れた直後に、ステータスバーの左へ出す文。
+    pub fn trash_status(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件をごみ箱へ入れました（Ctrl＋Z で元に戻す）"),
+            Locale::En => format!("Moved {count} records to the trash (Ctrl+Z to undo)"),
+        }
+    }
+
+    /// 「編集(E)」の「元に戻す」（直前にごみ箱へ入れたひとまとまりを戻す）。
+    pub fn trash_undo(self) -> &'static str {
+        match self {
+            Locale::Ja => "元に戻す",
+            Locale::En => "Undo",
+        }
+    }
+
+    /// 「記録(R)」メニューの「ごみ箱…」。
+    pub fn trash_open(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱…",
+            Locale::En => "Trash…",
+        }
+    }
+
+    /// ごみ箱のダイアログの題。`count` はごみ箱の記録の数。
+    pub fn trash_title(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("ごみ箱（記録 {count}件）"),
+            Locale::En => format!("Trash ({count} records)"),
+        }
+    }
+
+    /// ごみ箱のダイアログの「元に戻す」。
+    pub fn trash_restore(self) -> &'static str {
+        match self {
+            Locale::Ja => "元に戻す",
+            Locale::En => "Restore",
+        }
+    }
+
+    /// ごみ箱のダイアログの「完全に削除…」。
+    pub fn trash_delete(self) -> &'static str {
+        match self {
+            Locale::Ja => "完全に削除…",
+            Locale::En => "Delete permanently…",
+        }
+    }
+
+    /// ごみ箱のダイアログの「ごみ箱を空にする…」。
+    pub fn trash_empty(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱を空にする…",
+            Locale::En => "Empty the trash…",
+        }
+    }
+
+    /// ごみ箱のダイアログの「閉じる」。
+    pub fn trash_close(self) -> &'static str {
+        match self {
+            Locale::Ja => "閉じる",
+            Locale::En => "Close",
+        }
+    }
+
+    /// 完全に削除する前に聞く文。
+    pub fn trash_confirm_delete(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件の記録を完全に削除します。元に戻せません。"),
+            Locale::En => format!("Permanently delete {count} records. This cannot be undone."),
+        }
+    }
+
+    /// 確認ダイアログの「完全に削除」ボタン。
+    pub fn trash_confirm_delete_button(self) -> &'static str {
+        match self {
+            Locale::Ja => "完全に削除",
+            Locale::En => "Delete permanently",
+        }
+    }
+
+    /// 確認ダイアログの「空にする」ボタン。
+    pub fn trash_confirm_empty_button(self) -> &'static str {
+        match self {
+            Locale::Ja => "空にする",
+            Locale::En => "Empty the trash",
+        }
+    }
+
+    /// 記録をごみ箱へ入れられなかったときに出す文。
+    pub fn record_trash_failed(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件をごみ箱へ入れられませんでした"),
+            Locale::En => format!("Could not move {count} records to the trash"),
+        }
+    }
+
+    /// 記録をごみ箱から戻せなかったときに出す文。
+    pub fn trash_restore_failed(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件をごみ箱から戻せませんでした"),
+            Locale::En => format!("Could not restore {count} records"),
+        }
+    }
+
+    /// ごみ箱の記録を完全に削除できなかったときに出す文。
+    pub fn trash_delete_failed(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱の記録を完全に削除できませんでした",
+            Locale::En => "Could not delete the records permanently",
+        }
+    }
+
+    /// ごみ箱を空にできなかったときに出す文。
+    pub fn trash_empty_failed(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱を空にできませんでした",
+            Locale::En => "Could not empty the trash",
+        }
+    }
+
+    /// ごみ箱を読めなかったときに出す文。
+    pub fn trash_unreadable(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱を読めませんでした",
+            Locale::En => "Could not read the trash",
+        }
+    }
+
+    /// ごみ箱が空のときに一覧の代わりに出す文。
+    pub fn trash_empty_list(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱は空です",
+            Locale::En => "The trash is empty",
+        }
+    }
+
+    /// 詳細のデッキの欄に出す、ごみ箱に入れたデッキの名前。
+    pub fn record_deck_in_trash(self, name: &str) -> String {
+        match self {
+            Locale::Ja => format!("{name}（ごみ箱）"),
+            Locale::En => format!("{name} (trash)"),
         }
     }
 

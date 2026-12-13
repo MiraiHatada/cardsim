@@ -3,16 +3,23 @@
 //! 一覧の行と詳細の欄をここで組み立て、`texts()` が画面の文字を全部返す。
 //! 席・勝敗・並びの判断は `cardsim-app` が持ち、ここは `Labels` が返した文を並べるだけ。
 
+use std::collections::BTreeSet;
+
 use cardsim_app::{
-    DeckId, DeckVersionId, Labels, MatchKind, PlayerId, PlayerName, RecordCell, RecordFilter,
-    RecordFilterChoices, RecordId, RecordLibrary, RecordSummary, Seat,
+    DeckId, DeckVersionId, Labels, MatchKind, PlayerId, PlayerName, RecordCell, RecordChoices,
+    RecordFilter, RecordFilterChoices, RecordId, RecordLibrary, RecordSummary, Seat,
+    bulk_deck_choices, bulk_summary,
 };
 
 use crate::Band;
 
+mod batch;
 mod filter;
+mod trash;
 
+pub use batch::{BulkDeck, BulkPanel, BulkVersion};
 pub use filter::{FilterField, FilterItem, FilterKind, FilterPanel, FilterSlot, FilterValue};
+pub use trash::TrashPanel;
 
 /// 一覧の、席ごとの欄。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +51,7 @@ pub struct RecordRow {
 }
 
 impl RecordRow {
-    fn of(summary: &RecordSummary, labels: Labels) -> Self {
+    pub(crate) fn of(summary: &RecordSummary, labels: Labels) -> Self {
         let time = labels.record_time_cell(summary);
         let name = labels.record_name_cell(summary);
         let kind = labels.record_kind_cell(summary);
@@ -93,6 +100,8 @@ pub struct RecordSeatDetail {
     /// 結んだデッキの版。結んでいなければ `None`。
     pub version_id: Option<DeckVersionId>,
     pub version_number: Option<u32>,
+    /// 結んだデッキがごみ箱にあるか。あれば版を選び直せない。
+    pub deck_trashed: bool,
     /// 操作の担当。読むだけ。`agent` の語は日本語の呼び名にして持つ。
     pub agent: String,
 }
@@ -136,7 +145,11 @@ impl RecordDetail {
             // 版の番号は隣の版の欄が出すので、デッキの欄は名前だけ。
             let deck_cell = match &player.deck_version {
                 Some(link) => RecordCell {
-                    text: link.deck_name.clone(),
+                    text: if link.deleted {
+                        labels.record_deck_in_trash(&link.deck_name)
+                    } else {
+                        link.deck_name.clone()
+                    },
                     muted: false,
                 },
                 None => match player.deck_name.as_deref() {
@@ -162,6 +175,10 @@ impl RecordDetail {
                 deck_id: version.map(|(deck, _, _)| deck),
                 version_id: version.map(|(_, version, _)| version),
                 version_number: version.map(|(_, _, number)| number),
+                deck_trashed: player
+                    .deck_version
+                    .as_ref()
+                    .is_some_and(|link| link.deleted),
                 agent: labels.agent_name(&player.agent),
             }
         });
@@ -177,13 +194,30 @@ impl RecordDetail {
     }
 }
 
-/// 一覧を作るときの、絞り込みの状態。
-pub struct ScreenFilter<'a> {
+/// 選んでいる記録の集まりと、範囲の起点・動く端。
+#[derive(Clone, Copy, Debug)]
+pub struct Selection<'a> {
+    pub ids: &'a BTreeSet<RecordId>,
+    pub anchor: Option<RecordId>,
+    /// 最後にクリック・キーで動かした行（動く端）。
+    pub cursor: Option<RecordId>,
+}
+
+/// 表示データを作るときの、画面の状態。
+pub struct ScreenState<'a> {
     pub filter: &'a RecordFilter,
     pub choices: &'a RecordFilterChoices,
+    /// 詳細とまとめて直す欄の選択肢。
+    pub records: Option<&'a RecordChoices>,
     pub open: bool,
     /// 期間の基準の時刻（UNIXの秒）。
     pub now: i64,
+    pub selection: Selection<'a>,
+    pub band: Option<Band>,
+    pub import_result: Option<String>,
+    /// 直前にごみ箱へ入れた結果。
+    pub trash_result: Option<String>,
+    pub export_result: Option<String>,
 }
 
 /// 記録の画面に描くもの。
@@ -191,16 +225,32 @@ pub struct ScreenFilter<'a> {
 pub struct RecordsScreen {
     pub labels: Labels,
     pub rows: Vec<RecordRow>,
-    /// 選んでいる行（`rows` の添え字）。
-    pub selected: Option<usize>,
-    /// 選んだ記録の詳細。選んでいなければ `None`。
+    /// 選んでいる行（`rows` の添え字）。表の並びの順。
+    pub selected_rows: Vec<usize>,
+    /// Shift＋クリックとShift＋↑↓で広げる範囲の起点の行。
+    pub anchor: Option<usize>,
+    /// 最後にクリック・キーで動かした行（動く端）。
+    pub cursor: Option<usize>,
+    /// ツールバーとメニューの「記録を開く」を押せるか（1件だけ選んでいるとき）。
+    pub can_open: bool,
+    /// ツールバーとメニューの「書き出す」を押せるか（1件以上選んでいるとき）。
+    pub can_export: bool,
+    /// ツールバーとメニューの「ごみ箱へ」を押せるか（1件以上選んでいるとき）。
+    pub can_trash: bool,
+    /// 選んだ記録の詳細。1件だけ選んでいるときに出す。
     pub detail: Option<RecordDetail>,
+    /// まとめて直す欄。2件以上を選んでいるときだけ出す。
+    pub bulk: Option<BulkPanel>,
+    /// ステータスバーの左に出す、選んでいる記録の数。選んでいなければ `None`。
+    pub selection_count: Option<String>,
     /// ステータスバーの左に出す、全部の記録の件数。
     pub count: String,
     /// 一覧の見出しに出す、絞り込んだ後の件数。
     pub list_count: String,
     /// ステータスバーの、絞り込んだ後の件数。条件が効いていないときは `None`。
     pub filtered_count: Option<String>,
+    /// ごみ箱のダイアログ。開いているときだけ出す。
+    pub trash: Option<TrashPanel>,
     /// 一覧を読めて、記録が1件も無いか。
     pub empty: bool,
     /// 条件に適合する記録が1件も無いか。
@@ -209,57 +259,96 @@ pub struct RecordsScreen {
     pub filter: FilterPanel,
     /// 一覧を読めなかった理由。読めるまで消えない帯に出す。
     pub read_error: Option<String>,
-    /// 開けない・取り込めない・保存できないときの帯。
+    /// 開けない・取り込めない・保存できない・書き出せないときの帯。
     pub band: Option<Band>,
     /// 直前に取り込んだ結果。
     pub import_result: Option<String>,
+    /// 直前にごみ箱へ入れた結果。
+    pub trash_result: Option<String>,
+    /// 直前に書き出した結果。
+    pub export_result: Option<String>,
 }
 
 impl RecordsScreen {
     /// 一覧と選択から、描くものを組み立てる。
-    pub fn build(
-        library: &RecordLibrary,
-        screen_filter: &ScreenFilter<'_>,
-        selected: Option<RecordId>,
-        band: Option<Band>,
-        import_result: Option<String>,
-        labels: Labels,
-    ) -> Self {
-        let filter = screen_filter.filter;
+    pub fn build(library: &RecordLibrary, state: &ScreenState<'_>, labels: Labels) -> Self {
+        let filter = state.filter;
         let filtered: Vec<&RecordSummary> = library
             .records
             .iter()
-            .filter(|summary| filter.matches(summary, screen_filter.now))
+            .filter(|summary| filter.matches(summary, state.now))
             .collect();
         let row_count = filtered.len();
         let rows: Vec<RecordRow> = filtered
             .iter()
             .map(|summary| RecordRow::of(summary, labels))
             .collect();
-        let selected = selected.and_then(|id| rows.iter().position(|row| row.id == id));
-        let detail = selected.map(|index| {
-            let id = rows[index].id;
-            let summary = library
+        let selected_rows: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| state.selection.ids.contains(&row.id))
+            .map(|(index, _)| index)
+            .collect();
+        let anchor = state
+            .selection
+            .anchor
+            .and_then(|id| rows.iter().position(|row| row.id == id));
+        let cursor = state
+            .selection
+            .cursor
+            .and_then(|id| rows.iter().position(|row| row.id == id));
+        let can_open = selected_rows.len() == 1;
+        let can_export = !selected_rows.is_empty();
+        let can_trash = can_export;
+        let detail = match selected_rows.as_slice() {
+            [index] => {
+                let id = rows[*index].id;
+                let summary = library
+                    .records
+                    .iter()
+                    .find(|summary| summary.id == id)
+                    .expect("a row comes from the library");
+                Some(RecordDetail::of(summary, labels))
+            }
+            _ => None,
+        };
+        let chosen: Vec<&RecordSummary> = library
+            .records
+            .iter()
+            .filter(|summary| state.selection.ids.contains(&summary.id))
+            .collect();
+        let bulk = (chosen.len() >= 2).then(|| {
+            let decks = state
                 .records
-                .iter()
-                .find(|summary| summary.id == id)
-                .expect("a row comes from the library");
-            RecordDetail::of(summary, labels)
+                .map(|records| bulk_deck_choices(records, &chosen))
+                .unwrap_or_default();
+            BulkPanel::of(labels, &chosen, &bulk_summary(&chosen), &decks)
         });
         Self {
             labels,
             rows,
-            selected,
+            selected_rows,
+            anchor,
+            cursor,
+            can_open,
+            can_export,
+            can_trash,
             detail,
+            bulk,
+            selection_count: (!state.selection.ids.is_empty())
+                .then(|| labels.record_selection_count(state.selection.ids.len())),
             count: labels.record_count(library.records.len()),
             list_count: labels.record_count(row_count),
             filtered_count: (!filter.is_empty()).then(|| labels.record_filtered_count(row_count)),
+            trash: None,
             empty: library.records.is_empty() && library.error.is_none(),
             no_matches: !library.records.is_empty() && library.error.is_none() && row_count == 0,
-            filter: FilterPanel::of(filter, screen_filter.choices, screen_filter.open, labels),
+            filter: FilterPanel::of(filter, state.choices, state.open, labels),
             read_error: library.error.clone(),
-            band,
-            import_result,
+            band: state.band.clone(),
+            import_result: state.import_result.clone(),
+            trash_result: state.trash_result.clone(),
+            export_result: state.export_result.clone(),
         }
     }
 
@@ -269,6 +358,8 @@ impl RecordsScreen {
         let mut texts = vec![
             labels.open_record().to_string(),
             labels.import_kamo().to_string(),
+            labels.trash_records().to_string(),
+            labels.export_selected().to_string(),
             labels.column_time().to_string(),
             labels.column_name().to_string(),
             labels.column_kind().to_string(),
@@ -284,6 +375,7 @@ impl RecordsScreen {
         ];
         texts.extend(self.filter.texts());
         texts.extend(self.filtered_count.iter().cloned());
+        texts.extend(self.selection_count.iter().cloned());
         if self.empty {
             texts.push(labels.records_empty().to_string());
         }
@@ -291,51 +383,91 @@ impl RecordsScreen {
             texts.push(labels.record_filter_no_matches().to_string());
         }
         texts.extend(self.rows.iter().map(|row| row.text.clone()));
-        texts.push(labels.record_summary_heading().to_string());
-        match &self.detail {
-            Some(detail) => {
-                texts.extend(
-                    detail
-                        .facts
-                        .iter()
-                        .flat_map(|(heading, value)| [heading.clone(), value.clone()]),
-                );
-                texts.push(labels.column_name().to_string());
-                if let Some(name) = &detail.name {
-                    texts.push(name.clone());
-                }
-                texts.push(labels.record_name_placeholder().to_string());
-                texts.push(labels.column_kind().to_string());
-                texts.push(labels.match_kind(detail.kind).to_string());
-                for (index, seat) in detail.seats.iter().enumerate() {
-                    texts.push(
-                        labels
-                            .seat(if index == 0 {
-                                Seat::First
-                            } else {
-                                Seat::Second
-                            })
-                            .to_string(),
-                    );
-                    texts.push(seat.player.text.clone());
-                    texts.push(seat.class.text.clone());
-                    texts.push(seat.deck.text.clone());
-                    if let Some(number) = seat.version_number {
-                        texts.push(labels.record_version_choice(number));
-                    }
-                    texts.push(seat.agent.clone());
-                }
-                texts.push(labels.column_tags().to_string());
-                texts.extend(detail.tags.iter().cloned());
-                texts.push(labels.record_tag_add_placeholder().to_string());
-                texts.push(labels.record_memo_heading().to_string());
-                texts.push(detail.memo.clone());
-                texts.push(labels.record_player_none().to_string());
-                texts.push(labels.record_player_unknown().to_string());
-                texts.push(labels.record_player_new().to_string());
-                texts.push(labels.record_version().to_string());
+        if let Some(bulk) = &self.bulk {
+            texts.push(labels.record_bulk_heading(bulk.count));
+            texts.extend(
+                bulk.facts
+                    .iter()
+                    .flat_map(|(heading, value)| [heading.clone(), value.clone()]),
+            );
+            texts.push(labels.column_kind().to_string());
+            texts.push(bulk.kind_label(labels));
+            texts.push(labels.record_bulk_self_seats(bulk.self_seats));
+            texts.push(labels.record_bulk_self_deck().to_string());
+            texts.push(labels.record_version().to_string());
+            texts.extend(
+                [bulk.deck_label(labels), bulk.version_label(labels)]
+                    .into_iter()
+                    .filter(|text| !text.is_empty()),
+            );
+            texts.extend(bulk.decks.iter().map(|deck| deck.name.clone()));
+            if bulk.self_seats == 0 {
+                texts.push(labels.record_bulk_no_self_seat().to_string());
             }
-            None => texts.push(labels.record_choose().to_string()),
+            for version in &bulk.versions {
+                texts.push(labels.record_version_choice(version.number));
+            }
+            texts.push(labels.record_bulk_tag_add().to_string());
+            texts.push(labels.record_bulk_tag_placeholder().to_string());
+            texts.push(labels.column_tags().to_string());
+            for tag in &bulk.tags {
+                texts.push(labels.record_bulk_tag_count(&tag.tag, tag.records));
+                texts.push(labels.record_tag_remove(&tag.tag));
+            }
+            texts.push(labels.export_bulk(bulk.count));
+            texts.push(labels.trash_bulk(bulk.count));
+            texts.push(labels.record_bulk_note().to_string());
+        } else {
+            match &self.detail {
+                Some(detail) => {
+                    texts.push(labels.record_summary_heading().to_string());
+                    texts.extend(
+                        detail
+                            .facts
+                            .iter()
+                            .flat_map(|(heading, value)| [heading.clone(), value.clone()]),
+                    );
+                    texts.push(labels.column_name().to_string());
+                    if let Some(name) = &detail.name {
+                        texts.push(name.clone());
+                    }
+                    texts.push(labels.record_name_placeholder().to_string());
+                    texts.push(labels.column_kind().to_string());
+                    texts.push(labels.match_kind(detail.kind).to_string());
+                    for (index, seat) in detail.seats.iter().enumerate() {
+                        texts.push(
+                            labels
+                                .seat(if index == 0 {
+                                    Seat::First
+                                } else {
+                                    Seat::Second
+                                })
+                                .to_string(),
+                        );
+                        texts.push(seat.player.text.clone());
+                        texts.push(seat.class.text.clone());
+                        texts.push(seat.deck.text.clone());
+                        if let Some(number) = seat.version_number {
+                            texts.push(labels.record_version_choice(number));
+                        }
+                        texts.push(seat.agent.clone());
+                    }
+                    texts.push(labels.column_tags().to_string());
+                    texts.extend(detail.tags.iter().cloned());
+                    texts.push(labels.record_tag_add_placeholder().to_string());
+                    texts.push(labels.record_memo_heading().to_string());
+                    texts.push(detail.memo.clone());
+                    texts.push(labels.record_player_none().to_string());
+                    texts.push(labels.record_player_unknown().to_string());
+                    texts.push(labels.record_player_new().to_string());
+                    texts.push(labels.record_version().to_string());
+                }
+                None => {
+                    if self.selected_rows.is_empty() {
+                        texts.push(labels.record_choose().to_string());
+                    }
+                }
+            }
         }
         if let Some(error) = &self.read_error {
             texts.push(labels.band_line(labels.records_unreadable(), error));
@@ -344,6 +476,11 @@ impl RecordsScreen {
             texts.extend(band.texts(labels));
         }
         texts.extend(self.import_result.iter().cloned());
+        texts.extend(self.trash_result.iter().cloned());
+        texts.extend(self.export_result.iter().cloned());
+        if let Some(trash) = &self.trash {
+            texts.extend(trash.texts(labels));
+        }
         texts
     }
 }

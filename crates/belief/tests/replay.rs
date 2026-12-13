@@ -1,13 +1,16 @@
 //! 真の値で `Trace` をたどり直すこと。
 
-use cardsim_belief::{ReplayError, event_count, replay_truth};
+use cardsim_belief::{Hypothesis, PlayerKnowledge, ReplayError, event_count, replay_truth};
 use cardsim_core::{
-    Action, CardDb, CardDef, CardId, CardKind, Event, Game, InstanceId, Latent, ReserveZone, Seat,
-    SeatSet, Selector, SetupError, Trace,
+    Action, CardDb, CardDef, CardId, CardKind, Event, Game, InstanceId, Latent, ReserveMutation,
+    ReserveZone, Seat, SeatSet, Selector, SetupError, Trace,
 };
+
+mod common;
 
 const FOLLOWER: u32 = 1;
 const DRAW_ONE: u32 = 2;
+const BUFF_HAND: u32 = 3;
 
 fn db() -> CardDb {
     let mut db = CardDb::new();
@@ -31,6 +34,17 @@ fn db() -> CardDb {
             abilities: vec![cardsim_core::Ability::new(
                 cardsim_core::Trigger::Spell,
                 cardsim_core::Effect::Draw(cardsim_core::Value::Const(1)),
+            )],
+            ..Default::default()
+        },
+        CardDef {
+            id: CardId::new(BUFF_HAND),
+            name: "replay test hand buff".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![cardsim_core::Ability::new(
+                cardsim_core::Trigger::Spell,
+                cardsim_core::Effect::Buff(cardsim_core::effect::Target::AllyHandCards, 1, 0),
             )],
             ..Default::default()
         },
@@ -62,6 +76,55 @@ fn check(db: &CardDb, game: &Game) {
         assert_eq!(replayed, wanted, "{seat:?}: the replayed deck matches");
     }
     assert_eq!(event_count(trace), trace.len());
+}
+
+/// 操作を適用できないカードも記録の当て先に含まれ、たどり直しと信念の検査が通る。
+#[test]
+fn a_mutation_that_cannot_change_a_chosen_card_still_replays() {
+    let db = db();
+    // 後攻の手札からフォロワーとスペルを選ぶが、+1/+0はフォロワーにだけ適用できる。
+    let mut game = common::world(
+        &db,
+        &[],
+        &[FOLLOWER; 6],
+        &[BUFF_HAND, FOLLOWER, DRAW_ONE],
+        &[FOLLOWER, FOLLOWER, FOLLOWER],
+        1,
+    );
+    game.set_trace_verification(true);
+    common::end_turn(&mut game, &db);
+    common::play(&mut game, &db, Seat::Second, BUFF_HAND);
+    let hand_ids: Vec<InstanceId> = game
+        .player(Seat::Second)
+        .hand
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    let trace = game.trace().expect("sealed");
+    let events: Vec<Event> = trace.events().cloned().collect();
+    let target = trace
+        .verification()
+        .iter()
+        .find_map(|(index, ids)| {
+            matches!(
+                &events[*index],
+                Event::Mutate {
+                    op: ReserveMutation::Buff { .. },
+                    ..
+                }
+            )
+            .then(|| ids.clone())
+        })
+        .expect("the buff is recorded with its true target");
+    assert_eq!(
+        target, hand_ids,
+        "the target is the chosen hand cards, including the spell that the buff cannot change"
+    );
+    check(&db, &game);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = cardsim_belief::check(&db, &knowledge, &truth);
+    assert!(report.passed(), "{report:?}");
 }
 
 #[test]

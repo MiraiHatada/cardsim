@@ -1,4 +1,4 @@
-// OpenCV 4.14.0の `modules/calib3d/src/ptsetreg.cpp` をRustへ移し、変えたもの。
+// OpenCV 4.14.0の `modules/calib3d/src/ptsetreg.cpp` をRustへ移し、変更を加えたもの。
 // OpenCVの部分の条件は Apache-2.0（下の古いヘッダーの条件ではない）。
 // 元のヘッダーの表示：
 //

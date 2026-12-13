@@ -76,9 +76,10 @@ pub enum PlayerPick {
 }
 
 impl RecordsView {
-    /// 選んだ記録の入力欄を用意し、記録が替わったら作り直す。
+    /// 選んだ記録の入力欄を用意し、記録が替わったら作り直す。2件以上ならまとめて直す欄の入力欄を用意する。
     pub(super) fn ensure_detail_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else {
+        self.ensure_bulk_tag_field(window, cx);
+        let Some(id) = self.one_selected() else {
             self.name_field = None;
             self.memo_field = None;
             self.tag_field = None;
@@ -164,7 +165,7 @@ impl RecordsView {
     ///
     /// フォーカスのある欄と、書きかけの文字（最後に書けた値と違う文字）は替えない。
     pub(super) fn sync_detail_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else {
+        let Some(id) = self.one_selected() else {
             return;
         };
         let summary = self.library.records.iter().find(|summary| summary.id == id);
@@ -246,19 +247,20 @@ impl RecordsView {
             .map(|field| &field.input)
     }
 
-    /// 選んだ記録の選択肢を、要るときに読む。
+    /// 選んだ記録の選択肢を、要るときに読む。2件以上を選んでいれば、記録で絞らずに全部のデッキとタグを読む。
     pub(super) fn ensure_choices(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else {
+        if self.selected.is_empty() {
             self.choices = None;
             self.choices_key = None;
             return;
-        };
-        if self.choices_key == Some((id, self.list_revision)) {
+        }
+        let selected = self.one_selected();
+        if self.choices_key == Some((selected, self.list_revision)) {
             return;
         }
         let read = UserStore::open(&self.user_db)
-            .and_then(|store| record_choices(&store, &self.library, Some(id)));
-        self.choices_key = Some((id, self.list_revision));
+            .and_then(|store| record_choices(&store, &self.library, selected));
+        self.choices_key = Some((selected, self.list_revision));
         match read {
             Ok(choices) => self.choices = Some(choices),
             Err(error) => {
@@ -271,7 +273,8 @@ impl RecordsView {
                 });
             }
         }
-        cx.notify();
+        // 選択肢は表示データにも入る（まとめて直す欄のデッキ）。読んだ後に作り直す。
+        self.changed_screen(cx);
     }
 
     /// 記録 `record` の、帯に出す呼び名。名前が無ければ「記録 #番号」。
@@ -424,7 +427,7 @@ impl RecordsView {
 
     /// 対戦の種類を直す。
     pub fn select_kind(&mut self, kind: MatchKind, cx: &mut Context<Self>) {
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return;
         };
         if self.apply_edit(record, &RecordEdit::MatchKind(kind), cx) {
@@ -440,7 +443,7 @@ impl RecordsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return;
         };
         let player = match pick {
@@ -464,7 +467,7 @@ impl RecordsView {
         if self.new_player_fields[seat_index].is_some() {
             return;
         }
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return;
         };
         let placeholder = self.labels.record_new_player_placeholder();
@@ -512,7 +515,7 @@ impl RecordsView {
 
     /// 席のデッキを選ぶ。選ぶと最新の版になる。
     pub fn select_deck(&mut self, seat: Seat, deck: DeckId, cx: &mut Context<Self>) {
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return;
         };
         let latest = self
@@ -539,7 +542,7 @@ impl RecordsView {
 
     /// 席のデッキの版を選ぶ。
     pub fn select_version(&mut self, seat: Seat, version: DeckVersionId, cx: &mut Context<Self>) {
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return;
         };
         if self.apply_edit(
@@ -556,7 +559,7 @@ impl RecordsView {
 
     /// 選んだ記録にタグを足す。足せたら入力欄を空にする。
     pub fn add_tag(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return false;
         };
         let tag = text.trim();
@@ -576,7 +579,7 @@ impl RecordsView {
 
     /// 選んだ記録からタグを外す。
     pub fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
-        let Some(record) = self.selected else {
+        let Some(record) = self.one_selected() else {
             return;
         };
         if self.apply_edit(record, &RecordEdit::TagRemove(tag.to_string()), cx) {

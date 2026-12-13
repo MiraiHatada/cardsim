@@ -134,7 +134,14 @@ fn field_element(ui: RecordsUi, field: &FilterField, input: &FilterInput) -> Any
                 })
                 .collect();
             column
-                .child(select(palette, select_id(field.slot), value, false, items))
+                .child(select(
+                    palette,
+                    select_id(field.slot),
+                    value,
+                    false,
+                    true,
+                    items,
+                ))
                 .into_any_element()
         }
         FilterKind::Chips(items) => {

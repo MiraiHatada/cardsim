@@ -11,6 +11,7 @@ use cardsim_kamo::{
 };
 use cardsim_loadout::{Environment, Format, FormatKind, LimitId};
 use cardsim_store::{DeckVersionId, MatchKind, NewDeck, PlayerId, RecordId, StoreWrite, UserStore};
+use rusqlite::Connection;
 
 /// テストのDB `user/cardsim.db`。`name` ごとに分ける。
 fn temp_store(name: &str) -> PathBuf {
@@ -373,6 +374,208 @@ fn the_trash_hides_a_record_and_the_restore_brings_it_back() {
     clean(&path);
 }
 
+/// ごみ箱の記録は、入れた新しい順に並ぶ。同じ秒でも、後から入れたものが先。
+#[test]
+fn the_trash_lists_the_record_that_went_in_last_first() {
+    let path = temp_store("record-trash-order");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    let third = insert(&mut store, &text);
+    // IDの順でも逆順でもない並びで入れる。
+    for id in [third, first, second] {
+        store.trash_record(id).expect("the record is trashed");
+    }
+    // どれも同じ秒に入れたことにする。秒だけでは前後が決まらない。
+    let connection = Connection::open(&path).expect("the database opens");
+    connection
+        .execute("UPDATE records SET deleted_at = 1000", [])
+        .expect("the trash time is made the same");
+    drop(connection);
+
+    let trashed: Vec<RecordId> = store
+        .trashed_records()
+        .expect("the trash is listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(
+        trashed,
+        [second, first, third],
+        "the record that went in last is first"
+    );
+    clean(&path);
+}
+
+/// ごみ箱の記録を完全に消すと、記録を指す行が残らず、プレイヤーとデッキは残る。
+/// ごみ箱に無い記録は断り、空にするとごみ箱の外の記録は残る。
+#[test]
+fn the_trash_can_be_deleted_for_good_without_taking_players_or_decks() {
+    let path = temp_store("record-delete");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    let first = insert(&mut store, &text);
+    let second = insert(
+        &mut store,
+        &canonical(&RECORD.replace("result unfinished", "result draw")),
+    );
+    let live = insert(
+        &mut store,
+        &canonical(&RECORD.replace("result unfinished", "result first-wins")),
+    );
+    let hash = record_hash(&parse_record(&text).expect("the record reads"));
+    store
+        .insert_guess(&format!(
+            "kamo 1 guess\nformat rotation environment:10.0\nrecord {hash}\n\n\
+             deck second source:assumed\ncard 201 count:1\nend-deck\n"
+        ))
+        .expect("the guess is linked to the record");
+    let version = deck_version(&mut store, "ランプ", Class::Sword);
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_tags(first, &["大会前".to_string()])
+            .expect("the tag is written");
+        write
+            .set_record_tags(second, &["空にする".to_string()])
+            .expect("the tag is written");
+        write
+            .set_record_tags(live, &["残す".to_string()])
+            .expect("the tag is written");
+        write
+            .set_record_player(first, Seat::First, Some(PlayerId::SELF))
+            .expect("the player is written");
+        write
+            .set_record_deck_version(first, Seat::First, Some(version))
+            .expect("the deck version is written");
+        write.commit().expect("the write commits");
+    }
+    store.trash_record(first).expect("the record is trashed");
+    store.trash_record(second).expect("the record is trashed");
+
+    let error = store
+        .delete_record(live)
+        .expect_err("a live record is not deleted");
+    assert!(error.contains("not in the trash"), "{error}");
+    assert!(
+        store.record(live).expect("the live record reads").is_some(),
+        "the refused delete leaves the live record"
+    );
+
+    store
+        .delete_record(first)
+        .expect("the trashed record is deleted");
+    assert!(
+        store.record(first).expect("the record reads").is_none(),
+        "the record row is gone"
+    );
+    let connection = Connection::open(&path).expect("the database opens");
+    let tags: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM record_tags WHERE record_id = ?1",
+            [first.raw()],
+            |row| row.get(0),
+        )
+        .expect("the tags are counted");
+    let guesses: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM guesses WHERE record_id = ?1",
+            [first.raw()],
+            |row| row.get(0),
+        )
+        .expect("the guesses are counted");
+    assert_eq!(tags, 0, "the tags of the record are gone");
+    assert_eq!(guesses, 0, "the guesses of the record are gone");
+    drop(connection);
+    assert!(
+        store
+            .players()
+            .expect("the players read")
+            .iter()
+            .any(|player| player.id == PlayerId::SELF),
+        "the player stays"
+    );
+    assert!(
+        store
+            .deck_version(version)
+            .expect("the deck version reads")
+            .is_some(),
+        "the deck stays"
+    );
+
+    let emptied = store.empty_trash().expect("the trash is emptied");
+    assert_eq!(emptied, 1, "only the trashed record is deleted");
+    let listed: Vec<RecordId> = store
+        .list_records()
+        .expect("the records are listed")
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(listed, [live], "the record outside the trash stays");
+    // 空にすると、ごみ箱の記録を指す行だけが消え、ごみ箱の外の記録の行は残る。
+    let connection = Connection::open(&path).expect("the database opens");
+    let tags_of = |id: RecordId| -> i64 {
+        connection
+            .query_row(
+                "SELECT COUNT(*) FROM record_tags WHERE record_id = ?1",
+                [id.raw()],
+                |row| row.get(0),
+            )
+            .expect("the tags are counted")
+    };
+    assert_eq!(
+        tags_of(second),
+        0,
+        "the tags of the emptied record are gone"
+    );
+    assert_eq!(tags_of(live), 1, "the tags of the live record stay");
+    drop(connection);
+    assert_eq!(
+        store
+            .empty_trash()
+            .expect("the empty trash is emptied again"),
+        0
+    );
+    assert!(store.delete_record(RecordId::new(999)).is_err());
+
+    clean(&path);
+}
+
+/// ごみ箱から完全に消した記録の番号は、後に入れた記録に使い回さない。
+/// ごみ箱を空にしたときも同じ。
+#[test]
+fn a_deleted_record_number_is_not_given_to_a_later_record() {
+    let path = temp_store("record-number-reuse");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    // 番号1・2の記録が入る。
+    insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    // いちばん大きい番号2の記録を完全に消してから、別の記録を入れる。番号は3。
+    store.trash_record(second).expect("the record is trashed");
+    store.delete_record(second).expect("the record is deleted");
+    let third = insert(&mut store, &canonical(&changed(&text, "test new", "draw")));
+    assert_eq!(
+        third,
+        RecordId::new(3),
+        "the deleted number 2 is not reused"
+    );
+    // 空にしたときも、消した3の次になる。番号は4。
+    store.trash_record(third).expect("the record is trashed");
+    store.empty_trash().expect("the trash is emptied");
+    let fourth = insert(
+        &mut store,
+        &canonical(&changed(&text, "test next", "first-wins")),
+    );
+    assert_eq!(
+        fourth,
+        RecordId::new(4),
+        "the emptied numbers are not reused"
+    );
+    clean(&path);
+}
+
 /// 仮定のシートは、結ぶ記録のハッシュがあれば入り、無ければ入らない。
 /// 同じハッシュの記録が複数あれば `id` の小さい方に結ぶ。
 #[test]
@@ -423,6 +626,44 @@ fn a_guess_is_kept_only_when_its_record_exists() {
             "kamo 1 guess\nformat rotation environment:10.0\nrecord {hash}\n\n\
              deck second source:assumed\ncard 201 count:1\nend-deck\n"
         )
+    );
+
+    clean(&path);
+}
+
+/// 仮定のシートは、ごみ箱の外の記録を先に、その中で `id` の小さい方に結ぶ。
+/// ごみ箱の外に無ければ、ごみ箱の記録の `id` の小さい方に結ぶ。
+#[test]
+fn a_guess_prefers_the_live_record_and_falls_back_to_the_trash() {
+    let path = temp_store("record-guess-trash");
+    let mut store = UserStore::open(&path).expect("the store opens");
+    let text = canonical(RECORD);
+    let first = insert(&mut store, &text);
+    let second = insert(&mut store, &text);
+    let hash = record_hash(&parse_record(&text).expect("the record reads"));
+    let guess = format!(
+        "kamo 1 guess\nformat rotation environment:10.0\nrecord {hash}\n\n\
+         deck second source:assumed\ncard 201 count:1\nend-deck\n"
+    );
+
+    // ごみ箱の外に2つあるときは、`id` の小さい方。
+    let (_, bound) = store.insert_guess(&guess).expect("the guess is linked");
+    assert_eq!(bound, first, "both are live, so the smaller id is bound");
+
+    // `id` の小さい方をごみ箱へ入れると、ごみ箱の外に残った記録に結ぶ。
+    store.trash_record(first).expect("the record is trashed");
+    let (_, bound) = store.insert_guess(&guess).expect("the guess is linked");
+    assert_eq!(
+        bound, second,
+        "the live record is chosen over the one in the trash"
+    );
+
+    // ごみ箱の外に無くなると、ごみ箱の記録の `id` の小さい方に結ぶ。
+    store.trash_record(second).expect("the record is trashed");
+    let (_, bound) = store.insert_guess(&guess).expect("the guess is linked");
+    assert_eq!(
+        bound, first,
+        "the smaller id in the trash is bound as before"
     );
 
     clean(&path);

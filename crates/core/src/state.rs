@@ -1759,6 +1759,14 @@ impl Game {
 
     /// 持ち主だけが知る変身の新しい個体のID。公開のIDを消費しない。
     pub(crate) fn alloc_hidden_id(&mut self, seat: Seat) -> InstanceId {
+        let end = match seat {
+            Seat::First => InstanceId::hidden_base(Seat::Second),
+            Seat::Second => InstanceId::HAND_COPY.0,
+        };
+        debug_assert!(
+            self.next_hidden_id[seat.index()] < end,
+            "the hidden instance ids reached the next range"
+        );
         let id = InstanceId(self.next_hidden_id[seat.index()]);
         self.next_hidden_id[seat.index()] += 1;
         id
@@ -1998,5 +2006,35 @@ mod tests {
             public,
             "the public sequence does not move"
         );
+    }
+
+    /// 各席の範囲の最後の1つまでは振れる。端は実装の定数ではなく値で書く。
+    #[test]
+    fn hidden_ids_reach_the_last_id_of_each_seat_range() {
+        let mut game = small_game();
+        game.next_hidden_id[Seat::First.index()] = (1 << 31) - 1;
+        game.next_hidden_id[Seat::Second.index()] = u32::MAX - 2;
+        assert_eq!(game.alloc_hidden_id(Seat::First).0, (1 << 31) - 1);
+        assert_eq!(game.alloc_hidden_id(Seat::Second).0, u32::MAX - 2);
+    }
+
+    /// デバッグビルドでは、先攻に後攻の範囲の隠れたIDを振ろうとするとパニックする。
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the hidden instance ids reached the next range")]
+    fn hidden_ids_panic_at_the_end_of_the_first_seat_range() {
+        let mut game = small_game();
+        game.next_hidden_id[Seat::First.index()] = 1 << 31;
+        game.alloc_hidden_id(Seat::First);
+    }
+
+    /// デバッグビルドでは、後攻の隠れたIDに予約値を振ろうとするとパニックする。
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the hidden instance ids reached the next range")]
+    fn hidden_ids_panic_at_the_reserved_value() {
+        let mut game = small_game();
+        game.next_hidden_id[Seat::Second.index()] = u32::MAX - 1;
+        game.alloc_hidden_id(Seat::Second);
     }
 }

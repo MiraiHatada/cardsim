@@ -306,6 +306,7 @@ impl Shell {
         let theme = self.shared.settings.read(cx).theme();
         let ScreenMenus {
             mut file,
+            edit,
             own,
             mut view,
         } = self
@@ -344,7 +345,11 @@ impl Shell {
             labels.theme_dark(),
             ThemeDark,
         ));
-        let mut menus = vec![(MenuName::File, file), (MenuName::Screen, screens)];
+        let mut menus = vec![
+            (MenuName::File, file),
+            (MenuName::Edit, edit),
+            (MenuName::Screen, screens),
+        ];
         menus.extend(own);
         menus.push((MenuName::View, view));
         let help = vec![MenuItem::action(labels.menu_about(), About)];
@@ -369,6 +374,9 @@ impl Shell {
         let Some((_, items)) = self.menus(cx).into_iter().find(|(menu, _)| *menu == name) else {
             return;
         };
+        if items.is_empty() {
+            return;
+        }
         let focus = self.front_focus(cx);
         let popup = PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = menu.action_context(focus).min_w(px(240.));
@@ -484,7 +492,11 @@ impl Render for Shell {
         }
         let palette = palette::current(cx);
         let labels = self.shared.labels;
-        let headings: Vec<MenuName> = self.menus(cx).into_iter().map(|(menu, _)| menu).collect();
+        let headings: Vec<(MenuName, bool)> = self
+            .menus(cx)
+            .into_iter()
+            .map(|(menu, items)| (menu, !items.is_empty()))
+            .collect();
         let open = self.menu.as_ref().map(|menu| (menu.name, &menu.popup));
         let show: Handler<ScreenName> = Rc::new(cx.listener(|this, screen, window, cx| {
             this.show(*screen, window, cx);

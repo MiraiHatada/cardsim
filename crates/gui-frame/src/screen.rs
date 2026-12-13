@@ -62,6 +62,8 @@ pub trait Screen: Render + Focusable + Controlled + Sized {
 pub struct ScreenMenus {
     /// 「ファイル」の先頭に入る。
     pub file: Vec<MenuItem>,
+    /// 「編集」に入る。空なら見出しを薄くする。
+    pub edit: Vec<MenuItem>,
     /// この画面だけのメニュー。「画面」と「表示」の間に入る。
     pub own: Option<(MenuName, Vec<MenuItem>)>,
     /// 「表示」の先頭に入る。

@@ -8,16 +8,16 @@ use cardsim_core::{
 };
 
 use crate::plan::{Branch, BranchValue, Next, Node, NodeId, Plan};
-use crate::{Answer, Solution};
+use crate::{Answer, Goal, Solution};
 
 /// 表に持つ、ある局面で分かったこと。
 #[derive(Clone, Copy, Debug, Default)]
 struct Known {
-    /// `length` 手以内に勝てる手順と、その節。
+    /// `length` 手以内に目標を達成できる手順と、その節。
     win: Option<(u32, NodeId)>,
-    /// `n` 手以内には勝てない。
+    /// `n` 手以内には達成できない。
     none_through: Option<u32>,
-    /// 何手でも勝てない。
+    /// 何手かけても達成できない。
     never: bool,
 }
 
@@ -36,7 +36,7 @@ enum ActionOutcome {
     NoWin {
         complete: bool,
     },
-    /// 中身の見えないカードの乱数に当たった。勝ちに数えず、値も試さない。
+    /// 中身の見えないカードの乱数に当たった。達成と数えず、値も試さない。
     Hidden,
     Stopped,
 }
@@ -44,8 +44,9 @@ enum ActionOutcome {
 pub(crate) struct Search<'a> {
     db: &'a CardDb,
     seat: Seat,
-    /// 問いの局面の通しのターン番号。このターンの外の勝ちは数えない。
+    /// 問いの局面の通しのターン番号。このターンの外の達成は数えない。
     turn: u32,
+    goal: Goal,
     keep_going: &'a mut dyn FnMut(u64) -> bool,
     steps: u64,
     replays: u64,
@@ -60,12 +61,14 @@ impl<'a> Search<'a> {
         db: &'a CardDb,
         seat: Seat,
         turn: u32,
+        goal: Goal,
         keep_going: &'a mut dyn FnMut(u64) -> bool,
     ) -> Self {
         Self {
             db,
             seat,
             turn,
+            goal,
             keep_going,
             steps: 0,
             replays: 0,
@@ -77,6 +80,11 @@ impl<'a> Search<'a> {
     }
 
     pub(crate) fn run(&mut self, root: &Game) -> Solution {
+        // 最初から目標を達成している問いは、0手の手順を「見つかった」として返す。
+        // 選ぶ途中の局面は行動を処理し終えていないので、`reaches_goal` は達成と数えない。
+        if self.reaches_goal(root) {
+            return self.solution(Answer::Found(Plan::empty()));
+        }
         let mut completed: Option<u32> = None;
         loop {
             if !(self.keep_going)(self.steps) {
@@ -167,21 +175,48 @@ impl<'a> Search<'a> {
         )
     }
 
-    /// これ以上進んでもこのターンの勝ちにならない局面か。
+    /// この局面で問いの目標を達成したか。目標によって変わるのはこの判定だけ。
+    fn reaches_goal(&self, game: &Game) -> bool {
+        if self.is_win(game) {
+            // 勝てば相手の場は意味を失うので、フォロワーを全部いなくする目標でも勝ちを達成と数える。
+            return true;
+        }
+        match self.goal {
+            Goal::Lethal => false,
+            Goal::ClearBoard => self.is_inside_the_turn(game) && self.enemy_board_is_clear(game),
+        }
+    }
+
+    /// 問いのターンの中で、行動を処理し終えた局面か。
+    ///
+    /// `Phase::Choosing` は行動の処理が選択を待っている途中なので、含めない。
+    fn is_inside_the_turn(&self, game: &Game) -> bool {
+        matches!(game.phase, Phase::Main(seat) if seat == self.seat) && game.turn == self.turn
+    }
+
+    /// 相手の場にフォロワーが1体もいないか。アミュレットは数えない。
+    fn enemy_board_is_clear(&self, game: &Game) -> bool {
+        game.player(self.seat.other())
+            .board
+            .iter()
+            .all(|unit| !unit.is_follower() || unit.is_dead())
+    }
+
+    /// これ以上進んでもこのターンには目標を達成できない局面か。
     fn is_terminal(&self, game: &Game) -> bool {
         match game.phase {
             Phase::Over(_) | Phase::Mulligan(_) => true,
             Phase::Main(seat) => seat != self.seat || game.turn != self.turn,
             // 自分のターンの間に相手が選ぶ段階は、今のカードプールでは起きない。
-            // 起きたら「相手が何を選んでも勝てる」を確かめる必要があるので、勝ちに数えない葉にする。
+            // 起きたら「相手が何を選んでも達成できる」を確かめる必要があるので、達成と数えない葉にする。
             Phase::Choosing(seat) => seat != self.seat,
         }
     }
 
     fn visit(&mut self, game: &Game, depth: u32) -> SearchOutcome {
         debug_assert!(
-            !self.is_win(game),
-            "a won position is handled by the caller"
+            !self.reaches_goal(game),
+            "a position that reaches the goal is handled by the caller"
         );
         if self.is_terminal(game) {
             return SearchOutcome::NoWin { complete: true };
@@ -206,9 +241,9 @@ impl<'a> Search<'a> {
         SearchOutcome::NoWin { complete: !any_cut }
     }
 
-    /// 行動を調べる。乱数の分岐はすべて試し、どの値でも勝てるときだけ勝ちにする。
+    /// 行動を調べる。乱数の分岐はすべて試し、どの値でも達成できるときだけ達成できるとする。
     fn action(&mut self, game: &Game, action: Action, remaining: u32, cost: u32) -> SearchOutcome {
-        // 中身の見えない手札を乱数を挟まずに読む能力が働く行動は、勝ちに数えず、値も試さない。
+        // 中身の見えない手札を乱数を挟まずに読む能力が働く行動は、達成と数えず、値も試さない。
         if self.reads_the_unseen_hand(game, action) {
             self.hidden_branches += 1;
             return SearchOutcome::NoWin { complete: true };
@@ -234,7 +269,7 @@ impl<'a> Search<'a> {
                 SearchOutcome::Win { length, node: id }
             }
             ActionOutcome::NoWin { complete } => SearchOutcome::NoWin { complete },
-            // 中身の見えないカードの分岐は、深さを広げても勝ちに数えられない。
+            // 中身の見えないカードの分岐は、深さを広げても達成と数えられない。
             ActionOutcome::Hidden => SearchOutcome::NoWin { complete: true },
             ActionOutcome::Stopped => SearchOutcome::Stopped,
         }
@@ -264,7 +299,7 @@ impl<'a> Search<'a> {
         let stop_after = !(self.keep_going)(self.steps);
         let request = match trial.step(self.db, action) {
             Ok(()) => {
-                if self.is_win(&trial) {
+                if self.reaches_goal(&trial) {
                     branches.push(Branch {
                         values: recorded.clone(),
                         next: Next::Win,
@@ -299,15 +334,15 @@ impl<'a> Search<'a> {
             return ActionOutcome::Stopped;
         }
         // 問いのターンが終わった後の乱数は、だれのものでも先を流さない。
-        // 相手のターンが始まってからの勝ちは数えないので、この行動は何手でも勝てない。
+        // 相手のターンが始まってからの達成は数えないので、この行動は何手かけても達成できない。
         if request.turn != self.turn {
             return ActionOutcome::NoWin { complete: true };
         }
         self.count_deck_request(&request);
         let seen = if request.any_deck_card && request.seat != self.seat {
-            // 相手の山札の全部から1枚引くだけの乱数は、何を引いたかが勝ちに関わらない。
+            // 相手の山札の全部から1枚引くだけの乱数は、何を引いても目標を達成できるかは変わらない。
             // 今のカードプールでは、引いたカードの「これを引いたとき」はそのカード自身だけを変え、「自分が引いたとき」は持ち主のターンにだけ働くから。
-            // 引いたカードの中身を読む進化は `reads_the_unseen_hand` が勝ちに数えない。
+            // 引いたカードの中身を読む進化は `reads_the_unseen_hand` が達成と数えない。
             // そのため先頭の1枚で代表させて先へ進み、ほかの候補は試さない。
             alloc::vec![(
                 request.candidates[0].clone(),
@@ -337,7 +372,7 @@ impl<'a> Search<'a> {
             recorded.pop();
             match outcome {
                 ActionOutcome::Win { .. } => {}
-                // 何手でも勝てない値が1つでもあれば、この行動は勝てない。残りの値は試さない。
+                // 何手かけても達成できない値が1つでもあれば、この行動では達成できない。残りの値は試さない。
                 ActionOutcome::NoWin { complete: true } => {
                     return ActionOutcome::NoWin { complete: true };
                 }
@@ -395,7 +430,7 @@ impl<'a> Search<'a> {
     ///
     /// 今のカードプールで相手の手札の中身を読むのは、(card:10502120) の【進化時】の条件（`Cond::HandTopOriginalCostsExceed`）だけ。
     /// この条件は相手の手札の元のコストを読むので、相手の手札の中身が分からないこの立場では成り立つかが定まらない。
-    /// そのため、この能力が働く進化は、見えないカードに結果を左右される分岐として勝ちに数えない。
+    /// そのため、この能力が働く進化は、見えないカードに結果を左右される分岐として達成と数えない。
     /// 調べるのは、`Action::Evolve`・`Action::SuperEvolve` で進化するフォロワーの能力だけ。【進化時】【超進化時】はこの2つの行動でだけ働く。
     /// 効果による進化でも働く「これが進化したとき」やほかのカードの能力で相手の手札を読むものは、今のカードプールに無い。
     ///

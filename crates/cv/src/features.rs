@@ -1,4 +1,4 @@
-// OpenCV 4.14.0の `modules/features2d/src/sift.dispatch.cpp` と `sift.simd.hpp` をRustへ移し、変えたもの。OpenCVの部分の条件はApache-2.0。
+// OpenCV 4.14.0の `modules/features2d/src/sift.dispatch.cpp` と `sift.simd.hpp` をRustへ移し、変更を加えたもの。OpenCVの部分の条件はApache-2.0。
 // 元の著作権の表示：
 //
 // Copyright (c) 2006-2010, Rob Hess <hess@eecs.oregonstate.edu>

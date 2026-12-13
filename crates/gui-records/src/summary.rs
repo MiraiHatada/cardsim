@@ -1,4 +1,5 @@
 //! 選んだ記録の詳細。上は読むだけの事実、下は直せる欄。
+//! 2件以上を選んでいるときは、同じ枠に `batch_panel` の中身を出す。
 //!
 //! 直す欄は、見本の並び（名前・種類・先攻と後攻の箱・タグ・メモ）に揃える。
 //! 選ぶ欄は `fields::select`、タグを外す×は `gui-parts` の `close_mark` を使う。
@@ -14,7 +15,7 @@ use gpui_kit::{AnyElement, Entity, ParentElement, Role, TestSupportExt as _, div
 
 use crate::edit::PlayerPick;
 use crate::fields::{SelectItem, on, select};
-use crate::input::DetailInput;
+use crate::input::{BulkInput, DetailInput};
 use crate::screen::{RecordDetail, RecordSeatDetail, RecordsScreen};
 use crate::{RecordsUi, ids};
 
@@ -32,7 +33,7 @@ const SUGGESTIONS: usize = 8;
 /// メモの入力欄の高さ。
 const MEMO_H: f32 = 110.;
 
-/// 詳細：読むだけの事実（記録の番号・日時・環境・結果・ターン数と手数・分岐）と、名前・種類・先攻と後攻の箱・タグ・メモ。
+/// 詳細とまとめて直す欄：読むだけの事実と、直す欄。
 #[expect(
     clippy::too_many_arguments,
     reason = "the panel passes the display data and the editors separately"
@@ -44,32 +45,42 @@ pub(super) fn panel(
     name_input: Option<&Entity<InputState>>,
     memo_input: Option<&Entity<TextareaState>>,
     tag_input: Option<&Entity<InputState>>,
+    bulk_tag_input: Option<&Entity<InputState>>,
     new_players: [Option<&Entity<InputState>>; 2],
     tag_query: &str,
     detail_focus: &gpui_kit::FocusHandle,
     input: &DetailInput,
+    bulk_input: &BulkInput,
 ) -> AnyElement {
     let palette = ui.palette;
     let labels = ui.labels;
-    let body = match &screen.detail {
-        Some(detail) => detail_body(
-            ui,
-            detail,
-            choices,
-            name_input,
-            memo_input,
-            tag_input,
-            new_players,
-            tag_query,
-            input,
-        ),
-        None => labelled(ids::RECORDS_CHOOSE, Role::Label, labels.record_choose())
-            .py(px(6.))
-            .text_size(px(12.))
-            .text_color(palette.muted)
-            .child(labels.record_choose())
-            .test_support()
-            .into_any_element(),
+    let heading = match &screen.bulk {
+        Some(bulk) => labels.record_bulk_heading(bulk.count),
+        None => labels.record_summary_heading().to_string(),
+    };
+    let body = if let Some(bulk) = &screen.bulk {
+        crate::batch_panel::body(ui, bulk, bulk_input, bulk_tag_input)
+    } else {
+        match &screen.detail {
+            Some(detail) => detail_body(
+                ui,
+                detail,
+                choices,
+                name_input,
+                memo_input,
+                tag_input,
+                new_players,
+                tag_query,
+                input,
+            ),
+            None => labelled(ids::RECORDS_CHOOSE, Role::Label, labels.record_choose())
+                .py(px(6.))
+                .text_size(px(12.))
+                .text_color(palette.muted)
+                .child(labels.record_choose())
+                .test_support()
+                .into_any_element(),
+        }
     };
     div()
         .id(ids::RECORDS_DETAIL)
@@ -87,10 +98,7 @@ pub(super) fn panel(
         .border_l_1()
         .border_color(palette.border)
         .bg(palette.panel)
-        .child(
-            crate::layout::pane_heading_row(palette)
-                .child(pane_heading(palette, labels.record_summary_heading())),
-        )
+        .child(crate::layout::pane_heading_row(palette).child(pane_heading(palette, heading)))
         .child(
             v_flex()
                 .id(ids::RECORDS_SUMMARY)
@@ -174,6 +182,7 @@ fn detail_body(
         ids::RECORDS_KIND,
         labels.match_kind(detail.kind),
         false,
+        true,
         [
             MatchKind::Ranked,
             MatchKind::Room,
@@ -230,7 +239,7 @@ fn detail_body(
 }
 
 /// 左に見出し、右に値を並べる1行。
-fn label_row(palette: &'static Palette, heading: &str, value: AnyElement) -> AnyElement {
+pub(super) fn label_row(palette: &'static Palette, heading: &str, value: AnyElement) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -272,6 +281,7 @@ fn seat_box(
             &ids::seat_player(index),
             &seat_detail.player.text,
             seat_detail.player.muted,
+            true,
             player_items(labels, &detail.seats[index], choices, seat, input),
         ),
     };
@@ -287,6 +297,7 @@ fn seat_box(
         &ids::seat_deck(index),
         &seat_detail.deck.text,
         seat_detail.deck.muted,
+        true,
         deck_items(labels, choices, index, seat, seat_detail.deck_id, input),
     );
     let version = match (seat_detail.version_id, seat_detail.version_number) {
@@ -320,6 +331,8 @@ fn seat_box(
                     &ids::seat_version(index),
                     &labels.record_version_choice(number),
                     false,
+                    // 結んだデッキがごみ箱にある間は、版を選び直せない。
+                    !seat_detail.deck_trashed,
                     versions,
                 ))
                 .into_any_element()
@@ -575,7 +588,12 @@ fn suggestion_tags(choices: Option<&RecordChoices>, query: &str) -> Vec<String> 
 }
 
 /// 入力欄。Escは詳細の欄の全体で受ける。
-fn input_field(id: &'static str, label: &str, element: impl IntoElement, grow: bool) -> AnyElement {
+pub(super) fn input_field(
+    id: &'static str,
+    label: &str,
+    element: impl IntoElement,
+    grow: bool,
+) -> AnyElement {
     let area = labelled(id, Role::TextInput, label.to_string());
     let area = if grow {
         area.flex_1().min_w_0()

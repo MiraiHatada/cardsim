@@ -68,17 +68,22 @@ pub use eye::{Eye, EyeConfig, EyeError, EyePort, EyeUpdate, Job, StopReason};
 pub use interaction::{ActionEntry, Button, Interaction, ModeOption, ModePrompt, Place, Zone};
 pub use labels::{CARD_BACK, Labels, MenuName, RecordCell, ScreenName, StatRow};
 pub use library::{
-    ImportError, ImportFailure, ImportReport, Imported, PlayerName, RecordLibrary, RecordOutcome,
-    RecordPlayer, RecordSummary, export_record, import_kamo, import_kamo_files, open_record,
+    ExportFailure, ExportReport, ImportError, ImportFailure, ImportReport, Imported, PlayerName,
+    RecordLibrary, RecordOutcome, RecordPlayer, RecordSummary, export_file_name, export_record,
+    export_record_replacing, export_records, import_kamo, import_kamo_files, open_record,
 };
 pub use r#match::{AgentJob, AgentOutcome, DeckTitle, Match, RenameOutcome};
 pub use moments::{MomentEvent, MomentView};
 pub use notice::{DeckRejection, Notice, RecordProblem};
 pub use opponent::AgentKind;
 pub use record_choices::{
-    DeckChoice, DeckVersionChoice, PlayerChoice, RecordChoices, SeatChoices, record_choices,
+    DeckChoice, DeckVersionChoice, PlayerChoice, RecordChoices, SeatChoices, bulk_deck_choices,
+    record_choices,
 };
-pub use record_edit::{RecordEdit, SeatPlayer, edit_record};
+pub use record_edit::{
+    BulkEdit, BulkSummary, BulkTag, RecordEdit, SeatPlayer, bulk_summary, delete_record,
+    edit_record, edit_records, empty_trash, restore_records,
+};
 pub use record_filter::{
     FilterDeck, FilterPeriod, FilterPlayer, FilterTag, PlayerFilter, RecordFilter,
     RecordFilterChoices, TagFilter,

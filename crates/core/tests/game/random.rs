@@ -1546,8 +1546,9 @@ mod values {
             game
         }
 
+        /// 同じ状態でもカードIDが違えば、残すカードの乱数値を記録する。
         #[test]
-        fn the_same_state_keeps_one_without_a_value() {
+        fn a_different_card_with_the_same_state_emits_a_value() {
             let db = db();
             let mut game = game(1);
             let before = game.state_hash();
@@ -1565,7 +1566,74 @@ mod values {
                     _ => None,
                 })
                 .collect();
-            assert!(values.is_empty(), "no value for the same states");
+            assert_eq!(values.len(), 1, "one value for the different cards");
+            let kept = game.player(Seat::First).deck[0].card;
+            assert!(
+                kept == CardId::new(230) || kept == CardId::new(231),
+                "one of the two cards is kept: {kept:?}"
+            );
+            assert!(
+                matches!(
+                    &values[0],
+                    RandomValue::DeckCard {
+                        card,
+                        state: None,
+                        ..
+                    } if *card == kept
+                ),
+                "the value names the kept card: {:?}",
+                values[0]
+            );
+        }
+
+        /// カードIDも状態も同じなら、乱数値を記録せず個体IDが最小のカードを残す。
+        #[test]
+        fn the_same_card_and_state_keeps_one_without_a_value() {
+            let db = db();
+            let mut game = game(4);
+            set_deck(&mut game, Seat::First, &[230, 230]);
+            let ids: Vec<_> = player_mut(&mut game, Seat::First)
+                .deck
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            let plain_id = ids[0].min(ids[1]);
+            let start = game.trace().unwrap().len();
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_eq!(game.player(Seat::First).deck.len(), 1);
+            assert_eq!(game.player(Seat::First).deck[0].id, plain_id);
+            let values: Vec<RandomValue> = game
+                .trace()
+                .unwrap()
+                .events()
+                .skip(start)
+                .filter_map(|event| match event {
+                    cardsim_core::Event::Random { value, .. } => Some(value.truth.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                values.is_empty(),
+                "no value when the cards and the states are the same"
+            );
+        }
+
+        /// 同名でカードIDの違う2枚のうち、どちらが残るかは乱数の種によって変わる。
+        #[test]
+        fn different_seeds_can_keep_either_card() {
+            let db = db();
+            let mut kept = [false; 2];
+            for seed in 0..40 {
+                let mut game = game(seed);
+                game.step(&db, Action::Play { hand: 0 }).unwrap();
+                let card = game.player(Seat::First).deck[0].card;
+                match card.raw() {
+                    230 => kept[0] = true,
+                    231 => kept[1] = true,
+                    other => panic!("unexpected card {other}"),
+                }
+            }
+            assert_eq!(kept, [true, true], "both cards can be kept");
         }
 
         #[test]

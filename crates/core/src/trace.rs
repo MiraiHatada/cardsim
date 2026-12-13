@@ -250,8 +250,9 @@ pub enum Event {
         /// 選べなければプレイできない選択か [rule:choose.spell-needs-all]。プレイしたカードから決まるので公開。
         required: bool,
     },
-    /// 隠れた領域のカードの可変状態を変えた。`op` は値を評価した後の操作で、`at` は当て先。
-    /// たどり直しは当て先を、たどり直した当時の状態で評価して当てる。
+    /// 隠れた領域のカードの可変状態に対する操作。`op` は値の評価を済ませた操作、`at` は当て先。
+    /// 当て先は効果が選んだ個体。操作を適用できなかったカード（`MutationResult::NotApplicable`）も含む。
+    /// たどり直しでは当時の状態で当て先を評価し、操作を適用する。
     Mutate { at: Selector, op: ReserveMutation },
     /// プレイで場に出た個体に、場で振られた新しいID。
     /// プレイは公開なので、`from` と `to` の対応は両者が知る。
@@ -906,6 +907,8 @@ impl Game {
     /// 当てるのは `ids`（呼んだ側が選んだ個体）。`at` は記録の当て先で、当てた個体が無くても積む。
     /// 候補の世界では同じ当て先が別のカードに当たりうるため。
     /// 記録の当て先を実際の変更に使わないのは、記録の誤りが対局に出たり、たどり直しが同じ誤りで見逃したりしないため。
+    /// 選んだ個体のうち手札・デッキにあるものを返す。操作を適用できなかったカードも含む。
+    /// 適用できなかったカードを除くと、記録の `Selector` を評価した集合と真の当て先が食い違う。
     pub(crate) fn mutate_reserve(
         &mut self,
         db: &CardDb,
@@ -989,7 +992,7 @@ impl Game {
         applied
     }
 
-    /// `Mutate` を1つ積む。検証を有効にしていれば、当てた集合を「真の当て先」として別に積む。
+    /// `Mutate` を積む。検証が有効なら、操作を適用できなかったカードも含め、選んだ個体を真の当て先として別に記録する。
     fn trace_push_mutate(&mut self, at: Selector, op: ReserveMutation, applied: &[InstanceId]) {
         let Some(trace) = self.history.get_mut() else {
             return;

@@ -19,10 +19,12 @@ use crate::palette::Palette;
 mod card;
 mod controls;
 mod fold;
+mod modal;
 
 pub use card::*;
 pub use controls::*;
 pub use fold::*;
+pub use modal::*;
 
 /// 部品が描くのに使う、画面に共通のもの。画面の `render` の始めに1つ作り、部品へ値で渡す。
 #[derive(Clone, Copy)]

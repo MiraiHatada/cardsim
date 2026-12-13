@@ -367,7 +367,7 @@ impl Game {
                 // 自分のデッキで名前が重複するカードを1枚ずつ残して消滅させる（(card:10303210)）。
                 // 重複は名前で数える（`Cond::DeckHighlander` と同じ）。消滅なので墓場・ラストワード・破壊時トリガーは無い [rule:deck.dedupe]。
                 // 山札は順の無い集まりなので、同じ名前の組ごとに残す1枚を決める。
-                // 状態がすべて同じならどれを残しても同じなので値を出さず、状態の違うものがあるときだけ乱数で選ぶ [rule:deck.dedupe]。
+                // 同名の組にカードIDか状態の違いがあるときだけ乱数で選ぶ [rule:deck.dedupe]。
                 let seat = ctx.controller;
                 let mut names: Vec<String> = self
                     .player(seat)
@@ -396,12 +396,12 @@ impl Game {
                         let b = &self.player(seat).deck[b];
                         a.deck_order(b).then_with(|| a.id.cmp(&b.id))
                     });
-                    let first = self.player(seat).deck[positions[0]].state.clone();
+                    let first = &self.player(seat).deck[positions[0]];
                     let all_same = positions
                         .iter()
-                        .all(|&i| self.player(seat).deck[i].state == first);
+                        .all(|&i| self.player(seat).deck[i].deck_order(first).is_eq());
                     let keep = if all_same {
-                        // 状態が同じならどの個体を残しても同じ。個体IDの順で決める（値は出さない）。
+                        // どの個体を残してもカードIDと状態は同じなので、乱数の値は記録しない。
                         positions
                             .iter()
                             .map(|&i| self.player(seat).deck[i].id)

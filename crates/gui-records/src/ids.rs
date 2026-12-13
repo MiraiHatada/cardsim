@@ -11,6 +11,34 @@ pub const RECORDS_TOOLBAR: &str = "records-toolbar";
 pub const RECORDS_OPEN: &str = "records-open";
 /// ツールバーの「.kamo を取り込む」。
 pub const RECORDS_IMPORT: &str = "records-import";
+/// ツールバーの「書き出す」。
+pub const RECORDS_EXPORT: &str = "records-export";
+/// ツールバーの「ごみ箱へ」。
+pub const RECORDS_TRASH: &str = "records-trash";
+/// ごみ箱のダイアログ。`widgets::modal` が暗い覆いをこのIDで作る。
+pub const RECORDS_TRASH_DIALOG: &str = "records-trash-dialog";
+/// ごみ箱のダイアログの箱。`widgets::modal` がダイアログのIDに `-box` を付けて作る。
+pub const RECORDS_TRASH_BOX: &str = "records-trash-dialog-box";
+/// ごみ箱のダイアログの✕。`widgets::modal` がダイアログのIDに `-close` を付けて作る。
+pub const RECORDS_TRASH_CLOSE: &str = "records-trash-dialog-close";
+/// ごみ箱のダイアログの「元に戻す」。
+pub const RECORDS_TRASH_RESTORE: &str = "records-trash-restore";
+/// ごみ箱のダイアログの「完全に削除…」。
+pub const RECORDS_TRASH_DELETE: &str = "records-trash-delete";
+/// ごみ箱のダイアログの「ごみ箱を空にする…」。
+pub const RECORDS_TRASH_EMPTY: &str = "records-trash-empty";
+/// ごみ箱のダイアログの「閉じる」。
+pub const RECORDS_TRASH_DONE: &str = "records-trash-done";
+/// ごみ箱のダイアログの、誤りの帯。ごみ箱を読めなかった理由と、操作の失敗をまとめる。
+pub const RECORDS_TRASH_BAND: &str = "records-trash-band";
+/// ごみ箱が空のときにダイアログに出す文。
+pub const RECORDS_TRASH_EMPTY_LIST: &str = "records-trash-empty-list";
+/// ごみ箱の表。見出しと行を一緒に横にスクロールする。
+pub const RECORDS_TRASH_TABLE: &str = "records-trash-table";
+/// ごみ箱の表の見出し行。縦には流れない。
+pub const RECORDS_TRASH_HEAD: &str = "records-trash-head";
+/// ごみ箱の表で記録の行を縦にスクロールする領域。
+pub const RECORDS_TRASH_ROWS: &str = "records-trash-rows";
 /// 記録が1件も無いときに一覧の所へ出す文。
 pub const RECORDS_EMPTY: &str = "records-empty";
 /// 詳細の欄（キーの割り当てと、マウスの伝播を止める範囲）。
@@ -37,8 +65,14 @@ pub const RECORDS_BAND_CLOSE: &str = "records-band-close";
 pub const RECORDS_COUNT: &str = "records-count";
 /// ステータスバーの、絞り込んだ後の件数。条件が効いているときだけ出す。
 pub const RECORDS_FILTERED: &str = "records-filtered";
+/// ステータスバーの、選んでいる記録の数。
+pub const RECORDS_SELECTION: &str = "records-selection";
 /// ステータスバーの取り込みの結果。
 pub const RECORDS_IMPORTED: &str = "records-imported";
+/// ステータスバーの書き出しの結果。
+pub const RECORDS_EXPORTED: &str = "records-exported";
+/// ステータスバーの、ごみ箱へ入れた結果。
+pub const RECORDS_TRASHED: &str = "records-trashed";
 /// 絞り込みの欄の、見出しより下の中身。欄を開いているときだけ描く。
 pub const RECORDS_FILTER: &str = "records-filter";
 /// 絞り込みの欄の、畳むボタン。
@@ -59,6 +93,18 @@ pub const RECORDS_FILTER_PERIOD: &str = "records-filter-period";
 pub const RECORDS_FILTER_NEEDS_SELF: &str = "records-filter-needs-self";
 /// 条件に適合する記録が無いときに一覧に出す文。
 pub const RECORDS_NO_MATCHES: &str = "records-no-matches";
+/// まとめて直す欄の、対戦の種類の選ぶ欄。
+pub const RECORDS_BULK_KIND: &str = "records-bulk-kind";
+/// まとめて直す欄の、自分のデッキの選ぶ欄。
+pub const RECORDS_BULK_DECK: &str = "records-bulk-deck";
+/// まとめて直す欄の、自分のデッキの版の選ぶ欄。
+pub const RECORDS_BULK_VERSION: &str = "records-bulk-version";
+/// まとめて直す欄の、タグを足す入力欄。
+pub const RECORDS_BULK_TAG_INPUT: &str = "records-bulk-tag";
+/// まとめて直す欄の「書き出す」。
+pub const RECORDS_BULK_EXPORT: &str = "records-bulk-export";
+/// まとめて直す欄の「ごみ箱へ」。
+pub const RECORDS_BULK_TRASH: &str = "records-bulk-trash";
 
 /// 絞り込みの対戦の種類の `index` 番目の札。
 pub fn filter_kind(index: usize) -> ElementId {
@@ -81,6 +127,11 @@ pub const NEW_PLAYER_INPUTS: [&str; 2] = ["records-new-player-0", "records-new-p
 /// 一覧の `index` 番目の行。
 pub fn row(index: usize) -> ElementId {
     id(format!("records-row-{index}"))
+}
+
+/// ごみ箱のダイアログの `index` 番目の行。
+pub fn trash_row(index: usize) -> ElementId {
+    id(format!("records-trash-row-{index}"))
 }
 
 /// 詳細の `index` 番目の事実。
@@ -119,4 +170,14 @@ pub fn tag_remove(index: usize) -> String {
 /// 詳細の `index` 番目のタグの候補。
 pub fn tag_suggestion(index: usize) -> ElementId {
     id(format!("records-tag-suggestion-{index}"))
+}
+
+/// まとめて直す欄の、`index` 番目の事実。
+pub fn bulk_fact(index: usize) -> ElementId {
+    id(format!("records-bulk-fact-{index}"))
+}
+
+/// まとめて直す欄の、`index` 番目のタグを外すボタン。
+pub fn bulk_tag_remove(index: usize) -> String {
+    format!("records-bulk-tag-remove-{index}")
 }

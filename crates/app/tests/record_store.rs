@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cardsim_app::{
     CardEntry, Cards, DeckVersionId, Environment, Format, GameSetup, ImportError, Imported,
-    MatchKind, NewDeck, Notice, PlayerId, RecordId, Seat, Session, UserStore, export_record,
-    import_kamo,
+    MatchKind, NewDeck, Notice, PlayerId, RecordId, Seat, Session, UserStore, export_file_name,
+    export_record, export_record_replacing, export_records, import_kamo,
 };
 use cardsim_kamo::{Record, parse_guess, parse_record, write_guess, write_record};
 
@@ -307,6 +307,67 @@ fn a_guess_file_is_imported_only_when_its_record_exists() {
         "the refused guess leaves no row"
     );
 
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 同じ記録がごみ箱の中と外の両方にあるとき、仮定のシートはごみ箱の外の記録に結ぶ。
+/// ごみ箱を空にしても、シートはその記録に残る。
+#[test]
+fn a_guess_binds_to_the_live_copy_not_the_one_in_the_trash() {
+    let cards = common::test_cards();
+    let root = temp_dirs("guess-trash");
+    let (_, record) = played(&cards, 17);
+    let source = root.join("game.kamo");
+    cardsim_app::write_file(&source, &record).expect("the record writes");
+    let mut store = open(&root);
+    let Imported::Record(trashed) = import_kamo(&mut store, &source).expect("the record imports")
+    else {
+        panic!("a record file is imported as a record");
+    };
+    store.trash_record(trashed).expect("the record is trashed");
+    let Imported::Record(live) =
+        import_kamo(&mut store, &source).expect("the record imports again")
+    else {
+        panic!("a record file is imported as a record");
+    };
+    assert_ne!(live, trashed, "the copy imported again is a new record");
+
+    let entry = store
+        .record(live)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .entry;
+    let guess_text = format!(
+        "kamo 1 guess\nformat rotation environment:{}.{}\nrecord {}\n\n\
+         deck second source:assumed\ncard 201 count:1\nend-deck\n",
+        entry.card_set, entry.revision, entry.hash
+    );
+    let guess_path = root.join("guess.kamo");
+    std::fs::write(&guess_path, &guess_text).expect("the guess writes");
+    let Imported::Guess { record, .. } =
+        import_kamo(&mut store, &guess_path).expect("the guess imports")
+    else {
+        panic!("a guess file is imported as a guess");
+    };
+    assert_eq!(record, live, "the guess binds to the live copy");
+
+    assert_eq!(
+        store.empty_trash().expect("the trash is emptied"),
+        1,
+        "only the record in the trash is deleted"
+    );
+    assert_eq!(
+        store.guesses(live).expect("the guesses are listed").len(),
+        1,
+        "the guess stays with the live record"
+    );
+    assert!(
+        store
+            .guesses(trashed)
+            .expect("the guesses are listed")
+            .is_empty(),
+        "nothing is bound to the deleted copy"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -643,5 +704,190 @@ fn importing_several_files_continues_past_a_failure_and_keeps_out_to_live_copies
     else {
         panic!("a live copy is reported as existing");
     };
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 書き出すファイル名は、対戦日時（無ければ取り込み日時）と記録のID。
+#[test]
+fn an_exported_record_is_named_after_its_time_and_id() {
+    let cards = common::test_cards();
+    let root = temp_dirs("export-name");
+    let mut store = open(&root);
+    let (mut session, _) = played(&cards, 7);
+    let id = session
+        .save_record(&cards, &mut store, None)
+        .expect("the record is saved");
+    // 対戦日時を固定して、時差に依らず期待の名前を作れるようにする。
+    let played_at = 1_700_000_100;
+    {
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_played_at(id, Some(played_at))
+            .expect("the played time is written");
+        write.commit().expect("the write commits");
+    }
+    let time = store.local_time(played_at).expect("the time converts");
+    assert_eq!(
+        export_file_name(&store, id).expect("the name is made"),
+        format!(
+            "{:04}-{:02}-{:02}_{:02}{:02}_{id}.kamo",
+            time.year, time.month, time.day, time.hour, time.minute
+        )
+    );
+
+    // 対戦日時の無い記録は、取り込み日時の名前になる。
+    let (_, record) = played(&cards, 11);
+    let unplayed = {
+        let mut write = store.write().expect("the write starts");
+        let id = write
+            .insert_record(&write_record(&record))
+            .expect("the record is inserted");
+        write.commit().expect("the write commits");
+        id
+    };
+    let entry = saved_entry(&store, unplayed);
+    assert_eq!(entry.played_at, None);
+    let time = store.local_time(entry.added_at).expect("the time converts");
+    assert_eq!(
+        export_file_name(&store, unplayed).expect("the name is made"),
+        format!(
+            "{:04}-{:02}-{:02}_{:02}{:02}_{unplayed}.kamo",
+            time.year, time.month, time.day, time.hour, time.minute
+        )
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// まとめて書き出すときは同じ名前のファイルを上書きせず、書けなかった記録だけを誤りにして残りを続ける。
+#[test]
+fn exporting_several_records_never_overwrites_a_file() {
+    let cards = common::test_cards();
+    let root = temp_dirs("export-many");
+    let mut store = open(&root);
+    let (mut first, _) = played(&cards, 7);
+    let (mut second, _) = played(&cards, 11);
+    let first_id = first
+        .save_record(&cards, &mut store, None)
+        .expect("the first record is saved");
+    let second_id = second
+        .save_record(&cards, &mut store, None)
+        .expect("the second record is saved");
+    let first_name = export_file_name(&store, first_id).expect("the name is made");
+    let second_name = export_file_name(&store, second_id).expect("the name is made");
+    let dir = root.join("exported");
+    std::fs::create_dir(&dir).expect("the directory is made");
+
+    let report = export_records(&store, &[first_id, second_id], &dir);
+    assert_eq!(report.written, 2);
+    assert!(report.failures.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(&first_name)).expect("the first file is readable"),
+        store
+            .record(first_id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .text
+    );
+
+    // 片方の名前を先に使い、もう片方のファイルを消してから、もう一度まとめて書き出す。
+    std::fs::write(dir.join(&first_name), "keep").expect("the file is written");
+    std::fs::remove_file(dir.join(&second_name)).expect("the second file is removed");
+    let report = export_records(&store, &[first_id, second_id], &dir);
+    assert_eq!(report.written, 1, "the missing file is written");
+    assert_eq!(report.failures.len(), 1, "the taken name is reported");
+    assert_eq!(report.failures[0].id, first_id);
+    assert_eq!(
+        report.failures[0].path,
+        dir.join(&first_name),
+        "the failure names the file it tried to write"
+    );
+    assert!(
+        report.failures[0].error.contains("refusing to overwrite"),
+        "{}",
+        report.failures[0].error
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(&first_name)).expect("the file is readable"),
+        "keep",
+        "the existing file is not overwritten"
+    );
+
+    // 無い記録も、ほかの記録を止めずに誤りにする。
+    let report = export_records(&store, &[RecordId::new(999), second_id], &dir);
+    assert_eq!(report.written, 0);
+    assert_eq!(report.failures.len(), 2);
+    assert_eq!(report.failures[0].id, RecordId::new(999));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 保存のダイアログで選んだ既にあるファイルは置き換え、まとめての書き出しは上書きしない。
+#[test]
+fn a_chosen_file_is_replaced_while_exporting_several_keeps_existing_files() {
+    let cards = common::test_cards();
+    let root = temp_dirs("export-replace");
+    let mut store = open(&root);
+    let (mut session, _) = played(&cards, 7);
+    let id = session
+        .save_record(&cards, &mut store, None)
+        .expect("the record is saved");
+    let text = store
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .text;
+    let dir = root.join("exported");
+    std::fs::create_dir(&dir).expect("the directory is made");
+    let name = export_file_name(&store, id).expect("the name is made");
+    let path = dir.join(&name);
+
+    // 1件の保存のダイアログは、OSが置き換えてよいかを利用者に聞いてから名前を返す。
+    std::fs::write(&path, "before").expect("the file is written");
+    export_record_replacing(&store, id, &path).expect("the chosen file is replaced");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file is readable"),
+        text,
+        "the chosen file holds the record"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir)
+            .expect("the directory is readable")
+            .count(),
+        1,
+        "no part file is left beside the chosen file"
+    );
+
+    // 前に落ちたときの一時ファイルが隣に残っていても置き換えられ、その残りには触れない。
+    let mut part_name = name.clone();
+    part_name.push_str(".part");
+    let left_over = dir.join(part_name);
+    std::fs::write(&left_over, "left over").expect("the left-over file is written");
+    std::fs::write(&path, "before").expect("the file is written");
+    export_record_replacing(&store, id, &path).expect("a left-over part file does not block");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file is readable"),
+        text
+    );
+    assert_eq!(
+        std::fs::read_to_string(&left_over).expect("the left-over file is readable"),
+        "left over",
+        "the left-over file is kept"
+    );
+    std::fs::remove_file(&left_over).expect("the left-over file is removed");
+
+    // まとめての書き出しは、同じ名前のファイルを残す。
+    std::fs::write(&path, "keep").expect("the file is written");
+    let report = export_records(&store, &[id], &dir);
+    assert_eq!(report.written, 0);
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].error.contains("refusing to overwrite"),
+        "{}",
+        report.failures[0].error
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file is readable"),
+        "keep",
+        "the existing file is not overwritten"
+    );
     let _ = std::fs::remove_dir_all(root);
 }

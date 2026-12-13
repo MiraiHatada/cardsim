@@ -68,6 +68,7 @@ impl Screen for Counter {
 
     fn menus(&self, _cx: &App) -> ScreenMenus {
         ScreenMenus {
+            edit: vec![MenuItem::action("undo", Count)],
             own: Some((
                 MenuName::Game,
                 vec![
@@ -263,6 +264,68 @@ fn another_heading_opens_on_hover_only_while_a_menu_is_open(cx: &mut TestAppCont
 
     opened.click(cx, ids::menu(MenuName::Screen));
     assert_eq!(opened.menu(cx), None, "pressing the open heading closes it");
+}
+
+/// 「編集」はファイルと画面の間に出て、画面が項目を入れれば開く。何も入れない画面では開かない。
+#[gpui_kit::test]
+fn the_edit_menu_sits_between_file_and_screen_and_stays_shut_when_empty(cx: &mut TestAppContext) {
+    let screens = vec![
+        ScreenEntry::new(|_, _, cx| Counter {
+            focus: cx.focus_handle(),
+            count: 0,
+        }),
+        ScreenEntry::new(|_, _, cx| Silent {
+            focus: cx.focus_handle(),
+        }),
+    ];
+    let opened = open_with(cx, screens, ScreenName::Play);
+    opened.render(cx);
+
+    // 見出しはファイル・編集・画面・対局・表示・ヘルプの順に左から並ぶ。
+    let x = |menu: MenuName| -> f32 {
+        cx.update_window(opened.handle, |_, window, _| {
+            window.find(ids::menu(menu)).bounds().origin.x.into()
+        })
+        .expect("the window is open")
+    };
+    let xs = [
+        MenuName::File,
+        MenuName::Edit,
+        MenuName::Screen,
+        MenuName::Game,
+        MenuName::View,
+        MenuName::Help,
+    ]
+    .map(x);
+    assert!(
+        xs.windows(2).all(|pair| pair[0] < pair[1]),
+        "the menu headings are in order: {xs:?}"
+    );
+
+    // 画面が入れた「元に戻す」は、選ぶと画面へ届く。
+    opened.click(cx, ids::menu(MenuName::Edit));
+    let open = cx.update(|cx| opened.shell.read(cx).menu_open());
+    assert_eq!(open, Some(MenuName::Edit));
+    cx.update_window(opened.handle, |_, window, cx| {
+        window.within("popup-menu").click(0, cx);
+    })
+    .expect("the window is open");
+    let count = cx.update(|cx| {
+        let counter = opened.shell.read(cx).screen::<Counter>();
+        counter.expect("the screen was opened").read(cx).count
+    });
+    assert_eq!(count, 1, "the edit item reaches the screen");
+
+    // 何も入れない画面では、見出しはあっても開かない。
+    cx.dispatch_action(opened.handle, ShowScreen(ScreenName::Records));
+    opened.render(cx);
+    assert!(opened.exists(cx, ids::menu(MenuName::Edit)));
+    opened.click(cx, ids::menu(MenuName::Edit));
+    let open = cx.update(|cx| opened.shell.read(cx).menu_open());
+    assert_eq!(open, None, "an empty Edit menu does not open");
+    opened.press(cx, "alt-e");
+    let open = cx.update(|cx| opened.shell.read(cx).menu_open());
+    assert_eq!(open, None, "the access key does not open it either");
 }
 
 #[gpui_kit::test]
@@ -569,6 +632,20 @@ impl RequestOpened {
     fn render(&self, cx: &mut TestAppContext) {
         cx.update_window(self.handle, |_, window, cx| window.render_frame(cx))
             .expect("the window is open");
+    }
+
+    fn click(&self, cx: &mut TestAppContext, id: ElementId) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| window.click(id, cx))
+            .expect("the window is open");
+        self.render(cx);
+    }
+
+    fn press(&self, cx: &mut TestAppContext, key: &str) {
+        self.render(cx);
+        cx.update_window(self.handle, |_, window, cx| window.press(key, cx))
+            .expect("the window is open");
+        self.render(cx);
     }
 }
 

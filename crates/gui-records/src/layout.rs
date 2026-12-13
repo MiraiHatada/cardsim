@@ -1,15 +1,16 @@
-//! 描く。全体を並べ、部品へ `RecordsUi` と入力を配る。
+//! 描く。全体を並べ、部品へ `RecordsUi` と入力を配り、動く端の行をスクロールで追いかける。
 
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, IntoElement, MouseButton, ParentElement, Render, Window, div, px};
+use gpui_kit::{App, Context, IntoElement, MouseButton, ParentElement, Render, Window, div, px};
 
 use cardsim_gui_parts::palette;
 
 use crate::view::RecordsView;
 use crate::{
-    EscapeDetail, ImportKamo, OpenRecord, RECORDS_KEY_CONTEXT, RecordsUi, ResetColumnWidths,
-    ToggleFilter, ids,
+    EscapeDetail, ExportRecords, ExtendDown, ExtendUp, ImportKamo, MoveDown, MoveUp, OpenRecord,
+    OpenTrash, RECORDS_KEY_CONTEXT, RecordsUi, ResetColumnWidths, SelectAllRecords, ToggleFilter,
+    TrashRecords, UndoTrash, ids,
 };
 
 /// 欄の見出しの高さ。絞り込み・一覧・詳細の欄で、見出しの下の線の位置をそろえる。
@@ -41,7 +42,11 @@ impl Render for RecordsView {
             .cloned()
             .expect("refresh_screen builds the display data");
         if self.follow_remaining() > 0 {
-            if let Some(index) = screen.selected {
+            if let Some(index) = screen
+                .cursor
+                .or(screen.anchor)
+                .or_else(|| screen.selected_rows.first().copied())
+            {
                 self.advance_follow();
                 self.scroll_to_selected(index, cx);
                 // 表のスクロールは次のフレームで効く。数フレームのあいだ頼み直す。
@@ -62,7 +67,9 @@ impl Render for RecordsView {
         }
         let input = self.records_input(cx);
         let detail_input = self.detail_input(cx);
+        let bulk_input = self.bulk_input(cx);
         let filter_input = self.filter_input(cx);
+        let trash_input = self.trash_input(cx);
         let tag_query = self
             .tag_input()
             .map(|state| state.read(cx).value().to_string())
@@ -70,12 +77,31 @@ impl Render for RecordsView {
         let new_players = [self.new_player_input(0), self.new_player_input(1)];
         div()
             .id(ids::RECORDS)
+            .relative()
             .key_context(RECORDS_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &OpenRecord, _, cx| {
                 this.open_selected(cx);
             }))
+            .on_action(cx.listener(|this, _: &SelectAllRecords, window, cx| {
+                this.select_all(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                this.move_selection(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                this.move_selection(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| {
+                this.extend_selection(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| {
+                this.extend_selection(false, cx);
+            }))
             .on_action(cx.listener(|this, _: &ImportKamo, _, cx| {
                 this.pick_and_import(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExportRecords, _, cx| {
+                this.export_selected(cx);
             }))
             .on_action(cx.listener(|this, _: &ResetColumnWidths, _, cx| {
                 this.reset_column_widths(cx);
@@ -85,6 +111,15 @@ impl Render for RecordsView {
             }))
             .on_action(cx.listener(|this, _: &ToggleFilter, _, cx| {
                 this.toggle_filter(cx);
+            }))
+            .on_action(cx.listener(|this, _: &TrashRecords, _, cx| {
+                this.trash_selected(cx);
+            }))
+            .on_action(cx.listener(|this, _: &UndoTrash, _, cx| {
+                this.undo_trash(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTrash, window, cx| {
+                this.open_trash(window, cx);
             }))
             // ツールバーや帯を押した後も、キーは一覧に効かせる。
             // 押した所へ既定でフォーカスが移るのを止めて、一覧へ戻す。
@@ -140,11 +175,42 @@ impl Render for RecordsView {
                         self.name_input(),
                         self.memo_input(),
                         self.tag_input(),
+                        self.bulk_tag_input(),
                         new_players,
                         &tag_query,
                         &self.detail_focus,
                         &detail_input,
+                        &bulk_input,
                     )),
             )
+            .when_some(screen.trash.clone(), |root, trash| {
+                root.child(crate::trash_panel::dialog(
+                    ui,
+                    &trash,
+                    &trash_input,
+                    &self.trash_focus,
+                ))
+            })
+    }
+}
+
+impl RecordsView {
+    /// 動く端の行を見える所へ動かす残りのフレーム数を1つ減らす。
+    pub(super) fn advance_follow(&mut self) {
+        self.follow = self.follow.saturating_sub(1);
+    }
+
+    /// 動く端の行が無いので、見える所へ動かすのをやめる。
+    pub(super) fn stop_follow(&mut self) {
+        self.follow = 0;
+    }
+
+    /// 動く端の行を一覧の見える所へ動かす。
+    pub(super) fn scroll_to_selected(&self, index: usize, cx: &App) {
+        self.table
+            .read(cx)
+            .vertical_scroll_handle
+            .clone()
+            .scroll_to_item(index, gpui_kit::ScrollStrategy::Top);
     }
 }
