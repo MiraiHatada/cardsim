@@ -558,12 +558,6 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     if (changedLine !== undefined) {
       header.push(...changedLine);
     }
-    if (!(await isFile(join(root, "data", "fetched", "cards.json")))) {
-      header.push(
-        "! data/fetched/cards.json is missing: tests that read the data fail " +
-          "(cardsim-cards, data, app, gui, probe, vision and the TXT tools)",
-      );
-    }
     for (const line of header) {
       console.log(line);
     }

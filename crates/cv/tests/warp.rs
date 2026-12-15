@@ -1,6 +1,7 @@
 //! `warpAffine`（`INTER_LINEAR`、端は0）の、手で数えられる値。
 
-use cardsim_cv::imgproc::{Channels, Image8, warp_affine};
+use cardsim_cv::imgproc::warp_affine;
+use cardsim_cv::{Channels, Image8};
 
 fn gray(data: &[u8], width: usize, height: usize) -> Image8<'_> {
     Image8::new(data, width, height, Channels::One).expect("the size matches the pixels")
@@ -45,5 +46,23 @@ fn a_matrix_that_is_not_finite_or_an_empty_size_is_refused() {
         )
         .is_none()
     );
+    assert!(
+        warp_affine(
+            gray(&data, 2, 2),
+            &[f64::INFINITY, 0.0, 0.0, 0.0, 1.0, 0.0],
+            2,
+            2
+        )
+        .is_none()
+    );
     assert!(warp_affine(gray(&data, 2, 2), &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0], 0, 2).is_none());
+    assert!(
+        warp_affine(
+            gray(&data, 2, 2),
+            &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            usize::MAX,
+            2
+        )
+        .is_none()
+    );
 }

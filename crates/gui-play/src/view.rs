@@ -515,7 +515,10 @@ impl PlayView {
         // 前後は表示上の手だけを動かす。
         // 端は履歴の端へ移る（末尾が隠した手でも対局を続けられる） [rule:extra-pp.arm-hidden]。
         let step = match to {
-            Nav::First => Some(0),
+            Nav::First => self
+                .screen_data
+                .as_ref()
+                .and_then(|screen| screen.timeline.session_step(0)),
             Nav::Previous => self
                 .screen_data
                 .as_ref()
@@ -524,7 +527,10 @@ impl PlayView {
                 .screen_data
                 .as_ref()
                 .and_then(|screen| screen.timeline.next_step()),
-            Nav::Last => Some(game.session().len().saturating_sub(1)),
+            Nav::Last => self
+                .screen_data
+                .as_ref()
+                .and_then(|screen| screen.timeline.session_step(screen.last_step())),
         };
         if let Some(step) = step {
             game.goto(step);

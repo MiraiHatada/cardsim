@@ -169,7 +169,7 @@ export function functionViolations(
   const starts = lineStartsUtf16(code);
   const violations: Violation[] = [];
   for (const found of functions(code)) {
-    const scan = scanRange(measured, lexemes, found.start, found.end, []);
+    const scan = scanRange(measured, lexemes, found.start, found.end);
     // モジュールの段の定数にデータのパスがあれば、その名前を使う関数もデータを読む。
     for (const constant of constants) {
       const at = findIdentifier(code, found.start, found.end, constant.name);
@@ -269,8 +269,8 @@ function dataConstants(lexemes: readonly Lexeme[], measured: string): readonly D
           }
           const from = lexemes[nameIndex]?.end ?? 0;
           const to = lexemes[end]?.start ?? measured.length;
-          const scan = scanLexemes(lexemes, from, to, []);
-          const split = splitPath(measured, starts, from, to, []);
+          const scan = scanLexemes(lexemes, from, to);
+          const split = splitPath(measured, starts, from, to);
           if (split !== undefined) {
             if (split.user) {
               scan.markUser(split.line);

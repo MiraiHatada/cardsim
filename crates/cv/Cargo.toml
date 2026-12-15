@@ -6,6 +6,10 @@ version.workspace = true
 publish.workspace = true
 description = "Image processing, SIFT features, randomized KD-tree neighbors and RANSAC similarity transforms in pure Rust"
 
+[features]
+# Enables the path-by-path comparisons in `cardsim-opencv-lab`; the product build does not.
+paths = []
+
 [dependencies]
 
 [lints]

@@ -1,3 +1,4 @@
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, IntoElement, ParentElement, Role, SharedString, TestSupportExt as _, Window, div, px,
@@ -43,7 +44,8 @@ pub fn separator(palette: &'static Palette) -> impl IntoElement {
     div().w(px(1.)).h(px(26.)).mx(px(6.)).bg(palette.border)
 }
 
-/// ツールバーのボタン：記号と、あれば文字。クリックできないときは薄く描く。
+/// ツールバーのボタン。記号を表示し、指定があれば文字を添える。
+/// 無効なボタンは薄く描き、観測した要素に `disabled` を付ける。
 pub fn tool_button(
     palette: &'static Palette,
     id: &'static str,
@@ -81,4 +83,5 @@ pub fn tool_button(
         .child(div().text_color(palette.tool_icon).child(icon))
         .when_some(label, gpui_kit::ParentElement::child)
         .test_support()
+        .a11y_disabled(!enabled)
 }

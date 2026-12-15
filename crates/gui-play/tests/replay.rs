@@ -64,8 +64,8 @@ fn greedy_game(cards: &Cards, seed: u64) -> Session {
     reopened(cards, &played(cards, seed, ["greedy", "greedy"], 400))
 }
 
-/// 後攻がエクストラPPを有効化したところで終わる対局。有効化の手は相手に見えない。
-fn armed_session(cards: &Cards) -> Session {
+/// 後攻がエクストラPPを有効化する直前と直後の対局を返す。相手には有効化が見えない。
+fn armed_tail(cards: &Cards) -> (Session, Session) {
     for seed in 0..40u64 {
         let (sword, dragon) = (common::test_sword(), common::test_dragon());
         let setup = GameSetup::new(
@@ -77,8 +77,9 @@ fn armed_session(cards: &Cards) -> Session {
         let mut rng = Rng::new(seed ^ 0x1234_5678);
         for _ in 0..4_000 {
             if can_arm(session.game(), cards) {
+                let without = session.clone();
                 assert!(session.apply(cards, Action::ArmExtraPp));
-                return session;
+                return (without, session);
             }
             if session.is_over() {
                 break;
@@ -94,6 +95,11 @@ fn armed_session(cards: &Cards) -> Session {
         }
     }
     panic!("no position where the second player may arm the extra PP");
+}
+
+/// 後攻のエクストラPP有効化で履歴が終わる対局。
+fn armed_session(cards: &Cards) -> Session {
+    armed_tail(cards).1
 }
 
 fn can_arm(game: &cardsim_core::Game, cards: &Cards) -> bool {
@@ -154,7 +160,7 @@ fn position_text(current: usize, last: usize) -> String {
     Labels::JA.position(current, last)
 }
 
-/// 履歴の手 `raw` の表示上の添え字。隠れた手は行を持たない。
+/// 履歴の手 `raw` を指す行の添え字。隠した手が末尾に続くとき、最後の行が指すのは履歴の末尾のみ。
 fn display_step(timeline: &cardsim_app::TimelineView, raw: usize) -> usize {
     (0..timeline.total)
         .find(|&display| timeline.session_step(display) == Some(raw))
@@ -243,6 +249,10 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         for _ in 0..3 {
             window.render_frame(cx);
         }
+        // 0手目では「最初へ」と「前へ」に `disabled` が付き、「最後へ」には付かない。
+        assert_eq!(window.find(ids::PLAY_FIRST).disabled(), Some(true));
+        assert_eq!(window.find(ids::PLAY_PREVIOUS).disabled(), Some(true));
+        assert_ne!(window.find(ids::PLAY_LAST).disabled(), Some(true));
 
         // 一覧の行はその手を示し、画面の手の行に印が付く。
         window.click(ids::play_step(step3), cx);
@@ -284,9 +294,9 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// 末尾が隠した手のとき、前へ進む操作を無効にし、Last では生の末尾へ着ける。
+/// 見える最後の行は隠した手を含む履歴の末尾を指し、「次へ」と「最後へ」は無効になる。
 #[gpui_kit::test]
-fn a_hidden_tail_disables_forward_and_last_reaches_the_end(cx: &mut TestAppContext) {
+fn a_hidden_tail_belongs_to_the_last_visible_step(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let live = armed_session(&cards);
     let mut session = reopened(&cards, &live);
@@ -298,14 +308,21 @@ fn a_hidden_tail_disables_forward_and_last_reaches_the_end(cx: &mut TestAppConte
         let timeline = view.read(cx).screen().expect("a game").timeline.clone();
         assert!(timeline.total < last + 1, "the arm is hidden");
         assert_eq!(timeline.current, timeline.total - 1);
+        assert_eq!(
+            timeline.session_step(timeline.current),
+            Some(last),
+            "the last row points at the raw end"
+        );
         assert!(!timeline.can_go_forward(), "no visible step is ahead");
+        assert_eq!(window.find(ids::PLAY_NEXT).disabled(), Some(true));
+        assert_eq!(window.find(ids::PLAY_LAST).disabled(), Some(true));
 
         // 生の末尾では Next も Last も動かない。
         window.click(ids::PLAY_NEXT, cx);
         window.click(ids::PLAY_LAST, cx);
         assert_eq!(view.read(cx).session().unwrap().current(), last);
 
-        // 前の見える手から Last を押すと、隠した有効化を飛ばして生の末尾へ着く。
+        // 先頭に戻って「最後へ」を押すと履歴の末尾へ進む。
         window.press("home", cx);
         assert_eq!(view.read(cx).session().unwrap().current(), 0);
         window.click(ids::PLAY_LAST, cx);
@@ -321,18 +338,55 @@ fn a_hidden_tail_disables_forward_and_last_reaches_the_end(cx: &mut TestAppConte
         window.press("left", cx);
         assert_eq!(view.read(cx).session().unwrap().current(), previous);
 
-        // 最後の見える手（生の末尾の直前）でも、先に隠した手しか無ければ Next は無効。Last は生の末尾へ。
+        // 有効化前の盤面を直接開いても、選択中の行が指すのは履歴の末尾。
         assert!(view.update(cx, |view, cx| view.go_to(last - 1, cx)));
+        window.render_frame(cx);
         let before_tail = view.read(cx).screen().expect("a game").timeline.clone();
         assert_eq!(before_tail.current, before_tail.total - 1);
+        assert_eq!(before_tail.session_step(before_tail.current), Some(last));
         assert!(!before_tail.can_go_forward(), "only hidden steps are ahead");
-        assert!(before_tail.can_go_last(), "Last still reaches the raw end");
         window.click(ids::PLAY_NEXT, cx);
-        assert_eq!(view.read(cx).session().unwrap().current(), last - 1);
         window.click(ids::PLAY_LAST, cx);
+        assert_eq!(view.read(cx).session().unwrap().current(), last - 1);
+
+        // 選択中の行を押すと履歴の末尾へ移る。
+        window.click(ids::play_step(before_tail.current), cx);
         assert_eq!(view.read(cx).session().unwrap().current(), last);
     })
     .unwrap();
+}
+
+/// `gui-ctl state` の `steps` は見える行の数。末尾の隠した手で計測値以外の欄は変わらない。
+#[cfg(feature = "control")]
+#[gpui_kit::test]
+fn the_control_state_counts_only_visible_steps(cx: &mut TestAppContext) {
+    use cardsim_gui_frame::control::Controlled as _;
+    let cards = Arc::new(common::test_cards());
+    let (without, with) = armed_tail(&cards);
+    let mut without = reopened(&cards, &without);
+    let mut with = reopened(&cards, &with);
+    without.goto_latest();
+    with.goto_latest();
+    let (handle_without, view_without) = open(cx, cards.clone(), without, false);
+    let (handle_with, view_with) = open(cx, cards, with, false);
+    let mut without = cx.update(|cx| view_without.read(cx).state(cx));
+    let mut with = cx.update(|cx| view_with.read(cx).state(cx));
+    // ウィンドウごとに異なる計測値は比較から除く。
+    without
+        .as_object_mut()
+        .expect("an object")
+        .remove("metrics");
+    with.as_object_mut().expect("an object").remove("metrics");
+    assert_eq!(
+        with, without,
+        "the hidden arm changes no field of the state"
+    );
+    assert_eq!(
+        with["steps"].as_u64(),
+        with["last"].as_u64().map(|last| last + 1),
+        "the step count is the number of visible rows"
+    );
+    let _ = (handle_without, handle_with);
 }
 
 #[gpui_kit::test]

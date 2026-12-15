@@ -4,8 +4,8 @@ use cardsim_app::{
     Cards, DeckFile, GameSetup, MomentEvent, PhaseView, PlayerRecord, Session,
     ThoughtCandidateView, TimelineEntry, TimelineView, Visibility,
 };
-use cardsim_core::{Action, Game, Phase, Rng, Seat};
-use cardsim_eumenides::{GreedyAgent, MctsAgent, MctsConfig};
+use cardsim_core::{Action, CardDb, Game, Phase, Rng, Seat};
+use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, Thought, ThoughtCandidate};
 
 mod common;
 
@@ -466,6 +466,165 @@ fn a_hidden_arm_and_disarm_leave_no_gap_in_the_move_numbers() {
     );
 }
 
+/// 末尾に隠した有効化があっても、見える行・再生位置・ボタンの有効状態は変わらない。
+#[test]
+fn a_hidden_tail_arm_changes_no_visible_row_or_button() {
+    let cards = common::test_cards();
+    let (without, with) = find_tail_arm(&cards)
+        .expect("no position where the second player can arm at the start of a turn");
+    // 先攻のターン終了に続く有効化は後攻の手。先に見出しを作ると後攻の見出しだけが残る。
+    assert_eq!(
+        without.steps().last().and_then(|step| step.action),
+        Some(Action::EndTurn),
+        "the arm starts the second player's turn"
+    );
+    let visibility = Visibility::for_seats([true, false], false);
+    let labels = cardsim_app::Labels::JA;
+    let before = TimelineView::build(&without, cards.db(), cards.catalog(), visibility, labels);
+    let after = TimelineView::build(&with, cards.db(), cards.catalog(), visibility, labels);
+    assert_eq!(after.total, before.total, "the hidden arm adds no row");
+    assert_eq!(
+        after.current, before.current,
+        "the hidden arm moves no position"
+    );
+    assert_eq!(after.moves, before.moves);
+    assert_eq!(after.can_go_forward(), before.can_go_forward());
+    assert!(!after.can_go_forward(), "the last visible row is the end");
+    assert_eq!(
+        after.entries, before.entries,
+        "a group of hidden steps leaves no heading"
+    );
+    assert!(
+        !matches!(
+            after.entries.last(),
+            Some(TimelineEntry::Turn { .. } | TimelineEntry::Mulligan)
+        ),
+        "the log does not end with a heading"
+    );
+}
+
+/// 見える最後の行は隠した有効化を含む履歴の末尾を指す。
+#[test]
+fn the_last_visible_row_points_at_the_hidden_tail() {
+    let cards = common::test_cards();
+    let (_, with) = find_tail_arm(&cards)
+        .expect("no position where the second player can arm at the start of a turn");
+    let timeline = TimelineView::build(
+        &with,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true, false], false),
+        cardsim_app::Labels::JA,
+    );
+    assert_eq!(
+        timeline.session_step(timeline.total - 1),
+        Some(with.len() - 1),
+        "the last row points at the end of the history"
+    );
+    assert_eq!(timeline.current, timeline.total - 1);
+}
+
+/// 隠した手が続いても、見える最後の手の思考を表示する。
+#[test]
+fn a_hidden_tail_keeps_the_thought_of_the_last_visible_step() {
+    let cards = common::test_cards();
+    let (without, _) = find_tail_arm(&cards)
+        .expect("no position where the second player can arm at the start of a turn");
+    // 先攻のターン終了を思考を記録する `Agent` で打ち直す。直後に後攻がエクストラPPを有効化する。
+    let last = without.len() - 1;
+    let action = without.steps()[last]
+        .action
+        .expect("the last visible step is an action");
+    let setup = without.setup().expect("the session has a setup").clone();
+    let mut session = Session::start(&cards, setup).expect("the decks are valid");
+    for step in &without.steps()[1..last] {
+        match step.action {
+            Some(action) => assert!(session.apply(&cards, action)),
+            None => assert!(session.disarm_extra_pp()),
+        }
+    }
+    let mut agent = FixedAgent {
+        action,
+        thought: Thought {
+            candidates: vec![ThoughtCandidate {
+                action,
+                visits: Some(7),
+                value: Some(0.5),
+            }],
+            summary: None,
+        },
+    };
+    assert_eq!(session.step_agent(&cards, &mut agent), Some(action));
+    assert_eq!(session.len(), without.len());
+    assert!(session.apply(&cards, Action::ArmExtraPp));
+    let timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true, false], false),
+        cardsim_app::Labels::JA,
+    );
+    assert_eq!(timeline.current, timeline.total - 1);
+    assert_eq!(
+        timeline.session_step(timeline.current),
+        Some(session.len() - 1),
+        "the last row points at the hidden arm"
+    );
+    let thought = timeline
+        .thought
+        .expect("the hidden tail still shows the thought of the visible step");
+    assert_eq!(thought.agent, "fixed");
+    assert_eq!(thought.candidates.len(), 1);
+    assert_eq!(thought.candidates[0].action, action);
+}
+
+/// 非公開情報を表示する設定では、履歴の各手に行が対応する。
+#[test]
+fn showing_hidden_information_keeps_one_row_per_step() {
+    let cards = common::test_cards();
+    let (_, with) = find_tail_arm(&cards)
+        .expect("no position where the second player can arm at the start of a turn");
+    let timeline = TimelineView::build(
+        &with,
+        cards.db(),
+        cards.catalog(),
+        Visibility::for_seats([true; 2], false),
+        cardsim_app::Labels::JA,
+    );
+    assert_eq!(timeline.total, with.len());
+    assert_eq!(timeline.current, with.current());
+    for index in 0..timeline.total {
+        assert_eq!(timeline.session_step(index), Some(index));
+    }
+}
+
+/// 末尾の隠した有効化の前後で盤面の見え方は変わらない。
+#[test]
+fn the_last_visible_row_shows_the_board_of_the_hidden_tail() {
+    let cards = common::test_cards();
+    let (_, with) = find_tail_arm(&cards)
+        .expect("no position where the second player can arm at the start of a turn");
+    let visibility = Visibility::for_seats([true, false], false);
+    let timeline = TimelineView::build(
+        &with,
+        cards.db(),
+        cards.catalog(),
+        visibility,
+        cardsim_app::Labels::JA,
+    );
+    let raw_end = with.len() - 1;
+    assert_eq!(timeline.session_step(timeline.current), Some(raw_end));
+    let mut session = with.clone();
+    assert!(session.goto(raw_end));
+    let at_end = cards.board(&session, visibility);
+    assert!(session.goto(raw_end - 1));
+    let last_visible = cards.board(&session, visibility);
+    assert_eq!(
+        at_end, last_visible,
+        "the hidden arm does not change the board the viewer sees"
+    );
+}
+
 /// 有効化と消費の間に見える行動があっても、有効化は消費の直前に出る。
 #[test]
 fn the_revealed_extra_pp_arm_is_shown_right_before_the_spending_step() {
@@ -502,6 +661,44 @@ fn the_revealed_extra_pp_arm_is_shown_right_before_the_spending_step() {
         middle_position < arm,
         "the arm is not shown before the middle action"
     );
+}
+
+/// 指定された行動を選び、その思考を記録する `Agent`。
+struct FixedAgent {
+    action: Action,
+    thought: Thought,
+}
+
+impl Agent for FixedAgent {
+    fn name(&self) -> &'static str {
+        "fixed"
+    }
+
+    fn act(&mut self, _db: &CardDb, _game: &Game) -> Action {
+        self.action
+    }
+
+    fn last_thought(&self) -> Option<Thought> {
+        Some(self.thought.clone())
+    }
+}
+
+/// 後攻が初めてエクストラPPを有効化できる局面まで進め、有効化の前後の対局を返す。
+fn find_tail_arm(cards: &Cards) -> Option<(Session, Session)> {
+    for seed in 0..40u64 {
+        let mut session = started(cards, seed);
+        let mut rng = Rng::new(seed ^ 0x5a5a);
+        if !common::drive_to(&mut session, cards, &mut rng, |game| {
+            game.legal_actions(cards.db()).contains(&Action::ArmExtraPp)
+        }) {
+            continue;
+        }
+        let without = session.clone();
+        if session.apply(cards, Action::ArmExtraPp) {
+            return Some((without, session));
+        }
+    }
+    None
 }
 
 /// `stop` を満たす盤面まで進めた対局。

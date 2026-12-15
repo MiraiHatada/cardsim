@@ -2,10 +2,10 @@
 //!
 //! 絵は手で決めたガボールの斑点の和で、変換も手で決める。実装の手順から期待値を作らない。
 
+use cardsim_cv::Image8;
 use cardsim_cv::features::{Config, Features, extract};
 use cardsim_cv::flann::brute_force_knn2;
 use cardsim_cv::geometry::{AffineConfig, SimilarityTransform, estimate_affine_partial};
-use cardsim_cv::imgproc::GrayImage;
 
 const SIZE: usize = 220;
 const RATIO: f32 = 0.78;
@@ -94,7 +94,11 @@ fn back_to_original(point: [f32; 2], transform: (f32, f32, f32, f32)) -> [f32; 2
 }
 
 fn features(data: &[f32]) -> Features {
-    let image = GrayImage::new_f32(data, SIZE, SIZE).expect("the size matches");
+    let gray: Vec<u8> = data
+        .iter()
+        .map(|&value| value.round().clamp(0.0, 255.0) as u8)
+        .collect();
+    let image = Image8::gray(&gray, SIZE, SIZE).expect("the size matches");
     extract(
         image,
         Config {
@@ -102,20 +106,22 @@ fn features(data: &[f32]) -> Features {
             ..Config::default()
         },
     )
+    .expect("the config is valid")
 }
 
 /// 比の検定に通った対応（問い合わせの点, 見本の点）を返す。
 fn correspondences(query: &Features, train: &Features) -> Vec<([f32; 2], [f32; 2])> {
-    let pairs = brute_force_knn2(&train.descriptors, &query.descriptors);
+    let pairs = brute_force_knn2(&train.descriptors, &query.descriptors)
+        .expect("the descriptors have whole rows");
     let query_points = query.points();
     let train_points = train.points();
     pairs
         .iter()
         .enumerate()
         .filter_map(|(i, pair)| {
-            let best = pair[0];
-            let second = pair[1];
-            if !best.found() || !second.found() || best.distance >= RATIO * second.distance {
+            let best = pair[0].as_ref()?;
+            let second = pair[1].as_ref()?;
+            if best.distance >= RATIO * second.distance {
                 return None;
             }
             Some((query_points[i], train_points[best.index]))
@@ -126,14 +132,14 @@ fn correspondences(query: &Features, train: &Features) -> Vec<([f32; 2], [f32; 2
 fn check_transform(model: &SimilarityTransform, transform: (f32, f32, f32, f32)) {
     let (scale, angle, _, _) = transform;
     assert!(
-        (model.scale - 1.0 / f64::from(scale)).abs() < 0.02,
+        (model.scale() - 1.0 / f64::from(scale)).abs() < 0.02,
         "scale {}",
-        model.scale
+        model.scale()
     );
     assert!(
-        (model.rotation_degrees - f64::from(-angle.to_degrees())).abs() < 1.5,
+        (model.rotation_degrees() - f64::from(-angle.to_degrees())).abs() < 1.5,
         "rotation {}",
-        model.rotation_degrees
+        model.rotation_degrees()
     );
     for point in [
         [40.0f32, 50.0f32],
@@ -160,10 +166,10 @@ fn a_rotated_and_scaled_picture_has_matching_features() {
     let pairs = correspondences(&transformed, &original);
     assert!(pairs.len() >= 40, "{} correspondences", pairs.len());
     let (from, to): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
-    let (model, inliers) =
+    let estimate =
         estimate_affine_partial(&from, &to, AffineConfig::default()).expect("a similarity");
-    assert!(inliers >= 30, "{inliers} inliers");
-    check_transform(&model, transform);
+    assert!(estimate.inliers >= 30, "{} inliers", estimate.inliers);
+    check_transform(&estimate.transform, transform);
 }
 
 #[test]
@@ -174,7 +180,7 @@ fn a_different_picture_does_not_fit_the_transform() {
     let pairs = correspondences(&other, &original);
     let (from, to): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
     let inliers = estimate_affine_partial(&from, &to, AffineConfig::default())
-        .map_or(0, |(_, inliers)| inliers);
+        .map_or(0, |found| found.inliers);
     assert!(inliers < 15, "{inliers} inliers");
 }
 
@@ -205,7 +211,7 @@ fn the_ransac_threshold_separates_noisy_correspondences() {
         .collect();
     let loose = estimate_affine_partial(&from, &to, AffineConfig::default())
         .expect("a model")
-        .1;
+        .inliers;
     assert!(loose >= 90, "{loose} inliers");
     let tight = estimate_affine_partial(
         &from,
@@ -215,7 +221,7 @@ fn the_ransac_threshold_separates_noisy_correspondences() {
             ..AffineConfig::default()
         },
     )
-    .map_or(0, |(_, inliers)| inliers);
+    .map_or(0, |found| found.inliers);
     assert!(tight < 20, "{tight} inliers");
 }
 
@@ -238,6 +244,6 @@ fn the_same_picture_gives_the_same_features_and_answer() {
         estimate_affine_partial(&from, &to, AffineConfig::default()).expect("a model")
     };
     let first = answer();
-    assert!(first.1 >= 30, "{} inliers", first.1);
+    assert!(first.inliers >= 30, "{} inliers", first.inliers);
     assert_eq!(first, answer());
 }

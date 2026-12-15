@@ -87,6 +87,8 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
 use crate::features::DESCRIPTOR_DIM;
+use crate::simd::Simd;
+use crate::splitmix::SplitMix64;
 
 /// 近傍の設定。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,19 +116,6 @@ impl Default for IndexConfig {
 pub struct Neighbor {
     pub index: usize,
     pub distance: f32,
-}
-
-impl Neighbor {
-    /// 見つからなかったことを表す値。
-    pub const MISSING: Self = Self {
-        index: usize::MAX,
-        distance: f32::INFINITY,
-    };
-
-    /// 見つかったか。
-    pub fn found(&self) -> bool {
-        self.index != usize::MAX
-    }
 }
 
 /// 記述子の乱択KD木の森。記述子を所有し、木はその添字を持つ。
@@ -253,12 +242,35 @@ impl Nearest {
     }
 }
 
+/// 受け付ける値の絶対値の上限（2の59乗）。差の2乗を128個足しても2の127乗までで、`f32` の無限大にならない。
+/// 無限大の距離は、近傍が無いことと区別できない。
+const VALUE_LIMIT: f32 = (1u64 << 59) as f32;
+
+/// 全部の値が有限で、距離の2乗があふれない大きさか。
+fn values_fit(values: &[f32]) -> bool {
+    values.iter().all(|value| value.abs() <= VALUE_LIMIT)
+}
+
+/// 節点数 `2 * rows - 1` と木の数がそれぞれ `u32` に収まるか。
+fn dimensions_fit(rows: usize, trees: usize) -> bool {
+    rows > 0
+        && trees > 0
+        && rows
+            .checked_mul(2)
+            .and_then(|twice| twice.checked_sub(1))
+            .is_some_and(|nodes| u32::try_from(nodes).is_ok())
+        && u32::try_from(trees).is_ok()
+}
+
 impl DescriptorIndex {
-    /// 記述子（行優先で `128` 個ずつの `f32`）から森を作る。空か、長さが `128` の倍数でなければ `None`。
+    /// 1行128要素の記述子からKD木を作る。
+    /// 記述子が空、長さが128の倍数でない、または有限でないか絶対値が2の59乗を超える要素を含む場合は `None`。
+    /// 木の数が0の場合や、節点数か木の数が `u32` に収まらない場合も `None`。
     pub fn build(descriptors: Vec<f32>, config: IndexConfig) -> Option<Self> {
         if descriptors.is_empty()
             || !descriptors.len().is_multiple_of(DESCRIPTOR_DIM)
-            || config.trees == 0
+            || !values_fit(&descriptors)
+            || !dimensions_fit(descriptors.len() / DESCRIPTOR_DIM, config.trees)
         {
             return None;
         }
@@ -295,12 +307,16 @@ impl DescriptorIndex {
 
     /// `query`（行優先で `128` 個ずつの `f32`）の行ごとに、近い2つを返す。
     ///
-    /// 見つからなかった欄は [`Neighbor::MISSING`]。`checks` は木をまたいだ距離を測る点の数。
-    pub fn knn2(&self, query: &[f32]) -> Vec<[Neighbor; 2]> {
+    /// `None`：長さが `128` の倍数でない、または有限でないか絶対値が2の59乗を超える値を含む。
+    /// 近傍の欄の `None` は、索引の行が足りないこと。`checks` は全KD木を通じて距離を測る点の数の目安。
+    pub fn knn2(&self, query: &[f32]) -> Option<Vec<[Option<Neighbor>; 2]>> {
+        if !query.len().is_multiple_of(DESCRIPTOR_DIM) || !values_fit(query) {
+            return None;
+        }
         let rows = query.len() / DESCRIPTOR_DIM;
-        let mut out = vec![[Neighbor::MISSING; 2]; rows];
-        if self.is_empty() || rows == 0 || !query.len().is_multiple_of(DESCRIPTOR_DIM) {
-            return out;
+        let mut out = vec![[None; 2]; rows];
+        if self.is_empty() || rows == 0 {
+            return Some(out);
         }
         let mut seen = vec![0u32; self.len()];
         let mut stamp = 0u32;
@@ -351,13 +367,13 @@ impl DescriptorIndex {
                 );
             }
             for slot in 0..nearest.len {
-                out[row][slot] = Neighbor {
+                out[row][slot] = Some(Neighbor {
                     index: nearest.index[slot],
                     distance: nearest.distance_sq[slot].sqrt(),
-                };
+                });
             }
         }
-        out
+        Some(out)
     }
 
     fn search_level(
@@ -409,64 +425,35 @@ impl DescriptorIndex {
 }
 
 /// 総当たりで近い2つを返す。比の検定と幾何の検証に使う（OpenCVの `BFMatcher` と同じ）。
-pub fn brute_force_knn2(train: &[f32], query: &[f32]) -> Vec<[Neighbor; 2]> {
+///
+/// `None`：長さが `128` の倍数でない、または有限でないか絶対値が2の59乗を超える値を含む。
+/// 問い合わせが空なら `Some`（空）、見本が空なら問い合わせの行ごとに `[None, None]`。
+pub fn brute_force_knn2(train: &[f32], query: &[f32]) -> Option<Vec<[Option<Neighbor>; 2]>> {
+    if !query.len().is_multiple_of(DESCRIPTOR_DIM)
+        || !train.len().is_multiple_of(DESCRIPTOR_DIM)
+        || !values_fit(query)
+        || !values_fit(train)
+    {
+        return None;
+    }
     let rows = query.len() / DESCRIPTOR_DIM;
     let train_rows = train.len() / DESCRIPTOR_DIM;
-    let mut out = vec![[Neighbor::MISSING; 2]; rows];
-    if rows == 0
-        || train_rows == 0
-        || !query.len().is_multiple_of(DESCRIPTOR_DIM)
-        || !train.len().is_multiple_of(DESCRIPTOR_DIM)
-    {
-        return out;
+    let mut out = vec![[None; 2]; rows];
+    if rows == 0 || train_rows == 0 {
+        return Some(out);
     }
     let path = Simd::available();
     for row in 0..rows {
         let descriptor = &query[row * DESCRIPTOR_DIM..(row + 1) * DESCRIPTOR_DIM];
         let nearest = nearest_two(descriptor, train, train_rows, path);
         for slot in 0..nearest.len {
-            out[row][slot] = Neighbor {
+            out[row][slot] = Some(Neighbor {
                 index: nearest.index[slot],
                 distance: nearest.distance_sq[slot].sqrt(),
-            };
+            });
         }
     }
-    out
-}
-
-/// 距離を測る命令の経路。呼び出しのたびに検出すると重いので、まとめて選ぶ。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Simd {
-    Scalar,
-    Sse2,
-    Avx2,
-}
-
-impl Simd {
-    fn available() -> Self {
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("avx2") {
-            return Self::Avx2;
-        }
-        #[cfg(target_arch = "x86_64")]
-        if std::arch::is_x86_feature_detected!("sse2") {
-            return Self::Sse2;
-        }
-        Self::Scalar
-    }
-
-    #[cfg(test)]
-    fn supported(self) -> bool {
-        match self {
-            Self::Scalar => true,
-            #[cfg(target_arch = "x86_64")]
-            Self::Sse2 => std::arch::is_x86_feature_detected!("sse2"),
-            #[cfg(target_arch = "x86_64")]
-            Self::Avx2 => std::arch::is_x86_feature_detected!("avx2"),
-            #[cfg(not(target_arch = "x86_64"))]
-            Self::Sse2 | Self::Avx2 => false,
-        }
-    }
+    Some(out)
 }
 
 /// `query` から `train` の各行への距離を測り、近い2つを返す。
@@ -479,7 +466,7 @@ impl Simd {
 )]
 fn nearest_two(query: &[f32], train: &[f32], rows: usize, path: Simd) -> Nearest {
     match path {
-        Simd::Scalar => nearest_two_scalar(query, train, rows),
+        Simd::None => nearest_two_scalar(query, train, rows),
         #[cfg(target_arch = "x86_64")]
         // SAFETY: 経路は `Simd::available` がこの機械の対応を確かめて選んだ。
         Simd::Sse2 => unsafe { nearest_two_sse2(query, train, rows) },
@@ -711,23 +698,6 @@ fn shuffle(order: &mut [u32], rng: &mut SplitMix64) {
     }
 }
 
-/// 固定の種の乱数（SplitMix64）。結果を決定的にするためだけに使う。
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -744,6 +714,17 @@ mod tests {
     }
 
     #[test]
+    fn the_dimensions_that_fit_the_tree_node_numbers_are_exact() {
+        assert!(dimensions_fit(1, 1));
+        assert!(dimensions_fit(2_147_483_648, u32::MAX as usize));
+        assert!(!dimensions_fit(2_147_483_649, 1));
+        assert!(!dimensions_fit(0, 1));
+        assert!(!dimensions_fit(1, 0));
+        assert!(dimensions_fit(1, u32::MAX as usize));
+        assert!(!dimensions_fit(1, u32::MAX as usize + 1));
+    }
+
+    #[test]
     fn the_two_nearest_are_the_two_closest_rows() {
         let data = descriptors(200);
         let index = DescriptorIndex::build(
@@ -756,10 +737,11 @@ mod tests {
         )
         .expect("an index");
         let query = &data[..DESCRIPTOR_DIM];
-        let found = index.knn2(query);
-        assert_eq!(found[0][0].index, 0);
-        assert!(found[0][0].distance < 1.0e-3);
-        assert!(found[0][1].found());
+        let found = index.knn2(query).expect("the query has 128 values");
+        let first = found[0][0].as_ref().expect("a nearest neighbour");
+        assert_eq!(first.index, 0);
+        assert!(first.distance < 1.0e-3);
+        assert!(found[0][1].is_some());
     }
 
     #[test]
@@ -776,17 +758,17 @@ mod tests {
     fn brute_force_finds_the_exact_two() {
         let data = descriptors(120);
         let query = &data[..DESCRIPTOR_DIM * 3];
-        let found = brute_force_knn2(&data, query);
-        assert_eq!(found[0][0].index, 0);
-        assert_eq!(found[1][0].index, 1);
-        assert_eq!(found[2][0].index, 2);
+        let found = brute_force_knn2(&data, query).expect("the query has 384 values");
+        assert_eq!(found[0][0].as_ref().expect("a neighbour").index, 0);
+        assert_eq!(found[1][0].as_ref().expect("a neighbour").index, 1);
+        assert_eq!(found[2][0].as_ref().expect("a neighbour").index, 2);
     }
 
     #[test]
     fn the_simd_distances_find_the_same_two() {
         let data = descriptors(120);
         let query = &data[..DESCRIPTOR_DIM];
-        let scalar = nearest_two(query, &data, 120, Simd::Scalar);
+        let scalar = nearest_two(query, &data, 120, Simd::None);
         for path in [Simd::Sse2, Simd::Avx2] {
             if !path.supported() {
                 continue;

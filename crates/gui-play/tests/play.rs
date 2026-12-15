@@ -12,15 +12,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod common;
 
 use cardsim_app::{
     Action, AgentKind, AgentRecord, Annotated, Annotations, Button, CardEntry, CardId, Cards,
-    DeckBody, DeckFile, DeckId, DeckVersionId, Environment, Format, GameSetup, Interaction, Match,
-    MenuName, NewDeck, Notice, Place, PlayerRecord, ScreenName, Seat, Session, StoredDeck,
-    UserStore, Zone, export_record,
+    DeckBody, DeckFile, Environment, Format, GameSetup, Interaction, Match, MenuName, NewDeck,
+    Notice, Place, PlayerRecord, ScreenName, Seat, Session, StoredDeck, UserStore, Zone,
+    export_record,
 };
 use cardsim_core::{Phase, Pick, Target, ViewEvent};
 use cardsim_eumenides::{Agent, GreedyAgent};
@@ -2834,98 +2834,4 @@ fn a_loaded_picture_redraws_the_hand(cx: &mut TestAppContext) {
             > before.panel_renders(Panel::Hand(Seat::First)),
         "the hand is drawn with the picture"
     );
-}
-
-/// 1フレームの費用。
-/// 点滅する選択中の画面を、予約を消化してから600回描いた平均。
-/// 時間の判定は置かない。
-/// `cargo test -p cardsim-gui --release --test play a_selected_board_frame -- --ignored --nocapture`
-#[gpui_kit::test]
-#[ignore = "measures one frame on the real data; run it with --release"]
-fn a_selected_board_frame_costs_this_much(cx: &mut TestAppContext) {
-    let cards = Arc::new(common::require_cards());
-    let decks = common::require_decks()
-        .into_iter()
-        .enumerate()
-        .map(|(index, (_, file))| {
-            let index = i64::try_from(index).expect("a small index");
-            StoredDeck {
-                id: DeckId::new(index),
-                file,
-                version_id: DeckVersionId::new(index),
-                version_number: 1,
-                tags: Vec::new(),
-                memo: String::new(),
-            }
-        })
-        .collect();
-    let mut config = config(Humans::First);
-    config.seed = 7;
-    let (handle, view) = open(cx, cards, decks, config);
-    cx.update_window(handle, |_, window, cx| {
-        window.click(ids::PLAY_START, cx);
-        window.click(ids::play_button(Button::Mulligan), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(1));
-    cx.run_until_parked();
-    // 1ターン目は1PPで手が出せないことがある。出せる手が来るまでターンを終える。
-    let mut ready = false;
-    for _ in 0..12 {
-        ready = cx
-            .update_window(handle, |_, window, cx| {
-                window.render_frame(cx);
-                let screen = view.read(cx).screen().expect("a game has started");
-                if screen.operable && !screen.sources.is_empty() {
-                    return true;
-                }
-                if screen.operable
-                    && screen
-                        .buttons
-                        .iter()
-                        .any(|(button, action)| *button == Button::EndTurn && action.is_some())
-                {
-                    window.click(ids::play_button(Button::EndTurn), cx);
-                }
-                false
-            })
-            .unwrap();
-        if ready {
-            break;
-        }
-        cx.executor().advance_clock(Duration::from_millis(1));
-        cx.run_until_parked();
-    }
-    assert!(ready, "a playable hand card comes in a few turns");
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        // 行き先のある手札を選ぶ。選ぶだけでは手を適用しない。
-        let sources = view.read(cx).screen().expect("a game").sources;
-        for zone in sources {
-            window.click(ids::zone(zone), cx);
-            let targets = view.read(cx).screen().expect("a game").targets;
-            if !targets.is_empty() {
-                return;
-            }
-        }
-        panic!("no hand card has a target");
-    })
-    .unwrap();
-    let frames = 600;
-    let per_frame = cx
-        .update_window(handle, |_, window, cx| {
-            for _ in 0..10 {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            }
-            let started = Instant::now();
-            for _ in 0..frames {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            }
-            started.elapsed().as_secs_f64() * 1000.0 / f64::from(frames)
-        })
-        .unwrap();
-    eprintln!("one frame of the selected board: {per_frame:.3} ms");
 }

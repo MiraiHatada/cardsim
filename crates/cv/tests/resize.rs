@@ -3,7 +3,8 @@
 //! 期待値はOpenCVの手順（面積の平均、2×2は和に2を足して2ビット右へずらす丸め、3次畳み込みは4つの画素の重み）から
 //! 手で計算した。
 
-use cardsim_cv::imgproc::{Channels, Image8, Interpolation, resize};
+use cardsim_cv::imgproc::{Interpolation, resize};
+use cardsim_cv::{Channels, Image8};
 
 fn gray(data: &[u8], width: usize, height: usize) -> Image8<'_> {
     Image8::new(data, width, height, Channels::One).expect("the size matches the pixels")
@@ -87,5 +88,24 @@ fn a_size_of_zero_or_a_mismatched_shape_is_refused() {
     let data = [0u8; 4];
     assert!(resize(gray(&data, 2, 2), 0, 2, Interpolation::Area).is_none());
     assert!(resize(gray(&data, 2, 2), 2, 0, Interpolation::Cubic).is_none());
+    assert!(resize(gray(&data, 2, 2), usize::MAX, 2, Interpolation::Area).is_none());
+    assert!(
+        resize(
+            gray(&data, 2, 2),
+            2,
+            isize::MAX as usize / 2,
+            Interpolation::Cubic
+        )
+        .is_none()
+    );
     assert!(Image8::new(&data, 3, 2, Channels::One).is_none());
+}
+
+#[test]
+fn averaging_a_block_too_large_for_an_i32_sum_keeps_the_value() {
+    // 2903×2903画素の255を足すと2,148,989,295で、`i32` に収まらない。
+    let side = 2903;
+    let white = vec![255u8; side * side];
+    let resized = resize(gray(&white, side, side), 1, 1, Interpolation::Area).expect("cv resizes");
+    assert_eq!(resized.data(), &[255]);
 }

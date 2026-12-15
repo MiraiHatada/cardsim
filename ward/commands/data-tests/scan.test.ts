@@ -45,8 +45,8 @@ await test("a captured place passes with the captured prefix", () => {
   deepStrictEqual(violations, []);
 });
 
-/** `#[ignore]` のテストが引く `data_dirs()` の場所は数えない。 */
-await test("an ignored test does not mark a data_dirs place", () => {
+/** `#[ignore]` のテストがデータを読んでも落ちる。走らなくても、公開版にデータを読むコードが残る。 */
+await test("an ignored test that reads the data is reported", () => {
   const violations = found([
     [
       "crates/a/tests/plain.rs",
@@ -57,7 +57,10 @@ await test("an ignored test does not mark a data_dirs place", () => {
         "}\n",
     ],
   ]);
-  deepStrictEqual(violations, []);
+  ok(
+    violations.some((line) => line.includes("plain.rs:4") && line.includes("reads the data")),
+    violations.join("\n"),
+  );
 });
 
 /** 分けて組み立てたパスでも、接頭辞の無いテストを落とす。 */
@@ -73,28 +76,6 @@ await test("a split data path is reported", () => {
   ]);
   ok(
     violations.some((line) => line.includes("plain.rs:3") && line.includes("reads the data")),
-    violations.join("\n"),
-  );
-});
-
-/** `#[ignore]` のテストの組み立ての後ろにある、普通のテストの組み立ても落ちる。 */
-await test("a split data path after an ignored test is reported", () => {
-  const violations = found([
-    [
-      "crates/a/tests/plain.rs",
-      '#[ignore = "slow"]\n' +
-        "#[test]\n" +
-        "fn a_slow_test() {\n" +
-        '    let _ = std::path::Path::new("data").join("fetched");\n' +
-        "}\n" +
-        "#[test]\n" +
-        "fn a_test() {\n" +
-        '    let _ = std::path::Path::new("data").join("fetched").join("cards.json");\n' +
-        "}\n",
-    ],
-  ]);
-  ok(
-    violations.some((line) => line.includes("plain.rs:8") && line.includes("reads the data")),
     violations.join("\n"),
   );
 });

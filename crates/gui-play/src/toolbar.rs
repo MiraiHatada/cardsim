@@ -1,6 +1,7 @@
 //! ツールバー、枠のステータスバーに出す状態、再生の操作。入力は [`ToolbarInput`] で呼び側へ返す。
 
 use cardsim_app::{Button as GameButton, TimelineView};
+use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -223,7 +224,7 @@ pub(super) fn transport(
         current > 0,
         current > 0,
         timeline.can_go_forward(),
-        timeline.can_go_last(),
+        timeline.can_go_forward(),
     ];
     ids.into_iter()
         .zip(navs)
@@ -275,5 +276,7 @@ fn transport_button(
         })
         .when(!enabled, |button| button.opacity(0.4))
         .child(icon);
-    with_tooltip(button, Some(tooltip.to_string())).test_support()
+    with_tooltip(button, Some(tooltip.to_string()))
+        .test_support()
+        .a11y_disabled(!enabled)
 }

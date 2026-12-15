@@ -7,6 +7,9 @@
 //!   入力の後は応答の前に1フレーム描画する（`TestWindowExt::render_frame`、テストと同じ経路）。
 //! - クリックは実際のヒットテストを通る（観測した要素の中心で `pointer_move` → `pointer_down` → `pointer_up`）。
 //!   キーはキーバインドを通る（`window.press`）。
+//! - `click`・`hover`・`drag`・`ime` は `tree` が出力する呼び名で要素を指定する。
+//!   呼び名には、観測した要素を区別できる最短のパスの接尾部を使う。区切りは `/`。
+//!   末尾のIDだけで要素を区別できれば、そのIDが呼び名になる。
 //! - 新しい種類のポインターの操作を足すときは `settle_before_pointer` を通す。描き終わる前の操作が意図した所に当たらず、結果が不安定になるため。
 //! - 画素は `Window::render_to_image` から取る。Windows では DirectX の読み戻しを使う。
 //!   画面キャプチャではないので、覆われたウィンドウや見えないウィンドウも撮れる。Linux のこの gpui には同じ経路が無い。
@@ -41,6 +44,7 @@
 #[cfg(windows)]
 mod resize;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -55,10 +59,10 @@ use gpui_kit::component::input::AnyInputState;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestInput, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, ElementInputHandler, Entity, EventEmitter, FocusHandle,
-    Focusable, InputEvent as _, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, PromptButton, PromptLevel, PromptResponse, Role, Size, TestSupportExt as _, Window, div,
-    point, px, size,
+    AnyWindowHandle, App, AsyncApp, ElementId, ElementInputHandler, Entity, EventEmitter,
+    FocusHandle, Focusable, InputEvent as _, MouseButton, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, PromptButton, PromptLevel, PromptResponse, Role, Size,
+    TestSupportExt as _, Window, div, point, px, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -859,11 +863,20 @@ fn run(
             text,
             cursor,
         } => in_window(cx, &mut |window, cx| {
+            settle(window, cx);
+            let element = find_element(window, &id)
+                .ok_or_else(|| format!("the input {id:?} is not observed"))?;
+            // 画面は呼び名ではなく末尾のIDで入力欄を管理する。
+            let name = element
+                .path()
+                .last()
+                .map(ToString::to_string)
+                .unwrap_or_default();
             let input = view
                 .read(cx)
-                .input(&id, cx)
-                .ok_or_else(|| format!("the screen has no input {id:?}"))?;
-            ime(window, &id, input, &op, &text, cursor, cx)
+                .input(&name, cx)
+                .ok_or_else(|| format!("the screen has no input {name:?}"))?;
+            ime(window, element.bounds(), input, &op, &text, cursor, cx)
         }),
         Command::Resize { width, height } => in_window(cx, &mut |window, cx| {
             requested.size = size(px(width), px(height));
@@ -1029,9 +1042,8 @@ async fn drag_between(
 }
 
 fn visible_center(window: &Window, name: &str) -> Result<Point<Pixels>, String> {
-    let snapshot = window
-        .try_find(element_id(name.to_string()))
-        .ok_or_else(|| format!("no observed element {name:?}"))?;
+    let snapshot =
+        find_element(window, name).ok_or_else(|| format!("no observed element {name:?}"))?;
     if !snapshot.visible() {
         return Err(format!("element {name:?} is not visible"));
     }
@@ -1040,12 +1052,16 @@ fn visible_center(window: &Window, name: &str) -> Result<Point<Pixels>, String> 
 
 /// 最後のフレームで観測した要素（`.test_support()` と gpui-component の部品）。
 fn tree_elements(window: &Window) -> Vec<Value> {
-    sorted_snapshots(window)
+    let snapshots = sorted_snapshots(window);
+    let addresses = addresses_of(&snapshots);
+    snapshots
         .iter()
-        .map(|snapshot| {
+        .zip(&addresses)
+        .map(|(snapshot, address)| {
             let bounds = snapshot.bounds();
             json!({
                 "id": snapshot.path().last().map(ToString::to_string).unwrap_or_default(),
+                "address": address,
                 "role": snapshot.role().map(role_name),
                 "label": snapshot.label(),
                 "value": snapshot.value(),
@@ -1063,16 +1079,18 @@ fn tree_elements(window: &Window) -> Vec<Value> {
         .collect()
 }
 
-/// 要素の情報を `- <role> #<id> "<label>" @x,y WxH <flags>` の形式で1行ずつ出力する。
+/// 要素の情報を `- <role> #<address> "<label>" @x,y WxH <flags>` の形式で1行ずつ出力する。
 ///
+/// `#` に続くのは `click` が受け取る呼び名。
 /// ラベルが値と同じなら省く。自前の id を持たない部品の中身（ボタンの内側のラベル）も省く。
 fn tree_text(window: &Window) -> String {
     let snapshots = sorted_snapshots(window);
+    let addresses = addresses_of(&snapshots);
     let mut out = format!("elements {}\n", snapshots.len());
-    for snapshot in &snapshots {
-        let Some(id) = snapshot.path().last().map(ToString::to_string) else {
+    for (snapshot, address) in snapshots.iter().zip(&addresses) {
+        if address.is_empty() {
             continue;
-        };
+        }
         let bounds = snapshot.bounds();
         let role = snapshot.role().map(role_name).unwrap_or("unknown");
         let mut flags = String::new();
@@ -1087,7 +1105,7 @@ fn tree_text(window: &Window) -> String {
         }
         let label = snapshot.label().or(snapshot.value()).unwrap_or_default();
         out.push_str(&format!(
-            "- {role} #{id} \"{label}\" @{:.0},{:.0} {:.0}x{:.0}{flags}\n",
+            "- {role} #{address} \"{label}\" @{:.0},{:.0} {:.0}x{:.0}{flags}\n",
             bounds.origin.x.as_f32(),
             bounds.origin.y.as_f32(),
             bounds.size.width.as_f32(),
@@ -1095,6 +1113,86 @@ fn tree_text(window: &Window) -> String {
         ));
     }
     out
+}
+
+/// 観測した要素の呼び名を `snapshots` の順に返す。
+fn addresses_of(snapshots: &[test_support::ElementSnapshot]) -> Vec<String> {
+    let paths: Vec<Vec<ElementId>> = snapshots
+        .iter()
+        .map(|snapshot| snapshot.path().to_vec())
+        .collect();
+    addresses(&paths)
+}
+
+/// `tree --text` で `#` に続く呼び名を `test_support::snapshots` の順に返す。
+pub fn observed_addresses(window: &Window) -> Vec<String> {
+    addresses_of(&test_support::snapshots(window))
+}
+
+/// 各要素の呼び名を `paths` の順に返す。
+///
+/// 要素を区別できる最短のパスの接尾部を選び、IDを `/` でつなぐ。
+/// 接尾部で区別できなければパス全体を使う。空のパスは空文字列になる。
+fn addresses(paths: &[Vec<ElementId>]) -> Vec<String> {
+    let parts: Vec<Vec<String>> = paths
+        .iter()
+        .map(|path| path.iter().map(ToString::to_string).collect())
+        .collect();
+    // 長さごとに接尾部の数を表で数える。要素どうしを総当たりで比べると、観測が多い画面（長い記録の再生のログ）で2乗になる。
+    let mut lengths: Vec<Option<usize>> = vec![None; parts.len()];
+    let longest = parts.iter().map(Vec::len).max().unwrap_or(0);
+    for length in 1..=longest {
+        if lengths
+            .iter()
+            .zip(&parts)
+            .all(|(found, path)| found.is_some() || path.len() < length)
+        {
+            break;
+        }
+        let mut counts: BTreeMap<&[String], usize> = BTreeMap::new();
+        for path in parts.iter().filter(|path| path.len() >= length) {
+            *counts.entry(&path[path.len() - length..]).or_default() += 1;
+        }
+        for (found, path) in lengths.iter_mut().zip(&parts) {
+            if found.is_none() && path.len() >= length && counts[&path[path.len() - length..]] == 1
+            {
+                *found = Some(length);
+            }
+        }
+    }
+    lengths
+        .iter()
+        .zip(&parts)
+        .map(|(found, path)| {
+            found.map_or_else(
+                || path.join("/"),
+                |length| path[path.len() - length..].join("/"),
+            )
+        })
+        .collect()
+}
+
+/// ツリーと同じ方法で呼び名を作り、`name` に一致する要素を探す。
+///
+/// 空の呼び名と、2つ以上の要素に付いた呼び名（パス全体の表示が同じ要素）では指さない。
+/// どれを押すかを取り違えるより、見つからないと断るほうがよい。
+fn find_element(window: &Window, name: &str) -> Option<test_support::ElementSnapshot> {
+    let mut snapshots = test_support::snapshots(window);
+    let index = unique_address(&addresses_of(&snapshots), name)?;
+    Some(snapshots.swap_remove(index))
+}
+
+/// `name` がちょうど1つの呼び名に当たるときだけ、その位置を返す。空の `name` は当たらない。
+fn unique_address(addresses: &[String], name: &str) -> Option<usize> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut matches = addresses
+        .iter()
+        .enumerate()
+        .filter(|(_, address)| *address == name);
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
 }
 
 /// スクロールをレイアウトへ反映させるため、撮影や要素の観測の前に数フレーム描画する。
@@ -1128,6 +1226,8 @@ fn role_name(role: gpui_kit::Role) -> &'static str {
         Role::Label => "label",
         Role::List => "list",
         Role::ListItem => "listitem",
+        Role::Menu => "menu",
+        Role::MenuItem => "menuitem",
         Role::CheckBox => "checkbox",
         Role::Dialog => "dialog",
         Role::Group => "group",
@@ -1138,13 +1238,11 @@ fn role_name(role: gpui_kit::Role) -> &'static str {
 }
 
 /// 観測した要素の中心をクリックする（テストの `window.click`）。
+/// `name` は [`tree_text`] が出力する呼び名。
 fn click_element(window: &mut Window, name: &str, cx: &mut App) -> Result<Value, String> {
     settle(window, cx);
-    let snapshot = window
-        .try_find(element_id(name.to_string()))
-        .ok_or_else(|| {
-            format!("no observed element {name:?} (does it have .test_support() and a unique id?)")
-        })?;
+    let snapshot = find_element(window, name)
+        .ok_or_else(|| format!("no observed element {name:?} (does it have .test_support()?)"))?;
     if !snapshot.visible() {
         return Err(format!(
             "element {name:?} is not visible (scrolled out or covered)"
@@ -1158,17 +1256,19 @@ fn click_element(window: &mut Window, name: &str, cx: &mut App) -> Result<Value,
     Ok(json!({ "id": name, "x": position.x.as_f32(), "y": position.y.as_f32() }))
 }
 
+/// テストから `gui-ctl click` と同じ経路で要素をクリックする。
+pub fn click(window: &mut Window, name: &str, cx: &mut App) -> Result<(), String> {
+    click_element(window, name, cx).map(|_| ())
+}
+
 /// 観測した要素の中心へマウスを動かす（テストの `window.pointer_move`）。
 /// ボタンは押さない。
 /// 無い要素と見えない要素は `click` と同じく断る。
 /// 無効な要素は実際のマウスと同じく断らない。
 fn hover_element(window: &mut Window, name: &str, cx: &mut App) -> Result<Value, String> {
     settle(window, cx);
-    let snapshot = window
-        .try_find(element_id(name.to_string()))
-        .ok_or_else(|| {
-            format!("no observed element {name:?} (does it have .test_support() and a unique id?)")
-        })?;
+    let snapshot = find_element(window, name)
+        .ok_or_else(|| format!("no observed element {name:?} (does it have .test_support()?)"))?;
     if !snapshot.visible() {
         return Err(format!(
             "element {name:?} is not visible (scrolled out or covered)"
@@ -1191,23 +1291,18 @@ fn click_at(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
 
 fn ime(
     window: &mut Window,
-    id: &str,
+    bounds: gpui_kit::Bounds<Pixels>,
     state: AnyInputState,
     op: &str,
     text: &str,
     cursor: Option<usize>,
     cx: &mut App,
 ) -> Result<Value, String> {
-    settle(window, cx);
-    let bounds = window
-        .try_find(element_id(id.to_string()))
-        .ok_or_else(|| format!("the input {id:?} is not observed"))?
-        .bounds();
     match state {
         AnyInputState::Input(state) => ime_text(window, bounds, state, op, text, cursor, cx),
         AnyInputState::Textarea(state) => ime_text(window, bounds, state, op, text, cursor, cx),
         AnyInputState::Editor(_) | AnyInputState::Otp(_) => {
-            Err(format!("the input {id:?} is not a plain text field"))
+            Err("the input is not a plain text field".to_string())
         }
     }
 }
@@ -1369,6 +1464,10 @@ impl Render for PromptView {
 mod tests {
     use super::*;
 
+    fn name(text: &str) -> ElementId {
+        ElementId::Name(text.into())
+    }
+
     /// 起動のときの大きさはOSが丸めても黙って受け入れ、`resize` で頼まれた大きさは誤りにする。
     #[test]
     fn a_clamped_size_is_accepted_for_the_startup_and_reported_for_a_resize() {
@@ -1381,5 +1480,98 @@ mod tests {
             size: requested,
             from_resize: true,
         }));
+    }
+
+    /// 末尾のIDだけで要素を区別できれば、そのIDが呼び名になる。
+    #[test]
+    fn a_name_that_only_one_element_has_is_the_address() {
+        let paths = [
+            vec![name("shell"), name("shell-nav-records")],
+            vec![name("records"), name("records-open")],
+            vec![name("records"), name("records-import")],
+        ];
+        assert_eq!(
+            addresses(&paths),
+            ["shell-nav-records", "records-open", "records-import"]
+        );
+    }
+
+    /// 項目の番号が別のメニューと重なるときは、区別できる階層まで遡る。
+    #[test]
+    fn the_same_number_in_two_menus_goes_back_to_the_parent() {
+        let paths = [
+            vec![
+                name("filter"),
+                name("popup-menu"),
+                name("items"),
+                ElementId::Integer(0),
+            ],
+            vec![
+                name("detail"),
+                name("popup-menu"),
+                name("items"),
+                ElementId::Integer(0),
+            ],
+            vec![
+                name("filter"),
+                name("popup-menu"),
+                name("items"),
+                ElementId::Integer(1),
+            ],
+        ];
+        assert_eq!(
+            addresses(&paths),
+            [
+                "filter/popup-menu/items/0",
+                "detail/popup-menu/items/0",
+                "1",
+            ]
+        );
+    }
+
+    /// 整数のIDは10進で書く。
+    #[test]
+    fn an_integer_id_is_written_in_decimal() {
+        let paths = [
+            vec![name("first"), ElementId::Integer(12)],
+            vec![name("second"), ElementId::Integer(12)],
+        ];
+        assert_eq!(addresses(&paths), ["first/12", "second/12"]);
+    }
+
+    /// 空のパスの呼び名は空文字列。
+    #[test]
+    fn an_empty_path_has_no_address() {
+        let paths = [Vec::new(), vec![name("play-start")]];
+        assert_eq!(addresses(&paths), ["", "play-start"]);
+    }
+
+    /// 短いパスが長いパスの末尾と同じなら、短い方はパス全体、長い方は区別できるまで遡る。
+    #[test]
+    fn a_path_that_ends_another_keeps_its_whole_path() {
+        let paths = [vec![name("row")], vec![name("table"), name("row")]];
+        assert_eq!(addresses(&paths), ["row", "table/row"]);
+    }
+
+    /// 表示が同じパス（名前の `"0"` と整数の `0`）は同じ呼び名になり、その呼び名では指さない。
+    #[test]
+    fn an_address_shared_by_two_elements_points_to_nothing() {
+        let paths = [
+            vec![name("menu"), name("0")],
+            vec![name("menu"), ElementId::Integer(0)],
+            vec![name("menu"), ElementId::Integer(1)],
+        ];
+        let found = addresses(&paths);
+        assert_eq!(found, ["menu/0", "menu/0", "1"]);
+        assert_eq!(unique_address(&found, "menu/0"), None);
+        assert_eq!(unique_address(&found, "1"), Some(2));
+    }
+
+    /// 空の呼び名（空のパス）では指さない。
+    #[test]
+    fn an_empty_address_points_to_nothing() {
+        let found = addresses(&[Vec::new(), vec![name("play-start")]]);
+        assert_eq!(unique_address(&found, ""), None);
+        assert_eq!(unique_address(&found, "play-start"), Some(1));
     }
 }

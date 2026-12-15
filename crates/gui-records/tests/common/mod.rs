@@ -115,6 +115,18 @@ impl OpenedRecords {
         .expect("the window is open")
     }
 
+    /// 描画後に観測した要素の `disabled` を返す。
+    pub(crate) fn disabled(
+        &self,
+        cx: &mut TestAppContext,
+        id: impl Into<gpui_kit::ElementId>,
+    ) -> Option<bool> {
+        self.render(cx);
+        let id = id.into();
+        cx.update_window(self.handle, |_, window, _| window.find(id).disabled())
+            .expect("the window is open")
+    }
+
     /// 最後に描いたフレームでの要素の位置と大きさ。
     pub(crate) fn bounds(
         &self,

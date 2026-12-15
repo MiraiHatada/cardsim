@@ -57,11 +57,8 @@ pub struct TimelineView {
     /// 表示位置の手に記録された探索結果。
     pub thought: Option<ThoughtView>,
     /// 表示上の手の添え字から、履歴の手の添え字への対応。
+    /// 見える最後の行は、後続の隠した手を含む履歴の末尾を指す。
     session_steps: Vec<usize>,
-    /// 表示中の履歴の手の添え字。
-    session_current: usize,
-    /// 履歴の手の数（開始時の盤面を含む）。
-    session_total: usize,
 }
 
 /// `Agent` の行動選択時の候補と探索結果。
@@ -102,8 +99,6 @@ impl TimelineView {
             current_move,
             thought,
             session_steps: (0..total).collect(),
-            session_current: current,
-            session_total: total,
         }
     }
 
@@ -124,21 +119,11 @@ impl TimelineView {
             .and_then(|index| self.session_steps.get(index).copied())
     }
 
-    /// 前へ進む操作（Next）を有効にするか。
+    /// 前へ進む操作（次へ・最後へ）を有効にするか。
     /// 見える次の手があるときだけ。
     /// 先に隠した手しか無いときは、生の末尾にいてもいなくても無効にする。
     pub fn can_go_forward(&self) -> bool {
         self.current + 1 < self.total
-    }
-
-    /// 末尾へ進む操作（Last）を有効にするか。生の末尾にいなければ、隠した手へも着ける。
-    pub fn can_go_last(&self) -> bool {
-        !self.at_raw_end()
-    }
-
-    /// 表示中の手が履歴の末尾にあるか。
-    pub fn at_raw_end(&self) -> bool {
-        self.session_current + 1 >= self.session_total
     }
 
     /// `visibility` に従って公開範囲を制限した行動ログと探索結果を作る。
@@ -163,6 +148,11 @@ impl TimelineView {
             if step.action.is_some_and(cardsim_record::counts_as_move) {
                 moves += 1;
             }
+            // 見える行があるまとまりにだけ見出しを出す。
+            let revealed = visible.reveal[index];
+            if revealed.is_none() && !visible.show[index] {
+                continue;
+            }
             let before = if index == 0 {
                 &steps[0].game
             } else {
@@ -177,7 +167,7 @@ impl TimelineView {
                 });
             }
             // 隠した有効化は、消費が確定した手の直前に見せる。有効化そのものの手は出さない。
-            if let Some(arm) = visible.reveal[index] {
+            if let Some(arm) = revealed {
                 let arm_before = if arm == 0 {
                     &steps[0].game
                 } else {
@@ -247,6 +237,7 @@ impl TimelineView {
         }
         let total = session_steps.len();
         // 表示中の手が隠れていれば、その直前の見える手の思考を出す。隠した手の思考は見せない。
+        // 最後の行を履歴の末尾に対応づける前に思考を取得し、隠した手が続いても表示を変えない。
         let thought = session_steps.get(current).copied().and_then(|raw| {
             steps.get(raw).and_then(|step| {
                 let think = step.thought.as_ref()?;
@@ -289,6 +280,11 @@ impl TimelineView {
                 })
             })
         });
+        // 隠した手が続いても盤面の見え方は変わらない。
+        // 最後の行を選んだときに履歴の末尾から対局を続けられるようにする。
+        if let Some(last) = session_steps.last_mut() {
+            *last = steps.len().saturating_sub(1);
+        }
         Self {
             entries,
             current,
@@ -297,8 +293,6 @@ impl TimelineView {
             current_move,
             thought,
             session_steps,
-            session_current: raw_current,
-            session_total: steps.len(),
         }
     }
 }

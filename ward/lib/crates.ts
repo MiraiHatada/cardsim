@@ -469,3 +469,8 @@ const NATURE_COLORS: Readonly<Record<Nature, readonly [string, string]>> = {
 function natureColors(nature: Nature): readonly [string, string] {
   return NATURE_COLORS[nature];
 }
+
+/** 使う人だけが組む道具の crate（`crates/<名前>-lab/`）。どの決まりも見ず、公開版にも入らない。 */
+export function isLabCrate(path: string): boolean {
+  return /^crates\/[^/]+-lab\//.test(path);
+}

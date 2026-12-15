@@ -103,7 +103,7 @@ impl Controlled for PlayView {
                 "thinking": screen.thinking,
                 "over": screen.over,
                 "hovered_action": self.hovered_action(),
-                "steps": self.session().map_or(0, cardsim_app::Session::len),
+                "steps": screen.timeline.total,
                 "show_hidden": screen.show_hidden,
                 // 撮影の画素と比べるための、カードの位置と描画の種類。
                 "art": art_state(self.art().read(cx), &screen),

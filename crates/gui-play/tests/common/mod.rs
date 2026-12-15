@@ -6,18 +6,15 @@
 //! テストのカードとデッキの入口。
 //!
 //! 仕組みのテストは自作のカード（`test_cards`）を使う。
-//! 公式のデータを回す統合テストは `require_*` を使う。
-//! `data/` は git に無い。
-//! 無ければ、足りないパスと用意の仕方を出して失敗する。
-//! 飛ばすと、何も確かめずに通ったように見える。
+//! 取得したデータを読む入口は `common/fetched_data.rs` に分けてある。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use cardsim_app::{
-    Annotated, Annotations, CardEntry, Cards, Class, DataDirs, DeckBody, DeckFile, DeckId,
-    DeckVersionId, PlayerRecord, ScreenName, StoredDeck, list_decks, load_deck,
+    Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, DeckId, DeckVersionId,
+    PlayerRecord, ScreenName, StoredDeck, load_deck,
 };
 use cardsim_gui_frame::{RecordNames, ScreenEntry, SettingsStore, Shared, Shell};
 use cardsim_gui_play::{PlayOptions, PlayTabs, PlayView};
@@ -221,9 +218,6 @@ pub(crate) fn stored(decks: impl IntoIterator<Item = DeckFile>) -> Vec<StoredDec
         .collect()
 }
 
-/// 取得したカード一覧の用意の仕方。
-const FETCH: &str = "fetch it with `cargo run -p cardsim-fetch --example fetch-cards -- --images`";
-
 /// リポジトリのルート（`crates/gui` の2つ上）。
 pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -234,41 +228,6 @@ pub(crate) fn root() -> &'static Path {
             .expect("crates/gui is under the repository root")
             .to_path_buf()
     })
-}
-
-/// 利用者のデータディレクトリ。
-/// 開発のリポジトリは `.cargo/config.toml` の `CARDSIM_DATA_ROOT` が `<リポジトリ>/data` を指す。
-pub(crate) fn data_dirs() -> &'static DataDirs {
-    static DIRS: OnceLock<DataDirs> = OnceLock::new();
-    DIRS.get_or_init(|| {
-        DataDirs::from_env(None).unwrap_or_else(|error| {
-            panic!("{error}; run `cargo test` from the repository so that .cargo/config.toml sets CARDSIM_DATA_ROOT")
-        })
-    })
-}
-
-/// 取得したカード一覧 `fetched/cards.json`。無ければ落ちる。
-pub(crate) fn require_cards() -> Cards {
-    let path = data_dirs().cards_json(cardsim_app::DataLang::Ja);
-    assert!(
-        path.is_file(),
-        "{} is missing: {FETCH}; data/ is not tracked by git, so a fresh checkout has none of it",
-        path.display()
-    );
-    let catalog = cardsim_files::load_catalog(&path)
-        .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
-    Cards::from_catalog(catalog, None).unwrap_or_else(|err| panic!("{}: {err}", path.display()))
-}
-
-/// `fixtures/decks/` のすべてのデッキ。無ければ落ちる。
-pub(crate) fn require_decks() -> Vec<(PathBuf, DeckFile)> {
-    let dir = root().join("fixtures/decks");
-    assert!(
-        dir.is_dir(),
-        "{} is missing: the deck files are tracked by git, so check the checkout",
-        dir.display()
-    );
-    list_decks(&dir).unwrap_or_else(|err| panic!("{}: {err}", dir.display()))
 }
 
 /// リポジトリのデッキ `fixtures/decks/<name>.damo`。無ければ落ちる。

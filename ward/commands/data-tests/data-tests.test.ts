@@ -34,18 +34,10 @@ await test("a prefix without a data read is reported", () => {
   );
 });
 
-/** コメントと `#[ignore]` のテストは数えない。 */
-await test("comments and ignored tests do not mark a file", () => {
+/** コメントの中の関数の名前は数えない。 */
+await test("a function name in a comment does not mark a file", () => {
   const violations = found([
-    [
-      "crates/a/tests/plain.rs",
-      "// common::require_catalog()\n" +
-        "#[test]\n" +
-        "fn a_test() {}\n" +
-        '#[ignore = "reads the data"]\n' +
-        "#[test]\n" +
-        "fn a_slow_test() { common::require_catalog(); }\n",
-    ],
+    ["crates/a/tests/plain.rs", "// common::require_catalog()\n#[test]\nfn a_test() {}\n"],
   ]);
   deepStrictEqual(violations, []);
 });
@@ -59,6 +51,13 @@ await test("comments are not data reads", () => {
     violations.some((line) => line.includes("reads no data")),
     violations.join("\n"),
   );
+});
+
+/** 使う人だけが組む `-lab` の crate は見ない。 */
+await test("a lab crate is not checked", () => {
+  const source = "#[test]\nfn a_test() { common::require_catalog(); }\n";
+  deepStrictEqual(found([["crates/a-lab/tests/plain.rs", source]]), []);
+  ok(found([["crates/a/tests/plain.rs", source]]).length > 0);
 });
 
 /** raw 文字列も文字列として見る。 */

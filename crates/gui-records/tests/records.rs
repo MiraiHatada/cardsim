@@ -127,6 +127,24 @@ fn the_toolbar_opens_the_selected_record(cx: &mut gpui_kit::TestAppContext) {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// ツールバーの無効なボタンには `disabled` が付く。
+#[gpui_kit::test]
+fn a_disabled_tool_button_is_marked_in_the_observation(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, _ids) = opened(cx, "tool-disabled");
+    // 記録を選んでいないときは「記録を開く」「ごみ箱へ」「書き出す」が無効。取り込みは有効。
+    assert_eq!(opened.disabled(cx, ids::RECORDS_OPEN), Some(true));
+    assert_eq!(opened.disabled(cx, ids::RECORDS_TRASH), Some(true));
+    assert_eq!(opened.disabled(cx, ids::RECORDS_EXPORT), Some(true));
+    assert_ne!(opened.disabled(cx, ids::RECORDS_IMPORT), Some(true));
+
+    // 記録を選ぶと `disabled` の印が消える。
+    opened.click(cx, ids::row(0));
+    assert_ne!(opened.disabled(cx, ids::RECORDS_OPEN), Some(true));
+    assert_ne!(opened.disabled(cx, ids::RECORDS_TRASH), Some(true));
+    assert_ne!(opened.disabled(cx, ids::RECORDS_EXPORT), Some(true));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 読み直しで行の位置がずれても、選んでいる記録はIDで覚えたまま。
 #[gpui_kit::test]
 fn a_reload_keeps_the_selected_record_even_when_its_row_moves(cx: &mut gpui_kit::TestAppContext) {

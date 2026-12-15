@@ -49,6 +49,8 @@
 //! OpenCV 4.14.0の `estimateAffinePartial2D`（`modules/calib3d/src/ptsetreg.cpp`）のモデル・再投影の閾値・打ち切りの考え方に合わせた。
 //! モデルは2点から解く。
 
+use crate::splitmix::SplitMix64;
+
 /// RANSACの設定。既定はOpenCVの `estimateAffinePartial2D` と同じ。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AffineConfig {
@@ -58,6 +60,8 @@ pub struct AffineConfig {
     pub max_iters: usize,
     /// これだけの確信が得られたら止める。
     pub confidence: f64,
+    /// 乱数の種。どの値でもよい。同じ種と入力からは同じ答えを返す。
+    pub seed: u64,
 }
 
 impl Default for AffineConfig {
@@ -66,47 +70,57 @@ impl Default for AffineConfig {
             reproj_threshold: 4.0,
             max_iters: 2000,
             confidence: 0.995,
+            seed: 0x5eed_5eed_5eed_5eed,
         }
     }
 }
 
+/// RANSACで求めた相似変換とインライア数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AffineEstimate {
+    /// 当てはめた相似変換。
+    pub transform: SimilarityTransform,
+    /// インライアの数。
+    pub inliers: usize,
+}
+
 /// 当てはめた相似変換。`from` の点を `to` の点へ写す。
+///
+/// 係数 `a`・`b` と平行移動 `tx`・`ty` で `x' = a*x - b*y + tx`、`y' = b*x + a*y + ty` を表す。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SimilarityTransform {
-    /// 拡大率。
-    pub scale: f64,
-    /// 回転（度、反時計回りが正）。
-    pub rotation_degrees: f64,
-    /// 平行移動のx。
-    pub tx: f64,
-    /// 平行移動のy。
-    pub ty: f64,
-}
-
-impl SimilarityTransform {
-    /// 点を写す。
-    pub fn apply(&self, point: [f32; 2]) -> [f32; 2] {
-        let radians = self.rotation_degrees.to_radians();
-        let (sin, cos) = radians.sin_cos();
-        let x = f64::from(point[0]);
-        let y = f64::from(point[1]);
-        [
-            (self.scale * (cos * x - sin * y) + self.tx) as f32,
-            (self.scale * (sin * x + cos * y) + self.ty) as f32,
-        ]
-    }
-}
-
-/// `x' = a*x - b*y + tx`, `y' = b*x + a*y + ty` の相似変換。
-#[derive(Clone, Copy, Debug)]
-struct Similarity {
     a: f64,
     b: f64,
     tx: f64,
     ty: f64,
 }
 
-impl Similarity {
+impl SimilarityTransform {
+    /// `warp_affine` が受ける2行3列の並び（`[a, -b, tx, b, a, ty]`）。入力から出力への写像。
+    pub fn matrix(&self) -> [f64; 6] {
+        [self.a, -self.b, self.tx, self.b, self.a, self.ty]
+    }
+
+    /// 拡大・縮小の倍率。
+    pub fn scale(&self) -> f64 {
+        self.a.hypot(self.b)
+    }
+
+    /// 回転角（度）。y軸が上向きの座標系では反時計回りが正。
+    pub fn rotation_degrees(&self) -> f64 {
+        self.b.atan2(self.a).to_degrees()
+    }
+
+    /// 点を写す。
+    pub fn apply(&self, point: [f32; 2]) -> [f32; 2] {
+        let x = f64::from(point[0]);
+        let y = f64::from(point[1]);
+        [
+            (self.a * x - self.b * y + self.tx) as f32,
+            (self.b * x + self.a * y + self.ty) as f32,
+        ]
+    }
+
     /// 2組の対応から解く。2点が同じ位置なら `None`。
     fn from_two(from: [[f32; 2]; 2], to: [[f32; 2]; 2]) -> Option<Self> {
         let x1 = f64::from(from[0][0]);
@@ -141,35 +155,48 @@ impl Similarity {
         dx * dx + dy * dy
     }
 
-    fn to_transform(&self) -> SimilarityTransform {
-        SimilarityTransform {
-            scale: self.a.hypot(self.b),
-            rotation_degrees: self.b.atan2(self.a).to_degrees(),
-            tx: self.tx,
-            ty: self.ty,
-        }
+    /// 倍率が0でないか。倍率0ではすべての点が同じ位置に写るため逆変換できない。
+    fn has_scale(&self) -> bool {
+        self.a != 0.0 || self.b != 0.0
     }
 }
 
 /// 対応点から相似変換をRANSACで当てはめ、変換とインライアの数を返す。
 ///
-/// 点が2組未満、または2つの長さが違えば `None`。
+/// 対応点が2組未満、入力と出力の点数が異なる、または有限でない座標を含む場合は `None`。
+/// `reproj_threshold` は有限かつ0以上、`confidence` は0より大きく1未満でなければならない。
+/// 設定が無効な場合、モデルが見つからない場合、選んだモデルの倍率が0の場合も `None`。
 /// 閾値は `config.reproj_threshold` で、誤差がその2乗以下ならインライア（OpenCVの `findInliers` と同じ）。
 pub fn estimate_affine_partial(
     from: &[[f32; 2]],
     to: &[[f32; 2]],
     config: AffineConfig,
-) -> Option<(SimilarityTransform, usize)> {
+) -> Option<AffineEstimate> {
     let count = from.len();
-    if count < 2 || count != to.len() {
+    if count < 2
+        || count != to.len()
+        || !from
+            .iter()
+            .chain(to)
+            .all(|point| point.iter().all(|value| value.is_finite()))
+        || !config.reproj_threshold.is_finite()
+        || config.reproj_threshold < 0.0
+        || !(config.confidence > 0.0 && config.confidence < 1.0)
+    {
         return None;
     }
     if count == 2 {
-        let model = Similarity::from_two([from[0], from[1]], [to[0], to[1]])?;
-        return Some((model.to_transform(), 2));
+        let model = SimilarityTransform::from_two([from[0], from[1]], [to[0], to[1]])?;
+        if !model.has_scale() {
+            return None;
+        }
+        return Some(AffineEstimate {
+            transform: model,
+            inliers: 2,
+        });
     }
     let threshold = config.reproj_threshold * config.reproj_threshold;
-    let mut rng = SplitMix64::new(0x5eed_5eed_5eed_5eed);
+    let mut rng = SplitMix64::new(config.seed);
     let mut best_count = 0usize;
     let mut best_model = None;
     let mut iterations = config.max_iters.max(1);
@@ -183,7 +210,7 @@ pub fn estimate_affine_partial(
             }
         };
         if let Some(model) =
-            Similarity::from_two([from[first], from[second]], [to[first], to[second]])
+            SimilarityTransform::from_two([from[first], from[second]], [to[first], to[second]])
         {
             let inliers = count_inliers(&model, from, to, threshold, best_count);
             // 2点以上で、これまでの最良より多いモデルを覚える。
@@ -202,12 +229,19 @@ pub fn estimate_affine_partial(
         }
         iteration += 1;
     }
-    best_model.map(|model| (model.to_transform(), best_count))
+    let model = best_model?;
+    if !model.has_scale() {
+        return None;
+    }
+    Some(AffineEstimate {
+        transform: model,
+        inliers: best_count,
+    })
 }
 
 /// モデルのインライアの数を数える。`best` を超えられないと分かった時点で止める。
 fn count_inliers(
-    model: &Similarity,
+    model: &SimilarityTransform,
     from: &[[f32; 2]],
     to: &[[f32; 2]],
     threshold: f64,
@@ -226,28 +260,6 @@ fn count_inliers(
         }
     }
     count
-}
-
-/// 対応点から相似変換をRANSACで当てはめ、インライアの数だけを返す。
-pub fn affine_partial_inliers(from: &[[f32; 2]], to: &[[f32; 2]], config: AffineConfig) -> usize {
-    estimate_affine_partial(from, to, config).map_or(0, |(_, inliers)| inliers)
-}
-
-/// 固定の種の乱数（SplitMix64）。結果を決定的にするためだけに使う。
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
 }
 
 #[cfg(test)]
@@ -287,8 +299,8 @@ mod tests {
         for i in 0..8 {
             to[i * 3] = [to[i * 3][0] + 80.0, to[i * 3][1] - 65.0];
         }
-        let inliers = affine_partial_inliers(&from, &to, AffineConfig::default());
-        assert_eq!(inliers, 32);
+        let found = estimate_affine_partial(&from, &to, AffineConfig::default()).expect("a model");
+        assert_eq!(found.inliers, 32);
     }
 
     #[test]
@@ -296,16 +308,17 @@ mod tests {
         let from = points(40);
         let mut to = points(40);
         to.reverse();
-        let inliers = affine_partial_inliers(&from, &to, AffineConfig::default());
+        let inliers = estimate_affine_partial(&from, &to, AffineConfig::default())
+            .map_or(0, |found| found.inliers);
         assert!(inliers < 20, "{inliers}");
     }
 
     #[test]
     fn fewer_than_two_points_have_no_model() {
-        assert_eq!(affine_partial_inliers(&[], &[], AffineConfig::default()), 0);
-        assert_eq!(
-            affine_partial_inliers(&[[1.0, 2.0]], &[[3.0, 4.0]], AffineConfig::default()),
-            0
+        assert!(estimate_affine_partial(&[], &[], AffineConfig::default()).is_none());
+        assert!(
+            estimate_affine_partial(&[[1.0, 2.0]], &[[3.0, 4.0]], AffineConfig::default())
+                .is_none()
         );
     }
 
@@ -318,8 +331,8 @@ mod tests {
         }
         let config = AffineConfig::default();
         assert_eq!(
-            affine_partial_inliers(&from, &to, config),
-            affine_partial_inliers(&from, &to, config)
+            estimate_affine_partial(&from, &to, config),
+            estimate_affine_partial(&from, &to, config)
         );
     }
 }

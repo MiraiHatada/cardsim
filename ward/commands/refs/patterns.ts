@@ -5,6 +5,7 @@
 // `\b` は `WORD_START`・`WORD_END` の見回し（Rust の `\w` と同じ文字の集合）で書く。
 // ASCIIの語の境界が要る所（公開版で使わない語）は `ASCII_BOUNDARY_START`・`ASCII_BOUNDARY_END` を使う。
 // JavaScript の `u` フラグの `\b` はASCIIの境界でもあるが、ここでは読み手に分かるよう見回しで書く。
+import { isLabCrate } from "../../lib/crates.ts";
 import { DEVELOPMENT_MARK } from "../../lib/devrepo.ts";
 import { trimStartWhitespace } from "../../lib/ja-style-read.ts";
 import type { Words } from "./words-read.ts";
@@ -360,11 +361,6 @@ export function codeFiles(listed: readonly string[]): readonly string[] {
     (path) =>
       places.some((place) => path.startsWith(place)) && !isLabCrate(path) && isCodeFile(path),
   );
-}
-
-/** 使う人だけが組む道具の crate（`crates/<名前>-lab/`）。どの決まりも見ず、公開版にも入らない。 */
-export function isLabCrate(path: string): boolean {
-  return /^crates\/[^/]+-lab\//.test(path);
 }
 
 /** 一覧のうち、正規の文書。正規の文書のディレクトリの下の `.md`（下のディレクトリも含む）と、言語仕様の文書。 */

@@ -1,5 +1,4 @@
 // Rust の字句と構文（識別子・関数の本体・波括弧・UTF-16の位置）。
-import { trimWhitespace } from "../../lib/ja-style-read.ts";
 import { describeError } from "../../lib/json.ts";
 import { type Lexeme, lex, partitionPoint } from "../../lib/rust-lex.ts";
 
@@ -27,8 +26,6 @@ function identifierPattern(name: string, flags: string): RegExp {
 /** `fn` と、その直後の名前。 */
 const FN_DECLARATION =
   /(?<![\p{Alphabetic}\p{N}_])fn(?![\p{Alphabetic}\p{N}_])\s+(?<name>[\p{Alphabetic}\p{N}_]+)/gu;
-/** 行の中で `fn` を探す。 */
-const FN_TOKEN = /(?<![\p{Alphabetic}\p{N}_])fn(?![\p{Alphabetic}\p{N}_])/u;
 /** 波括弧。 */
 const BRACES = /[{}]/gu;
 
@@ -218,43 +215,6 @@ function blankRanges(source: string, ranges: readonly (readonly [number, number]
     at = end;
   }
   return out + source.slice(at);
-}
-
-/** `#[ignore]` の付いたテストの本体の範囲（UTF-16の添え字）。 */
-export function ignoredRanges(code: string): readonly (readonly [number, number])[] {
-  const starts = lineStartsUtf16(code);
-  const ranges: [number, number][] = [];
-  let pending = false;
-  for (let line = 0; line < starts.length; line += 1) {
-    const start = starts[line] ?? 0;
-    const end = starts[line + 1] ?? code.length;
-    const text = code.slice(start, end);
-    const trimmed = trimWhitespace(text);
-    if (trimmed.startsWith("#[")) {
-      if (trimmed.includes("ignore")) {
-        pending = true;
-      }
-      continue;
-    }
-    if (!pending) {
-      continue;
-    }
-    const found = FN_TOKEN.exec(text);
-    if (found === null) {
-      continue;
-    }
-    const open = code.indexOf("{", start + found.index + found[0].length);
-    if (open < 0) {
-      continue;
-    }
-    const close = matchingBrace(code, open);
-    if (close === undefined) {
-      continue;
-    }
-    ranges.push([start + found.index, close + 1]);
-    pending = false;
-  }
-  return ranges;
 }
 
 /** 行の先頭の位置（UTF-16の添え字）。 */

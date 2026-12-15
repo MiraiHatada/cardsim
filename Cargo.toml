@@ -63,6 +63,7 @@ cardsim-data.opt-level = 2
 cardsim-fetch.opt-level = 2
 cardsim-files.opt-level = 2
 cardsim-vision.opt-level = 2
+cardsim-cv.opt-level = 2
 
 [workspace.lints.rust]
 unsafe_code = "deny"

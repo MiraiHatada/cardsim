@@ -799,6 +799,56 @@ fn a_failed_name_save_keeps_the_focus_and_the_text(cx: &mut gpui_kit::TestAppCon
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// 詳細の「種類」メニューは、ツリーに出る呼び名で項目を選べる。
+///
+/// 項目のIDは文字列ではなく整数。
+#[cfg(feature = "control")]
+#[gpui_kit::test]
+fn the_kind_menu_item_is_chosen_by_the_address_the_tree_shows(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, _records, _db) = opened(cx, "kind-address");
+    opened.click(cx, ids::row(0));
+    assert_eq!(
+        screen(&opened, cx).detail.expect("a detail").kind,
+        MatchKind::Unknown
+    );
+
+    opened.click(cx, ids::RECORDS_KIND);
+    assert!(opened.exists(cx, cardsim_gui_parts::id("popup-menu")));
+
+    // `tree` と同じ方法で観測した項目の呼び名を得る。
+    let address = cx
+        .update_window(opened.handle, |_, window, _| {
+            let snapshots = gpui_kit::base::test_support::snapshots(window);
+            let addresses = cardsim_gui_frame::control::observed_addresses(window);
+            let index = snapshots
+                .iter()
+                .position(|snapshot| {
+                    snapshot.role() == Some(gpui_kit::Role::MenuItem)
+                        && snapshot.label() == Some("ランクマッチ")
+                })
+                .expect("the kind item is observed");
+            addresses[index].clone()
+        })
+        .expect("the window is open");
+
+    cx.update_window(opened.handle, |_, window, cx| {
+        cardsim_gui_frame::control::click(window, &address, cx)
+            .expect("the item is found by its address");
+    })
+    .expect("the window is open");
+    opened.render(cx);
+    assert_eq!(
+        screen(&opened, cx).detail.expect("a detail").kind,
+        MatchKind::Ranked,
+        "the chosen item is written"
+    );
+    assert!(
+        !opened.exists(cx, cardsim_gui_parts::id("popup-menu")),
+        "choosing closes the menu"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 保存に失敗すると、帯に理由が出て、種類は元の値に戻り、メモの文字は残る。
 #[gpui_kit::test]
 fn a_failed_save_reports_the_reason_and_keeps_the_text(cx: &mut gpui_kit::TestAppContext) {

@@ -79,7 +79,11 @@ enum Request {
     },
     #[command(about = "Click an element, e.g. play-next or play-step-12")]
     Click {
-        #[arg(value_name = "ID", allow_hyphen_values = true, help = "ElementId")]
+        #[arg(
+            value_name = "ID",
+            allow_hyphen_values = true,
+            help = "Address shown by tree"
+        )]
         id: String,
     },
     #[command(name = "click-at", about = "Click at a position")]
@@ -92,7 +96,11 @@ enum Request {
     },
     #[command(about = "Move the mouse to the center of an observed element without pressing")]
     Hover {
-        #[arg(value_name = "ID", allow_hyphen_values = true, help = "ElementId")]
+        #[arg(
+            value_name = "ID",
+            allow_hyphen_values = true,
+            help = "Address shown by tree"
+        )]
         id: String,
     },
     #[command(
@@ -111,13 +119,13 @@ enum Request {
         #[arg(
             value_name = "FROM",
             allow_hyphen_values = true,
-            help = "ElementId to drag"
+            help = "Address of the element to drag"
         )]
         from: String,
         #[arg(
             value_name = "TO",
             allow_hyphen_values = true,
-            help = "ElementId to drop onto"
+            help = "Address of the element to drop onto"
         )]
         to: String,
         #[arg(value_name = "STEPS", help = "Number of moves on the way")]
@@ -155,7 +163,7 @@ enum Request {
         #[arg(
             value_name = "ID",
             allow_hyphen_values = true,
-            help = "ElementId of the input"
+            help = "Address of the input, shown by tree"
         )]
         id: String,
         #[command(subcommand)]

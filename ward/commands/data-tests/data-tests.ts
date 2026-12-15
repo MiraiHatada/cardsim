@@ -16,12 +16,13 @@
 // 共通の関数を増やしたら一覧にも足す。
 // 足し忘れは、その関数の本体がデータを読むことで落ちる。
 //
-// 見るのは `crates/` の下だけ。製品の crate のテストは、本物のデータを読むなら接頭辞を付け、読まないならパスを書かない。
+// 見るのは `crates/` の下だけ。製品の crate のテストは、本物のデータを読むなら接頭辞を付け、読まないならパスを書かない。`-lab` の crate は見ない。
 //
-// `#[ignore]` の付いたテストは、データの無い環境でも走らないので数えない。
+// `#[ignore]` の付いたテストも数える。走らなくても、公開版にデータを読むコードが残る。
 //
 // 位置はこのファイル全体でUTF-16の添え字（JavaScript の文字列の添え字）で数える。
 // 字句（`ward/lib/rust-lex.ts`）はコードポイントの添え字を持つので、読んだ直後の `asUtf16` で直し、行は行の先頭の位置（`lineStartsUtf16`）から二分探索で引く。
+import { isLabCrate } from "../../lib/crates.ts";
 import { describeError } from "../../lib/json.ts";
 
 import { firstTestSection, functionViolations, packageConstants } from "./constants.ts";
@@ -98,7 +99,8 @@ export function writeReport(violations: readonly Violation[]): {
 }
 
 /** ファイルの一覧について検査する。 */
-export function check(sources: readonly SourceFile[]): readonly Violation[] {
+export function check(listed: readonly SourceFile[]): readonly Violation[] {
+  const sources = listed.filter(({ path }) => !isLabCrate(path));
   const paths = sources.map(({ path }) => path);
   const { dirs, flat } = targets(paths);
   const violations: Violation[] = [];
@@ -113,7 +115,7 @@ export function check(sources: readonly SourceFile[]): readonly Violation[] {
         const name = testTarget(packageName, rest, dirs, flat);
         if (name !== undefined) {
           const key = `${packageName}:${name}`;
-          const scan = scanSource(path, source, 0, true, constantsHere);
+          const scan = scanSource(path, source, 0, constantsHere);
           const target = testTargets.get(key);
           if (target === undefined) {
             testTargets.set(key, { name, path, scan });
@@ -136,13 +138,7 @@ export function check(sources: readonly SourceFile[]): readonly Violation[] {
     if (testSection === undefined) {
       continue;
     }
-    const scan = scanSource(
-      path,
-      source,
-      testSection,
-      true,
-      constants.get(sourceRelative[0]) ?? [],
-    );
+    const scan = scanSource(path, source, testSection, constants.get(sourceRelative[0]) ?? []);
     if (scan.user) {
       violations.push({
         path,

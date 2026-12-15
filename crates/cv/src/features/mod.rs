@@ -75,7 +75,11 @@
 //!
 //! ガウスの尺度空間 → DoG → 極値の検出と補間 → 主方向 → 128次元の記述子。
 
-use crate::imgproc::{GrayImage, Plane, Simd};
+mod plane;
+
+use crate::simd::Simd;
+use crate::{Channels, Image8};
+use plane::Plane;
 
 /// 記述子の次元（SIFTは128）。
 pub const DESCRIPTOR_DIM: usize = 128;
@@ -199,34 +203,146 @@ pub enum Stage {
     Descriptor,
 }
 
-/// 1枚の灰色の画像からSIFTの特徴を取る。
-pub fn extract(image: GrayImage<'_>, config: Config) -> Features {
+/// 8ビットのグレースケール画像からSIFTの特徴を抽出する。
+///
+/// 1チャンネルでない画像、無効な設定、寸法や設定に応じた確保サイズが上限を超える入力は `None`。
+/// `octave_layers` は1以上、`sigma` は有限かつ正、`contrast_threshold` と `edge_threshold` は有限でなければならない。
+pub fn extract(image: Image8<'_>, config: Config) -> Option<Features> {
     extract_with_stages(image, config, |_| {})
 }
 
-/// 1枚の灰色の画像からSIFTの特徴を取り、各段の始まりで `on_stage` を呼ぶ。
+/// [`extract`] と同じ抽出を行い、各処理段階の開始時に `on_stage` を呼ぶ。
 ///
-/// 段の時間を測る側は、通知と通知の間の経過を段へ足す。
+/// 通知から次の通知までの経過時間は、先に通知した段階の処理時間に含める。`None` を返すときは通知しない。
 pub fn extract_with_stages(
-    image: GrayImage<'_>,
+    image: Image8<'_>,
     config: Config,
     on_stage: impl FnMut(Stage),
-) -> Features {
+) -> Option<Features> {
     extract_pipeline(image, config, on_stage, Simd::available())
+}
+
+/// ぼかしの核のバイト数が上限に収まるか。
+fn gaussian_kernel_fits(sigma: f32) -> bool {
+    if !sigma.is_finite() {
+        return false;
+    }
+    let scaled = sigma * 8.0 + 1.0;
+    if !scaled.is_finite() {
+        return false;
+    }
+    let size = ((scaled.round() as usize).max(1)) | 1;
+    crate::checked_allocation::<f32>(size).is_some()
+}
+
+/// 画像と設定がSIFTの前提を満たし、寸法と設定から決まる大きさが上限に収まるか。
+fn shape_and_config_are_valid(image: Image8<'_>, config: Config) -> bool {
+    if image.channels() != Channels::One {
+        return false;
+    }
+    if config.octave_layers == 0
+        || !config.sigma.is_finite()
+        || config.sigma <= 0.0
+        || !config.contrast_threshold.is_finite()
+        || !config.edge_threshold.is_finite()
+    {
+        return false;
+    }
+    let Some(pixels) = image.width().checked_mul(image.height()) else {
+        return false;
+    };
+    if crate::checked_allocation::<f32>(pixels).is_none() {
+        return false;
+    }
+    let Some(double_width) = image.width().checked_mul(2) else {
+        return false;
+    };
+    let Some(double_height) = image.height().checked_mul(2) else {
+        return false;
+    };
+    let Some(double_pixels) = double_width.checked_mul(double_height) else {
+        return false;
+    };
+    if crate::checked_allocation::<f32>(double_pixels).is_none() {
+        return false;
+    }
+    let difference = (config.sigma * config.sigma - INIT_SIGMA * INIT_SIGMA * 4.0).max(0.01);
+    if !gaussian_kernel_fits(difference.sqrt()) {
+        return false;
+    }
+    let Some(layers) = config.octave_layers.checked_add(3) else {
+        return false;
+    };
+    if crate::checked_allocation::<f32>(layers).is_none()
+        || crate::checked_allocation::<Plane>(layers).is_none()
+    {
+        return false;
+    }
+    let k = 2.0f32.powf(1.0 / config.octave_layers as f32);
+    let last = layers - 1;
+    let previous = k.powf(last as f32 - 1.0) * config.sigma;
+    let total = previous * k;
+    let sigma = (total * total - previous * previous).sqrt();
+    if !gaussian_kernel_fits(sigma) {
+        return false;
+    }
+    let shortest = double_width.min(double_height);
+    if shortest >= 16 {
+        let octaves = (shortest as f32).log2().round_ties_even() as i64 - 2 + 1;
+        let octaves = usize::try_from(octaves).unwrap_or(0);
+        if crate::checked_allocation::<Vec<Plane>>(octaves).is_none() {
+            return false;
+        }
+        let Some(pyramid_planes) = octaves.checked_mul(layers) else {
+            return false;
+        };
+        let Some(pyramid_pixels) = pyramid_planes.checked_mul(double_pixels) else {
+            return false;
+        };
+        if crate::checked_allocation::<f32>(pyramid_pixels).is_none() {
+            return false;
+        }
+        let Some(dog_layers) = config.octave_layers.checked_add(2) else {
+            return false;
+        };
+        let Some(dog_planes) = octaves.checked_mul(dog_layers) else {
+            return false;
+        };
+        let Some(dog_pixels) = dog_planes.checked_mul(double_pixels) else {
+            return false;
+        };
+        if crate::checked_allocation::<f32>(dog_pixels).is_none() {
+            return false;
+        }
+        let Some(total_planes) = pyramid_planes.checked_add(dog_planes) else {
+            return false;
+        };
+        let Some(total_pixels) = total_planes.checked_mul(double_pixels) else {
+            return false;
+        };
+        if crate::checked_allocation::<f32>(total_pixels).is_none() {
+            return false;
+        }
+    }
+    true
 }
 
 /// ぼかしと極値の探索の経路を選んで特徴を取る。
 fn extract_pipeline(
-    image: GrayImage<'_>,
+    image: Image8<'_>,
     config: Config,
     mut on_stage: impl FnMut(Stage),
     path: Simd,
-) -> Features {
-    if config.octave_layers == 0 || config.sigma <= 0.0 {
-        return Features::default();
+) -> Option<Features> {
+    if !shape_and_config_are_valid(image, config) {
+        return None;
     }
     on_stage(Stage::Upscale);
-    let plane = image.to_plane();
+    let plane = Plane {
+        width: image.width(),
+        height: image.height(),
+        data: image.data().iter().map(|&value| f32::from(value)).collect(),
+    };
     let doubled = plane.double_bilinear();
     on_stage(Stage::InitialBlur);
     // 2倍に広げた画像は2 * INIT_SIGMAのぼかしを持つとみなす。
@@ -234,13 +350,13 @@ fn extract_pipeline(
     let base = doubled.gaussian_blur_path(difference.sqrt(), path);
     let shortest = base.width.min(base.height);
     if shortest < 16 {
-        return Features::default();
+        return Some(Features::default());
     }
     // OpenCVの `nOctaves = cvRound(log2(min(base)) - 2) - firstOctave`（firstOctaveは -1）。
     let octaves = (shortest as f32).log2().round_ties_even() as i64 - 2 + 1;
     let octaves = usize::try_from(octaves).unwrap_or(0);
     if octaves == 0 {
-        return Features::default();
+        return Some(Features::default());
     }
     on_stage(Stage::GaussianPyramid);
     let pyramid = build_gaussian_pyramid(&base, octaves, &config, path);
@@ -289,7 +405,7 @@ fn extract_pipeline(
         );
         features.descriptors.extend_from_slice(&descriptor);
     }
-    features
+    Some(features)
 }
 
 /// ガウスの尺度空間（OpenCVの `buildGaussianPyramid`）。
@@ -1063,14 +1179,14 @@ mod tests {
     use super::*;
 
     /// 白黒の市松。
-    fn checkerboard_image(width: usize, height: usize, cell: usize) -> Vec<f32> {
+    fn checkerboard_image(width: usize, height: usize, cell: usize) -> Vec<u8> {
         (0..width * height)
             .map(|index| {
                 let (col, row) = (index % width, index / width);
                 if (col / cell + row / cell).is_multiple_of(2) {
-                    220.0
+                    220
                 } else {
-                    30.0
+                    30
                 }
             })
             .collect()
@@ -1078,15 +1194,19 @@ mod tests {
 
     #[test]
     fn a_flat_image_has_no_features() {
-        let data = vec![128.0f32; 64 * 64];
-        let image = GrayImage::new_f32(&data, 64, 64).expect("a 64x64 image");
-        assert!(extract(image, Config::default()).is_empty());
+        let data = vec![128u8; 64 * 64];
+        let image = Image8::gray(&data, 64, 64).expect("a 64x64 image");
+        assert!(
+            extract(image, Config::default())
+                .expect("the config is valid")
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_checkerboard_has_features_at_every_cell_center() {
         let data = checkerboard_image(80, 80, 8);
-        let image = GrayImage::new_f32(&data, 80, 80).expect("an 80x80 image");
+        let image = Image8::gray(&data, 80, 80).expect("an 80x80 image");
         // 上限を置かない。升目の応答はほぼ同じ値に揃い、上限で切ると浮動小数点の端数で残る升目が変わる。
         let features = extract(
             image,
@@ -1094,7 +1214,8 @@ mod tests {
                 features: 0,
                 ..Config::default()
             },
-        );
+        )
+        .expect("the config is valid");
         // 期待はOpenCV 5.1.0の同じ設定の出力：258点。
         // 64か所の升目の中心（8の倍数＋3.75）すべてに出て、中心の外は左上の隅の (4.63, 4.63) の2点だけ。
         assert!(features.keypoints.iter().all(|k| k.size > 0.0));
@@ -1121,13 +1242,13 @@ mod tests {
     }
     #[test]
     fn the_feature_limit_keeps_every_feature_tied_with_the_last_kept() {
-        let mut data = vec![200.0f32; 80 * 80];
+        let mut data = vec![200u8; 80 * 80];
         for row in 26..53 {
             for col in 26..53 {
-                data[row * 80 + col] = 20.0;
+                data[row * 80 + col] = 20;
             }
         }
-        let image = GrayImage::new_f32(&data, 80, 80).expect("an 80x80 image");
+        let image = Image8::gray(&data, 80, 80).expect("an 80x80 image");
         // 中心の1点は主方向ごとに5つの特徴になり、応答は同じ。期待はOpenCV 5.1.0：上限1でも5つ残す。
         let features = extract(
             image,
@@ -1135,25 +1256,27 @@ mod tests {
                 features: 1,
                 ..Config::default()
             },
-        );
+        )
+        .expect("the config is valid");
         assert_eq!(features.len(), 5);
     }
     #[test]
     fn a_dark_square_has_features_only_at_its_center() {
-        let mut data = vec![200.0f32; 80 * 80];
+        let mut data = vec![200u8; 80 * 80];
         for row in 26..53 {
             for col in 26..53 {
-                data[row * 80 + col] = 20.0;
+                data[row * 80 + col] = 20;
             }
         }
-        let image = GrayImage::new_f32(&data, 80, 80).expect("an 80x80 image");
+        let image = Image8::gray(&data, 80, 80).expect("an 80x80 image");
         let features = extract(
             image,
             Config {
                 features: 200,
                 ..Config::default()
             },
-        );
+        )
+        .expect("the config is valid");
         // 期待はOpenCV 5.1.0の同じ設定の出力：(39.25, 39.25) に5点（主方向だけが違う）。
         assert_eq!(features.len(), 5);
         assert!(
@@ -1168,8 +1291,8 @@ mod tests {
     #[test]
     fn descriptors_are_normalized_to_the_opencv_integer_range() {
         let data = checkerboard_image(80, 80, 8);
-        let image = GrayImage::new_f32(&data, 80, 80).expect("an 80x80 image");
-        let features = extract(image, Config::default());
+        let image = Image8::gray(&data, 80, 80).expect("an 80x80 image");
+        let features = extract(image, Config::default()).expect("the config is valid");
         assert_eq!(features.descriptors.len(), features.len() * DESCRIPTOR_DIM);
         assert!(
             features
@@ -1182,18 +1305,19 @@ mod tests {
     #[test]
     fn the_simd_and_scalar_paths_give_the_same_features() {
         let data = checkerboard_image(97, 83, 7);
-        let image = GrayImage::new_f32(&data, 97, 83).expect("the size matches");
+        let image = Image8::gray(&data, 97, 83).expect("the size matches");
         let config = Config {
             features: 300,
             ..Config::default()
         };
-        let slow = extract_pipeline(image, config, |_| {}, Simd::None);
+        let slow =
+            extract_pipeline(image, config, |_| {}, Simd::None).expect("the config is valid");
         assert!(!slow.is_empty());
         for path in [Simd::Sse2, Simd::Avx2] {
             if !path.supported() {
                 continue;
             }
-            let fast = extract_pipeline(image, config, |_| {}, path);
+            let fast = extract_pipeline(image, config, |_| {}, path).expect("the config is valid");
             assert_eq!(fast.keypoints, slow.keypoints, "{path:?}");
             assert_eq!(fast.descriptors, slow.descriptors, "{path:?}");
         }

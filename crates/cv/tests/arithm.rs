@@ -1,7 +1,7 @@
 //! `absdiff` と `inRange` の、手で数えられる値。
 
 use cardsim_cv::core::{absdiff, in_range};
-use cardsim_cv::imgproc::{Channels, Image8};
+use cardsim_cv::{Channels, Image8};
 
 #[test]
 fn absdiff_takes_the_size_of_the_difference() {
@@ -38,6 +38,14 @@ fn a_different_shape_or_a_one_channel_image_is_refused() {
         absdiff(
             Image8::new(&four, 2, 2, Channels::One).expect("the size matches"),
             Image8::new(&six, 3, 2, Channels::One).expect("the size matches"),
+        )
+        .is_none()
+    );
+    let six_three = [0u8; 12];
+    assert!(
+        absdiff(
+            Image8::new(&four, 2, 2, Channels::One).expect("the size matches"),
+            Image8::new(&six_three, 2, 2, Channels::Three).expect("the size matches"),
         )
         .is_none()
     );

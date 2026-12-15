@@ -8,7 +8,6 @@ import {
   codeOnly,
   findIdentifier,
   hasIdentifier,
-  ignoredRanges,
   lexSource,
   lineAt,
   lineStartsUtf16,
@@ -100,20 +99,18 @@ export class DataScan {
   }
 }
 
-/** `start` から後ろを走査する。`skipIgnored` なら `#[ignore]` のテストを除く。 */
+/** `start` から後ろを走査する。 */
 export function scanSource(
   file: string,
   source: string,
   start: number,
-  skipIgnored: boolean,
   constants: readonly DataConstant[],
 ): DataScan {
   const lexemes = asUtf16(lexSource(file, source), source);
   const measured = measuredSource(source, lexemes);
   const code = codeOnly(source, lexemes);
   const starts = lineStartsUtf16(code);
-  const ignored = skipIgnored ? ignoredRanges(code) : [];
-  const scan = scanRange(measured, lexemes, start, code.length, ignored);
+  const scan = scanRange(measured, lexemes, start, code.length);
   // ほかのファイルの定数を使うテストも、データを読む。
   for (const constant of constants) {
     const at = findIdentifier(code, start, code.length, constant.name);
@@ -130,11 +127,10 @@ export function scanRange(
   lexemes: readonly Lexeme[],
   start: number,
   end: number,
-  ignored: readonly (readonly [number, number])[],
 ): DataScan {
   const starts = lineStartsUtf16(measured);
-  const scan = scanLexemes(lexemes, start, end, ignored);
-  const split = splitPath(measured, starts, start, end, ignored);
+  const scan = scanLexemes(lexemes, start, end);
+  const split = splitPath(measured, starts, start, end);
   if (split !== undefined) {
     if (split.user) {
       scan.markUser(split.line);
@@ -142,14 +138,9 @@ export function scanRange(
       scan.mark(split.fetched, split.line);
     }
   }
-  scanDataDirsPlaces(measured, starts, start, end, ignored, scan);
-  scanRealDataDirs(measured, starts, start, end, ignored, scan);
+  scanDataDirsPlaces(measured, starts, start, end, scan);
+  scanRealDataDirs(measured, starts, start, end, scan);
   return scan;
-}
-
-/** 位置 `at` が `#[ignore]` のテストの中か。 */
-function isIgnored(ignored: readonly (readonly [number, number])[], at: number): boolean {
-  return ignored.some(([first, last]) => at >= first && at < last);
 }
 
 /** 引いた場所の名前で、取得・開発の素材・本物の `user/` のどれを読むかに印を付ける。 */
@@ -172,15 +163,11 @@ function scanDataDirsPlaces(
   starts: readonly number[],
   start: number,
   end: number,
-  ignored: readonly (readonly [number, number])[],
   scan: DataScan,
 ): void {
   const text = measured.slice(start, end);
   for (const found of text.matchAll(DATA_DIRS_CALLS)) {
     const at = start + found.index;
-    if (isIgnored(ignored, at)) {
-      continue;
-    }
     const method = found.groups?.["method"];
     if (method !== undefined) {
       markPlace(scan, method, lineAt(starts, at));
@@ -213,7 +200,6 @@ function scanRealDataDirs(
   starts: readonly number[],
   start: number,
   end: number,
-  ignored: readonly (readonly [number, number])[],
   scan: DataScan,
 ): void {
   const text = measured.slice(start, end);
@@ -224,9 +210,7 @@ function scanRealDataDirs(
         continue;
       }
       const at = start + found.index + call.index;
-      if (!isIgnored(ignored, at)) {
-        markPlace(scan, method, lineAt(starts, at));
-      }
+      markPlace(scan, method, lineAt(starts, at));
     }
   }
   for (const found of text.matchAll(REAL_DATA_DIRS_BINDING)) {
@@ -245,9 +229,7 @@ function scanRealDataDirs(
         continue;
       }
       const at = start + after + call.index;
-      if (!isIgnored(ignored, at)) {
-        markPlace(scan, method, lineAt(starts, at));
-      }
+      markPlace(scan, method, lineAt(starts, at));
     }
   }
 }
@@ -265,18 +247,10 @@ export function splitPath(
   starts: readonly number[],
   start: number,
   end: number,
-  ignored: readonly (readonly [number, number])[],
 ): { readonly fetched: boolean; readonly user: boolean; readonly line: number } | undefined {
   const text = measured.slice(start, end);
-  let at: number | undefined;
-  for (const found of text.matchAll(SPLIT_DATA)) {
-    const position = start + found.index;
-    if (!isIgnored(ignored, position)) {
-      at = position;
-      break;
-    }
-  }
-  if (at === undefined) {
+  const at = text.search(SPLIT_DATA);
+  if (at < 0) {
     return undefined;
   }
   const fetched = SPLIT_FETCHED.test(text);
@@ -284,27 +258,19 @@ export function splitPath(
   if (!fetched && !captured) {
     return undefined;
   }
-  return { fetched, user: SPLIT_USER.test(text), line: lineAt(starts, at) };
+  return { fetched, user: SPLIT_USER.test(text), line: lineAt(starts, start + at) };
 }
 
-const SPLIT_DATA = /(?:Path::new|PathBuf::from|\.join|\.push)\s*\(\s*"data"\s*\)/gu;
+const SPLIT_DATA = /(?:Path::new|PathBuf::from|\.join|\.push)\s*\(\s*"data"\s*\)/u;
 const SPLIT_FETCHED = /(?:Path::new|PathBuf::from|\.join|\.push)\s*\(\s*"fetched(?:\/|")/u;
 const SPLIT_CAPTURED = /(?:Path::new|PathBuf::from|\.join|\.push)\s*\(\s*"(?:user|dev)(?:\/|")/u;
 const SPLIT_USER = /(?:Path::new|PathBuf::from|\.join|\.push)\s*\(\s*"user(?:\/|")/u;
 
 /** 字句の範囲を走査する。 */
-export function scanLexemes(
-  lexemes: readonly Lexeme[],
-  start: number,
-  end: number,
-  ignored: readonly (readonly [number, number])[],
-): DataScan {
+export function scanLexemes(lexemes: readonly Lexeme[], start: number, end: number): DataScan {
   const scan = new DataScan();
   for (const lexeme of lexemes) {
     if (lexeme.start < start || lexeme.end > end) {
-      continue;
-    }
-    if (isIgnored(ignored, lexeme.start)) {
       continue;
     }
     if (lexeme.kind === "code") {
