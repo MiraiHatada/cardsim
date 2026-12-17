@@ -8,6 +8,7 @@
 import { isLabCrate } from "../../lib/crates.ts";
 import { DEVELOPMENT_MARK } from "../../lib/devrepo.ts";
 import { trimStartWhitespace } from "../../lib/ja-style-read.ts";
+import { charAt, charBefore } from "./data.ts";
 import type { Words } from "./words-read.ts";
 
 /** 言語の種類。コメントの本文の読み方が変わる。 */
@@ -46,6 +47,8 @@ const WORD = String.raw`[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]`;
 const WORD_START = `(?<!${WORD})`;
 /** Unicode の語の境界の後ろ側。 */
 const WORD_END = `(?!${WORD})`;
+/** Rust の `\w` と同じ文字1つ。 */
+const WORD_CHAR = new RegExp(`^${WORD}$`, "u");
 /** ASCIIの語の境界の前側。 */
 const ASCII_BOUNDARY_START = "(?<![A-Za-z0-9_])";
 /** ASCIIの語の境界の後ろ側。 */
@@ -64,6 +67,9 @@ export const CANONICAL_OTHER_DOCUMENTS: readonly string[] = ["crates/kamo/spec.m
 /** 参照の検査の正規表現。 */
 export class Patterns {
   readonly linePatterns: readonly (readonly [string, RegExp])[];
+  private readonly docPathPattern: RegExp;
+  private readonly docNames: ReadonlySet<string>;
+  private readonly docNameLengths: readonly number[];
   readonly commentDate: RegExp;
   readonly badFileName: RegExp;
   readonly anchorRef: RegExp;
@@ -90,7 +96,7 @@ export class Patterns {
   /**
    * `words` は `.devrepo` の `[refs]` の節から読んだ語。
    * 公開版の形（語が無い）では、語を使う判定の正規表現（タスク番号・内部のパス・作業の単位）を作らない。
-   * 正規の文書のディレクトリは語ではないので、どちらの形でも `doc` の判定を作る。`docNames` は正規表現として使える形にした文書のファイル名。
+   * 正規の文書のディレクトリは語ではないので、どちらの形でも `doc` の判定を作る。`docNames` は文書のファイル名。
    */
   constructor(words: Words | undefined, docNames: readonly string[]) {
     const linePatterns: [string, RegExp][] = [];
@@ -107,11 +113,9 @@ export class Patterns {
     );
     const docPath =
       words === undefined ? CANONICAL_DIRECTORY : `${words.docPath}|${CANONICAL_DIRECTORY}`;
-    const doc =
-      docNames.length === 0
-        ? docPath
-        : `${docPath}|${WORD_START}(${docNames.join("|")})${WORD_END}`;
-    linePatterns.push(["doc", new RegExp(doc, "u")]);
+    this.docPathPattern = new RegExp(docPath, "u");
+    this.docNames = new Set(docNames);
+    this.docNameLengths = [...new Set(docNames.map((name) => name.length))];
     if (words !== undefined) {
       linePatterns.push([
         "batch",
@@ -224,7 +228,7 @@ export class Patterns {
           extension === "md" && inPlace && path !== "README.md" && !path.endsWith("/README.md")
         );
       })
-      .map((path) => regexEscape(path.slice(path.lastIndexOf("/") + 1)));
+      .map((path) => path.slice(path.lastIndexOf("/") + 1));
     docNames.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     return new Patterns(words, [...new Set(docNames)]);
   }
@@ -241,12 +245,54 @@ export class Patterns {
   /** コメントの中の日付を除いた、内部への参照の種類。 */
   lineReferenceKinds(line: string): readonly string[] {
     const kinds: string[] = [];
+    let docAdded = false;
+    const addDoc = (): void => {
+      if (!docAdded && this.hasDocReference(line)) {
+        docAdded = true;
+        kinds.push("doc");
+      }
+    };
     for (const [kind, pattern] of this.linePatterns) {
+      if (kind === "batch") {
+        addDoc();
+      }
       if (pattern.test(line)) {
         kinds.push(kind);
       }
     }
+    addDoc();
     return kinds;
+  }
+
+  /** `doc` の判定。内部の場所のパスか、一覧にある文書のファイル名。 */
+  hasDocReference(line: string): boolean {
+    if (this.docPathPattern.test(line)) {
+      return true;
+    }
+    if (this.docNames.size === 0) {
+      return false;
+    }
+    for (const found of line.matchAll(/\.md/giu)) {
+      const end = found.index + found[0].length;
+      const after = charAt(line, end);
+      if (after !== undefined && WORD_CHAR.test(after)) {
+        continue;
+      }
+      for (const length of this.docNameLengths) {
+        const start = end - length;
+        if (start < 0) {
+          continue;
+        }
+        if (!this.docNames.has(line.slice(start, end))) {
+          continue;
+        }
+        const before = charBefore(line, start);
+        if (before === undefined || !WORD_CHAR.test(before)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /** 行コメントの本文（記号の後の空白を除く）。コメントの行でなければ `undefined`。 */

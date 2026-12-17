@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::common;
+use cardsim_core::Evolution;
 use cardsim_core::state::Faith;
 
 /// 《文面:10163130》
@@ -396,6 +397,59 @@ fn barren_testimony_crest_heals_and_adds_evidence_at_turn_start() {
         me.hand.iter().any(|h| h.card == CardId::new(90001210)),
         "one evidence"
     );
+}
+
+// 実機：進化前の(card:10961110) とカウント1の(card:10161210) が場にあり、そのターンに(card:11063310) でクレストを得る。
+// 次の自分のターン開始時に、クレストで1回復し(card:90001210) を手札に加えてからカウントを減らす。
+// 次に教会が破壊され、構成員が進化してから教会の【ラストワード】で2枚引く [rule:turn-start.order] [rule:resolve.queue-order]。
+#[test]
+fn barren_testimony_crest_heals_before_the_countdowns_and_member_evolves_before_the_church_draws() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.life = 15;
+        me.board = vec![
+            unit(600, ORDINANCE_MEMBER, 2, 2),
+            amulet(601, GENTLE_CHURCH, Some(1)),
+        ];
+        me.leader_area.crests = vec![crest(11063312, Some(2))];
+    }
+    g.step(&db, Action::EndTurn).expect("the first turn ends");
+    let moments = g
+        .step_recording(&db, Action::EndTurn)
+        .expect("the next own turn starts");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            "turn ended Second".to_string(),
+            "turn started First".to_string(),
+            "fired First 11063312".to_string(),
+            "healed First 1".to_string(),
+            format!("added First {}", 90001210),
+            format!("countdown changed {}", 11063312),
+            format!("countdown changed {GENTLE_CHURCH}"),
+            format!("destroyed First {GENTLE_CHURCH}"),
+            format!("fired First {ORDINANCE_MEMBER}"),
+            format!("evolved {ORDINANCE_MEMBER} super=false"),
+            format!("fired First {GENTLE_CHURCH}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("drawn First {QUICKBLADER}"),
+        ],
+        "the crest heals and adds first, then countdowns break the church, the member evolves, and the church draws"
+    );
+    let me = g.player(Seat::First);
+    assert_eq!(me.life, 16);
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(ORDINANCE_MEMBER));
+    assert_eq!(me.board[0].evolution, Evolution::Evolved);
+    assert!(
+        me.hand.iter().any(|h| h.card == CardId::new(90001210)),
+        "the evidence is in the hand"
+    );
+    assert_eq!(me.leader_area.crests.len(), 1);
+    assert_eq!(me.leader_area.crests[0].countdown, Some(1));
 }
 
 /// 《文面:11064110》

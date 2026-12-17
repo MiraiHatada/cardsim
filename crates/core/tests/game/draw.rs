@@ -1,4 +1,4 @@
-//! 引く [rule:draw.when-drawn-after-effect] ほか。
+//! 引く [rule:resolve.queue-order] ほか。
 
 mod ordering {
     use crate::cards::ordering::*;
@@ -7,7 +7,7 @@ mod ordering {
 
     // ----- 引いたとき -----------------------------------------------------------
 
-    /// 「これを引いたとき」は、カードを引いた能力全体を待つ [rule:draw.when-drawn-after-effect]。
+    /// 「これを引いたとき」は、カードを引いた能力全体を待つ [rule:resolve.queue-order]。
     #[test]
     fn drawn_trigger_waits_for_the_rest_of_the_ability() {
         let db = order_db(Effect::Seq(vec![

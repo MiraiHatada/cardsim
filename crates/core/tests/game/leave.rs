@@ -217,7 +217,7 @@ mod simultaneous {
 
     use cardsim_core::Seat;
 
-    /// 2枠を1段で破壊すると同時の破壊になり、ターンプレイヤーの側のラストワードが先に働く [rule:chosen.all-at-once] [rule:lastword.both-sides]。
+    /// 2枠を1段で破壊すると同時の破壊になり、ターンプレイヤーの側のラストワードが先に働く [rule:lastword.destroyed-order]。
     #[test]
     fn destroying_two_choices_in_one_step_is_simultaneous() {
         let mut db = faq_db();
@@ -259,7 +259,7 @@ mod simultaneous {
         );
     }
     /// 両陣営のフォロワーが1つの段で同時に破壊されたとき、ラストワードはターンプレイヤー側から働く。
-    /// 相手のリーダーを削る自分のラストワードが、相手のリーダーを回復する相手のラストワードより先 [rule:lastword.both-sides]。
+    /// 相手のリーダーを削る自分のラストワードが、相手のリーダーを回復する相手のラストワードより先 [rule:lastword.destroyed-order]。
     #[test]
     fn last_words_of_both_sides_run_turn_player_first() {
         let db = faq_db();

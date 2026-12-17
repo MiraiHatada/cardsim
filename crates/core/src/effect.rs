@@ -27,7 +27,7 @@ pub enum Trigger {
     /// 場にある間、持ち主の指定タイプのフォロワーの登場時。能力を持つカード自身が出たときには働かない。`Tribes::NONE` はどのフォロワーでも。
     /// `Target::Entering` が「それ」。
     AllyFollowerEnters(Tribes),
-    /// 「これが捨てられたとき」：手札から捨てられたとき。捨てた能力が終わった後に解決する [rule:discard.after-effect]。
+    /// 「これが捨てられたとき」：手札から捨てられたとき。捨てた能力が終わった後に解決する [rule:resolve.queue-order]。
     Discarded,
     /// 【攻撃時】：これが攻撃したとき。
     /// 戦闘より前にすべて解決し、その後に攻撃した側か攻撃されたフォロワーがいない・死んでいれば、戦闘は起きない [rule:combat.triggers-first]。
@@ -39,26 +39,27 @@ pub enum Trigger {
     /// 手札にある間、持ち主のフォロワーが進化するとき：そのフォロワーのどの進化でも（EP・SEP・効果。超進化も数える）。
     /// 進化そのものの能力の後に処理待ちに積む [rule:in-hand.evolve]。
     InHandAllyEvolved,
-    /// 手札にある間、自分のターンが終わるとき：クレストと場のカードのターン終了時の能力の後に、手札の左から処理待ちに積む [rule:in-hand.turn-end]。
+    /// 自分のターン終了時に手札で働く。手札の左から処理待ちに積む [rule:in-hand.turn-end] [rule:resolve.same-trigger-order]。
     InHandOwnTurnEnd,
-    /// 手札にある間の持ち主のカードのプレイ時：プレイした時点で手札にあったカードが、プレイしたカードの能力の後に処理待ちに積む [rule:in-hand.card-played]。
+    /// 自分がカードをプレイしたときに手札で働く。
+    /// プレイした時点で手札にあったカードの能力を「プレイしたとき」の段に積む [rule:in-hand.card-played] [rule:play.stage]。
     InHandCardPlayed,
     /// 場のアミュレットの「コストn【アクト】」：1ターンに1回、n PPを払って働く [rule:amulet.act]。
     Engage(u8),
     /// 「これを引いたとき」：ターンのドローか引く効果でデッキから引いたとき（初手とマリガンでは働かない）。`Target::This` が手札のカード。
-    /// 処理待ちに積み、引いた能力の後に解決する [rule:draw.when-drawn-after-effect]。
+    /// 処理待ちに積み、引いた能力の後に解決する [rule:resolve.queue-order]。
     Drawn,
     /// このカードが他のカードに与える【ラストワード】のテキスト（`Effect::GrantText`）。
     /// このカード自身では働かず、受け取ったカードが破壊されたときに働く（`Unit::granted`）。
     Granted,
     /// 他のカードに与えるテキストとしての自分のターンの終わり（`Effect::GrantText`）。受け取ったカードのターンの終わりに働く。
-    /// 「自分」はこのカードではなく、受け取ったカードの持ち主（超進化したフォロワーは、与えられた「ターンの終わりに自身を破壊する」能力では破壊されない） [rule:text.self-is-holder]。
+    /// 「自分」はこのカードではなく、受け取ったカードの持ち主（超進化したフォロワーは、与えられた「ターンの終わりに自身を破壊する」能力では破壊されない） [rule:text.works-as-holder]。
     /// 与えられたテキストだけが持つ。
     GrantedOwnTurnEnd,
     /// 他のカードに与えるテキストとしての「相手のターン終了時」：テキストを受け取ったカードの相手のターンの終わり（「相手」も `GrantedOwnTurnEnd` の「自分」と同じく受け取ったカードから読む）。
     /// 与えられたテキストだけが持つ。
     GrantedOpponentTurnEnd,
-    /// 他のカードに与えるテキストとしての「ターン終了時」（「自分」が無い）：お互いのすべてのターン終了時 [rule:text.turn-end-both]。
+    /// 他のカードに与えるテキストとしての「ターン終了時」（「自分」が無い）：お互いのすべてのターン終了時 [rule:text.works-as-holder]。
     /// 与えられたテキストだけが持つ。
     GrantedTurnEnd,
     /// 「自分のターン開始時」（クレストを付与された順に、次に場のカードを古い順に [rule:turn-start.order]）。
@@ -68,16 +69,16 @@ pub enum Trigger {
     /// 持ち主のフォロワー（タイプで絞る）が攻撃するとき：攻撃したフォロワーの【攻撃時】と一緒に、戦闘の前に解決する（`Target::Entering` が攻撃したフォロワー）。
     /// 参照するのはクレストの能力だけ。
     AllyFollowerAttacks(Tribes),
-    /// 持ち主の【エンハンス】によるプレイのとき：カードをプレイした時点で持っていたクレスト。
-    /// そのカード自身の能力の後に解決する [rule:play.enhance-played]。参照するのはクレストの能力だけ。
+    /// 自分が【エンハンス】でプレイしたときに働く。
+    /// プレイした時点の信仰・クレスト・場のカードの能力を「プレイしたとき」の段に積む [rule:play.enhance-played] [rule:play.stage]。
     EnhancedPlay,
     /// 持ち主のスペルのプレイ時：スペルをプレイした時点にあった、持ち主のクレスト（付与された順）と場のカード（古い順）。
-    /// スペル自身の能力の後に処理待ちに積む [rule:play.spell-played] [rule:play.spell-played-order]。
+    /// 「プレイしたとき」の段で処理待ちに積む [rule:play.spell-played] [rule:play.spell-played-order] [rule:play.stage]。
     SpellPlayed,
     /// 場にある間の相手のフォロワーの登場時。`Target::Entering` が「それ」。
     EnemyFollowerEnters,
     /// これの攻撃力か体力が場にいる間に上がったとき：プラスの部分を持つバフ、「ターン終了まで」の攻撃力の上乗せ、場のこのユニットの進化。
-    /// 処理待ちに積む [rule:stat-up.after-effect]。
+    /// 処理待ちに積む [rule:resolve.queue-order]。
     StatRaised,
     /// 「これが場に出たとき」：プレイしたときと効果で出したとき（場が埋まっていたときは働かない）。
     /// 処理待ちに積むので、出したファンファーレの後に解決する [rule:enter.after-fanfare]。
@@ -85,7 +86,7 @@ pub enum Trigger {
     /// 場にある間の「相手のターン終了時」：ターンプレイヤーのターン終了時の能力の後に、古い順 [rule:turn-end.order] の3。
     OpponentTurnEnd,
     /// 【融合】：能力の1つだけの選択の枠（`ChoiceFilter::FusionMaterial`）が素材を選び、効果は「これに【融合】したとき」（無いカードは `Seq(vec![])`）。
-    /// 融合はプレイではない [rule:fusion.not-play]。`Target::This` がこの手札のカード。
+    /// 融合はプレイではない [rule:enter.fanfare-play-only]。`Target::This` がこの手札のカード。
     Fused,
     /// クレストか場のカードの「自分が【融合】したとき」（(card:10173210)）：持ち主が手札のカードに素材を融合したとき。
     /// 一度に何枚融合しても1回の融合につき1回。
@@ -99,8 +100,9 @@ pub enum Trigger {
     /// 順番が来る前に破壊された防御側は何もしない [rule:combat.clash-order]。
     Clash,
     /// 持ち主のフォロワーのプレイ時：フォロワーをプレイした時点にあった、持ち主のクレスト（付与された順）と場の他のカード（古い順）。
-    /// その【ファンファーレ】と自身の「これが場に出たとき」の後、ほかのカードの「…が場に出たとき」の前に処理待ちに積む [rule:play.order]。
-    /// `Target::Entering` がプレイしたフォロワー（「それ」）。そのフォロワーがもう場にいなければ何もしない [rule:play.follower-played-gone]。
+    /// 「プレイしたとき」の段で働く [rule:play.stage]。
+    /// `Target::Entering` はプレイしたフォロワー（「それ」）を指す。
+    /// そのフォロワーが場を離れても能力は働くが、「それ」を対象とする効果は何もしない [rule:play.follower-played-gone]。
     AllyFollowerPlayed,
     /// 持ち主のアミュレットの【アクト】時：持ち主のクレスト（付与された順）と場のカード（古い順）。アクトそのものの能力の後に処理待ちに積む。
     /// アクトでアミュレットが破壊されても働く [rule:amulet.act-trigger-self-destroy]。
@@ -122,13 +124,15 @@ pub enum Trigger {
     /// 働かない常時の能力：持ち主のクレストが、フォロワーが持つ【ファンファーレ】と【エンハンス】を止める [rule:play.fanfare-enhance-suppressed]。
     NoFollowerFanfare,
     /// 【スペルブースト時】：このカードがスペルブーストしたときに働く。
-    /// 手札でもデッキでも働き、処理待ちに積むので、スペルブーストさせた能力の後に解決する [rule:spellboost.queued]。
+    /// 手札でもデッキでも働き、処理待ちに積むので、スペルブーストさせた能力の後に解決する [rule:resolve.queue-order]。
     Spellboosted,
     /// 手札にある間の持ち主の【土の秘術】時：自分の場の土の印を実際に消費したときに働く。
-    /// 解決はこの能力の後（処理待ち）。手札に無ければ働かない [rule:in-hand.sigil-spent] [rule:in-hand.must-be-in-hand]。
+    /// 印を消費した能力の後に解決する [rule:in-hand.sigil-spent]。
+    /// その時点でカードが手札にもデッキにも無ければ働かない [rule:in-hand.must-be-in-hand]。
     InHandEarthRite,
     /// 手札にある間、名指しのカードが持ち主の場に出たとき（(card:10634120)）：そのカードの登場を数える。
-    /// クレストと場のカードの「…が場に出たとき」の後に、手札の左から処理待ちに積む [rule:in-hand.named-enters]。`Target::This` が手札のカード。
+    /// 登場の段に手札の左から処理待ちに積む [rule:in-hand.named-enters] [rule:play.stage]。
+    /// `Target::This` が手札のカード。
     InHandAllyCardEnters(CardId),
     /// 持ち主のマナリア・スペルのプレイ時（(card:10833112)）。
     /// `SpellPlayed` と同じで、そのタイプのスペルをプレイしたときだけ（`Tribes::NONE` はどのスペルでも）。
@@ -140,10 +144,10 @@ pub enum Trigger {
     /// `Target::Entering` が進化したフォロワー。
     AllyFollowerEvolved,
     /// 場にある間、元のコストがn以上の持ち主のフォロワーの登場時（(card:10674110)）。
-    /// `AllyFollowerEnters` と同じで、出たフォロワーの元のコストで判定する（コスト変更は参照しない [rule:cond.original-cost-enters-rest]）。
+    /// `AllyFollowerEnters` と同じで、出たフォロワーの元のコストで判定する（コスト変更は参照しない [rule:cond.original-cost-enters]）。
     /// そのカード自身では働かない。
     AllyFollowerEntersOriginalCostAtLeast(u8),
-    /// 手札にある間、元のコストがn以上の持ち主のフォロワーの登場時（(card:10673310)）：ほかの手札の能力と一緒に、手札の左から処理待ちに積む [rule:cond.original-cost-enters-rest]。
+    /// 手札にある間、元のコストがn以上の持ち主のフォロワーの登場時（(card:10673310)）：ほかの手札の能力と一緒に、手札の左から処理待ちに積む [rule:cond.original-cost-enters]。
     /// `Target::This` が手札のカード。
     InHandAllyFollowerEntersOriginalCostAtLeast(u8),
     /// 相手の【…】持ちのフォロワーがリーダーへ攻撃するとき（(card:10474112)）。
@@ -153,7 +157,7 @@ pub enum Trigger {
     /// 持ち主のフォロワーが場から離れたとき（(card:10113130)）：そのフォロワーが場からいなくなる。
     /// 破壊・消滅・ほかの領域への移動（変身は場を離れない） [rule:leave.definition] [rule:leave.ally-left-each]。
     /// 手札でも、クレストと場のカードでも働く。
-    /// 破壊されたフォロワーのラストワードの後に処理待ちに積む [rule:leave.ally-left-queue]。
+    /// 破壊されたフォロワーのラストワードの後に処理待ちに積む [rule:lastword.destroyed-order]。
     AllyFollowerLeft,
     /// 手札にある間、相手プレイヤーのフォロワーが超進化するとき（(card:10302110)・(card:10303110)）。
     /// そのフォロワーがSEPか効果で超進化したときに働く [rule:in-hand.enemy-super-evolve]。
@@ -204,13 +208,14 @@ pub enum Trigger {
     /// 与えるたびに重なる（《カードQ&A:10354110》）。
     ModeCountPlusOne,
     /// 持ち主のカードのプレイ時に、場にそれと同じ元のコストの別のカードがあった（(card:10503210)）：その時点にあったクレストと場のカード。
-    /// 出したカードの能力の後に処理待ちに積む。判定はその能力が働く前の場で行い、能力を持つカード自身も数える [rule:play.other-same-cost-on-board]。
+    /// プレイしたカードの能力が働く前の場を参照し、この能力を持つカード自身も数える [rule:play.other-same-cost-on-board]。
+    /// 「プレイしたとき」の段に積む [rule:play.stage]。
     AllyCardPlayedSameCostOnBoard,
     /// このクレストを持ったとき（(card:10304112)）。
     CrestGained,
     /// 場にある間の「これが場で消滅したとき」：消滅で場から取り除かれたとき。
     /// 破壊では働かず、印の合算で消滅したときにも働く [rule:leave.banished-trigger]。
-    /// 処理待ちに積むので、消滅を起こした能力の後に解決する [rule:leave.banished-trigger-timing]。
+    /// 処理待ちに積むので、消滅を起こした能力の後に解決する [rule:resolve.queue-order]。
     BanishedFromField,
     /// 場にある間の、場の自分のカードが消滅したときの誘発：持ち主のフォロワーかアミュレットが場で消滅したとき。
     /// 対象は(card:11052110)・(card:11053110)・(card:11054110)。
@@ -298,7 +303,7 @@ pub enum Value {
     /// Xは、自分の場のその種類の印の数（土の印・証拠）。
     AllySigils(SigilKind),
     /// このバトルで自分の場に出た、同名の別のカードの数（(card:10931110)）。
-    /// 場に出たものだけを数え（場の上限で出られなかったもの・変身は数えない）、解決中のこれ自身は除く [rule:count.same-name-entered-rest]（《カードQ&A:10931110》）。
+    /// 場に出たものだけを数え（場の上限で出られなかったもの・変身は数えない）、解決中のこれ自身は除く [rule:count.same-name-entered]（《カードQ&A:10931110》）。
     EnteredThisBattleNamed(CardId),
     /// 合計が信仰値になるようランダムに分けたX/Y/Zのn番目（0 = X、1 = Y、2 = Z）。
     /// `Effect::SplitFaith` が決めた値を読む [rule:faith.random-split]。
@@ -476,7 +481,7 @@ pub enum Cond {
     /// 等しいときは成り立たない。
     ThisAtkGreaterThanLife,
     /// このターンに自分がアクトした（タイプの）アミュレットがあるなら：持ち主がこのターンに【アクト】したアミュレットのうち、タイプに適合するものがある（`Tribes::NONE` はどのアミュレットでも）。
-    /// アクトしたアミュレットがもう場に無くても成り立つ [rule:act.this-turn]。
+    /// アクトしたアミュレットがもう場に無くても成り立つ [rule:amulet.act-this-turn]。
     ActedAmuletThisTurn(Tribes),
     /// 「出た・選ばれたフォロワーが【…】を持つ」（(card:10264122)）：対象のユニット（`Target::Entering`）がそのキーワードを持つ（付与されたものも）。
     SubjectHasKeyword(Keywords),
@@ -757,7 +762,7 @@ pub struct AllyFilter {
 pub enum Target {
     /// 能力の選択の枠 `n` で選んだものすべて。
     Chosen(usize),
-    /// 能力のすべての選択の枠で選んだ場のカードすべて（(card:10151310)）。1段で同時に働く [rule:chosen.all-at-once]。
+    /// 能力のすべての選択の枠で選んだ場のカードすべて（(card:10151310)）。1段で同時に働く [rule:lastword.destroyed-order]。
     /// 手札の選択には使わない（記録の当て先を持たない）。
     AllChosen,
     /// 能力を持つカード（これ）。
@@ -983,20 +988,24 @@ pub enum Effect {
     /// 自分の手札を全部捨てる。
     DiscardHand,
     /// 「…を手札に戻す」：場のユニットを新しいカードとして持ち主の手札に戻す。
-    /// 手札が埋まっていれば、ラストワード無しで墓場に送る [rule:bounce.new-card] [rule:bounce.overflow-not-destroyed]。
+    /// 手札が埋まっていれば、ラストワード無しで墓場に送る [rule:bounce.new-card] [rule:zones.hand-limit]。
     ReturnToHand(Target),
     /// 選択の枠 `n` で選んだ手札のカードの「それを自分の場に出す」（プレイではない：【ファンファーレ】も【コンボ】も無い。場に出たときの能力は働く）。
-    /// 場が埋まっていれば手札に残る [rule:hand-to-board.not-play] [rule:hand-to-board.full]。
+    /// 場が埋まっていれば手札に残る [rule:enter.fanfare-play-only] [rule:zones.board-overflow-kept]。
     PutFromHand(usize),
-    /// 「その中の…すべてを自分の場に出す」：`target` の手札のカードのうち `filter` に適合するものを、手札の左から自分の場に出す（プレイではない [rule:hand-to-board.not-play]）。
-    /// 場が埋まっていれば残りは手札に残る [rule:hand-to-board.full]。引いたカードが燃えたときは対象に無い [rule:draw.summon-drawn]。
+    /// 「その中の…すべてを自分の場に出す」：`target` の手札のカードのうち `filter` に適合するものを、手札の左から自分の場に出す（プレイではない [rule:enter.fanfare-play-only]）。
+    /// 場が埋まっていれば残りは手札に残る [rule:zones.board-overflow-kept]。引いたカードが燃えたときは対象に無い [rule:draw.summon-drawn]。
     PutOnBoard(Target, CardFilter),
     /// 選択の枠 `n` で選んだ手札のカードの「それをデッキに戻す」。
     /// 何も選んでいなければ何もしない（ファンファーレはそれでも出せる） [rule:hand-to-deck.choose]。
     HandToDeck(usize),
-    /// 下記の能力から順に1つずつ働かせる：元のユニットは次の選択肢（`Unit::seq_step`）、クレストはまだ働いていない選択肢（`Crest::options_used`）。
-    /// クレストがこの段で失われるターン開始時は、積んだ時点のビット（`Ctx::source_options_used`）を使う [rule:amulet.sequential] [rule:amulet.sequential-end] [rule:crest.countdown-last-turn]。
+    /// 能力を順に1つずつ働かせる。ユニットは次の選択肢を `Unit::seq_step` に、クレストは働いた選択肢を `Crest::options_used` に記録する。
+    /// 最後の番号の後は（1）へ戻る [rule:amulet.sequential] [rule:amulet.sequential-end] [rule:crest.sequential]。
     InTurn(Vec<Effect>),
+    /// まだ働いていない選択肢のうち最初の能力を働かせる（(card:11033312)）。
+    /// 働いた選択肢はユニット・クレストの `options_used` に記録する。
+    /// すべて働いた後は何もしない [rule:crest.sequential]。
+    NextUnusedOption(Vec<Effect>),
     /// 「自分の手札左からn枚のコピー1枚ずつを（非公開で）自分の手札に加える」 [rule:copy.hand-left]。
     CopyHandLeft(u8),
     /// 相手の手札から無作為にn枚を選び、そのコピーを1枚ずつ、公開せずに自分の手札へ加える（重複なし。コピーは元の変化を持つ。`Target::Added` が「それ」 [rule:copy.enemy-hand-random]）。
@@ -1004,7 +1013,7 @@ pub enum Effect {
     /// 相手のデッキのカードからn枚をランダムに選び、そのコピーを1枚ずつ、公開せずに自分の手札へ加える（重複なしのデッキのカード。相手のデッキは変わらない [rule:copy.enemy-deck-random]）。
     CopyEnemyDeck(u8),
     /// 「自分のデッキの（条件）からランダムn枚（`distinct`：n種類）を自分の場に出す」：プレイではない（【ファンファーレ】は無い）。
-    /// `Target::Summoned` が「それ」。場が埋まれば残りはデッキに残る [rule:deck-to-board.full]。
+    /// `Target::Summoned` が「それ」。場が埋まれば残りはデッキに残る [rule:zones.board-overflow-kept]。
     SummonFromDeck {
         filter: CardFilter,
         count: u8,
@@ -1014,7 +1023,7 @@ pub enum Effect {
     BuffUntilEndOfTurn(Target, i32),
     /// 「ターン終了まで、〜を持つ」（場のユニットだけ）。
     GrantUntilEndOfTurn(Target, Keywords),
-    /// 「相手のターン終了まで、〜を持つ」（場のユニットだけ）。次の相手のターンの間だけ働く [rule:grant.until-opponent-turn-end-span]。
+    /// 「相手のターン終了まで、〜を持つ」（場のユニットだけ）。次の相手のターンの間だけ働く [rule:grant.until-opponent-turn-end]。
     /// 切れる段階は [rule:grant.until-opponent-turn-end]。
     GrantUntilOpponentTurnEnd(Target, Keywords),
     /// 「〜を失う」。
@@ -1045,7 +1054,7 @@ pub enum Effect {
     HalveDeckCosts,
     /// 「それは「…」を持つ」：ユニット（か、それを場に持ち込む手札のカード。(card:10272310)）が、このカードのn番の能力を自分のテキストとして得る。
     /// 場のテキストは自分のトリガーで働く：【ラストワード】のテキストは `Trigger::Granted`、ターン終了時のテキストは `Trigger::GrantedOwnTurnEnd`・`GrantedOpponentTurnEnd`・`GrantedTurnEnd`。
-    /// このカード自身では働かず、その中の「自分」「これ」は受け取ったカードから読む [rule:text.self-is-holder] [rule:text.works-as-holder]。
+    /// このカード自身では働かず、その中の「自分」「これ」は受け取ったカードから読む [rule:text.works-as-holder]。
     GrantText(Target, u8),
     /// ラストワードを失う効果。
     /// 印刷されたものと付与されたラストワード（場のユニットと手札のカード。手札のカードはプレイしても失ったまま [rule:grant.lose-lastword]）。
@@ -1120,7 +1129,7 @@ pub enum Effect {
     },
     /// 【リアニメイト_n】：
     /// 持ち主がこのバトルで失ったフォロワー（元のコストn以下で最大、同点はランダム、繰り返しの分だけ重く）の新しいコピーを、死者でもあるものとして出す [rule:reanimate.definition]。
-    /// 場が埋まっていれば、選んだフォロワーは一度現れてすぐ消滅する [rule:reanimate.full-board]。
+    /// 場が埋まっていれば、選んだフォロワーは一度現れてすぐ消滅する [rule:zones.board-overflow-created]。
     /// `Target::Summoned` が「それ」（あふれたときは積まない）。
     Reanimate(u8),
     /// 「自分の墓場を+nする」。
@@ -1137,7 +1146,7 @@ pub enum Effect {
     /// 対象はn回スペルブーストする：`Target` の手札のカードのスペルブーストの回数をn上げ、その【スペルブースト時】の能力をn回、処理待ちに積む [rule:spellboost.n-times-order]。
     Spellboost(Target, Value),
     /// 「自分の場の土の印を+nする」：土の印のアミュレットが自分の場にあるならその数を+nし、無ければ `token`（(card:90031210)）を場に出してその印をnにする [rule:earth-sigil.add]。
-    /// 場が埋まっていて出せないときは何も起きない [rule:earth-sigil.add-full-board]。
+    /// 場が埋まっていて出せないときは何も起きない [rule:zones.board-overflow-created]。
     AddEarthSigils {
         token: CardId,
         count: u8,
@@ -1157,7 +1166,7 @@ pub enum Effect {
     },
     /// 相手プレイヤーは自身のデッキからn枚引く（(card:10832110)）：相手のふつうのドロー。
     /// その「これを引いたとき」と「持ち主がドローしたとき」は働く [rule:draw.when-drawn-by-opponent]。
-    /// デッキが空なら相手の負け。手札が埋まっていればカードは手札に加わらず墓場を増やす [rule:zones.hand-overflow-graveyard]。
+    /// デッキが空なら相手の負け。手札が埋まっていればカードは手札に加わらず墓場を増やす [rule:zones.hand-limit]。
     DrawForOpponent(u8),
     /// 相手のリーダーの最大体力を-nする（(card:10534112)）。
     /// 最大値は0で止まり、今の体力がそれより上ならそこまで下がる [rule:stats.leader-max-life] [rule:stats.leader-max-life-zero]。
@@ -1280,7 +1289,7 @@ pub enum Effect {
     /// 相手のデッキは変わらない。変化はコピーせず、カードの種類だけを写す [rule:transform.in-hand-new]。
     TransformChosenToEnemyDeckCopy(usize),
     /// 解決中のカードの【ファンファーレ】の能力をもう一度実行する（(card:10604110)）。
-    /// そのカードの `Trigger::Fanfare` の能力を、もう一度この段で働かせる [rule:fanfare.activate-again]。
+    /// そのカードの `Trigger::Fanfare` の能力を、もう一度この段で働かせる [rule:enter.activate-again]。
     ActivateOwnFanfare,
     /// 自分のデッキを決まったカードの並びに置き換える [rule:deck.replaced]。
     ReplaceDeck(Vec<CardId>),
@@ -1427,6 +1436,7 @@ impl Effect {
             Effect::Seq(steps)
             | Effect::Modes(steps)
             | Effect::InTurn(steps)
+            | Effect::NextUnusedOption(steps)
             | Effect::RandomUnusedOption(steps)
             | Effect::RandomOptions(_, _, steps) => steps.iter().collect(),
             Effect::IfElse(_, then, otherwise) => vec![then, otherwise],
@@ -1563,6 +1573,7 @@ impl Effect {
             Effect::Seq(steps)
             | Effect::Modes(steps)
             | Effect::InTurn(steps)
+            | Effect::NextUnusedOption(steps)
             | Effect::RandomUnusedOption(steps)
             | Effect::RandomOptions(_, _, steps) => {
                 for step in steps {
@@ -1741,7 +1752,7 @@ pub enum AbilityHome {
     /// カード自身の能力。働く領域とタイミングはトリガーに従う。
     #[default]
     Card,
-    /// 【信仰】の雛形：リーダーエリアの信仰からだけ働く（`Game::queue_faith_triggers`）。
+    /// 【信仰】の雛形。リーダーエリアの信仰からのみ働く（`Game::queue_stage`）。
     Faith,
     /// 他のカードに与えるテキストの雛形：`Effect::GrantText` で与えた先のカードの能力としてだけ働く（`Unit::granted_abilities`、`ReserveState::granted`）。
     /// `Trigger::Granted…` の能力は `Ability::new` がこの場所にする。

@@ -74,7 +74,7 @@ impl Game {
                     return;
                 }
                 // 無ければ(card:90031210)を1枚出して、その印をnにする [rule:earth-sigil.add]。
-                // 場が埋まっていれば `summon` が即消滅させ、印は0のまま [rule:earth-sigil.add-full-board]。
+                // 場が埋まっていれば `summon` が即消滅させ、印は0のまま [rule:zones.board-overflow-created]。
                 if let Some(id) = self.summon(db, seat, *token) {
                     if let Some((s, i)) = self.find_unit(id) {
                         let u = &mut self.player_mut(s).board[i];
@@ -532,7 +532,7 @@ impl Game {
                 let ids = self.chosen_in_hand_order(ctx, *slot);
                 let seat = ctx.controller;
                 for id in ids {
-                    // 場が埋まっていればデッキのカードがデッキに残るのと同じく、カードは手札に残る [rule:hand-to-board.full]。
+                    // 場が埋まっていればデッキのカードがデッキに残るのと同じく、カードは手札に残る [rule:zones.board-overflow-kept]。
                     if self.player(seat).board.len() >= MAX_BOARD {
                         break;
                     }
@@ -541,7 +541,7 @@ impl Game {
             }
             Effect::PutOnBoard(target, filter) => {
                 // 「その中の…すべてを自分の場に出す」：対象の手札のカードのうちフィルターに適合するものを手札の左から場に出す。
-                // 場が埋まれば残りは手札に残る [rule:hand-to-board.full]。
+                // 場が埋まれば残りは手札に残る [rule:zones.board-overflow-kept]。
                 let targets = self.target_units(db, target, ctx);
                 let seat = ctx.controller;
                 // 対象の返す順ではなく手札の並びで決める。
@@ -569,7 +569,7 @@ impl Game {
                 self.hand_to_deck(ctx.controller, |h| ids.contains(&h.id));
             }
             Effect::CopyHandLeft(n) => {
-                // コピーは元のコストの変化を保ち [rule:copy.hand-left]、ほかの手札での変化もすべて保つ [rule:copy.hand-left-rest]。
+                // コピーはコスト変更を含む手札での変化を引き継ぐ [rule:copy.hand-left]。
                 let originals: Vec<ReserveCard> = self
                     .player(ctx.controller)
                     .hand
@@ -668,7 +668,7 @@ impl Game {
                 let seat = ctx.controller;
                 let mut names: Vec<&str> = Vec::new();
                 for _ in 0..*count {
-                    // 場が埋まれば残りは出てこずにデッキに残る [rule:deck-to-board.full]。
+                    // 場が埋まれば残りは出てこずにデッキに残る [rule:zones.board-overflow-kept]。
                     if self.player(seat).board.len() >= MAX_BOARD {
                         break;
                     }
@@ -830,7 +830,7 @@ impl Game {
                         self.deck_out(opp);
                         break;
                     };
-                    // ふつうのドローと同じく、これを引いたとき・カードを引いたときの能力が働き、手札が上限なら燃える [rule:draw.when-drawn-by-opponent] [rule:zones.hand-overflow-graveyard]。
+                    // ふつうのドローと同じく、これを引いたとき・カードを引いたときの能力が働き、手札が上限なら燃える [rule:draw.when-drawn-by-opponent] [rule:zones.hand-limit]。
                     if let Some(id) = self.deck_to_hand(db, opp, card, None) {
                         self.queue_drawn_triggers(db, opp, id);
                     }
@@ -949,8 +949,8 @@ impl Game {
                     pool.iter().map(|&card| RandomValue::Card(card)).collect();
                 let card = pool[self.pick_public(&candidates)];
                 self.player_mut(seat).cards_created += 1;
-                // 場が埋まっていれば、選んだフォロワーは一度現れてすぐ消滅する [rule:reanimate.full-board] [rule:zones.board-overflow-created]。
-                // 場に出ていないので「それ」は積まず、「場で消滅したとき」も働かない [rule:zones.board-overflow-no-banish-trigger]。
+                // 場が埋まっていれば、選んだフォロワーは一度現れてすぐ消滅する [rule:zones.board-overflow-created]。
+                // 場に出ていないので「それ」は積まず、「場で消滅したとき」も働かない [rule:zones.board-overflow-created]。
                 if self.player(seat).board.len() >= MAX_BOARD {
                     self.player_mut(seat).banished.push(card);
                     return;

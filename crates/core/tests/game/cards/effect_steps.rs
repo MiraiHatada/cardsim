@@ -31,7 +31,7 @@ pub(crate) const PIYURA: u32 = 736;
 pub(crate) const OLIVIE: u32 = 737;
 
 /// (card:10002110)：《カードQ&A:10252110》の場面で超進化させられる側。
-/// 【超進化時】だけを持ち、2回復の【進化時】は持たない。効果による超進化では働かない [rule:evolve.on-evolve-paid-only]。
+/// 【超進化時】だけを持ち、2回復の【進化時】は持たない。効果による超進化では働かない [rule:evolve.on-evolve-triggers]。
 pub(crate) const ANRIETTE: u32 = 738;
 
 /// (card:10313110)：場に出たとき、自身のコピーを1枚自分の場に出し、そのコピーを-0/-1する。

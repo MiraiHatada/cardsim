@@ -20,11 +20,17 @@
 
 extern crate alloc;
 
+mod archetypes;
+mod core_slots;
 mod deck;
 mod environment;
 mod format;
 mod limits;
 
+pub use archetypes::{BuiltinArchetype, BuiltinArchetypes, archetypes};
+pub use core_slots::{
+    CoreSlot, CoreSlotCandidate, CoreSlotCard, CoreSlotSection, CoreSlots, core_slots,
+};
 pub use deck::DeckList;
 pub use environment::{Environment, PatchName};
 pub use format::{Format, FormatKind, FormatWord};

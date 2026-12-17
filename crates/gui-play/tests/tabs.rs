@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! 対局検証のタブ：記録の出し入れ、新しい対局、後ろのタブのCPU、閉じる前の確認。
 
 use std::path::{Path, PathBuf};
@@ -8,59 +13,16 @@ use cardsim_app::{
     Action, AgentKind, Cards, Match, MenuName, RecordId, ScreenName, Session, StoredDeck, UserStore,
 };
 use cardsim_gui_frame::Request;
-use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayView, ids};
+use cardsim_gui_play::{Humans, PlayOptions, PlayView, ids};
 use cardsim_kamo::parse_record;
 use gpui_kit::test::{TestInput, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, ElementInputHandler, Entity, Focusable as _, TestAppContext,
-    point, px,
+    AppContext, ElementInputHandler, Entity, Focusable as _, TestAppContext, point, px,
 };
 
 mod common;
 
-fn config(humans: Humans) -> PlayConfig {
-    PlayConfig {
-        humans,
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
-    }
-}
-
-/// 対局検証を、対局を始める前の画面から開く。
-fn open(
-    cx: &mut TestAppContext,
-    cards: Arc<Cards>,
-    decks: Vec<StoredDeck>,
-    config: PlayConfig,
-    user_db: PathBuf,
-) -> common::OpenedPlay {
-    let options = PlayOptions {
-        decks,
-        config,
-        initial_match: None,
-        show_hidden: false,
-        record_title: None,
-        name: None,
-    };
-    common::open_play(cx, cards, options, None, user_db, None)
-}
-
-fn frame(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
-        .expect("the window is open");
-}
-
-fn click(opened: &common::OpenedPlay, cx: &mut TestAppContext, id: gpui_kit::ElementId) {
-    frame(cx, opened.handle);
-    cx.update_window(opened.handle, |_, window, cx| window.click(id, cx))
-        .expect("the window is open");
-}
-
-fn press(opened: &common::OpenedPlay, cx: &mut TestAppContext, key: &str) {
-    frame(cx, opened.handle);
-    cx.update_window(opened.handle, |_, window, cx| window.press(key, cx))
-        .expect("the window is open");
-}
+use common::{click, config, frame, open_setup as open, press, start};
 
 /// ウィンドウを前に出す。フォーカスが外れた知らせは、前にあるウィンドウにだけ届く。
 fn activate(opened: &common::OpenedPlay, cx: &mut TestAppContext) {
@@ -166,11 +128,6 @@ fn tab_count<C: AppContext>(opened: &common::OpenedPlay, cx: &C) -> usize {
 /// タブの並びの `index` 番目のタブを押す。
 fn select_tab(opened: &common::OpenedPlay, cx: &mut TestAppContext, index: usize) {
     click(opened, cx, ids::play_doc_tab(index));
-}
-
-/// 対局を始める。`ids::PLAY_START` は始める前の画面にしか無い。
-fn start(opened: &common::OpenedPlay, cx: &mut TestAppContext) {
-    click(opened, cx, ids::PLAY_START.into());
 }
 
 /// 両方の席のマリガンを終える。対局に手が入り、保存できるようになる。
@@ -904,42 +861,6 @@ fn the_tab_names_follow_the_content(cx: &mut TestAppContext) {
         })
         .expect("the window is open");
     assert_eq!(label.as_deref(), Some("記録 #7"));
-}
-
-/// `gui-ctl state` はタブの名前・保存していないか・前にあるかを返す。
-#[cfg(feature = "control")]
-#[gpui_kit::test]
-fn the_control_state_lists_the_tabs(cx: &mut TestAppContext) {
-    use cardsim_gui_frame::control::Controlled as _;
-    let cards = Arc::new(common::test_cards());
-    let opened = open(
-        cx,
-        cards,
-        common::test_decks(),
-        config(Humans::Both),
-        PathBuf::new(),
-    );
-    start(&opened, cx);
-    cx.update_window(opened.handle, |_, window, cx| {
-        window.click(ids::play_button(cardsim_app::Button::Mulligan), cx);
-    })
-    .expect("the window is open");
-    let state = cx.update(|cx| opened.tabs.read(cx).state(cx));
-    let tabs = state["tabs"].as_array().expect("the tabs are listed");
-    assert_eq!(tabs.len(), 1);
-    assert_eq!(tabs[0]["unsaved"], true, "the first move is not saved");
-    assert_eq!(tabs[0]["front"], true);
-    assert_eq!(tabs[0]["editing"], false);
-    assert!(tabs[0]["name"].is_string());
-
-    click(&opened, cx, ids::play_doc_tab(0));
-    press(&opened, cx, "f2");
-    let state = cx.update(|cx| opened.tabs.read(cx).state(cx));
-    assert_eq!(state["tabs"][0]["editing"], true);
-    assert!(
-        cx.update(|cx| opened.tabs.read(cx).input(ids::TAB_EDIT, cx).is_some()),
-        "the editing input is the one gui-ctl types into"
-    );
 }
 
 /// タブのラベルは名前だけ。閉じるボタンと足すボタンは、呼び出し側が渡した日本語の語。

@@ -25,6 +25,8 @@ pub use reader::{Reader, UnavailableReader};
 pub use session::SESSION_CAPACITY_BYTES;
 pub use source::{Capture, CaptureError, Captured, Frame, SessionSource};
 
+use cardsim_nerve::{Scene, SceneState};
+
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -37,8 +39,57 @@ use cardsim_nerve::{
     read_command, write_event,
 };
 
-use crate::detect::{self, ChangeDetector, SaveReason};
+use crate::detect::{ChangeDetector, SaveReason};
+use crate::marks::Marks;
 use crate::timefmt;
+
+/// 撮影スレッドがフレームごとに呼ぶ判定処理。
+pub trait Stage: Send {
+    /// 場面の判定結果と、要素の静止・保存間隔の判定結果を返す。
+    fn observe(&mut self, frame: &Frame) -> StageObservation;
+}
+
+/// フレームごとの場面と変化の判定結果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageObservation {
+    /// このフレームの場面・ターンの持ち主・覆い。
+    pub scene: SceneState,
+    /// どれかの要素が落ち着いた。
+    pub settled: bool,
+    /// 間隔で残すフレーム。
+    pub gap: bool,
+}
+
+/// 目印の照合と要素ごとの変化を判定する。
+/// 目印の見本が無ければ場面は `unseen`。
+pub struct EyeStage {
+    marks: Option<Marks>,
+    detector: ChangeDetector,
+}
+
+impl EyeStage {
+    pub fn new(marks: Option<Marks>, stable_frames: u32, max_gap_ms: u64) -> Self {
+        Self {
+            marks,
+            detector: ChangeDetector::new(stable_frames, max_gap_ms),
+        }
+    }
+}
+
+impl Stage for EyeStage {
+    fn observe(&mut self, frame: &Frame) -> StageObservation {
+        let scene = match &self.marks {
+            Some(marks) => crate::scene::read_scene(frame, marks),
+            None => SceneState::default(),
+        };
+        let change = self.detector.push(frame, frame.time_ms);
+        StageObservation {
+            scene,
+            settled: change.settled,
+            gap: change.gap,
+        }
+    }
+}
 
 use session::SessionHandle;
 
@@ -55,11 +106,7 @@ pub struct ServeConfig {
     pub sessions_dir: Option<PathBuf>,
     /// セッションの容量の上限（バイト）。
     pub session_capacity: u64,
-    /// 変化の判定：この量を超えて変わったら新しい場面。
-    pub change: f32,
-    /// 変化の判定：この量より小さければ静止。
-    pub stable: f32,
-    /// 変化の判定：静止がこの枚数続いたら落ち着いた。
+    /// 要素が落ち着いたと判定するまでに必要な、前のフレームと同じ画像が続く枚数。
     pub stable_frames: u32,
     /// 変化の判定：前の保存からこのミリ秒数がたったら、落ち着いていなくても保存する。
     pub max_gap_ms: u64,
@@ -69,13 +116,11 @@ impl Default for ServeConfig {
     fn default() -> Self {
         Self {
             build: env!("CARGO_PKG_VERSION").to_string(),
-            interval_ms: 1000,
+            interval_ms: 250,
             heartbeat_ms: 1000,
             sessions_dir: None,
             session_capacity: SESSION_CAPACITY_BYTES,
-            change: 0.02,
-            stable: 0.012,
-            stable_frames: 3,
+            stable_frames: 1,
             max_gap_ms: 3000,
         }
     }
@@ -96,6 +141,7 @@ pub fn serve(
     output: Box<dyn Write + Send>,
     log: Box<dyn Write + Send>,
     mut capture: Box<dyn Capture>,
+    stage: Box<dyn Stage>,
     reader: Box<dyn FnOnce() -> Box<dyn Reader> + Send>,
     clock: Arc<dyn Clock>,
     mut config: ServeConfig,
@@ -150,7 +196,9 @@ pub fn serve(
         let clock = clock.clone();
         std::thread::Builder::new()
             .name("eye-capture".to_string())
-            .spawn(move || capture_loop(shared, &commands, capture, &config, clock, started))
+            .spawn(move || {
+                capture_loop(shared, &commands, capture, stage, &config, clock, started);
+            })
             .expect("the capture thread starts")
     };
     let beat_thread = {
@@ -214,6 +262,8 @@ enum Entry {
 struct Queued {
     seq: u64,
     entry: Entry,
+    /// 行に載せる時刻。`None` なら書き出す時点の時刻を使う。
+    time_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -233,6 +283,10 @@ struct Outbox {
 
 impl Outbox {
     fn post(&self, event: Event) {
+        self.post_at(event, None);
+    }
+
+    fn post_at(&self, event: Event, time_ms: Option<u64>) {
         let mut state = self.state.lock().expect("the outbox lock is not poisoned");
         if state.closed {
             return;
@@ -242,6 +296,7 @@ impl Outbox {
         state.entries.push_back(Queued {
             seq,
             entry: Entry::Event(event),
+            time_ms,
         });
         self.ready.notify_all();
     }
@@ -267,6 +322,7 @@ impl Outbox {
         state.entries.push_back(Queued {
             seq,
             entry: Entry::Reading(reading),
+            time_ms: None,
         });
         self.ready.notify_all();
         replaced
@@ -342,6 +398,10 @@ impl Shared {
 
     fn post(&self, event: Event) {
         self.outbox.post(event);
+    }
+
+    fn post_at(&self, event: Event, time_ms: u64) {
+        self.outbox.post_at(event, Some(time_ms));
     }
 
     /// 読みを1件だけ保つ。古い読みを捨てたら、そのことをログに出す。
@@ -531,8 +591,9 @@ fn write_loop(
             Entry::Event(event) => event,
             Entry::Reading(reading) => Event::Reading(reading),
         };
-        let time_ms =
-            u64::try_from(clock.now().saturating_sub(started).as_millis()).unwrap_or(NO_TIME);
+        let time_ms = queued.time_ms.unwrap_or_else(|| {
+            u64::try_from(clock.now().saturating_sub(started).as_millis()).unwrap_or(NO_TIME)
+        });
         let line = write_event(
             Envelope {
                 seq: queued.seq,
@@ -672,6 +733,7 @@ fn capture_loop(
     shared: Arc<Shared>,
     commands: &CaptureCommands,
     mut capture: Box<dyn Capture>,
+    mut stage: Box<dyn Stage>,
     config: &ServeConfig,
     clock: Arc<dyn Clock>,
     started: Duration,
@@ -679,12 +741,6 @@ fn capture_loop(
     // ゲームとプロセッサを取り合わないよう、撮る側の支度（優先度を下げるなど）を先に済ませる。
     capture.prepare();
     let pacing = capture.one_by_one();
-    let mut detector = ChangeDetector::new(
-        config.change,
-        config.stable,
-        config.stable_frames,
-        config.max_gap_ms,
-    );
     capture.set_interval(config.interval_ms);
     // 撮る間隔の待ちの途中でも、終わりと命令を見られるようにする。
     // 命令が届いたら撮影の元は `Interrupted` を返し、次の周で命令を処理してから撮り直す。
@@ -697,6 +753,9 @@ fn capture_loop(
     let mut session_mode = SessionMode::All;
     let mut last_status: Option<Status> = None;
     let mut last_copied = false;
+    let mut last_scene: Option<SceneState> = None;
+    // 対戦が見えない間に落ち着いた変化があり、まだ読んでいない。
+    let mut unread = false;
 
     loop {
         // 前の周で立てた合図を消す。ここより後に届いた命令の合図だけが、次の待ちを切る。
@@ -749,8 +808,21 @@ fn capture_loop(
                 }
                 last_copied = captured.screen_copied;
                 let frame = Arc::new(captured.frame);
-                let thumb = detect::thumb(&frame.rgba, frame.width, frame.height);
-                let reason = detector.push(thumb, frame.time_ms);
+                let observation = stage.observe(&frame);
+                let scene_changed = last_scene.as_ref() != Some(&observation.scene);
+                if scene_changed {
+                    shared.post_at(Event::Scene(observation.scene.clone()), frame.time_ms);
+                    last_scene = Some(observation.scene.clone());
+                }
+                let reason = if observation.settled {
+                    Some(SaveReason::Stable)
+                } else if scene_changed {
+                    Some(SaveReason::Scene)
+                } else if observation.gap {
+                    Some(SaveReason::Gap)
+                } else {
+                    None
+                };
                 if let Some(session) = &session {
                     let save_reason = match session_mode {
                         SessionMode::Changes => reason.map(SaveReason::name),
@@ -762,7 +834,11 @@ fn capture_loop(
                 }
                 // 撮れた時刻は、フレームを読み手に渡すか扱い終えた後に進める。
                 // 先に進めると、渡す前の間に追いつきがそのフレームを扱い終えたと数えてしまう。
-                if reason.is_some() {
+                // 見えない間に落ち着いた要素は、その後に動かなければもう知らせが来ない。対戦が見えたらそこで読む。
+                unread |= observation.settled;
+                let read = observation.scene.scene == Scene::Battle && unread;
+                if read {
+                    unread = false;
                     shared.post_frame(frame);
                     shared.mark_captured(captured_ms);
                     if pacing {

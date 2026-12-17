@@ -247,7 +247,7 @@ pub enum Event {
         by: Picker,
         out: GroupRef,
         picked: Latent<Vec<InstanceId>>,
-        /// 選べなければプレイできない選択か [rule:choose.spell-needs-all]。プレイしたカードから決まるので公開。
+        /// 選べなければプレイできない選択か [rule:choose.not-enough]。プレイしたカードから決まるので公開。
         required: bool,
     },
     /// 隠れた領域のカードの可変状態に対する操作。`op` は値の評価を済ませた操作、`at` は当て先。

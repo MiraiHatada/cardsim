@@ -9,7 +9,7 @@ use std::fmt;
 use rusqlite::{OptionalExtension, params};
 
 use crate::deck::word;
-use crate::open::{StoreWrite, UserStore};
+use crate::open::{StoreRead, StoreWrite, UserStore};
 
 /// プレイヤーの変わらないID。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,9 +51,16 @@ pub struct Player {
 impl UserStore {
     /// プレイヤーを `id` の昇順で返す。
     pub fn players(&self) -> Result<Vec<Player>, String> {
-        let db = self.path.display().to_string();
+        self.read()?.players()
+    }
+}
+
+impl StoreRead<'_> {
+    /// プレイヤーを `id` の昇順で返す。
+    pub fn players(&self) -> Result<Vec<Player>, String> {
+        let db = &self.db;
         let mut statement = self
-            .connection
+            .transaction
             .prepare("SELECT id, name FROM players ORDER BY id")
             .map_err(|error| format!("{db}: {error}"))?;
         let rows = statement

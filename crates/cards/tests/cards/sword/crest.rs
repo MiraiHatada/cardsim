@@ -240,3 +240,86 @@ fn the_march_crest_summons_before_the_pirate_flag_counts_down() {
     assert_eq!(me.board.len(), 4);
     assert_eq!(game.player(Seat::Second).life, 18);
 }
+
+// 実機：場に(card:10022210) があり、(card:10622312) を持つ。
+// (card:10622110) を【エンハンス_4】でプレイすると、自身が+2/+2を受けた。
+// クレストで(card:10621110) が場に出た後、王冠の+1/+1が近衛兵、兵士の順に働いた [rule:play.enhance-played]。
+#[test]
+fn enhanced_guardsman_gets_the_crown_after_the_march_crest_summons() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[LOYAL_GUARDSMAN], 4);
+    let mut crown = card_unit(&db, 600, CROWN);
+    crown.countdown = Some(4);
+    let me = common::player_mut(&mut game, Seat::First);
+    me.board = vec![crown];
+    me.leader_area.crests.push(cardsim_core::Crest {
+        id: common::test_id(800),
+        card: CardId::new(MARCH_CREST),
+        countdown: Some(2),
+        once_used: false,
+        options_used: 0,
+    });
+
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the guardsman is played");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![MARCH_CREST, CROWN, CROWN],
+        "the crest summons the soldier, then the crown buffs the guardsman and the soldier"
+    );
+    let me = game.player(Seat::First);
+    assert_eq!(me.board.len(), 3);
+    assert_eq!(me.board[0].card, CardId::new(CROWN));
+    assert_eq!(me.board[1].card, CardId::new(LOYAL_GUARDSMAN));
+    assert_eq!((me.board[1].atk, me.board[1].life), (6, 6));
+    assert_eq!(me.board[2].card, CardId::new(VALIANT_SOLDIER));
+    assert_eq!((me.board[2].atk, me.board[2].life), (3, 3));
+}
+
+// 「プレイしたとき」の段は、プレイしたカードの能力で破壊されたカードの【ラストワード】より先 [rule:play.stage]。
+// 実機：(card:10622312) を持ち、(card:10623110) を【エンハンス_6】でプレイした。
+// 相手の(card:10702110) を破壊すると、(card:10621110) が出た後に相手が1枚引いた。
+#[test]
+fn the_march_crest_summons_before_the_destroyed_followers_last_words() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[FIERCE_TACTICIAN], 6);
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .crests
+        .push(cardsim_core::Crest {
+            id: common::test_id(800),
+            card: CardId::new(MARCH_CREST),
+            countdown: Some(2),
+            once_used: false,
+            options_used: 0,
+        });
+    enemy_followers_of(&db, &mut game, GODS_REPORTER, 1);
+
+    game.step(&db, Action::Play { hand: 0 })
+        .expect("the tactician is played");
+    let moments = game
+        .step_recording(&db, Action::Choose(Pick::Enemy(0)))
+        .expect("the reporter is chosen");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![MARCH_CREST, GODS_REPORTER],
+        "the crest summons the soldier before the enemy draws"
+    );
+}

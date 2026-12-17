@@ -147,6 +147,64 @@ fn newspaper_seller_last_words_puts_a_clue_on_the_field() {
     assert_eq!(board[0].sigils, 1);
 }
 
+// 実機：場の4枠を証拠2以上の(card:90001210) とフォロワー3体で埋める。
+// 物証を【アクト】し、同じターンに(card:11023310) をプレイする。
+// 問答が出した物証が5枠目を使うので(card:11021110) は消滅する。
+// その後、合算で古い物証が消滅し、新しい物証の証拠が1増える [rule:sigil.enter] [rule:zones.board-overflow-created]。
+#[test]
+fn no_life_question_summons_the_seller_while_the_old_evidence_still_uses_a_slot() {
+    let db = card_db();
+    let mut game = hand_game(&db, &[NO_LIFE_QUESTION], 2);
+    {
+        let me = common::player_mut(&mut game, Seat::First);
+        let mut old_clue = amulet(&db, 600, CLUE);
+        old_clue.sigils = 2;
+        me.board = vec![
+            old_clue,
+            card_unit(&db, 701, QUICKBLADER),
+            card_unit(&db, 702, QUICKBLADER),
+            card_unit(&db, 703, QUICKBLADER),
+        ];
+    }
+    game.step(&db, Action::Engage { unit: 0 })
+        .expect("the clue is engaged");
+    let hand = game
+        .player(Seat::First)
+        .hand
+        .iter()
+        .position(|h| h.card == CardId::new(NO_LIFE_QUESTION))
+        .expect("no-life question is in hand");
+    let moments = game
+        .step_recording(&db, Action::Play { hand })
+        .expect("no-life question is played");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("played First {NO_LIFE_QUESTION}"),
+            format!("entered First {CLUE}"),
+            format!("put in cemetery First {NO_LIFE_QUESTION}"),
+            format!("banished First {CLUE}"),
+            format!("sigils changed {CLUE}"),
+        ],
+        "the new evidence enters, the seller overflows, then the old evidence is banished by the merge"
+    );
+    let me = game.player(Seat::First);
+    assert_eq!(
+        me.board.len(),
+        4,
+        "three followers and one evidence after the merge"
+    );
+    assert_eq!(me.board[3].card, CardId::new(CLUE));
+    assert_eq!(me.board[3].sigils, 2);
+    assert!(
+        !me.board
+            .iter()
+            .any(|u| u.card == CardId::new(NEWSPAPER_SELLER)),
+        "the seller overflowed and is not on the board"
+    );
+    assert!(me.banished.contains(&CardId::new(NEWSPAPER_SELLER)));
+}
+
 /// (card:11021120) の【ファンファーレ】は(card:90021340) を加える。
 #[test]
 fn jewel_lady_fanfare_adds_a_golden_necklace() {
@@ -422,6 +480,48 @@ fn almerize_crest_adds_a_free_sword_then_a_free_cup() {
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(hand_cost(&db, &game, GOLDEN_CUP), Some(0));
+}
+
+// (card:11024120) を超進化させるとクレストのカウントが4になり、自分のターン終了時に計4回働く。
+// 3回目の(card:90021310) は実機で確認した。4回目は(card:90021320) [rule:crest.sequential]。
+#[test]
+fn almerize_crest_runs_four_times_and_cycles_back_to_the_first_option() {
+    let db = card_db();
+    let mut game = evolvable_game(&db, &[ALMERIZE], 3);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    assert_eq!(
+        game.player(Seat::First).leader_area.crests[0].countdown,
+        Some(4)
+    );
+    let count = |game: &Game, card: u32| {
+        game.player(Seat::First)
+            .hand
+            .iter()
+            .filter(|h| h.card == CardId::new(card))
+            .count()
+    };
+    for (turn, (swords, cups)) in [(1, 0), (1, 1), (2, 1), (2, 2)].into_iter().enumerate() {
+        game.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(count(&game, GOLDEN_SWORD), swords, "turn {}", turn + 1);
+        assert_eq!(count(&game, GOLDEN_CUP), cups, "turn {}", turn + 1);
+        if turn < 3 {
+            game.step(&db, Action::EndTurn).unwrap();
+        }
+    }
+    for h in game
+        .player(Seat::First)
+        .hand
+        .iter()
+        .filter(|h| h.card == CardId::new(GOLDEN_SWORD) || h.card == CardId::new(GOLDEN_CUP))
+    {
+        assert_eq!(h.cost(db.get(h.card)), 0, "the added card costs 0");
+    }
+    assert_eq!(
+        game.player(Seat::First).leader_area.crests[0].countdown,
+        Some(1),
+        "the crest will disappear at the next own turn start"
+    );
 }
 
 /// (card:11021310) は(card:90021120) 2枚を出し、進化させ、【バリア】を与える。

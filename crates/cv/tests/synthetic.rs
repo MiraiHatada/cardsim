@@ -103,6 +103,8 @@ fn features(data: &[f32]) -> Features {
         image,
         Config {
             features: 800,
+            contrast_threshold: 0.01,
+            edge_threshold: 12.0,
             ..Config::default()
         },
     )

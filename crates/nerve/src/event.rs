@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use crate::line::{Envelope, Field, LineError, Parsed, Writer};
 use crate::reading::Reading;
+use crate::scene::SceneState;
 
 /// 目からappへの1件。
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +20,8 @@ pub struct EyeLine {
 pub enum Event {
     /// 起動して最初に出す握手。約束の版とビルドの版。
     Handshake(Handshake),
+    /// フレームから判定した場面・ターンの持ち主・覆い。
+    Scene(SceneState),
     /// 1回の読み。
     Reading(Reading),
     /// 目の状態。読めない理由、画面コピーで撮ったこと、保存を止めたこと。
@@ -68,6 +71,8 @@ pub enum Artifact {
     Index,
     /// 数字の見本。
     Digits,
+    /// 場面と覆いの目印の見本。
+    Marks,
 }
 
 impl Artifact {
@@ -76,6 +81,7 @@ impl Artifact {
             Artifact::Catalog => "catalog",
             Artifact::Index => "index",
             Artifact::Digits => "digits",
+            Artifact::Marks => "marks",
         }
     }
 
@@ -84,6 +90,7 @@ impl Artifact {
             "catalog" => Some(Artifact::Catalog),
             "index" => Some(Artifact::Index),
             "digits" => Some(Artifact::Digits),
+            "marks" => Some(Artifact::Marks),
             _ => None,
         }
     }
@@ -113,6 +120,7 @@ pub fn write_event(envelope: Envelope, event: &Event) -> String {
             writer.number("protocol", handshake.protocol);
             writer.text("build", &handshake.build);
         }
+        Event::Scene(scene) => scene.write(&mut writer),
         Event::Reading(reading) => crate::reading::write(&mut writer, reading),
         Event::Status(status) => write_status(&mut writer, status),
         Event::Heartbeat(heartbeat) => {
@@ -135,6 +143,7 @@ pub fn read_event(line: &str) -> Result<EyeLine, LineError> {
     let parsed = crate::line::parse(line)?;
     let event = match parsed.kind {
         "handshake" => Event::Handshake(read_handshake(&parsed)?),
+        "scene" => Event::Scene(SceneState::read(&parsed)?),
         "reading" => Event::Reading(crate::reading::read(&parsed)?),
         "status" => Event::Status(read_status(&parsed)?),
         "heartbeat" => Event::Heartbeat(read_heartbeat(&parsed)?),
@@ -152,6 +161,7 @@ pub fn read_event(line: &str) -> Result<EyeLine, LineError> {
 fn event_kind(event: &Event) -> &str {
     match event {
         Event::Handshake(_) => "handshake",
+        Event::Scene(_) => "scene",
         Event::Reading(_) => "reading",
         Event::Status(_) => "status",
         Event::Heartbeat(_) => "heartbeat",

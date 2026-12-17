@@ -10,7 +10,8 @@
 // `--build-only` は、ビルドする項目のビルドだけをしてテストを起こさない（ループの暖気）。
 //
 // 出力は Item / What / Result / Seconds / Skip reason の表。1つでも失敗すれば終了コード1。
-// 飛ばしただけなら終了コード0で、どれをなぜ飛ばしたかを表の下に1行で出す。揺れも表の下に1行で出す。失敗した項目は表の後に出す。
+// 項目を飛ばしても終了コードは変えない。飛ばした項目とその理由、揺れの一覧は表の前に出す。
+// 失敗の詳細は表のすぐ後に出す。
 // 各項目の出力全体は `out/check-all/<日時>/` に残す。
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
@@ -30,7 +31,6 @@ import { UsageError } from "../../lib/usage.ts";
 import {
   type Plan,
   type Program,
-  branchPoint,
   changedFiles,
   commentOnlyFiles,
   defaultBase,
@@ -470,10 +470,7 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     );
     const changed =
       options.changed === false ? undefined : (options.changed.base ?? (await defaultBase(root)));
-    // `ja-style` の基点は `--changed` と同じ分岐点。`--changed` を付けなくても、分岐点からの差分を見る。
-    const jaBase =
-      changed === undefined ? await defaultBase(root) : await branchPoint(root, changed);
-    const builtinItems = checkItems(jaBase);
+    const builtinItems = checkItems();
     const items = withDevItems(
       builtinItems,
       await loadDevItems(
@@ -563,6 +560,8 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     }
     console.log();
 
+    // 項目は1つずつ流す。並べると、項目の秒に隣とCPUを取り合った分が混ざり、前の回と比べられなくなる。
+    const started = performance.now();
     const rows: Row[] = [];
     let flaky: readonly Flaky[] = [];
     for (let index = 0; index < selected.length; index += 1) {
@@ -580,18 +579,12 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
       if (reason !== undefined) {
         await writeLog(logPath, `skipped: ${reason}\n`);
         console.log(`${label} ... skipped (${reason})`);
-        rows.push({
-          name: item.name,
-          what: item.what,
-          result: "skipped",
-          seconds: 0,
-          reason,
-        });
+        rows.push({ name: item.name, what: item.what, result: "skipped", seconds: 0, reason });
         continue;
       }
 
       console.log(`${label} … ${item.what}`);
-      const started = performance.now();
+      const itemStarted = performance.now();
       let what = item.what;
       let result: RunResult;
       switch (item.task.kind) {
@@ -637,39 +630,33 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
           throw new Error(`unknown task kind: ${String(exhaustive)}`);
         }
       }
-      const seconds = (performance.now() - started) / 1000;
+      const seconds = (performance.now() - itemStarted) / 1000;
+      // 検査が途中で止まっても実行済みの項目のログが残るよう、実行直後に書く。
       await writeLog(logPath, result.log);
       const outcome = result.code === 0 ? "passed" : "failed";
       console.log(`${label} ... ${outcome} (${formatSeconds(seconds)}) s`);
-      rows.push({
-        name: item.name,
-        what,
-        result: outcome,
-        seconds,
-        reason: "",
-      });
+      rows.push({ name: item.name, what, result: outcome, seconds, reason: "" });
     }
+    const elapsed = (performance.now() - started) / 1000;
 
     const table = tableLines(rows);
-    console.log();
-    for (const line of table) {
-      console.log(line);
-    }
-
     const skipLines = skippedLines(rows);
+    const flakySummary = flakyLines(flaky);
+    console.log();
     if (skipLines.length > 0) {
-      console.log();
       for (const line of skipLines) {
         console.log(line);
       }
-    }
-
-    const flakySummary = flakyLines(flaky);
-    if (flakySummary.length > 0) {
       console.log();
+    }
+    if (flakySummary.length > 0) {
       for (const line of flakySummary) {
         console.log(line);
       }
+      console.log();
+    }
+    for (const line of table) {
+      console.log(line);
     }
 
     const failed = rows.filter((row) => row.result === "failed");
@@ -696,21 +683,21 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
       }
     }
 
-    const total = rows.reduce((sum, row) => sum + row.seconds, 0);
+    const total = `total ${formatSeconds(elapsed)} s from start to end`;
     console.log();
-    console.log(`total ${formatSeconds(total)} s  output: ${logDir}`);
+    console.log(`${total}  output: ${logDir}`);
 
-    const summary: string[] = [...header, "", ...table];
+    const summary: string[] = [...header, ""];
     if (skipLines.length > 0) {
-      summary.push("", ...skipLines);
+      summary.push(...skipLines, "");
     }
     if (flakySummary.length > 0) {
-      summary.push("", ...flakySummary);
+      summary.push(...flakySummary, "");
     }
-    summary.push("", `total ${formatSeconds(total)} s`);
+    summary.push(...table, "", total);
     await writeLog(join(logDir, "summary.txt"), `${summary.join("\n")}\n`);
 
-    return failed.length > 0 ? 1 : 0;
+    return exitCodeOf(rows);
   } catch (error) {
     if (error instanceof UsageError) {
       console.error(error.message);
@@ -722,6 +709,11 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     console.error(describeError(error));
     return 1;
   }
+}
+
+/** 検査の行から終了コードを決める。落ちた項目が1つでもあれば1。 */
+export function exitCodeOf(rows: readonly { readonly result: string }[]): number {
+  return rows.some((row) => row.result === "failed") ? 1 : 0;
 }
 
 /** 項目を飛ばす理由。回すなら `undefined`。 */

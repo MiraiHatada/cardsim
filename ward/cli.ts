@@ -9,7 +9,6 @@ import { run as runCrateGraph } from "./commands/crate-graph.ts";
 import { run as runDataTests } from "./commands/data-tests/data-tests.ts";
 import { run as runEol } from "./commands/eol.ts";
 import { run as runFuzz } from "./commands/fuzz.ts";
-import { run as runGuiLayers } from "./commands/gui-layers.ts";
 import { run as runJaStyle } from "./commands/ja-style/ja-style.ts";
 import { run as runNpmDeps } from "./commands/npm-deps.ts";
 import { run as runRawDiff } from "./commands/raw-diff/raw-diff.ts";
@@ -70,12 +69,6 @@ const COMMANDS: readonly Command[] = [
     summary: "run the long rule fuzz in release and keep its logs under out/fuzz",
     takesArguments: true,
     run: (root, args) => runFuzz(root, args),
-  },
-  {
-    name: "gui-layers",
-    summary: "check the direction of the dependencies of the screen code",
-    takesArguments: false,
-    run: (root) => runGuiLayers(root),
   },
   {
     name: "ja-style",

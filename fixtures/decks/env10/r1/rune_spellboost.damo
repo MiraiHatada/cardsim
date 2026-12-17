@@ -1,0 +1,19 @@
+damo 1
+format rotation environment:10.1
+deck-name "スペルウィッチ"
+class rune
+card 10031310 count:3
+card 10131320 count:3
+card 10531310 count:3
+card 10532120 count:3
+card 10534120 count:3
+card 10803310 count:1
+card 10831110 count:3
+card 10832110 count:3
+card 10832310 count:2
+card 10833110 count:3
+card 10833310 count:3
+card 10834110 count:3
+card 10834120 count:3
+card 10931310 count:2
+card 10934120 count:2

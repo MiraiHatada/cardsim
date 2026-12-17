@@ -40,6 +40,7 @@ mod referent;
 mod renew_random;
 mod reserve_state;
 mod resolve;
+mod sequential;
 mod sigils;
 mod sizes;
 mod spellboost;

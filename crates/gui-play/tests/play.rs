@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_fields,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! 対戦画面の操作テスト（gpui-kit の `test-support`）。
 //!
 //! 操作対象は `cardsim_gui_play::ids` のIDで指定し、`window.click`・`window.drag_to` が実際のヒットテストを通る。

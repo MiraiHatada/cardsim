@@ -247,3 +247,37 @@ fn idometa_faith_granted_twice_buffs_the_knights_twice() {
         );
     }
 }
+
+// 【エンハンス】とフォロワーのプレイは同じ段で扱う [rule:play.stage]。信仰が得た能力はクレストより先 [rule:resolve.same-trigger-order]。
+// 実機：(card:10624120) の信仰が+1/+1の能力を持ち、プレイヤーは(card:11004112) を持つ。
+// (card:10621110) を【エンハンス_3】でプレイすると、兵士の+1/+1、信仰の+1/+1、クレストの順に働いた。
+#[test]
+fn idometa_faith_buffs_before_the_rezeal_crest() {
+    let db = card_db();
+    let mut game = faith_game(&db, &[VALIANT_SOLDIER]);
+    let me = common::player_mut(&mut game, Seat::First);
+    me.leader_area.faiths[0].granted = vec![(CardId::new(IDOMETA), 2)];
+    me.board = vec![card_unit(&db, 600, REZEAL)];
+    me.leader_area.crests.push(cardsim_core::Crest {
+        id: common::test_id(800),
+        card: CardId::new(REZEAL_CREST),
+        countdown: None,
+        once_used: false,
+        options_used: 0,
+    });
+
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the soldier is played");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fired, vec![IDOMETA, REZEAL_CREST]);
+    let me = game.player(Seat::First);
+    assert_eq!((me.board[0].atk, me.board[0].life), (10, 10));
+    assert_eq!((me.board[1].atk, me.board[1].life), (4, 4));
+}

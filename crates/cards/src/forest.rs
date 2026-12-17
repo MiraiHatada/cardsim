@@ -956,7 +956,7 @@ pub(crate) fn register(r: &mut impl Registry) {
     .faith(0, FaithGain::AllyEvolved);
 
     // 《文面:90014330》
-    // 効果による進化なので【進化時】は働かない [rule:evolve.on-evolve-paid-only]。
+    // 効果による進化なので【進化時】は働かない [rule:evolve.on-evolve-triggers]。
     r.script(
         ABYSS_OF_HEAVENLY_SPEAR.raw(),
         &[],

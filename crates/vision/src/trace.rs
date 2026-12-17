@@ -13,9 +13,9 @@ pub enum Reject {
     MaxDist,
     /// 最良候補と他クラスの候補の距離差または距離比が、採用条件を満たさなかった。
     Margin,
-    /// 最も近い見本が JUNK のクラス。
+    /// 最も近い見本のクラスがJUNK。
     Junk,
-    /// 分類の前に形／大きさの規則（縦横比、x の範囲、棒の縁）で落とした。
+    /// 分類の前に形／大きさの規則（縦横比、xの範囲、棒の縁）で落とした。
     Shape,
     /// テンプレート集合に欄のフォントの見本が無かった。
     NoTemplate,
@@ -78,7 +78,7 @@ pub enum Stage {
     Distance,
     /// グリフがマージン／比の規則で拒否された。
     Margin,
-    /// グリフが JUNK と分類された。
+    /// グリフがJUNKと分類された。
     Junk,
     /// グリフが形／大きさの規則で落とされた。
     Shape,
@@ -149,7 +149,7 @@ pub struct RegionTrace {
     pub numbers: Vec<u32>,
     /// 単一の数値を認識する領域での候補値。最終的な採用条件を適用する前の値で、確定値はHUDが保持する。
     pub value: Option<u32>,
-    /// 分類器に届いたすべてのグリフ。x の順。
+    /// 分類器に届いたすべてのグリフ。xの順。
     pub glyphs: Vec<GlyphDiag>,
     /// 領域の形／大きさの規則が分類の前に落としたグリフ。
     pub shape_dropped: usize,

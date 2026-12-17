@@ -29,7 +29,7 @@ mod basic_rules {
     }
 
     // 手札の上限：手札が9枚なら、ターンのドローで引いたカードは手札に加わらず、墓場を増やす。
-    // 消滅ではない [rule:zones.hand-limit] [rule:zones.hand-overflow-graveyard]。
+    // 消滅ではない [rule:zones.hand-limit]。
     #[test]
     fn hand_limit_overflow_fills_the_cemetery() {
         let db = db();

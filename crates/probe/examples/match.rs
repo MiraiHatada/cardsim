@@ -52,14 +52,14 @@ struct Cli {
     #[arg(
         long,
         value_name = "path",
-        default_value = "fixtures/decks/sword_knights.damo",
+        default_value = cardsim_probe::SWORD_DECK,
         help = "Deck on side A"
     )]
     deck_a: String,
     #[arg(
         long,
         value_name = "path",
-        default_value = "fixtures/decks/dragon_ramp.damo",
+        default_value = cardsim_probe::DRAGON_DECK,
         help = "Deck on side B"
     )]
     deck_b: String,

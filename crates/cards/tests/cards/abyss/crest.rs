@@ -38,6 +38,43 @@ fn milteo_luzon_crest_suppresses_fanfare_and_enhance() {
     assert!(!wolf.keywords.contains(Keywords::BARRIER));
 }
 
+/// 《文面:10554112》
+///
+/// プレイしたフォロワーが解決前に場を離れてもパニックせず、次にプレイしたフォロワーは進化する [rule:play.follower-played-gone]。
+#[test]
+fn milteo_luzon_crest_handles_the_played_follower_leaving_the_board() {
+    let db = common::db_with_leaving_follower();
+    let mut g = setup(&db, &[common::LEAVING_FOLLOWER, QUICKBLADER], 2);
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![cardsim_core::Crest {
+        id: test_id(800),
+        card: CardId::new(MILTEO_LUZON_CREST),
+        countdown: None,
+        once_used: false,
+        options_used: 0,
+    }];
+    let moments = g.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(
+        moments.iter().any(|m| matches!(
+            m.event,
+            cardsim_core::ViewEvent::AbilityFired { card, .. } if card == CardId::new(MILTEO_LUZON_CREST)
+        )),
+        "the crest works even though the played follower left"
+    );
+    assert!(
+        g.player(Seat::First).board.is_empty(),
+        "the played follower returned to hand"
+    );
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board = &g.player(Seat::First).board;
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].card, CardId::new(QUICKBLADER));
+    assert_eq!(
+        board[0].evolution,
+        Evolution::Evolved,
+        "the crest still evolves the next played follower"
+    );
+}
+
 /// 《文面:10553312》
 /// 引いたカードも枚数に数える [rule:resolve.afterwards]。
 #[test]
@@ -111,7 +148,7 @@ fn karon_crest_reanimates_at_turn_start() {
     );
 }
 
-/// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働く [rule:crest.countdown-last-turn]。
+/// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働く [rule:crest.countdown]。
 #[test]
 fn karon_crest_reanimates_on_the_turn_its_countdown_reaches_zero() {
     let db = common::card_db();

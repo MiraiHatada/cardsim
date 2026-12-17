@@ -21,8 +21,7 @@ const B2Y: i32 = 3735;
 const HSV_SHIFT: i32 = 12;
 const H_RANGE: i32 = 180;
 
-/// RGB（8ビット、行優先）を、OpenCVの `cvtColor`（`COLOR_RGB2GRAY` の `RGB2Gray<uchar>`）と同じ
-/// RGB順の3チャンネル画像を15ビットの係数で1チャンネルのグレースケール画像に変換する。
+/// RGB順の3チャンネル画像を1チャンネルのグレースケール画像に変換する（OpenCVの `cvtColor` の `COLOR_RGB2GRAY`）。
 /// 入力が3チャンネルでなければ `None`。
 ///
 /// 係数はBT.601の0.299・0.587・0.114を15ビットで表したもの（R=9798・G=19235・B=3735）。
@@ -166,8 +165,8 @@ unsafe fn rgb_to_gray_avx2(rgb: &[u8], pixels: usize) -> Vec<u8> {
     unsafe { out.into_vec() }
 }
 
-/// RGB（8ビット、行優先）を、OpenCVの `cvtColor`（`COLOR_RGB2HSV`）と同じ手順でHSVにする。
-/// RGB順の3チャンネル画像をHSV順の3チャンネル画像に変換する。入力が3チャンネルでなければ `None`。
+/// RGB順の3チャンネル画像をHSV順の3チャンネル画像に変換する（OpenCVの `cvtColor` の `COLOR_RGB2HSV`）。
+/// 入力が3チャンネルでなければ `None`。
 ///
 /// Hは0以上180未満（`_FULL` ではない）、SとVは0〜255。画素はH・S・Vの順に並べる。
 pub fn rgb_to_hsv(image: Image8<'_>) -> Option<Image8Buf> {

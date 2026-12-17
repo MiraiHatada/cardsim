@@ -50,7 +50,7 @@ fn rinkle_crest_ends_the_game_at_zero_max_life() {
 }
 
 // 場に出た同名の他のフォロワーを数える [rule:count.same-name-entered]。
-// 「他の」なので、場に出るこのフォロワー自身は数えない [rule:count.same-name-entered-rest]。
+// 「他の」なので、場に出るこのフォロワー自身は数えない [rule:count.same-name-entered]。
 #[test]
 fn immersive_subject_is_buffed_with_five_others() {
     let db = common::card_db();
@@ -112,7 +112,7 @@ fn immersive_subject_is_buffed_with_five_others() {
 }
 
 // 場の上限で出られなかったフォロワーでは「場に出たとき」は働かない [rule:zones.board-overflow-created]。
-// 場に出られなかった(card:10931110) は数えない [rule:count.same-name-entered-rest]。
+// 場に出られなかった(card:10931110) は数えない [rule:count.same-name-entered]。
 #[test]
 fn immersive_subject_does_not_count_one_that_could_not_enter() {
     let db = common::card_db();
@@ -199,7 +199,7 @@ fn pamela_crest_doubles_stats() {
 
 /// 《文面:10132320》
 /// 体力と最大値が1になる [rule:stats.set-life]。
-/// 次の相手のターンに攻撃できない [rule:grant.until-opponent-turn-end-span]。
+/// 次の相手のターンに攻撃できない [rule:grant.until-opponent-turn-end]。
 /// 《カードQ&A:10132320》 の「進化させると6/3」を期待値に使う。
 #[test]
 fn snowawake_sets_life_to_one_and_forbids_attacking() {

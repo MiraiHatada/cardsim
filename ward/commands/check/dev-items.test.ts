@@ -11,7 +11,7 @@ import { applyPlan, run } from "./check.ts";
 import { type DevItem, checkItems, loadDevItems, parseDevItems, withDevItems } from "./items.ts";
 
 /** 組み込みの項目の名前。 */
-const BUILTIN: readonly string[] = checkItems("main").map((item) => item.name);
+const BUILTIN: readonly string[] = checkItems().map((item) => item.name);
 
 /** `[items]` の1行。 */
 function entry(kind: string, value: string, line: number): Entry {
@@ -115,7 +115,7 @@ await test("the items keep the order of the section", async () => {
 });
 
 await test("the dev items follow the built-in items and show their command", () => {
-  const builtin = checkItems("main");
+  const builtin = checkItems();
   const dev: readonly DevItem[] = [
     { name: "yard", command: ["pnpm", "--silent", "yard", "check"] },
     { name: "vase", command: ["uv", "run", "pytest"] },
@@ -149,7 +149,7 @@ await test("a dev item is skipped when no changed place names it and runs otherw
     const places = [...PLACES, ...(await loadCheckPlaces(root))];
     const graph = smallGraph();
     const dev = await loadDevItems(root, BUILTIN);
-    const fresh = (): ReturnType<typeof checkItems> => withDevItems(checkItems("main"), dev);
+    const fresh = (): ReturnType<typeof checkItems> => withDevItems(checkItems(), dev);
     const skip = "--changed: nothing from main touches this";
 
     const named = fresh();
@@ -176,7 +176,7 @@ await test("a change to the devrepo runs every dev item", async () => {
   ].join("\n");
   await inTemporaryRepo(text, async (root) => {
     const places = await loadPlaces(root);
-    const items = withDevItems(checkItems("main"), await loadDevItems(root, BUILTIN));
+    const items = withDevItems(checkItems(), await loadDevItems(root, BUILTIN));
     applyPlan(items, plan([DEVELOPMENT_MARK], [], smallGraph(), places), "main", 1, []);
     strictEqual(itemNamed(items, "yard")?.skipReason, "");
     strictEqual(itemNamed(items, "vase")?.skipReason, "");

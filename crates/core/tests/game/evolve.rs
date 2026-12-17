@@ -589,3 +589,72 @@ mod effect_steps {
         );
     }
 }
+
+mod action_stage {
+    use crate::common::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger,
+    };
+
+    const EVOLVER: u32 = 320;
+    const EVOLVE_WATCHER: u32 = 321;
+
+    /// 進化の能力で出したフォロワーは、その進化の段では働かない [rule:resolve.queue-order]。
+    #[test]
+    fn a_follower_summoned_by_the_evolve_ability_does_not_watch_that_evolution() {
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(EVOLVER),
+            name: "evolver summoning a watcher".to_string(),
+            kind: CardKind::Follower,
+            cost: 2,
+            atk: 2,
+            life: 2,
+            abilities: vec![Ability::new(
+                Trigger::Evolve,
+                Effect::Summon(CardId::new(EVOLVE_WATCHER), 1.into()),
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(EVOLVE_WATCHER),
+            name: "watcher of ally evolution".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 3,
+            abilities: vec![Ability::new(
+                Trigger::AllyFollowerEvolved,
+                Effect::Damage(Target::EnemyLeader, 5.into()),
+            )],
+            ..Default::default()
+        });
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        let me = player_mut(&mut game, Seat::First);
+        me.turns_taken = 5;
+        me.ep = 2;
+        me.board = vec![make_unit(
+            50,
+            EVOLVER,
+            CardKind::Follower,
+            2,
+            2,
+            Keywords::NONE,
+            0,
+        )];
+        game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        assert_eq!(
+            game.player(Seat::Second).life,
+            20,
+            "the summoned watcher did not react to the evolution that summoned it"
+        );
+        assert!(
+            game.player(Seat::First)
+                .board
+                .iter()
+                .any(|u| u.card == CardId::new(EVOLVE_WATCHER)),
+            "the watcher entered"
+        );
+    }
+}

@@ -130,7 +130,7 @@ impl<'a> Ctx<'a> {
 }
 
 /// 「…」の文が与える能力：
-/// 【ラストワード】は `Trigger::Granted`、ターン終了の言い回しは与えられたターン終了のトリガー（与えられた文の「自分」／「相手」は受け取ったカードから読む [rule:text.self-is-holder]）。
+/// 【ラストワード】は `Trigger::Granted`、ターン終了の言い回しは与えられたターン終了のトリガー（与えられた文の「自分」／「相手」は受け取ったカードから読む [rule:text.works-as-holder]）。
 fn granted_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
     let mut cur = Cur::new(text);
     cur.skip_ws();

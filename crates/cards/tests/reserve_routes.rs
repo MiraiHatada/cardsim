@@ -256,7 +256,10 @@ struct Hit {
 /// 効果の木構造をたどり、手札・デッキへ届く変化を、それを囲む条件とともに集める。
 fn walk(effect: &Effect, conds: &mut Vec<String>, out: &mut Vec<Hit>) {
     match effect {
-        Effect::Seq(steps) | Effect::Modes(steps) | Effect::InTurn(steps) => {
+        Effect::Seq(steps)
+        | Effect::Modes(steps)
+        | Effect::InTurn(steps)
+        | Effect::NextUnusedOption(steps) => {
             for step in steps {
                 walk(step, conds, out);
             }

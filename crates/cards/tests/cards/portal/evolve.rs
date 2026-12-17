@@ -250,7 +250,7 @@ fn kamishira_summons_and_evolves_its_toys() {
     assert_eq!((puppet.atk, puppet.life), (4, 3), "2/1 → +2/+2");
 }
 
-/// コストを下げて出したフォロワーでも、元のコストが5以上なら進化する [rule:cond.original-cost-enters-rest]。
+/// コストを下げて出したフォロワーでも、元のコストが5以上なら進化する [rule:cond.original-cost-enters]。
 #[test]
 fn kamishira_evolves_a_discounted_big_follower() {
     let db = card_db();

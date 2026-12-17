@@ -497,40 +497,32 @@ fn a_card_with_no_copies_is_not_in_the_deck() {
     assert_eq!(ids.len(), DECK_SIZE);
 }
 
-/// 追跡しているデッキはすべて、最新の環境の規則を満たす [rule:deck.size] [rule:deck.rotation]。
-#[test]
-fn every_tracked_deck_passes_the_check() {
-    let table = common::table();
-    let db = common::db_at(None, &table);
-    let card_set = CardSet::new(table.latest_card_set());
-    let decks = common::decks_in(&common::root().join("fixtures/decks"));
-    assert!(decks.len() >= 2, "the repository has decks");
-    for (path, deck) in &decks {
-        assert_eq!(
-            check_deck(&deck.deck_list(), deck.format(), &db, &table, card_set),
-            Ok(()),
-            "{}",
-            path.display()
-        );
-    }
-}
-
 /// `fixtures/decks/env<弾>/r<リビジョン>/` のデッキは、その環境の規則を満たし、すべてのカードにその版のスクリプトがある [rule:deck.size] [rule:deck.rotation]。
 ///
 /// 環境はディレクトリ名ではなく `format` の行から読む。
-/// ディレクトリ名と食い違うデッキが無いことも確かめる。
+/// ディレクトリ名と食い違うデッキと、環境のディレクトリの外にあるデッキが無いことも確かめる。
 #[test]
-fn every_deck_of_a_past_environment_passes_the_check_of_its_environment() {
+fn every_tracked_deck_passes_the_check_of_its_environment() {
     let table = common::table();
     let root = common::root().join("fixtures/decks");
+    assert_eq!(
+        common::decks_in(&root).len(),
+        0,
+        "decks outside env<n>/r<n>"
+    );
     let mut checked = 0;
     for env_dir in common::child_dirs(&root) {
-        let Some(number) = common::number_after(&env_dir, "env") else {
-            continue;
-        };
+        let number = common::number_after(&env_dir, "env")
+            .unwrap_or_else(|| panic!("{}: expected env<card set>", env_dir.display()));
+        assert_eq!(common::decks_in(&env_dir).len(), 0, "{}", env_dir.display());
         for rev_dir in common::child_dirs(&env_dir) {
             let serial = common::number_after(&rev_dir, "r")
                 .unwrap_or_else(|| panic!("{}: expected r<revision>", rev_dir.display()));
+            assert!(
+                common::child_dirs(&rev_dir).is_empty(),
+                "{}",
+                rev_dir.display()
+            );
             for (path, deck) in common::decks_in(&rev_dir) {
                 let format = deck
                     .format()
@@ -572,5 +564,5 @@ fn every_deck_of_a_past_environment_passes_the_check_of_its_environment() {
             }
         }
     }
-    assert!(checked >= 16, "decks of past environments: {checked}");
+    assert!(checked >= 40, "tracked decks: {checked}");
 }

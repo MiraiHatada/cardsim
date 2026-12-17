@@ -6,7 +6,7 @@ mod ordering {
     use cardsim_core::{CardId, CardKind, Effect, Keywords, Seat};
 
     /// 効果による「これはカウントダウンが0になると破壊される」。状態の変化はすぐ起こり、アミュレットは場を離れる。
-    /// ラストワードは残りの段を待つ [rule:amulet.countdown] [rule:resolve.queue]。
+    /// ラストワードは残りの段を待つ [rule:amulet.countdown] [rule:resolve.queue-order]。
     #[test]
     fn countdown_zero_from_an_effect_queues_the_last_words() {
         let db = order_db(Effect::Seq(vec![

@@ -22,3 +22,9 @@ pub use options::{
     parse_environment, parse_format, parse_rollout,
 };
 pub use run::{Failure, Report, Request, run};
+
+/// 第10弾環境のデッキを収めたディレクトリ。リポジトリのルートからの相対パス。
+pub const NEWEST_DECKS: &str = "fixtures/decks/env10/r1";
+/// 最新の環境のデッキなら何でもよいツールとテストが使う2つ（ロイヤルとドラゴン）。新しい弾では、ここを差し替える。
+pub const SWORD_DECK: &str = "fixtures/decks/env10/r1/sword_rally.damo";
+pub const DRAGON_DECK: &str = "fixtures/decks/env10/r1/dragon_ramp.damo";

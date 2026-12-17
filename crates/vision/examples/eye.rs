@@ -25,6 +25,10 @@ use clap::{Args, Parser, Subcommand};
 #[cfg(windows)]
 const EMBEDDED_DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digits.bin");
 
+/// 実行ファイルに埋め込む目印の見本（`assets/recognition/marks.bin`）。
+#[cfg(windows)]
+const EMBEDDED_MARKS: &[u8] = include_bytes!("../../../assets/recognition/marks.bin");
+
 #[cfg(windows)]
 #[derive(Parser)]
 #[command(
@@ -550,6 +554,7 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
         index,
         board_index,
         digits: Some(digits),
+        marks: Some(std::borrow::Cow::Borrowed(EMBEDDED_MARKS)),
         board_gate,
         deck,
         class,
@@ -670,6 +675,7 @@ mod tests {
             index: None,
             board_index: None,
             digits: Some(test_digits()),
+            marks: Some(std::borrow::Cow::Borrowed(EMBEDDED_MARKS)),
             board_gate: None,
             deck: None,
             class: None,

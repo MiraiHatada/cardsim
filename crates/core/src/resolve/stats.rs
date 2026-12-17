@@ -1,7 +1,7 @@
 //! 進化・ステータスの変化・手札のコストを扱う。
 
 use super::{
-    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, EvolveKind, FaithGain, Game, InstanceId,
+    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, EvolveKind, Game, InstanceId,
     ReserveMutation, ReserveZone, Seat, Trigger, ViewEvent,
 };
 
@@ -31,25 +31,8 @@ impl Game {
     ) {
         self.queue_triggers(db, seat, id, card, Trigger::AnyEvolution, super_evolve);
         self.queue_stat_raised(db, id);
-        // 手札で働く能力 → 信仰 → 場のカード（とクレスト）の順に積む [rule:evolve.ally-evolved-order]。
-        // クレストは場のカードと同じ段で、場のカードより先 [rule:evolve.ally-evolved-crest]。
-        self.queue_hand_evolve_triggers(db, seat, id, super_evolve);
-        // 信仰の段：信仰値の+1、次に信仰が得た能力（(card:10614120)）。
-        // 手札の後、場のカードの前 [rule:evolve.ally-evolved-order] [rule:faith.evolve-step]。
-        self.queue_faith_gain(db, seat, FaithGain::AllyEvolved);
-        self.queue_faith_triggers(db, seat, Trigger::AllyFollowerEvolved, Some(id));
-        // 持ち主のフォロワーが進化した場合（(card:10613110)）：場のカードは最後に積む [rule:evolve.ally-evolved-order]。
-        self.queue_watchers(db, seat, Trigger::AllyFollowerEvolved, Some(id));
-        // 持ち主のほかのフォロワーの超進化（(card:10252110)）：進化したフォロワー自身では働かない。
-        if super_evolve {
-            self.queue_watchers_except(
-                db,
-                seat,
-                Trigger::OtherAllyFollowerSuperEvolved,
-                Some(id),
-                id,
-            );
-        }
+        // 手札で働く能力 → 信仰 → クレストと場のカードの順に積む [rule:evolve.ally-evolved-order] [rule:resolve.same-trigger-order]。
+        self.queue_evolution_stage(db, seat, id, super_evolve);
     }
 
     /// 場のユニットへの+攻撃力／+体力。
@@ -96,9 +79,9 @@ impl Game {
     }
 
     /// 手札・デッキのカードのコストを変える操作を、1つの `Mutate` として積む。
-    /// デッキにあるカード（この能力の前の段がデッキに戻したもの）も探すので、「デッキに戻したカードでもコストが下がる」が働く [rule:spellboost.queued]。
+    /// デッキにあるカード（この能力の前の段がデッキに戻したもの）も探すので、「デッキに戻したカードでもコストが下がる」が働く [rule:resolve.queue-order]。
     /// 内部のコストは負でもよい。表示と支払いでは0に丸めるが、後の加算は負の値から始まる [rule:cost.negative]。
-    /// 後の変化が勝つ。`SetCost` は「ターン終了まで」の変化も終わらせ、`AddCost` はその上に重なる [rule:cost.temp-expiry]。
+    /// 後の変化が勝つ。`SetCost` は「ターン終了まで」の変化も終わらせ、`AddCost` はその上に重なる [rule:stats.until-turn-end]。
     ///
     /// `ids` は `target_units` が選んだ個体。
     /// カードは両方のプレイヤーの手札とデッキにある（相手の手札全体のコストを+1する効果(card:90044310) は相手のカードを変える）。

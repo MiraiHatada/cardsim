@@ -34,7 +34,7 @@ cardsim-app = { path = "../app" }
 cardsim-gui-frame = { path = "../gui-frame" }
 cardsim-gui-play = { path = "../gui-play" }
 cardsim-gui-records = { path = "../gui-records" }
-gpui-kit = "=0.12.0"
+gpui-kit.workspace = true
 serde_json = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
@@ -44,7 +44,7 @@ cardsim-raw = { path = "../raw" }
 cardsim-eumenides = { path = "../eumenides" }
 cardsim-kamo = { path = "../kamo" }
 cardsim-testcards = { path = "../testcards" }
-gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
 image = { workspace = true, features = ["png"] }
 
 [lints]

@@ -161,6 +161,96 @@ fn ormelio_in_turn_sequence_on_amulet_destroyed() {
     );
 }
 
+// 実機：(card:10463110) がいる場で、カウント1の(card:10161210) を【アクト】する。
+// 教会の破壊、フォロワーの能力で1回復、教会の【ラストワード】で2枚引く順 [rule:in-hand.act] [rule:resolve.queue-order]。
+#[test]
+fn tycho_heals_before_the_church_draws_on_engage() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 1);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.life = 15;
+    me.board = vec![unit(600, TYCHO, 0, 4), amulet(601, GENTLE_CHURCH, Some(1))];
+    let moments = g
+        .step_recording(&db, Action::Engage { unit: 1 })
+        .expect("the church engages");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("countdown changed {GENTLE_CHURCH}"),
+            format!("destroyed First {GENTLE_CHURCH}"),
+            format!("fired First {TYCHO}"),
+            "healed First 1".to_string(),
+            format!("fired First {GENTLE_CHURCH}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("drawn First {QUICKBLADER}"),
+        ],
+        "the amulet breaks, Tycho heals, then the last word draws two"
+    );
+    assert_eq!(g.player(Seat::First).life, 16);
+    assert_eq!(g.player(Seat::First).hand.len(), 2);
+}
+
+// 実機：(card:10162210) 2枚、(card:10161210)、(card:10964120)、教会の順に場に出ている。
+// そのフォロワーを超進化させると、アミュレット4枚を破壊する。
+// （1）→（2）→ 古い教会で2枚引く →（3）→ 新しい教会で2枚引く →（1）の順に働く [rule:resolve.queue-order] [rule:amulet.sequential-end]。
+#[test]
+fn ormelio_queues_each_destroyed_amulets_last_words_before_the_next_watcher() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.life = 15;
+    me.board = vec![
+        amulet(600, SECRET_HOLY_LAND, None),
+        amulet(601, SECRET_HOLY_LAND, None),
+        amulet(602, GENTLE_CHURCH, Some(3)),
+        unit(603, ORMELIO, 3, 5),
+        amulet(604, GENTLE_CHURCH, Some(3)),
+    ];
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        unit(700, common::QUICKBLADER, 1, 10),
+        unit(701, common::QUICKBLADER, 1, 10),
+    ];
+    let moments = g
+        .step_recording(&db, Action::SuperEvolve { unit: 3 })
+        .expect("ormelio super evolves");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("evolved {ORMELIO} super=true"),
+            format!("destroyed First {SECRET_HOLY_LAND}"),
+            format!("destroyed First {SECRET_HOLY_LAND}"),
+            format!("destroyed First {GENTLE_CHURCH}"),
+            format!("destroyed First {GENTLE_CHURCH}"),
+            format!("fired First {ORMELIO}"),
+            format!("damaged {QUICKBLADER} 3"),
+            format!("damaged {QUICKBLADER} 3"),
+            format!("fired First {ORMELIO}"),
+            "healed First 2".to_string(),
+            format!("fired First {GENTLE_CHURCH}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("fired First {ORMELIO}"),
+            format!("entered First {HOLY_FALCON}"),
+            format!("fired First {GENTLE_CHURCH}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("fired First {ORMELIO}"),
+            format!("damaged {QUICKBLADER} 3"),
+            format!("damaged {QUICKBLADER} 3"),
+        ],
+        "each destroyed amulet queues its own last word before the watcher, and the fourth option returns to (1)"
+    );
+    assert_eq!(g.player(Seat::First).life, 17);
+    assert_eq!(
+        g.player(Seat::Second)
+            .board
+            .iter()
+            .map(|u| u.life)
+            .collect::<Vec<_>>(),
+        vec![4, 4]
+    );
+}
+
 // 《文面:10562210》
 //
 // 【守護】の数が0と2の両方で確かめる。

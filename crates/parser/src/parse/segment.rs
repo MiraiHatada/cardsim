@@ -107,7 +107,7 @@ pub(super) fn parse_segment(
                 continue;
             }
             // 「【土の印】」「【証拠】」：アミュレットのタイプの見出し。印刷された性質で、能力ではない。
-            // データのタイプ8・21が同じことを言う [rule:earth-sigil.enter] [rule:evidence.enter]。
+            // データのタイプ8・21が同じことを言う [rule:evidence.type]。
             if token == "土の印" || token == "証拠" {
                 cur = probe;
                 continue;

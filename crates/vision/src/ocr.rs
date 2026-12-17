@@ -141,7 +141,7 @@ mod imp {
 pub struct Ocr(imp::Ocr);
 
 impl Ocr {
-    /// `"ja"` のような BCP-47の言語のタグのエンジンを作る。
+    /// `"ja"` などのBCP-47言語タグでOCRエンジンを作る。
     /// 環境か言語のパックが無ければ `None`。
     pub fn new(lang: &str) -> Option<Self> {
         imp::Ocr::new(lang).map(Self)
@@ -152,7 +152,7 @@ impl Ocr {
         self.0.max_dim()
     }
 
-    /// RGBA の画像の文字を認識する（`rgba.len() == width * height * 4`）。
+    /// RGBAの画像の文字を認識する（`rgba.len() == width * height * 4`）。
     /// 失敗したとき、または画像が [`Ocr::max_dim`] より大きいときは何も返さない。
     pub fn recognize(&self, rgba: &[u8], width: u32, height: u32) -> Vec<OcrLine> {
         debug_assert_eq!(rgba.len(), (width * height * 4) as usize);

@@ -2,7 +2,7 @@
 //
 // 分からないファイルに触れたら全項目を回す。飛ばして見逃すより、余分に回す方を選ぶ。
 // 変わった行がすべてふつうのコメント（`//`）か空行の `.rs` は、テストに数えずに `fmt`・`clippy`・`refs`・`ja-style` を選ぶ（画面の crate なら `clippy-gui` も）。
-// doc コメント（`///`・`//!`）は doc テストと clap のヘルプに入りうるので、変われば読み分けずにテストに数える。
+// docコメント（`///`・`//!`）は clap のヘルプに使われることがあるので、変更があればテストを選ぶ。
 // crate の直下の `README.md` だけの変更は文書として扱い、テストを選ばない（READMEは `include_str!` でコードに取り込まない決まり）。
 // `.cargo/config.toml` は、変わった行がすべて `#` のコメントか空行なら何も選ばない。
 // 値が変わると全パッケージのテストと `ward` に効くので、それ以外の変更は全項目を回す。
@@ -45,8 +45,6 @@ export class Graph {
   readonly dependents: ReadonlyMap<string, ReadonlySet<string>>;
   /** マニフェストの絶対パス → パッケージの名前。 */
   readonly manifests: ReadonlyMap<string, string>;
-  /** ライブラリを持つパッケージ。 */
-  readonly libraries: ReadonlySet<string>;
   /** パッケージの名前 → Cargo がテストに渡す `CARGO_PKG_*` の欄。 */
   readonly packageEnv: ReadonlyMap<string, readonly (readonly [string, string])[]>;
   /** ルートのワークスペースのメンバー（`cargo metadata` の順）。 */
@@ -56,14 +54,12 @@ export class Graph {
     dirs: ReadonlyMap<string, string>,
     dependents: ReadonlyMap<string, ReadonlySet<string>>,
     manifests: ReadonlyMap<string, string>,
-    libraries: ReadonlySet<string>,
     packageEnv: ReadonlyMap<string, readonly (readonly [string, string])[]>,
     packageNames: readonly string[],
   ) {
     this.dirs = dirs;
     this.dependents = dependents;
     this.manifests = manifests;
-    this.libraries = libraries;
     this.packageEnv = packageEnv;
     this.packageNames = packageNames;
   }
@@ -79,7 +75,6 @@ export class Graph {
     const dirs = new Map<string, string>();
     const dependents = new Map<string, Set<string>>();
     const manifests = new Map<string, string>();
-    const libraries = new Set<string>();
     const packageEnv = new Map<string, readonly (readonly [string, string])[]>();
     const packageNames: string[] = [];
     for (const packageValue of arrayField(metadata, "packages") ?? []) {
@@ -90,12 +85,6 @@ export class Graph {
       dirs.set(name, relativeDirectory(root, directory));
       packageEnv.set(name, packageEnvOf(packageValue));
       manifests.set(manifest, name);
-      const targets = arrayField(packageValue, "targets") ?? [];
-      if (
-        targets.some((target) => (arrayField(target, "kind") ?? []).some((kind) => kind === "lib"))
-      ) {
-        libraries.add(name);
-      }
       for (const dependency of arrayField(packageValue, "dependencies") ?? []) {
         if (typeof field(dependency, "path") === "string") {
           const dependencyName = stringField(dependency, "name") ?? "";
@@ -105,7 +94,7 @@ export class Graph {
         }
       }
     }
-    return new Graph(dirs, dependents, manifests, libraries, packageEnv, packageNames);
+    return new Graph(dirs, dependents, manifests, packageEnv, packageNames);
   }
 
   /** マニフェストのパスからパッケージの名前。 */
@@ -116,11 +105,6 @@ export class Graph {
   /** パッケージの `CARGO_PKG_*`。 */
   envOf(packageName: string): readonly (readonly [string, string])[] {
     return this.packageEnv.get(packageName) ?? [];
-  }
-
-  /** ライブラリを持つパッケージか。 */
-  hasLibrary(packageName: string): boolean {
-    return this.libraries.has(packageName);
   }
 
   /** `file` が入っているパッケージ。 */
@@ -434,7 +418,7 @@ function hasMultilineStringMark(text: string): boolean {
 
 /**
  * 変わった1行が、テストに数えなくてよいコメントか空行か。
- * ふつうの `//` のコメントと空行だけで、doc コメント（`///`・`//!`）は doc テストと clap のヘルプに入りうるので、いつもテストに数える。
+ * 通常の `//` コメントと空行だけが該当する。clap のヘルプに使われうる docコメント（`///`・`//!`）はテストの対象に含める。
  * `line` は1始まりの行番号、`strings` は複数行の文字列の2行目以降の行（0始まり）。
  */
 export function commentLineIsSafe(
@@ -613,25 +597,10 @@ const RULE_DIRS: readonly string[] = [
   "crates/testcards/",
 ];
 
-/** 日本語を含みうるファイルの拡張子。`ja-style` が見る。 */
-const JAPANESE_EXTENSIONS: readonly string[] = [
-  "md",
-  "rs",
-  "py",
-  "ps1",
-  "psm1",
-  "psd1",
-  "toml",
-  "yaml",
-  "yml",
-  "ts",
-];
-
 /** `ward`（`pnpm ward`）の検査の項目。`ward/` と、その設定の変更で選ぶ。 */
 const WARD_ITEMS: readonly string[] = [
-  "gui-layers",
   "ja-style",
-  "deps",
+  "crate-deps",
   "crate-graph",
   "refs",
   "ward-types",
@@ -643,7 +612,7 @@ const WARD_ITEMS: readonly string[] = [
 
 /** テストするパッケージに付いて回る項目。画面の crate はどれも `cardsim-gui` が読むので、変われば `cardsim-gui` も回る。 */
 const PACKAGE_ITEMS: readonly (readonly [string, readonly string[]])[] = [
-  [GUI, ["clippy-gui", "gui-window", "gui-layers"]],
+  [GUI, ["clippy-gui", "gui-control"]],
 ];
 
 /** コードが持つ場所。開発のリポジトリにだけある場所は `.devrepo` の `[check]` の節が持つ。 */
@@ -657,7 +626,7 @@ export const PLACES: readonly Place[] = [
   place("biome.json", WARD_ITEMS),
   // 製品の質に効かないので、何も回さない。
   place(".gitignore"),
-  // Python の版。uv が読む。`ja-style` は変わった `.py` を読むときにこの版を使うが、版だけが変わっても見る行が無いので、何も回さない。
+  // uv が読む Python の版。Python を使う `ja-style` は常に選ぶので項目は足さない。
   place(".python-version"),
   // ルールの項目と公式の文面のフィンガープリントは、`cardsim-raw` のテストが読む。
   // その1本だけを選び、パッケージのほかのテストにも依存のパッケージにも広げない。
@@ -671,7 +640,7 @@ export const PLACES: readonly Place[] = [
   place("docs/"),
   // 開発のリポジトリの目印。`refs` が形の判定と探す語の読み込みに使う。
   place(".devrepo", ["refs"]),
-  // 公開版の表示の文書。`refs`・`eol`（と `.md` の `ja-style`）はいつも選ばれるので、ほかに何も足さない。
+  // 公開版の表示の文書。`refs`・`eol`・`ja-style` はいつも選ばれるので、ほかに何も足さない。
   place("LICENSE"),
   place("NOTICE"),
   place("README.md"),
@@ -687,9 +656,8 @@ export const KNOWN_ITEMS: readonly string[] = [
   "refs",
   "eol",
   "ja-style",
-  "deps",
+  "crate-deps",
   "crate-graph",
-  "gui-layers",
   "data-tests",
   "ward-types",
   "ward-lint",
@@ -698,7 +666,7 @@ export const KNOWN_ITEMS: readonly string[] = [
   "ward-deps",
   "clippy",
   "clippy-gui",
-  "gui-window",
+  "gui-control",
   "test",
 ];
 
@@ -858,8 +826,8 @@ export function plan(
   graph: Graph,
   places: readonly Place[],
 ): Plan {
-  // `data-tests` はワークスペース全体を見る。`refs` と、末尾の改行を見る `eol` は、どのファイルの変更でも回す。
-  const items = new Set<string>(["data-tests", "refs", "eol"]);
+  // 検査範囲が変更ファイルに限られない項目は常に選ぶ。
+  const items = new Set<string>(["data-tests", "refs", "eol", "ja-style"]);
   const packages = new Set<string>();
   const programs = new Map<string, Program>();
   const comments = new Set<string>();
@@ -869,10 +837,6 @@ export function plan(
       items.add("crate-graph");
     }
     const extension = extensionOf(file).toLowerCase();
-    // 日本語の文体は、日本語を書けるファイルすべてで見る。
-    if (JAPANESE_EXTENSIONS.includes(extension)) {
-      items.add("ja-style");
-    }
     if (file === CARGO_CONFIG) {
       // 値が変われば全パッケージのテストと `ward` に効くので、コメントだけの変更のときだけ何も選ばない。
       if (commentFiles.has(file)) {
@@ -925,7 +889,7 @@ export function plan(
         continue;
       }
       if (file.endsWith("Cargo.toml")) {
-        items.add("deps");
+        items.add("crate-deps");
       }
       packages.add(packageName);
     }

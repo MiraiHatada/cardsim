@@ -87,6 +87,7 @@ fn opened_with_count(
         for id in ids.iter().rev().take(2) {
             edit_record(
                 &db,
+                &cardsim_app::builtin_archetypes(),
                 *id,
                 &cardsim_app::RecordEdit::Player {
                     seat: Seat::First,
@@ -493,6 +494,7 @@ fn the_bulk_self_deck_field_shows_the_deck_and_version_of_the_chosen_records(
     for id in [ids[2], ids[1]] {
         edit_record(
             &db,
+            &cardsim_app::builtin_archetypes(),
             id,
             &RecordEdit::DeckVersion {
                 seat: Seat::First,
@@ -519,6 +521,7 @@ fn the_bulk_self_deck_field_shows_the_deck_and_version_of_the_chosen_records(
 
     edit_record(
         &db,
+        &cardsim_app::builtin_archetypes(),
         ids[1],
         &RecordEdit::DeckVersion {
             seat: Seat::First,

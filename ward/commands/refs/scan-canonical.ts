@@ -39,8 +39,7 @@ export async function scanCanonical(
       results.failures.push(`canonical document missing: ${document}`);
       continue;
     }
-    const source = await loader.code(document);
-    const lines = textLines(source);
+    const lines = (await loader.view(document).codeAnalysis()).lines();
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index] ?? "";
       const at = `${document}:${index + 1}`;
@@ -63,10 +62,8 @@ export async function scanCanonical(
       for (const [kind, name] of patterns.anchorRefs(line).slice(skip)) {
         results.refs.push([at, `${kind}:${name}`]);
       }
-      for (const [kind, pattern] of patterns.linePatterns) {
-        if (pattern.test(line)) {
-          results.failures.push(`internal reference (${kind}) in a canonical document: ${at}`);
-        }
+      for (const kind of patterns.lineReferenceKinds(line)) {
+        results.failures.push(`internal reference (${kind}) in a canonical document: ${at}`);
       }
       for (const [start, id] of patterns.cardPairs(line)) {
         results.pairs.push({ at, before: line.slice(0, start), id });

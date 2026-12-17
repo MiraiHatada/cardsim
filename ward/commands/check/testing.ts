@@ -29,10 +29,6 @@ export const FLAKY_FIRST = await fixture("libtest-flaky-first.txt");
 export const FLAKY_RERUN = await fixture("libtest-flaky-rerun.txt");
 /** 毎回落ちるテスト1本の出力。 */
 export const ALWAYS_FAILS = await fixture("libtest-always-fails.txt");
-/** doc テスト1本が通る出力。 */
-export const DOC_PASSED = await fixture("doc-passed.txt");
-/** doc テスト1本が落ちる出力。 */
-export const DOC_FAILED = await fixture("doc-failed.txt");
 
 /** 記録したルートのワークスペースの依存。 */
 export async function recordedGraph(): Promise<Graph> {

@@ -21,7 +21,9 @@ use cardsim_record::{
     AgentRecord, BodyLine, DeckRecord, PlayerRecord, Recorder, RecorderError, Replay, SeatInput,
     Stop, action_count, actions, move_count, move_values, note, refresh_annotations, replay,
 };
-use cardsim_store::{DeckVersionId, MatchKind, PlayerId, RecordId, UserStore};
+use cardsim_store::{
+    DeckVersionId, MatchKind, PlayerId, RecordEntry, RecordId, SeatArchetype, UserStore,
+};
 
 use crate::board::Visibility;
 use crate::cards::Cards;
@@ -936,7 +938,11 @@ impl Session {
             return Err("an opened record is only shown and cannot be saved".to_string());
         }
         let record = self.to_record(cards).map_err(|error| error.to_string())?;
-        let versions = self.record_deck_versions(store)?;
+        let source = match &self.origin {
+            Some(origin) => source_entry(store, origin.record)?,
+            None => None,
+        };
+        let versions = self.record_deck_versions(source.as_ref());
         let humans = self.human_seats();
         let started_at = self.started_at;
         let mut write = store.write()?;
@@ -951,6 +957,13 @@ impl Session {
                 write.set_record_deck_version(id, seat, Some(version))?;
             }
         }
+        if let Some(source) = &source {
+            for seat in [Seat::First, Seat::Second] {
+                if let SeatArchetype::User { chosen } = source.seat_archetypes[seat.index()] {
+                    write.set_record_archetype(id, seat, SeatArchetype::User { chosen })?;
+                }
+            }
+        }
         write.set_record_played_at(id, Some(started_at))?;
         write.commit()?;
         self.notice = Some(Notice::RecordSaved { id });
@@ -959,23 +972,18 @@ impl Session {
 
     /// この対局の席ごとのデッキの版。
     /// 記録の途中から始めた対局は、元の記録（`from` のハッシュ）の席の版を写す。
-    fn record_deck_versions(
-        &self,
-        store: &UserStore,
-    ) -> Result<[Option<DeckVersionId>; 2], String> {
+    fn record_deck_versions(&self, source: Option<&RecordEntry>) -> [Option<DeckVersionId>; 2] {
         let mut versions = self
             .setup
             .as_ref()
             .map_or([None; 2], |setup| setup.deck_versions);
-        if let Some(origin) = &self.origin
-            && let Some(source) = store.record_by_hash(origin.record)?
-        {
+        if let Some(source) = source {
             for seat in [Seat::First, Seat::Second] {
                 let index = seat.index();
                 versions[index] = source.deck_version_ids[index].or(versions[index]);
             }
         }
-        Ok(versions)
+        versions
     }
 
     fn push(&mut self, step: Step) {
@@ -984,6 +992,15 @@ impl Session {
         self.mulligan_swaps = [false; OPENING_HAND];
         self.version += 1;
     }
+}
+
+/// ハッシュが指す元の記録。ごみ箱の外の記録を先に使い、無ければごみ箱の記録を使う。
+fn source_entry(store: &UserStore, hash: Hash) -> Result<Option<RecordEntry>, String> {
+    let read = store.read()?;
+    if let Some(id) = read.live_record_by_hash(hash)? {
+        return Ok(read.record(id)?.map(|stored| stored.entry));
+    }
+    read.record_by_hash(hash)
 }
 
 /// 人間の席がちょうど1つなら、その席。

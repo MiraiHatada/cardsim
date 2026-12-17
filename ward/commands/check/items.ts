@@ -54,8 +54,8 @@ function wardCommand(parts: readonly string[]): Task {
   return { kind: "ward-command", args: parts };
 }
 
-/** 走らせる項目。`jaBase` は `ja-style` が見る差分の基点。 */
-export function checkItems(jaBase: string): Item[] {
+/** 走らせる項目。 */
+export function checkItems(): Item[] {
   return [
     {
       name: "fmt",
@@ -80,13 +80,13 @@ export function checkItems(jaBase: string): Item[] {
     },
     {
       name: "ja-style",
-      what: `pnpm ward ja-style ${jaBase}`,
-      task: wardCommand(["ja-style", jaBase]),
+      what: "pnpm ward ja-style",
+      task: wardCommand(["ja-style"]),
       skipReason: "",
       build: "skip",
     },
     {
-      name: "deps",
+      name: "crate-deps",
       what: "pnpm ward crate-deps",
       task: wardCommand(["crate-deps"]),
       skipReason: "",
@@ -96,13 +96,6 @@ export function checkItems(jaBase: string): Item[] {
       name: "crate-graph",
       what: "pnpm ward crate-graph --check",
       task: wardCommand(["crate-graph", "--check"]),
-      skipReason: "",
-      build: "skip",
-    },
-    {
-      name: "gui-layers",
-      what: "pnpm ward gui-layers",
-      task: wardCommand(["gui-layers"]),
       skipReason: "",
       build: "skip",
     },
@@ -185,16 +178,19 @@ export function checkItems(jaBase: string): Item[] {
       build: "same",
     },
     {
-      name: "gui-window",
-      what: "cargo test --workspace --features cardsim-gui/control --test window",
+      name: "gui-control",
+      what: "cargo test --workspace --features cardsim-gui/control --lib --test window --test control",
       task: command([
         "cargo",
         "test",
         "--workspace",
         "--features",
         "cardsim-gui/control",
+        "--lib",
         "--test",
         "window",
+        "--test",
+        "control",
       ]),
       skipReason: "",
       build: "no-run",

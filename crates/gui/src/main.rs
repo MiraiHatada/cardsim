@@ -621,9 +621,12 @@ fn main() {
             ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
             ScreenEntry::new(RecordsView::new),
         ];
-        let (window, shell) = cardsim_gui_frame::open(shared, screens, first, mode, cx)
-            .unwrap_or_else(|error| fail(&format!("failed to open the window: {error}")));
-        serve(control, window, shell, cx);
+        let opening = cardsim_gui_frame::open(shared, screens, first, mode, cx);
+        cx.spawn(async move |cx| match opening.await {
+            Ok((window, shell)) => cx.update(|cx| serve(control, window, shell, cx)),
+            Err(error) => fail(&format!("failed to open the window: {error}")),
+        })
+        .detach();
     });
 }
 

@@ -549,7 +549,7 @@ impl CardDef {
             })
     }
 
-    /// 場の印を持つアミュレットの印の種類 [rule:earth-sigil.enter] [rule:evidence.enter]。
+    /// 場の印を持つアミュレットの印の種類 [rule:sigil.enter]。
     /// 土の印はデータのタイプ8、証拠はタイプ21（数値とタイプはビルドのカードIDテーブルから来る）。
     pub fn sigil_kind(&self) -> Option<SigilKind> {
         if self.kind != CardKind::Amulet {

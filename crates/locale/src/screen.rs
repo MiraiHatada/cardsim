@@ -1986,6 +1986,76 @@ impl Locale {
         }
     }
 
+    /// 席のアーキタイプが「分からない」とされたときの語。
+    pub fn archetype_unknown(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "分からない",
+        }
+    }
+
+    /// 席のアーキタイプがまだ確認されていないときの語。
+    pub fn archetype_unconfirmed(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "未確認",
+        }
+    }
+
+    /// 自分から見た勝ち。
+    pub fn record_self_win(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "勝ち",
+        }
+    }
+
+    /// 自分から見た負け。
+    pub fn record_self_loss(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "負け",
+        }
+    }
+
+    /// 自分から見た引き分け。
+    pub fn record_self_draw(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "引き分け",
+        }
+    }
+
+    /// 「自分の型」の欄。
+    pub fn records_filter_self_archetype(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "自分の型",
+        }
+    }
+
+    /// 「相手の型」の欄。
+    pub fn records_filter_opponent_archetype(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "相手の型",
+        }
+    }
+
+    /// 「相手の型が未確認」の1行。
+    pub fn records_filter_opponent_unconfirmed(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "相手の型が未確認",
+        }
+    }
+
+    /// 「自分の勝敗」の欄。
+    pub fn records_filter_self_outcome(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "自分の勝敗",
+        }
+    }
+
+    /// 「弾」の欄。
+    pub fn records_filter_card_set(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "弾",
+        }
+    }
+
     /// 絞り込みの欄の見出し。
     pub fn records_filter_heading(self) -> &'static str {
         match self {

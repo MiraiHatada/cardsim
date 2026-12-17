@@ -157,7 +157,7 @@ fn card_block(meta: &CardMeta, outcome: &Outcome) -> String {
     out
 }
 
-/// 「名前（フォロワー2コスト2/2）」 — スクリプトのコメントが持つ数値。
+/// 「名前（フォロワー2コスト2/2）」は、スクリプトのコメントが持つ数値。
 fn stat_line(meta: &CardMeta) -> String {
     let def = &meta.def;
     match def.kind {
@@ -587,6 +587,10 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
         },
         Modes(steps) => format!("Modes({})", vec_list(&effects(steps, level + 1), level)),
         InTurn(steps) => format!("InTurn({})", vec_list(&effects(steps, level + 1), level)),
+        NextUnusedOption(steps) => format!(
+            "NextUnusedOption({})",
+            vec_list(&effects(steps, level + 1), level)
+        ),
         RandomOptions(reveal, count, steps) => call(
             "RandomOptions",
             &[

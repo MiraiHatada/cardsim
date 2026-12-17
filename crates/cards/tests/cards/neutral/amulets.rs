@@ -6,7 +6,16 @@ use crate::common::QUICKBLADER;
 use crate::common::card_db;
 use cardsim_core::{Action, CardId, CardKind, Keywords, Pick, Seat, SigilKind};
 
-// (card:11003210) と(card:90001210) は証拠のアミュレットで、タイプID 21と場に出たときの規則で数と合算が決まる [rule:evidence.enter]。
+/// (card:10601110)。
+const TURBID_PEOPLE: u32 = 10601110;
+/// (card:10702110)。
+const GODS_REPORTER: u32 = 10702110;
+/// (card:10134120)。
+const ANN_AND_GREA: u32 = 10134120;
+/// (card:90034130)。
+const ANN_GREAT_SPIRIT: u32 = 90034130;
+
+// (card:11003210) と(card:90001210) は証拠のアミュレットで、タイプID 21 [rule:evidence.type] と場に出たときの規則 [rule:sigil.enter] で数と合算が決まる。
 #[test]
 fn the_evidence_cards_are_clue_amulets() {
     let db = card_db();
@@ -177,6 +186,62 @@ fn dark_dimension_spares_assailants() {
     let enemy = &game.player(Seat::Second).board;
     assert_eq!(enemy.len(), 1, "enemy 2-life follower died");
     assert_eq!(enemy[0].card, CardId::new(ASSAILANT));
+}
+
+// 実機：相手の場は古い順に(card:10702110) 2体、(card:10134120)、(card:90034130)。
+// 自分は(card:10603210) と(card:10601110) を場に出してターンを終える。
+// (card:10603210) の2ダメージで民とレポーター2体が破壊される。
+// 大英霊が自壊した後、民の【ラストワード】で1ダメージを与え、レポーターの【ラストワード】で1枚ずつ2回引く [rule:turn-end.order] [rule:resolve.queue-order]。
+#[test]
+fn dark_dimension_turn_end_queues_the_opponents_self_destroy_before_the_last_words() {
+    let db = card_db();
+    let mut game = setup(&db, &[], 0);
+    {
+        let me = common::player_mut(&mut game, Seat::First);
+        let mut dimension = board_card(&db, 600, DARK_DIMENSION);
+        dimension.countdown = Some(2);
+        me.board = vec![dimension, unit(601, TURBID_PEOPLE, 2, 1, Keywords::NONE)];
+    }
+    common::player_mut(&mut game, Seat::Second).board = vec![
+        board_card(&db, 700, GODS_REPORTER),
+        board_card(&db, 701, GODS_REPORTER),
+        board_card(&db, 702, ANN_AND_GREA),
+        board_card(&db, 703, ANN_GREAT_SPIRIT),
+    ];
+    let moments = game
+        .step_recording(&db, Action::EndTurn)
+        .expect("the turn ends");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            "turn ended First".to_string(),
+            format!("fired First {DARK_DIMENSION}"),
+            format!("damaged {TURBID_PEOPLE} 2"),
+            format!("damaged {GODS_REPORTER} 2"),
+            format!("damaged {GODS_REPORTER} 2"),
+            format!("damaged {ANN_AND_GREA} 2"),
+            format!("damaged {ANN_GREAT_SPIRIT} 2"),
+            format!("destroyed First {TURBID_PEOPLE}"),
+            format!("destroyed Second {GODS_REPORTER}"),
+            format!("destroyed Second {GODS_REPORTER}"),
+            format!("fired Second {ANN_GREAT_SPIRIT}"),
+            format!("destroyed Second {ANN_GREAT_SPIRIT}"),
+            format!("fired First {TURBID_PEOPLE}"),
+            "leader damaged Second 1".to_string(),
+            format!("fired Second {GODS_REPORTER}"),
+            format!("drawn Second {QUICKBLADER}"),
+            format!("fired Second {GODS_REPORTER}"),
+            format!("drawn Second {QUICKBLADER}"),
+            "turn started Second".to_string(),
+            format!("drawn Second {QUICKBLADER}"),
+        ],
+        "the opponent's self-destroy resolves before the destroyed own followers' last words"
+    );
+    let second = game.player(Seat::Second);
+    assert_eq!(second.life, 19);
+    assert_eq!(second.board.len(), 1);
+    assert_eq!(second.board[0].card, CardId::new(ANN_AND_GREA));
+    assert_eq!(second.board[0].life, 2);
 }
 
 // (card:10703210) は自分のターン終了ごとに能力を1つずつ順に働かせ、3つ目で自身を破壊する。

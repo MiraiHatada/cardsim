@@ -1,0 +1,18 @@
+damo 1
+format rotation environment:10.1
+deck-name "テンポエルフ"
+class forest
+card 10501110 count:3
+card 10503210 count:3
+card 10514110 count:3
+card 10514120 count:3
+card 10711120 count:3
+card 10811130 count:3
+card 10814110 count:3
+card 10814120 count:3
+card 10914110 count:3
+card 11012110 count:3
+card 11012310 count:3
+card 11013110 count:2
+card 11013310 count:3
+card 11014110 count:2

@@ -1,6 +1,6 @@
 // Rust の字句。コメント・文字列・その他の字句を、位置と行つきで返す。
 //
-// `gui-layers` はコメントと `#[cfg(test)]` の項目を空白にするために使い、`refs` と `data-tests` はコメント・文字列と印の範囲を読むために使う。
+// `refs` と `data-tests` がコメント・文字列・印の範囲を特定するために使う。
 // 位置は文字（コードポイント）の添え字。1行単位の正規表現では、複数行の文字列やコメントの中の `{` を区別できない。
 /** 字句の種類。 */
 export type Kind = "comment" | "string" | "code";
@@ -123,15 +123,21 @@ export function lex(source: string): readonly Lexeme[] {
   return out;
 }
 
-/** `#[cfg(test)]` の付いた項目（`mod tests { … }` など）だけを空白にする。行の番号は変えない。 */
-export function blankTestItems(source: string): string {
+/** 空白にする範囲（文字の添え字、終わりを含まない）。 */
+export interface Range {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** `#[cfg(test)]` の付いた項目（`mod tests { … }` など）の範囲。字句は共有できる。 */
+export function testItemRanges(source: string, lexemes: readonly Lexeme[]): readonly Range[] {
   const chars = Array.from(source);
-  const tokens = lex(source).filter(
+  const tokens = lexemes.filter(
     (token) =>
       token.kind === "code" && (token.text === "{" || token.text === "}" || token.text === ";"),
   );
   const starts = lineStarts(chars);
-  const out = [...chars];
+  const ranges: Range[] = [];
   let line = 0;
   while (line < starts.length) {
     const start = starts[line] ?? 0;
@@ -143,11 +149,20 @@ export function blankTestItems(source: string): string {
       continue;
     }
     const attribute = start + (Array.from(text).length - Array.from(trimmed).length);
+    // 複数行の文字列やコメントの中の `#[cfg(test)]` は属性ではない。
+    if (
+      lexemes.some(
+        (token) => token.kind !== "code" && token.start < attribute && attribute < token.end,
+      )
+    ) {
+      line += 1;
+      continue;
+    }
     const opener = tokens.find(
       (token) => token.start >= attribute && (token.text === "{" || token.text === ";"),
     );
     if (opener === undefined) {
-      blankRange(out, start, chars.length);
+      ranges.push({ start, end: chars.length });
       break;
     }
     if (opener.text === "{") {
@@ -168,15 +183,24 @@ export function blankTestItems(source: string): string {
         }
       }
       if (close === undefined) {
-        blankRange(out, start, chars.length);
+        ranges.push({ start, end: chars.length });
         break;
       }
-      blankRange(out, start, close);
+      ranges.push({ start, end: close });
       line = partitionPoint(starts, (lineStart) => lineStart <= close);
     } else {
-      blankRange(out, start, opener.end);
+      ranges.push({ start, end: opener.end });
       line = partitionPoint(starts, (lineStart) => lineStart <= opener.end);
     }
+  }
+  return ranges;
+}
+
+/** `ranges` の文字を空白にしたソース。改行は残す。 */
+export function blankRanges(source: string, ranges: readonly Range[]): string {
+  const out = Array.from(source);
+  for (const range of ranges) {
+    blankRange(out, range.start, range.end);
   }
   return out.join("");
 }

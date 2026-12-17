@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use cardsim_core::Class;
 use cardsim_nerve::Artifact;
 
+use crate::marks::Marks;
 use crate::serve::{Frame, Reader};
 use crate::{DataDirs, art, board, glyph, hand, hud, ncc, reading};
 
@@ -49,6 +50,8 @@ pub struct ReaderConfig {
     pub board_index: Option<PathBuf>,
     /// 数字の見本の中身。`None` なら数字を読まない。
     pub digits: Option<Cow<'static, [u8]>>,
+    /// 目印の見本のバイト列。`None` なら成果物の不足を通知する。
+    pub marks: Option<Cow<'static, [u8]>>,
     pub board_gate: Option<f32>,
     pub deck: Option<PathBuf>,
     pub class: Option<Class>,
@@ -124,6 +127,7 @@ impl ReaderConfig {
             index,
             board_index,
             digits,
+            marks,
             board_gate,
             deck,
             class,
@@ -174,6 +178,20 @@ impl ReaderConfig {
                 None
             }
         };
+
+        // 見本を使うのは撮影スレッド。ここでは成果物の不足を通知するために形式だけを確かめる。
+        match marks {
+            Some(bytes) => {
+                if let Err(error) = Marks::from_bytes(&bytes) {
+                    let _ = writeln!(log, "warning: {error}");
+                    artifacts.note(Artifact::Marks);
+                }
+            }
+            None => {
+                let _ = writeln!(log, "warning: no mark samples given, the scene is unseen");
+                artifacts.note(Artifact::Marks);
+            }
+        }
 
         let index_path = match art::choose_index(index.as_deref(), &dirs.eye_index()) {
             Ok(Some(path)) => Some(path),

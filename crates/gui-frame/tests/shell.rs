@@ -17,13 +17,14 @@ use cardsim_gui_frame::{
     Shell, ShowScreen, ThemeDark, ThemeLight, ids,
 };
 use cardsim_gui_parts::{id, palette};
-use gpui_kit::base::Root;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, ElementId, Entity, FocusHandle, Focusable, IntoElement,
     Render, TestAppContext, VisualTestContext, Window, WindowBounds, WindowOptions, div,
 };
+
+mod common;
 
 gpui_kit::actions!(shell_test, [Count, Never]);
 
@@ -92,31 +93,29 @@ fn open(cx: &mut TestAppContext, settings: SettingsStore) -> Opened {
     cx.update(cardsim_gui_frame::init);
     let built = Rc::new(Cell::new(0));
     let counter = built.clone();
-    cx.update(|cx| {
-        let cards = Arc::new(Cards::default());
-        let shared = Shared::new(cards, PathBuf::new(), None, settings, cx);
-        let screens = vec![ScreenEntry::new(move |_, _, cx| {
-            counter.set(counter.get() + 1);
-            Counter {
-                focus: cx.focus_handle(),
-                count: 0,
-            }
-        })];
-        let (window, shell) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(shared, screens, ScreenName::Play, window, cx)),
-        )
-        .expect("open the test window");
-        Opened {
-            handle: window.downcast::<Root>().expect("a Base Root").into(),
-            shell,
-            built,
+    let cards = Arc::new(Cards::default());
+    let shared = cx.update(|cx| Shared::new(cards, PathBuf::new(), None, settings, cx));
+    let screens = vec![ScreenEntry::new(move |_, _, cx| {
+        counter.set(counter.get() + 1);
+        Counter {
+            focus: cx.focus_handle(),
+            count: 0,
         }
-    })
+    })];
+    let bounds = cx.update(|cx| Bounds::maximized(None, cx));
+    let (handle, shell) = common::open(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Shell::new(shared, screens, ScreenName::Play, window, cx)),
+    );
+    Opened {
+        handle,
+        shell,
+        built,
+    }
 }
 
 impl Opened {
@@ -602,30 +601,30 @@ fn open_with(
     first: ScreenName,
 ) -> RequestOpened {
     cx.update(cardsim_gui_frame::init);
-    cx.update(|cx| {
-        let shared = Shared::new(
+    let shared = cx.update(|cx| {
+        Shared::new(
             Arc::new(Cards::default()),
             PathBuf::new(),
             None,
             SettingsStore::default(),
             cx,
-        );
-        let requests = shared.requests.clone();
-        let (window, shell) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(shared, screens, first, window, cx)),
         )
-        .expect("open the test window");
-        RequestOpened {
-            handle: window.downcast::<Root>().expect("a Base Root").into(),
-            shell,
-            requests,
-        }
-    })
+    });
+    let requests = shared.requests.clone();
+    let bounds = cx.update(|cx| Bounds::maximized(None, cx));
+    let (handle, shell) = common::open(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Shell::new(shared, screens, first, window, cx)),
+    );
+    RequestOpened {
+        handle,
+        shell,
+        requests,
+    }
 }
 
 impl RequestOpened {

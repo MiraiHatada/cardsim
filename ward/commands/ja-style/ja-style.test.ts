@@ -9,6 +9,7 @@ import { run } from "./ja-style.ts";
 import { inScope } from "./path.ts";
 import { continuationIsMarked, copyBody, proseByLine } from "./prose.ts";
 import { pythonProseOfOutput } from "./python.ts";
+import { readWorktree } from "./read.ts";
 import { Findings, checkLine, noteLine } from "./rules.ts";
 import { fixWidthLines, splitWidthLines } from "./wrap.ts";
 import { parseDevRepo } from "../../lib/devrepo.ts";
@@ -438,6 +439,10 @@ await test("scope of files", () => {
   assert.equal(inScope("crates/kamo/notes.md"), true);
   assert.equal(inScope("vase/eye/notes.md"), false);
   assert.equal(inScope(["dev", "sessions", "sample.md"].join("/")), false);
+  assert.equal(inScope(["dev", "sessions", "README.md"].join("/")), false);
+  assert.equal(inScope(["dev", "sessions", "sample.ts"].join("/")), false);
+  assert.equal(inScope(["dev", "archive", "sample.md"].join("/")), false);
+  assert.equal(inScope(["dev", "archive", "sample.rs"].join("/")), false);
   assert.equal(inScope("notes/sample.md"), false);
   assert.equal(inScope("fixtures/decks/sample.json"), false);
 });
@@ -582,6 +587,25 @@ await test("only notes leave the exit code at zero", () => {
   assert.equal(code, 0, printed);
   assert.ok(printed.includes("WARNING"), printed);
   assert.ok(printed.includes("0 violation(s), 1 warning(s)"), printed);
+});
+
+await test("a missing file is skipped and any other read failure names the path", async () => {
+  assert.equal(await readWorktree(import.meta.dirname, "no-such-file.ts"), undefined);
+  // 存在するがファイルとして開けないパスにディレクトリを使う。
+  await assert.rejects(readWorktree(import.meta.dirname, "."), /cannot read \./u);
+});
+
+await test("notes are only counted when the check is over every file", () => {
+  const findings = new Findings();
+  const lines = ["// 1 枚と1つの問題。"];
+  findings.checkFile({ path: "a.rs", lines: [1] }, lines, proseByLine("a.rs", lines));
+  const listed = findings.write(true);
+  assert.equal(listed.code, 1);
+  assert.ok(listed.text.includes("WARNING"), listed.text);
+  const counted = findings.write(false);
+  assert.equal(counted.code, 1);
+  assert.ok(!counted.text.includes("WARNING"), counted.text);
+  assert.ok(counted.text.endsWith("1 violation(s), 1 warning(s)\n"), counted.text);
 });
 
 await test("typescript comments are read outside strings and templates", () => {
@@ -945,8 +969,8 @@ await test("a wrong argument exits with 2", async () => {
   const original = console.error;
   console.error = () => {};
   try {
-    assert.equal(await run(".", []), 2);
     assert.equal(await run(".", ["--unknown"]), 2);
+    assert.equal(await run(".", ["--all"]), 2);
     assert.equal(await run(".", ["main", "HEAD", "extra"]), 2);
   } finally {
     console.error = original;

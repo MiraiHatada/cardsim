@@ -2,7 +2,7 @@
 //!
 //! プレイしたスペル・破壊されたカード・捨てたカードは、見る側によらず持ち主の一覧に出る。
 //! 引いてあふれたカードの種類は持ち主だけが知るので、持ち主の一覧には出て、相手の一覧には出ない。
-//! [rule:zones.hand-overflow-graveyard]。
+//! [rule:zones.hand-limit]。
 
 use cardsim_app::{
     Action, AgentRecord, Cards, DeckFile, GameSetup, PlayerRecord, Session, Visibility,

@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! 記録の画面：一覧・選択・開く・取り込み・帯。
 
 use std::path::PathBuf;

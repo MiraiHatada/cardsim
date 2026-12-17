@@ -3,8 +3,9 @@
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
     AbilityBadge, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision, Envelope,
-    Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Reading, Scene, SessionMode, Side,
-    Status, TurnButton, read_command, read_event, write_command, write_event,
+    Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay, Reading, Scene, SceneState,
+    SessionMode, Side, Status, TurnButton, TurnClue, read_command, read_event, write_command,
+    write_event,
 };
 
 fn envelope(seq: u64, time_ms: u64) -> Envelope {
@@ -13,7 +14,6 @@ fn envelope(seq: u64, time_ms: u64) -> Envelope {
 
 fn sample_reading() -> Reading {
     Reading {
-        scene: Scene::Battle,
         hud: Hud {
             turn: Some(Side::Me),
             my_pp: Some(3),
@@ -75,7 +75,7 @@ fn sample_reading() -> Reading {
 /// 書き手の出力が、文法から手で書いた1行と一致する。
 #[test]
 fn the_writer_matches_hand_written_samples() {
-    let samples: [(Envelope, Event, &str); 8] = [
+    let samples: [(Envelope, Event, &str); 9] = [
         (
             envelope(7, 1200),
             Event::Handshake(Handshake {
@@ -87,7 +87,6 @@ fn the_writer_matches_hand_written_samples() {
         (
             envelope(8, 1300),
             Event::Reading(Reading {
-                scene: Scene::Battle,
                 hud: Hud::default(),
                 hand: None,
                 board: None,
@@ -96,13 +95,13 @@ fn the_writer_matches_hand_written_samples() {
                     green_ring: false,
                 },
             }),
-            "8 1300 reading scene=battle turn_button.green_ring=false\n",
+            "8 1300 reading turn_button.green_ring=false\n",
         ),
         (
             envelope(9, 1400),
             Event::Reading(sample_reading()),
             concat!(
-                "9 1400 reading scene=battle hud.turn=me hud.my_pp=3 hud.my_pp_max=5 ",
+                "9 1400 reading hud.turn=me hud.my_pp=3 hud.my_pp_max=5 ",
                 "hud.my_hand=5 hud.my_deck=30 hud.my_life=20 hand.count=1 ",
                 "hand=0,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
                 "board.slots=1 board.amulets=1 board.gate=23 ",
@@ -148,6 +147,16 @@ fn the_writer_matches_hand_written_samples() {
             Event::Status(Status::WindowMinimized),
             "13 3000 status status=window_minimized\n",
         ),
+        (
+            envelope(14, 3100),
+            Event::Scene(SceneState {
+                scene: Scene::Battle,
+                turn: Some(Side::Me),
+                turn_clue: Some(TurnClue::Button),
+                overlays: vec![Overlay::BattleLog, Overlay::Fuse],
+            }),
+            "14 3100 scene scene=battle turn=me turn_clue=button overlays=battle_log,fuse\n",
+        ),
     ];
     for (envelope, event, expected) in samples {
         assert_eq!(write_event(envelope, &event), expected);
@@ -189,7 +198,7 @@ fn the_written_commands_match_hand_written_samples() {
 #[test]
 fn the_hand_written_samples_read_back() {
     let line = concat!(
-        "9 1400 reading scene=battle hud.turn=me hud.my_pp=3 hud.my_pp_max=5 ",
+        "9 1400 reading hud.turn=me hud.my_pp=3 hud.my_pp_max=5 ",
         "hud.my_hand=5 hud.my_deck=30 hud.my_life=20 hand.count=1 ",
         "hand=0,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
         "board.slots=1 board.amulets=1 board.gate=23 ",

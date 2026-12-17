@@ -1,6 +1,6 @@
 //! 記録の「詳細」で欄を直す。画面の操作からDBまでを確かめる。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,60 +9,11 @@ use cardsim_gui_records::{PlayerPick, ids};
 use cardsim_kamo::write_record;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::test::{TestInput, TestWindowExt as _};
-use gpui_kit::{AppContext as _, ElementInputHandler, Entity};
+use gpui_kit::{AppContext as _, ClipboardItem, ElementInputHandler, Entity};
 
 mod common;
 
-/// 記録を3つ入れて名前を付けたDBで、記録の画面を前に出して開く。
-fn opened(
-    cx: &mut gpui_kit::TestAppContext,
-    name: &str,
-) -> (
-    common::OpenedRecords,
-    PathBuf,
-    Vec<RecordIdAndName>,
-    PathBuf,
-) {
-    let cards = common::test_cards();
-    let root = common::temp_root(name);
-    let mut store = common::store(&root);
-    let text = write_record(&common::record(&cards, 7, 5));
-    let ids: Vec<cardsim_app::RecordId> =
-        (0..3).map(|_| common::insert(&mut store, &text)).collect();
-    let named: Vec<RecordIdAndName> = ids
-        .iter()
-        .zip(["A", "B", "C"])
-        .map(|(id, name)| {
-            let mut write = store.write().expect("the write starts");
-            write
-                .set_record_name(*id, name)
-                .expect("the name is written");
-            write.commit().expect("the write commits");
-            RecordIdAndName {
-                id: *id,
-                name: name.to_string(),
-            }
-        })
-        .collect();
-    drop(store);
-    let db = root.join("user").join("cardsim.db");
-    let opened = common::open_records(cx, Arc::new(cards), db.clone());
-    (opened, root, named, db)
-}
-
-/// 記録のIDと付けた名前。
-struct RecordIdAndName {
-    id: cardsim_app::RecordId,
-    name: String,
-}
-
-/// 記録の画面の表示データ。
-fn screen(
-    opened: &common::OpenedRecords,
-    cx: &gpui_kit::TestAppContext,
-) -> cardsim_gui_records::RecordsScreen {
-    cx.update(|cx| opened.view.read(cx).screen(cx))
-}
+use common::{opened, screen};
 
 /// 名前を付けた記録の、一覧の中の行。
 fn row_of(opened: &common::OpenedRecords, cx: &gpui_kit::TestAppContext, name: &str) -> usize {
@@ -799,56 +750,6 @@ fn a_failed_name_save_keeps_the_focus_and_the_text(cx: &mut gpui_kit::TestAppCon
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 詳細の「種類」メニューは、ツリーに出る呼び名で項目を選べる。
-///
-/// 項目のIDは文字列ではなく整数。
-#[cfg(feature = "control")]
-#[gpui_kit::test]
-fn the_kind_menu_item_is_chosen_by_the_address_the_tree_shows(cx: &mut gpui_kit::TestAppContext) {
-    let (opened, root, _records, _db) = opened(cx, "kind-address");
-    opened.click(cx, ids::row(0));
-    assert_eq!(
-        screen(&opened, cx).detail.expect("a detail").kind,
-        MatchKind::Unknown
-    );
-
-    opened.click(cx, ids::RECORDS_KIND);
-    assert!(opened.exists(cx, cardsim_gui_parts::id("popup-menu")));
-
-    // `tree` と同じ方法で観測した項目の呼び名を得る。
-    let address = cx
-        .update_window(opened.handle, |_, window, _| {
-            let snapshots = gpui_kit::base::test_support::snapshots(window);
-            let addresses = cardsim_gui_frame::control::observed_addresses(window);
-            let index = snapshots
-                .iter()
-                .position(|snapshot| {
-                    snapshot.role() == Some(gpui_kit::Role::MenuItem)
-                        && snapshot.label() == Some("ランクマッチ")
-                })
-                .expect("the kind item is observed");
-            addresses[index].clone()
-        })
-        .expect("the window is open");
-
-    cx.update_window(opened.handle, |_, window, cx| {
-        cardsim_gui_frame::control::click(window, &address, cx)
-            .expect("the item is found by its address");
-    })
-    .expect("the window is open");
-    opened.render(cx);
-    assert_eq!(
-        screen(&opened, cx).detail.expect("a detail").kind,
-        MatchKind::Ranked,
-        "the chosen item is written"
-    );
-    assert!(
-        !opened.exists(cx, cardsim_gui_parts::id("popup-menu")),
-        "choosing closes the menu"
-    );
-    let _ = std::fs::remove_dir_all(root);
-}
-
 /// 保存に失敗すると、帯に理由が出て、種類は元の値に戻り、メモの文字は残る。
 #[gpui_kit::test]
 fn a_failed_save_reports_the_reason_and_keeps_the_text(cx: &mut gpui_kit::TestAppContext) {
@@ -995,6 +896,53 @@ fn the_name_edited_in_the_detail_reaches_the_open_tab(cx: &mut gpui_kit::TestApp
         label.as_deref(),
         Some("詳細で付けた名前"),
         "the open tab takes the name right away"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 記録名とタグの入力欄に複数行を貼り付けると、改行が空白に置き換わって保存される。
+#[gpui_kit::test]
+fn pasting_multiple_lines_into_single_line_fields_turns_line_breaks_into_spaces(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (opened, root, records, db) = opened(cx, "paste-lines");
+    let a = row_of(&opened, cx, "A");
+    let a_id = records
+        .iter()
+        .find(|record| record.name == "A")
+        .expect("the record is listed")
+        .id;
+
+    opened.click(cx, ids::row(a));
+    let name = name_value(&opened, cx);
+    focus_input(&opened, cx, ids::RECORDS_NAME_INPUT);
+    let _ = cx.update_window(opened.handle, |_, window, cx| {
+        name.update(cx, |state, cx| state.select_all(window, cx));
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string(
+        "final\nsecond\r\ngame".to_string(),
+    ));
+    opened.press(cx, "ctrl-v");
+    opened.press(cx, "enter");
+    assert_eq!(
+        name_in_store(&db, a_id),
+        "final second game",
+        "each line break in the pasted name is a space"
+    );
+
+    focus_input(&opened, cx, ids::RECORDS_TAG_INPUT);
+    cx.write_to_clipboard(ClipboardItem::new_string("cup\nafternoon".to_string()));
+    opened.press(cx, "ctrl-v");
+    opened.press(cx, "enter");
+    let stored = UserStore::open(&db)
+        .expect("the store opens")
+        .record(a_id)
+        .expect("the record reads")
+        .expect("the record is stored");
+    assert_eq!(
+        stored.entry.tags,
+        ["cup afternoon"],
+        "the line break in the pasted tag is a space"
     );
     let _ = std::fs::remove_dir_all(root);
 }

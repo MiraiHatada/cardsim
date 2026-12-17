@@ -1,4 +1,4 @@
-//! 【スペルブースト】 [rule:spellboost.queued] ほか。
+//! 【スペルブースト】 [rule:resolve.queue-order] ほか。
 
 mod ordering {
     use crate::cards::ordering::*;
@@ -7,7 +7,7 @@ mod ordering {
 
     // ----- スペルブースト -------------------------------------------------------
 
-    /// 効果による【スペルブースト時】は能力の残りを待つ [rule:spellboost.queued]。
+    /// 効果による【スペルブースト時】は能力の残りを待つ [rule:resolve.queue-order]。
     /// スペルのプレイそのものも手札のカードを1回ブーストするので、トリガーは2回働くことがある。どちらも出す段の後に働く。
     #[test]
     fn spellboost_trigger_waits_for_the_rest_of_the_ability() {

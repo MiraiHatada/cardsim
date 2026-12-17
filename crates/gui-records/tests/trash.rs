@@ -576,6 +576,7 @@ fn a_deck_in_the_trash_is_marked_and_its_version_cannot_be_chosen(cx: &mut TestA
     let version = latest_version(&store, deck);
     edit_record(
         &root.join("user").join("cardsim.db"),
+        &cardsim_app::builtin_archetypes(),
         id,
         &RecordEdit::DeckVersion {
             seat: Seat::First,

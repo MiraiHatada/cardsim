@@ -47,7 +47,7 @@
 //! 相似変換（拡大・回転・平行移動）をRANSACで当てはめ、インライアの数を返す。
 //!
 //! OpenCV 4.14.0の `estimateAffinePartial2D`（`modules/calib3d/src/ptsetreg.cpp`）のモデル・再投影の閾値・打ち切りの考え方に合わせた。
-//! モデルは2点から解く。
+//! モデルは2点から解く。OpenCVがインライアの全部で行う最後の微調整（`refineIters`）は移していない。
 
 use crate::splitmix::SplitMix64;
 
@@ -67,9 +67,9 @@ pub struct AffineConfig {
 impl Default for AffineConfig {
     fn default() -> Self {
         Self {
-            reproj_threshold: 4.0,
+            reproj_threshold: 3.0,
             max_iters: 2000,
-            confidence: 0.995,
+            confidence: 0.99,
             seed: 0x5eed_5eed_5eed_5eed,
         }
     }

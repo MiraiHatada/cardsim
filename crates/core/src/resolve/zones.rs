@@ -4,13 +4,27 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, FaithGain, Game, Held, InstanceId,
-    Keywords, MAX_BOARD, MAX_HAND, Queued, ReserveCard, ReserveZone, Seat, Tribes, Trigger, Unit,
-    ViewEvent, deck_card_cost,
+    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, Game, Held, InstanceId, Keywords,
+    MAX_BOARD, MAX_HAND, PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes,
+    Trigger, Unit, ViewEvent, deck_card_cost,
 };
 
 use crate::state::BoardLoss;
 use crate::trace::{EnterSource, Latent, LeaveTo, SeatSet, Selector};
+
+/// プレイしたカードが場に出るときに渡す、プレイの情報と手札のスナップショット。
+pub(super) struct PlayEntry {
+    /// プレイした時点の手札のカード（プレイしたカードを除く）。
+    pub hand: Vec<(InstanceId, CardId)>,
+    /// 【モード】を選んでプレイした。
+    pub modes_played: bool,
+    /// 【エンハンス】でプレイした。
+    pub enhanced: bool,
+    /// 財宝カードをプレイした。
+    pub loot: bool,
+    /// コストの変わったフォロワーをプレイした。
+    pub cost_changed_follower: bool,
+}
 
 impl Game {
     pub(super) fn enter_board(&mut self, db: &CardDb, seat: Seat, card: &ReserveCard) {
@@ -33,15 +47,22 @@ impl Game {
     /// プレイしているカードの `enter_board`。
     /// 手札から公開の領域（場）へ出るので、新しい同一性IDを振る（`Game::play` が払った時点で振ってある）。
     /// 返すのは場に出たユニットのID。
-    /// プレイしたカードの【ファンファーレ】の後に、この順に処理待ちに積む。
-    /// プレイしたカード自身の場に出たときの能力、次にプレイした時点にあったクレストと場のカードの能力のうちフォロワーのプレイで働くもの、次にほかのカードの場に出たときの能力。
-    /// クレストを得た順は関係しない [rule:play.order]。
+    /// 【ファンファーレ】の後に働く能力を積む。
+    /// プレイしたカード自身の「これが場に出たとき」→「プレイしたとき」の段→「…が場に出たとき」の段の順 [rule:play.stage]。
     pub(super) fn enter_board_played(
         &mut self,
         db: &CardDb,
         seat: Seat,
         mut card: ReserveCard,
+        entry: PlayEntry,
     ) -> InstanceId {
+        let PlayEntry {
+            hand,
+            modes_played,
+            enhanced,
+            loot,
+            cost_changed_follower,
+        } = entry;
         // 場の上限は `Game::legal_actions` が `Action::Play` を出さないことで守られる [rule:zones.board-limit]。
         // ここへ来たなら、その判定をくぐっている。
         debug_assert!(
@@ -54,45 +75,48 @@ impl Game {
         let id = card.id;
         // プレイしたカードが場に出る。プレイは公開なので、手札の個体と場の個体の対応も両者が知る。
         self.trace_rekey(old, id, SeatSet::ALL);
-        let watchers = if db.get(card.card).kind == CardKind::Follower {
-            self.watchers(seat)
-        } else {
-            Vec::new()
-        };
         let unit = self.fresh_unit(db, &card);
-        self.arrive(db, seat, unit);
-        for (source, watcher) in watchers {
-            for (ai, ability) in db.get(watcher).card_abilities() {
-                if ability.trigger == Trigger::AllyFollowerPlayed {
-                    self.enqueue(
-                        db,
-                        Queued {
-                            controller: seat,
-                            source,
-                            card: watcher,
-                            ability: ai,
-                            super_evolving: false,
-                            subject: Some(id),
-                            cost: None,
-                            gone: None,
-                        },
-                    );
-                }
-            }
-        }
-        self.queue_enter_triggers(db, seat, id);
+        let card_id = card.card;
+        self.arrive_unit(db, seat, unit);
+        self.queue_triggers(db, seat, id, card_id, Trigger::ThisEnters, false);
+        self.queue_sigil_merge(db, seat, id, card_id);
+        // 「プレイしたとき」の段は、プレイした時点の情報で積む [rule:play.stage]。
+        let kind = db.get(card_id).kind;
+        let same_cost_on_board = [Seat::First, Seat::Second]
+            .into_iter()
+            .flat_map(|s| self.player(s).board.iter())
+            .any(|u| !u.is_dead() && u.id != id && db.get(u.card).cost == db.get(card_id).cost);
+        let facts = PlayFacts {
+            card: card_id,
+            kind,
+            enhanced,
+            loot,
+            cost_changed_follower,
+            same_cost_on_board,
+            entered: (kind == CardKind::Follower).then_some(id),
+        };
+        self.queue_play_stage(db, seat, facts, hand, modes_played, Some(id));
+        self.queue_enter_stage(db, seat, id, card_id);
         id
     }
 
     /// できあがったユニットを、出たばかりとして `seat` の場に置く。`enter_board` と同じく場に出た記録を取り、「場に出たとき」のトリガーを積む。
     pub(super) fn place_unit(&mut self, db: &CardDb, seat: Seat, unit: Unit) {
-        let id = unit.id;
         self.arrive(db, seat, unit);
-        self.queue_enter_triggers(db, seat, id);
     }
 
-    /// ユニットが `seat` の場に出たとき、場に出たフォロワーの数を記録し、【信仰】の値を上げて、カード自身の「これが場に出たとき」を積む。
+    /// ユニットが `seat` の場に出たとき、場に出たフォロワーの数を記録し、カード自身の「これが場に出たとき」と登場の段を積む。
     pub(super) fn arrive(&mut self, db: &CardDb, seat: Seat, unit: Unit) {
+        let (id, card) = (unit.id, unit.card);
+        self.arrive_unit(db, seat, unit);
+        self.queue_triggers(db, seat, id, card, Trigger::ThisEnters, false);
+        self.queue_sigil_merge(db, seat, id, card);
+        self.queue_enter_stage(db, seat, id, card);
+    }
+
+    /// ユニットを `seat` の場に出し、場に出たカードの履歴を更新する。
+    /// 誘発した能力と印の合算は呼び出し側が積む。
+    fn arrive_unit(&mut self, db: &CardDb, seat: Seat, unit: Unit) {
         let def = db.get(unit.card);
         let (id, card) = (unit.id, unit.card);
         {
@@ -103,7 +127,7 @@ impl Game {
                 // 場の上限で出られなかったものは `summon` が `arrive` を通らないので数えない [rule:rally.overflow-not-counted]。
                 p.followers_entered = p.followers_entered.saturating_add(1);
                 // このバトル中に自分の場に出たカードXの枚数。場に出たものだけを数える。
-                // 場の上限で出られなかったものは `summon` が `arrive` を通さず、変身も通さない [rule:count.same-name-entered-rest]。
+                // 場の上限で出られなかったものは `summon` が `arrive` を通さず、変身も通さない [rule:count.same-name-entered]。
                 // 名前を比べるのは特定のカードの条件を読むときだけなので、カードのidごとに数え、同じ名前の数は読む側で合算する。
                 match p.entered_by_card.iter_mut().find(|(c, _)| *c == card) {
                     Some((_, n)) => *n = n.saturating_add(1),
@@ -126,48 +150,68 @@ impl Game {
             unit: id,
             card,
         });
-        if let Some(kind) = def.sigil_kind() {
-            // 出たアミュレットの印は1。
-            // 場にある自分の他の同じ種類の印アミュレットは消滅させて合算する [rule:earth-sigil.enter] [rule:evidence.enter]。
-            // 消滅は破壊ではない [rule:leave.banish] ので、墓場にも破壊時トリガーにも、アミュレットの破壊を条件とする能力にも載せない。
-            // 消滅は1枚ずつ、その1枚の分だけ盤面が変わった直後に写す。
-            let mut new_i = self.player(seat).board.len() - 1;
-            let mut extra = 0u16;
-            let mut gone = Vec::new();
-            let mut j = new_i;
-            while j > 0 {
-                j -= 1;
-                let kept = &self.player(seat).board[j];
-                if kept.is_dead()
-                    || !kept.has_sigils()
-                    || db.get(kept.card).sigil_kind() != Some(kind)
-                {
-                    continue;
-                }
-                extra += u16::from(kept.sigils);
-                let removed = self.player_mut(seat).board.remove(j);
-                self.player_mut(seat).banished.push(removed.card);
-                new_i -= 1;
-                self.record(|| ViewEvent::Banished {
-                    seat,
-                    unit: removed.id,
-                    card: removed.card,
-                });
-                gone.push(removed);
+    }
+
+    /// 場に出た印アミュレットの合算を「これが場に出たとき」の位置に積む [rule:sigil.enter]。
+    fn queue_sigil_merge(&mut self, db: &CardDb, seat: Seat, id: InstanceId, card: CardId) {
+        if db.get(card).sigil_kind().is_some() {
+            self.queue.push_back(QueueItem::SigilMerge(seat, id));
+        }
+    }
+
+    /// 番が来たら、場にある同種の印アミュレットを消滅させて自身の印に足す。
+    /// 自身が場を離れていれば何もしない [rule:sigil.enter]。
+    /// 消滅したカードは墓場に置かず、破壊としても扱わない [rule:leave.banish]。
+    /// 消滅の記録には、カードを1枚取り除くごとにその直後の盤面を残す。
+    pub(super) fn merge_sigils(&mut self, db: &CardDb, seat: Seat, id: InstanceId) {
+        let Some((s, i)) = self.find_unit(id) else {
+            return;
+        };
+        if s != seat || self.player(seat).board[i].is_dead() {
+            return;
+        }
+        let card = self.player(seat).board[i].card;
+        let Some(kind) = db.get(card).sigil_kind() else {
+            return;
+        };
+        let mut extra = 0u16;
+        let mut gone = Vec::new();
+        // 解決を待つ間に場に出た同種の印アミュレットも消滅させる。
+        // 新しい順に取り除けば、まだ走査していないインデックスがずれない。
+        let len = self.player(seat).board.len();
+        for j in (0..len).rev() {
+            if j == i {
+                continue;
             }
-            self.player_mut(seat).board[new_i].sigils = (1 + extra).min(u16::from(u8::MAX)) as u8;
-            if extra > 0 {
+            let kept = &self.player(seat).board[j];
+            if kept.is_dead() || !kept.has_sigils() || db.get(kept.card).sigil_kind() != Some(kind)
+            {
+                continue;
+            }
+            extra += u16::from(kept.sigils);
+            let removed = self.player_mut(seat).board.remove(j);
+            self.player_mut(seat).banished.push(removed.card);
+            self.record(|| ViewEvent::Banished {
+                seat,
+                unit: removed.id,
+                card: removed.card,
+            });
+            gone.push(removed);
+        }
+        if extra > 0
+            && let Some(new_i) = self.player(seat).board.iter().position(|u| u.id == id)
+        {
+            let u = &mut self.player_mut(seat).board[new_i];
+            let before = u.sigils;
+            u.sigils = (u16::from(before) + extra).min(u16::from(u8::MAX)) as u8;
+            if u.sigils != before {
                 self.record(|| ViewEvent::SigilsChanged { unit: id });
             }
-            // 消滅した個体は場の古い順に「場で消滅したとき」を処理待ちに積む [rule:leave.banished-trigger-timing]。
-            for removed in gone.into_iter().rev() {
-                self.queue_banished_from_field(db, seat, &removed);
-            }
         }
-        // カード自身の「これが場に出たとき」、次にほかのものの「…が場に出たとき」 [rule:enter.after-fanfare]。
-        // 信仰の段はその間：出たカード自身の能力の後、見張るカードの前 [rule:faith.enter-step]。
-        self.queue_triggers(db, seat, id, card, Trigger::ThisEnters, false);
-        self.queue_faith_gain(db, seat, FaithGain::CardEntered(card));
+        // 消滅した個体は場の古い順に「場で消滅したとき」を処理待ちに積む [rule:resolve.queue-order]。
+        for removed in gone.into_iter().rev() {
+            self.queue_banished_from_field(db, seat, &removed);
+        }
     }
 
     /// 手札のカードから作る、このターンに出た場のユニット。
@@ -191,7 +235,7 @@ impl Game {
             opp_turn_keywords: Keywords::NONE,
             opp_turn_until: 0,
             countdown: def.countdown,
-            // 印を持つアミュレットは1で場に出る [rule:earth-sigil.enter] [rule:evidence.enter]。
+            // 印を持つアミュレットは1で場に出る [rule:sigil.enter]。
             sigils: u8::from(def.sigil_kind().is_some()),
             // 以前にこのカードへ融合していたか：手札で融合した種類の数を場のカードも持つ。
             fused_kinds: card.fused_kinds(db) as u8,
@@ -318,7 +362,7 @@ impl Game {
     }
 
     /// 「手札に戻す」：ユニットは新しいカードとして持ち主の手札に行く（ダメージ、バフ、付与された能力は失う）。
-    /// 手札が埋まっていれば、ラストワード無しで墓場に行く [rule:bounce.reset] [rule:bounce.overflow-not-destroyed]。
+    /// 手札が埋まっていれば、ラストワード無しで墓場に行く [rule:bounce.reset] [rule:zones.hand-limit]。
     pub(super) fn return_to_hand(&mut self, db: &CardDb, id: InstanceId) {
         let Some((seat, i)) = self.find_unit(id) else {
             return;
@@ -356,7 +400,7 @@ impl Game {
         self.player_mut(seat).cards_created += 1;
         if self.player(seat).board.len() >= MAX_BOARD {
             // 場の上限を超えると、カードは現れてすぐ消滅する [rule:zones.board-overflow-created]。
-            // 場に出ていないので「場に出たとき」のトリガーは無く、「場で消滅したとき」の能力も働かない [rule:zones.board-overflow-no-banish-trigger]。
+            // 場に出ていないので「場に出たとき」のトリガーは無く、「場で消滅したとき」の能力も働かない [rule:zones.board-overflow-created]。
             self.player_mut(seat).banished.push(card);
             return None;
         }
@@ -365,8 +409,8 @@ impl Game {
         Some(id)
     }
 
-    /// 手札のカード `id` を自分の場に出す（プレイではない [rule:hand-to-board.not-play]）。
-    /// 場が埋まっていれば何もせずに `false` を返し、カードは手札に残る [rule:hand-to-board.full]。
+    /// 手札のカード `id` を自分の場に出す（プレイではない [rule:enter.fanfare-play-only]）。
+    /// 場が埋まっていれば何もせずに `false` を返し、カードは手札に残る [rule:zones.board-overflow-kept]。
     /// 出したカードの「それ」は、場に出た新しいユニットを指す。
     pub(super) fn put_hand_card_on_board(
         &mut self,
@@ -412,7 +456,7 @@ impl Game {
         let seat = ctx.controller;
         self.player_mut(seat).cards_created += 1;
         if self.player(seat).hand.len() >= MAX_HAND {
-            // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-overflow-graveyard]。
+            // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             self.player_mut(seat).send_to_cemetery();
             ctx.overflow_cost += i32::from(db.get(card).cost);
             self.record(|| ViewEvent::Burned {
@@ -440,7 +484,7 @@ impl Game {
     }
 
     /// `original` のコピー（手札での変化を持ち、同一性は新しい）を持ち主の手札に加え、`ctx` に記録する。
-    /// 手札が埋まっていれば手札に加わらず墓場を増やす [rule:zones.hand-overflow-graveyard]。
+    /// 手札が埋まっていれば手札に加わらず墓場を増やす [rule:zones.hand-limit]。
     /// `from` はコピー元の集まり（デッキからのコピーは、呼んだ側が `EnterHandFromDeck` を当ててから渡す）。
     pub(super) fn add_copy(
         &mut self,
@@ -453,7 +497,7 @@ impl Game {
         let source = original.id;
         self.player_mut(seat).cards_created += 1;
         if self.player(seat).hand.len() >= MAX_HAND {
-            // あふれたコピーは手札に加わらず、墓場を増やす [rule:zones.hand-overflow-graveyard]。
+            // あふれたコピーは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             self.player_mut(seat).send_to_cemetery();
             ctx.overflow_cost += i32::from(original.cost(db.get(original.card)));
             self.record(|| ViewEvent::Burned {
@@ -539,7 +583,7 @@ impl Game {
         }
     }
 
-    /// 適合する手札のカードを左から墓場に動かし、その「これが捨てられたとき」を処理待ちに積む [rule:discard.left-order] [rule:discard.after-effect]。
+    /// 適合する手札のカードを左から墓場に動かし、その「これが捨てられたとき」を処理待ちに積む [rule:discard.left-order] [rule:resolve.queue-order]。
     /// `known_to` はどのカードを捨てたかを知る席。捨てたことと枚数は、墓場と手札の数で両者に見える。
     pub(super) fn discard(
         &mut self,
@@ -643,6 +687,17 @@ mod tests {
         }
         assert_eq!(game.player(Seat::First).board.len(), MAX_BOARD);
         let hand = game.player(Seat::First).hand[0].clone();
-        game.enter_board_played(&db, Seat::First, hand);
+        game.enter_board_played(
+            &db,
+            Seat::First,
+            hand,
+            super::PlayEntry {
+                hand: vec![],
+                modes_played: false,
+                enhanced: false,
+                loot: false,
+                cost_changed_follower: false,
+            },
+        );
     }
 }

@@ -1,11 +1,11 @@
 // 公開版に入るファイルの写しと、公開版で使わない語・道具の文字列のカード名。
 
-import { ok, rejects, strictEqual } from "node:assert";
+import { deepStrictEqual, ok, rejects, strictEqual } from "node:assert";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Corpus, copyText, officialText } from "./copy.ts";
+import { Corpus, charsOf, copyText, officialText } from "./copy.ts";
 import { runFiles } from "./refs.ts";
 import {
   ASCII_REFERENCE,
@@ -59,6 +59,19 @@ await test("the ascii set does not compare japanese", () => {
   const corpus = Corpus.build([official], 12, p);
   ok(corpus.find(copyText("sample words for the", true, p)) !== undefined);
   strictEqual(corpus.find(copyText("試験用の日本語の文", true, p)), undefined);
+});
+
+await test("matching runs split by a non-matching window stay apart", () => {
+  const p = patterns();
+  const corpus = Corpus.build(["abcd", "cdef"], 4, p);
+  const points = charsOf("abcdef");
+  const runs = corpus.runsChars(points, false);
+  deepStrictEqual(runs, [
+    { start: 0, fragment: "abcd" },
+    { start: 2, fragment: "cdef" },
+  ]);
+  const [shared] = Corpus.runsCharsMany([corpus, corpus], points, false);
+  deepStrictEqual(shared, runs);
 });
 
 await test("a copy in a comment, a string and a split line is found", async () => {
@@ -408,4 +421,15 @@ await test("a copy length counts code points, not UTF-16 units", async () => {
   const shortResult = await run(short, { copyLength: 20 });
   await cleanup(short);
   strictEqual(shortResult.code, 0, shortResult.text);
+});
+
+await test("a card text and a glossary copy on the same line are counted apart", async () => {
+  const found = await tree([["crates/a/src/lib.rs", `// ${OFFICIAL} ${REFERENCE}\n`]]);
+  const result = await run(found, { list: true });
+  await cleanup(found);
+  strictEqual(result.code, 1, result.text);
+  ok(result.text.includes("copy:crates/a 1"), result.text);
+  ok(result.text.includes("reference:crates/a 1"), result.text);
+  ok(result.text.includes("crates/a/src/lib.rs:1: [copy:crates/a]"), result.text);
+  ok(result.text.includes("crates/a/src/lib.rs:1: [reference:crates/a]"), result.text);
 });

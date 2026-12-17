@@ -2,21 +2,21 @@
 // 名前はカードデータと、スタッツはビルドのカードIDテーブルと照らす。
 
 import { trimStartWhitespace } from "../../lib/ja-style-read.ts";
-import { inKatakanaRun, longestFirst, nameParts, type Cards, type Stats } from "./data.ts";
+import { inKatakanaRun, nameParts, type Cards, type Stats } from "./data.ts";
 import type { Pair } from "./load.ts";
-import { regexEscape, type Patterns } from "./patterns.ts";
+import type { Patterns } from "./patterns.ts";
 import type { Shape } from "./refs.ts";
 
 /** カード名の照合。 */
 export class NameMatcher {
   private readonly names: ReadonlySet<string>;
-  private readonly whole: RegExp | undefined;
-  private readonly parts: RegExp | undefined;
+  private readonly whole: NameTrie | undefined;
+  private readonly parts: NameTrie | undefined;
 
   private constructor(
     names: ReadonlySet<string>,
-    whole: RegExp | undefined,
-    parts: RegExp | undefined,
+    whole: NameTrie | undefined,
+    parts: NameTrie | undefined,
   ) {
     this.names = names;
     this.whole = whole;
@@ -35,7 +35,7 @@ export class NameMatcher {
     }
     const wholeNames = all.filter((name) => Array.from(name).length >= 3);
     const parts = [...nameParts(all, excludedParts)];
-    return new NameMatcher(new Set(all), nameRegex(wholeNames), nameRegex(parts));
+    return new NameMatcher(new Set(all), NameTrie.build(wholeNames), NameTrie.build(parts));
   }
 
   /** 印の外のコメントの本文にある、カード名と名前の部分。 */
@@ -64,30 +64,85 @@ export class NameMatcher {
   }
 
   /** カタカナの名前の前後にカタカナが続くものは数えない。 */
-  private matches(regex: RegExp | undefined, text: string): readonly string[] {
-    if (regex === undefined) {
+  private matches(trie: NameTrie | undefined, text: string): readonly string[] {
+    if (trie === undefined) {
       return [];
     }
     const hits: string[] = [];
-    for (const found of text.matchAll(regex)) {
-      const start = found.index;
-      const end = start + found[0].length;
-      if (inKatakanaRun(text, start, end)) {
+    for (const found of NameTrie.matches(trie, text)) {
+      if (inKatakanaRun(text, found.start, found.end)) {
         continue;
       }
-      hits.push(found[0]);
+      hits.push(found.text);
     }
     return hits;
   }
 }
 
-/** 名前の候補を長い順に試す正規表現を作る。 */
-function nameRegex(names: readonly string[]): RegExp | undefined {
-  if (names.length === 0) {
-    return undefined;
+/** カード名の接頭辞木。同じ位置で複数の名前が一致すれば最長のものを選ぶ。 */
+class NameTrie {
+  private readonly next = new Map<number, NameTrie>();
+  private terminal = false;
+
+  static build(names: readonly string[]): NameTrie | undefined {
+    if (names.length === 0) {
+      return undefined;
+    }
+    const root = new NameTrie();
+    for (const name of names) {
+      let node = root;
+      for (const c of name) {
+        const code = c.codePointAt(0) ?? 0;
+        let child = node.next.get(code);
+        if (child === undefined) {
+          child = new NameTrie();
+          node.next.set(code, child);
+        }
+        node = child;
+      }
+      node.terminal = true;
+    }
+    return root;
   }
-  const alternatives = longestFirst(names).map((name) => regexEscape(name));
-  return new RegExp(`(${alternatives.join("|")})`, "gu");
+
+  /** 左から最も早く始まる一致を探し、同じ位置では最長の一致を返す。次は一致の末尾から探す。 */
+  static *matches(
+    root: NameTrie,
+    text: string,
+  ): Generator<{
+    readonly start: number;
+    readonly end: number;
+    readonly text: string;
+  }> {
+    let index = 0;
+    while (index < text.length) {
+      let node: NameTrie = root;
+      let at = index;
+      let foundEnd = -1;
+      while (at < text.length) {
+        const code = text.codePointAt(at);
+        if (code === undefined) {
+          break;
+        }
+        const child = node.next.get(code);
+        if (child === undefined) {
+          break;
+        }
+        at += code > 0xffff ? 2 : 1;
+        node = child;
+        if (node.terminal) {
+          foundEnd = at;
+        }
+      }
+      if (foundEnd >= 0) {
+        yield { start: index, end: foundEnd, text: text.slice(index, foundEnd) };
+        index = foundEnd;
+        continue;
+      }
+      const code = text.codePointAt(index);
+      index += code !== undefined && code > 0xffff ? 2 : 1;
+    }
+  }
 }
 
 // --- 4・5・6：カードの名前と id の対、印の行 ----------------------------------

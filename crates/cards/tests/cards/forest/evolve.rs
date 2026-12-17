@@ -102,7 +102,7 @@ fn verdant_fairy_evolves_at_turn_end() {
     );
 }
 
-// 効果による進化では【進化時】は働かない [rule:evolve.on-evolve-paid-only]。
+// 効果による進化では【進化時】は働かない [rule:evolve.on-evolve-triggers]。
 #[test]
 fn heavenly_spear_abyss_evolves_an_unevolved_follower() {
     let db = card_db();
@@ -168,6 +168,49 @@ fn natures_rebirth_summons_an_evolved_fairy_and_three_with_enhance() {
             board.iter().all(|u| u.evolution == Evolution::Evolved),
             "all three evolve"
         );
+    }
+}
+
+// 実機：(card:10613110) がいる場で(card:10114110) をプレイし、EPで進化させる。
+// (card:90011110) 3体が場に出てから、手札の(card:10612310) のコストが1下がり、側近が1回復する。
+// 最後にクレストがその3体に【疾走】を与える [rule:evolve.ally-evolved-order] [rule:resolve.queue-order]。
+#[test]
+fn aria_evolve_summons_fairies_then_hand_board_and_crest_work_in_order() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[ARIA, FLOWER_DEDICATION], 10);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.life = 15;
+        me.board = vec![unit(9001, ATTENDANT, 5, 5)];
+    }
+    play(&mut g, &db, ARIA);
+    let moments = g
+        .step_recording(&db, Action::Evolve { unit: 1 })
+        .expect("aria evolves");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("evolved {ARIA} super=false"),
+            format!("entered First {FAIRY}"),
+            format!("entered First {FAIRY}"),
+            format!("entered First {FAIRY}"),
+            format!("fired First {FLOWER_DEDICATION}"),
+            format!("fired First {ATTENDANT}"),
+            "healed First 1".to_string(),
+            format!("fired First {ARIA_CREST}"),
+            format!("keywords changed {FAIRY}"),
+            format!("fired First {ARIA_CREST}"),
+            format!("keywords changed {FAIRY}"),
+            format!("fired First {ARIA_CREST}"),
+            format!("keywords changed {FAIRY}"),
+        ],
+        "the fairies enter first, then the hand cost, the attendant heal, and the crest storm"
+    );
+    let me = g.player(Seat::First);
+    assert_eq!(me.life, 16);
+    assert_eq!(cost_of(&g, &db, FLOWER_DEDICATION), 4);
+    for fairy in me.board.iter().filter(|u| u.card == CardId::new(FAIRY)) {
+        assert!(fairy.keywords.contains(Keywords::STORM));
     }
 }
 

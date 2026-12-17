@@ -575,7 +575,7 @@ pub fn open(
     first: ScreenName,
     mode: WindowMode,
     cx: &mut App,
-) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>> {
     let (width, height) = crate::WINDOW_SIZE;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     gpui_kit::open_window(
@@ -586,6 +586,6 @@ pub fn open(
             ..Default::default()
         },
         cx,
-        |window, cx| cx.new(|cx| Shell::new(shared, screens, first, window, cx)),
+        move |window, cx| cx.new(|cx| Shell::new(shared, screens, first, window, cx)),
     )
 }

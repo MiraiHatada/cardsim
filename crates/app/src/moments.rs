@@ -78,7 +78,7 @@ pub enum MomentEvent {
         card: CardId,
     },
     /// 手札が上限のために場から墓場へ行った。
-    /// 破壊ではない [rule:bounce.overflow-not-destroyed]。
+    /// 破壊ではない [rule:zones.hand-limit]。
     /// `seat` は離れる直前にいた側。
     SentToCemetery {
         seat: Seat,
@@ -135,7 +135,7 @@ pub enum MomentEvent {
         seat: Seat,
         card: Option<CardId>,
     },
-    /// 手札が上限であふれて燃えた [rule:zones.hand-overflow-graveyard]。
+    /// 手札が上限であふれて燃えた [rule:zones.hand-limit]。
     Burned {
         seat: Seat,
         card: Option<CardId>,

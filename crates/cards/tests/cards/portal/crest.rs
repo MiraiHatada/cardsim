@@ -106,6 +106,30 @@ fn played_follower_crest_evolves_once_per_turn() {
     }
 }
 
+/// 《文面:10974112》
+///
+/// プレイしたフォロワーが能力の解決前に場を離れても、能力は働き、ターンごとの1回を使う [rule:play.follower-played-gone]。
+#[test]
+fn cutthroat_crest_uses_its_once_per_turn_when_the_played_follower_leaves() {
+    let db = common::db_with_leaving_follower();
+    let mut g = setup(&db, &Setup::new(&[common::LEAVING_FOLLOWER], 2));
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![Crest {
+        id: test_id(800),
+        card: CardId::new(CUTTHROAT_CREST),
+        countdown: None,
+        once_used: false,
+        options_used: 0,
+    }];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty(), "the played follower returned to hand");
+    assert_eq!(me.hand.len(), 1, "it is back in hand");
+    assert!(
+        me.leader_area.crests[0].once_used,
+        "the crest spent its once-per-turn"
+    );
+}
+
 /// 《文面:10414120》
 ///
 /// 相手の場のフォロワーが1枚だけなら、その1枚に4ダメージが2回。クレストは【カウントダウン_4】。
@@ -301,7 +325,7 @@ fn slow_crest_works_before_the_turn_start_draw() {
     );
 }
 
-/// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働き、働いていない選択肢から選ぶ [rule:crest.countdown-last-turn]。
+/// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働き、働いていない選択肢から選ぶ [rule:crest.countdown]。
 #[test]
 fn slow_crest_works_on_the_turn_its_countdown_reaches_zero() {
     let db = card_db();

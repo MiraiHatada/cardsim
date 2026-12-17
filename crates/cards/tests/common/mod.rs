@@ -9,8 +9,9 @@
 //! 振る舞いのテストはこちらだけを取り込み、データの入口を呼べない。
 
 use cardsim_core::{
-    Action, BoardLoss, CardDb, CardId, CardKind, Event, Evolution, Game, Held, InstanceId,
-    Keywords, Phase, Player, RandomClass, RandomValue, ReserveCard, Seat, Unit,
+    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Effect, Event, Evolution, Game,
+    Held, InstanceId, Keywords, Moment, Phase, Player, RandomClass, RandomValue, ReserveCard, Seat,
+    Trigger, Unit, ViewEvent,
 };
 
 /// (card:10021110)。【疾走】を持つ1/1のロイヤル・フォロワー。
@@ -39,6 +40,29 @@ pub(crate) const GOLD_COIN: u32 = 90021350;
 /// ビルドのカードIDテーブルとスクリプトから作った `CardDb`。名前は `card-<id>`。
 pub(crate) fn card_db() -> CardDb {
     cardsim_cards::card_db()
+}
+
+/// 場に出たときに自身を手札に戻すテスト用フォロワーのカードID。
+pub(crate) const LEAVING_FOLLOWER: u32 = 999_999;
+
+/// `card_db` に `LEAVING_FOLLOWER` を加えたデータ。
+/// プレイしたフォロワーが場を離れた後の解決を実際のカードのスクリプトで確かめるために使う。
+pub(crate) fn db_with_leaving_follower() -> CardDb {
+    let mut db = card_db();
+    db.insert(CardDef {
+        id: CardId::new(LEAVING_FOLLOWER),
+        name: "leaving test follower".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Trigger::ThisEnters,
+            Effect::ReturnToHand(cardsim_core::effect::Target::This),
+        )],
+        ..Default::default()
+    });
+    db
 }
 
 /// `card` を `n` 枚入れたデッキ。
@@ -178,4 +202,116 @@ pub(crate) fn assert_options_hidden_from_opponent(game: &Game, start: usize) {
         classes.iter().all(|class| *class == RandomClass::Private),
         "the picked options are hidden from the opponent: {classes:?}"
     );
+}
+
+/// 場とリーダーエリアから個体IDに対応するカードIDを返す。どちらにもなければ `None`。
+fn card_at(game: &Game, id: InstanceId) -> Option<u32> {
+    for p in &game.players {
+        if let Some(u) = p.board.iter().find(|u| u.id == id) {
+            return Some(u.card.raw());
+        }
+        if let Some(c) = p.leader_area.crests.iter().find(|c| c.id == id) {
+            return Some(c.card.raw());
+        }
+    }
+    None
+}
+
+fn unit_name(game: &Game, id: InstanceId) -> String {
+    card_at(game, id).map_or_else(|| format!("unit#{}", id.0), |c| c.to_string())
+}
+
+/// `step_recording` が返した出来事を、順序を保ったまま比較用の文字列に変換する。
+/// 個体IDからカードIDを引くときだけ `Moment::game` を参照する。
+pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
+    moments
+        .iter()
+        .map(|m| match m.event {
+            ViewEvent::TurnStarted { seat } => format!("turn started {seat:?}"),
+            ViewEvent::TurnEnded { seat } => format!("turn ended {seat:?}"),
+            ViewEvent::AbilityFired { seat, card, .. } => {
+                format!("fired {seat:?} {}", card.raw())
+            }
+            ViewEvent::Played { seat, card } => format!("played {seat:?} {}", card.raw()),
+            ViewEvent::Attacked { attacker, .. } => {
+                format!("attacked {}", unit_name(&m.game, attacker))
+            }
+            ViewEvent::UnitDamaged { unit, amount } => {
+                format!("damaged {} {amount}", unit_name(&m.game, unit))
+            }
+            ViewEvent::LeaderDamaged { seat, amount } => {
+                format!("leader damaged {seat:?} {amount}")
+            }
+            ViewEvent::LeaderHealed { seat, amount } => {
+                format!("healed {seat:?} {amount}")
+            }
+            ViewEvent::LeaderLifeSet { seat, life } => {
+                format!("leader life {seat:?} {life}")
+            }
+            ViewEvent::Destroyed { seat, card, .. } => {
+                format!("destroyed {seat:?} {}", card.raw())
+            }
+            ViewEvent::Banished { seat, card, .. } => {
+                format!("banished {seat:?} {}", card.raw())
+            }
+            ViewEvent::ReturnedToHand { seat, card, .. } => {
+                format!("returned {seat:?} {}", card.raw())
+            }
+            ViewEvent::SentToCemetery { seat, card, .. } => {
+                format!("sent to cemetery {seat:?} {}", card.raw())
+            }
+            ViewEvent::Entered { seat, card, .. } => {
+                format!("entered {seat:?} {}", card.raw())
+            }
+            ViewEvent::Transformed { card, .. } => format!("transformed {}", card.raw()),
+            ViewEvent::Evolved { unit, super_evolve } => {
+                format!("evolved {} super={super_evolve}", unit_name(&m.game, unit))
+            }
+            ViewEvent::StatsChanged { unit } => {
+                format!("stats changed {}", unit_name(&m.game, unit))
+            }
+            ViewEvent::KeywordsChanged { unit } => {
+                format!("keywords changed {}", unit_name(&m.game, unit))
+            }
+            ViewEvent::CountdownChanged { unit } => {
+                format!("countdown changed {}", unit_name(&m.game, unit))
+            }
+            ViewEvent::SigilsChanged { unit } => {
+                format!("sigils changed {}", unit_name(&m.game, unit))
+            }
+            ViewEvent::CrestGained { seat, card } => {
+                format!("crest gained {seat:?} {}", card.raw())
+            }
+            ViewEvent::CrestLost { seat, card } => {
+                format!("crest lost {seat:?} {}", card.raw())
+            }
+            ViewEvent::FaithChanged { seat, faith, value } => {
+                format!("faith {seat:?} {} {value}", faith.raw())
+            }
+            ViewEvent::Drawn { seat, card } => {
+                format!("drawn {seat:?} {}", card.truth.raw())
+            }
+            ViewEvent::AddedToHand { seat, card } => {
+                format!("added {seat:?} {}", card.truth.raw())
+            }
+            ViewEvent::Burned { seat, card } => {
+                format!("burned {seat:?} {}", card.truth.raw())
+            }
+            ViewEvent::PutInCemetery { seat, card } => {
+                format!("put in cemetery {seat:?} {}", card.raw())
+            }
+            ViewEvent::CemeteryChanged { seat, amount } => {
+                format!("cemetery {seat:?} {amount}")
+            }
+            ViewEvent::Discarded { seat, card } => {
+                format!("discarded {seat:?} {}", card.truth.raw())
+            }
+            ViewEvent::BanishedFromHand { seat, count } => {
+                format!("banished from hand {seat:?} {count}")
+            }
+            ViewEvent::HandReduced { seat, count } => {
+                format!("hand reduced {seat:?} {count}")
+            }
+        })
+        .collect()
 }

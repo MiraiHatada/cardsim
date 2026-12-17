@@ -2,9 +2,12 @@
 // 外部のプロセス（git）は起動せず、一時ディレクトリの小さなツリーで確かめる。
 
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { textLines } from "./data.ts";
+import { Loader } from "./load.ts";
 import { parseArguments, run as runCommand } from "./refs.ts";
 import { cleanup, OFFICIAL, REFERENCE, run, sortedCounts, tree } from "./testing.ts";
 
@@ -142,4 +145,51 @@ await test("a copy length outside 4 to 100 is an argument error", async () => {
     errors.some((line) => line.includes("unknown argument: extra")),
     errors.join("\n"),
   );
+});
+
+await test("BOM is dropped for the code scan and CRLF and surrogate pairs keep their lines", async () => {
+  const found = await tree([
+    ["crates/a/src/lib.rs", "\uFEFF// ZED-52\n"],
+    ["crates/b/src/lib.rs", "// QUX-7\r\n// 😀𠮟 ZED-52\r\n"],
+  ]);
+  const result = await run(found, { list: true });
+  const loader = new Loader(found.root);
+  const code = await loader.code("crates/a/src/lib.rs");
+  const strict = await loader.strict("crates/a/src/lib.rs");
+  await cleanup(found);
+  strictEqual(code, "// ZED-52\n");
+  strictEqual(strict, "\uFEFF// ZED-52\n", "the public scan keeps the BOM");
+  strictEqual(result.code, 1, result.text);
+  ok(result.text.includes("crates/a/src/lib.rs:1: [crates/a] task"), result.text);
+  ok(result.text.includes("crates/b/src/lib.rs:1: [crates/b] task"), result.text);
+  ok(result.text.includes("crates/b/src/lib.rs:2: [crates/b] task"), result.text);
+});
+
+await test("invalid UTF-8 is read by the code scan and skipped by the public scan", async () => {
+  const found = await tree([["crates/a/src/lib.rs", "placeholder\n"]]);
+  const bytes = Buffer.concat([
+    Buffer.from("// ZED-52\n", "utf8"),
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(`\n// ${REFERENCE}\n`, "utf8"),
+  ]);
+  await writeFile(join(found.root, "crates/a/src/lib.rs"), bytes);
+  const result = await run(found);
+  await cleanup(found);
+  strictEqual(result.code, 1, result.text);
+  ok(result.text.includes("internal references: crates/a 1"), result.text);
+  ok(
+    result.text.includes("unmarked copies of the glossary, keywords or FAQ: 0 in 0 areas"),
+    result.text,
+  );
+});
+
+await test("a NUL file is read by the code scan and skipped by the avoided word scan", async () => {
+  const found = await tree([["crates/a/src/lib.rs", "placeholder\n"]]);
+  const bytes = Buffer.concat([Buffer.from([0]), Buffer.from("\n// ZED-52\n// QZX\n", "utf8")]);
+  await writeFile(join(found.root, "crates/a/src/lib.rs"), bytes);
+  const result = await run(found);
+  await cleanup(found);
+  strictEqual(result.code, 1, result.text);
+  ok(result.text.includes("internal references: crates/a 1"), result.text);
+  ok(!result.text.includes("avoided word:"), result.text);
 });

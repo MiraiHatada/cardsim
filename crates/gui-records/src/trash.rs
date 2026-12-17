@@ -26,7 +26,8 @@ pub(super) enum TrashPending {
 impl RecordsView {
     /// ごみ箱のダイアログを開く。記録を読み直し、選択を外して、ダイアログへフォーカスを移す。
     pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.trash_library = RecordLibrary::read_trash(&self.user_db);
+        self.trash_library =
+            RecordLibrary::read_trash(&self.user_db, &cardsim_app::builtin_archetypes());
         self.trash_open = true;
         self.trash_selected = None;
         self.trash_band = None;
@@ -82,7 +83,12 @@ impl RecordsView {
             .screen_data()
             .map(|screen| screen.rows.iter().map(|row| row.id).collect())
             .unwrap_or_default();
-        match edit_records(&self.user_db, &ids, &BulkEdit::Trash) {
+        match edit_records(
+            &self.user_db,
+            &cardsim_app::builtin_archetypes(),
+            &ids,
+            &BulkEdit::Trash,
+        ) {
             Ok(()) => {
                 self.band = None;
                 self.clear_results();
@@ -250,7 +256,8 @@ impl RecordsView {
 
     /// ごみ箱の記録を読み直す。選んでいる記録が無くなっていたら選択を外す。
     fn reload_trash(&mut self) {
-        self.trash_library = RecordLibrary::read_trash(&self.user_db);
+        self.trash_library =
+            RecordLibrary::read_trash(&self.user_db, &cardsim_app::builtin_archetypes());
         if self
             .trash_selected
             .is_some_and(|id| !self.trash_library.records.iter().any(|row| row.id == id))

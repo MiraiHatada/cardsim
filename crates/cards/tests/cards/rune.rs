@@ -120,6 +120,7 @@ const KEY: u32 = 10931120; // (card:10931120)
 const MIRACLE: u32 = 10131310; // (card:10131310)
 const MIND_SHIFT: u32 = 10711310; // (card:10711310)
 const TETRA: u32 = 10834110; // (card:10834110)
+const GINGER: u32 = 10834120; // (card:10834120)
 const DROWSY: u32 = 10833310; // (card:10833310)
 const HOMEROOM: u32 = 10431120; // (card:10431120)
 const READ_HAND_COSTS: u32 = 502;

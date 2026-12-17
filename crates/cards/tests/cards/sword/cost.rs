@@ -58,6 +58,27 @@ fn fighter_costs_three_on_the_turn_it_is_drawn() {
     assert_eq!(h.state.temp_cost_mod, 0);
 }
 
+// 相手のターンに引いても3になり、その相手のターンの終わりに戻る [rule:draw.when-drawn-by-opponent] [rule:stats.until-turn-end]。
+#[test]
+fn fighter_drawn_on_the_opponents_turn_is_back_to_full_cost_on_its_owners_turn() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    common::set_deck(&mut game, Seat::Second, &[FIGHTER, FIGHTER]);
+    common::player_mut(&mut game, Seat::Second).hand.clear();
+    put_in_hand(&mut game, Seat::First, &[CLOSED_DEAL], 2);
+    let costs = |game: &Game| -> Vec<(u32, u8)> {
+        let hand = &game.player(Seat::Second).hand;
+        hand.iter()
+            .map(|h| (h.card.raw(), h.cost(db.get(h.card))))
+            .collect()
+    };
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(costs(&game), vec![(FIGHTER, 3)]);
+    // 自分のターンの開始時に引いた2枚目だけが3になる。
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(costs(&game), vec![(FIGHTER, 6), (FIGHTER, 3)]);
+}
+
 #[test]
 fn fighter_drawn_by_an_effect_is_cheap_and_playable_this_turn() {
     let db = card_db();

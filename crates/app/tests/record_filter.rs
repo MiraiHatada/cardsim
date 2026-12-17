@@ -39,6 +39,7 @@ fn seat(agent: &str, player: Option<PlayerId>, class: Option<Class>) -> RecordPl
         agent: agent.to_string(),
         player_id: player,
         deck_version: None,
+        archetype: cardsim_app::SeatArchetypeView::unconfirmed(),
     }
 }
 
@@ -46,6 +47,7 @@ fn seat(agent: &str, player: Option<PlayerId>, class: Option<Class>) -> RecordPl
 fn summary(id: i64, seconds: i64, first: RecordPlayer, second: RecordPlayer) -> RecordSummary {
     RecordSummary {
         id: cardsim_app::RecordId::new(id),
+        hash: cardsim_app::Hash::new(u64::try_from(id).expect("an id fits in u64")),
         card_set: 10,
         revision: 0,
         match_kind: MatchKind::Ranked,
@@ -224,8 +226,10 @@ fn the_deck_field_keeps_the_records_of_that_deck_in_the_user_seat() {
         version_id: DeckVersionId::new(11),
         deck_id: deck,
         deck_name: "ランプ".to_string(),
+        deck_class: Class::Dragon,
         number: 3,
         deleted: false,
+        archetype: None,
     });
     assert!(filter.matches(&linked, NOW));
     assert!(
@@ -239,8 +243,10 @@ fn the_deck_field_keeps_the_records_of_that_deck_in_the_user_seat() {
         version_id: DeckVersionId::new(12),
         deck_id: deck,
         deck_name: "ランプ".to_string(),
+        deck_class: Class::Dragon,
         number: 3,
         deleted: false,
+        archetype: None,
     });
     assert!(!filter.matches(&opponent, NOW));
 }
@@ -320,6 +326,28 @@ fn the_opponent_class_field_needs_the_user_seat() {
     let mut other = own_first(NOW);
     other.players[1].deck_class = Some(Class::Haven);
     assert!(!filter.matches(&other, NOW));
+}
+
+/// 原文の相手クラスが `?` または `!` なら、結び付けたデッキのクラスで絞り込む。
+#[test]
+fn the_opponent_class_uses_the_linked_deck_class_when_the_seat_class_is_unreadable() {
+    let mut linked = own_first(NOW);
+    linked.players[1].deck_class = None;
+    linked.players[1].deck_version = Some(DeckVersionLink {
+        version_id: DeckVersionId::new(13),
+        deck_id: DeckId::new(8),
+        deck_name: "テストデッキ".to_string(),
+        deck_class: Class::Dragon,
+        number: 1,
+        deleted: false,
+        archetype: None,
+    });
+    let mut filter = RecordFilter::default();
+    filter.toggle_opponent_class(Class::Dragon);
+    assert!(filter.matches(&linked, NOW));
+    filter.toggle_opponent_class(Class::Dragon);
+    filter.toggle_opponent_class(Class::Sword);
+    assert!(!filter.matches(&linked, NOW));
 }
 
 /// タグの欄は、そのタグを持つ記録か、タグを1つも持たない記録を残す。
@@ -416,8 +444,10 @@ fn the_choices_are_made_from_every_record() {
         version_id: DeckVersionId::new(11),
         deck_id: deck,
         deck_name: "ランプ".to_string(),
+        deck_class: Class::Dragon,
         number: 3,
         deleted: false,
+        archetype: None,
     });
     first.tags = vec!["配信".to_string(), "大会前".to_string()];
     let mut second = own_first(NOW);
@@ -427,8 +457,10 @@ fn the_choices_are_made_from_every_record() {
         version_id: DeckVersionId::new(12),
         deck_id: deck,
         deck_name: "ランプ".to_string(),
+        deck_class: Class::Dragon,
         number: 4,
         deleted: false,
+        archetype: None,
     });
     second.tags = vec!["配信".to_string()];
     second.match_kind = MatchKind::Cpu;

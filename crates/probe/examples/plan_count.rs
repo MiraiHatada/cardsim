@@ -11,7 +11,7 @@
 //! `--raw-nodes N`（既定20000）、`--raw-ms N`（既定200）、`--probe-boards N`（既定8）、`--true-boards N`（既定20）、
 //! `--deep N`（測り直す重い盤面の数、既定2）、`--deep-nodes N`（既定1000000）、`--deep-ms N`（既定20000）、`--seed N`（既定20261022）、`--out PATH`（既定 `target/plan-count.tsv`）。
 //!
-//! `fixtures/decks/` のデッキと fuzz のランダムなデッキで貪欲法同士を対戦させる。
+//! 第10弾環境のデッキどうしと fuzz のランダムなデッキどうしで貪欲法を対戦させる。
 //! ターンごとに開始盤面を収集して、手番のプレイヤーの知識だけから候補を作る。
 //! 候補は相手の手札と相手のデッキを作り直し、後続の乱数状態も置き換える。
 //! 計画は(a) `Game::state_hash_with_internals` でマージ、(b) `board_key` でマージ、(c)マージ無しで列挙する。
@@ -44,7 +44,7 @@ use cardsim_probe::positions::{Candidate, candidate_board, card_names, collect_b
 #[derive(Clone, Debug, Parser)]
 #[command(
     about = "Compares the number of in-turn plans between the enumeration methods",
-    long_about = "Compares the number of in-turn plans between the enumeration methods.\n\nPlays greedy agents against each other with the decks of fixtures/decks/ and with random fuzz decks, collects the board at the start of each turn, and prints the distribution and the tables."
+    long_about = "Compares the number of in-turn plans between the enumeration methods.\n\nPlays greedy agents against each other with the decks of the newest environment and with random fuzz decks, collects the board at the start of each turn, and prints the distribution and the tables."
 )]
 struct Options {
     #[arg(

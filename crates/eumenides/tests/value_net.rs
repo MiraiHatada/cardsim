@@ -118,7 +118,7 @@ fn test_value_net_hand_computed_forward_and_vocab_remap() {
     let embed_dim = 2usize;
     let in_dim = float_len + card_slots * embed_dim;
 
-    // ファイルの語彙は k=0（行1）が CardId(10)、k=1（行2）が CardId(999)。
+    // ファイルの語彙は `k = 0`（1行目）が `CardId(10)`、`k = 1`（2行目）が `CardId(999)`。
     // `db` の CardId(20) はファイルの語彙に無いので、埋め込みは [0.0, 0.0] になる。
     let file_vocab = [10u32, 999u32];
     let embedding: [f32; 6] = [

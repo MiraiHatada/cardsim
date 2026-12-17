@@ -1,10 +1,10 @@
 // `refs` が読むファイルの読み手と、走査の間で渡す型。
-// 同じファイルは1度だけ読む。ファイルの有無は64個ずつまとめて確かめる。
+// ファイルの読み込みはパスごとに一度だけ。ファイルの有無は64個ずつまとめて確かめる。
 
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import { describeError } from "../../lib/json.ts";
+import { FileView } from "./file-view.ts";
 import type { Corpus } from "./copy.ts";
 
 /** 写しを照らす文面の集合。読めなかったものは `undefined` で、その照合を飛ばす。 */
@@ -34,44 +34,38 @@ export interface Hit {
 
 // --- ファイルの読み ----------------------------------------------------------
 
-/** ファイルの読み手。同じファイルは1度だけ読み、使い回す。 */
+/** パスごとにファイルのビューを共有する。 */
 export class Loader {
   private readonly root: string;
-  private readonly bytes = new Map<string, Promise<Buffer>>();
+  private readonly views = new Map<string, FileView>();
 
   constructor(root: string) {
     this.root = root;
   }
 
+  /** `path` のビュー。 */
+  view(path: string): FileView {
+    let view = this.views.get(path);
+    if (view === undefined) {
+      view = new FileView(this.root, path);
+      this.views.set(path, view);
+    }
+    return view;
+  }
+
   /** 生のバイト列。 */
   read(path: string): Promise<Buffer> {
-    const cached = this.bytes.get(path);
-    if (cached !== undefined) {
-      return cached;
-    }
-    const full = join(this.root, path);
-    const promise = readFile(full).catch((error: unknown) => {
-      throw new Error(`cannot read ${full}: ${describeError(error)}`, { cause: error });
-    });
-    this.bytes.set(path, promise);
-    return promise;
+    return this.view(path).read();
   }
 
   /** UTF-8として読み、読めない部分は置き換える。BOMは行頭の判定をずらすので落とす。 */
-  async code(path: string): Promise<string> {
-    const bytes = await this.read(path);
-    const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes);
-    return text.startsWith("\uFEFF") ? text.slice(1) : text;
+  code(path: string): Promise<string> {
+    return this.view(path).codeText();
   }
 
   /** UTF-8として読む。読めなければ `undefined`。BOMは残す。 */
-  async strict(path: string): Promise<string | undefined> {
-    const bytes = await this.read(path);
-    try {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      return undefined;
-    }
+  strict(path: string): Promise<string | undefined> {
+    return this.view(path).strictText();
   }
 }
 

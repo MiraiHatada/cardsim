@@ -110,6 +110,40 @@ fn god_of_the_ideal_rezeal_deals_nine_and_gains_its_crest_on_super_evolve() {
 }
 
 /// 《文面:11004112》
+///
+/// プレイしたフォロワーが解決前に場を離れた場合は何も与えない。次にプレイしたフォロワーには働く [rule:play.follower-played-gone]。
+#[test]
+fn rezeals_crest_handles_the_played_follower_leaving_the_board() {
+    let db = common::db_with_leaving_follower();
+    let mut game = setup(&db, &[common::LEAVING_FOLLOWER, QUICKBLADER], 2);
+    hold_crest(&mut game, Seat::First, 800, REZEAL_CREST, None);
+
+    let moments = game.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(
+        moments.iter().any(|m| matches!(
+            m.event,
+            cardsim_core::ViewEvent::AbilityFired { card, .. } if card == CardId::new(REZEAL_CREST)
+        )),
+        "the crest works even though the played follower left"
+    );
+    assert!(
+        game.player(Seat::First).board.is_empty(),
+        "the played follower returned to hand"
+    );
+    assert_eq!(hand_ids(&game, Seat::First).len(), 2);
+
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let played = &game.player(Seat::First).board[0];
+    assert_eq!(played.card, CardId::new(QUICKBLADER));
+    assert_eq!(
+        played.granted,
+        vec![(CardId::new(REZEAL_CREST), 1)],
+        "the next played follower gets the granted last word"
+    );
+    assert!(played.keywords.contains(Keywords::CANNOT_ATTACK));
+}
+
+/// 《文面:11004112》
 #[test]
 fn rezeals_crest_stops_the_played_follower_from_attacking_and_returns_it_on_death() {
     let db = card_db();

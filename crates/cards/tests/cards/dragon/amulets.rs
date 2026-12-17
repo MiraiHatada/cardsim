@@ -38,7 +38,7 @@ fn fan_summons_and_discards() {
     assert_eq!(me.pp, 0);
 }
 
-// 手札が空でも【アクト】は使える。捨てる段は飛ばす [rule:amulet.act-discard-empty]。
+// 手札が空でも【アクト】は使える。捨てる段は飛ばす [rule:amulet.act-choose-empty]。
 #[test]
 fn fan_engages_with_an_empty_hand() {
     let db = card_db();

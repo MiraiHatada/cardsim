@@ -404,8 +404,62 @@ fn containment_spends_two_clues_to_destroy_the_highest_attack_follower() {
     );
 }
 
+// 実機：場に(card:11003210) と(card:11072110) を置き、(card:11072310) に(card:90001210) を融合する。
+// 怪腕が物証を場に出し、資産家が1ダメージを与える。
+// 次に物証が先にあったアミュレットを消滅させて証拠を1増やし、最後に消滅したアミュレットの能力で2回復する [rule:fusion.ally-fused] [rule:sigil.enter]。
+#[test]
+fn fusing_an_amulet_queues_the_evidence_merge_after_the_fusion_stage() {
+    const NACREHEIM: u32 = 11003210;
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::evolvable(&[OBLIVIATION_CAPITALIST, DESTRUCTION_ARM], 10),
+    );
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.life = 15;
+        let mut nige = amulet(600, NACREHEIM);
+        nige.sigils = 1;
+        me.board = vec![nige];
+    }
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, common::QUICKBLADER, 1, 5, 0)];
+    play(&mut g, &db, OBLIVIATION_CAPITALIST);
+
+    let target = hand_index(&g, DESTRUCTION_ARM);
+    let material = g
+        .player(Seat::First)
+        .hand
+        .iter()
+        .rposition(|h| h.card == CardId::new(CLUE))
+        .expect("a clue in hand");
+    g.step(&db, Action::Fuse { hand: target }).expect("fuse");
+    let moments = g
+        .step_recording(&db, Action::Choose(Pick::Hand(material)))
+        .expect("the clue is fused");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            "hand reduced First 1".to_string(),
+            format!("entered First {CLUE}"),
+            format!("fired First {OBLIVIATION_CAPITALIST}"),
+            format!("damaged {} 1", common::QUICKBLADER),
+            format!("banished First {NACREHEIM}"),
+            format!("sigils changed {CLUE}"),
+            format!("fired First {NACREHEIM}"),
+            "healed First 2".to_string(),
+        ],
+        "the fusion watcher works before the evidence merge, and the banished amulet heals after it"
+    );
+    let me = g.player(Seat::First);
+    assert_eq!(me.life, 17);
+    assert_eq!(me.board.len(), 2);
+    assert_eq!(me.board[1].card, CardId::new(CLUE));
+    assert_eq!(me.board[1].sigils, 2);
+    assert_eq!(g.player(Seat::Second).board[0].life, 4);
+}
+
 /// (card:11072310)・(card:11073310)・(card:11074110) の融合した時点で(card:90001210) を自分の場に1枚だけ出す。
-/// 証拠は場で1枚にまとまるので、枚数は証拠の数（`sigils`）で見る [rule:evidence.enter]。
+/// 証拠は場で1枚にまとまるので、枚数は証拠の数（`sigils`）で見る [rule:sigil.enter]。
 #[test]
 fn the_fusion_trigger_puts_one_clue_on_the_board() {
     let db = card_db();

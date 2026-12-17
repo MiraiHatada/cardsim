@@ -25,6 +25,7 @@ fn stored(file: DeckFile, id: i64, version: i64) -> StoredDeck {
         version_number: 1,
         tags: Vec::new(),
         memo: String::new(),
+        archetype: None,
     }
 }
 

@@ -98,10 +98,40 @@ function smallGraph(): Graph {
       dependencies: [{ name: "cardsim-cards", path: "crates/cards" }],
     },
     {
+      name: "cardsim-gui-frame",
+      manifest_path: "C:\\w\\crates\\gui-frame\\Cargo.toml",
+      targets: [{ kind: ["lib"] }],
+      dependencies: [{ name: "cardsim-app", path: "crates/app" }],
+    },
+    {
+      name: "cardsim-gui-play",
+      manifest_path: "C:\\w\\crates\\gui-play\\Cargo.toml",
+      targets: [{ kind: ["lib"] }],
+      dependencies: [
+        { name: "cardsim-app", path: "crates/app" },
+        { name: "cardsim-gui-frame", path: "crates/gui-frame" },
+      ],
+    },
+    {
+      name: "cardsim-gui-records",
+      manifest_path: "C:\\w\\crates\\gui-records\\Cargo.toml",
+      targets: [{ kind: ["lib"] }],
+      dependencies: [
+        { name: "cardsim-app", path: "crates/app" },
+        { name: "cardsim-gui-frame", path: "crates/gui-frame" },
+        { name: "cardsim-gui-play", path: "crates/gui-play" },
+      ],
+    },
+    {
       name: "cardsim-gui",
       manifest_path: "C:\\w\\crates\\gui\\Cargo.toml",
       targets: [{ kind: ["lib"] }, { kind: ["test"], name: "replay" }],
-      dependencies: [{ name: "cardsim-app", path: "crates/app" }],
+      dependencies: [
+        { name: "cardsim-app", path: "crates/app" },
+        { name: "cardsim-gui-frame", path: "crates/gui-frame" },
+        { name: "cardsim-gui-play", path: "crates/gui-play" },
+        { name: "cardsim-gui-records", path: "crates/gui-records" },
+      ],
     },
   ];
   return graphOf({ packages });
@@ -254,7 +284,7 @@ index 09c6d34..8643be4 100644
   ok(!commentOnly(diff, before, after));
 });
 
-/** doc コメント（`///`・`//!`）の変更は、doc テストと clap のヘルプに入りうるので、いつもテストに数える。 */
+/** docコメント（`///`・`//!`）は clap のヘルプに使われうるので、変更があればテストを選ぶ。 */
 await test("a doc comment change always runs tests", () => {
   const cases: readonly (readonly [string, string, string])[] = [
     [
@@ -351,13 +381,12 @@ await test("a non-ASCII path with only comment changes is comment only", async (
       }
     };
     await git(["init", "--quiet"]);
-    await git(["config", "user.name", "test"]);
-    await git(["config", "user.email", "test@example.invalid"]);
     const file = "検査/日本語.rs";
     await mkdir(join(root, "検査"), { recursive: true });
     await writeFile(join(root, file), "fn f() {\n    // 古い説明\n    1\n}\n", "utf8");
     await git(["add", "--", file]);
-    await git(["commit", "--quiet", "-m", "base"]);
+    const user = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    await git([...user, "commit", "--quiet", "-m", "base"]);
     await writeFile(join(root, file), "fn f() {\n    // 新しい説明\n    1\n}\n", "utf8");
     deepStrictEqual(await commentOnlyFiles(root, "HEAD"), [file]);
   } finally {
@@ -536,19 +565,19 @@ await test("a crate readme runs only the text checks", () => {
   ok(itemsOf(mixed).includes("test"));
 });
 
-/** 日本語を書けるファイルの変更は `ja-style` を回す。 */
-await test("the japanese style follows the file kind", () => {
-  for (const [file, style] of [
-    ["crates/gui/src/lib.rs", true],
-    [`${DOCS}example-guide.md`, true],
-    ["private/train.py", true],
-    ["private/hooks/pre-push.ps1", true],
-    ["crates/core/clippy.toml", true],
-    ["private-ci/workflows/main.yml", true],
-    ["ward/commands/npm-deps.ts", true],
-    ["private/hooks/pre-push", false],
-  ] as const) {
-    ok(itemsOf(planOf([file], smallGraph())).includes("ja-style") === style, file);
+/** `ja-style` は `refs`・`eol` と同じく、どのファイルの変更でも回す。 */
+await test("the japanese style is always selected", () => {
+  for (const file of [
+    "crates/gui/src/lib.rs",
+    `${DOCS}example-guide.md`,
+    "private/train.py",
+    "private/hooks/pre-push.ps1",
+    "crates/core/clippy.toml",
+    "private-ci/workflows/main.yml",
+    "ward/commands/npm-deps.ts",
+    "private/hooks/pre-push",
+  ]) {
+    ok(itemsOf(planOf([file], smallGraph())).includes("ja-style"), file);
   }
 });
 
@@ -572,9 +601,8 @@ await test("ward changes run only the ward items", () => {
     const planValue = planOf([file], smallGraph());
     const items = itemsOf(planValue);
     for (const item of [
-      "gui-layers",
       "ja-style",
-      "deps",
+      "crate-deps",
       "crate-graph",
       "refs",
       "ward-types",
@@ -586,7 +614,7 @@ await test("ward changes run only the ward items", () => {
     ]) {
       ok(items.includes(item), `${file}: ${item}`);
     }
-    for (const item of ["clippy", "clippy-gui", "gui-window", "test"]) {
+    for (const item of ["clippy", "clippy-gui", "gui-control", "test"]) {
       ok(!items.includes(item), `${file}: ${item}`);
     }
     deepStrictEqual(packagesOf(planValue), [], file);
@@ -597,8 +625,7 @@ await test("ward changes run only the ward items", () => {
 await test("rust changes do not run the ward items", () => {
   const items = itemsOf(planOf(["crates/raw/src/lib.rs"], smallGraph()));
   for (const item of [
-    "gui-layers",
-    "deps",
+    "crate-deps",
     "crate-graph",
     "ward-types",
     "ward-lint",
@@ -636,7 +663,7 @@ await test("the dependency check runs for a manifest or the allowed list", () =>
     ["crates/app/src/lib.rs", false],
     ["private/scratchpad.md", false],
   ] as const) {
-    ok(itemsOf(planOf([file], smallGraph())).includes("deps") === runs, file);
+    ok(itemsOf(planOf([file], smallGraph())).includes("crate-deps") === runs, file);
   }
 });
 
@@ -665,7 +692,7 @@ await test("a leaf crate tests only itself", () => {
   const planValue = planOf(["crates/gui/src/lib.rs"], smallGraph());
   deepStrictEqual(packagesOf(planValue), ["cardsim-gui"]);
   ok(itemsOf(planValue).includes("clippy-gui"));
-  ok(itemsOf(planValue).includes("gui-window"));
+  ok(itemsOf(planValue).includes("gui-control"));
 });
 
 /** example のファイルは、そのパッケージのテストとして分類する。 */
@@ -680,10 +707,16 @@ await test("an example belongs to its package", () => {
   }
 });
 
-/** 画面と、それが読む `crates/app` の変更は、実ウィンドウのテストを回す。 */
-await test("the window test runs when the screen or its data changes", () => {
-  for (const file of ["crates/gui/src/play/mod.rs", "crates/app/src/cards.rs"]) {
-    ok(itemsOf(planOf([file], smallGraph())).includes("gui-window"), file);
+/** 画面の crate や `crates/app` が変われば `gui-control` を選ぶ。 */
+await test("the control test runs when a screen crate or its data changes", () => {
+  for (const file of [
+    "crates/gui/src/play/mod.rs",
+    "crates/gui-frame/src/lib.rs",
+    "crates/gui-play/src/lib.rs",
+    "crates/gui-records/src/lib.rs",
+    "crates/app/src/cards.rs",
+  ]) {
+    ok(itemsOf(planOf([file], smallGraph())).includes("gui-control"), file);
   }
 });
 
@@ -742,7 +775,7 @@ await test("a comment only gui change runs the control clippy", async () => {
     ok(items.includes(item), item);
   }
   ok(!items.includes("test"), items.join(","));
-  ok(!items.includes("gui-window"), items.join(","));
+  ok(!items.includes("gui-control"), items.join(","));
   deepStrictEqual(packagesOf(planValue), []);
   deepStrictEqual(programsOf(planValue), []);
   // 入口のほかの画面の crate でも同じ。
@@ -795,7 +828,7 @@ await test("the rule document runs only its fingerprint test", () => {
       file,
     );
     ok(itemsOf(planValue).includes("test"), file);
-    for (const item of ["fmt", "clippy", "clippy-gui", "gui-window"]) {
+    for (const item of ["fmt", "clippy", "clippy-gui", "gui-control"]) {
       ok(!itemsOf(planValue).includes(item), `${file}: ${item}`);
     }
   }
@@ -811,7 +844,6 @@ await test("the package env splits the version", () => {
         authors: ["a", "b"],
         description: "text",
         manifest_path: "C:\\w\\sample\\Cargo.toml",
-        targets: [{ kind: ["lib"] }],
       },
     ],
   });
@@ -833,7 +865,6 @@ await test("the package directories are relative to the root", async () => {
   strictEqual(graph.dirs.get("a"), "a");
   strictEqual(graph.dirs.get("cardsim-gui-play"), "gui");
   strictEqual(graph.packageOfManifest("C:\\w\\fetch\\Cargo.toml"), "cardsim-fetch");
-  ok(graph.hasLibrary("cardsim-gui-play"));
 });
 
 /** 選ぶパッケージは `cargo metadata` の順で、`null` ならすべて。 */

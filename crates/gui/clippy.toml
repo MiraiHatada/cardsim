@@ -1,0 +1,13 @@
+allow-print-in-tests = true
+
+disallowed-methods = [
+    { path = "cardsim_app::Session::game", reason = "screens read the game only through cardsim-app views, not the hidden game state" },
+    { path = "cardsim_app::AgentJob::game", reason = "screens read the game only through cardsim-app views, not the hidden game state" },
+    { path = "cardsim_app::Cards::db", reason = "screens use cardsim-app card views, not the card definitions" },
+    { path = "cardsim_app::Cards::catalog", reason = "screens use cardsim-app card views, not the card catalog" },
+    { path = "cardsim_app::describe_action", reason = "screens use cardsim-app action entries, not the core action description" },
+]
+
+disallowed-fields = [
+    { path = "cardsim_app::Step::game", reason = "screens read game steps only through cardsim-app views, not the hidden game state" },
+]

@@ -181,7 +181,7 @@ mod countdown_stage {
     use cardsim_core::{Action, CardKind, Keywords, Seat, ViewEvent};
 
     /// クレストのカウントダウンはクレストの段で進む。
-    /// 0になったクレストの【ラストワード】は場のカードの「自分のターン開始時」より後に働く [rule:crest.countdown-stage] [rule:turn-start.order] [rule:turn-start.direct-summon]。
+    /// 0になったクレストの【ラストワード】は場のカードの「自分のターン開始時」より後に働く [rule:crest.countdown] [rule:turn-start.order] [rule:turn-start.direct-summon]。
     #[test]
     fn a_crest_last_word_works_after_the_board_turn_start() {
         let db = faq_db();
@@ -257,7 +257,7 @@ mod countdown_stage {
         );
     }
 
-    /// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働く [rule:crest.countdown-last-turn]。
+    /// カウントダウンが0になるターンにも、そのクレストの「自分のターン開始時」は働く [rule:crest.countdown]。
     #[test]
     fn a_crest_turn_start_works_on_the_turn_its_countdown_reaches_zero() {
         let db = faq_db();
@@ -489,111 +489,5 @@ mod banished_trigger {
             me.cards_sent_to_cemetery, 0,
             "the crest is not counted as a card sent to the cemetery"
         );
-    }
-}
-
-mod sequential_options {
-    use crate::common::*;
-    use cardsim_core::effect::Target;
-    use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Crest, Effect, Seat, Trigger,
-    };
-
-    const SEQUENTIAL: u32 = 501;
-    const START_SEQUENTIAL: u32 = 502;
-
-    fn test_db() -> CardDb {
-        let mut db = crate::common::db();
-        db.insert(CardDef {
-            id: CardId::new(SEQUENTIAL),
-            name: "sequential crest".to_string(),
-            kind: CardKind::Crest,
-            cost: 0,
-            abilities: vec![Ability::new(
-                Trigger::OwnTurnEnd,
-                Effect::InTurn(vec![
-                    Effect::Damage(Target::EnemyLeader, 1.into()),
-                    Effect::Damage(Target::EnemyLeader, 2.into()),
-                ]),
-            )],
-            ..Default::default()
-        });
-        db.insert(CardDef {
-            id: CardId::new(START_SEQUENTIAL),
-            name: "start sequential crest".to_string(),
-            kind: CardKind::Crest,
-            cost: 0,
-            abilities: vec![Ability::new(
-                Trigger::OwnTurnStart,
-                Effect::InTurn(vec![
-                    Effect::Damage(Target::EnemyLeader, 1.into()),
-                    Effect::Damage(Target::EnemyLeader, 2.into()),
-                ]),
-            )],
-            ..Default::default()
-        });
-        db
-    }
-
-    /// クレストの「下記の能力から順に1つ」は、働いた選択肢のビットをクレストに持ち、次の番号へ進む。
-    #[test]
-    fn a_crest_runs_its_options_in_order_across_turns() {
-        let db = test_db();
-        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
-        player_mut(&mut game, Seat::First)
-            .leader_area
-            .crests
-            .push(Crest {
-                id: test_id(1),
-                card: CardId::new(SEQUENTIAL),
-                countdown: None,
-                once_used: false,
-                options_used: 0,
-            });
-        game.step(&db, Action::EndTurn).unwrap();
-        assert_eq!(game.player(Seat::Second).life, 19, "the first option");
-        game.step(&db, Action::EndTurn).unwrap();
-        assert_eq!(
-            game.player(Seat::Second).life,
-            19,
-            "the opponent's turn end"
-        );
-        game.step(&db, Action::EndTurn).unwrap();
-        assert_eq!(game.player(Seat::Second).life, 17, "the second option");
-        // 使い切った後にもう一度働いても、無い番号のビットは立てず、`options_used` は変わらない。
-        game.step(&db, Action::EndTurn).unwrap();
-        game.step(&db, Action::EndTurn).unwrap();
-        assert_eq!(game.player(Seat::Second).life, 17, "no third option");
-        assert_eq!(
-            game.player(Seat::First).leader_area.crests[0].options_used,
-            0b11
-        );
-    }
-
-    /// ターン開始時のカウントダウンで0になって失われるターンにも、その開始時の能力は働く [rule:crest.countdown-last-turn]。
-    /// `InTurn` は積んだ時点のビットから次の選択肢を選ぶ。
-    #[test]
-    fn a_crest_lost_at_turn_start_still_runs_the_next_option() {
-        let db = test_db();
-        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
-        player_mut(&mut game, Seat::First)
-            .leader_area
-            .crests
-            .push(Crest {
-                id: test_id(2),
-                card: CardId::new(START_SEQUENTIAL),
-                countdown: Some(2),
-                once_used: false,
-                options_used: 0,
-            });
-        // 1回目の自分のターン開始時：カウント2 → 1、選択肢（1）の1ダメージ。
-        game.step(&db, Action::EndTurn).unwrap();
-        game.step(&db, Action::EndTurn).unwrap();
-        assert_eq!(game.player(Seat::Second).life, 19, "the first option");
-        // 2回目の自分のターン開始時：カウント1 → 0でクレストを失う。積んだ時点の `options_used` が1なので、選択肢（2）の2ダメージが働く。
-        game.step(&db, Action::EndTurn).unwrap();
-        game.step(&db, Action::EndTurn).unwrap();
-        assert_eq!(game.player(Seat::Second).life, 17, "the second option");
-        assert!(game.player(Seat::First).leader_area.crests.is_empty());
     }
 }

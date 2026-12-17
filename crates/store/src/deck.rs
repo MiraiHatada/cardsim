@@ -11,7 +11,8 @@ use cardsim_kamo::{Annotated, Annotations, CardEntry, DeckBody, DeckFile, class_
 use cardsim_loadout::{DeckList, Environment, Format, FormatKind, LimitId};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::open::{StoreWrite, UserStore, unix_seconds};
+use crate::archetype::{ArchetypeId, ArchetypeIds, DeckArchetype, VariantId};
+use crate::open::{StoreRead, StoreWrite, UserStore, unix_seconds};
 
 /// デッキの変わらないID。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,6 +90,8 @@ pub struct StoredDeck {
     pub tags: Vec<String>,
     /// メモ。改行を含んでよい。
     pub memo: String,
+    /// 最新の版に付けたアーキタイプ。
+    pub archetype: Option<DeckArchetype>,
 }
 
 impl StoredDeck {
@@ -111,6 +114,8 @@ pub struct DeckVersion {
     pub format: Format,
     /// カードの行。カードIDの昇順。
     pub cards: Vec<CardEntry>,
+    /// この版に付けたアーキタイプ。
+    pub archetype: Option<DeckArchetype>,
 }
 
 /// 記録の席に結んだデッキの版の、一覧に出す欄。
@@ -122,10 +127,14 @@ pub struct DeckVersionLink {
     pub deck_id: DeckId,
     /// 今のデッキ名。
     pub deck_name: String,
+    /// デッキのクラス。
+    pub deck_class: Class,
     /// デッキごとの1から始まる版の番号。
     pub number: u32,
     /// デッキがごみ箱にあるか。
     pub deleted: bool,
+    /// この版に付けたアーキタイプ。
+    pub archetype: Option<DeckArchetype>,
 }
 
 /// デッキの版の番号だけ。選択肢を作るときに、版の中身を読まずに番号を並べる。
@@ -157,7 +166,8 @@ impl DeckSave {
 
 /// デッキと最新の版の欄。`SELECT` の並びと [`read_row`] を揃える。
 const DECK_COLUMNS: &str = "d.id, d.name, d.class, d.memo, \
-     v.id, v.number, v.format, v.created_card_set, v.created_revision, v.created_limits";
+     v.id, v.number, v.format, v.created_card_set, v.created_revision, v.created_limits, \
+     v.archetype_id, v.variant_id";
 
 /// デッキの最新の版を引く結合。`decks` に最新の版の列は持たない。
 const LATEST_VERSION: &str = "JOIN deck_versions v ON v.deck_id = d.id \
@@ -165,78 +175,32 @@ const LATEST_VERSION: &str = "JOIN deck_versions v ON v.deck_id = d.id \
 
 /// 版の欄。`SELECT` の並びと [`read_version_row`] を揃える。
 const VERSION_COLUMNS: &str = "id, deck_id, number, format, created_card_set, \
-     created_revision, created_limits, saved_at";
+     created_revision, created_limits, saved_at, archetype_id, variant_id";
 
 impl UserStore {
     /// ごみ箱に入っていないデッキを、`id` の昇順で返す。
     pub fn list_decks(&self) -> Result<Vec<StoredDeck>, String> {
-        self.decks("d.deleted_at IS NULL", "d.id")
+        self.read()?.list_decks()
     }
 
     /// ごみ箱のデッキを、入れた新しい順に返す。同じ秒でも、後から入れたものが先。
     pub fn trashed_decks(&self) -> Result<Vec<StoredDeck>, String> {
-        self.decks("d.deleted_at IS NOT NULL", "d.trash_order DESC, d.id DESC")
+        self.read()?.trashed_decks()
     }
 
     /// 1件のデッキを読む。無ければ `None`。ごみ箱の中のデッキも読める。
     pub fn deck(&self, id: DeckId) -> Result<Option<StoredDeck>, String> {
-        let db = self.path.display().to_string();
-        let sql = format!("SELECT {DECK_COLUMNS} FROM decks d {LATEST_VERSION} WHERE d.id = ?1");
-        let row = self
-            .connection
-            .query_row(&sql, params![id.0], read_row)
-            .optional()
-            .map_err(|error| format!("{db}: {error}"))?;
-        row.map(|row| self.stored_deck(&db, row)).transpose()
+        self.read()?.deck(id)
     }
 
     /// デッキの版を、番号の昇順で返す。デッキが無ければエラー。
     pub fn deck_versions(&self, deck: DeckId) -> Result<Vec<DeckVersion>, String> {
-        let db = self.path.display().to_string();
-        let exists: Option<i64> = self
-            .connection
-            .query_row(
-                "SELECT 1 FROM decks WHERE id = ?1",
-                params![deck.0],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| format!("{db}: {error}"))?;
-        if exists.is_none() {
-            return Err(format!("{db}: no deck {deck}"));
-        }
-        let rows = {
-            let mut statement = self
-                .connection
-                .prepare(&format!(
-                    "SELECT {VERSION_COLUMNS} FROM deck_versions WHERE deck_id = ?1 ORDER BY number"
-                ))
-                .map_err(|error| format!("{db}: {error}"))?;
-            let rows = statement
-                .query_map(params![deck.0], read_version_row)
-                .map_err(|error| format!("{db}: {error}"))?;
-            rows.collect::<Result<Vec<VersionRow>, _>>()
-                .map_err(|error| format!("{db}: {error}"))?
-        };
-        rows.into_iter()
-            .map(|row| row.into_version(&self.connection, &db))
-            .collect()
+        self.read()?.deck_versions(deck)
     }
 
     /// 1件の版を読む。無ければ `None`。
     pub fn deck_version(&self, id: DeckVersionId) -> Result<Option<DeckVersion>, String> {
-        let db = self.path.display().to_string();
-        let row = self
-            .connection
-            .query_row(
-                &format!("SELECT {VERSION_COLUMNS} FROM deck_versions WHERE id = ?1"),
-                params![id.0],
-                read_version_row,
-            )
-            .optional()
-            .map_err(|error| format!("{db}: {error}"))?;
-        row.map(|row| row.into_version(&self.connection, &db))
-            .transpose()
+        self.read()?.deck_version(id)
     }
 
     /// 版のIDから、一覧に出すデッキのID・今の名前・版の番号をまとめて読む。
@@ -246,80 +210,14 @@ impl UserStore {
         &self,
         versions: &[DeckVersionId],
     ) -> Result<Vec<DeckVersionLink>, String> {
-        let db = self.path.display().to_string();
-        let mut wanted: Vec<i64> = versions.iter().map(|version| version.0).collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        if wanted.is_empty() {
-            return Ok(Vec::new());
-        }
-        let placeholders = std::iter::repeat_n("?", wanted.len())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut statement = self
-            .connection
-            .prepare(&format!(
-                "SELECT v.id, v.deck_id, d.name, v.number, d.deleted_at IS NOT NULL \
-                 FROM deck_versions v JOIN decks d ON d.id = v.deck_id \
-                 WHERE v.id IN ({placeholders}) ORDER BY v.id"
-            ))
-            .map_err(|error| format!("{db}: {error}"))?;
-        let rows = statement
-            .query_map(rusqlite::params_from_iter(wanted), |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, bool>(4)?,
-                ))
-            })
-            .map_err(|error| format!("{db}: {error}"))?;
-        let mut links = Vec::new();
-        for row in rows {
-            let (version, deck, name, number, deleted) =
-                row.map_err(|error| format!("{db}: {error}"))?;
-            links.push(DeckVersionLink {
-                version_id: DeckVersionId(version),
-                deck_id: DeckId(deck),
-                deck_name: name,
-                number: u32::try_from(number)
-                    .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
-                deleted,
-            });
-        }
-        Ok(links)
+        self.read()?.deck_version_links(versions)
     }
 
     /// 全デッキの版の番号を、デッキごとに番号の新しい順で返す。
     ///
     /// 版の中身は読まない。ごみ箱のデッキの版も含む。
     pub fn deck_version_numbers(&self) -> Result<Vec<DeckVersionNumber>, String> {
-        let db = self.path.display().to_string();
-        let mut statement = self
-            .connection
-            .prepare("SELECT deck_id, id, number FROM deck_versions ORDER BY deck_id, number DESC")
-            .map_err(|error| format!("{db}: {error}"))?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(|error| format!("{db}: {error}"))?;
-        let mut numbers = Vec::new();
-        for row in rows {
-            let (deck, version, number) = row.map_err(|error| format!("{db}: {error}"))?;
-            numbers.push(DeckVersionNumber {
-                deck_id: DeckId(deck),
-                version_id: DeckVersionId(version),
-                number: u32::try_from(number)
-                    .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
-            });
-        }
-        Ok(numbers)
+        self.read()?.deck_version_numbers()
     }
 
     /// デッキをごみ箱に入れる。完全に消す口は無い。
@@ -357,16 +255,197 @@ impl UserStore {
         }
         Ok(())
     }
+}
+
+impl StoreRead<'_> {
+    /// ごみ箱に入っていないデッキを、`id` の昇順で返す。
+    pub fn list_decks(&self) -> Result<Vec<StoredDeck>, String> {
+        self.decks("d.deleted_at IS NULL", "d.id")
+    }
+
+    /// ごみ箱のデッキを、入れた新しい順に返す。同じ秒でも、後から入れたものが先。
+    pub fn trashed_decks(&self) -> Result<Vec<StoredDeck>, String> {
+        self.decks("d.deleted_at IS NOT NULL", "d.trash_order DESC, d.id DESC")
+    }
+
+    /// 1件のデッキを読む。無ければ `None`。ごみ箱の中のデッキも読める。
+    pub fn deck(&self, id: DeckId) -> Result<Option<StoredDeck>, String> {
+        let db = &self.db;
+        let sql = format!("SELECT {DECK_COLUMNS} FROM decks d {LATEST_VERSION} WHERE d.id = ?1");
+        let row = self
+            .transaction
+            .query_row(&sql, params![id.0], read_row)
+            .optional()
+            .map_err(|error| format!("{db}: {error}"))?;
+        row.map(|row| {
+            let ids = ArchetypeIds::read(&self.transaction, db)?;
+            self.stored_deck(db, row, &ids)
+        })
+        .transpose()
+    }
+
+    /// デッキの版を、番号の昇順で返す。デッキが無ければエラー。
+    pub fn deck_versions(&self, deck: DeckId) -> Result<Vec<DeckVersion>, String> {
+        let db = &self.db;
+        let exists: Option<i64> = self
+            .transaction
+            .query_row(
+                "SELECT 1 FROM decks WHERE id = ?1",
+                params![deck.0],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("{db}: {error}"))?;
+        if exists.is_none() {
+            return Err(format!("{db}: no deck {deck}"));
+        }
+        let rows = {
+            let mut statement = self
+                .transaction
+                .prepare(&format!(
+                    "SELECT {VERSION_COLUMNS} FROM deck_versions WHERE deck_id = ?1 ORDER BY number"
+                ))
+                .map_err(|error| format!("{db}: {error}"))?;
+            let rows = statement
+                .query_map(params![deck.0], read_version_row)
+                .map_err(|error| format!("{db}: {error}"))?;
+            rows.collect::<Result<Vec<VersionRow>, _>>()
+                .map_err(|error| format!("{db}: {error}"))?
+        };
+        let ids = ArchetypeIds::read(&self.transaction, db)?;
+        rows.into_iter()
+            .map(|row| row.into_version(&self.transaction, db, &ids))
+            .collect()
+    }
+
+    /// 1件の版を読む。無ければ `None`。
+    pub fn deck_version(&self, id: DeckVersionId) -> Result<Option<DeckVersion>, String> {
+        let db = &self.db;
+        let row = self
+            .transaction
+            .query_row(
+                &format!("SELECT {VERSION_COLUMNS} FROM deck_versions WHERE id = ?1"),
+                params![id.0],
+                read_version_row,
+            )
+            .optional()
+            .map_err(|error| format!("{db}: {error}"))?;
+        row.map(|row| {
+            let ids = ArchetypeIds::read(&self.transaction, db)?;
+            row.into_version(&self.transaction, db, &ids)
+        })
+        .transpose()
+    }
+
+    /// 版のIDから、一覧に出すデッキのID・今の名前・版の番号をまとめて読む。
+    ///
+    /// 版の中身は読まない。ごみ箱に入れたデッキの版も読める。無い版は返さない。
+    pub fn deck_version_links(
+        &self,
+        versions: &[DeckVersionId],
+    ) -> Result<Vec<DeckVersionLink>, String> {
+        let db = &self.db;
+        let mut wanted: Vec<i64> = versions.iter().map(|version| version.0).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = std::iter::repeat_n("?", wanted.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self
+            .transaction
+            .prepare(&format!(
+                "SELECT v.id, v.deck_id, d.name, d.class, v.number, d.deleted_at IS NOT NULL, \
+                 v.archetype_id, v.variant_id \
+                 FROM deck_versions v JOIN decks d ON d.id = v.deck_id \
+                 WHERE v.id IN ({placeholders}) ORDER BY v.id"
+            ))
+            .map_err(|error| format!("{db}: {error}"))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(wanted), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, bool>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                ))
+            })
+            .map_err(|error| format!("{db}: {error}"))?;
+        let ids = ArchetypeIds::read(&self.transaction, db)?;
+        let mut links = Vec::new();
+        for row in rows {
+            let (version, deck, name, class, number, deleted, archetype, variant) =
+                row.map_err(|error| format!("{db}: {error}"))?;
+            let deck_class = class_from_word(&class).ok_or_else(|| {
+                format!("{db}: deck version {version} has an unknown class `{class}`")
+            })?;
+            let archetype = deck_archetype(
+                db,
+                &format!("deck version {version}"),
+                archetype,
+                variant,
+                &ids,
+            )?;
+            links.push(DeckVersionLink {
+                version_id: DeckVersionId(version),
+                deck_id: DeckId(deck),
+                deck_name: name,
+                deck_class,
+                number: u32::try_from(number)
+                    .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
+                deleted,
+                archetype,
+            });
+        }
+        Ok(links)
+    }
+
+    /// 全デッキの版の番号を、デッキごとに番号の新しい順で返す。
+    ///
+    /// 版の中身は読まない。ごみ箱のデッキの版も含む。
+    pub fn deck_version_numbers(&self) -> Result<Vec<DeckVersionNumber>, String> {
+        let db = &self.db;
+        let mut statement = self
+            .transaction
+            .prepare("SELECT deck_id, id, number FROM deck_versions ORDER BY deck_id, number DESC")
+            .map_err(|error| format!("{db}: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(|error| format!("{db}: {error}"))?;
+        let mut numbers = Vec::new();
+        for row in rows {
+            let (deck, version, number) = row.map_err(|error| format!("{db}: {error}"))?;
+            numbers.push(DeckVersionNumber {
+                deck_id: DeckId(deck),
+                version_id: DeckVersionId(version),
+                number: u32::try_from(number)
+                    .map_err(|_| format!("{db}: deck version {version} has number {number}"))?,
+            });
+        }
+        Ok(numbers)
+    }
 
     /// `order` の順に、`condition` を満たすデッキを返す。
     fn decks(&self, condition: &str, order: &str) -> Result<Vec<StoredDeck>, String> {
-        let db = self.path.display().to_string();
+        let db = &self.db;
         let sql = format!(
             "SELECT {DECK_COLUMNS} FROM decks d {LATEST_VERSION} WHERE {condition} ORDER BY {order}"
         );
         let rows: Vec<Row> = {
             let mut statement = self
-                .connection
+                .transaction
                 .prepare(&sql)
                 .map_err(|error| format!("{db}: {error}"))?;
             let rows = statement
@@ -375,13 +454,14 @@ impl UserStore {
             rows.collect::<Result<Vec<Row>, _>>()
                 .map_err(|error| format!("{db}: {error}"))?
         };
+        let ids = ArchetypeIds::read(&self.transaction, db)?;
         rows.into_iter()
-            .map(|row| self.stored_deck(&db, row))
+            .map(|row| self.stored_deck(db, row, &ids))
             .collect()
     }
 
     /// 表の1行と最新の版のカードの行から、デッキ1件を組み立てる。
-    fn stored_deck(&self, db: &str, row: Row) -> Result<StoredDeck, String> {
+    fn stored_deck(&self, db: &str, row: Row, ids: &ArchetypeIds) -> Result<StoredDeck, String> {
         let class = class_from_word(&row.class)
             .ok_or_else(|| format!("{db}: deck {} has an unknown class `{}`", row.id, row.class))?;
         if class == Class::Neutral {
@@ -398,9 +478,10 @@ impl UserStore {
             row.created_revision,
             row.created_limits,
         )?;
-        let cards = version_cards(&self.connection, row.version_id)
+        let cards = version_cards(&self.transaction, row.version_id)
             .map_err(|error| format!("{db}: {error}"))?;
-        let tags = deck_tags(&self.connection, row.id).map_err(|error| format!("{db}: {error}"))?;
+        let tags =
+            deck_tags(&self.transaction, row.id).map_err(|error| format!("{db}: {error}"))?;
         Ok(StoredDeck {
             id: DeckId(row.id),
             file: DeckFile {
@@ -417,6 +498,13 @@ impl UserStore {
                 .map_err(|_| format!("{db}: deck {} has version number {}", row.id, row.number))?,
             tags,
             memo: row.memo,
+            archetype: deck_archetype(
+                db,
+                &format!("deck version {}", row.version_id),
+                row.archetype_id,
+                row.variant_id,
+                ids,
+            )?,
         })
     }
 }
@@ -443,7 +531,7 @@ impl StoreWrite<'_> {
 
     /// 版の中身を、そのデッキの新しい版として保存する。
     /// 組んだときの環境も写す。
-    /// 最新の版と同じ中身なら、版を作らない。
+    /// 最新の版と同じ中身なら版を作らず、最新の版のアーキタイプも変えない。
     pub fn restore_deck_version(&mut self, id: DeckVersionId) -> Result<DeckSave, String> {
         let result = self.restore(id);
         self.finish(result)
@@ -485,7 +573,7 @@ impl StoreWrite<'_> {
             )
             .map_err(|error| format!("{db}: {error}"))?;
         let id = self.transaction.last_insert_rowid();
-        insert_version(&self.transaction, id, 1, deck.format, deck.cards, now)
+        insert_version(&self.transaction, id, 1, deck.format, deck.cards, now, None)
             .map_err(|error| format!("{db}: {error}"))?;
         Ok(DeckId(id))
     }
@@ -509,9 +597,20 @@ impl StoreWrite<'_> {
             return Ok(DeckSave::Unchanged(DeckVersionId(latest.row.id)));
         }
         let number = next_number(db, id, &latest)?;
+        let archetype = latest
+            .row
+            .archetype(db, &ArchetypeIds::read(&self.transaction, db)?)?;
         let now = unix_seconds();
-        let version = insert_version(&self.transaction, id.0, number, format, &cards, now)
-            .map_err(|error| format!("{db}: {error}"))?;
+        let version = insert_version(
+            &self.transaction,
+            id.0,
+            number,
+            format,
+            &cards,
+            now,
+            archetype,
+        )
+        .map_err(|error| format!("{db}: {error}"))?;
         touch_deck(&self.transaction, id.0, now).map_err(|error| format!("{db}: {error}"))?;
         Ok(DeckSave::Saved(DeckVersionId(version)))
     }
@@ -532,7 +631,8 @@ impl StoreWrite<'_> {
         let head = deck_head(&self.transaction, version.deck_id)
             .map_err(|error| format!("{db}: {error}"))?;
         live_deck(db, deck, &head)?;
-        let saved = version.into_version(&self.transaction, db)?;
+        let ids = ArchetypeIds::read(&self.transaction, db)?;
+        let saved = version.into_version(&self.transaction, db, &ids)?;
         let latest =
             latest_version(&self.transaction, deck.0).map_err(|error| format!("{db}: {error}"))?;
         if same_contents(&latest, saved.format, &saved.cards) {
@@ -547,6 +647,7 @@ impl StoreWrite<'_> {
             saved.format,
             &saved.cards,
             now,
+            saved.archetype,
         )
         .map_err(|error| format!("{db}: {error}"))?;
         touch_deck(&self.transaction, deck.0, now).map_err(|error| format!("{db}: {error}"))?;
@@ -570,8 +671,19 @@ impl StoreWrite<'_> {
             )
             .map_err(|error| format!("{db}: {error}"))?;
         let new_id = self.transaction.last_insert_rowid();
-        insert_version(&self.transaction, new_id, 1, format, &latest.cards, now)
-            .map_err(|error| format!("{db}: {error}"))?;
+        let archetype = latest
+            .row
+            .archetype(db, &ArchetypeIds::read(&self.transaction, db)?)?;
+        insert_version(
+            &self.transaction,
+            new_id,
+            1,
+            format,
+            &latest.cards,
+            now,
+            archetype,
+        )
+        .map_err(|error| format!("{db}: {error}"))?;
         let tags = deck_tags(&self.transaction, id.0).map_err(|error| format!("{db}: {error}"))?;
         {
             let mut insert = self
@@ -664,6 +776,8 @@ struct Row {
     created_card_set: i64,
     created_revision: i64,
     created_limits: Option<i64>,
+    archetype_id: Option<i64>,
+    variant_id: Option<i64>,
 }
 
 /// [`DECK_COLUMNS`] を読む。
@@ -679,6 +793,8 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         created_card_set: row.get(7)?,
         created_revision: row.get(8)?,
         created_limits: row.get(9)?,
+        archetype_id: row.get(10)?,
+        variant_id: row.get(11)?,
     })
 }
 
@@ -728,6 +844,8 @@ struct VersionRow {
     created_revision: i64,
     created_limits: Option<i64>,
     saved_at: i64,
+    archetype_id: Option<i64>,
+    variant_id: Option<i64>,
 }
 
 /// [`VERSION_COLUMNS`] を読む。
@@ -741,16 +859,24 @@ fn read_version_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VersionRow> {
         created_revision: row.get(5)?,
         created_limits: row.get(6)?,
         saved_at: row.get(7)?,
+        archetype_id: row.get(8)?,
+        variant_id: row.get(9)?,
     })
 }
 
 impl VersionRow {
     /// 行を `DeckVersion` にする。カードは `connection` から読む。
-    fn into_version(self, connection: &Connection, db: &str) -> Result<DeckVersion, String> {
+    fn into_version(
+        self,
+        connection: &Connection,
+        db: &str,
+        ids: &ArchetypeIds,
+    ) -> Result<DeckVersion, String> {
         let number = u32::try_from(self.number)
             .map_err(|_| format!("{db}: deck version {} has number {}", self.id, self.number))?;
         let format = self.format_of(db)?;
         let cards = version_cards(connection, self.id).map_err(|error| format!("{db}: {error}"))?;
+        let archetype = self.archetype(db, ids)?;
         Ok(DeckVersion {
             id: DeckVersionId(self.id),
             deck_id: DeckId(self.deck_id),
@@ -758,7 +884,19 @@ impl VersionRow {
             saved_at: self.saved_at,
             format,
             cards,
+            archetype,
         })
+    }
+
+    /// 版に付けたアーキタイプ。
+    fn archetype(&self, db: &str, ids: &ArchetypeIds) -> Result<Option<DeckArchetype>, String> {
+        deck_archetype(
+            db,
+            &format!("deck version {}", self.id),
+            self.archetype_id,
+            self.variant_id,
+            ids,
+        )
     }
 
     /// 版の形式。
@@ -832,12 +970,13 @@ fn insert_version(
     format: Format,
     cards: &[CardEntry],
     saved_at: i64,
+    archetype: Option<DeckArchetype>,
 ) -> Result<i64, String> {
     connection
         .execute(
             "INSERT INTO deck_versions \
-                 (deck_id, number, format, created_card_set, created_revision, created_limits, saved_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (deck_id, number, format, created_card_set, created_revision, created_limits, saved_at, archetype_id, variant_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 deck,
                 number,
@@ -846,6 +985,8 @@ fn insert_version(
                 i64::from(format.environment.revision),
                 format.limits().map(|limits| i64::from(limits.serial)),
                 saved_at,
+                archetype.map(|chosen| chosen.archetype.raw()),
+                archetype.and_then(|chosen| chosen.variant.map(VariantId::raw)),
             ],
         )
         .map_err(|error| error.to_string())?;
@@ -993,4 +1134,41 @@ pub(crate) fn format_kind(word: &str, limits: Option<i64>) -> Option<FormatKind>
         ("infinity", None) => Some(FormatKind::Infinity),
         _ => None,
     }
+}
+
+/// 版に付けたアーキタイプと細分を復元する。存在しないアーキタイプや細分、親と一致しない細分、アーキタイプの無い細分はエラー。
+fn deck_archetype(
+    db: &str,
+    name: &str,
+    archetype: Option<i64>,
+    variant: Option<i64>,
+    ids: &ArchetypeIds,
+) -> Result<Option<DeckArchetype>, String> {
+    let Some(archetype) = archetype else {
+        if variant.is_some() {
+            return Err(format!("{db}: {name} has a variant without a type"));
+        }
+        return Ok(None);
+    };
+    if !ids.archetypes.contains(&archetype) {
+        return Err(format!("{db}: {name} names missing archetype {archetype}"));
+    }
+    let variant = match variant {
+        None => None,
+        Some(variant) => {
+            let Some(parent) = ids.variants.get(&variant).copied() else {
+                return Err(format!("{db}: {name} names missing variant {variant}"));
+            };
+            if parent != archetype {
+                return Err(format!(
+                    "{db}: {name} variant {variant} belongs to archetype {parent}, not {archetype}"
+                ));
+            }
+            Some(VariantId::new(variant))
+        }
+    };
+    Ok(Some(DeckArchetype {
+        archetype: ArchetypeId::new(archetype),
+        variant,
+    }))
 }

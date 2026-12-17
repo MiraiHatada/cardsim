@@ -236,7 +236,6 @@ mod tests {
     use std::rc::Rc;
 
     use cardsim_app::{Annotated, Annotations, DeckBody, DeckFile, DeckId, DeckVersionId, Labels};
-    use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AnyWindowHandle, Bounds, Context, Render, TestAppContext, Window, WindowBounds,
@@ -264,6 +263,7 @@ mod tests {
             version_number: 1,
             tags: Vec::new(),
             memo: String::new(),
+            archetype: None,
         }
     }
 
@@ -313,26 +313,22 @@ mod tests {
         cx.update(cardsim_gui_frame::init);
         let log = Rc::new(RefCell::new(Vec::new()));
         let host_log = log.clone();
-        let window = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                    ..Default::default()
-                },
-                cx,
-                |_, cx| {
-                    cx.new(|_| Host {
-                        config,
-                        decks,
-                        art: ArtStore::new(None),
-                        log: host_log,
-                    })
-                },
-            )
-            .expect("open the test window")
-            .0
-        });
-        let handle = window.downcast::<Root>().expect("a Base Root").into();
+        let bounds = cx.update(|cx| Bounds::maximized(None, cx));
+        let (handle, _) = crate::test_window::open(
+            cx,
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |_, cx| {
+                cx.new(|_| Host {
+                    config,
+                    decks,
+                    art: ArtStore::new(None),
+                    log: host_log,
+                })
+            },
+        );
         (handle, log)
     }
 

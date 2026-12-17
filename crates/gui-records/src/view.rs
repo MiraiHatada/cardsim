@@ -166,7 +166,7 @@ pub struct RecordsView {
 
 impl RecordsView {
     pub fn new(shared: Shared, window: &mut gpui_kit::Window, cx: &mut Context<Self>) -> Self {
-        let library = RecordLibrary::read(&shared.user_db);
+        let library = RecordLibrary::read(&shared.user_db, &cardsim_app::builtin_archetypes());
         let labels = shared.labels;
         let filter = RecordFilter::default();
         let filter_choices = RecordFilterChoices::of(&library.records);
@@ -398,7 +398,7 @@ impl RecordsView {
     /// 一覧を読み直す。選んだ記録はIDで覚えているので、行の位置がずれても選んだまま。
     /// 無くなるか条件に適合しなくなっていたら、選択から落とす。
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.library = RecordLibrary::read(&self.user_db);
+        self.library = RecordLibrary::read(&self.user_db, &cardsim_app::builtin_archetypes());
         self.filter_choices = RecordFilterChoices::of(&self.library.records);
         self.list_revision = self.list_revision.wrapping_add(1);
         let known: BTreeSet<RecordId> = self

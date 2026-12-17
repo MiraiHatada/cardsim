@@ -152,6 +152,9 @@ const SCENE_INVESTIGATION: u32 = 11022310;
 const NO_LIFE_QUESTION: u32 = 11023310;
 const CLUE: u32 = 90001210;
 const TRIAL_TABLET: u32 = 10303210;
+const GODS_REPORTER: u32 = 10702110;
+const REZEAL: u32 = 11004110;
+const REZEAL_CREST: u32 = 11004112;
 
 /// 前のターンから場にいるカード。種類・スタッツ・キーワードは `db` の定義どおり。
 pub(super) fn card_unit(db: &CardDb, id: u32, card: u32) -> Unit {

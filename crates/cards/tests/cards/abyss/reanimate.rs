@@ -27,7 +27,7 @@ fn crimson_soul_user_reanimates_the_destroyed_follower() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(g.player(Seat::First).board.len(), 1);
 
-    // 場が埋まっていれば、リアニメイトのフォロワーは一度現れてすぐ消滅する [rule:reanimate.full-board] [rule:zones.board-overflow-created]。
+    // 場が埋まっていれば、リアニメイトのフォロワーは一度現れてすぐ消滅する [rule:zones.board-overflow-created]。
     let mut g = setup(&db, &[CRIMSON_SOUL_USER], 4);
     common::player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(ALMEIDA)];
     common::player_mut(&mut g, Seat::First).board =

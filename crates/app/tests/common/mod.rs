@@ -137,6 +137,10 @@ pub(crate) fn root() -> &'static Path {
     })
 }
 
+/// 最新の環境のデッキなら何でもよいテストが使う2つ（ロイヤルとドラゴン）。新しい弾では、ここを差し替える。
+pub(crate) const SWORD_DECK: &str = "env10/r1/sword_rally";
+pub(crate) const DRAGON_DECK: &str = "env10/r1/dragon_ramp";
+
 /// リポジトリのデッキ `fixtures/decks/<name>.damo`。無ければ落ちる。
 pub(crate) fn require_deck(name: &str) -> DeckFile {
     let path = root().join(format!("fixtures/decks/{name}.damo"));

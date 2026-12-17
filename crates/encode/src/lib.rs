@@ -703,7 +703,7 @@ impl Encoder {
             sink.push("can_attack_follower", bool_f32(can_attack_follower));
             sink.push("is_follower", bool_f32(u.is_follower()));
             sink.push("countdown", f32::from(u.countdown.unwrap_or(0)) / 10.0);
-            // 印の数はカードの右下に出る公開情報 [rule:earth-sigil.enter] [rule:evidence.enter]。
+            // 印の数はカードの右下に出る公開情報 [rule:sigil.enter]。
             sink.push("sigils", f32::from(u.sigils) / 10.0);
             // 印の種類も、場のカードを見れば分かる公開情報。土の印はタイプ8、証拠は21。
             let sigil_kind = db.get(u.card).sigil_kind();
@@ -1144,7 +1144,7 @@ struct EffectSummary {
     cost_change: f32,
     /// 与えるクレスト。自分に +、相手に -。
     gain_crest: f32,
-    /// 【コンボ】の数を読む（条件か X）。
+    /// 【コンボ】の数を条件かXとして読む。
     combo: f32,
     /// 【コンボ】を増やす量の合計。
     combo_gain: f32,
@@ -1460,7 +1460,7 @@ fn eval_value_max(v: &Value, s: &mut EffectSummary) -> i32 {
             s.x_enemy_leader_missing_life = 1.0;
             3
         }
-        // 回数はゲームが進むと増える。スペルブーストされた Xはこの程度が典型。
+        // 対局中のスペルブーストを3回と見積もり、初期値に足す。
         Value::SpellboostsFrom(start) => start + 3,
         // 印の数も試合で変わる（Xに読むカードの典型値）。
         Value::AllySigils(_) => 3,
@@ -1605,7 +1605,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
                 | EffectTarget::RandomOtherFollowers(n) => {
                     s.random_damage += amount * f32::from(*n);
                 }
-                // 相手の場の攻撃力が n以下のフォロワーをランダムに選ぶ。その枚数は値から読む。
+                // 攻撃力が上限以下の相手のフォロワーをランダムに選ぶ。選ぶ枚数は `count` から見積もる。
                 EffectTarget::RandomEnemyFollowersAtkAtMost(_, count) => {
                     let n = eval_value_max(count, s).max(0);
                     s.random_damage += amount * n as f32;
@@ -1995,7 +1995,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
         Effect::DedupeDeck => s.deck_dedupe += 1.0,
         // リーダーに【バリア】を与える。
         Effect::GrantLeaderBarrier => s.leader_change += 1.0,
-        // 相手プレイヤーのリーダーの最大体力を nにする。下げる形と同じ欄に数える。
+        // 相手プレイヤーのリーダーの最大体力を指定値にする効果は、最大体力を下げる効果と同じ欄に数える。
         Effect::SetEnemyLeaderMaxLife(_) => s.enemy_max_life_down += 1.0,
         Effect::DrawFilteredDistinct(_filter, count) => {
             s.draw_total += f32::from(*count) / 10.0;
@@ -2020,7 +2020,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             walk_target(target, s);
             s.cost_change += 0.1;
         }
-        // それは攻撃力か体力が nになる。変化の量は値から読む。
+        // 攻撃力や体力を指定値にする効果では、指定値を強化量として数える。
         Effect::SetStats {
             target, atk, life, ..
         } => {
@@ -2032,7 +2032,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
                 s.buff_life_total += eval_value_max(life, s) as f32 / 10.0;
             }
         }
-        // これのコピーを n枚自分の場に出す。プレイではないが場にカードが増える。
+        // コピーが自分の場に出る枚数を数える。コピーはプレイした扱いにならない。
         Effect::CopyToBoard(target, count) => {
             walk_target(target, s);
             let n = eval_value_max(count, s).max(0) as f32;
@@ -2045,7 +2045,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             s.copy_banished_to_board += 1.0;
             s.summon_count += 0.1;
         }
-        Effect::Modes(options) | Effect::InTurn(options) => {
+        Effect::Modes(options) | Effect::InTurn(options) | Effect::NextUnusedOption(options) => {
             // 選択肢に含まれる効果をすべて集計する。実行される効果とは区別する。
             for option in options {
                 walk_effect(db, option, s);

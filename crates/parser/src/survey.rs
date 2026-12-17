@@ -525,6 +525,7 @@ fn children(effect: &Effect) -> Vec<&Effect> {
         Effect::Seq(steps)
         | Effect::Modes(steps)
         | Effect::InTurn(steps)
+        | Effect::NextUnusedOption(steps)
         | Effect::RandomUnusedOption(steps) => steps.iter().collect(),
         Effect::RandomOptions(_, _, steps) => steps.iter().collect(),
         Effect::If(_, inner) | Effect::Afterwards(inner) | Effect::OncePerTurn(inner) => {

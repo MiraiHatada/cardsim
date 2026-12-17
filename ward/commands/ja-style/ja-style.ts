@@ -1,9 +1,10 @@
-// `pnpm ward ja-style`：差分に入った日本語の文体を機械的に検査する。
+// `pnpm ward ja-style`：日本語の文体を機械的に検査する。
 //
-// `pnpm ward ja-style <base> [<head>]`。
-// 差分の始まりは `<base>` と `<head>`（言わなければ `HEAD`）の分岐点、終わりは `<head>`（言わなければ作業ツリーと索引）。
-// `<base>` が分岐点より先へ進んでいても、`<base>` の側だけで直した行は見ない。
-// 分岐点から足された・変わった行のうち、日本語を含むものだけを見る（行の幅は日本語の有無によらず見る）。
+// 引数なしでは対象ファイルの全行を検査する。追跡していないファイルも含む。
+// `<base> [<head>]` を渡すと、`<base>` と `<head>`（省略時は `HEAD`）の分岐点からの差分を検査する。
+// `<head>` があればそのコミット、なければ作業ツリーと索引を差分の終点とする。足された行と変わった行だけを検査する。
+// 文体は日本語を含む行を検査する。コメントの幅は日本語の有無を問わない。
+// 注意は終了コードに影響しない。引数なしでは件数だけ、差分の検査では各注意も出力する。
 //
 // - `.rs`・`.py`・`.ps1`（`.psm1`・`.psd1` も同じ書き方）：コメントと Python の docstring。
 //   文字列リテラルの中はコメントとして読まない。複数行の生文字列も読む。
@@ -45,7 +46,11 @@ import { collectAllSources, collectSources, type Source } from "./sources.ts";
 import { splitWidthLines, unfixableWidthLines, type UnfixableLine } from "./wrap.ts";
 
 /** 集めたファイルを判定し、報告を書く。 */
-async function checkSources(root: string, sources: readonly Source[]): Promise<number> {
+async function checkSources(
+  root: string,
+  sources: readonly Source[],
+  listWarnings: boolean,
+): Promise<number> {
   const pythons = await pythonProse(
     root,
     sources
@@ -63,7 +68,7 @@ async function checkSources(root: string, sources: readonly Source[]): Promise<n
       : proseByLine(source.file.path, lines);
     findings.checkFile(source.file, lines, prose);
   }
-  const report = findings.write();
+  const report = findings.write(listWarnings);
   process.stdout.write(report.text);
   return report.code;
 }
@@ -71,15 +76,16 @@ async function checkSources(root: string, sources: readonly Source[]): Promise<n
 /** 使い方の文。 */
 const USAGE = [
   "usage:",
-  "  pnpm ward ja-style <base> [<head>]",
-  "  pnpm ward ja-style --all",
+  "  pnpm ward ja-style [<base> [<head>]]",
   "  pnpm ward ja-style --fix-width [<file>...]",
   "  pnpm ward ja-style --help",
   "",
-  "Checks the style of the Japanese in the lines that <base>..<head> added or changed, and",
-  "the width of every comment line (with or without Japanese; .md files are not measured).",
-  "Without <head>, the working tree and the index are checked; without <base> the command exits 2.",
-  "--all checks every line of every tracked file that the check reads, not only the changes.",
+  "Checks the style of the Japanese in every line of the files the check reads (tracked and",
+  // ward-ignore refs: 除外するディレクトリ
+  "untracked; dev/archive and dev/sessions excepted), and the width of every comment line",
+  "(with or without Japanese; .md files are not measured).",
+  "With <base>..<head>, checks only the lines it added or changed; without <head>, the working",
+  "tree and the index are checked.",
   "",
   "--fix-width splits comment lines that are wider than 150 columns and hold two or more",
   "sentences at the sentence ends. Without files, it fixes every tracked file that the check",
@@ -182,7 +188,6 @@ function parseOptions(args: readonly string[]) {
     return parseArgs({
       args,
       options: {
-        all: { type: "boolean" },
         "fix-width": { type: "boolean" },
       },
       allowPositionals: true,
@@ -196,7 +201,7 @@ function parseOptions(args: readonly string[]) {
 
 /** 引数を読み、検査を回して終了コードを返す。 */
 export async function run(root: string, args: readonly string[]): Promise<number> {
-  const names = { flags: ["--all", "--fix-width"], positionals: true };
+  const names = { flags: ["--fix-width"], positionals: true };
   const start = startCommand(args, names, USAGE);
   if (start !== undefined) {
     return start;
@@ -205,36 +210,24 @@ export async function run(root: string, args: readonly string[]): Promise<number
   if (parsed === undefined) {
     return 2;
   }
-  if (parsed.values.all === true && parsed.values["fix-width"] === true) {
-    console.error("--all and --fix-width cannot be used together");
-    return 2;
-  }
   if (parsed.values["fix-width"] === true) {
-    return runFixWidth(root, parsed.positionals);
-  }
-  if (parsed.values.all === true) {
-    if (parsed.positionals.length > 0) {
-      console.error(`unexpected argument: ${parsed.positionals[0] ?? ""}`);
-      return 2;
-    }
     try {
-      return await checkSources(root, await collectAllSources(root));
+      return await runFixWidth(root, parsed.positionals);
     } catch (error) {
       console.error(describeError(error));
       return 1;
     }
   }
   const [base, head, extra] = parsed.positionals;
-  if (base === undefined) {
-    console.error("a base revision is required");
-    return 2;
-  }
   if (extra !== undefined) {
     console.error(`unexpected argument: ${extra}`);
     return 2;
   }
   try {
-    return await checkSources(root, await collectSources(root, base, head));
+    if (base === undefined) {
+      return await checkSources(root, await collectAllSources(root), false);
+    }
+    return await checkSources(root, await collectSources(root, base, head), true);
   } catch (error) {
     console.error(describeError(error));
     return 1;

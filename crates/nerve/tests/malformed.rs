@@ -33,10 +33,22 @@ fn broken_event_lines() -> Vec<(&'static str, &'static str)> {
         ("-1 0 start\n", "sequence number"),
         ("0  0 start\n", "time"),
         ("0 0 start \n", "field name"),
+        ("0 0 scene scene=unknown\n", "unknown scene"),
+        ("0 0 scene scene=battle turn=me\n", "turn_clue"),
+        ("0 0 scene scene=battle turn_clue=button\n", "turn_clue"),
         (
-            "0 0 reading scene=unknown turn_button.green_ring=false\n",
-            "unknown scene",
+            "0 0 scene scene=battle overlays=fuse,battle_log\n",
+            "fixed order",
         ),
+        (
+            "0 0 scene scene=battle overlays=battle_log,battle_log\n",
+            "twice",
+        ),
+        (
+            "0 0 scene scene=battle overlays=unknown\n",
+            "unknown overlay",
+        ),
+        ("0 0 scene\n", "scene"),
         ("0 0 heartbeat last_frame_ms=abc\n", "number"),
         (
             "0 0 status status=missing_artifacts missing=catalog,disk\n",
@@ -46,23 +58,23 @@ fn broken_event_lines() -> Vec<(&'static str, &'static str)> {
             "0 0 status status=window_not_found missing=catalog\n",
             "only for",
         ),
-        ("0 0 reading scene=battle\n", "green_ring"),
+        ("0 0 reading\n", "green_ring"),
         (
-            "0 0 reading scene=battle turn_button.green_ring=true \
+            "0 0 reading turn_button.green_ring=true \
              hand=0,1,\"x\",\"y\",0.5,-,0,-,-\n",
             "hand.count",
         ),
         (
-            "0 0 reading scene=battle turn_button.green_ring=true hand.count=2 \
+            "0 0 reading turn_button.green_ring=true hand.count=2 \
              hand=0,1,\"x\",\"y\",0.5,-,0,-,-\n",
             "hand.count",
         ),
         (
-            "0 0 reading scene=battle turn_button.green_ring=true board.slots=0\n",
+            "0 0 reading turn_button.green_ring=true board.slots=0\n",
             "together",
         ),
         (
-            "0 0 reading scene=battle turn_button.green_ring=true turn_button.side=up\n",
+            "0 0 reading turn_button.green_ring=true turn_button.side=up\n",
             "unknown side",
         ),
     ]
@@ -114,7 +126,7 @@ fn broken_commands_are_errors() {
 /// 盤面の項目を持つ読みの行。`items` は `board.slot=…` などの欄を空白で並べたもの。
 fn board_line(slots: usize, amulets: usize, items: &str) -> String {
     format!(
-        "0 0 reading scene=battle board.slots={slots} board.amulets={amulets} board.gate=23 \
+        "0 0 reading board.slots={slots} board.amulets={amulets} board.gate=23 \
          {items} turn_button.green_ring=false\n"
     )
 }
@@ -124,7 +136,7 @@ const SLOT: &str = "1.5,2.25,3.75,4,10721120,25.5,false,index,-,gold,-,green,las
 /// 項目の値が足りなければ誤り（余分な値の読み飛ばしは unknown.rs）。
 #[test]
 fn an_item_with_too_few_values_is_an_error() {
-    let hand = "0 0 reading scene=battle hand.count=1 hand=0,10122130,\"a\",\"b\",0.5,-,0,0.12 \
+    let hand = "0 0 reading hand.count=1 hand=0,10122130,\"a\",\"b\",0.5,-,0,0.12 \
                 turn_button.green_ring=false\n";
     let slot = board_line(
         1,
@@ -148,7 +160,7 @@ fn an_item_with_too_few_values_is_an_error() {
 /// 手札の項目の番号は手札の中の位置、盤面の番号は側ごとに0からの連番。並びが違えば誤り。
 #[test]
 fn item_indexes_out_of_order_are_errors() {
-    let hand = "0 0 reading scene=battle hand.count=2 hand=1,-,-,\"a\",0.5,-,0,-,- \
+    let hand = "0 0 reading hand.count=2 hand=1,-,-,\"a\",0.5,-,0,-,- \
                 hand=0,-,-,\"b\",0.5,-,0,-,- turn_button.green_ring=false\n"
         .to_string();
     let slots = board_line(

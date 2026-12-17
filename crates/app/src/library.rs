@@ -13,15 +13,20 @@ use std::sync::Arc;
 use cardsim_kamo::{ResultValue, SeatClass, parse_guess, parse_record, record_hash};
 use cardsim_store::{
     DeckVersionId, DeckVersionLink, GuessId, LocalTime, MatchKind, Player, PlayerId, RecordEntry,
-    RecordId, UserStore,
+    RecordId, StoreRead, UserStore,
 };
 
-use crate::{AgentKind, Cards, Class, Environment, Match, Seat};
+use crate::archetype::{
+    BuiltinArchetypes, infos_by_id, list_archetypes_read, resolve_seat_archetype,
+};
+use crate::{AgentKind, Cards, Class, Environment, Match, Seat, SeatArchetypeView};
 
 /// 一覧に表示する対局記録の要約。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordSummary {
     pub id: RecordId,
+    /// 同じ対局を見分けるために使う記録のハッシュ [kamo:hash]。
+    pub hash: cardsim_kamo::Hash,
     /// 対局の環境の弾。
     pub card_set: u32,
     /// 対局の環境のリビジョン。
@@ -115,6 +120,16 @@ pub struct RecordPlayer {
     pub player_id: Option<PlayerId>,
     /// 席に結んだデッキの版と、今のデッキ名・版の番号。結んでいなければ `None`。
     pub deck_version: Option<DeckVersionLink>,
+    /// 席のアーキタイプ。人が選んだ状態、結んだ版のアーキタイプ、自動で付いたアーキタイプの順に優先する。どれも無ければ未確認。
+    pub archetype: SeatArchetypeView,
+}
+
+impl RecordPlayer {
+    /// 席のクラス。原文が `?`・`!` なら結んだデッキのクラスを使う。
+    pub(crate) fn seat_class(&self) -> Option<Class> {
+        self.deck_class
+            .or_else(|| self.deck_version.as_ref().map(|link| link.deck_class))
+    }
 }
 
 /// 席のプレイヤーの名前。上のものほど先に選ぶ。
@@ -153,8 +168,8 @@ impl RecordLibrary {
     /// 利用者のDBのごみ箱に入っていない記録を、対戦した時刻の新しい順に読む。
     ///
     /// 対局の再生は行わない。
-    pub fn open(store: &UserStore) -> Self {
-        match entries(store) {
+    pub fn open(store: &UserStore, builtins: &BuiltinArchetypes) -> Self {
+        match entries(store, builtins) {
             Ok(records) => Self {
                 records,
                 error: None,
@@ -169,12 +184,12 @@ impl RecordLibrary {
     /// 利用者のDBのパスから一覧を読む。
     ///
     /// DBのファイルが無ければ、作らずに空の一覧を返す。
-    pub fn read(db: &Path) -> Self {
+    pub fn read(db: &Path, builtins: &BuiltinArchetypes) -> Self {
         if !db.is_file() {
             return Self::default();
         }
         match UserStore::open(db) {
-            Ok(store) => Self::open(&store),
+            Ok(store) => Self::open(&store, builtins),
             Err(error) => Self {
                 records: Vec::new(),
                 error: Some(error),
@@ -185,12 +200,12 @@ impl RecordLibrary {
     /// 利用者のDBのごみ箱の記録を、入れた新しい順に読む。
     ///
     /// DBのファイルが無ければ、作らずに空の一覧を返す。
-    pub fn read_trash(db: &Path) -> Self {
+    pub fn read_trash(db: &Path, builtins: &BuiltinArchetypes) -> Self {
         if !db.is_file() {
             return Self::default();
         }
         match UserStore::open(db) {
-            Ok(store) => match trash_entries(&store) {
+            Ok(store) => match trash_entries(&store, builtins) {
                 Ok(records) => Self {
                     records,
                     error: None,
@@ -209,39 +224,50 @@ impl RecordLibrary {
 }
 
 /// 表の行から一覧の要約を作る。
-fn entries(store: &UserStore) -> Result<Vec<RecordSummary>, String> {
-    summaries(store, store.list_records()?)
+fn entries(store: &UserStore, builtins: &BuiltinArchetypes) -> Result<Vec<RecordSummary>, String> {
+    let read = store.read()?;
+    summaries(&read, builtins, read.list_records()?)
 }
 
 /// ごみ箱の記録の行から一覧の要約を作る。並びは表が返したとおり（入れた新しい順）。
-fn trash_entries(store: &UserStore) -> Result<Vec<RecordSummary>, String> {
-    summaries(store, store.trashed_records()?)
+fn trash_entries(
+    store: &UserStore,
+    builtins: &BuiltinArchetypes,
+) -> Result<Vec<RecordSummary>, String> {
+    let read = store.read()?;
+    summaries(&read, builtins, read.trashed_records()?)
 }
 
 /// 表の行から、一覧に出す要約を順に作る。
-fn summaries(store: &UserStore, records: Vec<RecordEntry>) -> Result<Vec<RecordSummary>, String> {
-    let players = store.players()?;
+fn summaries(
+    read: &StoreRead<'_>,
+    builtins: &BuiltinArchetypes,
+    records: Vec<RecordEntry>,
+) -> Result<Vec<RecordSummary>, String> {
+    let players = read.players()?;
+    let infos = infos_by_id(&list_archetypes_read(read, builtins)?);
     // 席に結んだデッキの版は、記録ごとに聞かずにまとめて1回で読む。
     let versions: Vec<DeckVersionId> = records
         .iter()
         .flat_map(|entry| entry.deck_version_ids.iter().flatten().copied())
         .collect();
-    let links = store.deck_version_links(&versions)?;
+    let links = read.deck_version_links(&versions)?;
     let links: BTreeMap<DeckVersionId, DeckVersionLink> = links
         .into_iter()
         .map(|link| (link.version_id, link))
         .collect();
     records
         .into_iter()
-        .map(|entry| summary(store, entry, &players, &links))
+        .map(|entry| summary(read, entry, &players, &links, &infos))
         .collect()
 }
 
 fn summary(
-    store: &UserStore,
+    read: &StoreRead<'_>,
     entry: RecordEntry,
     players: &[Player],
     links: &BTreeMap<DeckVersionId, DeckVersionLink>,
+    infos: &BTreeMap<cardsim_store::ArchetypeId, crate::ArchetypeInfo>,
 ) -> Result<RecordSummary, String> {
     let name = |index: usize| {
         let seat = &entry.seats[index];
@@ -265,42 +291,40 @@ fn summary(
     let deck_version = |index: usize| {
         entry.deck_version_ids[index].and_then(|version| links.get(&version).cloned())
     };
+    let deck_versions = [deck_version(0), deck_version(1)];
+    let seat_archetypes = [
+        resolve_seat_archetype(entry.seat_archetypes[0], deck_versions[0].as_ref(), infos)?,
+        resolve_seat_archetype(entry.seat_archetypes[1], deck_versions[1].as_ref(), infos)?,
+    ];
     let self_seat = self_seat(entry.player_ids);
     let class = |index: usize| match entry.seats[index].class {
         SeatClass::Class(class) => Some(class),
         SeatClass::Hidden | SeatClass::Unread => None,
     };
+    let players_out = [0usize, 1].map(|index| RecordPlayer {
+        deck_name: entry.seats[index].deck_name.clone(),
+        deck_class: class(index),
+        name: name(index),
+        agent: entry.seats[index].agent.clone(),
+        player_id: entry.player_ids[index],
+        deck_version: deck_versions[index].clone(),
+        archetype: seat_archetypes[index].clone(),
+    });
     Ok(RecordSummary {
         id: entry.id,
+        hash: entry.hash,
         card_set: entry.card_set,
         revision: entry.revision,
         match_kind: entry.match_kind,
         played_at: entry
             .played_at
-            .map(|seconds| store.local_time(seconds))
+            .map(|seconds| read.local_time(seconds))
             .transpose()?,
         played_at_seconds: entry.played_at,
-        added_at: store.local_time(entry.added_at)?,
+        added_at: read.local_time(entry.added_at)?,
         added_at_seconds: entry.added_at,
         self_seat,
-        players: [
-            RecordPlayer {
-                deck_name: entry.seats[0].deck_name.clone(),
-                deck_class: class(0),
-                name: name(0),
-                agent: entry.seats[0].agent.clone(),
-                player_id: entry.player_ids[0],
-                deck_version: deck_version(0),
-            },
-            RecordPlayer {
-                deck_name: entry.seats[1].deck_name.clone(),
-                deck_class: class(1),
-                name: name(1),
-                agent: entry.seats[1].agent.clone(),
-                player_id: entry.player_ids[1],
-                deck_version: deck_version(1),
-            },
-        ],
+        players: players_out,
         outcome: outcome(entry.result),
         steps: usize::try_from(entry.steps).unwrap_or(usize::MAX),
         turns: entry.turns,
@@ -532,22 +556,54 @@ pub struct ExportReport {
 /// ファイル名は [`export_file_name`]。同じ名前のファイルがあれば、その記録は書かずに誤りにして残りを続ける。
 pub fn export_records(store: &UserStore, ids: &[RecordId], dir: &Path) -> ExportReport {
     let mut report = ExportReport::default();
-    for id in ids {
-        match export_file_name(store, *id) {
-            Ok(name) => {
-                let path = dir.join(name);
-                match export_record(store, *id, &path) {
-                    Ok(()) => report.written += 1,
-                    Err(error) => report.failures.push(ExportFailure {
-                        id: *id,
-                        path,
-                        error,
-                    }),
-                }
+    let failed = |report: &mut ExportReport, id: RecordId, error: String| {
+        report.failures.push(ExportFailure {
+            id,
+            path: dir.to_path_buf(),
+            error,
+        });
+    };
+    let read = match store.read() {
+        Ok(read) => read,
+        Err(error) => {
+            for id in ids {
+                failed(&mut report, *id, error.clone());
             }
+            return report;
+        }
+    };
+    for id in ids {
+        let stored = match read.record(*id) {
+            Ok(Some(stored)) => stored,
+            Ok(None) => {
+                failed(
+                    &mut report,
+                    *id,
+                    format!(
+                        "{}: no record {id} in the user store",
+                        store.path().display()
+                    ),
+                );
+                continue;
+            }
+            Err(error) => {
+                failed(&mut report, *id, error);
+                continue;
+            }
+        };
+        let name = match export_name(&read, *id, &stored.entry) {
+            Ok(name) => name,
+            Err(error) => {
+                failed(&mut report, *id, error);
+                continue;
+            }
+        };
+        let path = dir.join(name);
+        match write_new_file(&path, stored.text.as_bytes()) {
+            Ok(()) => report.written += 1,
             Err(error) => report.failures.push(ExportFailure {
                 id: *id,
-                path: dir.to_path_buf(),
+                path,
                 error,
             }),
         }
@@ -559,18 +615,19 @@ pub fn export_records(store: &UserStore, ids: &[RecordId], dir: &Path) -> Export
 ///
 /// 対戦日時が無ければ、取り込み日時を使う。
 pub fn export_file_name(store: &UserStore, id: RecordId) -> Result<String, String> {
-    let stored = store.record(id)?.ok_or_else(|| {
+    let read = store.read()?;
+    let stored = read.record(id)?.ok_or_else(|| {
         format!(
             "{}: no record {id} in the user store",
             store.path().display()
         )
     })?;
-    export_name(store, id, &stored.entry)
+    export_name(&read, id, &stored.entry)
 }
 
 /// 記録の欄から、書き出すときのファイル名を作る。
-fn export_name(store: &UserStore, id: RecordId, entry: &RecordEntry) -> Result<String, String> {
-    let time = store.local_time(entry.played_at.unwrap_or(entry.added_at))?;
+fn export_name(read: &StoreRead<'_>, id: RecordId, entry: &RecordEntry) -> Result<String, String> {
+    let time = read.local_time(entry.played_at.unwrap_or(entry.added_at))?;
     Ok(format!(
         "{:04}-{:02}-{:02}_{:02}{:02}_{id}.kamo",
         time.year, time.month, time.day, time.hour, time.minute

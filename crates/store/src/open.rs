@@ -28,6 +28,7 @@ const MIGRATIONS: &[Step] = &[
     Step::MoveCount,
     Step::TrashOrder,
     Step::Sql(RECORDS_AUTOINCREMENT_SCHEMA),
+    Step::Sql(ARCHETYPES_SCHEMA),
 ];
 
 /// 版を上げる段。
@@ -219,6 +220,38 @@ UPDATE decks SET trash_order = deleted_at WHERE deleted_at IS NOT NULL;
 UPDATE records SET trash_order = deleted_at WHERE deleted_at IS NOT NULL;
 ";
 
+/// 版13を14にする段：デッキのアーキタイプ・属性・細分の表を足し、記録の席とデッキの版にアーキタイプの列を足す。
+/// 組み込みのアーキタイプの行は、ここでは作らない。
+const ARCHETYPES_SCHEMA: &str = "
+CREATE TABLE archetypes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    class TEXT NOT NULL,
+    builtin TEXT UNIQUE,
+    name TEXT,
+    UNIQUE (class, name),
+    CHECK (builtin IS NOT NULL OR name IS NOT NULL)
+);
+CREATE TABLE archetype_attributes (
+    archetype_id INTEGER NOT NULL REFERENCES archetypes(id),
+    attribute TEXT NOT NULL,
+    PRIMARY KEY (archetype_id, attribute)
+);
+CREATE TABLE archetype_variants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    archetype_id INTEGER NOT NULL REFERENCES archetypes(id),
+    name TEXT NOT NULL,
+    UNIQUE (archetype_id, name)
+);
+ALTER TABLE deck_versions ADD COLUMN archetype_id INTEGER REFERENCES archetypes(id);
+ALTER TABLE deck_versions ADD COLUMN variant_id INTEGER REFERENCES archetype_variants(id);
+ALTER TABLE records ADD COLUMN first_archetype_id INTEGER REFERENCES archetypes(id);
+ALTER TABLE records ADD COLUMN first_variant_id INTEGER REFERENCES archetype_variants(id);
+ALTER TABLE records ADD COLUMN first_archetype_source TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE records ADD COLUMN second_archetype_id INTEGER REFERENCES archetypes(id);
+ALTER TABLE records ADD COLUMN second_variant_id INTEGER REFERENCES archetype_variants(id);
+ALTER TABLE records ADD COLUMN second_archetype_source TEXT NOT NULL DEFAULT 'none';
+";
+
 /// 版12を13にする段：記録の番号を使い回さないように、表を作り直して `records.id` に `AUTOINCREMENT` を付ける。
 ///
 /// `INTEGER PRIMARY KEY` だけでは、最大の番号の行を消すと次の行に同じ番号を振ることがある。
@@ -377,6 +410,18 @@ impl UserStore {
         &self.path
     }
 
+    /// 読み取りのトランザクションを始める。最初に表を読んだ時点のDBの状態を参照する。
+    /// 書き込みロックを取らず、読み取り中も別の接続から書き込める。
+    ///
+    /// `StoreRead` を保持している間は、同じ `UserStore` の読み取りメソッドを呼ぶとエラーになる。トランザクションは入れ子にできない。
+    pub fn read(&self) -> Result<StoreRead<'_>, String> {
+        let db = self.path.display().to_string();
+        let transaction =
+            Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)
+                .map_err(|error| format!("{db}: {error}"))?;
+        Ok(StoreRead { transaction, db })
+    }
+
     /// 書き込みのトランザクションを始める。`commit` するまで表は変わらない。
     /// 別のスレッドの接続が書いている間は、終わるのを待つ。
     ///
@@ -399,6 +444,13 @@ impl UserStore {
         self.connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
     }
+}
+
+/// 最初に表を読んだ時点のDBの状態を参照するトランザクション。
+/// 読み取り中も別の接続から書き込める。
+pub struct StoreRead<'a> {
+    pub(crate) transaction: Transaction<'a>,
+    pub(crate) db: String,
 }
 
 /// 書き込みのトランザクション。

@@ -1,15 +1,19 @@
-//! 記録の、DBだけが持つ欄を直す。
+//! 原文には触れず、DBにだけ保存する記録の欄を直す。
 //!
-//! 1回の呼び出しは取引1つで、途中で失敗したら何も変わらない。
-//! 原文には触れない。直すのは名前・対戦の種類・席のプレイヤー・席のデッキの版・タグ・メモだけ。
+//! 変更は同じトランザクションで行う。途中で失敗したら何も変わらない。
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use cardsim_store::{DeckId, DeckVersionId, MatchKind, PlayerId, RecordId, UserStore};
+use cardsim_store::{
+    ArchetypeId, DeckId, DeckVersionId, MatchKind, PlayerId, RecordId, UserStore, VariantId,
+};
 
+use crate::archetype::{
+    BuiltinArchetypes, SeatArchetypeEdit, list_archetypes_read, resolve_seat_edit, seat_class,
+};
 use crate::library::self_seat;
-use crate::{RecordSummary, Seat};
+use crate::{Class, RecordPlayer, RecordSummary, Seat};
 
 /// 席のプレイヤーの選び方。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,29 +49,45 @@ pub enum RecordEdit {
     TagRemove(String),
     /// メモの全文。
     Memo(String),
+    /// 席のアーキタイプを選ぶか、「分からない」「未確認」にする。
+    Archetype { seat: Seat, edit: SeatArchetypeEdit },
 }
 
 /// 記録の欄を1つ直す。
 ///
 /// DBのファイルが無いとき、記録が無いとき、ごみ箱にあるときは誤り。
 /// 途中で失敗したら何も変わらない。
-pub fn edit_record(db: &Path, id: RecordId, edit: &RecordEdit) -> Result<(), String> {
+pub fn edit_record(
+    db: &Path,
+    builtins: &BuiltinArchetypes,
+    id: RecordId,
+    edit: &RecordEdit,
+) -> Result<(), String> {
     if !db.is_file() {
         return Err(format!("{}: no user store", db.display()));
     }
     let mut store = UserStore::open(db)?;
-    let stored = store
-        .record(id)?
-        .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
-    if stored.entry.deleted_at.is_some() {
-        return Err(format!(
-            "{}: record {id} is in the trash; restore it first",
-            db.display()
-        ));
-    }
-    // 名前で選ぶプレイヤーは、取引の前に読んでおく。取引の中で足すのは、見つからない名前だけ。
-    let players = store.players()?;
-    let current_tags = stored.entry.tags.clone();
+    let (stored, players, current_tags, infos, archetype_seat_class) = {
+        let read = store.read()?;
+        let stored = read
+            .record(id)?
+            .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
+        if stored.entry.deleted_at.is_some() {
+            return Err(format!(
+                "{}: record {id} is in the trash; restore it first",
+                db.display()
+            ));
+        }
+        // 書き込み前にプレイヤー一覧を読み、指定した名前が無いときだけ書き込み時に登録する。
+        let players = read.players()?;
+        let current_tags = stored.entry.tags.clone();
+        let infos = list_archetypes_read(&read, builtins)?;
+        let archetype_seat_class = match edit {
+            RecordEdit::Archetype { seat, .. } => seat_class(&read, &stored.entry, *seat)?,
+            _ => None,
+        };
+        (stored, players, current_tags, infos, archetype_seat_class)
+    };
     let mut write = store.write()?;
     match edit {
         RecordEdit::Name(name) => {
@@ -111,6 +131,10 @@ pub fn edit_record(db: &Path, id: RecordId, edit: &RecordEdit) -> Result<(), Str
         RecordEdit::Memo(memo) => {
             write.set_record_memo(id, memo)?;
         }
+        RecordEdit::Archetype { seat, edit } => {
+            let state = resolve_seat_edit(&mut write, &infos, archetype_seat_class, edit)?;
+            write.set_record_archetype(id, *seat, state)?;
+        }
     }
     write.commit()
 }
@@ -128,12 +152,19 @@ pub enum BulkEdit {
     TagRemove(String),
     /// 選んだ記録をすべてごみ箱へ入れる。
     Trash,
+    /// 「自分」の席がある記録だけ、その相手の席のアーキタイプを変える。
+    OpponentArchetype(SeatArchetypeEdit),
 }
 
 /// `ids` の記録の欄をまとめて直すか、ごみ箱へ入れる。
 ///
 /// 1回の呼び出しは取引1つ。ごみ箱の記録が混ざっていたら誤りで、何も変えない。
-pub fn edit_records(db: &Path, ids: &[RecordId], edit: &BulkEdit) -> Result<(), String> {
+pub fn edit_records(
+    db: &Path,
+    builtins: &BuiltinArchetypes,
+    ids: &[RecordId],
+    edit: &BulkEdit,
+) -> Result<(), String> {
     if !db.is_file() {
         return Err(format!("{}: no user store", db.display()));
     }
@@ -142,26 +173,79 @@ pub fn edit_records(db: &Path, ids: &[RecordId], edit: &BulkEdit) -> Result<(), 
     }
     let mut store = UserStore::open(db)?;
     // 取引の前に全部の記録を読み、ごみ箱の記録が混ざっていれば書き込みを始めない。
-    let mut entries = Vec::with_capacity(ids.len());
-    for id in ids {
-        let stored = store
-            .record(*id)?
-            .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
-        if stored.entry.deleted_at.is_some() {
-            return Err(format!(
-                "{}: record {id} is in the trash; restore it first",
-                db.display()
-            ));
+    let (entries, infos, target_indices, opponent_class) = {
+        let read = store.read()?;
+        let mut entries = Vec::with_capacity(ids.len());
+        for id in ids {
+            let stored = read
+                .record(*id)?
+                .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
+            if stored.entry.deleted_at.is_some() {
+                return Err(format!(
+                    "{}: record {id} is in the trash; restore it first",
+                    db.display()
+                ));
+            }
+            entries.push(stored.entry);
         }
-        entries.push(stored.entry);
-    }
+        let infos = list_archetypes_read(&read, builtins)?;
+        let target_indices: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| self_seat(entry.player_ids).map(|_| index))
+            .collect();
+        let opponent_class = match edit {
+            BulkEdit::OpponentArchetype(edit) if !target_indices.is_empty() => match edit {
+                SeatArchetypeEdit::Chosen {
+                    archetype: crate::ArchetypeChoice::Named(_),
+                    ..
+                } => {
+                    let mut common_class: Option<Class> = None;
+                    for &index in &target_indices {
+                        let seat =
+                            target_seat(&entries[index]).expect("the target has a self seat");
+                        let Some(class) = seat_class(&read, &entries[index], seat)? else {
+                            return Err(format!(
+                                "{}: record {} has no {seat:?} seat class for a written archetype name",
+                                db.display(),
+                                ids[index]
+                            ));
+                        };
+                        if let Some(previous) = common_class
+                            && previous != class
+                        {
+                            return Err(
+                                "the opponent seats have different classes; refusing the bulk archetype edit"
+                                    .to_string(),
+                            );
+                        }
+                        common_class = Some(class);
+                    }
+                    common_class
+                }
+                // IDかキーでアーキタイプを選んだ場合、クラスの食い違いは書き込み時に断る。
+                _ => None,
+            },
+            _ => None,
+        };
+        (entries, infos, target_indices, opponent_class)
+    };
     // タグの語の誤りは、取引を始める前に返す。
     let (add_tag, remove_tag) = match edit {
         BulkEdit::TagAdd(tag) => (Some(tag_word(tag)?), None),
         BulkEdit::TagRemove(tag) => (None, Some(tag_word(tag)?)),
-        BulkEdit::MatchKind(_) | BulkEdit::SelfDeckVersion(_) | BulkEdit::Trash => (None, None),
+        BulkEdit::MatchKind(_)
+        | BulkEdit::SelfDeckVersion(_)
+        | BulkEdit::Trash
+        | BulkEdit::OpponentArchetype(_) => (None, None),
     };
     let mut write = store.write()?;
+    let opponent_state = match edit {
+        BulkEdit::OpponentArchetype(edit) if !target_indices.is_empty() => {
+            Some(resolve_seat_edit(&mut write, &infos, opponent_class, edit)?)
+        }
+        _ => None,
+    };
     for (id, entry) in ids.iter().zip(&entries) {
         match edit {
             BulkEdit::MatchKind(kind) => write.set_record_match_kind(*id, *kind)?,
@@ -187,9 +271,19 @@ pub fn edit_records(db: &Path, ids: &[RecordId], edit: &BulkEdit) -> Result<(), 
                 write.set_record_tags(*id, &tags)?;
             }
             BulkEdit::Trash => write.trash_record(*id)?,
+            BulkEdit::OpponentArchetype(_) => {
+                if let Some(seat) = target_seat(entry) {
+                    write.set_record_archetype(*id, seat, opponent_state.expect("resolved"))?;
+                }
+            }
         }
     }
     write.commit()
+}
+
+/// 「自分」から見た相手の席。
+fn target_seat(entry: &cardsim_store::RecordEntry) -> Option<Seat> {
+    self_seat(entry.player_ids).map(Seat::other)
 }
 
 /// `ids` の記録をごみ箱から戻す。1回の呼び出しは取引1つ。
@@ -203,12 +297,15 @@ pub fn restore_records(db: &Path, ids: &[RecordId]) -> Result<(), String> {
         return Ok(());
     }
     let mut store = UserStore::open(db)?;
-    for id in ids {
-        let stored = store
-            .record(*id)?
-            .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
-        if stored.entry.deleted_at.is_none() {
-            return Err(format!("{}: record {id} is not in the trash", db.display()));
+    {
+        let read = store.read()?;
+        for id in ids {
+            let stored = read
+                .record(*id)?
+                .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
+            if stored.entry.deleted_at.is_none() {
+                return Err(format!("{}: record {id} is not in the trash", db.display()));
+            }
         }
     }
     let mut write = store.write()?;
@@ -249,6 +346,12 @@ pub struct BulkSummary {
     pub self_deck: Option<DeckId>,
     /// 「自分」の席がある記録の、その席のデッキの版が全部同じなら、その版。数え方は `self_deck` と同じ。
     pub self_version: Option<DeckVersionId>,
+    /// 「自分」の席がある記録に共通する相手のクラス。
+    pub opponent_class: Option<Class>,
+    /// 「自分」の席がある記録に共通する相手のアーキタイプ。
+    pub opponent_archetype: Option<ArchetypeId>,
+    /// 「自分」の席がある記録に共通する相手の細分。
+    pub opponent_variant: Option<VariantId>,
     /// 付いているタグと、そのタグが付いている記録の数。付いている記録の多い順、同じならタグの昇順。
     pub tags: Vec<BulkTag>,
 }
@@ -276,6 +379,18 @@ pub fn bulk_summary(records: &[&RecordSummary]) -> BulkSummary {
     };
     let self_deck = common(links().map(|link| link.map(|link| link.deck_id)));
     let self_version = common(links().map(|link| link.map(|link| link.version_id)));
+    let opponents = || {
+        records.iter().filter_map(|summary| {
+            let seat = summary.self_seat?;
+            Some(&summary.players[seat.other().index()])
+        })
+    };
+    let opponent_class = common(opponents().map(RecordPlayer::seat_class));
+    let opponent_archetype =
+        common(opponents().map(|player| player.archetype.archetype.as_ref().map(|tag| tag.id)));
+    let opponent_variant = common(
+        opponents().map(|player| player.archetype.variant.as_ref().map(|variant| variant.id)),
+    );
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for summary in records {
         for tag in &summary.tags {
@@ -304,6 +419,9 @@ pub fn bulk_summary(records: &[&RecordSummary]) -> BulkSummary {
         kind,
         self_deck,
         self_version,
+        opponent_class,
+        opponent_archetype,
+        opponent_variant,
         tags,
     }
 }

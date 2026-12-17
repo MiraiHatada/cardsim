@@ -57,7 +57,7 @@ fn blaze_destroyer_costs_less_with_each_boost() {
     assert_eq!(blaze.cost(db.get(blaze.card)), 6);
 }
 
-// スペルの能力でデッキに戻したカードでも【スペルブースト時】が働く [rule:spellboost.queued]。
+// スペルの能力でデッキに戻したカードでも【スペルブースト時】が働く [rule:resolve.queue-order]。
 // デッキでコストが下がる 《FAQ:iolzdsq7zps》。
 #[test]
 fn a_card_returned_to_the_deck_is_still_boosted() {
@@ -72,7 +72,7 @@ fn a_card_returned_to_the_deck_is_still_boosted() {
     assert_eq!(blaze.cost(db.get(blaze.card)), 5, "10 - 5, in the deck");
 }
 
-// 引き直せばその続きから数える [rule:spellboost.queued] 《カードQ&A:10134310》。
+// 引き直せばその続きから数える [rule:resolve.queue-order] 《カードQ&A:10134310》。
 // (card:10032120) のコストが6 → 0になる例がある。
 #[test]
 fn the_count_continues_after_being_drawn_again() {
@@ -111,7 +111,7 @@ fn an_in_hand_buff_of_a_follower_enters_with_it() {
     assert_eq!((unit.atk, unit.life), (1, 2), "the hand stats come along");
 }
 
-// 回数はプレイした時点で増えるが、【スペルブースト時】は処理待ちに入り、スペルの能力の後に働く [rule:spellboost.queued]。
+// 回数はプレイした時点で増えるが、【スペルブースト時】は処理待ちに入り、スペルの能力の後に働く [rule:resolve.queue-order]。
 // 《FAQ:iolzdsq7zps》の手順2「この時点ではコストは6のまま」。
 #[test]
 fn the_boost_abilities_resolve_after_the_spell() {
@@ -205,7 +205,7 @@ fn key_spirit_boosts_only_the_chosen_card() {
 }
 
 // 《文面:10131310》
-// 【スペルブースト時】のカードを選ぶスペルは、候補が無ければプレイできない [rule:choose.spell-needs-all] 《FAQ:gjm681sj1yd》《カードQ&A:10131310》。
+// 【スペルブースト時】のカードを選ぶスペルは、候補が無ければプレイできない [rule:choose.not-enough] 《FAQ:gjm681sj1yd》《カードQ&A:10131310》。
 // プレイすると、そのカードは「1回スペルブーストする」の1回と、スペルをプレイしたことによる1回で、合計2回ブーストされる。
 #[test]
 fn miracle_of_the_rainbow_needs_a_candidate() {

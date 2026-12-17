@@ -74,7 +74,7 @@ fn the_library_lists_the_records_of_the_store() {
     let first = insert(&mut store, &text);
     let second = insert(&mut store, &text);
 
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     assert_eq!(library.error, None);
     assert_eq!(library.records.len(), 2);
     let ids: Vec<_> = library.records.iter().map(|summary| summary.id).collect();
@@ -104,7 +104,7 @@ fn the_library_lists_the_records_of_the_store() {
 
     // ごみ箱に入れた記録は一覧に出ない。
     store.trash_record(first).expect("the record is trashed");
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     let ids: Vec<_> = library.records.iter().map(|summary| summary.id).collect();
     assert_eq!(ids, [second]);
 
@@ -116,7 +116,7 @@ fn the_library_lists_the_records_of_the_store() {
 fn an_empty_store_lists_no_records() {
     let path = temp_store("empty");
     let store = UserStore::open(&path).expect("the store opens");
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     assert!(library.records.is_empty());
     assert_eq!(library.error, None);
     clean(&path);
@@ -150,7 +150,7 @@ fn the_trash_lists_the_records_that_went_in_last_first() {
     }
     assert!(same_second, "the two moves did not fit in one second");
 
-    let ids: Vec<_> = RecordLibrary::read_trash(&path)
+    let ids: Vec<_> = RecordLibrary::read_trash(&path, &cardsim_app::BuiltinArchetypes::default())
         .records
         .iter()
         .map(|summary| summary.id)
@@ -167,7 +167,7 @@ fn the_trash_lists_the_records_that_went_in_last_first() {
 #[test]
 fn a_missing_store_lists_nothing_and_is_not_created() {
     let path = temp_store("missing");
-    let library = RecordLibrary::read(&path);
+    let library = RecordLibrary::read(&path, &cardsim_app::BuiltinArchetypes::default());
     assert!(library.records.is_empty());
     assert_eq!(library.error, None);
     assert!(!path.exists(), "a missing store is not created by reading");
@@ -211,24 +211,25 @@ fn the_library_sorts_by_the_played_time_then_the_added_time_then_the_largest_id(
             .expect("the time is cleared");
         write.commit().expect("the write commits");
     }
-    let listed: Vec<RecordId> = RecordLibrary::open(&store)
-        .records
-        .iter()
-        .map(|summary| summary.id)
-        .collect();
+    let listed: Vec<RecordId> =
+        RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
+            .records
+            .iter()
+            .map(|summary| summary.id)
+            .collect();
     assert_eq!(
         listed,
         [second, first, third],
         "the played time sorts first, then the added time and the largest id"
     );
 
-    let summary = RecordLibrary::open(&store)
+    let summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
         .records
         .into_iter()
         .find(|summary| summary.id == first)
         .expect("the first record is listed");
     assert!(summary.played_at.is_some(), "the played time is read");
-    let summary = RecordLibrary::open(&store)
+    let summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
         .records
         .into_iter()
         .find(|summary| summary.id == third)
@@ -298,7 +299,7 @@ fn the_summary_names_the_self_seat_and_whether_it_won() {
         write.commit().expect("the write commits");
         inserted.push((id, case.self_seat, case.self_won));
     }
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     for (id, self_seat, self_won) in inserted {
         let summary = library
             .records
@@ -324,7 +325,7 @@ fn the_summary_names_the_self_seat_and_whether_it_won() {
             .set_record_player(id, Seat::First, Some(PlayerId::SELF))
             .expect("the first seat is the user");
         write.commit().expect("the write commits");
-        let summary = RecordLibrary::open(&store)
+        let summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
             .records
             .into_iter()
             .find(|summary| summary.id == id)
@@ -364,7 +365,7 @@ fn the_summary_keeps_the_names_tags_and_memo_and_the_branch() {
         player
     };
     assert_ne!(named, PlayerId::SELF);
-    let summary = RecordLibrary::open(&store)
+    let summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
         .records
         .into_iter()
         .find(|summary| summary.id == id)
@@ -385,7 +386,7 @@ fn the_summary_keeps_the_names_tags_and_memo_and_the_branch() {
 
     // 別の記録は誰も当てていない。
     let other = insert(&mut store, &text);
-    let summary = RecordLibrary::open(&store)
+    let summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
         .records
         .into_iter()
         .find(|summary| summary.id == other)
@@ -406,7 +407,7 @@ fn the_summary_reads_the_name_of_a_record() {
     let mut store = UserStore::open(&path).expect("the store opens");
     let id = insert(&mut store, &text);
     let name_of = |store: &UserStore| {
-        RecordLibrary::open(store)
+        RecordLibrary::open(store, &cardsim_app::BuiltinArchetypes::default())
             .records
             .into_iter()
             .find(|summary| summary.id == id)
@@ -488,7 +489,7 @@ fn the_name_of_a_seat_prefers_the_user_then_the_bound_player_then_the_file() {
                 .expect("the player is bound");
         }
         write.commit().expect("the write commits");
-        let summary = RecordLibrary::open(&store)
+        let summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
             .records
             .into_iter()
             .find(|summary| summary.id == id)
@@ -517,7 +518,9 @@ fn the_class_and_the_deck_of_a_seat_are_separate_cells() {
         &mut store,
         &cardsim_kamo::write_record(&record(&cards, 7, 5)),
     );
-    let mut summary = RecordLibrary::open(&store).records.remove(0);
+    let mut summary = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default())
+        .records
+        .remove(0);
     let player = &mut summary.players[0];
     let labels = Labels::new(Locale::Ja);
     let cell = |text: &str, muted| RecordCell {
@@ -542,12 +545,12 @@ fn opening_a_stored_record_selects_the_card_data_of_its_environment() {
     // 古い環境のデッキ（追跡している見本）で、古い環境のカードデータの対局をする。
     let deck = |name: &str| {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../fixtures/decks/env09/r1/{name}.damo"));
+            .join(format!("../../fixtures/decks/env06/r2/{name}.damo"));
         cardsim_app::load_deck(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     };
-    let (sword, dragon) = (deck("sword_knights"), deck("dragon_ramp"));
+    let (sword, dragon) = (deck("sword_aggro"), deck("dragon_ramp"));
     let old =
-        Cards::from_table(Some(Environment::new(9, 0))).expect("the card data of environment 9.0");
+        Cards::from_table(Some(Environment::new(6, 2))).expect("the card data of environment 6.2");
     let players = [
         cardsim_app::deck_player(&sword, "greedy"),
         cardsim_app::deck_player(&dragon, "human"),
@@ -567,7 +570,7 @@ fn opening_a_stored_record_selects_the_card_data_of_its_environment() {
     let record = session.to_record(&old).expect("the record writes");
     assert_eq!(
         record.format.value.environment,
-        Environment::new(9, 0),
+        Environment::new(6, 2),
         "the record is played in the old environment"
     );
     let text = cardsim_kamo::write_record(&record);
@@ -581,7 +584,7 @@ fn opening_a_stored_record_selects_the_card_data_of_its_environment() {
     assert_eq!(name, None, "the record has no name");
     assert_eq!(
         opened.cards().data_environment(),
-        Environment::new(9, 0),
+        Environment::new(6, 2),
         "the card data is rolled back to the recorded environment"
     );
     assert!(opened.session().is_read_only(), "the record is only shown");
@@ -609,7 +612,7 @@ fn the_unnamed_player_is_shown_in_the_list() {
         write.commit().expect("the write commits");
     }
 
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     let summary = &library.records[0];
     assert_eq!(summary.players[0].name, PlayerName::Unknown);
     let cell = Labels::JA.record_player_cell(&summary.players[0]);

@@ -87,7 +87,7 @@ fn add_deck(store: &mut UserStore, name: &str, class: Class) -> (DeckId, DeckVer
 
 /// 記録 `id` の、一覧の要約。
 fn summary(store: &UserStore, id: RecordId) -> cardsim_app::RecordSummary {
-    RecordLibrary::open(store)
+    RecordLibrary::open(store, &cardsim_app::BuiltinArchetypes::default())
         .records
         .into_iter()
         .find(|summary| summary.id == id)
@@ -96,7 +96,7 @@ fn summary(store: &UserStore, id: RecordId) -> cardsim_app::RecordSummary {
 
 /// 選んだ記録から作る、まとめて直す欄の要約。
 fn bulk(store: &UserStore, ids: &[RecordId]) -> BulkSummary {
-    let library = RecordLibrary::open(store);
+    let library = RecordLibrary::open(store, &cardsim_app::BuiltinArchetypes::default());
     let chosen: Vec<&cardsim_app::RecordSummary> = library
         .records
         .iter()
@@ -117,6 +117,7 @@ fn the_self_seat_moves_to_the_seat_that_picks_it() {
     let id = insert(&mut store, &text);
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::First,
@@ -130,6 +131,7 @@ fn the_self_seat_moves_to_the_seat_that_picks_it() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::Second,
@@ -167,6 +169,7 @@ fn naming_the_self_seat_keeps_a_named_player_in_the_other_seat() {
     let id = insert(&mut store, &text);
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::First,
@@ -184,6 +187,7 @@ fn naming_the_self_seat_keeps_a_named_player_in_the_other_seat() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::Second,
@@ -216,6 +220,7 @@ fn a_written_name_reuses_the_player_with_the_same_trimmed_name() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::First,
@@ -233,6 +238,7 @@ fn a_written_name_reuses_the_player_with_the_same_trimmed_name() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::Second,
@@ -251,6 +257,7 @@ fn a_written_name_reuses_the_player_with_the_same_trimmed_name() {
     // 空の名前は誤りで、プレイヤーも席も増えない。
     let error = edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::Player {
             seat: Seat::Second,
@@ -275,6 +282,7 @@ fn a_failed_edit_leaves_no_new_player() {
     let store = UserStore::open(&path).expect("the store opens");
     let error = edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         RecordId::new(999),
         &RecordEdit::Player {
             seat: Seat::First,
@@ -316,8 +324,14 @@ fn the_choices_leave_out_players_that_are_not_on_any_record() {
         write.commit().expect("the write commits");
         player
     };
-    let library = RecordLibrary::open(&store);
-    let choices = record_choices(&store, &library, Some(second)).expect("the choices read");
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
+    let choices = record_choices(
+        &store,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &library,
+        Some(second),
+    )
+    .expect("the choices read");
     let players: Vec<(PlayerId, Option<String>)> = choices
         .players
         .iter()
@@ -354,7 +368,7 @@ fn the_deck_choices_keep_the_seat_class_and_show_bound_versions_of_trashed_decks
         write.commit().expect("the write commits");
     }
     store.trash_deck(trashed).expect("the deck is trashed");
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     let row = library
         .records
         .iter()
@@ -370,7 +384,13 @@ fn the_deck_choices_keep_the_seat_class_and_show_bound_versions_of_trashed_decks
         "a trashed deck keeps its name and says it is in the trash"
     );
 
-    let choices = record_choices(&store, &library, Some(id)).expect("the choices read");
+    let choices = record_choices(
+        &store,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &library,
+        Some(id),
+    )
+    .expect("the choices read");
     let first: Vec<&str> = choices
         .deck_choices(0)
         .iter()
@@ -423,8 +443,14 @@ fn the_deck_versions_are_listed_newest_first() {
             DeckSave::Unchanged(_) => panic!("other cards make a new version"),
         }
     };
-    let library = RecordLibrary::open(&store);
-    let choices = record_choices(&store, &library, Some(id)).expect("the choices read");
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
+    let choices = record_choices(
+        &store,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &library,
+        Some(id),
+    )
+    .expect("the choices read");
     let deck = &choices.deck_choices(0)[0];
     let versions: Vec<(DeckVersionId, u32)> = deck
         .versions
@@ -445,25 +471,52 @@ fn tags_are_shared_between_records_and_come_from_the_store() {
     let mut store = UserStore::open(&path).expect("the store opens");
     let first = insert(&mut store, &text);
     let second = insert(&mut store, &text);
-    edit_record(&path, first, &RecordEdit::TagAdd("#大会前".to_string()))
-        .expect("the first record takes the tag");
-    let library = RecordLibrary::open(&store);
-    let choices = record_choices(&store, &library, Some(second)).expect("the choices read");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        first,
+        &RecordEdit::TagAdd("#大会前".to_string()),
+    )
+    .expect("the first record takes the tag");
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
+    let choices = record_choices(
+        &store,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &library,
+        Some(second),
+    )
+    .expect("the choices read");
     assert_eq!(
         choices.tags,
         ["大会前"],
         "the tag of another record is offered once, without the hash"
     );
-    edit_record(&path, second, &RecordEdit::TagAdd("大会前".to_string()))
-        .expect("the second record takes the same tag");
-    let library = RecordLibrary::open(&store);
-    let choices = record_choices(&store, &library, Some(second)).expect("the choices read");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        second,
+        &RecordEdit::TagAdd("大会前".to_string()),
+    )
+    .expect("the second record takes the same tag");
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
+    let choices = record_choices(
+        &store,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &library,
+        Some(second),
+    )
+    .expect("the choices read");
     assert!(
         choices.tags.is_empty(),
         "the selected record's tags are left out"
     );
-    edit_record(&path, first, &RecordEdit::TagRemove("#大会前".to_string()))
-        .expect("the first record drops the tag");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        first,
+        &RecordEdit::TagRemove("#大会前".to_string()),
+    )
+    .expect("the first record drops the tag");
     let second_row = summary(&store, second);
     assert_eq!(
         second_row.tags,
@@ -484,11 +537,29 @@ fn the_name_is_trimmed_and_an_empty_name_is_cleared() {
         &cardsim_kamo::write_record(&record(&cards, 7, 5)),
     );
     let key = |name: &str| RecordEdit::Name(Some(name.to_string()));
-    edit_record(&path, id, &key("  決勝  ")).expect("the name is written");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        id,
+        &key("  決勝  "),
+    )
+    .expect("the name is written");
     assert_eq!(summary(&store, id).name.as_deref(), Some("決勝"));
-    edit_record(&path, id, &RecordEdit::Name(None)).expect("the name is cleared");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        id,
+        &RecordEdit::Name(None),
+    )
+    .expect("the name is cleared");
     assert_eq!(summary(&store, id).name, None);
-    edit_record(&path, id, &key("")).expect("an empty name is no name");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        id,
+        &key(""),
+    )
+    .expect("an empty name is no name");
     assert_eq!(summary(&store, id).name, None);
     clean(&path);
 }
@@ -502,11 +573,23 @@ fn an_edit_never_changes_the_original_text() {
     let mut store = UserStore::open(&path).expect("the store opens");
     let id = insert(&mut store, &text);
     let (_, version) = add_deck(&mut store, "ランプ", Class::Sword);
-    edit_record(&path, id, &RecordEdit::MatchKind(MatchKind::Tournament))
-        .expect("the kind changes");
-    edit_record(&path, id, &RecordEdit::Memo("memo\nline".to_string())).expect("the memo changes");
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        id,
+        &RecordEdit::MatchKind(MatchKind::Tournament),
+    )
+    .expect("the kind changes");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        id,
+        &RecordEdit::Memo("memo\nline".to_string()),
+    )
+    .expect("the memo changes");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         id,
         &RecordEdit::DeckVersion {
             seat: Seat::First,
@@ -560,6 +643,7 @@ fn the_unnamed_player_can_be_bound_to_both_seats() {
     for seat in [Seat::First, Seat::Second] {
         edit_record(
             &path,
+            &cardsim_app::BuiltinArchetypes::default(),
             id,
             &RecordEdit::Player {
                 seat,
@@ -593,6 +677,7 @@ fn writing_the_unnamed_label_binds_the_unnamed_player() {
     for (seat, name) in [(Seat::First, " 不明 "), (Seat::Second, "Unknown")] {
         edit_record(
             &path,
+            &cardsim_app::BuiltinArchetypes::default(),
             id,
             &RecordEdit::Player {
                 seat,
@@ -627,8 +712,13 @@ fn a_bulk_kind_edit_reaches_every_chosen_record() {
     let mut store = UserStore::open(&path).expect("the store opens");
     let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
 
-    edit_records(&path, &ids, &BulkEdit::MatchKind(MatchKind::Tournament))
-        .expect("the kind changes on every record");
+    edit_records(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &ids,
+        &BulkEdit::MatchKind(MatchKind::Tournament),
+    )
+    .expect("the kind changes on every record");
     for id in &ids {
         let stored = store
             .record(*id)
@@ -650,8 +740,13 @@ fn the_bulk_tags_are_added_once_and_removed_from_every_chosen_record() {
     let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
 
     for _ in 0..2 {
-        edit_records(&path, &ids, &BulkEdit::TagAdd("#大会前".to_string()))
-            .expect("the tag is added");
+        edit_records(
+            &path,
+            &cardsim_app::BuiltinArchetypes::default(),
+            &ids,
+            &BulkEdit::TagAdd("#大会前".to_string()),
+        )
+        .expect("the tag is added");
     }
     for id in &ids {
         assert_eq!(
@@ -661,8 +756,13 @@ fn the_bulk_tags_are_added_once_and_removed_from_every_chosen_record() {
         );
     }
 
-    edit_records(&path, &ids[..2], &BulkEdit::TagRemove("大会前".to_string()))
-        .expect("the tag is removed from the chosen records");
+    edit_records(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &ids[..2],
+        &BulkEdit::TagRemove("大会前".to_string()),
+    )
+    .expect("the tag is removed from the chosen records");
     assert!(summary(&store, ids[0]).tags.is_empty());
     assert!(summary(&store, ids[1]).tags.is_empty());
     assert_eq!(
@@ -686,6 +786,7 @@ fn the_bulk_deck_version_goes_only_to_the_self_seat() {
     for id in [first, second] {
         edit_record(
             &path,
+            &cardsim_app::BuiltinArchetypes::default(),
             id,
             &RecordEdit::Player {
                 seat: Seat::First,
@@ -696,6 +797,7 @@ fn the_bulk_deck_version_goes_only_to_the_self_seat() {
     }
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         other,
         &RecordEdit::Player {
             seat: Seat::First,
@@ -707,6 +809,7 @@ fn the_bulk_deck_version_goes_only_to_the_self_seat() {
 
     edit_records(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         &[first, second, other],
         &BulkEdit::SelfDeckVersion(Some(version)),
     )
@@ -756,6 +859,7 @@ fn a_bulk_edit_with_a_trashed_record_changes_nothing() {
 
     let error = edit_records(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         &[live, trashed],
         &BulkEdit::MatchKind(MatchKind::Tournament),
     )
@@ -789,6 +893,7 @@ fn the_bulk_summary_counts_the_self_seats_and_the_tags() {
     let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         ids[0],
         &RecordEdit::Player {
             seat: Seat::First,
@@ -798,6 +903,7 @@ fn the_bulk_summary_counts_the_self_seats_and_the_tags() {
     .expect("the first record has a self seat");
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         ids[1],
         &RecordEdit::Player {
             seat: Seat::Second,
@@ -811,7 +917,13 @@ fn the_bulk_summary_counts_the_self_seats_and_the_tags() {
         (ids[1], "大会前"),
         (ids[1], "あと"),
     ] {
-        edit_record(&path, id, &RecordEdit::TagAdd(tag.to_string())).expect("the tag is added");
+        edit_record(
+            &path,
+            &cardsim_app::BuiltinArchetypes::default(),
+            id,
+            &RecordEdit::TagAdd(tag.to_string()),
+        )
+        .expect("the tag is added");
     }
 
     assert_eq!(
@@ -822,6 +934,9 @@ fn the_bulk_summary_counts_the_self_seats_and_the_tags() {
             kind: Some(MatchKind::Unknown),
             self_deck: None,
             self_version: None,
+            opponent_class: None,
+            opponent_archetype: None,
+            opponent_variant: None,
             tags: vec![
                 BulkTag {
                     tag: "大会前".to_string(),
@@ -855,13 +970,23 @@ fn the_bulk_summary_kind_is_the_kind_they_share() {
         "the three records have the same kind"
     );
 
-    edit_record(&path, ids[0], &RecordEdit::MatchKind(MatchKind::Tournament))
-        .expect("the kind changes");
+    edit_record(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        ids[0],
+        &RecordEdit::MatchKind(MatchKind::Tournament),
+    )
+    .expect("the kind changes");
     assert_eq!(bulk(&store, &ids).kind, None, "one record differs");
 
     for id in [ids[1], ids[2]] {
-        edit_record(&path, id, &RecordEdit::MatchKind(MatchKind::Tournament))
-            .expect("the kind changes");
+        edit_record(
+            &path,
+            &cardsim_app::BuiltinArchetypes::default(),
+            id,
+            &RecordEdit::MatchKind(MatchKind::Tournament),
+        )
+        .expect("the kind changes");
     }
     assert_eq!(bulk(&store, &ids).kind, Some(MatchKind::Tournament));
     clean(&path);
@@ -879,6 +1004,7 @@ fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
     for id in [ids[0], ids[1]] {
         edit_record(
             &path,
+            &cardsim_app::BuiltinArchetypes::default(),
             id,
             &RecordEdit::Player {
                 seat: Seat::Second,
@@ -910,6 +1036,7 @@ fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
     for id in [ids[0], ids[1]] {
         edit_record(
             &path,
+            &cardsim_app::BuiltinArchetypes::default(),
             id,
             &RecordEdit::DeckVersion {
                 seat: Seat::Second,
@@ -924,6 +1051,7 @@ fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         ids[1],
         &RecordEdit::DeckVersion {
             seat: Seat::Second,
@@ -937,6 +1065,7 @@ fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         ids[1],
         &RecordEdit::DeckVersion {
             seat: Seat::Second,
@@ -946,6 +1075,7 @@ fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
     .expect("the version binds");
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         ids[2],
         &RecordEdit::DeckVersion {
             seat: Seat::Second,
@@ -961,6 +1091,7 @@ fn the_bulk_summary_self_deck_and_version_are_the_ones_they_share() {
 
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         ids[1],
         &RecordEdit::DeckVersion {
             seat: Seat::Second,
@@ -989,6 +1120,7 @@ fn the_bulk_deck_choices_fit_every_self_seat() {
     let unset = insert(&mut store, &text);
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         sword,
         &RecordEdit::Player {
             seat: Seat::First,
@@ -998,6 +1130,7 @@ fn the_bulk_deck_choices_fit_every_self_seat() {
     .expect("the sword record has a self seat");
     edit_record(
         &path,
+        &cardsim_app::BuiltinArchetypes::default(),
         dragon,
         &RecordEdit::Player {
             seat: Seat::Second,
@@ -1009,8 +1142,14 @@ fn the_bulk_deck_choices_fit_every_self_seat() {
     add_deck(&mut store, "dragon-a", Class::Dragon);
     add_deck(&mut store, "sword-a", Class::Sword);
 
-    let library = RecordLibrary::open(&store);
-    let choices = record_choices(&store, &library, None).expect("the choices read");
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
+    let choices = record_choices(
+        &store,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &library,
+        None,
+    )
+    .expect("the choices read");
     let summary = |id| {
         library
             .records
@@ -1051,7 +1190,13 @@ fn the_chosen_records_go_to_the_trash_and_come_back_together() {
     let second = insert(&mut store, &text);
     let third = insert(&mut store, &text);
 
-    edit_records(&path, &[first, second], &BulkEdit::Trash).expect("the records are trashed");
+    edit_records(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &[first, second],
+        &BulkEdit::Trash,
+    )
+    .expect("the records are trashed");
     let listed: Vec<RecordId> = store
         .list_records()
         .expect("the records are listed")
@@ -1067,8 +1212,13 @@ fn the_chosen_records_go_to_the_trash_and_come_back_together() {
         .collect();
     assert_eq!(trashed.len(), 2, "the chosen records are in the trash");
 
-    let error = edit_records(&path, &[third, first], &BulkEdit::Trash)
-        .expect_err("a trashed record is refused");
+    let error = edit_records(
+        &path,
+        &cardsim_app::BuiltinArchetypes::default(),
+        &[third, first],
+        &BulkEdit::Trash,
+    )
+    .expect_err("a trashed record is refused");
     assert!(error.contains("trash"), "{error}");
     assert!(
         store.record(third).expect("the record reads").is_some(),

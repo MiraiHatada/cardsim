@@ -1,0 +1,18 @@
+damo 1
+format rotation environment:10.1
+deck-name "証拠ドラゴン"
+class dragon
+card 10042310 count:3
+card 10504110 count:1
+card 10543310 count:3
+card 10544110 count:3
+card 10544120 count:3
+card 10844120 count:3
+card 11001110 count:3
+card 11002110 count:3
+card 11041110 count:3
+card 11041310 count:3
+card 11042310 count:3
+card 11043110 count:3
+card 11043310 count:3
+card 11044110 count:3

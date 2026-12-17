@@ -1,4 +1,4 @@
-//! プレイしたとき [rule:play.order] ほか。
+//! プレイしたとき [rule:play.stage] ほか。
 
 mod ordering {
     use crate::cards::ordering::*;
@@ -29,7 +29,7 @@ mod rulings {
 
     use cardsim_core::{Evolution, Seat};
 
-    /// フォロワーのプレイで働く能力は、クレストを得た順によらず、ほかのカードの「…が場に出たとき」より先に働く [rule:play.order]。
+    /// フォロワーのプレイで働く能力は、クレストを得た順によらず、ほかのカードの「…が場に出たとき」より先に働く [rule:play.stage]。
     #[test]
     fn played_triggers_before_other_cards_enter_triggers() {
         let db = faq_db();

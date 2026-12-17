@@ -90,7 +90,7 @@ use crate::features::DESCRIPTOR_DIM;
 use crate::simd::Simd;
 use crate::splitmix::SplitMix64;
 
-/// 近傍の設定。
+/// 近傍の設定。木の数と点の数の既定はFLANNと同じ。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IndexConfig {
     /// 木の数（FLANNの `trees`）。
@@ -104,8 +104,8 @@ pub struct IndexConfig {
 impl Default for IndexConfig {
     fn default() -> Self {
         Self {
-            trees: 5,
-            checks: 64,
+            trees: 4,
+            checks: 32,
             seed: 0x5eed_5eed_5eed_5eed,
         }
     }

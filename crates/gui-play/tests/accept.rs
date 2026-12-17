@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! 対局検証が受け取る頼み：開いた記録のタブと、新しい対局のカードデータ。
 
 use std::sync::Arc;
@@ -171,16 +176,16 @@ fn a_record_opens_in_a_new_tab_and_leaves_the_unsaved_game(cx: &mut gpui_kit::Te
 fn a_new_game_after_a_record_of_an_old_environment_is_played_in_the_latest(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    let old = Environment::new(9, 0);
+    let old = Environment::new(6, 2);
     let latest = Arc::new(Cards::from_table(None).expect("the latest card data"));
     let latest_environment = latest.data_environment();
     assert_ne!(latest_environment, old, "the two environments differ");
     let record = {
         let cards = Arc::new(Cards::from_table(Some(old)).expect("the old card data"));
-        let decks = ["env09/r1/sword_knights", "env09/r1/dragon_ramp"].map(common::require_deck);
+        let decks = ["env06/r2/sword_aggro", "env06/r2/dragon_ramp"].map(common::require_deck);
         opened_record(cards, &decks, 7)
     };
-    let decks = ["sword_knights", "dragon_ramp"].map(common::require_deck);
+    let decks = [common::SWORD_DECK, common::DRAGON_DECK].map(common::require_deck);
     let opened = common::open_play(
         cx,
         latest,

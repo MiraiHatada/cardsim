@@ -165,8 +165,8 @@ fn the_created_environment_is_read_from_an_unlimited_row_with_a_limits_serial() 
 
 #[test]
 fn the_deck_list_is_sorted_by_file_name() {
-    let decks = cardsim_app::list_decks(std::path::Path::new("fixtures/decks"))
-        .or_else(|_| cardsim_app::list_decks(std::path::Path::new("../../fixtures/decks")))
+    let decks = cardsim_app::list_decks(std::path::Path::new("fixtures/decks/env10/r1"))
+        .or_else(|_| cardsim_app::list_decks(std::path::Path::new("../../fixtures/decks/env10/r1")))
         .expect("the deck files are in the repository");
     assert!(decks.len() >= 2);
     let names: Vec<_> = decks.iter().map(|(path, _)| path.clone()).collect();

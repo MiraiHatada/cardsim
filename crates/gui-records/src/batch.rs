@@ -27,7 +27,12 @@ impl RecordsView {
         if ids.len() < 2 {
             return false;
         }
-        match edit_records(&self.user_db, &ids, edit) {
+        match edit_records(
+            &self.user_db,
+            &cardsim_app::builtin_archetypes(),
+            &ids,
+            edit,
+        ) {
             Ok(()) => {
                 self.band = None;
                 self.refresh(cx);

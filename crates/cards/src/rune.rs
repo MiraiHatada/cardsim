@@ -532,7 +532,7 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:10632310》
-    // 選べる(card:10631110) が無ければプレイできない [rule:choose.spell-needs-all]。
+    // 選べる(card:10631110) が無ければプレイできない [rule:choose.not-enough]。
     r.script(
         10632310,
         &[],
@@ -708,7 +708,7 @@ pub(crate) fn register(r: &mut impl Registry) {
     // 《文面:10931110》
     // 「他の」なのでこのカード自身は数えない。
     // 効果で場に出たトークンも数える [rule:count.same-name-entered]。
-    // 場の上限で出られなかったものと変身は数えない [rule:count.same-name-entered-rest]。
+    // 場の上限で出られなかったものと変身は数えない [rule:count.same-name-entered]。
     r.script(
         10931110,
         &[],
@@ -2078,7 +2078,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![Ability::new(
             AllyAmuletEngaged,
-            InTurn(vec![
+            NextUnusedOption(vec![
                 Damage(RandomEnemyFollowers(1), 3.into()),
                 Heal(OwnLeader, 2.into()),
                 Seq(vec![RecoverEp(1), Destroy(This)]),
@@ -2094,7 +2094,7 @@ pub(crate) fn register_environments(r: &mut impl Registry) {
     // 《文面:10632310》
     // `PATCH_9_0` の変更前。
     // 今の版が引く2枚はクラスも種類も問わない。
-    // 選べる(card:10631110)が無ければプレイできないのは今の版と同じ [rule:choose.spell-needs-all]。
+    // 選べる(card:10631110)が無ければプレイできないのは今の版と同じ [rule:choose.not-enough]。
     r.environment(
         PATCH_9_0,
         10632310,

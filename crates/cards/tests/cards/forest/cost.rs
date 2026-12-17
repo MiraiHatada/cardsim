@@ -79,6 +79,47 @@ fn bayle_costs_one_less_when_a_follower_leaves_the_board() {
     );
 }
 
+// 実機：場の(card:10112120) が破壊された。
+// 【ラストワード】の後に手札の(card:10113130) のコストが下がった [rule:lastword.destroyed-order]。
+#[test]
+fn bayle_cheapens_after_the_destroyed_followers_last_words() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[BAYLE], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, PURE_WATER_FAIRY, 1, 1)];
+    add_follower(&mut g, Seat::Second, 700, QUICKBLADER, 5, 5);
+
+    let moments = g
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: ActionTarget::Follower(0),
+            },
+        )
+        .expect("the fairy attacks and is destroyed");
+    let steps: Vec<String> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => {
+                Some(format!("fired {}", card.raw()))
+            }
+            cardsim_core::ViewEvent::AddedToHand { seat, .. } => Some(format!("added {seat:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            format!("fired {PURE_WATER_FAIRY}"),
+            "added First".to_string(),
+            format!("fired {BAYLE}"),
+        ],
+        "the last words add the fairy before Bayle cheapens"
+    );
+    assert_eq!(cost_of(&g, &db, BAYLE), 7);
+    assert!(hand_ids(&g, Seat::First).contains(&FAIRY));
+}
+
 /// 《文面:90014320》
 ///
 /// 自分のターン終了時に6から5になる。
@@ -130,6 +171,34 @@ fn higan_tousui_lowers_its_cost_at_combo_three() {
     assert!(opp.board.is_empty(), "the enemy follower is destroyed");
     let me = game.player(Seat::First);
     assert_eq!(me.deck.len(), deck_len - 1, "one card is drawn");
+}
+
+// 実機：手札の(card:10913310) のコスト-1が、場の(card:10704120) の1枚引きより先だった [rule:in-hand.turn-end]。
+const ELTARO: u32 = 10704120; // (card:10704120)
+#[test]
+fn higan_tousui_cheapens_before_eltaro_draws_at_turn_end() {
+    let db = card_db();
+    let mut g = setup_game(&db);
+    add_follower(&mut g, Seat::First, 700, ELTARO, 0, 3);
+    give_hand(&mut g, Seat::First, HIGAN_TOUSUI);
+    common::player_mut(&mut g, Seat::First).combo = 3;
+
+    let moments = g
+        .step_recording(&db, Action::EndTurn)
+        .expect("the turn ends");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![HIGAN_TOUSUI, ELTARO],
+        "the hand card works before the board card"
+    );
+    assert_eq!(cost_of(&g, &db, HIGAN_TOUSUI), 3);
 }
 
 // 《文面:10914120》
@@ -199,6 +268,89 @@ fn hien_lowers_its_cost_and_returns_on_last_words() {
 
 /// (card:10114120)。
 const ROSE_QUEEN: u32 = 10114120;
+/// (card:10101110)。
+const GREED_KELP_RUBY: u32 = 10101110;
+/// (card:10102310)。
+const SERAPHIC_GOSPEL: u32 = 10102310;
+
+/// デッキから `card` を引く乱数の結果。カードの現時点の状態も持つ。
+fn draw_value(game: &Game, seat: Seat, card: u32) -> cardsim_core::RandomValue {
+    let h = game
+        .player(seat)
+        .deck
+        .iter()
+        .find(|h| h.card == CardId::new(card))
+        .expect("the card is in the deck");
+    let state =
+        (h.state != cardsim_core::ReserveState::default()).then(|| Box::new(h.state.clone()));
+    cardsim_core::RandomValue::DeckCard {
+        seat,
+        card: CardId::new(card),
+        state,
+    }
+}
+
+/// 先攻のデッキにある `card` の現時点のコスト。
+fn deck_cost(game: &Game, db: &CardDb, card: u32) -> u8 {
+    let h = game
+        .player(Seat::First)
+        .deck
+        .iter()
+        .find(|h| h.card == CardId::new(card))
+        .expect("the card is in the deck");
+    cardsim_core::state::deck_card_cost(h, db.get(h.card))
+}
+
+/// 実機：(card:10101110) で(card:10914120) をデッキに戻した。
+/// このプレイで働いた能力がコストを下げるため、(card:10102310) で引き直したカードのコストは8 [rule:in-hand.must-be-in-hand]。
+/// ターン終了時は引き直した場合もデッキに残った場合もコストが9に戻る。
+#[test]
+fn hien_returned_to_the_deck_lowers_its_cost_and_restores_it_at_turn_end() {
+    let db = card_db();
+
+    // 引き直した場合。
+    {
+        let mut g = setup_hand(&db, &[GREED_KELP_RUBY, HIEN, SERAPHIC_GOSPEL], 10);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.give_values(vec![draw_value(&g, Seat::First, common::QUICKBLADER)]);
+        g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+        assert_eq!(
+            deck_cost(&g, &db, HIEN),
+            8,
+            "the played card lowers the cost of Hien in the deck"
+        );
+
+        g.give_values(vec![
+            draw_value(&g, Seat::First, common::QUICKBLADER),
+            draw_value(&g, Seat::First, HIEN),
+        ]);
+        play(&mut g, &db, SERAPHIC_GOSPEL);
+        assert_eq!(cost_of(&g, &db, HIEN), 8, "drawn Hien keeps cost 8");
+        g.give_values(vec![draw_value(&g, Seat::Second, common::QUICKBLADER)]);
+        end_turn(&mut g, &db);
+        assert_eq!(
+            cost_of(&g, &db, HIEN),
+            9,
+            "the change until end of turn expires in the hand"
+        );
+    }
+
+    // デッキに残った場合。
+    {
+        let mut g = setup_hand(&db, &[GREED_KELP_RUBY, HIEN], 10);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.give_values(vec![draw_value(&g, Seat::First, common::QUICKBLADER)]);
+        g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+        assert_eq!(deck_cost(&g, &db, HIEN), 8);
+        g.give_values(vec![draw_value(&g, Seat::Second, common::QUICKBLADER)]);
+        end_turn(&mut g, &db);
+        assert_eq!(
+            deck_cost(&g, &db, HIEN),
+            9,
+            "the change until end of turn expires in the deck"
+        );
+    }
+}
 /// (card:90011310)。0コストのスペル。
 const FOREST_MYSTERY: u32 = 90011310;
 /// (card:90011110)。1コストのエルフのフォロワー。

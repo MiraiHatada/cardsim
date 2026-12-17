@@ -95,43 +95,113 @@ fn assert_candidate_observation_equals(
 const SEEDS: [u64; 2] = [7, 8];
 const GRANT_GAMES: u64 = 300;
 
+type PairFailure = (usize, String);
+type WorkerResult = (usize, usize, Vec<PairFailure>);
+type SeedFailure = (u64, String);
+type SeedWorkerResult = (usize, Vec<SeedFailure>);
+
+/// 捕捉したパニックのメッセージ。
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_string())
+        })
+        .unwrap_or_else(|| "unknown panic".to_string())
+}
+
 #[test]
 fn the_candidate_observation_equals_the_truth_on_the_tournament_decks() {
     let (db, _table, decks) = environment_four();
     assert!(decks.len() >= 8, "only {} decks", decks.len());
     let db = &db;
-    let enc = Encoder::new(db);
-
-    let mut compared = 0usize;
-    let mut hidden_seen = 0usize;
-    // デッキの組をすべて最後まで打つ。
-    for (i, a) in decks.iter().enumerate() {
-        for b in &decks[i + 1..] {
+    // デッキの組と seed ごとに対局を割り当てる。
+    let mut tasks = Vec::new();
+    for i in 0..decks.len() {
+        for j in i + 1..decks.len() {
             for seed in SEEDS {
-                let mut game =
-                    Game::new(db, [a.1.clone(), b.1.clone()], seed).expect("valid decks");
-                let mut rng = Rng::new(seed);
-                for _ in 0..400 {
-                    if game.is_over() {
-                        break;
-                    }
-                    for viewer in [Seat::First, Seat::Second] {
-                        if !assert_candidate_observation_equals(&enc, db, &game, viewer) {
-                            continue;
-                        }
-                        compared += 1;
-                        if opponent_hand_has_hidden_state(&game, viewer) {
-                            hidden_seen += 1;
-                        }
-                    }
-                    let legal = game.legal_actions(db);
-                    let action = legal[rng.below(legal.len())];
-                    game.step(db, action).expect("legal action must succeed");
-                }
+                tasks.push((i, j, seed));
             }
         }
     }
-
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let results: Vec<WorkerResult> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                let decks = &decks;
+                let tasks = &tasks;
+                s.spawn(move || {
+                    let enc = Encoder::new(db);
+                    let (mut compared, mut hidden_seen) = (0, 0);
+                    let mut failures = Vec::new();
+                    for (position, &(i, j, seed)) in
+                        tasks.iter().enumerate().skip(w).step_by(workers)
+                    {
+                        let (a, b) = (&decks[i], &decks[j]);
+                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let mut compared = 0usize;
+                            let mut hidden_seen = 0usize;
+                            let mut game = Game::new(db, [a.1.clone(), b.1.clone()], seed)
+                                .expect("valid decks");
+                            let mut rng = Rng::new(seed);
+                            for _ in 0..400 {
+                                if game.is_over() {
+                                    break;
+                                }
+                                for viewer in [Seat::First, Seat::Second] {
+                                    if !assert_candidate_observation_equals(&enc, db, &game, viewer)
+                                    {
+                                        continue;
+                                    }
+                                    compared += 1;
+                                    if opponent_hand_has_hidden_state(&game, viewer) {
+                                        hidden_seen += 1;
+                                    }
+                                }
+                                let legal = game.legal_actions(db);
+                                let action = legal[rng.below(legal.len())];
+                                game.step(db, action).expect("legal action must succeed");
+                            }
+                            (compared, hidden_seen)
+                        }));
+                        match run {
+                            Ok((c, h)) => {
+                                compared += c;
+                                hidden_seen += h;
+                            }
+                            Err(payload) => failures.push((
+                                position,
+                                format!(
+                                    "{} vs {} seed {seed}: {}",
+                                    a.0.display(),
+                                    b.0.display(),
+                                    panic_text(payload.as_ref())
+                                ),
+                            )),
+                        }
+                    }
+                    (compared, hidden_seen, failures)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("worker"))
+            .collect()
+    });
+    let compared: usize = results.iter().map(|result| result.0).sum();
+    let hidden_seen: usize = results.iter().map(|result| result.1).sum();
+    let mut failures: Vec<PairFailure> = results.into_iter().flat_map(|result| result.2).collect();
+    failures.sort_by_key(|failure| failure.0);
+    if let Some((_, first)) = failures.first() {
+        panic!(
+            "{} failing deck pairs or seeds, the first: {first}",
+            failures.len()
+        );
+    }
     assert!(compared >= 200, "only {compared} candidates were compared");
     assert!(
         hidden_seen > 0,
@@ -147,7 +217,6 @@ fn the_candidate_observation_equals_the_truth_with_grants_and_losses() {
     let db =
         cardsim_probe::card_db(&CardCatalog::default(), &table, None).expect("the card ID table");
     let db = &db;
-    let enc = Encoder::new(db);
     const CLASSES: [Class; 7] = [
         Class::Forest,
         Class::Sword,
@@ -157,28 +226,68 @@ fn the_candidate_observation_equals_the_truth_with_grants_and_losses() {
         Class::Haven,
         Class::Portal,
     ];
-    let mut compared = 0usize;
-    for seed in 0..GRANT_GAMES {
-        let mut rng = Rng::new(seed);
-        let class_at = |shift: u64| CLASSES[((seed + shift) % CLASSES.len() as u64) as usize];
-        let decks = [class_at(0), class_at(seed / 7 + 1)]
-            .map(|class| random_deck(db, &card_pool(db, class), &mut rng));
-        let mut game = Game::new(db, decks, seed).expect("valid decks");
-        for _ in 0..400 {
-            if game.is_over() {
-                break;
-            }
-            for viewer in [Seat::First, Seat::Second] {
-                let (hand, public) = opponent_unit_changes(&game, viewer);
-                if hand + public > 0 && assert_candidate_observation_equals(&enc, db, &game, viewer)
-                {
-                    compared += 1;
-                }
-            }
-            let legal = game.legal_actions(db);
-            let action = legal[rng.below(legal.len())];
-            game.step(db, action).expect("legal action must succeed");
-        }
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let results: Vec<SeedWorkerResult> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                s.spawn(move || {
+                    let enc = Encoder::new(db);
+                    let mut compared = 0usize;
+                    let mut failures = Vec::new();
+                    for seed in (w as u64..GRANT_GAMES).step_by(workers) {
+                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let mut compared = 0usize;
+                            let mut rng = Rng::new(seed);
+                            let class_at = |shift: u64| {
+                                CLASSES[((seed + shift) % CLASSES.len() as u64) as usize]
+                            };
+                            let decks = [class_at(0), class_at(seed / 7 + 1)]
+                                .map(|class| random_deck(db, &card_pool(db, class), &mut rng));
+                            let mut game = Game::new(db, decks, seed).expect("valid decks");
+                            for _ in 0..400 {
+                                if game.is_over() {
+                                    break;
+                                }
+                                for viewer in [Seat::First, Seat::Second] {
+                                    let (hand, public) = opponent_unit_changes(&game, viewer);
+                                    if hand + public > 0
+                                        && assert_candidate_observation_equals(
+                                            &enc, db, &game, viewer,
+                                        )
+                                    {
+                                        compared += 1;
+                                    }
+                                }
+                                let legal = game.legal_actions(db);
+                                let action = legal[rng.below(legal.len())];
+                                game.step(db, action).expect("legal action must succeed");
+                            }
+                            compared
+                        }));
+                        match run {
+                            Ok(count) => compared += count,
+                            Err(payload) => {
+                                failures.push((seed, panic_text(payload.as_ref())));
+                            }
+                        }
+                    }
+                    (compared, failures)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("worker"))
+            .collect()
+    });
+    let compared: usize = results.iter().map(|result| result.0).sum();
+    let mut failures: Vec<SeedFailure> = results.into_iter().flat_map(|result| result.1).collect();
+    failures.sort_by_key(|failure| failure.0);
+    if let Some((seed, first)) = failures.first() {
+        panic!(
+            "{} failing seeds, the first: seed {seed}: {first}",
+            failures.len()
+        );
     }
     assert!(
         compared >= 100,

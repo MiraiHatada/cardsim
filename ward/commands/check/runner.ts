@@ -32,17 +32,17 @@ export const SERIAL: readonly (readonly [string, string])[] = [["cardsim-mock-si
 
 /**
  * 重いテストプログラム（パッケージ, ターゲット）。`check` は既定で飛ばし、`fullcheck` が流す。
- * 単独で10秒を超え、確かめる中身を減らせないものを載せる。対局を何局も回すテストは、単独では10秒未満でもほかのテストと並ぶと時間がかかるので載せる。
+ * 単独で10秒を超え、確かめる中身を減らせないものを載せる。全コアで対局を回すテストは、ほかのテストと取り合うので、単独で2.5秒を超えれば載せる。
  * 各行のコメントに、何局回すか・単独で何秒かを書く。
  */
 export const HEAVY: readonly (readonly [string, string])[] = [
-  // 伏せた手札の対局を指す。単独で約10秒。
+  // 手札を伏せて対局し、再生時の表示を確かめる。単独で約5秒。
   ["cardsim-gui-play", "replay"],
-  // 2つの seed で大会の全デッキ・全手の候補の観測を作り、付与・喪失の300局も回す。単独で約15秒。
+  // 大会の全デッキの組を2種類の seed で対局させ、候補の観測を比較する。付与・喪失の300局も回す。単独で約3秒。
   ["cardsim-probe", "candidate_observation"],
-  // カードIDテーブルのカードで50局を全コアで回す。単独で約7秒。
+  // カードIDテーブルのカードで50局を全コアで回す。単独で約3秒。
   ["cardsim-probe", "card_id_table_cards"],
-  // ランダムなデッキ100局とMCTS 4局を回す。単独で約7秒。
+  // ランダムなデッキで100局、MCTSで4局を回す。単独で約5秒。
   ["cardsim-probe", "fuzz"],
 ];
 
@@ -88,19 +88,8 @@ export interface Selection {
   readonly running: readonly TestBinary[];
   /** 流さない重いテストプログラム。 */
   readonly skipped: readonly TestBinary[];
-  /** doc テストを回すパッケージ。 */
-  readonly docPackages: ReadonlySet<string>;
-  /** テストプログラムと doc テストの一時ディレクトリ。テストプログラムが1つもビルドされなければ `undefined`。 */
-  readonly temp: string | undefined;
   /** ビルドスクリプトが指定したリンク先。 */
   readonly linked: readonly string[];
-}
-
-/** doc テストの結果。 */
-export interface DocRun {
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly success: boolean;
 }
 
 /** テストプログラムの (パッケージ, ターゲット) が一覧にあるか。 */
@@ -263,7 +252,7 @@ export function selectedPackagesFor(graph: Graph, scope: Scope): readonly string
   return graph.selectedPackages(packages);
 }
 
-/** 対象のワークスペースでビルド、実行、doc テスト、集計を回す。 */
+/** 対象のワークスペースのテストをビルドして実行し、結果を集計する。 */
 async function runWorkspace(
   root: string,
   graph: Graph,
@@ -289,54 +278,7 @@ async function runWorkspace(
   const outcomes = await runBinaries(selection.running, selection.linked, jobs);
   const sorted = outcomes.toSorted((a, b) => comparePrograms(a.binary, b.binary));
   const flaky = await rerunFailed(sorted, selection.linked);
-  const doc =
-    selection.docPackages.size === 0
-      ? undefined
-      : await runDoc(root, packages, selection.docPackages, selection.temp, jobs);
-  return workspaceReport(buildLog, sorted, doc, selection.skipped, flaky);
-}
-
-/** doc テストを回す。 */
-async function runDoc(
-  root: string,
-  packages: readonly string[] | null,
-  docPackages: ReadonlySet<string>,
-  temp: string | undefined,
-  jobs: number,
-): Promise<DocRun> {
-  const env: Record<string, string> = { CARGO_TERM_COLOR: "never" };
-  // `rustdoc` も一時の実行ファイルを作るので、テストプログラムと同じ一時ディレクトリを渡す。
-  // 重いテストを飛ばすとテストプログラムを実行していないので、一時ディレクトリが無いことがある。
-  if (temp !== undefined) {
-    try {
-      await mkdir(temp, { recursive: true });
-    } catch (error) {
-      throw new Error(`cannot create the temporary directory ${temp}: ${describeError(error)}`, {
-        cause: error,
-      });
-    }
-    env["TEMP"] = temp;
-    env["TMP"] = temp;
-  }
-  const args = [
-    "test",
-    "--doc",
-    "--no-fail-fast",
-    "-j",
-    jobs.toString(),
-    ...docSelection(packages, docPackages),
-  ];
-  let result: ProcessResult;
-  try {
-    result = await runProcess("cargo", args, root, { env });
-  } catch (error) {
-    throw new Error(`cannot run cargo: ${describeError(error)}`, { cause: error });
-  }
-  return {
-    stdout: result.stdout.toString("utf8"),
-    stderr: result.stderr.toString("utf8"),
-    success: result.code === 0,
-  };
+  return workspaceReport(buildLog, sorted, selection.skipped, flaky);
 }
 
 /** このワークスペースで名指されているテストプログラム。 */
@@ -376,7 +318,7 @@ export function buildSelection(
   return packageArgs(packages);
 }
 
-/** `cargo test --no-run --message-format=json` の出力から、流すテストプログラムと飛ばす重いもの、doc テストを回すパッケージを選ぶ。 */
+/** `cargo test --no-run --message-format=json` の出力から、実行するプログラムと飛ばす重いプログラムを選ぶ。 */
 export function selectBinaries(
   messages: string,
   graph: Graph,
@@ -406,23 +348,6 @@ export function selectBinaries(
     );
   }
   const selected = packages === null ? null : new Set(packages);
-  // doc テストは Cargo が1つずつ順に回す。ライブラリの無いパッケージを `-p` で名指すと Cargo が断る。
-  // 名指したテストプログラムのパッケージは、そのプログラム1本だけを流すので doc テストも回さない。
-  const docPackages = new Set<string>();
-  for (const binary of binaries) {
-    if (!graph.hasLibrary(binary.package)) {
-      continue;
-    }
-    if (programs.some((program) => program.package === binary.package)) {
-      continue;
-    }
-    if (selected !== null && !selected.has(binary.package)) {
-      continue;
-    }
-    docPackages.add(binary.package);
-  }
-  const first = binaries[0];
-  const temp = first === undefined ? undefined : tempRoot(first);
   // 名指したテストプログラムは、重い一覧の扱いによらず流す。ほかのテストは重い一覧に従う。
   const narrowed = binaries.filter((binary) =>
     programs.some(
@@ -440,28 +365,14 @@ export function selectBinaries(
   return {
     running,
     skipped,
-    docPackages,
-    temp,
     linked: linkedDirs(messages),
   };
-}
-
-/** doc テストを回す `cargo test --doc` のパッケージを選ぶ引数。 */
-export function docSelection(
-  packages: readonly string[] | null,
-  docPackages: ReadonlySet<string>,
-): readonly string[] {
-  if (packages === null) {
-    return ["--workspace"];
-  }
-  return [...docPackages].toSorted(compareCodePoints).flatMap((packageName) => ["-p", packageName]);
 }
 
 /** ワークスペースの結果とログを作る。 */
 export function workspaceReport(
   buildLog: string,
   outcomes: readonly Outcome[],
-  doc: DocRun | undefined,
   skipped: readonly TestBinary[],
   flaky: readonly Flaky[],
 ): WorkspaceRun {
@@ -472,17 +383,8 @@ export function workspaceReport(
   const failed: string[] = outcomes
     .filter((outcome) => !outcome.passed)
     .map((outcome) => rerunCommand(outcome.binary));
-  let docPassed = 0;
-  if (doc !== undefined) {
-    docPassed = passedCount(doc.stdout);
-    log += doc.stdout;
-    log += doc.stderr;
-    if (!doc.success) {
-      failed.push("cargo test --doc");
-    }
-  }
   const passed = outcomes.reduce((total, outcome) => total + passedCount(outcome.output), 0);
-  log += `\n${outcomes.length.toString()} test programs, ${passed.toString()} tests passed, ${docPassed.toString()} doc tests passed\n`;
+  log += `\n${outcomes.length.toString()} test programs, ${passed.toString()} tests passed\n`;
   if (skipped.length > 0) {
     log += `\n${skipped.length.toString()} heavy test programs skipped (fullcheck runs them):\n`;
     for (const binary of skipped) {

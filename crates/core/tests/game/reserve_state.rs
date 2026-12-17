@@ -330,11 +330,6 @@ fn a_mutation_outside_its_zone_is_not_applicable() {
     let mut in_deck = card(2, COST_4);
     let materials = [CardId::new(1)];
     for mutation in [
-        &ReserveMutation::GrantKeywords(Keywords::RUSH),
-        &ReserveMutation::GrantText {
-            card: CardId::new(1),
-            ability: 0,
-        },
         &ReserveMutation::LoseLastWords,
         &ReserveMutation::AddEvolutions(1),
         &ReserveMutation::Fuse {
@@ -349,6 +344,43 @@ fn a_mutation_outside_its_zone_is_not_applicable() {
         );
     }
     assert_eq!(in_deck.state, ReserveState::default());
+}
+
+/// デッキ内でもキーワードとテキストの付与、攻撃力と体力の入れ替えが働く。
+#[test]
+fn keywords_text_and_stat_swap_apply_in_the_deck() {
+    let db = db();
+    let mut c = card(1, COST_4);
+    assert_eq!(
+        c.apply_mutation(
+            &db,
+            ReserveZone::Deck,
+            &ReserveMutation::GrantKeywords(Keywords::RUSH),
+        ),
+        MutationResult::Applied
+    );
+    assert_eq!(
+        c.apply_mutation(
+            &db,
+            ReserveZone::Deck,
+            &ReserveMutation::GrantText {
+                card: CardId::new(1),
+                ability: 0,
+            },
+        ),
+        MutationResult::Applied
+    );
+    assert!(c.state.keywords.contains(Keywords::RUSH));
+    assert_eq!(c.granted(), &[(CardId::new(1), 0)]);
+
+    // デッキでの増減も含めて攻撃力と体力を入れ替える。
+    c.apply_mutation(
+        &db,
+        ReserveZone::Deck,
+        &ReserveMutation::Buff { atk: 2, life: -1 },
+    );
+    c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::SwapStats);
+    assert_eq!((c.atk_mod_total(), c.life_mod_total()), (-1, 2));
 }
 
 #[test]

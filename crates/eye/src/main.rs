@@ -29,6 +29,10 @@ use clap::Parser;
 #[cfg(windows)]
 const EMBEDDED_DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digits.bin");
 
+/// 実行ファイルに埋め込む目印の見本（`assets/recognition/marks.bin`）。
+#[cfg(windows)]
+const EMBEDDED_MARKS: &[u8] = include_bytes!("../../../assets/recognition/marks.bin");
+
 /// 目のプロセスの引数。撮影の元と間隔、読みの成果物のパスと盤面の照合の閾値を決める。
 #[cfg(windows)]
 #[derive(Parser)]
@@ -50,7 +54,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "MS",
-        default_value_t = 1000,
+        default_value_t = 250,
         help = "Milliseconds between captures"
     )]
     interval_ms: u64,
@@ -93,6 +97,12 @@ struct Cli {
     digits: Option<std::path::PathBuf>,
     #[arg(
         long,
+        value_name = "PATH",
+        help = "Mark samples file (default: the samples embedded in the executable)"
+    )]
+    marks: Option<std::path::PathBuf>,
+    #[arg(
+        long,
         value_name = "F",
         allow_negative_numbers = true,
         help = "Gate of the board matching (default: 23.0)"
@@ -118,6 +128,14 @@ fn digit_samples(
 fn win_main() -> Result<(), String> {
     let args = Cli::parse();
     let digits = digit_samples(args.digits.as_deref())?;
+    // 見本が無いか形式が合わなければ、成果物の不足を通知し、場面を `unseen` にする。
+    let marks = match args.marks.as_deref() {
+        Some(path) => std::fs::read(path).ok(),
+        None => Some(EMBEDDED_MARKS.to_vec()),
+    };
+    let parsed_marks = marks
+        .as_deref()
+        .and_then(|bytes| cardsim_vision::marks::Marks::from_bytes(bytes).ok());
     let dirs = cardsim_vision::data_dirs()?;
     let capture: Box<dyn cardsim_vision::serve::Capture> = match args.session {
         Some(dir) => Box::new(cardsim_vision::serve::SessionSource::open(&dir)?),
@@ -129,6 +147,7 @@ fn win_main() -> Result<(), String> {
         index: args.index,
         board_index: args.board_index,
         digits: Some(digits),
+        marks: marks.map(std::borrow::Cow::Owned),
         board_gate: args.board_gate,
         // 計測と枠の測定値は、開発のときに環境変数で頼む。
         timing: std::env::var_os("CARDSIM_EYE_TIMING").is_some(),
@@ -150,11 +169,17 @@ fn win_main() -> Result<(), String> {
         session_capacity: args.session_capacity_gib.saturating_mul(1024 * 1024 * 1024),
         ..cardsim_vision::serve::ServeConfig::default()
     };
+    let stage = Box::new(cardsim_vision::serve::EyeStage::new(
+        parsed_marks,
+        config.stable_frames,
+        config.max_gap_ms,
+    ));
     cardsim_vision::serve::serve(
         Box::new(std::io::BufReader::new(std::io::stdin())),
         Box::new(std::io::stdout()),
         Box::new(std::io::stderr()),
         capture,
+        stage,
         reader,
         std::sync::Arc::new(cardsim_vision::serve::SystemClock::new()),
         config,
@@ -182,6 +207,13 @@ mod tests {
             !digits.samples.is_empty(),
             "the embedded digit samples are not empty"
         );
+    }
+
+    /// 埋め込んだ目印の見本を `Marks` として読み込める。
+    #[test]
+    fn the_embedded_mark_samples_are_readable() {
+        cardsim_vision::marks::Marks::from_bytes(EMBEDDED_MARKS)
+            .expect("the embedded mark samples have the current shape");
     }
 
     /// 名指した見本を読めないときは、パスを含む誤りになる。埋め込みへは戻さない。

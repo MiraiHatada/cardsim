@@ -61,11 +61,11 @@ fn main() {
     .unwrap();
     let mut db = cardsim_cards::card_db_at(None, &table).unwrap();
     catalog.overlay(&mut db);
-    let a = load_deck(Path::new("fixtures/decks/sword_knights.damo"))
+    let a = load_deck(Path::new(cardsim_probe::SWORD_DECK))
         .unwrap()
         .deck_list()
         .expand();
-    let b = load_deck(Path::new("fixtures/decks/dragon_ramp.damo"))
+    let b = load_deck(Path::new(cardsim_probe::DRAGON_DECK))
         .unwrap()
         .deck_list()
         .expand();

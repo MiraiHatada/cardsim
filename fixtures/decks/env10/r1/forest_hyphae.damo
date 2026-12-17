@@ -1,0 +1,19 @@
+damo 1
+format rotation environment:10.1
+deck-name "異形エルフ"
+class forest
+card 10012120 count:3
+card 10512120 count:1
+card 10514110 count:2
+card 10514120 count:3
+card 10612120 count:3
+card 10711120 count:3
+card 10714110 count:3
+card 10714120 count:3
+card 10811130 count:3
+card 10814110 count:3
+card 10814120 count:3
+card 10911110 count:3
+card 10912110 count:3
+card 10913110 count:1
+card 11014120 count:3

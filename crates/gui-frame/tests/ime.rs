@@ -8,10 +8,12 @@
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, ElementInputHandler, Entity, IntoElement, Render,
-    TestAppContext, Window, WindowBounds, WindowOptions, base::Root, div, test::TestInput,
+    AnyWindowHandle, Bounds, Context, ElementInputHandler, Entity, IntoElement, Render,
+    TestAppContext, Window, WindowBounds, WindowOptions, div, test::TestInput,
     test::TestWindowExt as _,
 };
+
+mod common;
 
 /// テストが選ぶ id（`<screen>-<field>`、ASCII）。
 const NAME: &str = "wizard-deck-name";
@@ -36,18 +38,15 @@ impl Render for Form {
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Form>) {
     cx.update(cardsim_gui_frame::init);
-    cx.update(|cx: &mut App| {
-        let (window, view) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Form::new(window, cx)),
-        )
-        .expect("open the test window");
-        (window.downcast::<Root>().expect("a Base Root").into(), view)
-    })
+    let bounds = cx.update(|cx| Bounds::maximized(None, cx));
+    common::open(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Form::new(window, cx)),
+    )
 }
 
 #[gpui_kit::test]

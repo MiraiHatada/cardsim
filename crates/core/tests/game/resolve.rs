@@ -1,4 +1,4 @@
-//! 効果の処理 [rule:resolve.queue] ほか。
+//! 効果の処理 [rule:resolve.queue-order] ほか。
 
 mod ordering {
     use crate::cards::ordering::*;
@@ -7,7 +7,7 @@ mod ordering {
 
     // ----- ラストワード ---------------------------------------------------------
 
-    /// 能力の最初の段で破壊されたフォロワーのラストワードは能力全体の後に働くので、後の段がしたことを参照する [rule:resolve.queue]。
+    /// 能力の最初の段で破壊されたフォロワーのラストワードは能力全体の後に働くので、後の段がしたことを参照する [rule:resolve.queue-order]。
     #[test]
     fn last_words_wait_for_the_rest_of_the_ability() {
         let db = order_db(Effect::Seq(vec![
@@ -283,7 +283,7 @@ mod hand_groups {
         );
     }
 
-    /// 【スペルブースト時】は、積んだ後にデッキへ戻したカードでも働く [rule:spellboost.queued]。
+    /// 【スペルブースト時】は、積んだ後にデッキへ戻したカードでも働く [rule:resolve.queue-order]。
     #[test]
     fn a_spellboosted_ability_works_from_the_deck() {
         let mut db = db();

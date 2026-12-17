@@ -3,7 +3,7 @@
 import { ok, strictEqual } from "node:assert";
 import { test } from "node:test";
 
-import { blankTestItems, lex } from "../../lib/rust-lex.ts";
+import { blankRanges, lex, testItemRanges } from "../../lib/rust-lex.ts";
 import { markedItems } from "./item-marks.ts";
 import { blankMarkedStrings, typescriptMarks } from "./marks.ts";
 import { cleanup, run, tree } from "./testing.ts";
@@ -72,7 +72,7 @@ await test("the measured source keeps the code after the tests", () => {
     "}",
     "",
   ].join("\n");
-  const measured = blankTestItems(source);
+  const measured = blankRanges(source, testItemRanges(source, lex(source)));
   ok(!measured.includes("not a brace"));
   ok(!measured.includes("#[cfg(test)]"));
   ok(measured.includes("after_the_tests"));

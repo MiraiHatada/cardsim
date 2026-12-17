@@ -1,12 +1,12 @@
 //! ダメージ・回復・破壊を処理し、死んだユニットを集める。
 
 use super::{
-    CardDb, Ctx, Evolution, FaithGain, Game, InstanceId, Keywords, Queued, Seat, SigilKind,
-    Trigger, Unit, ViewEvent,
+    CardDb, Ctx, Evolution, Game, InstanceId, Keywords, Queued, Seat, SigilKind, Trigger, Unit,
+    ViewEvent,
 };
 
 impl Game {
-    /// 死んだユニットを取り除き（ターンプレイヤーの側から、古い順） [rule:lastword.both-sides]、ラストワードを処理待ちに積む。
+    /// 死んだユニットを取り除き（ターンプレイヤーの側から、古い順） [rule:lastword.destroyed-order]、ラストワードを処理待ちに積む。
     /// この順はこの関数だけが決める。
     pub(crate) fn collect_deaths(&mut self, db: &CardDb) {
         let first = self.active().unwrap_or(Seat::First);
@@ -40,6 +40,38 @@ impl Game {
                     self.player_mut(seat)
                         .destroyed_followers_this_turn
                         .push(dead.card);
+                } else {
+                    self.player_mut(seat).destroyed_amulets.push(dead.card);
+                }
+                // 死んだときのユニットの姿。
+                // ラストワードのために残す（「これが進化後なら」、与えられたテキストの `Effect::SummonDeadCard` [rule:grant.lastword-evolved-state]）。
+                let gone = crate::state::GoneUnit {
+                    form: crate::state::GoneForm {
+                        card: dead.card,
+                        evolution: dead.evolution,
+                        seat,
+                    },
+                    unit: None,
+                };
+                // 破壊されたカードごとに、そのカードの【ラストワード】→ 破壊で誘発する能力 → 場を離れたことで誘発する能力の順に積む [rule:lastword.destroyed-order]。
+                // 印刷されたラストワードが先、次に与えられたテキストを与えた順に [rule:grant.lastword-after-own] [rule:grant.lastword-order]。
+                // 「【ラストワード】を失う」の後に与えたテキストは働き、印刷されたものはユニットがまだ持っている間だけ処理待ちに積む（`Unit::last_words`）。
+                for (card, ai) in dead.last_words(db) {
+                    self.enqueue(
+                        db,
+                        Queued {
+                            controller: seat,
+                            source: dead.id,
+                            card,
+                            ability: usize::from(ai),
+                            super_evolving: false,
+                            subject: None,
+                            cost: None,
+                            gone: Some(gone.clone()),
+                        },
+                    );
+                }
+                if dead.is_follower() {
                     // 両方の盤面のカードの「カードXが破壊されたとき」。
                     for s in [seat, seat.other()] {
                         for (source, card) in self.watchers(s) {
@@ -71,39 +103,10 @@ impl Game {
                     // 破壊された時点のキーワードで判定する。
                     self.queue_follower_destroyed_with_keyword(db, seat, &dead);
                 } else {
-                    self.player_mut(seat).destroyed_amulets.push(dead.card);
                     // 信仰の段は、もう待っている能力の後、破壊を見張るカードの前 [rule:faith.amulet-gain-queued] [rule:faith.amulet-gain-before-watchers]。
-                    self.queue_faith_gain(db, seat, FaithGain::AmuletDestroyed);
-                    self.queue_watchers(db, seat, Trigger::AllyAmuletDestroyed, None);
+                    self.queue_amulet_destroyed(db, seat);
                 }
-                // 死んだときのユニットの姿。
-                // ラストワードのために残す（「これが進化後なら」、与えられたテキストの `Effect::SummonDeadCard` [rule:grant.lastword-evolved-state]）。
-                let gone = crate::state::GoneUnit {
-                    form: crate::state::GoneForm {
-                        card: dead.card,
-                        evolution: dead.evolution,
-                        seat,
-                    },
-                    unit: None,
-                };
-                // 印刷されたラストワードが先、次に与えられたテキストを与えた順に [rule:grant.lastword-after-own] [rule:grant.lastword-order]。
-                // 「【ラストワード】を失う」の後に与えたテキストは働き、印刷されたものはユニットがまだ持っている間だけ処理待ちに積む（`Unit::last_words`）。
-                for (card, ai) in dead.last_words(db) {
-                    self.enqueue(
-                        db,
-                        Queued {
-                            controller: seat,
-                            source: dead.id,
-                            card,
-                            ability: usize::from(ai),
-                            super_evolving: false,
-                            subject: None,
-                            cost: None,
-                            gone: Some(gone.clone()),
-                        },
-                    );
-                }
-                // フォロワーが場を離れた場合（(card:10113130)）。ラストワードの後 [rule:leave.ally-left-queue]。
+                // フォロワーが場を離れた場合（(card:10113130)）。ラストワードの後 [rule:lastword.destroyed-order]。
                 if dead.is_follower() {
                     self.queue_follower_left(db, seat);
                 }

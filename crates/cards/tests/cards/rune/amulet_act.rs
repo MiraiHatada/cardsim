@@ -136,6 +136,45 @@ fn noin_crest_recovers_pp_once_per_own_turn() {
     assert_eq!(g.player(Seat::First).pp, 1, "a new own turn");
 }
 
+// 実機：(card:11033312) を持ち、手札に(card:11032110) がある。
+// 場の(card:90001210) を【アクト】するとアミュレットの能力、手札のコスト-1、クレストの3ダメージの順に働いた [rule:in-hand.act-crest]。
+#[test]
+fn bored_counselor_cheapens_before_the_interrogation_crest_damages() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![BORED_COUNSELOR], 10));
+    push_crest(&mut g, Seat::First, INTERROGATION_CREST, None);
+    let mut clue = common::make_unit(600, CLUE, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    clue.sigils = 1;
+    common::player_mut(&mut g, Seat::First).board = vec![clue];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 1, 6, Keywords::NONE, 0)];
+
+    let moments = g
+        .step_recording(&db, Action::Engage { unit: 0 })
+        .expect("the amulet engages");
+    let steps: Vec<String> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::Drawn { .. } => Some("drew".to_string()),
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => {
+                Some(format!("fired {}", card.raw()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            "drew".to_string(),
+            format!("fired {BORED_COUNSELOR}"),
+            format!("fired {INTERROGATION_CREST}"),
+        ],
+        "the amulet draws, then the hand card works before the crest"
+    );
+    assert_eq!(hand_cost(&db, &g, BORED_COUNSELOR), 3);
+    assert_eq!(g.player(Seat::Second).board[0].life, 3, "3 damage");
+}
+
 /// 《文面:11032310》
 #[test]
 fn riddle_melody_does_not_damage_without_an_amulet_act() {

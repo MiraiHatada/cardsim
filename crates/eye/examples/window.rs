@@ -82,26 +82,9 @@ struct WatchArgs {
     interval_ms: u64,
     #[arg(
         long,
-        value_name = "F",
-        default_value_t = 0.02,
-        allow_negative_numbers = true,
-        help = "Amount of change that starts a new scene"
-    )]
-    change: f32,
-    // 背景のアニメーションも変化量に含まれるため、静止判定には背景の微小な変化を許容する閾値を使う。
-    #[arg(
-        long,
-        value_name = "F",
-        default_value_t = 0.012,
-        allow_negative_numbers = true,
-        help = "Amount of change that still counts as standing still"
-    )]
-    stable: f32,
-    #[arg(
-        long,
         value_name = "N",
-        default_value_t = 3,
-        help = "Number of still frames that settle a scene"
+        default_value_t = 1,
+        help = "Number of still frames that settle an element"
     )]
     stable_frames: u32,
     #[arg(
@@ -262,8 +245,6 @@ fn run_watch(args: WatchArgs, dirs: &cardsim_vision::DataDirs) -> Result<(), Str
         process,
         title,
         interval_ms,
-        change: change_threshold,
-        stable: stable_threshold,
         stable_frames,
         max_gap_ms,
         max: max_saved,
@@ -330,12 +311,7 @@ fn run_watch(args: WatchArgs, dirs: &cardsim_vision::DataDirs) -> Result<(), Str
         Ok(())
     });
 
-    let mut detector = cardsim_vision::detect::ChangeDetector::new(
-        change_threshold,
-        stable_threshold,
-        stable_frames,
-        max_gap_ms,
-    );
+    let mut detector = cardsim_vision::detect::ChangeDetector::new(stable_frames, max_gap_ms);
     let interval = Duration::from_millis(interval_ms);
     let started = Instant::now();
     let mut current_hwnd = None;
@@ -358,9 +334,16 @@ fn run_watch(args: WatchArgs, dirs: &cardsim_vision::DataDirs) -> Result<(), Str
         let hwnd = current_hwnd.unwrap();
         match cardsim_eye::capture::grab(hwnd) {
             Ok(frame) => {
-                let th = cardsim_vision::detect::thumb(&frame.rgba, frame.width, frame.height);
                 let now_ms = started.elapsed().as_millis() as u64;
-                if let Some(reason) = detector.push(th, now_ms) {
+                let outcome = detector.push_rgba(&frame.rgba, frame.width, frame.height, now_ms);
+                let reason = if outcome.settled {
+                    Some(cardsim_vision::detect::SaveReason::Stable)
+                } else if outcome.gap {
+                    Some(cardsim_vision::detect::SaveReason::Gap)
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
                     let (file_ts, time_iso) = cardsim_vision::timefmt::now_pair();
                     let png_path = session_dir.join(format!("{file_ts}.png"));
                     let path_str = normalize_path(&png_path);

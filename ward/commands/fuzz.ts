@@ -501,7 +501,11 @@ async function printReruns(
 
 /** 回っている間の要約の書き直し。
  * 読む側が開いていて置き換えが断られても、長い fuzz を止めずに少し待って数回やり直し、それでも駄目なら警告して続ける（次の書き直しでまた試す）。 */
-export async function keepSummary(dir: string, lines: readonly string[]): Promise<void> {
+export async function keepSummary(
+  dir: string,
+  lines: readonly string[],
+  wait: (milliseconds: number) => Promise<unknown> = sleep,
+): Promise<void> {
   const attempts = 5;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
@@ -512,7 +516,7 @@ export async function keepSummary(dir: string, lines: readonly string[]): Promis
         console.error(`fuzz: warning: ${describeError(error)}; the run goes on`);
         return;
       }
-      await sleep(200);
+      await wait(200);
     }
   }
 }

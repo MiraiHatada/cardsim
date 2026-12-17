@@ -64,7 +64,7 @@ mod deck_changes {
         assert_eq!(costs, vec![2, 4]);
     }
 
-    // 「ターン終了まで」のコスト変化もデッキの中で切れる [rule:cost.temp-expiry] 《カードQ&A:90044310》。
+    // 「ターン終了まで」のコスト変化もデッキの中で切れる [rule:stats.until-turn-end] 《カードQ&A:90044310》。
     // ターンをまたいで引くと元のコストに戻っている。
     #[test]
     fn until_end_of_turn_cost_changes_expire_in_the_deck() {

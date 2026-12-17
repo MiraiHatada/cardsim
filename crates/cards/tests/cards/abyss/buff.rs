@@ -55,3 +55,28 @@ fn piyura_does_not_react_to_its_own_super_evolution() {
         "no +2/+0 from its own super evolution"
     );
 }
+
+/// 実機：(card:10753110) の【超進化時】で(card:10252110) を破壊する。
+/// 破壊されたフォロワーの能力は働かず、+2/+0は付かない [rule:resolve.left-field] [rule:resolve.queue-order]。
+#[test]
+fn tamer_skeleton_destroys_piyura_before_its_super_evolution_trigger_resolves() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 10);
+    common::player_mut(&mut g, Seat::First).board = vec![
+        card_on_board(&db, 600, TAMER_SKELETON),
+        card_on_board(&db, 601, PIYURA),
+    ];
+    g.step(&db, Action::SuperEvolve { unit: 0 })
+        .expect("tamer skeleton super evolves");
+    g.step(&db, Action::Choose(Pick::Ally(1)))
+        .expect("choose piyura to destroy");
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 1, "piyura is destroyed");
+    let tamer = &me.board[0];
+    assert_eq!(tamer.card, CardId::new(TAMER_SKELETON));
+    assert_eq!(
+        (tamer.atk, tamer.life),
+        (6, 7),
+        "only the super evolution's +3/+3, not piyura's +2/+0"
+    );
+}

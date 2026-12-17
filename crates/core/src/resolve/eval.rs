@@ -27,7 +27,6 @@ impl Game {
             last_healed: 0,
             this_cost: None,
             source_card: None,
-            source_options_used: None,
             rally: None,
             fused_cost: 0,
             fused_kinds: 0,
@@ -101,7 +100,7 @@ impl Game {
                 .filter(|u| !u.is_dead() && db.get(u.card).sigil_kind() == Some(*kind))
                 .map(|u| i32::from(u.sigils))
                 .sum(),
-            // このバトル中に場に出た、このカード以外のカードXの枚数 [rule:count.same-name-entered-rest]。
+            // このバトル中に場に出た、このカード以外のカードXの枚数 [rule:count.same-name-entered]。
             Value::EnteredThisBattleNamed(card) => {
                 self.entered_this_battle(db, ctx.controller, *card, ctx.source)
             }
@@ -461,7 +460,7 @@ impl Game {
             .sum()
     }
 
-    /// `card` と同じ名前で、このバトル中に自分の場に出たカードXの枚数（(card:10931110)） [rule:count.same-name-entered-rest]。
+    /// `card` と同じ名前で、このバトル中に自分の場に出たカードXの枚数（(card:10931110)） [rule:count.same-name-entered]。
     /// `entered_by_card` はカード定義ごとの数なので、同じ名前の定義の項目をすべて合算する。
     /// `source` が同名でまだ場にいるなら1を引く（このカード自身は数えない）。
     /// 場の上限で出られなかったものと変身は `arrive` を通らないので数に入っていない。

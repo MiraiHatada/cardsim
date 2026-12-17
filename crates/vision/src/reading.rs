@@ -6,7 +6,7 @@
 use cardsim_core::CardId;
 use cardsim_nerve::{
     AbilityBadge, Board, BoardAmulet, BoardSlot, Colour, Decision, Hand, HandCard, Hud as NerveHud,
-    Reading, Scene, Side, TurnButton,
+    Reading, Side, TurnButton,
 };
 
 use crate::board::{self, Amulet};
@@ -35,25 +35,9 @@ pub struct SeenBoard {
 }
 
 impl SeenFrame {
-    /// 対戦中の画面とみなせるか。
-    ///
-    /// HUDの値が1つも読めず、盤面の枠も無い画面（デッキ編成など）を待機とする。
-    pub fn is_battle(&self) -> bool {
-        self.hud.has_battle_info()
-            || self
-                .board
-                .as_ref()
-                .is_some_and(|board| !board.slots.is_empty() || !board.amulets.is_empty())
-    }
-
     /// `cardsim-nerve` の1件に写す。
     pub fn to_reading(&self) -> Reading {
         Reading {
-            scene: if self.is_battle() {
-                Scene::Battle
-            } else {
-                Scene::Idle
-            },
             hud: nerve_hud(&self.hud),
             hand: self.hand.as_ref().map(nerve_hand),
             board: self.board.as_ref().map(nerve_board),
@@ -325,28 +309,5 @@ mod tests {
         assert_eq!(reading.turn_button.side, Some(Side::Me));
         seen.ring.green = 0.0;
         assert!(!seen.to_reading().turn_button.green_ring);
-    }
-
-    /// 対戦中の画面の判定は、HUDの値か盤面の枠から決める。
-    #[test]
-    fn a_screen_without_hud_values_or_cards_is_idle() {
-        assert_eq!(SeenFrame::default().to_reading().scene, Scene::Idle);
-        let battle = SeenFrame {
-            hud: Hud {
-                my_life: Some(20),
-                ..Hud::default()
-            },
-            ..SeenFrame::default()
-        };
-        assert_eq!(battle.to_reading().scene, Scene::Battle);
-        let cards = SeenFrame {
-            board: Some(SeenBoard {
-                slots: vec![slot(SlotOverlay::default())],
-                amulets: Vec::new(),
-                gate: 23.0,
-            }),
-            ..SeenFrame::default()
-        };
-        assert_eq!(cards.to_reading().scene, Scene::Battle);
     }
 }

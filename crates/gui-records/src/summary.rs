@@ -644,6 +644,7 @@ mod tests {
             seats: [
                 SeatChoices {
                     decks: vec![deck(DeckId::new(6), "ランプ"), deck(bound, "ミッドレンジ")],
+                    archetypes: Vec::new(),
                 },
                 SeatChoices::default(),
             ],

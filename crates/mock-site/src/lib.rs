@@ -12,21 +12,6 @@
 //! `slow`（遅い）、`error`（HTTP 500など）、`busy`（HTTP 429と `Retry-After`）、`truncate`（Content-Length より短く送って切る）、`rename`（欄の名前の変化）。
 //! `path` / `query` で当たる取得を絞り、`times` で次のN回だけにできる（[`FaultRule`]）。
 //! アクセスの数は `GET /__mock/stats`（エンドポイントごとの回数と、時刻つきの記録）。
-//!
-//! ```no_run
-//! use cardsim_mock_site::{MockSite, Options};
-//!
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let mut site = MockSite::start(Options {
-//!     data_dir: "data".into(),
-//!     port: 0,
-//!     ..Options::default()
-//! })?;
-//! println!("{}", site.url()); // http://127.0.0.1:<空いたポート>
-//! site.stop();
-//! # Ok(())
-//! # }
-//! ```
 
 #![allow(
     clippy::print_stdout,
@@ -64,7 +49,7 @@ pub struct Options {
     pub data_dir: PathBuf,
     /// 2つ目のデータのディレクトリ（版B）。`/__mock/switch` が返す。
     pub data_dir_b: Option<PathBuf>,
-    /// 0なら OS が空きポートを選ぶ（URL は [`MockSite::url`]）。
+    /// 0ならOSが空きポートを選ぶ（URLは [`MockSite::url`]）。
     pub port: u16,
     /// `data/fetched/history/` のファイルの取得時刻の接頭辞、または `current`。`None` は `current`。
     pub version: Option<String>,
@@ -176,7 +161,7 @@ impl MockSite {
         })
     }
 
-    /// `http://127.0.0.1:<port>`（`port` が0なら OS が選んだポート）。
+    /// `http://127.0.0.1:<port>`（`port` が0ならOSが選んだポート）。
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -194,7 +179,7 @@ impl MockSite {
             .unwrap_or_else(|_| "current".to_string())
     }
 
-    /// B を読み込んだか（`--data-b`）。
+    /// Bを読み込んだか（`--data-b`）。
     pub fn has_b(&self) -> bool {
         self.state
             .sides
@@ -225,7 +210,7 @@ impl MockSite {
             .unwrap_or(Value::Null)
     }
 
-    /// `GET /__mock/stats` と同じ応答を HTTP の往復無しで返す。
+    /// `GET /__mock/stats` と同じ応答をHTTP通信なしで返す。
     pub fn stats(&self) -> Value {
         server::stats_json(&self.state)
     }

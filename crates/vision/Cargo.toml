@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 cardsim-core = { path = "../core" }
+cardsim-cv = { path = "../cv" }
 cardsim-data = { path = "../data" }
 cardsim-files = { path = "../files" }
 cardsim-kamo = { path = "../kamo" }
@@ -24,7 +25,7 @@ path = "examples/eye.rs"
 test = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Foundation",
     "Foundation_Collections",
     "Globalization",

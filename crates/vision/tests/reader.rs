@@ -54,7 +54,69 @@ fn a_missing_digit_sample_is_a_missing_artifact_not_an_error() {
     std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
 }
 
-/// 形の合わない見本は誤りとして返り、成果物の不足にも数える。
+/// 目印の見本を渡さなければ成果物の不足に数え、誤りにしない。
+#[test]
+fn a_missing_mark_sample_is_a_missing_artifact_not_an_error() {
+    let root = data_root("missing-marks");
+    let dirs = DataDirs::new(&root);
+    let built = ReaderConfig {
+        no_hand: true,
+        no_board: true,
+        no_ncc: true,
+        ..ReaderConfig::default()
+    }
+    .build(&dirs, Box::new(std::io::sink()));
+    let missing = built.reader.missing_artifacts();
+    assert!(missing.contains(&Artifact::Marks), "{missing:?}");
+    assert!(built.error.is_none(), "{:?}", built.error);
+    std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+}
+
+/// 形の合わない目印の見本は成果物の不足に数え、読みを止めない。
+#[test]
+fn broken_mark_samples_are_a_missing_artifact() {
+    let root = data_root("broken-marks");
+    let dirs = DataDirs::new(&root);
+    let built = ReaderConfig {
+        marks: Some(Cow::Borrowed(&b"not a marks file"[..])),
+        no_hand: true,
+        no_board: true,
+        no_ncc: true,
+        ..ReaderConfig::default()
+    }
+    .build(&dirs, Box::new(std::io::sink()));
+    assert!(built.reader.missing_artifacts().contains(&Artifact::Marks));
+    assert!(built.error.is_none(), "{:?}", built.error);
+    std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+}
+
+/// 2×2のフレームは panic せず、空の読みになる。
+#[test]
+fn a_tiny_frame_reads_without_panicking() {
+    let root = data_root("tiny");
+    let dirs = DataDirs::new(&root);
+    let built = ReaderConfig {
+        no_hand: true,
+        no_board: true,
+        no_ncc: true,
+        ..ReaderConfig::default()
+    }
+    .build(&dirs, Box::new(std::io::sink()));
+    let mut reader = built.reader;
+    let frame = Frame {
+        width: 2,
+        height: 2,
+        rgba: vec![10; 16],
+        time_ms: 0,
+    };
+    let reading = reader.read(&frame).expect("the tiny frame reads");
+    assert_eq!(reading.hud, Hud::default());
+    assert_eq!(reading.hand, None);
+    assert_eq!(reading.board, None);
+    std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+}
+
+/// 形の合わない見本は誤りとして返し、成果物の不足にも数える。
 #[test]
 fn broken_digit_samples_are_an_error_and_a_missing_artifact() {
     let root = data_root("broken");

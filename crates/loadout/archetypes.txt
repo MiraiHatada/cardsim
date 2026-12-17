@@ -1,0 +1,27 @@
+# 組み込みのデッキのアーキタイプの一覧。
+# アーキタイプごとに `キー | クラス | 名前 | 属性, 属性 | 説明` の形で1行書く。属性と説明は省略できる。
+# 属性を省いて説明を書くときは属性の欄を空にする。
+# キーは小文字の英数字とハイフン。クラスは公式英語の綴り。
+
+forest-tempo | forest | テンポエルフ
+forest-thestae | forest | ダストデイズエルフ
+forest-hyphae | forest | 異形エルフ
+sword-pirate | sword | 海賊ロイヤル
+sword-clue | sword | 証拠ロイヤル
+sword-rally | sword | 連携ロイヤル
+rune-sephie | rune | セフィーウィッチ
+rune-earth-rite | rune | 秘術ウィッチ | 秘術
+rune-spellboost | rune | スペルウィッチ | スペル
+rune-spell-earth-rite | rune | スペル秘術ウィッチ | スペル, 秘術 | 秘術のカードとスペルブーストのカードの両方を使う。
+rune-hand | rune | 魔手ウィッチ
+dragon-ramp | dragon | ランプドラゴン
+dragon-face | dragon | フェイスドラゴン
+abyss-midrange | abyss | ミッドレンジナイトメア
+abyss-aggro | abyss | アグロナイトメア
+abyss-shakdoh | abyss | シャクドウナイトメア |  | 手札に同じコストのカードを4枚そろえるため、デッキのコストを1つか2つに寄せる。
+haven-rabbit | haven | うさぎビショップ
+haven-kukishiro | haven | クキシロビショップ
+haven-amulet | haven | アミュレットビショップ
+portal-fusion | portal | 融合ネメシス
+portal-artifact | portal | アーティファクトネメシス
+portal-cutthroat | portal | カットスロートネメシス

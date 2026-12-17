@@ -120,7 +120,7 @@ fn a_candidate_keeps_the_public_board_the_sizes_and_the_observer_hand() {
 
 #[test]
 fn a_candidate_keeps_the_sigil_count_of_an_opponent_unit() {
-    // 土の印の数は実機で見える公開の情報 [rule:earth-sigil.enter]。
+    // 土の印の数は実機で見える公開の情報 [rule:sigil.enter]。
     let db = db();
     let mut game = world(&db, &[1], &[2, 3, 4], &[1, 2], &[3, 4, 5, 6], 4);
     end_turn(&mut game, &db);
@@ -1341,7 +1341,7 @@ fn a_candidate_decides_a_hand_choice_from_its_own_hand() {
     }
 }
 
-// スペルの選択に選べるカードが無い試行は、公開のプレイと矛盾するので引き直す [rule:choose.spell-needs-all]。
+// スペルの選択に選べるカードが無い試行は、公開のプレイと矛盾するので引き直す [rule:choose.not-enough]。
 #[test]
 fn a_candidate_can_choose_for_a_played_spell() {
     let db = db();
@@ -2361,7 +2361,7 @@ fn with_only_the_first_added(truth: &Hypothesis) -> Hypothesis {
     }
 }
 
-/// 手札があふれて当て先のカードが燃えたときは、前に加えたカードに変化が付かず、真の仮説が検査を通る [rule:visible.random-option-hidden] [rule:zones.hand-overflow-graveyard]。
+/// 手札があふれて当て先のカードが燃えたときは、前に加えたカードに変化が付かず、真の仮説が検査を通る [rule:visible.random-option-hidden] [rule:zones.hand-limit]。
 #[test]
 fn a_hidden_option_whose_added_card_burned_changes_no_card() {
     let db = db();

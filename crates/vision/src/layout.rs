@@ -1,19 +1,98 @@
-//! HUDの認識領域を、1920×1080の基準座標と軸ごとのアンカーで定義する。
+//! 1080pの基準座標で表した領域を、画面の画素座標へ写す。
 //!
 //! 画面全体に共通の倍率 `s = min(width / 1920, height / 1080)` を使う。
 //! 拡大後に残る余白に対し、各領域を左・上端、中央、右・下端のいずれかへ配置する。
-//! PP表示とターン終了ボタンは右寄せ・縦中央、相手のライフは上寄せ、自分のライフと手札は下寄せとする。
 //!
 //! 基準座標xから画面座標x'への変換は次のとおり。y軸も同じ式を使う。
 //!
 //! ```text
-//! x' = anchor_x + x * s
-//! anchor_x = 0 | (width - 1920 * s) / 2 | (width - 1920 * s)
+//! x' = origin_x[anchor_x] + x * s
+//! origin_x = [0, (width - 1920 * s) / 2, width - 1920 * s]
 //! ```
 //!
 //! 16:9の画面では余白が0となり、どのアンカーでも同じ座標になる。
 
 use image::RgbaImage;
+
+/// 画面の倍率と寄せ先（左・中央・右 × 上・中央・下）ごとの原点。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    origin_x: [f32; 3],
+    origin_y: [f32; 3],
+}
+
+impl Place {
+    /// 窓の大きさから倍率と寄せ先ごとの原点を決める。
+    pub fn new(width: u32, height: u32) -> Self {
+        let s = scale(width, height);
+        let spare_x = width as f32 - REF_W * s;
+        let spare_y = height as f32 - REF_H * s;
+        Self {
+            width,
+            height,
+            scale: s,
+            origin_x: [0.0, spare_x / 2.0, spare_x],
+            origin_y: [0.0, spare_y / 2.0, spare_y],
+        }
+    }
+
+    /// 横の寄せ先の原点。
+    pub fn origin_x(&self, anchor: Anchor) -> f32 {
+        self.origin_x[anchor.index()]
+    }
+
+    /// 縦の寄せ先の原点。
+    pub fn origin_y(&self, anchor: Anchor) -> f32 {
+        self.origin_y[anchor.index()]
+    }
+
+    /// 領域を画素の矩形にし、画面外の部分を切り詰める。
+    /// 幅か高さが0なら `None`。
+    pub fn rect(&self, region: &Region) -> Option<PixelRect> {
+        if self.width == 0 || self.height == 0 || self.scale <= 0.0 {
+            return None;
+        }
+        let ox = self.origin_x(region.anchor_x);
+        let oy = self.origin_y(region.anchor_y);
+        let s = self.scale;
+        let fx = |f: f32| (ox + f * REF_W * s).round();
+        let fy = |f: f32| (oy + f * REF_H * s).round();
+        let x0 = fx(region.x0).max(0.0).min(self.width as f32) as u32;
+        let x1 = fx(region.x1).max(0.0).min(self.width as f32) as u32;
+        let y0 = fy(region.y0).max(0.0).min(self.height as f32) as u32;
+        let y1 = fy(region.y1).max(0.0).min(self.height as f32) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(PixelRect { x0, y0, x1, y1 })
+    }
+}
+
+/// 画素の矩形。右端 `x1` と下端 `y1` は含まない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
+impl PixelRect {
+    pub fn width(self) -> u32 {
+        self.x1 - self.x0
+    }
+
+    pub fn height(self) -> u32 {
+        self.y1 - self.y0
+    }
+
+    pub fn tuple(self) -> (u32, u32, u32, u32) {
+        (self.x0, self.y0, self.width(), self.height())
+    }
+}
 
 /// 1920×1080の基準画面に対する比率で保持する軸平行の矩形。
 /// 右端 `x1` と下端 `y1` は含まない。
@@ -42,19 +121,19 @@ pub enum Anchor {
     End,
 }
 
+impl Anchor {
+    fn index(self) -> usize {
+        match self {
+            Anchor::Start => 0,
+            Anchor::Centre => 1,
+            Anchor::End => 2,
+        }
+    }
+}
+
 /// 画面全体に適用するUIの拡大率。
 pub fn scale(width: u32, height: u32) -> f32 {
     (width as f32 / REF_W).min(height as f32 / REF_H)
-}
-
-/// 基準座標の原点に加えるオフセット。指定したアンカーから求める。
-fn offset(size: f32, reference: f32, s: f32, anchor: Anchor) -> f32 {
-    let spare = size - reference * s;
-    match anchor {
-        Anchor::Start => 0.0,
-        Anchor::Centre => spare / 2.0,
-        Anchor::End => spare,
-    }
 }
 
 impl Region {
@@ -82,18 +161,37 @@ impl Region {
         }
     }
 
-    /// 画面サイズ `width × height` に対応する画素座標 `(x, y, w, h)` を返す。画面外の部分は切り詰める。
-    pub fn pixel_rect(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
-        let s = scale(width, height);
-        let ox = offset(width as f32, REF_W, s, self.anchor_x);
-        let oy = offset(height as f32, REF_H, s, self.anchor_y);
-        let fx = |f: f32| (ox + f * REF_W * s).round().max(0.0) as u32;
-        let fy = |f: f32| (oy + f * REF_H * s).round().max(0.0) as u32;
-        let x0 = fx(self.x0).min(width);
-        let x1 = fx(self.x1).min(width);
-        let y0 = fy(self.y0).min(height);
-        let y1 = fy(self.y1).min(height);
-        (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+    /// 1080pの基準座標での左・上・右・下。
+    pub fn box_1080(&self) -> (f32, f32, f32, f32) {
+        (
+            self.x0 * REF_W,
+            self.y0 * REF_H,
+            self.x1 * REF_W,
+            self.y1 * REF_H,
+        )
+    }
+
+    /// 1080pの基準座標で左右上下へ `dx`・`dy` 画素広げた領域。寄せ先はそのまま。
+    #[must_use]
+    pub fn expanded_1080(&self, dx: f32, dy: f32) -> Self {
+        Self {
+            x0: (self.x0 - dx / REF_W).max(0.0),
+            y0: (self.y0 - dy / REF_H).max(0.0),
+            x1: (self.x1 + dx / REF_W).min(1.0),
+            y1: (self.y1 + dy / REF_H).min(1.0),
+            anchor_x: self.anchor_x,
+            anchor_y: self.anchor_y,
+        }
+    }
+
+    /// `place` の倍率と原点を使って画素の矩形を求める。
+    pub fn rect(&self, place: &Place) -> Option<PixelRect> {
+        place.rect(self)
+    }
+
+    /// 画面サイズ `width × height` に対応する画素の矩形。切り取れなければ `None`。
+    pub fn pixel_rect(&self, width: u32, height: u32) -> Option<PixelRect> {
+        Place::new(width, height).rect(self)
     }
 }
 
@@ -165,10 +263,16 @@ pub const REGIONS: &[(&str, Region)] = &[
     ("my_sep", MY_SEP),
 ];
 
-/// `frame` から `region` を切り出す。
+/// `frame` から `region` を切り出す。切り取れなければ0×0の絵を返す。
 pub fn crop(frame: &RgbaImage, region: &Region) -> RgbaImage {
-    let (x, y, w, h) = region.pixel_rect(frame.width(), frame.height());
-    image::imageops::crop_imm(frame, x, y, w, h).to_image()
+    let place = Place::new(frame.width(), frame.height());
+    match place.rect(region) {
+        Some(rect) => {
+            image::imageops::crop_imm(frame, rect.x0, rect.y0, rect.width(), rect.height())
+                .to_image()
+        }
+        None => RgbaImage::new(0, 0),
+    }
 }
 
 #[cfg(test)]
@@ -178,24 +282,19 @@ mod tests {
     #[test]
     fn a_16_by_9_frame_ignores_the_anchors() {
         for (w, h) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
+            let place = Place::new(w, h);
             for (name, r) in REGIONS {
-                for anchor in [Anchor::Start, Anchor::Centre, Anchor::End] {
-                    let plain = Region {
-                        anchor_x: Anchor::Start,
-                        anchor_y: Anchor::Start,
-                        ..*r
-                    };
-                    let moved = Region {
-                        anchor_x: anchor,
-                        anchor_y: anchor,
-                        ..*r
-                    };
-                    assert_eq!(
-                        plain.pixel_rect(w, h),
-                        moved.pixel_rect(w, h),
-                        "{name} at {w}x{h}"
-                    );
-                }
+                let plain = Region {
+                    anchor_x: Anchor::Start,
+                    anchor_y: Anchor::Start,
+                    ..*r
+                };
+                let moved = Region {
+                    anchor_x: Anchor::Centre,
+                    anchor_y: Anchor::End,
+                    ..*r
+                };
+                assert_eq!(place.rect(&plain), place.rect(&moved), "{name} at {w}x{h}");
             }
         }
     }
@@ -205,26 +304,61 @@ mod tests {
         // 1600x1200：s = min(1600/1920, 1200/1080) = 0.8333。
         // 1920s = 1600、1080s = 900。
         // 右の列は右端からの距離を保ち、中央の帯に置かれる。
-        let (x, y, _, _) = TURN.pixel_rect(1600, 1200);
+        let place = Place::new(1600, 1200);
+        let rect = place.rect(&TURN).expect("the turn button is inside");
         assert_eq!(
-            x,
+            rect.x0,
             (1600.0f32 - (1920.0 - 1630.0) * 5.0 / 6.0).round() as u32
         );
         let centre = (1200.0f32 - 900.0) / 2.0;
-        assert_eq!(y, (centre + 370.0f32 / 1080.0 * 900.0).round() as u32);
+        assert_eq!(rect.y0, (centre + 370.0f32 / 1080.0 * 900.0).round() as u32);
     }
 
     #[test]
     fn the_life_shields_hang_from_the_top_and_the_bottom() {
-        let (_, enemy_y, _, _) = ENEMY_LIFE.pixel_rect(1600, 1200);
-        assert_eq!(enemy_y, (45.0f32 / 1080.0 * 900.0).round() as u32);
-        let (_, my_y, _, my_h) = MY_LIFE.pixel_rect(1600, 1200);
+        let place = Place::new(1600, 1200);
+        let enemy = place.rect(&ENEMY_LIFE).expect("the enemy life is inside");
+        assert_eq!(enemy.y0, (45.0f32 / 1080.0 * 900.0).round() as u32);
+        let my = place.rect(&MY_LIFE).expect("my life is inside");
         assert_eq!(
-            my_y + my_h,
+            my.y1,
             1200 - ((1080 - 845) as f32 * 5.0 / 6.0).round() as u32
         );
         // 16:9の画面では、割合だけで測ったときと同じ箱になる
-        assert_eq!(ENEMY_LIFE.pixel_rect(1920, 1080), (1090, 45, 85, 95));
-        assert_eq!(MY_LIFE.pixel_rect(1920, 1080), (1125, 745, 90, 100));
+        let place = Place::new(1920, 1080);
+        assert_eq!(
+            place.rect(&ENEMY_LIFE).map(PixelRect::tuple),
+            Some((1090, 45, 85, 95))
+        );
+        assert_eq!(
+            place.rect(&MY_LIFE).map(PixelRect::tuple),
+            Some((1125, 745, 90, 100))
+        );
+    }
+
+    #[test]
+    fn a_tiny_frame_has_no_rect_instead_of_panicking() {
+        let place = Place::new(2, 2);
+        for (name, r) in REGIONS {
+            let _ = place.rect(r);
+            assert!(
+                place
+                    .rect(r)
+                    .is_none_or(|rect| rect.width() > 0 && rect.height() > 0),
+                "{name}"
+            );
+        }
+        assert!(place.rect(&TURN).is_none());
+    }
+
+    #[test]
+    fn a_region_outside_the_frame_is_none() {
+        let place = Place::new(10, 10);
+        let outside = Region::anchored(2000, 2000, 2100, 2100, Anchor::Start, Anchor::Start);
+        assert_eq!(place.rect(&outside), None);
+        assert_eq!(
+            Region::from_1080p(10, 10, 10, 20).pixel_rect(1920, 1080),
+            None
+        );
     }
 }

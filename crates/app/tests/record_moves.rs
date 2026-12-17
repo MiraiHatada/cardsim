@@ -142,7 +142,7 @@ fn the_detail_and_the_replay_count_the_same_moves() {
         .save_record(&cards, &mut store, None)
         .expect("the record is saved");
 
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     let summary = library
         .records
         .iter()
@@ -214,7 +214,7 @@ fn the_detail_and_the_replay_do_not_count_the_extra_pp_arm() {
     let id = session
         .save_record(&cards, &mut store, None)
         .expect("the record is saved");
-    let library = RecordLibrary::open(&store);
+    let library = RecordLibrary::open(&store, &cardsim_app::BuiltinArchetypes::default());
     let summary = library
         .records
         .iter()

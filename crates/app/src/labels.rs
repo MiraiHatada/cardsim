@@ -17,7 +17,7 @@ use crate::notice::{DeckRejection, Notice, RecordProblem};
 use crate::timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry};
 use crate::{
     DeckTitle, Environment, FilterPeriod, ImportError, MatchKind, PlayerName, RecordId,
-    RecordOutcome, RecordPlayer, RecordSummary,
+    RecordOutcome, RecordPlayer, RecordSummary, SelfOutcome,
 };
 use cardsim_deckcheck::DeckProblem;
 
@@ -808,6 +808,50 @@ impl Labels {
     /// 詳細の「操作」の見出し。
     pub fn record_agent(self) -> &'static str {
         self.lang.record_agent()
+    }
+
+    /// アーキタイプが「分からない」とされたときの語。
+    pub fn archetype_unknown(self) -> &'static str {
+        self.lang.archetype_unknown()
+    }
+
+    /// アーキタイプがまだ確認されていないときの語。
+    pub fn archetype_unconfirmed(self) -> &'static str {
+        self.lang.archetype_unconfirmed()
+    }
+
+    /// 自分から見た勝敗の語。
+    pub fn self_outcome(self, outcome: SelfOutcome) -> &'static str {
+        match outcome {
+            SelfOutcome::Win => self.lang.record_self_win(),
+            SelfOutcome::Loss => self.lang.record_self_loss(),
+            SelfOutcome::Draw => self.lang.record_self_draw(),
+        }
+    }
+
+    /// 「自分の型」の欄。
+    pub fn record_filter_self_archetype(self) -> &'static str {
+        self.lang.records_filter_self_archetype()
+    }
+
+    /// 「相手の型」の欄。
+    pub fn record_filter_opponent_archetype(self) -> &'static str {
+        self.lang.records_filter_opponent_archetype()
+    }
+
+    /// 「相手の型が未確認」の1行。
+    pub fn record_filter_opponent_unconfirmed(self) -> &'static str {
+        self.lang.records_filter_opponent_unconfirmed()
+    }
+
+    /// 「自分の勝敗」の欄。
+    pub fn record_filter_self_outcome(self) -> &'static str {
+        self.lang.records_filter_self_outcome()
+    }
+
+    /// 「弾」の欄。
+    pub fn record_filter_card_set(self) -> &'static str {
+        self.lang.records_filter_card_set()
     }
 
     /// CPUの種類だけの呼び名。開始画面の選択肢と思考の欄の見出しに出す。

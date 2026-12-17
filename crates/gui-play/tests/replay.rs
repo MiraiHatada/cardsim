@@ -1,3 +1,9 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_fields,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! 開いた記録を読む対戦画面の操作テスト（gpui-kitの `test-support`）。
 //!
 //! 操作対象は `cardsim_gui_play::ids` のIDで指定する。
@@ -10,22 +16,20 @@
     reason = "the GUI tests do not depend on cardsim-data, so CardText::display cannot be named"
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 mod common;
 
+use common::{armed_tail, open_in, open_session as open, open_tabs, reopened};
+
 use cardsim_app::{
-    Cards, DeckFile, GameSetup, Labels, Match, PlayerRecord, Seat, Session, StoredDeck,
-    TimelineEntry, Zone,
+    Cards, DeckFile, GameSetup, Labels, PlayerRecord, Seat, Session, TimelineEntry, Zone,
 };
-use cardsim_core::{Action, Phase, Pick, Rng, ViewEvent};
+use cardsim_core::{Action, Pick, ViewEvent};
 use cardsim_eumenides::GreedyAgent;
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView, ids};
-use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, TestAppContext, test::TestWindowExt as _,
-};
+use cardsim_gui_play::{PlayView, ids};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, test::TestWindowExt as _};
 
 fn player(deck: &DeckFile, agent: &str) -> PlayerRecord {
     cardsim_app::deck_player(deck, agent)
@@ -49,111 +53,14 @@ fn played(cards: &Cards, seed: u64, agents: [&str; 2], limit: usize) -> Session 
     session
 }
 
-/// `session` を記録にして開き直した、読むだけの対局。
-fn reopened(cards: &Cards, session: &Session) -> Session {
-    let record = session.to_record(cards).expect("a record");
-    let mut opened = Session::default();
-    opened
-        .open(cards, &record, "test.kamo")
-        .expect("the record replays");
-    opened
-}
-
 /// greedy 同士の対局を最後まで指した記録。両方の手札を伏せる。
 fn greedy_game(cards: &Cards, seed: u64) -> Session {
     reopened(cards, &played(cards, seed, ["greedy", "greedy"], 400))
 }
 
-/// 後攻がエクストラPPを有効化する直前と直後の対局を返す。相手には有効化が見えない。
-fn armed_tail(cards: &Cards) -> (Session, Session) {
-    for seed in 0..40u64 {
-        let (sword, dragon) = (common::test_sword(), common::test_dragon());
-        let setup = GameSetup::new(
-            seed,
-            [sword.deck_list().expand(), dragon.deck_list().expand()],
-            [player(&sword, "random"), player(&dragon, "random")],
-        );
-        let mut session = Session::start(cards, setup).expect("a new game");
-        let mut rng = Rng::new(seed ^ 0x1234_5678);
-        for _ in 0..4_000 {
-            if can_arm(session.game(), cards) {
-                let without = session.clone();
-                assert!(session.apply(cards, Action::ArmExtraPp));
-                return (without, session);
-            }
-            if session.is_over() {
-                break;
-            }
-            let legal = session.game().legal_actions(cards.db());
-            if legal.is_empty() {
-                break;
-            }
-            let action = legal[rng.below(legal.len())];
-            if !session.apply(cards, action) {
-                break;
-            }
-        }
-    }
-    panic!("no position where the second player may arm the extra PP");
-}
-
 /// 後攻のエクストラPP有効化で履歴が終わる対局。
 fn armed_session(cards: &Cards) -> Session {
     armed_tail(cards).1
-}
-
-fn can_arm(game: &cardsim_core::Game, cards: &Cards) -> bool {
-    matches!(game.phase, Phase::Main(Seat::Second))
-        && game.legal_actions(cards.db()).contains(&Action::ArmExtraPp)
-}
-
-/// 製品と同じ `gpui_kit::open_window` で開いたウィンドウ。
-fn open_in(
-    cx: &mut TestAppContext,
-    cards: Arc<Cards>,
-    session: Session,
-    show_hidden: bool,
-    decks: Vec<StoredDeck>,
-    user_db: PathBuf,
-) -> (AnyWindowHandle, Entity<PlayView>) {
-    let opened = open_tabs(cx, cards, session, show_hidden, decks, user_db);
-    (opened.handle, opened.view)
-}
-
-/// タブの並びも触るテストの開き方。
-fn open_tabs(
-    cx: &mut TestAppContext,
-    cards: Arc<Cards>,
-    session: Session,
-    show_hidden: bool,
-    decks: Vec<StoredDeck>,
-    user_db: PathBuf,
-) -> common::OpenedPlay {
-    let config = PlayConfig {
-        decks: [0, 1],
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
-    };
-    let initial_match = Match::from_session(cards.clone(), session, config.agent, config.seed);
-    let options = PlayOptions {
-        decks,
-        config,
-        initial_match: Some(initial_match),
-        show_hidden,
-        record_title: None,
-        name: None,
-    };
-    common::open_play(cx, cards, options, None, user_db, None)
-}
-
-fn open(
-    cx: &mut TestAppContext,
-    cards: Arc<Cards>,
-    session: Session,
-    show_hidden: bool,
-) -> (AnyWindowHandle, Entity<PlayView>) {
-    let user_db = Path::new(env!("CARGO_TARGET_TMPDIR")).join("opened-record-unused");
-    open_in(cx, cards, session, show_hidden, Vec::new(), user_db)
 }
 
 fn position_text(current: usize, last: usize) -> String {
@@ -354,39 +261,6 @@ fn a_hidden_tail_belongs_to_the_last_visible_step(cx: &mut TestAppContext) {
         assert_eq!(view.read(cx).session().unwrap().current(), last);
     })
     .unwrap();
-}
-
-/// `gui-ctl state` の `steps` は見える行の数。末尾の隠した手で計測値以外の欄は変わらない。
-#[cfg(feature = "control")]
-#[gpui_kit::test]
-fn the_control_state_counts_only_visible_steps(cx: &mut TestAppContext) {
-    use cardsim_gui_frame::control::Controlled as _;
-    let cards = Arc::new(common::test_cards());
-    let (without, with) = armed_tail(&cards);
-    let mut without = reopened(&cards, &without);
-    let mut with = reopened(&cards, &with);
-    without.goto_latest();
-    with.goto_latest();
-    let (handle_without, view_without) = open(cx, cards.clone(), without, false);
-    let (handle_with, view_with) = open(cx, cards, with, false);
-    let mut without = cx.update(|cx| view_without.read(cx).state(cx));
-    let mut with = cx.update(|cx| view_with.read(cx).state(cx));
-    // ウィンドウごとに異なる計測値は比較から除く。
-    without
-        .as_object_mut()
-        .expect("an object")
-        .remove("metrics");
-    with.as_object_mut().expect("an object").remove("metrics");
-    assert_eq!(
-        with, without,
-        "the hidden arm changes no field of the state"
-    );
-    assert_eq!(
-        with["steps"].as_u64(),
-        with["last"].as_u64().map(|last| last + 1),
-        "the step count is the number of visible rows"
-    );
-    let _ = (handle_without, handle_with);
 }
 
 #[gpui_kit::test]

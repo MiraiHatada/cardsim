@@ -11,6 +11,8 @@ mod common;
 const FOLLOWER: u32 = 1;
 const DRAW_ONE: u32 = 2;
 const BUFF_HAND: u32 = 3;
+const HAND_DISCOUNT: u32 = 4;
+const HAND_TO_DECK: u32 = 5;
 
 fn db() -> CardDb {
     let mut db = CardDb::new();
@@ -45,6 +47,33 @@ fn db() -> CardDb {
             abilities: vec![cardsim_core::Ability::new(
                 cardsim_core::Trigger::Spell,
                 cardsim_core::Effect::Buff(cardsim_core::effect::Target::AllyHandCards, 1, 0),
+            )],
+            ..Default::default()
+        },
+        CardDef {
+            id: CardId::new(HAND_DISCOUNT),
+            name: "replay test hand discount".to_string(),
+            kind: CardKind::Follower,
+            cost: 3,
+            atk: 1,
+            life: 1,
+            abilities: vec![cardsim_core::Ability::new(
+                cardsim_core::Trigger::InHandCardPlayed,
+                cardsim_core::Effect::ModifyCostUntilEndOfTurn(
+                    cardsim_core::effect::Target::This,
+                    -1,
+                ),
+            )],
+            ..Default::default()
+        },
+        CardDef {
+            id: CardId::new(HAND_TO_DECK),
+            name: "replay test hand to deck".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![cardsim_core::Ability::new(
+                cardsim_core::Trigger::Spell,
+                cardsim_core::Effect::HandAllToDeck,
             )],
             ..Default::default()
         },
@@ -123,6 +152,39 @@ fn a_mutation_that_cannot_change_a_chosen_card_still_replays() {
     check(&db, &game);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = cardsim_belief::check(&db, &knowledge, &truth);
+    assert!(report.passed(), "{report:?}");
+}
+
+/// 能力を持つ手札のカードが処理待ちの間にデッキへ戻っても、再生したデッキのコストは実際の解決結果と一致する [rule:in-hand.must-be-in-hand]。
+#[test]
+fn a_hand_ability_replays_onto_a_card_returned_to_the_deck() {
+    let db = db();
+    let mut game = common::world(
+        &db,
+        &[HAND_DISCOUNT, HAND_TO_DECK],
+        &[FOLLOWER; 10],
+        &[],
+        &[FOLLOWER; 10],
+        1,
+    );
+    game.set_trace_verification(true);
+    common::play(&mut game, &db, Seat::First, HAND_TO_DECK);
+
+    let me = game.player(Seat::First);
+    let card = me
+        .deck
+        .iter()
+        .find(|h| h.card == CardId::new(HAND_DISCOUNT))
+        .expect("the discounted card returned to the deck");
+    assert_eq!(
+        cardsim_core::state::deck_card_cost(card, db.get(card.card)),
+        2,
+        "the hand ability lowers the deck card's cost"
+    );
+    check(&db, &game);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::Second).expect("sealed");
     let report = cardsim_belief::check(&db, &knowledge, &truth);
     assert!(report.passed(), "{report:?}");
 }

@@ -8,32 +8,6 @@ use cardsim_core::{CardId, Rarity};
 
 use crate::line::{Field, Item, LineError, Parsed, Scalar, Writer};
 
-/// 画面の種類。目が分けるのは対戦中の画面と、それ以外（待機）だけ。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scene {
-    /// 対戦中の画面。
-    Battle,
-    /// 対戦中とみなせない画面。
-    Idle,
-}
-
-impl Scene {
-    pub fn name(self) -> &'static str {
-        match self {
-            Scene::Battle => "battle",
-            Scene::Idle => "idle",
-        }
-    }
-
-    fn parse(word: &str) -> Option<Self> {
-        match word {
-            "battle" => Some(Scene::Battle),
-            "idle" => Some(Scene::Idle),
-            _ => None,
-        }
-    }
-}
-
 /// 盤面の自分側と相手側。手番の側にも使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -49,7 +23,7 @@ impl Side {
         }
     }
 
-    fn parse(word: &str) -> Option<Self> {
+    pub(crate) fn parse(word: &str) -> Option<Self> {
         match word {
             "me" => Some(Side::Me),
             "enemy" => Some(Side::Enemy),
@@ -202,7 +176,6 @@ pub struct Hud {
 /// 1回の読み。目が見たものを、意味づけの手前で持つ。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
-    pub scene: Scene,
     pub hud: Hud,
     /// 手札を読んだときだけ `Some`。空の手札と、読んでいない手札を区別する。
     pub hand: Option<Hand>,
@@ -305,7 +278,6 @@ pub struct TurnButton {
 
 /// 読みを1行に書く。`writer` は封筒と種別を書いた後のもの。
 pub(crate) fn write(writer: &mut Writer, reading: &Reading) {
-    writer.word("scene", reading.scene.name());
     write_hud(writer, &reading.hud);
     if let Some(hand) = &reading.hand {
         writer.number("hand.count", hand.cards.len());
@@ -332,15 +304,11 @@ pub(crate) fn write(writer: &mut Writer, reading: &Reading) {
 
 /// 行の欄から読みを組み立てる。知らない欄は読み飛ばす。
 pub(crate) fn read(parsed: &Parsed<'_>) -> Result<Reading, LineError> {
-    let scene = required(parsed, "scene", |field| {
-        enum_word(field, Scene::parse, "scene")
-    })?;
     let hud = read_hud(parsed)?;
     let hand = read_hand(parsed)?;
     let board = read_board(parsed)?;
     let turn_button = read_turn_button(parsed)?;
     Ok(Reading {
-        scene,
         hud,
         hand,
         board,

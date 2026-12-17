@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cardsim_nerve::{Artifact, Event, Status};
+use cardsim_nerve::{Artifact, Event, Scene, SceneState, Status};
 use cardsim_vision::serve::{
-    Capture, CaptureError, Captured, Clock, Frame, Reader, ServeConfig, SessionSource, serve,
+    Capture, CaptureError, Captured, Clock, EyeStage, Frame, Reader, ServeConfig, SessionSource,
+    Stage, StageObservation, serve,
 };
 
 use common::*;
@@ -133,7 +134,7 @@ impl Capture for RecoveringCapture {
 #[test]
 fn the_default_intervals_and_the_session_capacity_are_the_promised_values() {
     let config = ServeConfig::default();
-    assert_eq!(config.interval_ms, 1_000);
+    assert_eq!(config.interval_ms, 250);
     assert_eq!(config.heartbeat_ms, 1_000);
     assert_eq!(config.session_capacity, 10 * 1024 * 1024 * 1024);
 }
@@ -184,14 +185,17 @@ fn quit_and_the_end_of_the_input_write_the_waiting_reading() {
         let log_sink = Sink::new(log.clone(), None);
         let reader_signals = signals.clone();
         let served = std::thread::spawn(move || {
+            let config = base_config();
+            let stage = test_stage(&config);
             serve(
                 Box::new(BufReader::new(input)),
                 Box::new(output_sink),
                 Box::new(log_sink),
                 Box::new(capture),
+                stage,
                 reader_factory(reader_signals),
                 clock,
-                base_config(),
+                config,
             );
         });
         tx.send(b"0 0 start\n".to_vec()).expect("the start command");
@@ -261,14 +265,17 @@ fn a_closed_output_does_not_start_a_waiting_reading() {
     let reader_signals = signals.clone();
     let reader_gate_for = reader_gate.clone();
     let served = std::thread::spawn(move || {
+        let config = base_config();
+        let stage = test_stage(&config);
         serve(
             Box::new(BufReader::new(input)),
             Box::new(output_sink),
             Box::new(log_sink),
             Box::new(capture),
+            stage,
             gated_reader_factory(reader_signals, reader_gate_for),
             clock,
-            base_config(),
+            config,
         );
     });
     tx.send(b"0 0 start\n".to_vec()).expect("the start command");
@@ -657,14 +664,17 @@ fn a_closed_output_ends_serve_with_the_input_open() {
     let log_sink = Sink::new(log.clone(), None);
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let served = std::thread::spawn(move || {
+        let config = base_config();
+        let stage = test_stage(&config);
         serve(
             Box::new(BufReader::new(input)),
             Box::new(output_sink),
             Box::new(log_sink),
             Box::new(capture),
+            stage,
             reader_factory(signals),
             clock,
-            base_config(),
+            config,
         );
         let _ = done_tx.send(());
     });
@@ -699,14 +709,17 @@ fn only_the_latest_reading_is_written() {
     let reader_signals = signals.clone();
     let clock_for_serve = clock.clone();
     let served = std::thread::spawn(move || {
+        let config = base_config();
+        let stage = test_stage(&config);
         serve(
             Box::new(BufReader::new(input)),
             Box::new(output_sink),
             Box::new(log_sink),
             Box::new(capture),
+            stage,
             reader_factory(reader_signals),
             clock_for_serve,
-            base_config(),
+            config,
         );
     });
     tx.send(b"0 0 start\n".to_vec()).expect("the start command");
@@ -1274,7 +1287,7 @@ fn set_interval_and_select_window_reach_the_capture_unchanged() {
             ..base_config()
         },
     );
-    tx.send(b"0 0 set_interval ms=250\n".to_vec())
+    tx.send(b"0 0 set_interval ms=400\n".to_vec())
         .expect("the set_interval command");
     tx.send(b"0 0 select_window title=\"Game window\"\n".to_vec())
         .expect("the select_window command");
@@ -1291,7 +1304,7 @@ fn set_interval_and_select_window_reach_the_capture_unchanged() {
     served.join().expect("serve returns without a panic");
     assert_eq!(
         *intervals.lock().expect("the interval lock"),
-        [1_000, 250],
+        [250, 400],
         "the default interval and the command reach the capture"
     );
     assert_eq!(
@@ -1423,6 +1436,336 @@ fn a_capture_error_is_reported_once_and_the_next_capture_tries_again() {
         !readings(&lines).is_empty(),
         "the capture tries again after the error: {lines:?}"
     );
+}
+
+/// テストで指定した順に判定結果を返す。
+struct ScriptedStage {
+    steps: std::vec::IntoIter<StageObservation>,
+}
+
+impl ScriptedStage {
+    fn new(steps: Vec<StageObservation>) -> Self {
+        Self {
+            steps: steps.into_iter(),
+        }
+    }
+}
+
+impl Stage for ScriptedStage {
+    fn observe(&mut self, _frame: &Frame) -> StageObservation {
+        self.steps.next().expect("a planned observation")
+    }
+}
+
+fn observation(scene: Scene, settled: bool) -> StageObservation {
+    StageObservation {
+        scene: SceneState {
+            scene,
+            ..SceneState::default()
+        },
+        settled,
+        gap: false,
+    }
+}
+
+/// 読み手が詰まっていても、場面の行はフレームの時刻付きですべて出る。
+#[test]
+fn a_scene_line_is_not_dropped_while_the_reader_is_stopped() {
+    let (tx, input) = pipe();
+    let output = Buffer::new();
+    let log = Buffer::new();
+    let signals = Signals::new();
+    let clock = ManualClock::new();
+    let reader_gate = gate();
+    let (capture, steps) = ScriptedCapture::new(false, signals.clone());
+    let reader_signals = signals.clone();
+    let reader_gate_for_reader = reader_gate.clone();
+    let stage = ScriptedStage::new(vec![
+        observation(Scene::Battle, true),
+        observation(Scene::Mulligan, false),
+        observation(Scene::Result, false),
+        observation(Scene::Battle, false),
+    ]);
+    let output_for_serve = output.clone();
+    let log_for_serve = log.clone();
+    let served = std::thread::spawn(move || {
+        let config = base_config();
+        serve(
+            Box::new(BufReader::new(input)),
+            Box::new(Sink::new(output_for_serve, None)),
+            Box::new(Sink::new(log_for_serve, None)),
+            Box::new(capture),
+            Box::new(stage),
+            gated_reader_factory(reader_signals, reader_gate_for_reader),
+            clock,
+            config,
+        );
+    });
+    tx.send(b"0 0 start\n".to_vec()).expect("the start command");
+    for (value, time_ms) in [(10u8, 0u64), (40, 100), (70, 200), (100, 300)] {
+        steps
+            .send(CaptureStep::Frame(frame(value, time_ms)))
+            .expect("the frame step");
+    }
+    assert!(
+        output.wait_lines(GUARD, |lines| scene_lines(lines).len() == 4),
+        "the scene lines are written while the reader is blocked: {:?}",
+        output.lines()
+    );
+    assert!(
+        signals.wait_for(GUARD, |seen| seen.contains(&Signal::ReadStarted(0))),
+        "the reader starts the first frame"
+    );
+    let lines = output.lines();
+    let scenes = scene_lines(&lines);
+    let got: Vec<(u64, Scene)> = scenes
+        .iter()
+        .map(|line| match &line.event {
+            Event::Scene(state) => (line.envelope.time_ms, state.scene),
+            other => panic!("not a scene line: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (0, Scene::Battle),
+            (100, Scene::Mulligan),
+            (200, Scene::Result),
+            (300, Scene::Battle),
+        ]
+    );
+    assert_eq!(
+        signals_seen(&signals, |signal| matches!(signal, Signal::ReadStarted(_))),
+        1,
+        "the non-battle and unsettled frames are not read"
+    );
+    open_gate(&reader_gate);
+    tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
+    drop(steps);
+    drop(tx);
+    served.join().expect("serve returns without a panic");
+}
+
+/// 指定した判定の順に100ミリ秒ごとのフレームを流し、読み手が読んだフレームの時刻を返す。
+fn read_times(steps: Vec<StageObservation>) -> Vec<u64> {
+    let (tx, input) = pipe();
+    let signals = Signals::new();
+    let (capture, frames) = ScriptedCapture::new(true, signals.clone());
+    let count = steps.len() as u64;
+    let stage = ScriptedStage::new(steps);
+    // 読みを待たせないよう、ゲートは初めから開けておく。
+    let open = gate();
+    open_gate(&open);
+    let reader = gated_reader_factory(signals.clone(), open);
+    let served = std::thread::spawn(move || {
+        serve(
+            Box::new(BufReader::new(input)),
+            Box::new(Sink::new(Buffer::new(), None)),
+            Box::new(Sink::new(Buffer::new(), None)),
+            Box::new(capture),
+            Box::new(stage),
+            reader,
+            ManualClock::new(),
+            base_config(),
+        );
+    });
+    tx.send(b"0 0 start\n".to_vec()).expect("the start command");
+    for index in 0..count {
+        frames
+            .send(CaptureStep::Frame(frame(10, index * 100)))
+            .expect("the frame step");
+    }
+    // 1枚ずつ流す元では、次の1枚を待つ時に前の読みは終わっている。
+    assert!(
+        signals.wait_for(GUARD, |seen| {
+            seen.iter()
+                .filter(|signal| matches!(signal, Signal::CaptureIdle))
+                .count() as u64
+                > count
+        }),
+        "every frame is handled"
+    );
+    tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
+    drop(frames);
+    drop(tx);
+    served.join().expect("serve returns without a panic");
+    signals
+        .seen_snapshot()
+        .iter()
+        .filter_map(|signal| match signal {
+            Signal::ReadStarted(time) => Some(*time),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 対戦中でも、落ち着いていないフレームと間隔で残すだけのフレームは読まない。
+#[test]
+fn only_battle_frames_with_a_settled_element_are_read() {
+    let gap = StageObservation {
+        gap: true,
+        ..observation(Scene::Battle, false)
+    };
+    assert_eq!(
+        read_times(vec![
+            observation(Scene::Battle, false),
+            gap,
+            observation(Scene::Battle, true),
+            observation(Scene::Battle, false),
+        ]),
+        [200]
+    );
+}
+
+/// 対戦が見えない間に落ち着いた変化は、対戦が見えた最初のフレームで1回だけ読む。
+#[test]
+fn a_change_settled_out_of_sight_is_read_once_when_the_battle_returns() {
+    assert_eq!(
+        read_times(vec![
+            observation(Scene::Unseen, true),
+            observation(Scene::Mulligan, true),
+            observation(Scene::Battle, false),
+            observation(Scene::Battle, false),
+            observation(Scene::Unseen, false),
+            observation(Scene::Battle, false),
+        ]),
+        [200]
+    );
+}
+
+/// `changes` の保存は、落ち着いたフレームに加えて、場面の行を出したフレームも残す。
+#[test]
+fn the_changes_session_keeps_the_frames_that_emit_a_scene_line() {
+    let sessions = temporary_dir("scene-changes");
+    let (tx, input) = pipe();
+    let output = Buffer::new();
+    let log = Buffer::new();
+    let signals = Signals::new();
+    let clock = ManualClock::new();
+    let (capture, steps) = ScriptedCapture::new(true, signals.clone());
+    let stage = ScriptedStage::new(vec![
+        observation(Scene::Battle, false),
+        observation(Scene::Mulligan, false),
+        observation(Scene::Mulligan, false),
+        observation(Scene::Result, false),
+    ]);
+    let reader_signals = signals.clone();
+    let sessions_for_serve = sessions.clone();
+    let served = std::thread::spawn(move || {
+        let config = ServeConfig {
+            sessions_dir: Some(sessions_for_serve),
+            max_gap_ms: 0,
+            ..base_config()
+        };
+        serve(
+            Box::new(BufReader::new(input)),
+            Box::new(Sink::new(output.clone(), None)),
+            Box::new(Sink::new(log.clone(), None)),
+            Box::new(capture),
+            Box::new(stage),
+            reader_factory(reader_signals),
+            clock,
+            config,
+        );
+    });
+    tx.send(b"0 0 start_session mode=changes\n".to_vec())
+        .expect("the start_session command");
+    tx.send(b"0 0 start\n".to_vec()).expect("the start command");
+    for (value, time_ms) in [(10u8, 0u64), (40, 100), (70, 200), (100, 300)] {
+        steps
+            .send(CaptureStep::Frame(frame(value, time_ms)))
+            .expect("the frame step");
+        assert!(
+            wait_until(GUARD, || {
+                signals_seen(&signals, |signal| match signal {
+                    Signal::Captured(time) => *time == time_ms,
+                    _ => false,
+                }) == 1
+            }),
+            "the frame at {time_ms} is captured"
+        );
+    }
+    steps.send(CaptureStep::End).expect("the end step");
+    drop(steps);
+    assert!(
+        signals.wait_for(GUARD, |seen| {
+            seen.iter()
+                .any(|signal| matches!(signal, Signal::SourceEnded))
+        }),
+        "the source ends"
+    );
+    tx.send(b"0 0 stop_session\n".to_vec())
+        .expect("the stop_session command");
+    tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
+    drop(tx);
+    served.join().expect("serve returns without a panic");
+    let (dir, pngs, index) = session_files(&sessions);
+    assert_eq!(pngs, 3, "the scene frames are saved: {dir:?}");
+    assert_eq!(index, 3, "the index rows");
+    let text = std::fs::read_to_string(dir.join("index.jsonl")).expect("the index");
+    let rows: Vec<&str> = text.lines().collect();
+    let reasons: Vec<&str> = rows.iter().map(|line| index_text(line, "reason")).collect();
+    assert_eq!(reasons, ["scene", "scene", "scene"], "{text}");
+    let times: Vec<&str> = rows
+        .iter()
+        .map(|line| index_text(line, "frame_ms"))
+        .collect();
+    assert_eq!(times, ["0", "100", "300"], "{text}");
+    std::fs::remove_dir_all(&sessions).expect("the temporary directory is removed");
+}
+
+/// `EyeStage` に2×2のフレームを渡してもパニックせず、場面は `unseen` になる。
+#[test]
+fn a_tiny_frame_is_unseen_without_panicking() {
+    let (tx, input) = pipe();
+    let output = Buffer::new();
+    let log = Buffer::new();
+    let signals = Signals::new();
+    let clock = ManualClock::new();
+    let (capture, steps) = ScriptedCapture::new(true, signals.clone());
+    let output_for_serve = output.clone();
+    let log_for_serve = log.clone();
+    let served = std::thread::spawn(move || {
+        let config = base_config();
+        serve(
+            Box::new(BufReader::new(input)),
+            Box::new(Sink::new(output_for_serve, None)),
+            Box::new(Sink::new(log_for_serve, None)),
+            Box::new(capture),
+            Box::new(EyeStage::new(None, 1, 0)),
+            reader_factory(signals),
+            clock,
+            config,
+        );
+    });
+    tx.send(b"0 0 start\n".to_vec()).expect("the start command");
+    steps
+        .send(CaptureStep::Frame(frame(10, 0)))
+        .expect("the tiny frame");
+    assert!(
+        output.wait_lines(GUARD, |lines| !scene_lines(lines).is_empty()),
+        "the tiny frame gives a scene line: {:?}",
+        output.lines()
+    );
+    let lines = output.lines();
+    let scene = scene_lines(&lines).first().map(|line| match &line.event {
+        Event::Scene(state) => state.scene,
+        other => panic!("not a scene line: {other:?}"),
+    });
+    assert_eq!(scene, Some(Scene::Unseen));
+    assert!(readings(&lines).is_empty());
+    tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
+    drop(steps);
+    drop(tx);
+    served.join().expect("serve returns without a panic");
+}
+
+/// `serve` の出力から、場面の行だけを取り出す。
+fn scene_lines(lines: &[cardsim_nerve::EyeLine]) -> Vec<&cardsim_nerve::EyeLine> {
+    lines
+        .iter()
+        .filter(|line| matches!(line.event, Event::Scene(_)))
+        .collect()
 }
 
 fn temporary_dir(name: &str) -> PathBuf {

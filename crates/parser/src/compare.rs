@@ -36,6 +36,9 @@ pub(crate) fn normalize_effect(effect: Effect) -> Effect {
         Effect::RepeatX(v, inner) => Effect::RepeatX(v, Box::new(normalize_effect(*inner))),
         Effect::Modes(steps) => Effect::Modes(steps.into_iter().map(normalize_effect).collect()),
         Effect::InTurn(steps) => Effect::InTurn(steps.into_iter().map(normalize_effect).collect()),
+        Effect::NextUnusedOption(steps) => {
+            Effect::NextUnusedOption(steps.into_iter().map(normalize_effect).collect())
+        }
         // 選択肢の結果の見え方は効果文から読めず、カードごとに実機で決まる [rule:visible.random-option] [rule:visible.random-option-hidden]。
         // 照合では `Both` と `Owner` を同じに扱う。
         Effect::RandomOptions(_, n, steps) => Effect::RandomOptions(
@@ -509,6 +512,7 @@ fn effect_uses_faith(effect: &Effect) -> bool {
         Effect::Seq(steps)
         | Effect::Modes(steps)
         | Effect::InTurn(steps)
+        | Effect::NextUnusedOption(steps)
         | Effect::RandomOptions(_, _, steps)
         | Effect::RandomUnusedOption(steps) => steps.iter().any(effect_uses_faith),
         Effect::If(_, inner)

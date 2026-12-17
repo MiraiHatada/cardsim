@@ -80,7 +80,11 @@ impl Link {
             }
             // 読みが届いた＝読み手が動いている。フレームの時刻は次の印で見る。
             Event::Reading(_) => self.stall_from = at,
-            Event::Status(_) | Event::Handshake(_) | Event::Error(_) | Event::Unknown { .. } => {}
+            Event::Scene(_)
+            | Event::Status(_)
+            | Event::Handshake(_)
+            | Event::Error(_)
+            | Event::Unknown { .. } => {}
         }
         missing
     }

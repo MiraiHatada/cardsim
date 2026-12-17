@@ -2,9 +2,9 @@
 //!
 //! 効果の処理のルール：
 //! - 体力が0になったフォロワーは、その効果の段のすぐ後に破壊される [rule:resolve.die-at-once]。
-//! - 能力の途中で働いた能力（ラストワードなど）は処理待ちに入り、その後に解決する [rule:resolve.queue]。
+//! - 能力の途中で働いた能力（ラストワードなど）は処理待ちに入り、その後に解決する [rule:resolve.queue-order]。
 //!   場を離れたカードの処理待ちの能力は何もしない [rule:resolve.left-field]。
-//! - 同時の死は、ターンプレイヤーの側から先に、古い順に処理する [rule:lastword.both-sides]。
+//! - 同時の死は、ターンプレイヤーの側から先に、古い順に処理する [rule:lastword.destroyed-order]。
 //!
 //! モジュールの役割。
 //! - `eval` は条件と値（`Cond`、`Value`）を扱う。
@@ -48,6 +48,8 @@ mod stats;
 mod targets;
 mod triggers;
 mod zones;
+
+pub(crate) use triggers::PlayFacts;
 
 mod effects {
     pub(in crate::resolve) mod cards;
@@ -99,9 +101,6 @@ pub(crate) struct Ctx {
     pub this_cost: Option<u8>,
     /// 能力を解決しているカード（`Effect::GrantText`）。
     pub source_card: Option<CardId>,
-    /// クレストの「自分のターン開始時」を積んだときの `Crest::options_used`。
-    /// その段でクレストを失っても、働いていない選択肢を選べる [rule:crest.countdown-last-turn]。
-    pub source_options_used: Option<u8>,
     /// 解決中のカードをプレイした時点、場に出る前の【連携】の数（`Cond::RallyAtLeast`。 [rule:rally.not-self]）。
     pub rally: Option<u16>,
     /// 今解決している融合の素材の手札でのコストの合計（`Value::FusedCost`）。
@@ -129,7 +128,7 @@ pub(crate) struct Ctx {
     pub destroyed: usize,
     /// `Effect::BanishDeck` が消滅させた枚数（`Value::DeckBanishedCount`）。
     pub deck_banished: usize,
-    /// `Effect::ActivateOwnFanfare` がこの能力の中で働いた回数 [rule:fanfare.activate-again]。
+    /// `Effect::ActivateOwnFanfare` がこの能力の中で働いた回数 [rule:enter.activate-again]。
     pub fanfare_activated: u8,
     /// 同じ働かせ方の中で、この能力より前の能力が選んだカード（枠の順、選ぶ段階が終わったときの姿）。後の能力の「それ」が指す。
     /// (card:10334110) の【超進化時】は【進化時】が選んだカードを指すが、そのとき【進化時】はもうそのカードを消滅させている。
@@ -242,6 +241,7 @@ impl Game {
             | Effect::Modes(..)
             | Effect::OncePerTurn(..)
             | Effect::InTurn(..)
+            | Effect::NextUnusedOption(..)
             | Effect::Remember(..)
             | Effect::RandomOptions(..)
             | Effect::ActivateOwnFanfare

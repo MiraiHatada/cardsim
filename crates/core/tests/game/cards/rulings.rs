@@ -96,10 +96,10 @@ pub(crate) const CREST_OPP_END_DRAW: u32 = 453;
 /// フォロワー1/1。相手のターンの終わりに、敵リーダーの体力をX減らす。Xは持ち主の手札の枚数。
 pub(crate) const OPP_END_PING_BY_HAND: u32 = 454;
 
-/// フォロワー1/1。破壊されたとき、敵リーダーの体力を1減らす [rule:lastword.both-sides]。
+/// フォロワー1/1。破壊されたとき、敵リーダーの体力を1減らす [rule:lastword.destroyed-order]。
 pub(crate) const LW_PING_ENEMY: u32 = 455;
 
-/// フォロワー1/1。破壊されたとき、持ち主のリーダーの体力を1戻す [rule:lastword.both-sides]。
+/// フォロワー1/1。破壊されたとき、持ち主のリーダーの体力を1戻す [rule:lastword.destroyed-order]。
 pub(crate) const LW_HEAL_OWN: u32 = 456;
 
 /// スペル。持ち主のリーダーの体力を2戻してから1減らす。

@@ -6,7 +6,10 @@ use super::*;
 use crate::common;
 use cardsim_core::Evolution;
 
-// 土の印のアミュレットが場に出ると印が1になり、他の土の印・アミュレットを消滅させて印を合算する 《用語集:土の印》 [rule:earth-sigil.enter]。
+/// (card:90031210)。
+const EARTH_SHARD: u32 = 90031210;
+
+// 土の印のアミュレットが場に出ると印が1になり、他の土の印・アミュレットを消滅させて印を合算する 《用語集:土の印》 [rule:sigil.enter]。
 // 消滅は破壊ではない。
 // 墓場に置かない [rule:earth-sigil.banish]。
 #[test]
@@ -41,7 +44,38 @@ fn a_second_sigil_amulet_merges_into_one() {
     assert!(me.destroyed_amulets.is_empty(), "not a destroy");
 }
 
-// 1枚目の(card:10031210) をアクトした後に2枚目をプレイしても、残った新しい釜はアクトできる 《カードQ&A:10031210》 [rule:earth-sigil.enter]。
+// 実機：土の印1の(card:90031210) が場にある状態で(card:10031210) をプレイする。
+// 釜の【ファンファーレ】で1枚引いた後、魔片が消滅し、釜の土の印が1増える [rule:sigil.enter]。
+#[test]
+fn playing_a_second_sigil_amulet_draws_before_the_merge() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::new(vec![CAULDRON], 10));
+    let mut shard = earth_sigil_amulet(9001, 1);
+    shard.card = CardId::new(EARTH_SHARD);
+    common::player_mut(&mut g, Seat::First).board = vec![shard];
+    let moments = g
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the second cauldron is played");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("played First {CAULDRON}"),
+            format!("entered First {CAULDRON}"),
+            format!("drawn First {QUICKBLADER}"),
+            format!("banished First {EARTH_SHARD}"),
+            format!("sigils changed {CAULDRON}"),
+        ],
+        "the fanfare draws, then the old amulet is banished and the sigils become two"
+    );
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(CAULDRON));
+    assert_eq!(me.board[0].sigils, 2);
+    assert_eq!(me.banished, vec![CardId::new(EARTH_SHARD)]);
+    assert_eq!(hand_ids(&g, Seat::First), vec![QUICKBLADER]);
+}
+
+// 1枚目の(card:10031210) をアクトした後に2枚目をプレイしても、残った新しい釜はアクトできる 《カードQ&A:10031210》 [rule:sigil.enter]。
 #[test]
 fn the_merged_amulet_can_engage_again() {
     let db = common::card_db();
@@ -101,7 +135,7 @@ fn adding_sigils_with_one_does_not_put_out_the_shard() {
 }
 
 // 場が埋まっていて印が無いときは(card:90031210) を出せず不発。
-// 一度現れて消滅するだけ [rule:earth-sigil.add-full-board] [rule:zones.board-overflow-created]。
+// 一度現れて消滅するだけ [rule:zones.board-overflow-created]。
 #[test]
 fn a_full_board_leaves_the_sigils_at_zero() {
     let db = common::card_db();
@@ -449,7 +483,7 @@ fn adding_sigils_works_with_a_full_board_when_one_exists() {
 
 // 《文面:10133110》
 // 【ファンファーレ】は土の印の数だけダメージを与える（`Value::AllySigils(SigilKind::EarthSigil)`）。
-// 証拠は数えない [rule:evidence.enter]。
+// 証拠は数えない [rule:sigil.enter]。
 #[test]
 fn x_reads_the_number_of_sigils() {
     let db = common::card_db();

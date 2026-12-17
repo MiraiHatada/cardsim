@@ -2,11 +2,11 @@
 
 use alloc::vec::Vec;
 
+use super::zones::PlayEntry;
 use super::{
-    Activation, CardDb, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, FAITH_SOURCE,
-    FaithGain, Game, GroupRef, HandOrigin, InstanceId, Keywords, Pending, Phase, Pick, Player,
-    Queued, ReferentGroups, ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger,
-    ViewEvent, activates,
+    Activation, CardDb, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, Game, GroupRef,
+    InstanceId, Keywords, Pending, Phase, Pick, PlayFacts, Player, ReferentGroups, ReserveCard,
+    ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, ViewEvent, activates,
 };
 
 use crate::trace::{LeaveTo, Picker, SeatSet, Selector};
@@ -654,7 +654,7 @@ impl Game {
                 self.phase = Phase::Choosing(seat);
                 return;
             }
-            // 対象が足りない：選べるだけ選び、残りは不発 [rule:choose.fanfare-partial]。
+            // 対象が足りない：選べるだけ選び、残りは不発 [rule:choose.not-enough]。
             self.trace_empty_choice(seat, idx);
             let p = self.pending.as_mut().unwrap();
             let s = &mut p.slots[idx];
@@ -700,7 +700,7 @@ impl Game {
         // コストが変化したフォロワーのプレイ時（(card:10332210)）も対象。
         // どちらもプレイ・融合した時点のクレストと場のカードを参照する。
         // プレイしたカードが場に出る前の一覧なので、カード自身は含まれない。
-        // 解決はプレイ・融合したカードの能力の後。
+        // プレイ・融合したカードの能力は段を積んでから実行する。段の解決はその能力の後。
         let (loot_action, cost_changed_follower) = match &activation {
             Activation::Play {
                 card, played_as, ..
@@ -728,12 +728,7 @@ impl Game {
             }
             Activation::Evolve { .. } | Activation::Engage { .. } => (false, false),
         };
-        // どちらのトリガーも働かないカードが多いので、一覧は要るときだけ作る。
-        let play_watchers = if loot_action || cost_changed_follower {
-            self.watchers(seat)
-        } else {
-            Vec::new()
-        };
+        let modes_played = slots.iter().any(|s| !s.modes.is_empty());
         let mut this_cost = None;
         let mut rally = None;
         let mut gauge = None;
@@ -745,6 +740,17 @@ impl Game {
         let mut this_spellboosts = 0;
         // プレイしたスペルが墓場に残すカード（【アクセラレート】ではプレイした形ではなくカード自身）。
         let mut cemetery_card = None;
+        // プレイした時点の手札（プレイしたカードを除く）。
+        let mut played_hand: Option<Vec<(InstanceId, CardId)>> = match &activation {
+            Activation::Play { .. } => Some(
+                self.player(seat)
+                    .hand
+                    .iter()
+                    .map(|h| (h.id, h.card))
+                    .collect(),
+            ),
+            Activation::Fuse { .. } | Activation::Evolve { .. } | Activation::Engage { .. } => None,
+        };
         let (card, source, enhance, super_evolving, trigger) = match activation {
             Activation::Fuse { card: target } => {
                 // 素材は墓場に行かずに手札を離れる [rule:fusion.definition]。消滅として数える。
@@ -828,7 +834,20 @@ impl Game {
                     CardKind::Spell => (cid, None, enhance, false, Trigger::Spell),
                     CardKind::Follower | CardKind::Amulet => {
                         // 手札から場へ出るので、新しいIDのユニットになる。
-                        let id = self.enter_board_played(db, seat, card);
+                        let id = self.enter_board_played(
+                            db,
+                            seat,
+                            card,
+                            PlayEntry {
+                                hand: played_hand
+                                    .take()
+                                    .expect("a played card has a hand snapshot"),
+                                modes_played,
+                                enhanced: enhance > 0,
+                                loot: loot_action,
+                                cost_changed_follower,
+                            },
+                        );
                         (cid, Some(id), enhance, false, Trigger::Fanfare)
                     }
                     CardKind::Crest => unreachable!("crests are never played"),
@@ -854,92 +873,35 @@ impl Game {
             }
         };
 
-        // 自分がスペルをプレイしたとき・【エンハンス】でカードをプレイしたとき：カードをプレイした時点で持っていたクレスト（持った順）。
-        // カード自身の能力の後に処理待ちに積む [rule:play.spell-played] [rule:play.enhance-played]。
-        let crest_watchers: Vec<(InstanceId, CardId)> = if trigger == Trigger::Spell || enhance > 0
-        {
-            self.player(seat)
-                .leader_area
-                .crests
-                .iter()
-                .map(|c| (c.id, c.card))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // 自分が【エンハンス】でカードをプレイしたとき：カードをプレイした時点で信仰が得ていた能力。
-        // クレストと場のカードより先に処理待ちに積む [rule:faith.enhanced-play-before-crest]。
-        let faith_watchers: Vec<(CardId, u8)> =
-            if enhance > 0 && matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
-                self.player(seat)
-                    .leader_area
-                    .faiths
-                    .iter()
-                    .flat_map(|f| f.granted.iter().copied())
-                    .filter(|&(c, a)| {
-                        db.get(c).abilities[usize::from(a)].trigger == Trigger::EnhancedPlay
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        // スペルをプレイしたとき：スペルをプレイした時点にあった場のカード。
-        // カード自身の能力の後に処理待ちに積む [rule:play.spell-played] [rule:play.spell-played-order]。
-        // クレストは【エンハンス】のプレイと同じ段にして、持った順に積む（`crest_watchers`）。
-        let spell_watchers: Vec<(InstanceId, CardId)> = if trigger == Trigger::Spell {
-            self.player(seat)
-                .board
-                .iter()
-                .filter(|u| !u.is_dead())
-                .map(|u| (u.id, u.card))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // `Trigger::AllyCardPlayed`：その時点にあったクレストと場のカード。
-        // 出したカードの能力の後に積む（場に出たばかりのプレイしたカード自身は働かない）。
-        let card_played_watchers: Vec<(InstanceId, CardId)> =
-            if matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
-                let p = self.player(seat);
-                p.leader_area
-                    .crests
-                    .iter()
-                    .map(|c| (c.id, c.card))
-                    .chain(
-                        p.board
-                            .iter()
-                            .filter(|u| !u.is_dead() && Some(u.id) != source)
-                            .map(|u| (u.id, u.card)),
-                    )
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        // 同じ元のコストのカードが場にあるかは、プレイしたカードの能力が働く前に決める（《カードQ&A:10503210》）。
-        let same_cost_on_board = matches!(trigger, Trigger::Spell | Trigger::Fanfare)
-            && [Seat::First, Seat::Second]
-                .into_iter()
-                .flat_map(|s| self.player(s).board.iter())
-                .any(|u| {
-                    !u.is_dead() && Some(u.id) != source && db.get(u.card).cost == db.get(card).cost
-                });
-        let played_hand: Option<Vec<(InstanceId, CardId)>> =
-            matches!(trigger, Trigger::Spell | Trigger::Fanfare).then(|| {
-                self.player(seat)
-                    .hand
-                    .iter()
-                    .map(|h| (h.id, h.card))
-                    .collect()
-            });
-
         // スペルをプレイしたときのスペルブースト：その時点の手札すべてが1回。
-        // 回数はこの時点で増やし、【スペルブースト時】は処理待ちに積んで、スペルの能力の後に働く [rule:spellboost.queued]。
+        // 回数はこの時点で増やし、【スペルブースト時】は処理待ちに積んで、スペルの能力の後に働く [rule:resolve.queue-order]。
         // このスペルで引いたカードは受けない [rule:spellboost.new-cards-not-boosted]。
         // プレイと融合は別の経路なので、融合してもスペルブーストは進まない [rule:fusion.no-spellboost]。
         if trigger == Trigger::Spell {
             let hand = played_hand.as_deref().expect("a spell has a hand snapshot");
             self.spellboost_played_hand(db, seat, hand);
+            // 「プレイしたとき」の段は、プレイしたカードの能力が働く前に積む [rule:play.stage]。
+            let same_cost_on_board = [Seat::First, Seat::Second]
+                .into_iter()
+                .flat_map(|s| self.player(s).board.iter())
+                .any(|u| !u.is_dead() && db.get(u.card).cost == db.get(card).cost);
+            let facts = PlayFacts {
+                card,
+                kind: CardKind::Spell,
+                enhanced: enhance > 0,
+                loot: loot_action,
+                cost_changed_follower,
+                same_cost_on_board,
+                entered: None,
+            };
+            self.queue_play_stage(
+                db,
+                seat,
+                facts,
+                played_hand.take().expect("a spell has a hand snapshot"),
+                modes_played,
+                None,
+            );
         }
 
         let def = db.get(card);
@@ -966,6 +928,18 @@ impl Game {
         } else {
             Vec::new()
         };
+        // 【アクト】・【進化時】・【超進化時】・「これに【融合】したとき」を実行する前に、その行動で誘発する能力を積む [rule:resolve.queue-order]。
+        if matches!(trigger, Trigger::Engage(_)) {
+            self.queue_amulet_engaged(db, seat, card);
+        }
+        if trigger == Trigger::Fused {
+            self.queue_ally_fused(db, seat, fused_amulet, loot_action);
+        }
+        if trigger == Trigger::Evolve {
+            let id = source.expect("evolve has a source");
+            // 進化したカード自身の「これが進化したとき」と「…が+されたとき」は進化の段より先に積む [rule:evolve.ally-evolved-order]。
+            self.after_evolution(db, seat, id, card, super_evolving);
+        }
         // 同じ発動の前の能力が加えたカード（`Target::AddedThisActivation`）。発動の外へは持ち越さない。
         let mut activation_added: Vec<InstanceId> = Vec::new();
         for (ai, ability) in def.card_abilities() {
@@ -1014,7 +988,6 @@ impl Game {
                 last_healed: 0,
                 this_cost,
                 source_card: Some(card),
-                source_options_used: None,
                 rally,
                 fused_cost,
                 fused_kinds,
@@ -1047,112 +1020,12 @@ impl Game {
             self.player_mut(seat).send_to_cemetery();
             self.record(|| ViewEvent::PutInCemetery { seat, card });
         }
-        // 信仰の段：このプレイの信仰値の+1、次にこのプレイの前に信仰が得ていた能力。
-        // プレイしたカードの能力の後 [rule:faith.same-trigger] [rule:faith.enhanced-after-played] [rule:faith.step-order]。
-        // 同じ契機のクレストと場のカードの能力より先 [rule:faith.enhanced-play-before-crest]。
-        if matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
-            if enhance > 0 {
-                self.queue_faith_gain(db, seat, FaithGain::EnhancedPlay);
-            }
-            // モードをいくつ選んでも+1 [rule:faith.increase]。
-            if slots.iter().any(|s| !s.modes.is_empty()) {
-                self.queue_faith_gain(db, seat, FaithGain::ModePlay);
-            }
-        }
-        for (card, ability) in faith_watchers {
-            self.enqueue(
-                db,
-                Queued {
-                    controller: seat,
-                    source: FAITH_SOURCE,
-                    card,
-                    ability: usize::from(ability),
-                    super_evolving: false,
-                    subject: None,
-                    cost: None,
-                    gone: None,
-                },
-            );
-        }
-        // クレスト：スペルをプレイしたときの能力と【エンハンス】でプレイしたときの能力を同じ段に、持った順に積む。
-        // 場のカードはクレストの後 [rule:play.spell-played-order] [rule:crest.stage-order]。
-        for (id, crest) in crest_watchers {
-            if !self
-                .player(seat)
-                .leader_area
-                .crests
-                .iter()
-                .any(|c| c.id == id)
-            {
-                continue;
-            }
-            if trigger == Trigger::Spell {
-                self.queue_spell_played(db, seat, id, crest, card);
-            }
-            if enhance > 0 {
-                self.queue_triggers(db, seat, id, crest, Trigger::EnhancedPlay, false);
-            }
-        }
-        for (id, watcher) in spell_watchers {
-            let alive = self
-                .find_unit(id)
-                .is_some_and(|(s, i)| !self.player(s).board[i].is_dead());
-            if alive {
-                self.queue_spell_played(db, seat, id, watcher, card);
-            }
-        }
-        if same_cost_on_board {
-            for (id, watcher) in card_played_watchers {
-                self.queue_triggers(
-                    db,
-                    seat,
-                    id,
-                    watcher,
-                    Trigger::AllyCardPlayedSameCostOnBoard,
-                    false,
-                );
-            }
-        }
-        // 手札で働く、自分のカードのプレイ時の能力：カードをプレイした時点で持っていた手札のカード。
-        // カード自身の能力と、先に積んだ見張りの後 [rule:in-hand.card-played]。
-        if let Some(hand) = played_hand {
-            self.queue_hand_triggers(db, seat, Some(hand), None, HandOrigin::CardPlayed);
-        }
-        // 財宝カードのプレイ時、または【融合】したとき、コストが変化したフォロワーのプレイ時：プレイ・融合した時点のクレストと場のカードを積む。
-        // プレイ・融合したカードの能力の後 [rule:play.loot-or-fused]。
-        if loot_action {
-            for &(id, watcher) in &play_watchers {
-                self.queue_triggers(db, seat, id, watcher, Trigger::LootPlayedOrFused, false);
-            }
-        }
-        if cost_changed_follower {
-            for &(id, watcher) in &play_watchers {
-                self.queue_triggers(
-                    db,
-                    seat,
-                    id,
-                    watcher,
-                    Trigger::AllyFollowerPlayedCostChanged,
-                    false,
-                );
-            }
-        }
         if matches!(trigger, Trigger::Engage(_)) {
-            // そのターンにアクトしたアミュレットの記録に残す。タイプごとに数える条件が読む [rule:act.this-turn]。
+            // そのターンにアクトしたアミュレットの記録に残す。タイプごとに数える条件が読む [rule:amulet.act-this-turn]。
             let tribes = db.get(card).tribes;
             let p = self.player_mut(seat);
             p.engaged_amulets_this_turn = p.engaged_amulets_this_turn.union(tribes);
             p.engaged_amulet_this_turn = true;
-            self.queue_amulet_engaged(db, seat, card);
-        }
-        // 「自分が【融合】したとき」（(card:10173210)）：融合した時点のクレストと場のカード。
-        // 融合したカード自身の「これに【融合】したとき」の後 [rule:fusion.ally-fused]。
-        if trigger == Trigger::Fused {
-            self.queue_ally_fused(db, seat, fused_amulet);
-        }
-        if trigger == Trigger::Evolve {
-            let id = source.expect("evolve has a source");
-            self.after_evolution(db, seat, id, card, super_evolving);
         }
         self.collect_deaths(db);
         self.drain_queue(db);

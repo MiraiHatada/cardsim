@@ -17,6 +17,7 @@ import {
   type RunResult,
   applyPlan,
   cleanNames,
+  exitCodeOf,
   failureTail,
   flakyLines,
   flakyNote,
@@ -44,12 +45,12 @@ import { failedListRange, slowestListStart } from "./libtest.ts";
 
 /** 名前だけの並び。 */
 function itemNames(): readonly string[] {
-  return checkItems("main").map((item) => item.name);
+  return checkItems().map((item) => item.name);
 }
 
 /** 名前の項目。 */
-function itemNamed(name: string, base = "main"): Item {
-  const item = checkItems(base).find((candidate) => candidate.name === name);
+function itemNamed(name: string): Item {
+  const item = checkItems().find((candidate) => candidate.name === name);
   if (item === undefined) {
     throw new Error(`no item ${name}`);
   }
@@ -142,7 +143,7 @@ await test("the skip reasons name the flag that skipped the item", () => {
     skipReasonOf(itemNamed("clippy"), { skip: [], buildOnly: false, quick: true }),
     "--quick (skips fmt, clippy and clippy-gui)",
   );
-  const items = checkItems("main");
+  const items = checkItems();
   applyPlan(
     items,
     { kind: "items", items: ["fmt"], packages: [], programs: [], commentOnly: [] },
@@ -170,9 +171,8 @@ await test("the items are the ones of the public version", () => {
     "refs",
     "eol",
     "ja-style",
-    "deps",
+    "crate-deps",
     "crate-graph",
-    "gui-layers",
     "data-tests",
     "ward-types",
     "ward-lint",
@@ -181,7 +181,7 @@ await test("the items are the ones of the public version", () => {
     "ward-deps",
     "clippy",
     "clippy-gui",
-    "gui-window",
+    "gui-control",
     "test",
   ]);
 });
@@ -191,10 +191,9 @@ await test("the ward command items name their arguments", () => {
   for (const [name, args, what] of [
     ["refs", ["refs"], "pnpm ward refs"],
     ["eol", ["eol"], "pnpm ward eol"],
-    ["ja-style", ["ja-style", "main"], "pnpm ward ja-style main"],
-    ["deps", ["crate-deps"], "pnpm ward crate-deps"],
+    ["ja-style", ["ja-style"], "pnpm ward ja-style"],
+    ["crate-deps", ["crate-deps"], "pnpm ward crate-deps"],
     ["crate-graph", ["crate-graph", "--check"], "pnpm ward crate-graph --check"],
-    ["gui-layers", ["gui-layers"], "pnpm ward gui-layers"],
     ["data-tests", ["data-tests"], "pnpm ward data-tests"],
   ] as const) {
     const item = itemNamed(name);
@@ -205,7 +204,7 @@ await test("the ward command items name their arguments", () => {
 
 /** `ward-` の項目は、型・lint・整形・テスト・依存の検査をそれぞれのコマンドで回す。 */
 await test("the ward items name their tasks", () => {
-  const tasks = checkItems("main")
+  const tasks = checkItems()
     .filter((item) => item.task.kind === "ward")
     .map((item) => (item.task.kind === "ward" ? `${item.name}:${item.task.task.kind}` : ""));
   deepStrictEqual(tasks, [
@@ -322,22 +321,22 @@ await test("the ward items are built from their parts", () => {
   );
 });
 
-/** `--build-only` は clippy の2つとテストのビルドと `gui-window` のビルドだけを回す。 */
-await test("the build only run builds clippy the tests and gui window only", () => {
+/** `--build-only` は clippy の2つとテストのビルドと `gui-control` のビルドだけを回す。 */
+await test("the build only run builds clippy the tests and gui control only", () => {
   deepStrictEqual(
-    checkItems("main")
+    checkItems()
       .filter((item) => item.build !== "skip")
       .map((item) => [item.name, item.build]),
     [
       ["clippy", "same"],
       ["clippy-gui", "same"],
-      ["gui-window", "no-run"],
+      ["gui-control", "no-run"],
       ["test", "same"],
     ],
   );
 });
 
-/** `clippy-gui` と `gui-window` は `clippy`・`test` と同じ `--workspace` で打つ。 */
+/** `clippy-gui` と `gui-control` は `clippy`・`test` と同じ `--workspace` で打つ。 */
 await test("the gui items use the workspace feature set", () => {
   deepStrictEqual(commandArgs("clippy-gui"), [
     "cargo",
@@ -350,14 +349,17 @@ await test("the gui items use the workspace feature set", () => {
     "-D",
     "warnings",
   ]);
-  deepStrictEqual(commandArgs("gui-window"), [
+  deepStrictEqual(commandArgs("gui-control"), [
     "cargo",
     "test",
     "--workspace",
     "--features",
     "cardsim-gui/control",
+    "--lib",
     "--test",
     "window",
+    "--test",
+    "control",
   ]);
 });
 
@@ -378,7 +380,7 @@ await test("ward items fail with the install line when node_modules is missing",
 
 /** `--changed` がコメントだけと見たファイルを、見出しにファイル名つきで出す。 */
 await test("a comment only plan names the files in the header", () => {
-  const items = checkItems("main");
+  const items = checkItems();
   const commentOnly = ["crates/core/src/state.rs"];
   const planValue: Plan = {
     kind: "items",
@@ -396,7 +398,7 @@ await test("a comment only plan names the files in the header", () => {
 
 /** 分からないファイルで全項目を回すときも、見出しにコメントだけと見たファイルを出す。 */
 await test("an everything plan names the comment only files in the header", () => {
-  const items = checkItems("main");
+  const items = checkItems();
   const commentOnly = ["crates/core/src/state.rs"];
   const planValue: Plan = { kind: "everything", reason: "somewhere/new.rs is not classified" };
   const lines = applyPlan(items, planValue, "main", 2, commentOnly);
@@ -407,7 +409,7 @@ await test("an everything plan names the comment only files in the header", () =
 
 /** `--changed` がテストプログラム1本だけを選んだら、表の `test` の行と見出しにその名前を出す。 */
 await test("a changed program plan names the test program", () => {
-  const items = checkItems("main");
+  const items = checkItems();
   const planValue: Plan = {
     kind: "items",
     items: ["refs", "test"],
@@ -579,10 +581,10 @@ await test("the tail keeps the failed tests before a long build output", () => {
     "error: test failed, to rerun pass `--test window`",
   ];
   const expected = [...section, ...lines.slice(-30)];
-  deepStrictEqual(failureTail(lines, 30, "gui-window"), expected);
+  deepStrictEqual(failureTail(lines, 30, "gui-control"), expected);
   deepStrictEqual(failureTail(lines, 30, "test"), expected);
   // 区画が最後の行に重なっても、同じ行を2度出さない。
-  deepStrictEqual(failureTail(lines.slice(0, 20), 30, "gui-window"), lines.slice(0, 20));
+  deepStrictEqual(failureTail(lines.slice(0, 20), 30, "gui-control"), lines.slice(0, 20));
 });
 
 /** 一覧と遅い一覧の見出しが離れていても、その間の通った出力は出さない。 */
@@ -733,4 +735,10 @@ await test("the job count goes to the cargo builds", () => {
     "--check",
   ]);
   deepStrictEqual(withJobs(["node", "--test", "ward"], true, 4), ["node", "--test", "ward"]);
+});
+
+/** 落ちた項目が1つでもあれば終了コード1。 */
+await test("a failed row makes the exit code one", () => {
+  strictEqual(exitCodeOf([{ result: "passed" }, { result: "skipped" }]), 0);
+  strictEqual(exitCodeOf([{ result: "passed" }, { result: "failed" }]), 1);
 });

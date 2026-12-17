@@ -87,7 +87,7 @@ export const ALLOWED: readonly AllowedCrate[] = [
   { name: "windows", places: ["vision", "eye"] },
   // ウィンドウハンドル（`control` のウィンドウの大きさを、前面を取らずに頼む）。
   { name: "raw-window-handle", places: ["gui-frame"] },
-  // 画面。版は `=0.12.0` に固定する。
+  // 画面。版は `=1.0.0` に固定する。
   {
     name: "gpui-kit",
     places: ["gui", "gui-frame", "gui-parts", "gui-play", "gui-records"],

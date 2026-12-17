@@ -57,11 +57,11 @@ export async function collectSources(
   return sources;
 }
 
-/** 追跡するファイルの全部を、すべての行を足された行として読む。 */
+/** 対象ファイルの全行を検査対象にする。追跡していないファイルも含む。 */
 export async function collectAllSources(root: string): Promise<Source[]> {
-  const tracked = (await listFiles(root, "tracked")).filter((path) => inScope(path));
+  const listed = (await listFiles(root, "all")).filter((path) => inScope(path));
   const sources: Source[] = [];
-  for (const path of tracked) {
+  for (const path of listed) {
     const content = await readWorktree(root, path);
     if (content === undefined) {
       continue;

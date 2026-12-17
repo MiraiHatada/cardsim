@@ -32,7 +32,7 @@ impl Game {
                 }
             }
             Effect::SwapStats(t) => {
-                // 手札のカードの攻撃力と体力を交換する。場のユニットには働かない。`mutate_targets` が当てるのは手札・デッキの個体だけ。
+                // `mutate_targets` で手札・デッキのカードの攻撃力と体力を入れ替える。場のユニットは対象外。
                 let ids = self.target_units(db, t, ctx);
                 self.mutate_targets(db, ctx, &ids, ReserveMutation::SwapStats);
             }
@@ -60,7 +60,7 @@ impl Game {
                         self.record(|| ViewEvent::KeywordsChanged { unit: id });
                     }
                 }
-                // 手札のカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
+                // 手札・デッキのカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
                 self.mutate_targets(db, ctx, &ids, ReserveMutation::GrantKeywords(*kw));
             }
             Effect::SetOwnLeaderMaxLife(n) => {
@@ -110,7 +110,7 @@ impl Game {
                     }
                 }
                 // 「自分の手札の…1枚を選ぶ。それは…「【ラストワード】…」を持つ」（(card:10272310)）。
-                // 手札のカードは与えられた【ラストワード】を持ったまま場に出る [rule:grant.hand-lastword]。
+                // 手札・デッキのカードは与えられた【ラストワード】を持ったまま場に出る [rule:grant.hand-lastword]。
                 self.mutate_targets(
                     db,
                     ctx,

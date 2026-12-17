@@ -1,6 +1,6 @@
 //! 候補の測定：`cargo run -p cardsim-probe --release --example belief_bench -- [--games N] [--seed S] [--subject known,ranges] [--mcts] [--decks <dir>] [--env N[.R]]`
 //!
-//! 対局は seed の違う独立な greedy 同士（偶数番は `fixtures/decks`、奇数番はランダムなデッキ）。
+//! 既定では異なる seed で貪欲法どうしを対戦させる。偶数番の対局は連携ロイヤルとランプドラゴン、奇数番はランダムなデッキを使う。
 //! `--decks` は全局をそのディレクトリのデッキの異なる2つの組で順に回し、相手のデッキごとの内訳も出す。
 //! 各対局から、手数の区切り（10・30・60手目）ごとに、その手以後の最初の決定点で1つだけ候補を作る。
 //! 標本を独立にするため、1つの対局から同じ区切りで2つ取らない。
@@ -56,7 +56,7 @@ enum DeckSource {
 #[derive(Parser)]
 #[command(
     about = "Measures the candidates the belief makes",
-    long_about = "Measures the candidates the belief makes.\n\nGames are independent greedy-against-greedy games with different seeds (even numbers use fixtures/decks, odd numbers random decks)."
+    long_about = "Measures the candidates the belief makes.\n\nGames are independent greedy-against-greedy games with different seeds (even numbers use two decks of the newest environment, odd numbers random decks)."
 )]
 struct Cli {
     #[arg(
@@ -84,7 +84,7 @@ struct Cli {
         help = "Play every game with two different decks of this directory in turn and break the results down by the opponent's deck"
     )]
     decks_dir: Option<String>,
-    #[arg(long = "env", value_name = "N[.R]", value_parser = parse_environment, help = "Play in environment N.R (card set N at revision R)")]
+    #[arg(long = "env", value_name = "N[.R]", requires = "decks_dir", value_parser = parse_environment, help = "Play in environment N.R (card set N at revision R); needs --decks, because the default decks are of the newest environment")]
     environment: Option<Environment>,
 }
 
@@ -123,11 +123,11 @@ fn main() {
                 .collect(),
         ),
         None => DeckSource::FixturesAndRandom([
-            load_deck(Path::new("fixtures/decks/sword_knights.damo"))
+            load_deck(Path::new(cardsim_probe::SWORD_DECK))
                 .expect("deck")
                 .deck_list()
                 .expand(),
-            load_deck(Path::new("fixtures/decks/dragon_ramp.damo"))
+            load_deck(Path::new(cardsim_probe::DRAGON_DECK))
                 .expect("deck")
                 .deck_list()
                 .expand(),

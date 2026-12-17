@@ -7,11 +7,17 @@ export const TOML: readonly string[] = ["toml"];
 export const YAML: readonly string[] = ["yaml", "yml"];
 export const MARKDOWN: readonly string[] = ["md"];
 
-/** 文書として見る `.md` の先頭のディレクトリ。`dev` の下の `sessions` は作業の記録なので除く。 */
+/** 文書として見る `.md` の先頭のディレクトリ。 */
 const DOC_ROOTS: readonly string[] = ["dev", "docs", "crates"];
+
+// ward-ignore refs: 検査しない、作業の記録のディレクトリ
+const RECORD_DIRECTORIES: readonly string[] = ["dev/archive/", "dev/sessions/"];
 
 /** 検査するファイルか。 */
 export function inScope(path: string): boolean {
+  if (RECORD_DIRECTORIES.some((directory) => path.startsWith(directory))) {
+    return false;
+  }
   const extension = suffix(path);
   if (
     inList(extension, RUST) ||
@@ -31,11 +37,7 @@ export function inScope(path: string): boolean {
   if (name.toLowerCase().startsWith("readme")) {
     return true;
   }
-  const first = parts[0] ?? "";
-  if (!DOC_ROOTS.includes(first)) {
-    return false;
-  }
-  return !(first === "dev" && parts.length > 2 && parts[1] === "sessions");
+  return DOC_ROOTS.includes(parts[0] ?? "");
 }
 
 /** 設定ファイル（toml・yaml）か。 */

@@ -523,7 +523,7 @@ fn test_sigil_features_and_board_slots() {
     assert_eq!(clue_feats[idx_of("card_trig_banished_from_field")], 1.0);
     assert!((clue_feats[idx_of("card_sigil_spend")] - 0.1).abs() < 1e-6);
 
-    // 印の数と種類は盤面の枠（自分・相手の両方）で、実機で見える公開情報 [rule:earth-sigil.enter] [rule:evidence.enter]。
+    // 印の数と種類は盤面の枠（自分・相手の両方）で、実機で見える公開情報 [rule:sigil.enter]。
     let deck = make_deck(30);
     let mut game = Game::new(&db, [deck.clone(), deck], 5).unwrap();
     game.phase = Phase::Main(Seat::First);
@@ -1719,7 +1719,7 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
     let p1 = &mut game.players[Seat::First.index()];
     p1.turns_taken = 3;
     let mut cheap = ReserveCard::new(test_id(100), CardId::new(20));
-    cheap.state.cost_mod = -4; // コスト 2 - 4 は生の値 -2、表示は 0
+    cheap.state.cost_mod = -4; // コスト2から4を引くと `-2`。表示は0。
     cheap.state.evolutions_seen = 3;
     p1.hand = vec![cheap];
     p1.board.push(Unit {

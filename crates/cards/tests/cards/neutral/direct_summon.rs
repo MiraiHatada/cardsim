@@ -308,7 +308,7 @@ fn olivier_recovers_sep_up_to_the_starting_value() {
 }
 
 /// 《文面:10604110》
-/// 攻撃力の増加とPPの回復量、相手リーダーの体力を確かめる [rule:fanfare.activate-again]。
+/// 攻撃力の増加とPPの回復量、相手リーダーの体力を確かめる [rule:enter.activate-again]。
 #[test]
 fn omega_otep_always_activates_two_options() {
     let db = card_db();
@@ -525,6 +525,40 @@ fn an_accelerated_card_records_the_cost_of_the_played_form() {
         game.player(Seat::First).played_original_costs,
         1 << form_cost
     );
+}
+
+// 実機：場に(card:10503210) と(card:10022210) があり、
+// 4コストのフォロワーをプレイすると、(card:10503210) のカウント-1が(card:10022210) の+1/+1より先だった [rule:play.other-same-cost-on-board]。
+#[test]
+fn big_game_world_counts_down_before_the_crown_buffs_the_played_follower() {
+    let db = card_db();
+    let mut game = setup(&db, &[10001130], 4);
+    let mut world = board_card(&db, 700, 10503210);
+    world.countdown = Some(5);
+    let mut crown = board_card(&db, 701, CROWN);
+    crown.countdown = Some(4);
+    common::player_mut(&mut game, Seat::First).board = vec![crown, world];
+
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the four-cost follower is played");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![10503210, CROWN],
+        "the world counts down before the crown buffs the follower"
+    );
+    let me = game.player(Seat::First);
+    assert_eq!(me.board[1].countdown, Some(4), "the world counts down");
+    let goliath = &me.board[2];
+    assert_eq!(goliath.card, CardId::new(10001130));
+    assert_eq!((goliath.atk, goliath.life), (5, 6), "the crown buffs it");
 }
 
 /// 《カードQ&A:10503210》相手の(card:10001130) だけがある場で(card:10103310) をプレイすると、対象が消えてもカウントは-1される。

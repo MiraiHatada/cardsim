@@ -4,6 +4,11 @@ edition = "2024"
 version = "0.1.0"
 publish = false
 
+[[test]]
+name = "control"
+path = "tests/control.rs"
+required-features = ["control"]
+
 [features]
 default = []
 control = ["cardsim-gui-frame/control", "dep:serde_json"]
@@ -12,7 +17,7 @@ control = ["cardsim-gui-frame/control", "dep:serde_json"]
 cardsim-app = { path = "../app" }
 cardsim-gui-frame = { path = "../gui-frame" }
 cardsim-gui-parts = { path = "../gui-parts" }
-gpui-kit = "=0.12.0"
+gpui-kit.workspace = true
 serde_json = { workspace = true, features = ["std"], optional = true }
 
 [dev-dependencies]
@@ -20,7 +25,7 @@ cardsim-eumenides = { path = "../eumenides" }
 cardsim-gui-play = { path = "../gui-play" }
 cardsim-kamo = { path = "../kamo" }
 cardsim-testcards = { path = "../testcards" }
-gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

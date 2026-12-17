@@ -18,17 +18,22 @@
 //! `cardsim-app` がカードIDテーブルを知る検査を通したデッキを渡す。
 //! この crate はカードIDテーブルを知らず、渡された名前・クラス・形式・カードの行と、正規形に直した記録を書くだけ。
 
+mod archetype;
 mod deck;
 mod open;
 mod player;
 mod record;
 mod time;
 
+pub use archetype::{
+    ArchetypeId, ArchetypeSource, DeckArchetype, SeatArchetype, StoredArchetype,
+    StoredArchetypeVariant, VariantId,
+};
 pub use deck::{
     DeckId, DeckSave, DeckVersion, DeckVersionId, DeckVersionLink, DeckVersionNumber, NewDeck,
     StoredDeck,
 };
-pub use open::{STORE_VERSION, StoreWrite, UserStore};
+pub use open::{STORE_VERSION, StoreRead, StoreWrite, UserStore};
 pub use player::{Player, PlayerId};
 pub use record::{
     GuessId, MatchKind, RecordEntry, RecordId, RecordSeat, StoredGuess, StoredRecord,

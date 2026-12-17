@@ -16,7 +16,8 @@ use cardsim_app::{
 };
 use cardsim_gui_frame::{Requests, ScreenEntry, SettingsStore, Shared, Shell};
 use cardsim_gui_play::{PlayConfig, PlayOptions, PlayTabs, PlayView};
-use cardsim_gui_records::RecordsView;
+use cardsim_gui_records::{RecordsScreen, RecordsView};
+use cardsim_kamo::write_record;
 use cardsim_testcards::TestDeck;
 use gpui_kit::base::Root;
 use gpui_kit::prelude::*;
@@ -431,6 +432,48 @@ pub(crate) fn insert(store: &mut UserStore, text: &str) -> RecordId {
     id
 }
 
+/// 名前付きの記録をDBに3件登録し、記録の画面を前面に出す。
+pub(crate) fn opened(
+    cx: &mut TestAppContext,
+    name: &str,
+) -> (OpenedRecords, PathBuf, Vec<RecordIdAndName>, PathBuf) {
+    let cards = test_cards();
+    let root = temp_root(name);
+    let mut store = self::store(&root);
+    let text = write_record(&record(&cards, 7, 5));
+    let ids: Vec<RecordId> = (0..3).map(|_| insert(&mut store, &text)).collect();
+    let named: Vec<RecordIdAndName> = ids
+        .iter()
+        .zip(["A", "B", "C"])
+        .map(|(id, name)| {
+            let mut write = store.write().expect("the write starts");
+            write
+                .set_record_name(*id, name)
+                .expect("the name is written");
+            write.commit().expect("the write commits");
+            RecordIdAndName {
+                id: *id,
+                name: name.to_string(),
+            }
+        })
+        .collect();
+    drop(store);
+    let db = root.join("user").join("cardsim.db");
+    let opened = open_records(cx, Arc::new(cards), db.clone());
+    (opened, root, named, db)
+}
+
+/// 記録のIDと名前。
+pub(crate) struct RecordIdAndName {
+    pub(crate) id: RecordId,
+    pub(crate) name: String,
+}
+
+/// 記録の画面に表示するデータを取得する。
+pub(crate) fn screen(opened: &OpenedRecords, cx: &TestAppContext) -> RecordsScreen {
+    cx.update(|cx| opened.view.read(cx).screen(cx))
+}
+
 /// 記録の画面を前に出した枠。対局検証も登録する（頼みの宛先）。
 pub(crate) fn open_records(
     cx: &mut TestAppContext,
@@ -463,48 +506,65 @@ pub(crate) fn open_records_with(
     cx.update(cardsim_gui_frame::init);
     cx.update(cardsim_gui_play::register);
     cx.update(cardsim_gui_records::register);
-    cx.update(|cx| {
+    let (shared, requests, settings, changes, observed) = cx.update(|cx| {
         let shared = Shared::new(cards, user_db, None, settings, cx);
         let requests = shared.requests.clone();
         let settings = shared.settings.clone();
         let changes = Rc::new(Cell::new(0));
         let counted = Rc::clone(&changes);
         let observed = cx.observe(&settings, move |_, _| counted.set(counted.get() + 1));
-        let options = PlayOptions {
-            decks: Vec::new(),
-            config: PlayConfig::default(),
-            initial_match: None,
-            show_hidden: false,
-            record_title: None,
-            name: None,
-        };
-        let screens = vec![
-            ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
-            ScreenEntry::new(RecordsView::new),
-        ];
-        let (window, shell) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::maximized(None, cx))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(shared, screens, ScreenName::Records, window, cx)),
-        )
-        .expect("open the test window");
-        let view = shell
+        (shared, requests, settings, changes, observed)
+    });
+    let options = PlayOptions {
+        decks: Vec::new(),
+        config: PlayConfig::default(),
+        initial_match: None,
+        show_hidden: false,
+        record_title: None,
+        name: None,
+    };
+    let screens = vec![
+        ScreenEntry::new(|shared, _, cx| PlayTabs::new(shared, options, cx)),
+        ScreenEntry::new(RecordsView::new),
+    ];
+    let bounds = cx.update(|cx| Bounds::maximized(None, cx));
+    let (handle, shell) = open_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Shell::new(shared, screens, ScreenName::Records, window, cx)),
+    );
+    let view = cx.update(|cx| {
+        shell
             .read(cx)
             .screen()
-            .expect("the records screen is in front");
-        OpenedRecords {
-            handle: window.downcast::<Root>().expect("a Base Root").into(),
-            shell,
-            view,
-            requests,
-            settings,
-            settings_changes: changes,
-            _settings_observed: observed,
-        }
-    })
+            .expect("the records screen is in front")
+    });
+    OpenedRecords {
+        handle,
+        shell,
+        view,
+        requests,
+        settings,
+        settings_changes: changes,
+        _settings_observed: observed,
+    }
+}
+
+/// ウィンドウを開くタスクが完了するまでテスト用の実行器を進める。
+fn open_window<V: gpui_kit::Render>(
+    cx: &mut TestAppContext,
+    options: WindowOptions,
+    build: impl FnOnce(&mut gpui_kit::Window, &mut App) -> Entity<V> + 'static,
+) -> (AnyWindowHandle, Entity<V>) {
+    let task = cx.update(|cx| gpui_kit::open_window(options, cx, build));
+    let (window, view) = cx
+        .foreground_executor()
+        .block_test(task)
+        .expect("open the test window");
+    (window.downcast::<Root>().expect("a Base Root").into(), view)
 }
 
 /// 対局検証が開いている記録の名前。

@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { isMissingFile } from "../../lib/fs.ts";
 import { describeError } from "../../lib/json.ts";
 import { type ProcessResult, runProcess } from "../../lib/process.ts";
 
@@ -14,12 +15,15 @@ export function decode(bytes: Buffer): string {
   return text.replaceAll("\r\n", "\n");
 }
 
-/** 作業ツリーのファイルの中身。読めなければ `undefined`。 */
+/** 作業ツリーのファイルの中身。無いファイルだけ `undefined`。ほかの理由で読めなければエラー。 */
 export async function readWorktree(root: string, path: string): Promise<string | undefined> {
   try {
     return decode(await readFile(join(root, path)));
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return undefined;
+    }
+    throw new Error(`cannot read ${path}: ${describeError(error)}`, { cause: error });
   }
 }
 

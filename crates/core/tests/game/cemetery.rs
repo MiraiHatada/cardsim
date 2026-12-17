@@ -1,4 +1,4 @@
-//! 墓場 [rule:graveyard.definition] と、手札の上限であふれたカード [rule:zones.hand-overflow-graveyard]。
+//! 墓場 [rule:graveyard.definition] と、手札の上限であふれたカード [rule:zones.hand-limit]。
 
 mod hand_overflow {
     use crate::cards::primitives::*;
@@ -116,7 +116,7 @@ mod hand_overflow {
         assert_eq!(g.player(Seat::First).cards_sent_to_cemetery, 1);
     }
 
-    /// 手札に戻す効果で上限を超えたカードも墓場を増やす [rule:bounce.overflow]。
+    /// 手札に戻す効果で上限を超えたカードも墓場を増やす [rule:zones.hand-limit]。
     #[test]
     fn a_returned_card_that_does_not_fit_fills_the_cemetery() {
         let db = spell_db(

@@ -22,17 +22,8 @@
 //!
 //! `cardsim-app` はGUIフレームワークに依存しない。
 //! 画像のキャッシュ・ズーム・ホバーなどの表示状態はGUIが管理する。
-//!
-//! ```no_run
-//! # use std::path::Path;
-//! # use cardsim_app::{Cards, Session};
-//! # fn demo(cards: &Cards, setup: cardsim_app::GameSetup, record: &cardsim_kamo::Record) {
-//! let mut session = Session::start(cards, setup).expect("a new game");
-//! let _ = session.open(cards, record, "example.kamo");
-//! let _ = session.goto_latest();
-//! # }
-//! ```
 
+mod archetype;
 mod board;
 mod cards;
 mod deck;
@@ -52,7 +43,17 @@ mod session;
 mod settings;
 mod theme;
 mod timeline;
+mod win_rate;
 
+pub use archetype::{
+    ArchetypeAttribute, ArchetypeChoice, ArchetypeInfo, ArchetypeRef, ArchetypeTag,
+    ArchetypeVariant, BuiltinArchetype, BuiltinArchetypes, DeckArchetypeCandidate,
+    DeckArchetypeEdit, DeckArchetypeScope, SeatArchetypeEdit, SeatArchetypeSource,
+    SeatArchetypeView, VariantChoice, builtin_archetypes, builtin_core_slots,
+    deck_archetype_candidates, delete_archetype, delete_archetype_variant, insert_archetype,
+    insert_archetype_variant, list_archetypes, merge_archetype_variants, merge_archetypes,
+    rename_archetype_variant, set_archetype_attributes, set_archetype_name, set_deck_archetype,
+};
 pub use board::{
     BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestView, ExtraPp, FaithView,
     HandCardView, HandStats, HandView, ListedCardView, PhaseView, PlayedCardView, SeatView,
@@ -77,16 +78,17 @@ pub use moments::{MomentEvent, MomentView};
 pub use notice::{DeckRejection, Notice, RecordProblem};
 pub use opponent::AgentKind;
 pub use record_choices::{
-    DeckChoice, DeckVersionChoice, PlayerChoice, RecordChoices, SeatChoices, bulk_deck_choices,
-    record_choices,
+    ArchetypeCandidate, DeckChoice, DeckVersionChoice, PlayerChoice, RecordChoices, SeatChoices,
+    bulk_deck_choices, bulk_opponent_archetype_choices, record_choices,
 };
 pub use record_edit::{
     BulkEdit, BulkSummary, BulkTag, RecordEdit, SeatPlayer, bulk_summary, delete_record,
     edit_record, edit_records, empty_trash, restore_records,
 };
 pub use record_filter::{
-    FilterDeck, FilterPeriod, FilterPlayer, FilterTag, PlayerFilter, RecordFilter,
-    RecordFilterChoices, TagFilter,
+    FilterArchetype, FilterAttribute, FilterCardSet, FilterDeck, FilterPeriod, FilterPlayer,
+    FilterSeatArchetypes, FilterTag, FilterVariant, PlayerFilter, RecordFilter,
+    RecordFilterChoices, SelfOutcome, TagFilter,
 };
 pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
 pub use session::{
@@ -95,6 +97,10 @@ pub use session::{
 pub use settings::Settings;
 pub use theme::Theme;
 pub use timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry, TimelineView};
+pub use win_rate::{
+    WinRateAxis, WinRateAxisValue, WinRateCondition, WinRateCounts, WinRateExcluded, WinRateReport,
+    WinRateRow, WinRateValue, count_win_rates, deck_win_rate_condition,
+};
 
 // 記録とデッキのファイルの読み書きと、記録のファイル名に使う時刻（`cardsim-files`）。
 // 画面はこの crate だけを読み、定義の crate を直に読まない。
@@ -108,7 +114,8 @@ pub use cardsim_files::{
 pub use cardsim_nerve::{
     AbilityBadge, Artifact, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision,
     Envelope, ErrorMessage, Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, LineError,
-    PROTOCOL_VERSION, Reading, Scene, SessionMode, Side, Status, TurnButton,
+    Overlay, PROTOCOL_VERSION, Reading, Scene, SceneState, SessionMode, Side, Status, TurnButton,
+    TurnClue,
 };
 
 // 利用者のデータディレクトリのAPI（`cardsim-files`）と、画面の言語（`cardsim-locale`）・取得物の言語（`cardsim-data`）。
@@ -119,9 +126,10 @@ pub use cardsim_locale::{Locale, SeatName};
 
 // 利用者のDB（SQLite）。定義は `cardsim-store` にあり、画面はこの crate を通して使う。
 pub use cardsim_store::{
-    DeckId, DeckSave, DeckVersion, DeckVersionId, DeckVersionLink, DeckVersionNumber, GuessId,
-    LocalTime, MatchKind, NewDeck, Player, PlayerId, RecordEntry, RecordId, RecordSeat, StoreWrite,
-    StoredDeck, StoredGuess, StoredRecord, UserStore,
+    ArchetypeId, ArchetypeSource, DeckArchetype, DeckId, DeckSave, DeckVersion, DeckVersionId,
+    DeckVersionLink, DeckVersionNumber, GuessId, LocalTime, MatchKind, NewDeck, Player, PlayerId,
+    RecordEntry, RecordId, RecordSeat, SeatArchetype, StoreRead, StoreWrite, StoredArchetype,
+    StoredArchetypeVariant, StoredDeck, StoredGuess, StoredRecord, UserStore, VariantId,
 };
 
 // 画面が対局を始めるのに要る記録の見出しの型（席を誰がプレイするか、デッキ名とクラス）。
@@ -131,7 +139,10 @@ pub use cardsim_record::{AgentRecord, DeckRecord, PlayerRecord};
 // 対局の前に持ち込む値（弾・環境・形式・禁止と制限の一覧の連番・組んだデッキ）。
 // 画面はこの crate だけを読み、定義の crate を直に読まない。
 pub use cardsim_core::CardSet;
-pub use cardsim_loadout::{DeckList, Environment, Format, FormatKind, FormatWord, LimitId};
+pub use cardsim_loadout::{
+    CoreSlot, CoreSlotCard, CoreSlotSection, CoreSlots, DeckList, Environment, Format, FormatKind,
+    FormatWord, LimitId,
+};
 
 // デッキの検査と、デッキから決まる遊ぶ形式（`cardsim-deckcheck`）。
 // 画面はこの crate だけを読み、定義の crate を直に読まない。
@@ -153,7 +164,7 @@ pub use cardsim_cards::newest_format;
 
 // デッキのファイルの型と、その書き手・読み手。記録の区画と同じ型を使う。
 pub use cardsim_kamo::{
-    Annotated, Annotations, CardEntry, DeckBody, DeckFile, Generated, SeatClass, class_name,
+    Annotated, Annotations, CardEntry, DeckBody, DeckFile, Generated, Hash, SeatClass, class_name,
     parse_deck, write_deck,
 };
 

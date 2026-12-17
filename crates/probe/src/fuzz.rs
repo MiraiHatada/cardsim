@@ -1028,7 +1028,7 @@ fn check_state(db: &CardDb, game: &Game, deck_sizes: [usize; 2]) -> Result<(), S
             return Err(format!("{seat:?}: dead {:?} left on the board", u.card));
         }
         // カウントダウンが0になったカードは、その値を下げた行動の中で破壊される。
-        // 次の行動まで残らない [rule:amulet.countdown-destroy]。
+        // 次の行動まで残らない [rule:amulet.countdown]。
         if let Some(u) = p.board.iter().find(|u| u.countdown == Some(0)) {
             return Err(format!(
                 "{seat:?}: {:?} left on the board with countdown 0",
@@ -1042,7 +1042,8 @@ fn check_state(db: &CardDb, game: &Game, deck_sizes: [usize; 2]) -> Result<(), S
             ));
         }
         // 場の印アミュレットは種類ごとに片側1枚まで。
-        // 2枚目が場に出ると、同じ種類の印アミュレットを消滅させて印を合算する [rule:earth-sigil.enter] [rule:evidence.enter]。
+        // 2枚目が場に出ると、同じ種類の印アミュレットを消滅させて印を合算する [rule:sigil.enter]。
+        // 合算の解決前に対局が終わると、同種の印アミュレットが複数残ってよい [rule:zones.leader-zero]。
         // 場にいる印アミュレットの印は1以上で、0になったら破壊される [rule:earth-sigil.untargetable] [rule:evidence.untargetable]。
         for kind in [SigilKind::EarthSigil, SigilKind::Clue] {
             let sigil_amulets: Vec<_> = p
@@ -1050,7 +1051,7 @@ fn check_state(db: &CardDb, game: &Game, deck_sizes: [usize; 2]) -> Result<(), S
                 .iter()
                 .filter(|u| db.get(u.card).sigil_kind() == Some(kind))
                 .collect();
-            if sigil_amulets.len() > 1 {
+            if !game.is_over() && sigil_amulets.len() > 1 {
                 return Err(format!(
                     "{seat:?}: {} {kind:?} amulets on the board",
                     sigil_amulets.len()

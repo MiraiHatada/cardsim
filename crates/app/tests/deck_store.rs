@@ -357,8 +357,8 @@ fn saving_a_deck_keeps_a_version_and_the_export_writes_the_latest() {
 fn saving_a_deck_with_a_printing_id_is_refused_and_adds_no_version() {
     let cards = common::table_cards(None);
     let dirs = temp_dirs("save-printing-id");
-    let deck = common::require_deck("sword_knights");
-    let source = write_damo(&dirs, "sword_knights.damo", &write_deck(&deck));
+    let deck = common::require_deck(common::SWORD_DECK);
+    let source = write_damo(&dirs, "sword.damo", &write_deck(&deck));
     let mut store = open(&dirs);
     let id = import_deck(&mut store, &source, &cards).expect("the deck imports");
     assert_eq!(
@@ -408,7 +408,7 @@ fn a_deck_over_forty_cards_is_not_stored() {
 fn a_deck_with_a_printing_id_is_refused() {
     let cards = common::table_cards(None);
     let dirs = temp_dirs("printing-id");
-    let mut deck = common::require_deck("sword_knights");
+    let mut deck = common::require_deck(common::SWORD_DECK);
     let print = printing_id_that_differs(&cards);
     deck.deck.cards[0].value.id = CardId::new(print);
     let source = write_damo(&dirs, "printing.damo", &write_deck(&deck));

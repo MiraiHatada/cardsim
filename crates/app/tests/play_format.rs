@@ -32,15 +32,15 @@ fn the_newest_format_is_the_table_card_set_its_newest_revision_and_the_newest_li
     );
 }
 
-/// 第9弾環境で組んだデッキ。第4弾のカードを含むので、最新のローテーションでは使えない。
+/// 第6弾環境で組んだデッキ。第4弾までのカードを含むので、最新のローテーションでは使えない。
 fn a_deck_of_an_older_environment() -> cardsim_app::DeckFile {
-    common::require_deck("env09/r1/dragon_aoe")
+    common::require_deck("env06/r2/dragon_ramp")
 }
 
 #[test]
 fn the_play_format_selects_the_data_and_checks_the_deck_in_it() {
     let file = a_deck_of_an_older_environment();
-    let created = Environment::new(9, 1);
+    let created = Environment::new(6, 2);
     let decks = [(&file, "old"), (&file, "second")];
 
     // 最新のローテーションでは、ローテーションの外のカードで断る。
@@ -58,7 +58,7 @@ fn the_play_format_selects_the_data_and_checks_the_deck_in_it() {
     let at_created = common::table_cards(Some(created));
     assert_eq!(
         at_created.game_format(),
-        Format::rotation(Environment::new(9, 1))
+        Format::rotation(Environment::new(6, 2))
     );
     assert_eq!(at_created.data_environment(), created);
     assert_eq!(at_created.deck_rejections(decks), Vec::new());

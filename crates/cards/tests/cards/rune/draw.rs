@@ -5,7 +5,7 @@ use crate::common;
 use cardsim_core::{Outcome, Phase};
 
 // 《文面:10632310》
-// 対象が無ければプレイできず、選ぶと破壊して2枚引く [rule:choose.spell-needs-all]。
+// 対象が無ければプレイできず、選ぶと破壊して2枚引く [rule:choose.not-enough]。
 #[test]
 fn normal_erosion_needs_a_celestial_hand() {
     let db = common::card_db();

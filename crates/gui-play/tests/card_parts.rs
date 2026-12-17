@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! カードの部品（絵の切り抜き・大きさ・並べ方）のテスト（gpui-kit の `test-support`）。
 //!
 //! 期待値は画面の見本の数から書く。実装の定数をそのまま読まない。

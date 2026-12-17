@@ -138,9 +138,9 @@ impl Game {
         out
     }
 
-    /// 対象を選ぶスペルはすべての対象が選べなければならない [rule:choose.spell-needs-all]。
+    /// 対象を選ぶスペルはすべての対象が選べなければならない [rule:choose.not-enough]。
     /// 捨てる手札も選べなければならない [rule:discard.spell-needs-choice]。
-    /// 手札を複数枚選ぶ形は指定の枚数に届かなければならない [rule:discard.spell-needs-count] [rule:hand-to-deck.choose]。
+    /// 手札を複数枚選ぶ形は指定の枚数に届かなければならない [rule:discard.spell-needs-choice] [rule:hand-to-deck.choose]。
     /// スペル自身はプレイすると手札を離れるので、候補にはならない。`card` は `hand_card` をプレイする形（`alt_forms` の要素か `hand_card.card`）。
     fn spell_targets_ok(
         &self,
@@ -370,7 +370,7 @@ impl Game {
             p.combo = 0;
             // このターンに破壊された自分のフォロワーの記録も、ターンの切り替わりで消す（(card:90034120) の元の攻撃力と体力の合計）。
             p.destroyed_followers_this_turn.clear();
-            // そのターンにアクトしたアミュレットだけを数える [rule:act.this-turn]。
+            // そのターンにアクトしたアミュレットだけを数える [rule:amulet.act-this-turn]。
             p.engaged_amulets_this_turn = Tribes::NONE;
             p.engaged_amulet_this_turn = false;
         }
@@ -393,16 +393,18 @@ impl Game {
         // 資源と攻撃の回数を作り直したところで「ターンが始まった」を写す。
         // カウントダウン・ターン開始時の能力・ドローは、それぞれの出来事としてこの後に続く。
         self.record(|| ViewEvent::TurnStarted { seat });
-        // カウントダウンを進めるユニットは、クレストの段より前の盤面で決める。
-        // クレストの能力が場に出したユニットは、このターン開始時にカウントダウンを進めない。
-        let countdown_units: Vec<InstanceId> =
-            self.player(seat).board.iter().map(|u| u.id).collect();
-        let p = self.player_mut(seat);
-        // [rule:turn-start.order] の1：クレストの段。付与された順に、その「自分のターン開始時」を積んでからカウントダウンを進める。
-        // 0になったクレストは失われる [rule:crest.countdown-stage]。
-        // 0になったターンにも「自分のターン開始時」は働く [rule:crest.countdown-last-turn]。
-        // この段の能力は場のカードのカウントダウンより先に解決するので、積んだところで流す [rule:turn-start.crests-first]。
-        let crests: Vec<_> = p
+        // ターン開始時点の場とリーダーエリアを参照し、能力とカウントダウンをまとめて積む [rule:turn-start.order]。
+        // クレストの能力で場に出たカードは、このターン開始時の能力の誘発やカウントダウンの対象にならない。
+        let board: Vec<(InstanceId, CardId)> = self
+            .player(seat)
+            .board
+            .iter()
+            .filter(|u| !u.is_dead())
+            .map(|u| (u.id, u.card))
+            .collect();
+        let unit_ids: Vec<InstanceId> = self.player(seat).board.iter().map(|u| u.id).collect();
+        let crests: Vec<(InstanceId, CardId)> = self
+            .player_mut(seat)
             .leader_area
             .crests
             .iter_mut()
@@ -411,40 +413,27 @@ impl Game {
                 (c.id, c.card)
             })
             .collect();
-        let mut lost_crests = Vec::new();
-        for (id, card) in crests {
-            self.queue_crest_turn_start(db, seat, id, card);
-            if self.add_crest_countdown(seat, id, card, -1) {
-                lost_crests.push((id, card));
-            }
-        }
-        self.drain_queue(db);
-        if self.is_over() {
-            return;
-        }
-        // 2：アミュレットのカウントダウンが1進み、0になったアミュレットは破壊される。
-        for id in countdown_units {
-            self.add_unit_countdown(id, -1);
-        }
-        // 3：場のカードの「自分のターン開始時」を古い順に積む（場のカードどうしの順は [検証不能]）。
-        let units: Vec<_> = self
-            .player(seat)
-            .board
-            .iter()
-            .filter(|u| !u.is_dead())
-            .map(|u| (u.id, u.card))
-            .collect();
-        for (id, card) in units {
+        // 1：クレストの「自分のターン開始時」。付与された順 [rule:turn-start.crests-first] [rule:crest.turn-order]。
+        // 0になったターンにも働く [rule:crest.countdown]。
+        for &(id, card) in &crests {
             self.queue_triggers(db, seat, id, card, Trigger::OwnTurnStart, false);
         }
-        // 4：【直接召喚】。場のカードの能力の後、割れたアミュレットの【ラストワード】より前 [rule:turn-start.direct-summon]。
+        // 2：クレストのカウントダウン。能力の後に進み、0になったクレストは失われる [rule:crest.countdown]。
+        for &(id, card) in &crests {
+            self.queue
+                .push_back(QueueItem::CrestCountdown(seat, id, card));
+        }
+        // 3：アミュレットのカウントダウン。0になったアミュレットは破壊される [rule:amulet.countdown]。
+        for id in unit_ids {
+            self.queue.push_back(QueueItem::UnitCountdown(seat, id));
+        }
+        // 4：場のカードの「自分のターン開始時」。古い順 [rule:turn-start.order]。
+        for (id, card) in board {
+            self.queue_triggers(db, seat, id, card, Trigger::OwnTurnStart, false);
+        }
+        // 5：【直接召喚】。場のカードの能力の後、割れたアミュレットの【ラストワード】より前 [rule:turn-start.direct-summon]。
         self.queue
             .push_back(QueueItem::DirectSummon(seat, Trigger::DeckOwnTurnStart));
-        // 5：0になったクレストと割れたアミュレットの【ラストワード】。
-        // 直接召喚の後に積むので、直接召喚で出たカードの誘発より先に解決する [rule:turn-start.direct-summon]。
-        for (id, card) in lost_crests {
-            self.queue_triggers(db, seat, id, card, Trigger::LastWords, false);
-        }
         self.collect_deaths(db);
         self.drain_queue(db);
         if self.is_over() {
@@ -461,53 +450,16 @@ impl Game {
         self.record(|| ViewEvent::TurnEnded { seat });
         // [rule:turn-end.order]：クレストを付与された順に、次に場のカードを古い順に処理する。
         // どれが働くかは両方のプレイヤーについて、ターン終了を押したこの瞬間に決める [rule:turn-end.settled]。
-        let sources: Vec<_> = self
-            .player(seat)
-            .leader_area
-            .crests
-            .iter()
-            .map(|c| (c.id, c.card))
-            .chain(self.player(seat).board.iter().map(|u| (u.id, u.card)))
-            .collect();
-        let own: Vec<_> = sources
-            .into_iter()
-            .flat_map(|(id, card)| self.turn_end_entries(db, seat, id, card, Trigger::OwnTurnEnd))
-            .collect();
-        let opp = seat.other();
-        // 3. 相手の側の「相手のターン終了時」：
-        // 相手のクレストを付与された順に、次に場のカードを古い順に処理する [rule:turn-end.enemy-crests]（(card:10734112)）。
-        let opponent_sources: Vec<(InstanceId, CardId)> = {
-            let p = self.player(opp);
-            p.leader_area
-                .crests
-                .iter()
-                .map(|c| (c.id, c.card))
-                .chain(
-                    p.board
-                        .iter()
-                        .filter(|u| !u.is_dead())
-                        .map(|u| (u.id, u.card)),
-                )
-                .collect()
-        };
-        let theirs: Vec<_> = opponent_sources
-            .into_iter()
-            .flat_map(|(id, card)| {
-                self.turn_end_entries(db, opp, id, card, Trigger::OpponentTurnEnd)
-            })
-            .collect();
-        self.queue.extend(own.into_iter().map(QueueItem::Ability));
-        // その後に、手札で働く自分のターン終了時の能力を手札の左から積む [rule:in-hand.turn-end]。
-        self.queue_hand_turn_end(db, seat);
+        // 自分の段 → デッキの【直接召喚】→ 相手の段（クレスト → 場）を続けて積み、一度に処理する。
+        // 同じ契機の段：手札の「自分のターン終了時」を、自分のクレストと場のカードより先に積む [rule:in-hand.turn-end] [rule:resolve.same-trigger-order]。
+        self.queue_own_turn_end_stage(db, seat);
         // デッキで働く自分のターン終了時：場のカードの能力の後、それが破壊したカードのラストワードの前（《カードQ&A:10903210》）。
+        // ターン終了ボタンを押した時点で条件を判定し、解決時には判定し直さない [rule:turn-end.settled]。
+        let candidates = self.turn_end_direct_summon_candidates(db, seat);
         self.queue
-            .push_back(QueueItem::DirectSummon(seat, Trigger::DeckOwnTurnEnd));
-        self.drain_queue(db);
-        if self.is_over() {
-            return;
-        }
-        self.queue
-            .extend(theirs.into_iter().map(QueueItem::Ability));
+            .push_back(QueueItem::TurnEndDirectSummon(seat, candidates));
+        // 「相手のターン終了時」の能力は、相手のクレストを付与された順に積み、次に相手の場のカードを古い順に積む [rule:turn-end.enemy-crests]。
+        self.queue_opponent_turn_end_stage(db, seat.other());
         self.drain_queue(db);
         if self.is_over() {
             return;
@@ -558,7 +510,7 @@ impl Game {
         filter: Option<&CardFilter>,
     ) -> Option<InstanceId> {
         if self.player(seat).hand.len() >= MAX_HAND {
-            // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-overflow-graveyard]。
+            // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             let card_id = card.card;
             let id = card.id;
             self.player_mut(seat).send_to_cemetery();

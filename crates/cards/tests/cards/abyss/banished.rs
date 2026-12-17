@@ -88,7 +88,7 @@ fn grave_nurse_heals_when_my_card_is_banished() {
 }
 
 /// 《文面:11053110》
-/// 場の上限であふれて場に出られなかったカードでは、「場で消滅したとき」の能力は働かない [rule:zones.board-overflow-no-banish-trigger]。
+/// 場の上限であふれて場に出られなかったカードでは、「場で消滅したとき」の能力は働かない [rule:zones.board-overflow-created]。
 /// リアニメイトのあふれと、効果で場に出すカードのあふれのどちらでも回復しない。
 #[test]
 fn grave_nurse_does_not_heal_when_a_card_overflows_the_board() {

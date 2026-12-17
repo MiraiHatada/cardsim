@@ -193,11 +193,10 @@ fn steps_inner(
                 None => reserve.get(id).map(|(zone, c)| (zone, c.clone())),
             };
             // 能力を解決できるかの判定は `Game::resolve_queued` と同じ。
+            // 手札で働く能力（【スペルブースト時】を含む）は、手札かデッキにあれば働く。
             let in_hand = matches!(state, Some((ReserveZone::Hand, _)));
-            if ability.trigger.works_in_hand() && !in_hand {
-                continue;
-            }
-            if ability.trigger == Trigger::Spellboosted && state.is_none() {
+            let in_reach = matches!(state, Some((ReserveZone::Hand | ReserveZone::Deck, _)));
+            if !in_reach {
                 continue;
             }
             let spellboosts = match (&state, ability.trigger) {

@@ -24,7 +24,7 @@ cardsim-app = { path = "../app" }
 cardsim-nerve = { path = "../nerve" }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { workspace = true, features = [
     "Foundation",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

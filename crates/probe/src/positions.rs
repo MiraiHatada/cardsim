@@ -1,6 +1,6 @@
 //! 計測に使う盤面の収集。`plan_count` と `lethal` が共有する。
 //!
-//! `fixtures/decks/` のデッキと fuzz のランダムなデッキで貪欲法どうしを対戦させ、ターンの初めの盤面を集める。
+//! 第10弾環境のデッキと fuzz のランダムなデッキを使い、貪欲法どうしの対局からターン開始時の盤面を集める。
 //! ターンごとに均等に取る。盤面は、手番のプレイヤーの知識だけから作った候補にもできる（[`candidate_board`]）。
 
 use std::collections::BTreeMap;
@@ -21,22 +21,21 @@ pub struct Candidate {
     pub game: Game,
     pub seat: Seat,
     pub turn: u32,
-    /// 自分の席のデッキ（`fixtures/decks/` のファイル名か `fuzz`）。
+    /// 手番プレイヤーのデッキ名。ランダムなデッキには `fuzz` とクラス名を使う。
     pub deck: String,
     /// 自分のデッキのクラスのラベル。
     pub class: String,
 }
 
-/// `fixtures/decks/` のすべてのファイルと fuzz のランダムなデッキで貪欲法どうしを戦わせ、
-/// 両方の席の各ターンの始まりの盤面を残す。
+/// 第10弾環境のデッキどうしの組と fuzz のランダムなデッキの組で対戦し、両プレイヤーのターン開始時の盤面を集める。
 #[expect(
     clippy::print_stdout,
     reason = "the measurement examples print the decks they use"
 )]
 pub fn collect_boards(db: &CardDb, seed: u64) -> Vec<Candidate> {
     let mut out = Vec::new();
-    let decks: Vec<DeckFile> = list_decks(Path::new("fixtures/decks"))
-        .expect("read fixtures/decks/")
+    let decks: Vec<DeckFile> = list_decks(Path::new(crate::NEWEST_DECKS))
+        .expect("read the decks of the newest environment")
         .into_iter()
         .map(|(_, deck)| deck)
         .collect();
@@ -49,26 +48,25 @@ pub fn collect_boards(db: &CardDb, seed: u64) -> Vec<Candidate> {
             .join(", ")
     );
     for (i, a) in decks.iter().enumerate() {
-        for (j, b) in decks.iter().enumerate() {
-            if i == j {
-                continue;
-            }
-            for k in 0..2u64 {
-                let game_seed = seed ^ (i as u64 * 1_000 + j as u64 * 10 + k);
-                let labels = [
-                    a.deck.name().unwrap_or_default().to_string(),
-                    b.deck.name().unwrap_or_default().to_string(),
-                ];
-                let classes = [format!("{:?}", a.class()), format!("{:?}", b.class())];
-                play_and_collect(
-                    db,
-                    [a.deck_list().expand(), b.deck_list().expand()],
-                    game_seed,
-                    &labels,
-                    &classes,
-                    &mut out,
-                );
-            }
+        // 対局数をデッキ数に比例させる。並びはクラスごとに固まるので、離れた2つと組ませてクラスを散らす。
+        // どのデッキも、先攻と後攻が2局ずつになる。
+        for distance in [decks.len() / 3, decks.len() / 2] {
+            let j = (i + distance) % decks.len();
+            let b = &decks[j];
+            let game_seed = seed ^ (i as u64 * 1_000 + j as u64 * 10);
+            let labels = [
+                a.deck.name().unwrap_or_default().to_string(),
+                b.deck.name().unwrap_or_default().to_string(),
+            ];
+            let classes = [format!("{:?}", a.class()), format!("{:?}", b.class())];
+            play_and_collect(
+                db,
+                [a.deck_list().expand(), b.deck_list().expand()],
+                game_seed,
+                &labels,
+                &classes,
+                &mut out,
+            );
         }
     }
     for s in 0..10u64 {

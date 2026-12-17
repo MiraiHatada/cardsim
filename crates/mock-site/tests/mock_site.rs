@@ -313,13 +313,13 @@ fn the_synthetic_next_version_can_be_switched_in() {
     let port = site.addr().port();
     assert!(site.has_b());
 
-    // A を先に返す。新しいセットを含まない見本の一覧。
+    // Aを先に返す。新しいセットを含まない見本の一覧。
     let a = get(port, "/web/CardList/cardList?offset=0").json();
     assert_eq!(a["data"]["count"], LISTED);
     assert!(a["data"]["card_set_names"].get("10010").is_none());
     assert_eq!(site.stats()["sides"]["active"], "a");
 
-    // `at` が無ければ、次のサイトへの要求がすでに B になる。
+    // `at` を省くと次のサイトへの要求から版Bを返す。
     let switched = get(port, "/__mock/switch?to=b").json();
     assert_eq!(switched["ok"], true);
     assert_eq!(switched["sides"]["active"], "b");
@@ -379,7 +379,7 @@ fn the_synthetic_next_version_can_be_switched_in() {
     let after_reset = get(port, "/web/CardList/cardList?offset=0").json();
     assert_eq!(after_reset["data"]["count"], LISTED);
 
-    // --data-b 無しで側を要求するのは誤り。モックの起動方法を言う。
+    // `--data-b` なしで版Bを要求すると、モックの起動方法を案内する。
     site.stop();
     let mut site = start(&fixture);
     let port = site.addr().port();

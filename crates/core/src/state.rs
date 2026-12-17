@@ -239,7 +239,7 @@ pub struct ReserveState {
     /// 半分にした回数の上に乗り、後から半分にする効果が働いたときは、半分にした後の値に合わせて計算し直す（`Effect::ModifyDeckCosts`）。
     /// デッキで何も受けなかったカードでは0。
     pub deck_cost_add: i8,
-    /// このターンが終わるまで続く、このカードのコストの変化：今のターンの終了時の処理の後に終わる [rule:cost.temp-expiry]。
+    /// このターンが終わるまで続く、このカードのコストの変化：今のターンの終了時の処理の後に終わる [rule:stats.until-turn-end]。
     pub temp_cost_mod: i32,
     /// 相手のターンが終わるまで続く、このカードのコストの変化：相手のターンの後に終わる（(card:90044310)：+1は相手のターンの間も続き、それが終われば消える）。
     /// `opp_turn_cost_until` はその終わりで消える通しのターン番号（0 = 無し）。持ち方はキーワードの `Unit::opp_turn_until` と同じ。
@@ -255,11 +255,11 @@ pub struct ReserveState {
     pub spellboosts: u8,
     /// ここまでにこのカードに融合したカード、融合した順（「これに【融合】した種類」）。
     pub fused: Vec<CardId>,
-    /// 手札にある間にこのカードに与えられたテキスト（「それは…「【ラストワード】…」を持つ」、(card:10272310)）。
+    /// 手札・デッキにある間にこのカードに与えられたテキスト（「それは…「【ラストワード】…」を持つ」、(card:10272310)）。
     /// 要素は (与えたカード, その能力の番号) で、場のユニットに持ち込む。
     /// ほかのカードでは Box にして空にしておくので、3ワードではなく1ワードで済む（`sizes.rs` のテストが大きさを確かめる）。
     pub granted: Option<Box<Vec<(CardId, u8)>>>,
-    /// 手札にある間に与えられたキーワード（加えたカードへの「それは【突進】を持つ」）。場に持ち込む。
+    /// 手札・デッキにある間に与えられたキーワード（加えたカードへの「それは【突進】を持つ」）。場に持ち込む。
     pub keywords: Keywords,
     /// このカードに最後に【融合】した通しのターン番号（0 = 無し）：1ターンに1回 [rule:fusion.definition]。
     /// 変身したカードは新しいカードなので、もう一度融合できる [rule:fusion.again-after-transform]。
@@ -307,9 +307,9 @@ pub enum ReserveMutation {
         atk: i32,
         life: i32,
     },
-    /// 攻撃力と体力の入れ替え。手札での増減を含めた今の値どうしを入れ替える。手札だけが受ける（デッキのカードは入れ替えない）。
+    /// 手札・デッキでの増減を含めた攻撃力と体力の入れ替え。
     SwapStats,
-    /// 永続コストの設定。ターン終了までの変化も終わらせる [rule:cost.temp-expiry]。
+    /// 永続コストの設定。ターン終了までの変化も終わらせる [rule:stats.until-turn-end]。
     SetCost(u8),
     AddCost(i8),
     SetCostUntilEndOfTurn(u8),
@@ -498,7 +498,7 @@ impl ReserveState {
             .clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;
     }
 
-    /// 手札のカードへの「それは「…」を持つ」（`Effect::GrantText`）。
+    /// 手札・デッキのカードへの「それは「…」を持つ」（`Effect::GrantText`）。
     fn grant_text(&mut self, card: CardId, ability: u8) {
         self.granted
             .get_or_insert_with(Default::default)
@@ -540,14 +540,22 @@ impl ReserveState {
                 if def.kind != CardKind::Follower {
                     return NotApplicable;
                 }
-                let ReserveZone::Hand = zone else {
-                    return NotApplicable;
-                };
-                // 手札での増減を含めた今の値どうしを入れ替える。デッキでの増減はそのまま残し、手札の増減だけを入れ替え後の値に合わせる。
+                // 手札・デッキでの増減を合算した値を入れ替える。
+                // 対象の領域の増減だけを書き換え、もう一方の領域の増減は残す。
                 let atk = def.atk + self.atk_mod_total();
                 let life = def.life + self.life_mod_total();
-                self.atk_mod = life - def.atk - i32::from(self.deck_atk_mod);
-                self.life_mod = atk - def.life - i32::from(self.deck_life_mod);
+                match zone {
+                    ReserveZone::Hand => {
+                        self.atk_mod = life - def.atk - i32::from(self.deck_atk_mod);
+                        self.life_mod = atk - def.life - i32::from(self.deck_life_mod);
+                    }
+                    ReserveZone::Deck => {
+                        let clamp =
+                            |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                        self.deck_atk_mod = clamp(life - def.atk - self.atk_mod);
+                        self.deck_life_mod = clamp(atk - def.life - self.life_mod);
+                    }
+                }
                 Applied
             }
             ReserveMutation::SetCost(n) => {
@@ -598,9 +606,6 @@ impl ReserveState {
                 Applied
             }
             ReserveMutation::GrantKeywords(kw) => {
-                if zone != ReserveZone::Hand {
-                    return NotApplicable;
-                }
                 self.keywords = self.keywords | kw;
                 Applied
             }
@@ -608,9 +613,6 @@ impl ReserveState {
                 card: source,
                 ability,
             } => {
-                if zone != ReserveZone::Hand {
-                    return NotApplicable;
-                }
                 self.grant_text(source, ability);
                 Applied
             }
@@ -702,14 +704,14 @@ pub struct Unit {
     pub temp_atk: i32,
     pub temp_keywords: Keywords,
     /// 「相手のターン終了まで」：ターン `opp_turn_until` が終わった後に切れるキーワード。
-    /// 次の相手のターンの間だけ働く [rule:grant.until-opponent-turn-end-span]。切れる段階は [rule:grant.until-opponent-turn-end]。
+    /// 次の相手のターンの間だけ働き、そのターンの終了時の処理がすべて終わると切れる [rule:grant.until-opponent-turn-end]。
     pub opp_turn_keywords: Keywords,
     pub opp_turn_until: u32,
     /// 【カウントダウン】の残り（None = カウントダウンが無い）。
     pub countdown: Option<u8>,
     /// 場の印の数。印を持つアミュレット（`CardDef::sigil_kind` が返るカード）だけが1以上を持つ。
     /// 場に出たときに1になる。
-    /// 「土の印を+n」で増え、【土の秘術_n】や「証拠を-n」で減って0になると破壊される [rule:earth-sigil.enter] [rule:earth-sigil.untargetable] [rule:earth-rite.definition] [rule:evidence.subtract]。
+    /// 「土の印を+n」で増え、【土の秘術_n】や「証拠を-n」で減って0になると破壊される [rule:sigil.enter] [rule:earth-sigil.untargetable] [rule:earth-rite.definition] [rule:evidence.subtract]。
     /// 印の種類はカードの定義が持つ。
     pub sigils: u8,
     /// このカードに融合したカードの種類の数（手札から場に出るときに引き継ぐ。(card:10933110) の融合していたかどうかの条件）。
@@ -722,6 +724,7 @@ pub struct Unit {
     /// 下に並ぶ能力から順に1つだけ働く（`Effect::InTurn`）。ここまでに働いた選択肢の数。
     pub seq_step: u8,
     /// 下に並ぶ能力から、まだ働いていないものを1つランダムに働かせる：働いた選択肢、1つにつき1ビット（`Effect::RandomUnusedOption`）。
+    /// 未使用の選択肢を順に働かせる `Effect::NextUnusedOption` も同じビットを使う [rule:crest.sequential]。
     /// 場を離れるまでユニットごとに持つ [rule:random.unused-option-per-card]。
     pub options_used: u8,
     /// `Effect::GrantText` がこのユニットに与えたテキスト、与えた順 [rule:text.granted-after-printed]。
@@ -933,7 +936,7 @@ pub struct Crest {
     /// 持ち主の前のターンの開始以降に使った「自分のターンごとに1回」。
     pub once_used: bool,
     /// 下に並ぶ能力から、まだ働いていないものを1つランダムに働かせる：働いた選択肢、1つにつき1ビット（`Effect::RandomUnusedOption`）。
-    /// 順に1つ働かせる `Effect::InTurn` も、同じビットで最初のまだ働いていない選択肢を選ぶ。
+    /// 選択肢を順に働かせる `Effect::InTurn` と `Effect::NextUnusedOption` も同じビットを使う [rule:crest.sequential]。
     /// クレストはリーダーエリアにいる間これを持つ [rule:random.unused-option-per-card]。
     pub options_used: u8,
 }
@@ -1023,7 +1026,7 @@ pub struct Player {
     /// このバトル中に自分の場に出たカードXの枚数（(card:10931110)）。
     /// バトル中にこのプレイヤーの場に出たフォロワーをカード定義ごとに、初めて出た順で数える。
     /// 同じ名前で別の定義のカードは別の項目になり、同じ名前の数を読む側が合算する。
-    /// 出られなかったフォロワー（場が埋まっていた）と変身は数えない [rule:count.same-name-entered-rest]。
+    /// 出られなかったフォロワー（場が埋まっていた）と変身は数えない [rule:count.same-name-entered]。
     /// カード定義ごとの数で持つのは、場に出たカードの履歴を全部持たずに済むため。
     pub entered_by_card: Vec<(CardId, u16)>,
     /// フォロワーのバトル通算の進化回数。効果による進化も超進化も数える [rule:ougi.battle-evolve-count]。
@@ -1033,7 +1036,8 @@ pub struct Player {
     /// 勝利のカードを持つ。デッキが0枚で引くと、負けずに勝つ [rule:zones.deck-out]。
     pub deck_out_wins: bool,
     /// 【コンボ】：このプレイヤーがこのターンに手札からプレイしたカードと、【コンボ】を+1する効果。
-    /// 効果で場に出したカードと融合の素材は数えない。両方のプレイヤーの数は、どのターンの開始でも0に戻る [rule:combo.count] [rule:combo.not-play]。
+    /// 効果で場に出したカードと融合の素材は数えない。
+    /// 両方のプレイヤーの数は、どのターンの開始でも0に戻る [rule:combo.count] [rule:enter.fanfare-play-only]。
     pub combo: u8,
     /// このバトル中に自分の場に出たアーティファクトフォロワー：名前ごとに1枚、初めて出た順（効果で出したトークンも数える） [rule:count.artifact-kinds-tokens]。
     pub artifacts_entered: Vec<CardId>,
@@ -1049,10 +1053,10 @@ pub struct Player {
     /// その後にフォロワーが場を離れても下げない [rule:combat.rest]。このプレイヤーのターンの開始で下げる。
     pub follower_attacked_this_turn: bool,
     /// このターンに自分が【アクト】したアミュレットのタイプの和（公開の情報）。アクトしたアミュレットがもう場に無くても残す。
-    /// タイプごとにこのターンのアクトを数える条件が読む（`Cond::ActedAmuletThisTurn`） [rule:act.this-turn]。ターンの開始で空にする。
+    /// タイプごとにこのターンのアクトを数える条件が読む（`Cond::ActedAmuletThisTurn`） [rule:amulet.act-this-turn]。ターンの開始で空にする。
     pub engaged_amulets_this_turn: Tribes,
     /// このターンに自分がアミュレットを1枚以上【アクト】したか。
-    /// タイプを持たないアミュレットをアクトしても `engaged_amulets_this_turn` は `Tribes::NONE` のままなので、絞らない条件（`Tribes::NONE`）はこの欄で判定する [rule:act.this-turn]。
+    /// タイプを持たないアミュレットをアクトしても `engaged_amulets_this_turn` は `Tribes::NONE` のままなので、絞らない条件（`Tribes::NONE`）はこの欄で判定する [rule:amulet.act-this-turn]。
     pub engaged_amulet_this_turn: bool,
     /// このバトルの間に破壊された自分のアミュレット、破壊された順。破壊されたアミュレットを場に出す効果（`Effect::SummonDestroyedAmulets`）が読む。
     pub destroyed_amulets: Vec<CardId>,
@@ -1214,9 +1218,6 @@ pub(crate) struct QueueEntry {
     pub q: Queued,
     /// 元が場の生きているユニットか持っているクレストだった。能力が解決するまでに離れていれば、能力は何もしない [rule:resolve.left-field]。
     pub on_field: bool,
-    /// クレストの「自分のターン開始時」を積んだときの `Crest::options_used`。
-    /// その段でクレストを失っても、働いていない選択肢を選べる [rule:crest.countdown-last-turn]。ほかの能力では None。
-    pub options_used: Option<u8>,
     /// ターン終了時の能力で、押した時点で決めるもの：条件と、ターン終了時の「信仰値を-nして」を払えるか。
     /// 押した時点で判定したもので、`Effect::settled` の順 [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。ほかの能力では空。
     pub settled: Vec<bool>,
@@ -1227,16 +1228,25 @@ pub(crate) struct QueueEntry {
     pub in_hand: bool,
 }
 
-/// 処理待ちの項目：能力、起点グループ（`HandGroup`）、デッキの【直接召喚】、信仰値の+1。
+/// 処理待ちの項目：能力、起点グループ（`HandGroup`）、デッキの【直接召喚】、信仰値の+1、カウントダウン、印の合算。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum QueueItem {
     Ability(QueueEntry),
     HandGroup(HandGroup),
     /// デッキの【直接召喚】。トリガーは `Trigger::DeckOwnTurnStart` か `Trigger::DeckOwnTurnEnd`。
     DirectSummon(Seat, Trigger),
+    /// ターン終了ボタンを押した時点で条件を満たした【直接召喚】の候補（個体IDとカードID）。
+    /// 解決時には条件を判定し直さない [rule:turn-end.settled]。
+    TurnEndDirectSummon(Seat, Vec<(InstanceId, CardId)>),
     /// 信仰値の+1。その席の【信仰】のうち、この契機で上がるものすべてに+1する。
     /// 信仰の段の先頭に積む [rule:faith.increase-timing] [rule:faith.step-order]。
     FaithGain(Seat, FaithGain),
+    /// ターンの開始に積んだクレストのカウントダウン [rule:turn-start.order] [rule:crest.countdown]。
+    CrestCountdown(Seat, InstanceId, CardId),
+    /// ターンの開始に積んだ場のカードのカウントダウン [rule:turn-start.order] [rule:amulet.countdown]。
+    UnitCountdown(Seat, InstanceId),
+    /// 印の合算。そのカード自身の「これが場に出たとき」の位置に積む [rule:sigil.enter]。
+    SigilMerge(Seat, InstanceId),
 }
 
 /// 手札内の能力を積んだ起点。どの出来事で積んだかと、トリガーの判定に要る値を持つ。
@@ -1262,9 +1272,9 @@ pub enum HandOrigin {
     OwnTurnEnd {
         settled: Vec<((InstanceId, usize), Vec<bool>)>,
     },
-    /// これを引いたとき [rule:draw.when-drawn-after-effect]。
+    /// これを引いたとき [rule:resolve.queue-order]。
     Drawn,
-    /// 【スペルブースト時】。手札でもデッキでも働く [rule:spellboost.queued]。
+    /// 【スペルブースト時】。手札でもデッキでも働く [rule:resolve.queue-order]。
     Spellboosted,
 }
 

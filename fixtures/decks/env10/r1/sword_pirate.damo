@@ -1,0 +1,18 @@
+damo 1
+format rotation environment:10.1
+deck-name "海賊ロイヤル"
+class sword
+card 10021110 count:3
+card 10523310 count:3
+card 10524120 count:3
+card 10624120 count:3
+card 10722310 count:3
+card 10823310 count:2
+card 10824120 count:3
+card 10921110 count:3
+card 10922110 count:3
+card 10922310 count:2
+card 10923110 count:3
+card 10923310 count:3
+card 10924110 count:3
+card 11024120 count:3

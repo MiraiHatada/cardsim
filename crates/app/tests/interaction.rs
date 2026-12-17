@@ -261,38 +261,106 @@ fn check_sources_and_drops(interaction: &Interaction<'_>, game: &Game, legal: &[
     }
 }
 
+/// 1局の全局面を検査し、局面数と `check_frozen` で検査した段階を返す。
+fn check_seed(cards: &Cards, db: &CardDb, seed: u64) -> (usize, [bool; 3]) {
+    let mut positions = 0usize;
+    let mut frozen_checked = [false; 3];
+    let mut rng = Rng::new(seed ^ 0xF022_F022);
+    let classes = [0, 1].map(|_| CLASSES[rng.below(CLASSES.len())]);
+    let decks = classes.map(|class| random_deck(db, &card_pool(db, class), &mut rng));
+    let policies = [0, 1].map(|_| rng.below(2) == 1);
+    let mut agents = [
+        agent(policies[0], seed * 2),
+        agent(policies[1], seed * 2 + 1),
+    ];
+    let mut game = Game::new(db, decks, seed).expect("a random deck is a valid deck");
+    while !game.is_over() {
+        if let Some(slot) = frozen_slot(game.phase)
+            && !frozen_checked[slot]
+        {
+            check_frozen(cards, &game);
+            frozen_checked[slot] = true;
+        }
+        check_position(cards, &game);
+        positions += 1;
+        let seat = game.deciding_seat().expect("the game is not over");
+        let action = agents[seat.index()].act(db, &game);
+        game.step(db, action)
+            .expect("an agent picks a legal action");
+    }
+    check_position(cards, &game);
+    positions += 1;
+    (positions, frozen_checked)
+}
+
+type SeedFailure = (u64, String);
+type WorkerResult = (usize, [bool; 3], Vec<SeedFailure>);
+
+/// 捕捉したパニックのメッセージ。
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_string())
+        })
+        .unwrap_or_else(|| "unknown panic".to_string())
+}
+
 #[test]
 fn interaction_matches_legal_actions() {
     let cards = common::table_cards(None);
-    let db = cards.db();
-    let mut positions = 0usize;
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let results: Vec<WorkerResult> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|w| {
+                let cards = &cards;
+                s.spawn(move || {
+                    let mut positions = 0usize;
+                    let mut frozen_checked = [false; 3];
+                    let mut failures = Vec::new();
+                    for seed in (w as u64..GAMES).step_by(workers) {
+                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            check_seed(cards, cards.db(), seed)
+                        }));
+                        match run {
+                            Ok((count, frozen)) => {
+                                positions += count;
+                                for (checked, found) in frozen_checked.iter_mut().zip(frozen) {
+                                    *checked |= found;
+                                }
+                            }
+                            Err(payload) => {
+                                failures.push((seed, panic_text(payload.as_ref())));
+                            }
+                        }
+                    }
+                    (positions, frozen_checked, failures)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("worker"))
+            .collect()
+    });
+    let positions: usize = results.iter().map(|result| result.0).sum();
     let mut frozen_checked = [false; 3];
-    for seed in 0..GAMES {
-        let mut rng = Rng::new(seed ^ 0xF022_F022);
-        let classes = [0, 1].map(|_| CLASSES[rng.below(CLASSES.len())]);
-        let decks = classes.map(|class| random_deck(db, &card_pool(db, class), &mut rng));
-        let policies = [0, 1].map(|_| rng.below(2) == 1);
-        let mut agents = [
-            agent(policies[0], seed * 2),
-            agent(policies[1], seed * 2 + 1),
-        ];
-        let mut game = Game::new(db, decks, seed).expect("a random deck is a valid deck");
-        while !game.is_over() {
-            if let Some(slot) = frozen_slot(game.phase)
-                && !frozen_checked[slot]
-            {
-                check_frozen(&cards, &game);
-                frozen_checked[slot] = true;
-            }
-            check_position(&cards, &game);
-            positions += 1;
-            let seat = game.deciding_seat().expect("the game is not over");
-            let action = agents[seat.index()].act(db, &game);
-            game.step(db, action)
-                .expect("an agent picks a legal action");
+    let mut failures: Vec<SeedFailure> = Vec::new();
+    for result in results {
+        for (checked, found) in frozen_checked.iter_mut().zip(result.1) {
+            *checked |= found;
         }
-        check_position(&cards, &game);
-        positions += 1;
+        failures.extend(result.2);
+    }
+    failures.sort_by_key(|failure| failure.0);
+    if let Some((seed, first)) = failures.first() {
+        panic!(
+            "{} failing seeds, the first: seed {seed}: {first}",
+            failures.len()
+        );
     }
     assert_eq!(
         frozen_checked, [true; 3],

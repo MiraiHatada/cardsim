@@ -62,6 +62,76 @@ fn truth_research_lab_engage_changes_the_cost_and_the_trigger_draws() {
     );
 }
 
+// 「…が場に出たとき」の段では、出たカードごとに手札の能力が場のカードの能力より先に働く [rule:in-hand.named-enters] [rule:resolve.same-trigger-order]。
+// 実機：手札に(card:10634120) がある状態で(card:10632110) をプレイした。
+// フォロワーが場に出るたびに、手札のコスト-1、リーダーの1回復の順に働いた。
+#[test]
+fn kargadensra_cheapens_before_the_student_heals_for_each_celestial_hand() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![KARGADENSRA, CELESTIAL_STUDENT], 10));
+    common::player_mut(&mut g, Seat::First).life = 10;
+
+    let moments = g
+        .step_recording(&db, Action::Play { hand: 1 })
+        .expect("the student is played");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![
+            KARGADENSRA,
+            CELESTIAL_STUDENT,
+            KARGADENSRA,
+            CELESTIAL_STUDENT
+        ],
+        "the hand card and the board card work in turn for each entry"
+    );
+    assert_eq!(hand_cost(&db, &g, KARGADENSRA), 8);
+    assert_eq!(g.player(Seat::First).life, 12);
+}
+
+// 実機の場：(card:10332210)、(card:10834120)、(card:90031120) 2枚。
+// 研究施設の【アクト】でコストを+1した(card:10431120) をプレイした。
+// 研究施設で1枚引いてカウントを-1した後に、フォロワーの登場で働く能力が手札をスペルブーストした [rule:play.loot-or-fused]。
+// この順なら引いたカードもスペルブーストを受ける。
+#[test]
+fn research_lab_draws_before_ginger_boosts_the_drawn_card() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![TRUTH_RESEARCH_LAB, HOMEROOM], 10));
+    let board = [
+        unit_from_db(&db, 600, GINGER),
+        unit_from_db(&db, 601, GUARDIAN_GOLEM),
+        unit_from_db(&db, 602, GUARDIAN_GOLEM),
+    ];
+    common::player_mut(&mut g, Seat::First).board = board.into();
+    let deck = common::deck_cards(&mut g, WONDERWITCH_EMIL, 10);
+    common::player_mut(&mut g, Seat::First).deck = deck.into();
+    // (card:10332210) を場の4枠目に出し、【アクト】で手札のフォロワーのコストを+1する。
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Engage { unit: 3 });
+    step(&mut g, &db, Action::Choose(Pick::Hand(0)));
+    step(&mut g, &db, Action::Play { hand: 0 });
+
+    let me = g.player(Seat::First);
+    let lab = me
+        .board
+        .iter()
+        .find(|u| u.card == CardId::new(TRUTH_RESEARCH_LAB))
+        .expect("the research lab stays on the board");
+    assert_eq!(lab.countdown, Some(4), "the research lab counts down");
+    assert!(hand_has(&g, WONDERWITCH_EMIL), "the lab draws one card");
+    assert_eq!(
+        spellboosts(&g, WONDERWITCH_EMIL),
+        1,
+        "the drawn card is in hand when ginger boosts it"
+    );
+}
+
 /// 《文面:10333110》
 /// コストが3ならコピーは出ず、変わっていれば2枚出る。
 /// 超進化した本体のコピーは超進化している 《FAQ:h0bp1fbaf7qv》。

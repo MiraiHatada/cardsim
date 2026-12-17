@@ -109,7 +109,7 @@ const DESCR_MAG_THR: f32 = 0.2;
 /// 記述子を整数の目盛りに直す係数（OpenCVの `SIFT_INT_DESCR_FCTR`）。
 const INT_DESCR_FCTR: f32 = 512.0;
 
-/// SIFTの設定。既定は `nfeatures` 以外はOpenCVのSIFTと同じ。
+/// SIFTの設定。既定はOpenCVのSIFTと同じ。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     /// 残す特徴の数の上限（応答の大きい順）。0なら上限なし。
@@ -127,10 +127,10 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            features: 1200,
+            features: 0,
             octave_layers: 3,
-            contrast_threshold: 0.01,
-            edge_threshold: 12.0,
+            contrast_threshold: 0.04,
+            edge_threshold: 10.0,
             sigma: 1.6,
         }
     }
@@ -1178,6 +1178,15 @@ fn remove_duplicates(found: &mut Vec<Detected>) {
 mod tests {
     use super::*;
 
+    /// 期待値をOpenCVで求めたときの設定。
+    const LOW_CONTRAST: Config = Config {
+        features: 1200,
+        octave_layers: 3,
+        contrast_threshold: 0.01,
+        edge_threshold: 12.0,
+        sigma: 1.6,
+    };
+
     /// 白黒の市松。
     fn checkerboard_image(width: usize, height: usize, cell: usize) -> Vec<u8> {
         (0..width * height)
@@ -1197,7 +1206,7 @@ mod tests {
         let data = vec![128u8; 64 * 64];
         let image = Image8::gray(&data, 64, 64).expect("a 64x64 image");
         assert!(
-            extract(image, Config::default())
+            extract(image, LOW_CONTRAST)
                 .expect("the config is valid")
                 .is_empty()
         );
@@ -1212,7 +1221,7 @@ mod tests {
             image,
             Config {
                 features: 0,
-                ..Config::default()
+                ..LOW_CONTRAST
             },
         )
         .expect("the config is valid");
@@ -1254,7 +1263,7 @@ mod tests {
             image,
             Config {
                 features: 1,
-                ..Config::default()
+                ..LOW_CONTRAST
             },
         )
         .expect("the config is valid");
@@ -1273,7 +1282,7 @@ mod tests {
             image,
             Config {
                 features: 200,
-                ..Config::default()
+                ..LOW_CONTRAST
             },
         )
         .expect("the config is valid");
@@ -1292,7 +1301,7 @@ mod tests {
     fn descriptors_are_normalized_to_the_opencv_integer_range() {
         let data = checkerboard_image(80, 80, 8);
         let image = Image8::gray(&data, 80, 80).expect("an 80x80 image");
-        let features = extract(image, Config::default()).expect("the config is valid");
+        let features = extract(image, LOW_CONTRAST).expect("the config is valid");
         assert_eq!(features.descriptors.len(), features.len() * DESCRIPTOR_DIM);
         assert!(
             features
@@ -1308,7 +1317,7 @@ mod tests {
         let image = Image8::gray(&data, 97, 83).expect("the size matches");
         let config = Config {
             features: 300,
-            ..Config::default()
+            ..LOW_CONTRAST
         };
         let slow =
             extract_pipeline(image, config, |_| {}, Simd::None).expect("the config is valid");

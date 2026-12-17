@@ -6,7 +6,7 @@
 //! 頼っているもの：gpui の `Window` が `raw_window_handle` 0.6の `HasWindowHandle` を実装していること。
 //!
 //! 降りる条件と降り方：
-//! gpui を上げたときに、その版の `gpui-pre-windows`（または後継）の `resize` が `SWP_NOACTIVATE` を付けていれば、このモジュールを消す。
+//! gpui を上げたときに、その版の `gpui_platform_windows`（または後継）の `resize` が `SWP_NOACTIVATE` を付けていれば、このモジュールを消す。
 //! `control.rs` の `request_size` を `Window::resize` の2回に戻し、`raw-window-handle` の依存と依存の許可の一覧（`ALLOWED`）の行も消す。
 //! gpui が `raw_window_handle` を上げて版が食い違えば、`Cargo.toml` の版を揃える。
 #![expect(

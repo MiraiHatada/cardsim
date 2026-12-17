@@ -2,24 +2,40 @@
 //
 // 印と項目の範囲を読む規則は `item-marks.ts`。
 // このファイルは `refs` だけが使う、印の付いた項目の文字列を空白にする処理と、TypeScript の印を読む処理を持つ。
-import { type MarkError, isMarkBody, markedItems, parseMark } from "./item-marks.ts";
+import {
+  type MarkedItem,
+  type MarkError,
+  type Marks,
+  isMarkBody,
+  markedItems,
+  parseMark,
+} from "./item-marks.ts";
 import { trimStartWhitespace, trimWhitespace } from "../../lib/ja-style-read.ts";
-import { lex, lineStarts } from "../../lib/rust-lex.ts";
+import { type Lexeme, type Range, lex, lineStarts } from "../../lib/rust-lex.ts";
 
-/** 印を付けた項目の文字列だけを空白にしたソースと、その誤り。 */
-export function blankMarkedStrings(source: string): {
+/** 印を付けた項目の文字列を空白にしたソースと、その誤り、空白にした範囲。 */
+export interface MarkedStrings {
   readonly text: string;
   readonly errors: readonly MarkError[];
-} {
-  const lexemes = lex(source);
-  const marks = markedItems(source, lexemes);
+  readonly items: readonly MarkedItem[];
+  readonly stringRanges: readonly Range[];
+}
+
+/** 印を付けた項目の文字列だけを空白にする。字句と印は呼び手が持つものを渡せる。 */
+export function markedStrings(
+  source: string,
+  lexemes: readonly Lexeme[],
+  marks: Marks = markedItems(source, lexemes),
+): MarkedStrings {
   const chars = Array.from(source);
   const errors: MarkError[] = [...marks.errors];
+  const stringRanges: Range[] = [];
   for (const item of marks.items) {
     let found = false;
     for (const lexeme of lexemes) {
       if (lexeme.kind === "string" && lexeme.start >= item.start && lexeme.end <= item.end) {
         blankRange(chars, lexeme.start, lexeme.end);
+        stringRanges.push({ start: lexeme.start, end: lexeme.end });
         found = true;
       }
     }
@@ -30,7 +46,19 @@ export function blankMarkedStrings(source: string): {
       });
     }
   }
-  return { text: chars.join(""), errors };
+  return { text: chars.join(""), errors, items: marks.items, stringRanges };
+}
+
+/** 印を付けた項目の文字列だけを空白にしたソースと、その誤り。 */
+export function blankMarkedStrings(
+  source: string,
+  lexemes: readonly Lexeme[] = lex(source),
+): {
+  readonly text: string;
+  readonly errors: readonly MarkError[];
+} {
+  const marked = markedStrings(source, lexemes);
+  return { text: marked.text, errors: marked.errors };
 }
 
 /** 範囲を空白にする。改行は残す。 */

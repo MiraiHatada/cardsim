@@ -347,6 +347,128 @@ mod turn_start_last_words {
     }
 }
 
+mod turn_end_direct_summon {
+    use crate::common::*;
+
+    use cardsim_core::effect::Target;
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Effect, Game, Keywords, Seat,
+        Trigger,
+    };
+
+    const TURN_END_SUMMONER: u32 = 480;
+    const END_HURT_OWN_LEADER: u32 = 481;
+    const END_HEAL_OWN_LEADER: u32 = 482;
+    const END_DRAW_ONE: u32 = 483;
+
+    fn turn_end_db() -> CardDb {
+        let mut db = db();
+        let follower = |id: u32, name: &str, abilities: Vec<Ability>| CardDef {
+            id: CardId::new(id),
+            name: name.to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities,
+            ..Default::default()
+        };
+        db.insert(follower(
+            TURN_END_SUMMONER,
+            "turn end direct summoner",
+            vec![Ability::new(
+                Trigger::DeckOwnTurnEnd,
+                Effect::If(
+                    Cond::OwnLeaderLifeAtMost(19),
+                    Box::new(Effect::DirectSummon),
+                ),
+            )],
+        ));
+        db.insert(follower(
+            END_HURT_OWN_LEADER,
+            "turn end: 1 to own leader",
+            vec![Ability::new(
+                Trigger::OwnTurnEnd,
+                Effect::Damage(Target::OwnLeader, 1.into()),
+            )],
+        ));
+        db.insert(follower(
+            END_HEAL_OWN_LEADER,
+            "turn end: heal own leader 1",
+            vec![Ability::new(
+                Trigger::OwnTurnEnd,
+                Effect::Heal(Target::OwnLeader, 1.into()),
+            )],
+        ));
+        db.insert(follower(
+            END_DRAW_ONE,
+            "turn end: draw 1",
+            vec![Ability::new(Trigger::OwnTurnEnd, Effect::Draw(1.into()))],
+        ));
+        db
+    }
+
+    fn game_with(db: &CardDb, life: i32, board_card: u32, deck_cards: &[u32]) -> Game {
+        let mut g = build_game(db, [deck(1, 30), deck(1, 30)], 5);
+        set_deck(&mut g, Seat::First, deck_cards);
+        let me = player_mut(&mut g, Seat::First);
+        me.life = life;
+        me.hand.clear();
+        me.board.push(make_unit(
+            600,
+            board_card,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+        ));
+        g
+    }
+
+    fn summoned(game: &Game) -> bool {
+        game.player(Seat::First)
+            .board
+            .iter()
+            .any(|u| u.card == CardId::new(TURN_END_SUMMONER))
+    }
+
+    /// ターン終了ボタンを押した時点で条件を満たさなければ、その後に条件を満たしても【直接召喚】しない [rule:turn-end.settled]。
+    #[test]
+    fn a_turn_end_direct_summon_is_not_decided_by_later_abilities() {
+        let db = turn_end_db();
+        let mut g = game_with(&db, 20, END_HURT_OWN_LEADER, &[TURN_END_SUMMONER]);
+        g.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(g.player(Seat::First).life, 19);
+        assert!(!summoned(&g));
+    }
+
+    /// ターン終了ボタンを押した時点で条件を満たせば、その後に条件を満たさなくなっても【直接召喚】する [rule:turn-end.settled]。
+    #[test]
+    fn a_turn_end_direct_summon_stays_decided_when_a_later_ability_changes_the_condition() {
+        let db = turn_end_db();
+        let mut g = game_with(&db, 19, END_HEAL_OWN_LEADER, &[TURN_END_SUMMONER]);
+        g.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(g.player(Seat::First).life, 20);
+        assert!(summoned(&g));
+    }
+
+    /// ターン終了ボタンを押した時点で条件を満たしていても、先に手札に引いたカードは【直接召喚】しない [rule:turn-end.settled]。
+    #[test]
+    fn a_turn_end_direct_summon_is_skipped_when_the_card_leaves_the_deck_first() {
+        let db = turn_end_db();
+        let mut g = game_with(&db, 19, END_DRAW_ONE, &[TURN_END_SUMMONER]);
+        g.step(&db, Action::EndTurn).unwrap();
+        assert!(
+            g.player(Seat::First)
+                .hand
+                .iter()
+                .any(|h| h.card == CardId::new(TURN_END_SUMMONER))
+        );
+        assert!(!summoned(&g));
+    }
+}
+
 mod crest_last_words {
     use crate::cards::ordering::*;
 

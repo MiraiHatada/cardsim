@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::super::{CardDb, Ctx, Effect, Game, RandomValue, Trigger};
+use super::super::{CardDb, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Trigger};
 use crate::effect::OptionReveal;
 
 impl Game {
@@ -30,7 +30,7 @@ impl Game {
             Effect::Afterwards(inner) => self.exec(db, inner, ctx),
             Effect::ActivateOwnFanfare => {
                 let Some(card) = ctx.source_card else { return };
-                // `follower_fanfare_suppressed` が真なら働かず、働くのは能力の解決の中で20回まで [rule:fanfare.activate-again]。
+                // `follower_fanfare_suppressed` が真なら働かず、働くのは能力の解決の中で20回まで [rule:enter.activate-again]。
                 if ctx.fanfare_activated >= MAX_FANFARE_ACTIVATIONS
                     || self.follower_fanfare_suppressed(db, ctx.controller)
                 {
@@ -86,34 +86,30 @@ impl Game {
                 let Some(source) = ctx.source else {
                     return;
                 };
+                if options.is_empty() {
+                    return;
+                }
                 let step = if let Some(u) = self.unit_mut(source) {
-                    let step = usize::from(u.seq_step);
-                    u.seq_step = u.seq_step.saturating_add(1);
+                    let step = usize::from(u.seq_step) % options.len();
+                    u.seq_step = ((step + 1) % options.len()) as u8;
                     step
                 } else {
-                    // クレストは「働いた選択肢」のビットを持つ。順に1つなので、まだ働いていない最初の選択肢を働かせる（`Crest::options_used`）。
-                    let crest_used = self
-                        .player(ctx.controller)
+                    // すべての選択肢が働いた後は、クレストのビットを消して（1）へ戻る [rule:crest.sequential]。
+                    let Some(c) = self
+                        .player_mut(ctx.controller)
                         .leader_area
                         .crests
-                        .iter()
+                        .iter_mut()
                         .find(|c| c.id == source)
-                        .map(|c| c.options_used);
-                    // ターン開始時のカウントダウンでこの段にクレストを失ったときは、`RandomUnusedOption` と同じく積んだ時点のビットを使う [rule:crest.countdown-last-turn]。
-                    let Some(used) = crest_used.or(ctx.source_options_used) else {
+                    else {
                         return;
                     };
-                    let step = used.trailing_ones() as usize;
-                    if crest_used.is_some()
-                        && let Some(c) = self
-                            .player_mut(ctx.controller)
-                            .leader_area
-                            .crests
-                            .iter_mut()
-                            .find(|c| c.id == source)
-                        && step < options.len()
-                        && step < u8::BITS as usize
-                    {
+                    let mut step = c.options_used.trailing_ones() as usize;
+                    if step >= options.len() {
+                        c.options_used = 0;
+                        step = 0;
+                    }
+                    if step < u8::BITS as usize {
                         c.options_used |= 1u8 << step;
                     }
                     step
@@ -121,6 +117,18 @@ impl Game {
                 if let Some(e) = options.get(step) {
                     self.exec(db, e, ctx);
                 }
+            }
+            Effect::NextUnusedOption(options) => {
+                // まだ働いていない最初の能力を働かせる [rule:crest.sequential]。
+                let Some(source) = ctx.source else {
+                    return;
+                };
+                let pool = self.unused_options(ctx.controller, source, options.len());
+                let Some(&pick) = pool.first() else {
+                    return;
+                };
+                self.mark_option_used(ctx.controller, source, pick);
+                self.exec(db, &options[pick], ctx);
             }
             Effect::Remember(t) => {
                 ctx.remembered = self.target_units(db, t, ctx);
@@ -166,22 +174,7 @@ impl Game {
                 // すべて働いた後は何も働かない [rule:random.unused-option]。
                 // 働いた選択肢は詳細のグレーアウトで両者に見える [rule:visible.random-option] ので、いつも公開で引く。
                 let Some(source) = ctx.source else { return };
-                let used = self
-                    .find_unit(source)
-                    .map(|(s, i)| self.player(s).board[i].options_used)
-                    .or_else(|| {
-                        self.player(ctx.controller)
-                            .leader_area
-                            .crests
-                            .iter()
-                            .find(|c| c.id == source)
-                            .map(|c| c.options_used)
-                    })
-                    .or(ctx.source_options_used)
-                    .unwrap_or(0);
-                let pool: Vec<usize> = (0..options.len())
-                    .filter(|i| *i < 8 && used & (1 << i) == 0)
-                    .collect();
+                let pool = self.unused_options(ctx.controller, source, options.len());
                 if pool.is_empty() {
                     return;
                 }
@@ -189,21 +182,51 @@ impl Game {
                     pool.iter().map(|&i| RandomValue::Choice(i as u8)).collect();
                 let pick = pool[self.pick_public(&candidates)];
                 // 働いた選択肢を覚える（次回以降は選ばれない）。
-                if let Some(u) = self.unit_mut(source) {
-                    u.options_used |= 1 << pick;
-                } else if let Some(c) = self
-                    .player_mut(ctx.controller)
-                    .leader_area
-                    .crests
-                    .iter_mut()
-                    .find(|c| c.id == source)
-                {
-                    c.options_used |= 1 << pick;
-                }
+                self.mark_option_used(ctx.controller, source, pick);
                 self.exec(db, &options[pick], ctx);
             }
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
+        }
+    }
+
+    /// ユニット・クレストごとに記録した、働いた選択肢のビット。
+    fn option_bits(&self, controller: Seat, source: InstanceId) -> Option<u8> {
+        if let Some((s, i)) = self.find_unit(source) {
+            Some(self.player(s).board[i].options_used)
+        } else {
+            self.player(controller)
+                .leader_area
+                .crests
+                .iter()
+                .find(|c| c.id == source)
+                .map(|c| c.options_used)
+        }
+    }
+
+    /// 先頭の8件までを対象に、まだ働いていない選択肢のインデックスを返す。
+    fn unused_options(&self, controller: Seat, source: InstanceId, len: usize) -> Vec<usize> {
+        let used = self.option_bits(controller, source).unwrap_or(0);
+        (0..len)
+            .filter(|i| *i < 8 && used & (1 << i) == 0)
+            .collect()
+    }
+
+    /// ユニット・クレストの、働いた選択肢に対応するビットを立てる。
+    fn mark_option_used(&mut self, controller: Seat, source: InstanceId, option: usize) {
+        if option >= 8 {
+            return;
+        }
+        if let Some(u) = self.unit_mut(source) {
+            u.options_used |= 1 << option;
+        } else if let Some(c) = self
+            .player_mut(controller)
+            .leader_area
+            .crests
+            .iter_mut()
+            .find(|c| c.id == source)
+        {
+            c.options_used |= 1 << option;
         }
     }
 
@@ -219,5 +242,5 @@ impl Game {
     }
 }
 
-/// `Effect::ActivateOwnFanfare` が能力の解決の中で働く回数の上限 [rule:fanfare.activate-again]。
+/// `Effect::ActivateOwnFanfare` が能力の解決の中で働く回数の上限 [rule:enter.activate-again]。
 const MAX_FANFARE_ACTIVATIONS: u8 = 20;

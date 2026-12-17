@@ -551,14 +551,33 @@ export function isKatakana(c: string): boolean {
 // 名前の部分は `『名前』(card:id)` の形でなければ公開版にそのまま残る。
 // そのため検査と書き出し（`yard`）の照合は、ここの規則（`isKatakana`・`inKatakanaRun`・`nameParts`）と同じ除外の一覧を使う。
 
+/** `text` の `index` の位置にある文字（コードポイント）。 */
+export function charAt(text: string, index: number): string | undefined {
+  if (index < 0 || index >= text.length) {
+    return undefined;
+  }
+  const code = text.codePointAt(index);
+  return code === undefined ? undefined : String.fromCodePoint(code);
+}
+
+/** `text` の `index` の直前にある文字（コードポイント）。 */
+export function charBefore(text: string, index: number): string | undefined {
+  if (index <= 0) {
+    return undefined;
+  }
+  const last = text.charCodeAt(index - 1);
+  if (last >= 0xdc00 && last <= 0xdfff && index >= 2) {
+    return text.slice(index - 2, index);
+  }
+  return text[index - 1];
+}
+
 /** `text` の `start..end` の一致が、前か後ろでカタカナに続くか。続くものは、より長いカタカナ語の一部として数えない。 */
 export function inKatakanaRun(text: string, start: number, end: number): boolean {
-  const found = text.slice(start, end);
-  const chars = Array.from(found);
-  const first = chars[0] ?? " ";
-  const last = chars[chars.length - 1] ?? " ";
-  const before = Array.from(text.slice(0, start)).at(-1);
-  const after = Array.from(text.slice(end))[0];
+  const first = charAt(text, start) ?? " ";
+  const last = charBefore(text, end) ?? " ";
+  const before = charBefore(text, start);
+  const after = charAt(text, end);
   return (
     (isKatakana(first) && before !== undefined && isKatakana(before)) ||
     (isKatakana(last) && after !== undefined && isKatakana(after))

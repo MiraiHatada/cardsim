@@ -1,4 +1,4 @@
-//! 場の印の種類（【土の印】・【証拠】）[rule:earth-sigil.untargetable] [rule:evidence.enter] ほか。
+//! 場の印の種類（【土の印】・【証拠】）[rule:earth-sigil.untargetable] [rule:sigil.enter] ほか。
 
 use crate::cards::sigils::*;
 use cardsim_core::{Action, CardId, CardKind, Keywords, Phase, Pick, Seat};
@@ -68,7 +68,7 @@ fn a_choice_spell_is_unplayable_when_only_a_sigil_amulet_is_left() {
 
 // ----- 場に出たときの合算 -------------------------------------------------
 
-// 証拠は場に出ると1になり、同じ種類（証拠）のアミュレットだけを消滅させて合算する [rule:evidence.enter] [rule:evidence.merge-only-evidence]。
+// 証拠は場に出ると1になり、同じ種類（証拠）のアミュレットだけを消滅させて合算する [rule:sigil.enter] [rule:sigil.merge-only]。
 // 合算で消えた証拠の「場で消滅したとき」は働く [rule:leave.banished-trigger]。
 #[test]
 fn evidence_merges_with_evidence_only_and_heals_when_banished() {

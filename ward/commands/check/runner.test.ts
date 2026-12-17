@@ -7,13 +7,11 @@ import { test } from "node:test";
 
 import { type TestBinary, rerunCommand } from "./cargo-messages.ts";
 import {
-  type DocRun,
   type Heavy,
   type Scope,
   HEAVY,
   SERIAL,
   buildSelection,
-  docSelection,
   mergeHeavy,
   packageArgs,
   programArgs,
@@ -30,8 +28,6 @@ import {
   BUILD_PACKAGES,
   BUILD_PROGRAM,
   BUILD_WORKSPACE,
-  DOC_FAILED,
-  DOC_PASSED,
   FIXTURE_ROOT,
   FLAKY_RERUN,
   binaryOf,
@@ -199,22 +195,20 @@ await test("a workspace takes only its own named programs", () => {
   deepStrictEqual(workspacePrograms({ kind: "workspace" }, null), []);
 });
 
-/** 名指したテストプログラムだけを流し、そのパッケージの doc テストも回さない。 */
+/** 名指したテストプログラムだけを流す。 */
 await test("a named test program runs alone", async () => {
   const selection = await select(BUILD_PROGRAM, names(["a"]), [program("a", "chosen")], {
     kind: "skip",
   });
   deepStrictEqual(pairs(selection.running), expected([["a", "chosen"]]));
   deepStrictEqual(selection.skipped, []);
-  strictEqual(selection.docPackages.size, 0);
   const chosen = selection.running.find((binary) => binary.target === "chosen");
   ok(chosen !== undefined);
   strictEqual(chosen.kind, "integration");
   strictEqual(chosen.manifest, join(FIXTURE_ROOT, "a", "Cargo.toml"));
-  strictEqual(selection.temp, join(FIXTURE_ROOT, "target", "t"));
 });
 
-/** 名指したプログラムと同じワークスペースのほかのパッケージは、テストも doc テストも流す。 */
+/** 名指したプログラムと同じワークスペースでは、ほかのパッケージのテストも流す。 */
 await test("the other packages in the same workspace still run", async () => {
   const selection = await select(
     BUILD_PACKAGES,
@@ -241,7 +235,6 @@ await test("the other packages in the same workspace still run", async () => {
     "cargo test -p cardsim-fetch --example fetch-faq",
   ]);
   deepStrictEqual(selection.skipped, []);
-  deepStrictEqual(selection.docPackages, new Set(["cardsim-fetch"]));
 });
 
 /** `fullcheck` は、名指したプログラムのある差分でも、ほかの重いテストプログラムを流す。 */
@@ -258,7 +251,6 @@ await test("a full check still runs the other heavy programs", async () => {
     ]),
   );
   deepStrictEqual(selection.skipped, []);
-  strictEqual(selection.docPackages.size, 0);
 });
 
 /** `fullcheck` は、名指したプログラムのパッケージの重いテストプログラムも流す。 */
@@ -301,19 +293,13 @@ await test("a workspace run skips the heavy programs", async () => {
       ["cardsim-probe", "fuzz"],
     ]),
   );
-  const docPackages = new Set(["a", "cardsim-gui-play", "cardsim-fetch", "cardsim-probe"]);
-  deepStrictEqual(selection.docPackages, docPackages);
-  deepStrictEqual(docSelection(null, docPackages), ["--workspace"]);
-  deepStrictEqual(docSelection(names(["a"]), new Set(["a"])), ["-p", "a"]);
 });
 
-/** 重いテストだけのパッケージで、テストプログラムを1つも流さなくても、doc テストを回す。 */
-await test("a doctest gets a temporary directory without running programs", async () => {
+/** 重いテストしかないパッケージでは実行対象が空になり、飛ばした一覧に重いテストが残る。 */
+await test("a heavy-only package runs no program", async () => {
   const selection = await select(BUILD_GUI, names(["cardsim-gui-play"]), [], { kind: "skip" });
   deepStrictEqual(selection.running, []);
   deepStrictEqual(pairs(selection.skipped), expected([["cardsim-gui-play", "replay"]]));
-  deepStrictEqual(selection.docPackages, new Set(["cardsim-gui-play"]));
-  strictEqual(selection.temp, join(FIXTURE_ROOT, "target", "t"));
 });
 
 /** 名指したプログラムがビルドされていなければ、黙って飛ばさずにエラーにする。 */
@@ -326,16 +312,15 @@ await test("a named program that was not built is an error", async () => {
   strictEqual(message, "the test program a missing was not built");
 });
 
-/** テストプログラムごとの出力を名前つきで並べ、通った数と doc テストの数、飛ばした重いものを集計に出す。 */
+/** プログラム名と出力を並べ、通ったテストの数と飛ばした重いプログラムを報告する。 */
 await test("the report counts the tests and lists the skipped programs", () => {
   const passed = outcome("a", "a", "lib", 0, FLAKY_RERUN);
-  const doc: DocRun = { stdout: DOC_PASSED, stderr: "", success: true };
   const skipped = binaryOf("cardsim-probe", "fuzz");
-  const run = workspaceReport("   Compiling a\n", [passed], doc, [skipped], []);
+  const run = workspaceReport("   Compiling a\n", [passed], [skipped], []);
   const log = run.log.toString("utf8");
   strictEqual(run.code, 0, log);
   ok(log.startsWith("   Compiling a\n\n     Running a (a)\n\nrunning 1 test\n"), log);
-  ok(log.includes("\n1 test programs, 1 tests passed, 1 doc tests passed\n"), log);
+  ok(log.includes("\n1 test programs, 1 tests passed\n"), log);
   ok(
     log.endsWith(
       "\n1 heavy test programs skipped (fullcheck runs them):\n    cargo test -p cardsim-probe --test fuzz\n",
@@ -349,16 +334,12 @@ await test("the report counts the tests and lists the skipped programs", () => {
   );
 });
 
-/** 回し直しの案内はルートからそのまま打てる形。落ちた doc テストも一覧に並べる。 */
-await test("a failed run lists its reruns and the doc tests", () => {
-  const doc: DocRun = { stdout: DOC_FAILED, stderr: "", success: false };
-  const run = workspaceReport("", [outcome("a", "a", "lib", 101, ALWAYS_FAILS)], doc, [], []);
+/** 再実行コマンドはリポジトリのルートからそのまま打てる形で出す。 */
+await test("a failed run lists its reruns", () => {
+  const run = workspaceReport("", [outcome("a", "a", "lib", 101, ALWAYS_FAILS)], [], []);
   const log = run.log.toString("utf8");
   strictEqual(run.code, 1);
-  ok(
-    log.endsWith("error: 2 targets failed:\n    cargo test -p a --lib\n    cargo test --doc\n"),
-    log,
-  );
+  ok(log.endsWith("error: 1 targets failed:\n    cargo test -p a --lib\n"), log);
 });
 
 /** 同時に動かせないテストプログラムと重いテストプログラムの一覧は、載せる名前を持つ。 */

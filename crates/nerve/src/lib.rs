@@ -55,6 +55,7 @@ mod command;
 mod event;
 mod line;
 mod reading;
+mod scene;
 mod text;
 
 pub use command::{Command, CommandLine, SessionMode, read_command, write_command};
@@ -64,8 +65,9 @@ pub use event::{
 pub use line::{Envelope, LineError};
 pub use reading::{
     AbilityBadge, Board, BoardAmulet, BoardSlot, Colour, Decision, Hand, HandCard, Hud, Reading,
-    Scene, Side, TurnButton,
+    Side, TurnButton,
 };
+pub use scene::{Overlay, Scene, SceneState, TurnClue};
 
 /// 1行の文法と型の意味の版。いつ上げるかは crate の doc の「版」の節。
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;

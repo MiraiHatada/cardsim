@@ -667,14 +667,19 @@ export class Findings {
     }
   }
 
-  /** 報告を書き、終了コードを返す。違反があれば1。注意は終了コードに効かない。 */
-  write(): { readonly code: number; readonly text: string } {
+  /**
+   * 報告を書き、終了コードを返す。違反があれば1。注意は終了コードに効かない。
+   * `listWarnings` が偽なら注意は1件ずつ出さず、件数だけを出す。
+   */
+  write(listWarnings = true): { readonly code: number; readonly text: string } {
     let text = "";
     for (const finding of this.violations) {
       text += `${"VIOLATION".padEnd(14)}${finding.kind.padEnd(14)}${finding.path}:${finding.line}  ${finding.hit}\n`;
     }
-    for (const finding of this.warnings) {
-      text += `${"WARNING".padEnd(14)}${finding.kind.padEnd(14)}${finding.path}:${finding.line}  ${finding.hit}\n`;
+    if (listWarnings) {
+      for (const finding of this.warnings) {
+        text += `${"WARNING".padEnd(14)}${finding.kind.padEnd(14)}${finding.path}:${finding.line}  ${finding.hit}\n`;
+      }
     }
     text += `${this.violations.length} violation(s), ${this.warnings.length} warning(s)\n`;
     return { code: this.violations.length === 0 ? 0 : 1, text };

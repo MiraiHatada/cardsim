@@ -274,12 +274,16 @@ await test("the summary is replaced whole", async () => {
   }
 });
 
-/** 要約を書けないディレクトリでは、警告だけを出して戻る（回っている fuzz を止めない）。 */
+/** 要約を書けないディレクトリでは、間を置いて5回試し、警告だけを出して戻る（回っている fuzz を止めない）。 */
 await test("a summary that cannot be rewritten does not stop the run", async () => {
   const parent = await mkdtemp(join(tmpdir(), "ward-fuzz-missing-"));
   const missing = join(parent, "no-such-directory");
   try {
-    await keepSummary(missing, ["result: running"]);
+    const waits: number[] = [];
+    await keepSummary(missing, ["result: running"], async (milliseconds) => {
+      waits.push(milliseconds);
+    });
+    deepStrictEqual(waits, [200, 200, 200, 200]);
     await rejects(readFile(join(missing, "summary.txt"), "utf8"));
   } finally {
     await rm(parent, { recursive: true, force: true });

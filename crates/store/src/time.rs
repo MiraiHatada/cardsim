@@ -5,7 +5,7 @@
 
 use rusqlite::params;
 
-use crate::open::UserStore;
+use crate::open::{StoreRead, UserStore};
 
 /// 手元の時刻帯での年月日時分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,8 +20,15 @@ pub struct LocalTime {
 impl UserStore {
     /// UNIXの秒 `seconds` を、手元の時刻帯の年月日時分に直す。
     pub fn local_time(&self, seconds: i64) -> Result<LocalTime, String> {
-        let db = self.path.display().to_string();
-        self.connection
+        self.read()?.local_time(seconds)
+    }
+}
+
+impl StoreRead<'_> {
+    /// UNIXの秒 `seconds` を、手元の時刻帯の年月日時分に直す。
+    pub fn local_time(&self, seconds: i64) -> Result<LocalTime, String> {
+        let db = &self.db;
+        self.transaction
             .query_row(
                 "SELECT CAST(strftime('%Y', ?1, 'unixepoch', 'localtime') AS INTEGER), \
                  CAST(strftime('%m', ?1, 'unixepoch', 'localtime') AS INTEGER), \
@@ -66,7 +73,11 @@ mod tests {
 
         // 秒を含む適当な時刻。分に切りそろえてから比べる。
         let seconds = 1_700_000_123;
-        let local = store.local_time(seconds).expect("the time converts");
+        let local = store
+            .read()
+            .expect("the read starts")
+            .local_time(seconds)
+            .expect("the time converts");
         let text = format!(
             "{:04}-{:02}-{:02} {:02}:{:02}",
             local.year, local.month, local.day, local.hour, local.minute

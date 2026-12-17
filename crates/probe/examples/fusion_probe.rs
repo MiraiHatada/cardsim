@@ -821,7 +821,7 @@ fn measure_decision(
 
 /// 素材が `m` 枚あるときの、順番のある選び方の数。
 fn permutations(m: usize) -> u64 {
-    // 下降階乗 P(m, k)（k = 1..=m）の和。順番のある選び方の数。
+    // 下降階乗 `P(m, k)` を `k = 1..=m` で足す。順番を区別した選び方の数。
     (1..=m).fold(0u64, |acc, k| {
         acc + (m - k + 1..=m).fold(1u64, |p, x| p * x as u64)
     })

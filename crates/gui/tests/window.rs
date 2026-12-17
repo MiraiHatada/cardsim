@@ -1,7 +1,12 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests compare the screen with the game and the card data"
+)]
+
 //! 実ウィンドウの経路のテスト。
 //!
 //! `gui-ctl` で見えないウィンドウの `cardsim-gui` を起動し、操作・撮影・終了を別のプロセスを通して確かめる。
-//! `cargo test` の既定からは `required-features` で外し、`control` つきのビルドだけで回す（`pnpm ward check` の `gui-window`）。
+//! `cargo test` の既定からは `required-features` で外し、`control` つきのビルドだけで回す（`pnpm ward check` の `gui-control`）。
 //!
 //! 入力のカード・デッキ・記録は自作のカードで組み立て、`cards.json` と画像はテストの一時ディレクトリに書く。
 //! テストは同時に流せる（ウィンドウとポートは起動ごとに別）。
@@ -1478,32 +1483,20 @@ mod cli {
     #[test]
     #[cfg(windows)]
     fn the_port_option_wins_over_the_environment_variable() {
-        let option_port = held_port::UnusedPort::hold();
-        let env_port = held_port::UnusedPort::hold();
-        let output = run_with_port_env(
-            &["--port", &option_port.number().to_string(), "ping"],
-            Some(env_port.number()),
-        );
-        assert_eq!(output.status.code(), Some(2));
-        let message = stderr(&output);
-        assert!(message.contains("cannot connect"), "{message}");
-        assert!(
-            message.contains(&format!("127.0.0.1:{}", option_port.number())),
-            "{message}"
-        );
-        assert!(
-            !message.contains(&format!("127.0.0.1:{}", env_port.number())),
-            "{message}"
-        );
-
+        // 使うはずのポートだけを待ち受けさせる。誰も待ち受けないポートへの接続は、断られるまで約2秒かかる。
+        let listening = a_server_that_closes_without_an_answer();
+        let unused = held_port::UnusedPort::hold();
+        let reached = |args: &[&str], port_env: u16| {
+            let output = run_with_port_env(args, Some(port_env));
+            let message = stderr(&output);
+            assert!(
+                message.contains("the app closed the connection without an answer"),
+                "{args:?}: {message}"
+            );
+        };
+        reached(&["--port", &listening.to_string(), "ping"], unused.number());
         // オプションが無ければ環境変数のポートを使う。
-        let output = run_with_port_env(&["ping"], Some(env_port.number()));
-        assert_eq!(output.status.code(), Some(2));
-        let message = stderr(&output);
-        assert!(
-            message.contains(&format!("127.0.0.1:{}", env_port.number())),
-            "{message}"
-        );
+        reached(&["ping"], listening);
     }
 
     #[test]

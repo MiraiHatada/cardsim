@@ -12,7 +12,8 @@ use std::process::ExitCode;
 use cardsim_core::CardId;
 use cardsim_nerve::{
     Board, BoardAmulet, BoardSlot, Command, CommandLine, Envelope, Event, EyeLine, Hand, Handshake,
-    Heartbeat, Hud, LineError, Reading, Side, Status, TurnButton, read_command, read_event,
+    Heartbeat, Hud, LineError, Overlay, Reading, SceneState, Side, Status, TurnButton,
+    read_command, read_event,
 };
 
 /// 読み取った1行。
@@ -82,6 +83,7 @@ fn print_event(number: usize, line: &EyeLine) {
     print_header(number, line.envelope.seq, line.envelope.time_ms);
     match &line.event {
         Event::Handshake(handshake) => print_handshake(handshake),
+        Event::Scene(scene) => print_scene(scene),
         Event::Reading(reading) => print_reading(reading),
         Event::Status(status) => print_status(status),
         Event::Heartbeat(heartbeat) => print_heartbeat(heartbeat),
@@ -126,9 +128,22 @@ fn print_handshake(handshake: &Handshake) {
     println!("build: {:?}", handshake.build);
 }
 
+fn print_scene(scene: &SceneState) {
+    println!("kind: scene");
+    println!("scene: {}", scene.scene.name());
+    print_optional_word("turn", scene.turn.map(Side::name));
+    print_optional_word(
+        "turn_clue",
+        scene.turn_clue.map(cardsim_nerve::TurnClue::name),
+    );
+    if !scene.overlays.is_empty() {
+        let names: Vec<&str> = scene.overlays.iter().copied().map(Overlay::name).collect();
+        println!("overlays: {}", names.join(", "));
+    }
+}
+
 fn print_reading(reading: &Reading) {
     println!("kind: reading");
-    println!("scene: {}", reading.scene.name());
     print_hud(&reading.hud);
     match &reading.hand {
         Some(hand) => print_hand(hand),
@@ -316,7 +331,7 @@ mod tests {
     fn a_known_kind_with_a_broken_body_is_an_error() {
         let error = read_line("0 0 set_interval\n").expect_err("the command has no ms");
         assert!(error.to_string().contains("ms"), "{error}");
-        let error = read_line("0 0 reading scene=battle\n").expect_err("the reading has no ring");
+        let error = read_line("0 0 reading\n").expect_err("the reading has no ring");
         assert!(error.to_string().contains("green_ring"), "{error}");
         assert!(
             read_line("0 0 set_interval ms=500\n")

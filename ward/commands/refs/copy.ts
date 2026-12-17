@@ -77,6 +77,13 @@ const alphanumericCache = new Map<number, boolean>();
 
 /** 文字が英数字（Rust の `is_alphanumeric`）か。 */
 function isAlphanumeric(point: number): boolean {
+  if (point < 0x80) {
+    return (
+      (point >= 0x30 && point <= 0x39) ||
+      (point >= 0x41 && point <= 0x5a) ||
+      (point >= 0x61 && point <= 0x7a)
+    );
+  }
   const cached = alphanumericCache.get(point);
   if (cached !== undefined) {
     return cached;
@@ -291,6 +298,106 @@ export class Corpus {
       }
     }
     return new Corpus(length, grams, ascii);
+  }
+
+  /**
+   * 同じ文字の並びを複数の `Corpus` と照合し、照合先ごとに一致箇所を返す。
+   * 窓の長さが等しければハッシュの更新を共有する。
+   */
+  static runsCharsMany(
+    corpora: readonly Corpus[],
+    points: readonly number[],
+    japanese: boolean,
+  ): (readonly { readonly start: number; readonly fragment: string }[])[] {
+    if (corpora.length === 0) {
+      return [];
+    }
+    const length = corpora[0]?.length ?? 0;
+    if (corpora.some((corpus) => corpus.length !== length)) {
+      return corpora.map((corpus) => corpus.runsChars(points, japanese));
+    }
+    const out: { start: number; end: number }[][] = corpora.map(() => []);
+    const running: ({ start: number; end: number } | undefined)[] = corpora.map(() => undefined);
+    const activeIndices: number[] = [];
+    const activeA: Set<number>[] = [];
+    const activeB: Set<number>[] = [];
+    const activeWindows: Set<string>[] = [];
+    for (let index = 0; index < corpora.length; index += 1) {
+      const corpus = corpora[index];
+      if (corpus === undefined) {
+        continue;
+      }
+      const sets = japanese ? corpus.grams : corpus.ascii;
+      if (sets.hashesA.size > 0 && points.length >= length) {
+        activeIndices.push(index);
+        activeA.push(sets.hashesA);
+        activeB.push(sets.hashesB);
+        activeWindows.push(sets.windows);
+      }
+    }
+    const activeCount = activeIndices.length;
+    if (activeCount === 0) {
+      return out.map(() => []);
+    }
+    const first = corpora[0];
+    const powerA = first === undefined ? 1 : first.powerA;
+    const powerB = first === undefined ? 1 : first.powerB;
+    let hashA = hashOf(points, 0, length, BASE_A);
+    let hashB = hashOf(points, 0, length, BASE_B);
+    const total = points.length - length;
+    for (let index = 0; index <= total; index += 1) {
+      if (index > 0) {
+        const removing = (points[index - 1] ?? 0) + 1;
+        const adding = (points[index + length - 1] ?? 0) + 1;
+        hashA = stepHash(hashA, BASE_A, powerA, removing, adding);
+        hashB = stepHash(hashB, BASE_B, powerB, removing, adding);
+      }
+      for (let active = 0; active < activeCount; active += 1) {
+        const hashesA = activeA[active];
+        const hashesB = activeB[active];
+        const windows = activeWindows[active];
+        const corpusIndex = activeIndices[active] ?? 0;
+        const end = index + length;
+        const matched =
+          hashesA !== undefined &&
+          hashesB !== undefined &&
+          hashesA.has(hashA) &&
+          hashesB.has(hashB) &&
+          windows !== undefined &&
+          windows.has(codePointsToString(points.slice(index, end)));
+        if (!matched) {
+          const run = running[corpusIndex];
+          if (run !== undefined) {
+            out[corpusIndex]?.push(run);
+            running[corpusIndex] = undefined;
+          }
+          continue;
+        }
+        const run = running[corpusIndex];
+        if (run === undefined) {
+          running[corpusIndex] = { start: index, end };
+        } else if (index < run.end) {
+          run.end = end;
+        } else {
+          out[corpusIndex]?.push(run);
+          running[corpusIndex] = { start: index, end };
+        }
+      }
+    }
+    for (let active = 0; active < activeCount; active += 1) {
+      const corpusIndex = activeIndices[active] ?? 0;
+      const run = running[corpusIndex];
+      if (run !== undefined) {
+        out[corpusIndex]?.push(run);
+        running[corpusIndex] = undefined;
+      }
+    }
+    return out.map((runs) =>
+      runs.map((run) => ({
+        start: run.start,
+        fragment: codePointsToString(points.slice(run.start, run.end)),
+      })),
+    );
   }
 
   /** 最初に一致した部分文字列。一致が無ければ `undefined`。 */

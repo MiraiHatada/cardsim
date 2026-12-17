@@ -1,8 +1,8 @@
-// Rust の字句の読み。`gui-layers` の判定に効く見本で確かめる。
+// Rust の字句の読み。`refs` と `data-tests` の判定に効く見本で確かめる。
 import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { test } from "node:test";
 
-import { blankTestItems, lex, lineFinder } from "./rust-lex.ts";
+import { blankRanges, lex, lineFinder, testItemRanges } from "./rust-lex.ts";
 
 /** 字句の種類と本文の並び。 */
 function kinds(source: string): readonly (readonly [string, string])[] {
@@ -65,6 +65,10 @@ await test("characters and lifetimes do not start a string", () => {
 });
 
 /** `#[cfg(test)]` の付いた項目だけを空白にする。 */
+function blankTestItems(source: string): string {
+  return blankRanges(source, testItemRanges(source, lex(source)));
+}
+
 await test("test items are blanked and the comments keep their lines", () => {
   const source = "fn f() {}\n#[cfg(test)]\nmod tests {\n    fn g() { 1 }\n}\n// 注\nfn h() {}\n";
   const blanked = blankTestItems(source);
@@ -77,4 +81,11 @@ await test("test items are blanked and the comments keep their lines", () => {
   strictEqual(lines[5], "// 注");
   strictEqual(lines[6], "fn h() {}");
   strictEqual(lines[7], "");
+});
+
+await test("the attribute inside a raw string or a block comment is not a test item", () => {
+  const text = 'const A: &str = r#"\n#[cfg(test)]\n"#;\nconst B: u32 = 0;\n';
+  strictEqual(blankTestItems(text), text);
+  const comment = "/*\n#[cfg(test)]\n*/\nfn f() {}\n";
+  strictEqual(blankTestItems(comment), comment);
 });

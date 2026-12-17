@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use cardsim_core::Class;
 use cardsim_kamo::{SeatClass, parse_guess, parse_record, record_hash};
 use cardsim_loadout::{Environment, Format, FormatKind, LimitId};
-use cardsim_store::{DeckId, DeckVersionId, MatchKind, Player, PlayerId, STORE_VERSION, UserStore};
+use cardsim_store::{
+    DeckId, DeckVersionId, MatchKind, Player, PlayerId, STORE_VERSION, SeatArchetype, UserStore,
+};
 use rusqlite::Connection;
 
 /// テストのDB `user/cardsim.db`。`name` ごとに分ける。
@@ -151,7 +153,7 @@ end-deck
 /// このビルドが書く版。段を足したらこの数も上げる。
 #[test]
 fn this_build_writes_the_current_store_version() {
-    assert_eq!(STORE_VERSION, 13);
+    assert_eq!(STORE_VERSION, 14);
 }
 
 /// 新しいDBは、表を作って今の版にする。
@@ -166,6 +168,9 @@ fn a_new_store_gets_the_current_version_and_the_tables() {
         .expect("the version is readable");
     assert_eq!(version, STORE_VERSION);
     for table in [
+        "archetype_attributes",
+        "archetype_variants",
+        "archetypes",
         "deck_tags",
         "deck_version_cards",
         "deck_versions",
@@ -2264,6 +2269,9 @@ fn the_store_has_only_the_deck_and_record_tables() {
     assert_eq!(
         names,
         [
+            "archetype_attributes",
+            "archetype_variants",
+            "archetypes",
             "deck_tags",
             "deck_version_cards",
             "deck_versions",
@@ -2377,6 +2385,211 @@ fn an_unknown_version_is_an_error_and_leaves_the_file_alone() {
             !PathBuf::from(side).exists(),
             "the failed open made a {suffix} file"
         );
+    }
+    clean(&path);
+}
+
+/// 版13で記録の表を作り直すSQL。
+const VERSION_THIRTEEN_RECORDS: &str = "
+CREATE TABLE records_with_ids (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    original_text TEXT,
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    hash TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    format TEXT NOT NULL,
+    card_set INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    limits INTEGER,
+    first_player TEXT NOT NULL,
+    first_agent TEXT NOT NULL,
+    first_deck_name TEXT,
+    first_class TEXT,
+    second_player TEXT NOT NULL,
+    second_agent TEXT NOT NULL,
+    second_deck_name TEXT,
+    second_class TEXT,
+    viewpoint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    steps INTEGER NOT NULL,
+    turns INTEGER NOT NULL,
+    from_hash TEXT,
+    from_step INTEGER,
+    first_player_id INTEGER REFERENCES players(id),
+    second_player_id INTEGER REFERENCES players(id),
+    first_deck_version_id INTEGER REFERENCES deck_versions(id),
+    second_deck_version_id INTEGER REFERENCES deck_versions(id),
+    match_kind TEXT NOT NULL DEFAULT 'unknown',
+    played_at INTEGER,
+    memo TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    trash_order INTEGER
+);
+INSERT INTO records_with_ids (
+    id, text, original_text, added_at, updated_at, deleted_at, hash, kind, format, card_set,
+    revision, limits, first_player, first_agent, first_deck_name, first_class, second_player,
+    second_agent, second_deck_name, second_class, viewpoint, result, steps, turns, from_hash,
+    from_step, first_player_id, second_player_id, first_deck_version_id,
+    second_deck_version_id, match_kind, played_at, memo, name, trash_order
+)
+SELECT id, text, original_text, added_at, updated_at, deleted_at, hash, kind, format, card_set,
+    revision, limits, first_player, first_agent, first_deck_name, first_class, second_player,
+    second_agent, second_deck_name, second_class, viewpoint, result, steps, turns, from_hash,
+    from_step, first_player_id, second_player_id, first_deck_version_id,
+    second_deck_version_id, match_kind, played_at, memo, name, trash_order
+FROM records;
+DROP TABLE records;
+ALTER TABLE records_with_ids RENAME TO records;
+";
+
+/// 版13のDBを手書きのSQLで作る。
+fn create_version_thirteen(path: &Path) -> Connection {
+    let connection = create_version_twelve(path);
+    connection
+        .execute_batch(VERSION_THIRTEEN_RECORDS)
+        .expect("the version thirteen records are created");
+    connection
+        .pragma_update(None, "user_version", 13)
+        .expect("the version is written");
+    connection
+}
+
+/// 版13から版14へ移行するとアーキタイプの表と列が増える。
+/// デッキ・記録・ごみ箱の記録の既存の値は変わらず、新しい列は `NULL` または `none` になる。
+#[test]
+fn a_version_thirteen_store_gains_the_archetype_tables_and_columns() {
+    let path = temp_store("version-thirteen");
+    let connection = create_version_thirteen(&path);
+    insert_version_seven_record(
+        &connection,
+        1,
+        VERSION_SEVEN_RECORD,
+        "0123456789abcdef",
+        None,
+    );
+    insert_version_seven_record(
+        &connection,
+        5,
+        VERSION_SEVEN_RECORD,
+        "fedcba9876543210",
+        Some(30),
+    );
+    insert_version_eleven_deck(&connection, 1, None);
+    connection
+        .execute_batch(
+            "UPDATE records SET trash_order = 30 WHERE id = 5;
+             UPDATE records SET first_player_id = 1, first_deck_version_id = 1,
+                 name = '名前', memo = 'メモ', match_kind = 'ranked', played_at = 1234
+                 WHERE id = 1;
+             INSERT INTO record_tags (record_id, tag) VALUES (1, 'live'), (5, 'gone');
+             INSERT INTO players (id, name) VALUES (2, 'Alice');
+             UPDATE records SET second_player_id = 2 WHERE id = 1;",
+        )
+        .expect("the rows are written");
+    connection
+        .execute(
+            "INSERT INTO guesses (id, record_id, text, added_at) VALUES (1, 1, ?1, 1)",
+            [VERSION_SEVEN_GUESS],
+        )
+        .expect("a guess is written");
+    drop(connection);
+
+    let store = UserStore::open(&path).expect("the store opens and migrates");
+    let live = store
+        .record(cardsim_store::RecordId::new(1))
+        .expect("the record reads")
+        .expect("stored");
+    assert_eq!(live.text, VERSION_SEVEN_RECORD, "the text is kept");
+    assert_eq!(
+        live.entry.player_ids,
+        [Some(PlayerId::SELF), Some(PlayerId::new(2))]
+    );
+    assert_eq!(
+        live.entry.deck_version_ids,
+        [Some(DeckVersionId::new(1)), None]
+    );
+    assert_eq!(live.entry.match_kind, MatchKind::Ranked);
+    assert_eq!(live.entry.played_at, Some(1234));
+    assert_eq!(live.entry.memo, "メモ");
+    assert_eq!(live.entry.name, "名前");
+    assert_eq!(live.entry.tags, ["live".to_string()]);
+    assert_eq!(
+        live.entry.seat_archetypes,
+        [SeatArchetype::None, SeatArchetype::None]
+    );
+    let trashed = store.trashed_records().expect("the trash is listed");
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0].id, cardsim_store::RecordId::new(5));
+    assert_eq!(trashed[0].deleted_at, Some(30));
+    assert_eq!(trashed[0].tags, ["gone".to_string()]);
+    assert_eq!(
+        trashed[0].seat_archetypes,
+        [SeatArchetype::None, SeatArchetype::None]
+    );
+    let version = store
+        .deck_version(DeckVersionId::new(1))
+        .expect("the version reads")
+        .expect("stored");
+    assert_eq!(version.archetype, None);
+    assert_eq!(
+        store
+            .deck(DeckId::new(1))
+            .expect("the deck reads")
+            .expect("stored")
+            .archetype,
+        None
+    );
+    let guesses = store
+        .guesses(cardsim_store::RecordId::new(1))
+        .expect("the guesses read");
+    assert_eq!(guesses.len(), 1, "the guess stays");
+    assert!(store.archetypes().expect("the archetypes read").is_empty());
+    drop(store);
+
+    let connection = Connection::open(&path).expect("the database opens");
+    for (sql, expected) in [
+        (
+            "SELECT first_archetype_source FROM records WHERE id = 1",
+            "none",
+        ),
+        (
+            "SELECT second_archetype_source FROM records WHERE id = 1",
+            "none",
+        ),
+        (
+            "SELECT first_archetype_source FROM records WHERE id = 5",
+            "none",
+        ),
+    ] {
+        let value: String = connection
+            .query_row(sql, [], |row| row.get(0))
+            .expect("the source reads");
+        assert_eq!(value, expected, "{sql}");
+    }
+    for sql in [
+        "SELECT first_archetype_id FROM records WHERE id = 1",
+        "SELECT second_archetype_id FROM records WHERE id = 1",
+        "SELECT first_variant_id FROM records WHERE id = 5",
+        "SELECT archetype_id FROM deck_versions WHERE id = 1",
+        "SELECT variant_id FROM deck_versions WHERE id = 1",
+    ] {
+        let value: Option<i64> = connection
+            .query_row(sql, [], |row| row.get(0))
+            .expect("the column reads");
+        assert_eq!(value, None, "{sql}");
+    }
+    for table in ["archetypes", "archetype_attributes", "archetype_variants"] {
+        let found: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("the schema is readable");
+        assert_eq!(found, 1, "{table} is created");
     }
     clean(&path);
 }

@@ -258,8 +258,14 @@ impl RecordsView {
         if self.choices_key == Some((selected, self.list_revision)) {
             return;
         }
-        let read = UserStore::open(&self.user_db)
-            .and_then(|store| record_choices(&store, &self.library, selected));
+        let read = UserStore::open(&self.user_db).and_then(|store| {
+            record_choices(
+                &store,
+                &cardsim_app::builtin_archetypes(),
+                &self.library,
+                selected,
+            )
+        });
         self.choices_key = Some((selected, self.list_revision));
         match read {
             Ok(choices) => self.choices = Some(choices),
@@ -301,7 +307,12 @@ impl RecordsView {
 
     /// 欄を1つ直し、成功したら一覧を読み直す。
     fn apply_edit(&mut self, record: RecordId, edit: &RecordEdit, cx: &mut Context<Self>) -> bool {
-        match edit_record(&self.user_db, record, edit) {
+        match edit_record(
+            &self.user_db,
+            &cardsim_app::builtin_archetypes(),
+            record,
+            edit,
+        ) {
             Ok(()) => {
                 self.band = None;
                 self.refresh(cx);
@@ -329,7 +340,12 @@ impl RecordsView {
         if name == original {
             return true;
         }
-        match edit_record(&self.user_db, record, &RecordEdit::Name(name.clone())) {
+        match edit_record(
+            &self.user_db,
+            &cardsim_app::builtin_archetypes(),
+            record,
+            &RecordEdit::Name(name.clone()),
+        ) {
             Ok(()) => {
                 if let Some(field) = self.name_field.as_mut() {
                     field.original = name.clone();
@@ -392,7 +408,12 @@ impl RecordsView {
         if text == original {
             return true;
         }
-        match edit_record(&self.user_db, record, &RecordEdit::Memo(text.clone())) {
+        match edit_record(
+            &self.user_db,
+            &cardsim_app::builtin_archetypes(),
+            record,
+            &RecordEdit::Memo(text.clone()),
+        ) {
             Ok(()) => {
                 if let Some(field) = self.memo_field.as_mut() {
                     field.original = text;

@@ -1,8 +1,6 @@
 //! リーダーエリア（[`crate::state::LeaderArea`]）のクレストと【信仰】。
 
-use super::{
-    CardDb, CardId, Ctx, FaithGain, Game, InstanceId, QueueItem, Seat, Trigger, ViewEvent,
-};
+use super::{CardDb, CardId, Ctx, FaithGain, Game, InstanceId, Seat, Trigger, ViewEvent};
 
 impl Game {
     /// `seat` にクレスト `card` を与える。
@@ -75,21 +73,6 @@ impl Game {
             return 0;
         };
         self.player(ctx.controller).leader_area.faiths[i].value
-    }
-
-    /// 信仰値の+1を処理待ちの末尾に積む（信仰の段の先頭の項目） [rule:faith.increase-timing]。
-    /// `seat` の【信仰】に `gain` で上がるものが無ければ積まない。
-    /// 信仰はバトルの開始時に置いたまま増えも減りもしないので、積んだ時点で判定しても解決の時点と同じ [rule:faith.placed]。
-    pub(super) fn queue_faith_gain(&mut self, db: &CardDb, seat: Seat, gain: FaithGain) {
-        if self
-            .player(seat)
-            .leader_area
-            .faiths
-            .iter()
-            .any(|f| faith_gains(db, f.source, gain))
-        {
-            self.queue.push_back(QueueItem::FaithGain(seat, gain));
-        }
     }
 
     /// `seat` の【信仰】のうち、`gain` で上がるものすべてに+1 [rule:faith.increase]。

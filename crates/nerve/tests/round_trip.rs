@@ -3,9 +3,9 @@
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
     AbilityBadge, Artifact, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision,
-    Envelope, ErrorMessage, Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Reading,
-    Scene, SessionMode, Side, Status, TurnButton, read_command, read_event, write_command,
-    write_event,
+    Envelope, ErrorMessage, Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay,
+    Reading, Scene, SceneState, SessionMode, Side, Status, TurnButton, TurnClue, read_command,
+    read_event, write_command, write_event,
 };
 
 fn round_trip_event(event: Event) {
@@ -64,8 +64,32 @@ fn every_event_kind() {
         protocol: cardsim_nerve::PROTOCOL_VERSION,
         build: "0.1.0+日本".to_string(),
     }));
-    round_trip_event(Event::Reading(Reading {
+    round_trip_event(Event::Scene(SceneState {
         scene: Scene::Battle,
+        turn: Some(Side::Enemy),
+        turn_clue: Some(TurnClue::Banner),
+        overlays: vec![
+            Overlay::BattleLog,
+            Overlay::Fuse,
+            Overlay::Mode,
+            Overlay::Dialog,
+            Overlay::TargetSelect,
+            Overlay::Evolve,
+            Overlay::SuperEvolve,
+        ],
+    }));
+    round_trip_event(Event::Scene(SceneState {
+        scene: Scene::Mulligan,
+        turn: None,
+        turn_clue: None,
+        overlays: Vec::new(),
+    }));
+    round_trip_event(Event::Scene(SceneState {
+        scene: Scene::Result,
+        ..SceneState::default()
+    }));
+    round_trip_event(Event::Scene(SceneState::default()));
+    round_trip_event(Event::Reading(Reading {
         hud: every_hud_value(),
         hand: Some(Hand {
             cards: vec![
@@ -162,7 +186,12 @@ fn every_event_kind() {
     round_trip_event(Event::Status(Status::CaptureFailed));
     round_trip_event(Event::Status(Status::ScreenCopied));
     round_trip_event(Event::Status(Status::MissingArtifacts {
-        missing: vec![Artifact::Catalog, Artifact::Index, Artifact::Digits],
+        missing: vec![
+            Artifact::Catalog,
+            Artifact::Index,
+            Artifact::Digits,
+            Artifact::Marks,
+        ],
     }));
     round_trip_event(Event::Status(Status::MissingArtifacts {
         missing: Vec::new(),
@@ -216,7 +245,7 @@ fn every_command_kind_returns_to_the_same_value() {
 /// 項目の値の並びの `-` は `None` として読む。
 #[test]
 fn a_dash_in_an_item_returns_as_none() {
-    let line = "0 0 reading scene=battle turn_button.green_ring=false \
+    let line = "0 0 reading turn_button.green_ring=false \
                 hand.count=1 hand=0,-,-,\"\",0,-,0,-,-\n";
     let parsed = read_event(line).expect("the line is valid");
     let Event::Reading(reading) = parsed.event else {
@@ -232,7 +261,6 @@ fn a_dash_in_an_item_returns_as_none() {
 
 fn reading_with(hand: Option<Hand>, board: Option<Board>) -> Reading {
     Reading {
-        scene: Scene::Battle,
         hud: Hud::default(),
         hand,
         board,
@@ -302,34 +330,44 @@ fn an_unread_board_is_not_an_empty_board() {
 #[test]
 fn the_hand_written_lines_of_absent_and_empty_zones_read_back() {
     assert_eq!(
-        read_reading("0 0 reading scene=battle turn_button.green_ring=false\n"),
+        read_reading("0 0 reading turn_button.green_ring=false\n"),
         reading_with(None, None)
     );
     assert_eq!(
-        read_reading("0 0 reading scene=battle hand.count=0 turn_button.green_ring=false\n"),
+        read_reading("0 0 reading hand.count=0 turn_button.green_ring=false\n"),
         reading_with(Some(Hand::default()), None)
     );
     assert_eq!(
         read_reading(
-            "0 0 reading scene=battle board.slots=0 board.amulets=0 board.gate=23 \
+            "0 0 reading board.slots=0 board.amulets=0 board.gate=23 \
              turn_button.green_ring=false\n"
         ),
         reading_with(None, Some(empty_board()))
     );
 }
 
-/// 待機の場面も、書いて読むと同じ値に戻り、手で書いた行からも読める。
+/// 場面・ターンの持ち主と手がかり・覆いは、行に書き出して読み戻しても変わらない。
 #[test]
-fn an_idle_scene_returns_to_the_same_value() {
-    let idle = Reading {
-        scene: Scene::Idle,
-        ..reading_with(None, None)
+fn a_scene_line_returns_to_the_same_value() {
+    let state = SceneState {
+        scene: Scene::Mulligan,
+        turn: Some(Side::Enemy),
+        turn_clue: Some(TurnClue::Button),
+        overlays: vec![Overlay::Dialog, Overlay::Evolve],
     };
-    let line = line_of(&idle);
-    assert!(line.contains(" scene=idle "), "{line:?}");
-    assert_eq!(read_reading(&line), idle);
+    let line = write_event(
+        Envelope { seq: 1, time_ms: 2 },
+        &Event::Scene(state.clone()),
+    );
     assert_eq!(
-        read_reading("0 0 reading scene=idle turn_button.green_ring=false\n").scene,
-        Scene::Idle
+        line,
+        "1 2 scene scene=mulligan turn=enemy turn_clue=button overlays=dialog,evolve\n"
+    );
+    assert_eq!(
+        read_event(&line),
+        Ok(EyeLine {
+            envelope: Envelope { seq: 1, time_ms: 2 },
+            event: Event::Scene(state)
+        })
     );
 }

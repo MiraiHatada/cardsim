@@ -1,15 +1,14 @@
 // 道具のコードを走査し、内部への参照・カード名・印の誤りを数える。
 // TypeScript は字句に分けず、行をそのまま照らす。
 
-import { describeError } from "../../lib/json.ts";
 import { isWhiteSpace, trimStartWhitespace } from "../../lib/ja-style-read.ts";
-import { blankTestItems, lex, lineStarts, type Lexeme } from "../../lib/rust-lex.ts";
+import { type Lexeme } from "../../lib/rust-lex.ts";
 import { checkContinuation, checkMarker, type NameMatcher } from "./check-cards.ts";
 import { copyIsCounted } from "./copy.ts";
 import { type Cards, type Stats, textLines } from "./data.ts";
-import { type MarkError, markedItems } from "./item-marks.ts";
+import type { SourceText } from "./file-view.ts";
+import { type MarkError } from "./item-marks.ts";
 import { type Corpora, type Loader, mapLimit } from "./load.ts";
-import { blankMarkedStrings, typescriptMarks } from "./marks.ts";
 import { areaOf, extOf, isToolCode, type Patterns } from "./patterns.ts";
 import type { Shape } from "./refs.ts";
 import type { Results } from "./report.ts";
@@ -49,10 +48,11 @@ export async function scanCode(
       results.counts.add(area, 1);
       results.hits.push({ at: file, area, text: "file name" });
     }
+    const base = loader.view(file).analysisOf(source);
     if (ext === "typescript") {
       // TypeScript は字句に分けない。印が除く1行（JSDoc を飛ばした次の行）のほかは、全部の行を判定1と判定8で照らす。
       // カード名はコメントか文字列かを問わず公開版に残るので、行のどこにあっても数える。
-      const measured = typescriptMarks(source);
+      const measured = base.typescriptMarked();
       results.failures.push(...prefixErrors(file, measured.errors));
       results.failures.push(
         ...unusedTypescriptMarks(shape, file, measured, patterns, matcher, corpora),
@@ -74,25 +74,19 @@ export async function scanCode(
       }
       continue;
     }
-    results.failures.push(...unusedMarkFailures(shape, file, source, patterns, matcher, corpora));
+    results.failures.push(...unusedMarkFailures(shape, file, base, patterns, matcher, corpora));
     // 検査のパターンそのものとテストの入力は、判定の対象にしない。
-    const measured = measuredSource(file, source);
+    const measured = measuredSource(file, base);
     results.failures.push(...measured.failures);
-    const text = measured.text ?? source;
+    const textSource = measured.source;
 
     let rustLexemes: readonly Lexeme[] | undefined;
     if (ext === "rust") {
-      try {
-        rustLexemes = lex(text);
-      } catch (error) {
-        throw new Error(`cannot read the Rust tokens of ${file}: ${describeError(error)}`, {
-          cause: error,
-        });
-      }
+      rustLexemes = textSource.lexemes();
     }
     let comments: ReadonlyMap<number, string> | undefined;
     if (rustLexemes !== undefined) {
-      comments = rustCommentBodies(text, rustLexemes);
+      comments = rustCommentBodies(textSource.chars(), textSource.lineStarts(), rustLexemes);
     }
     const dates = new Set<number>();
     if (rustLexemes !== undefined) {
@@ -120,7 +114,7 @@ export async function scanCode(
       }
     }
     let previousMarked = false;
-    const lines = textLines(text);
+    const lines = textSource.lines();
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
       const line = lines[lineIndex] ?? "";
       const number = lineIndex + 1;
@@ -197,8 +191,8 @@ function typescriptLineKinds(patterns: Patterns, line: string): readonly string[
 
 /** 判定に使うソース。 */
 interface MeasuredSource {
-  /** 判定に使うソース。`undefined` なら元のソースを使う。 */
-  readonly text: string | undefined;
+  /** 判定に使うソース。 */
+  readonly source: SourceText;
   /** 印の誤り。`ファイル:行: 理由` の形にする。 */
   readonly failures: readonly string[];
 }
@@ -209,24 +203,18 @@ interface MeasuredSource {
  *
  * 印は、この検査自身が読む入力と検査のパターンに付ける。ほかの文字列は検査する。
  */
-function measuredSource(file: string, source: string): MeasuredSource {
+function measuredSource(file: string, base: SourceText): MeasuredSource {
   if (file === FINGERPRINTS_TEST) {
-    const blanked = blankMarkedStrings(source);
-    return { text: blanked.text, failures: prefixErrors(file, blanked.errors) };
+    return {
+      source: base.marked(),
+      failures: prefixErrors(file, base.markedStrings().errors),
+    };
   }
   if (!isToolCode(file)) {
-    return { text: undefined, failures: [] };
+    return { source: base, failures: [] };
   }
-  const blanked = blankMarkedStrings(source);
-  let text = blanked.text;
-  try {
-    text = blankTestItems(text);
-  } catch (error) {
-    throw new Error(`cannot read the Rust tokens of ${file}: ${describeError(error)}`, {
-      cause: error,
-    });
-  }
-  return { text, failures: prefixErrors(file, blanked.errors) };
+  const measured = base.measured();
+  return { source: measured.source, failures: prefixErrors(file, measured.errors) };
 }
 
 /** 印の誤りを `ファイル:行: 理由` にする。 */
@@ -243,7 +231,7 @@ function prefixErrors(file: string, errors: readonly MarkError[]): readonly stri
 function unusedMarkFailures(
   shape: Shape,
   file: string,
-  source: string,
+  base: SourceText,
   patterns: Patterns,
   matcher: NameMatcher,
   corpora: Corpora,
@@ -255,22 +243,15 @@ function unusedMarkFailures(
   const tool = isToolCode(file);
   const used = tool || file === FINGERPRINTS_TEST;
   const failures: string[] = [];
-  let lexemes: readonly Lexeme[];
-  try {
-    lexemes = lex(source);
-  } catch (error) {
-    throw new Error(`cannot read the Rust tokens of ${file}: ${describeError(error)}`, {
-      cause: error,
-    });
-  }
-  const marks = markedItems(source, lexemes);
+  const lexemes = base.lexemes();
+  const marks = base.marks();
   // 印が効くファイルの誤りは `blankMarkedStrings` が報告する。効かないファイルでも、書き方の誤りは黙って通さない。
   if (!used) {
     for (const error of marks.errors) {
       failures.push(`${file}:${error.line.toString()}: ${error.message}`);
     }
   }
-  const testItems = tool ? blankTestItems(source) : undefined;
+  const testItems = tool && marks.items.length > 0 ? base.tests().text : undefined;
   for (const item of marks.items) {
     const strings: string[] = [];
     for (const lexeme of lexemes) {
@@ -414,11 +395,10 @@ function typescriptLineNeedsMark(
 
 /** 行の先頭の `//` コメントの本文。行の途中から始まるコメントは本文にしない。 */
 function rustCommentBodies(
-  source: string,
+  chars: readonly string[],
+  starts: readonly number[],
   lexemes: readonly Lexeme[],
 ): ReadonlyMap<number, string> {
-  const chars = Array.from(source);
-  const starts = lineStarts(chars);
   const bodies = new Map<number, string>();
   for (const lexeme of lexemes) {
     if (lexeme.kind !== "comment" || !lexeme.text.startsWith("//")) {

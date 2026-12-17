@@ -136,6 +136,9 @@ pub(crate) fn map_children(effect: Effect, f: &mut impl FnMut(Effect) -> Effect)
         Effect::Seq(steps) => Effect::Seq(steps.into_iter().map(&mut *f).collect()),
         Effect::Modes(steps) => Effect::Modes(steps.into_iter().map(&mut *f).collect()),
         Effect::InTurn(steps) => Effect::InTurn(steps.into_iter().map(&mut *f).collect()),
+        Effect::NextUnusedOption(steps) => {
+            Effect::NextUnusedOption(steps.into_iter().map(&mut *f).collect())
+        }
         Effect::RandomUnusedOption(steps) => {
             Effect::RandomUnusedOption(steps.into_iter().map(&mut *f).collect())
         }

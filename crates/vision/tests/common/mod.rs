@@ -14,10 +14,136 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use cardsim_nerve::{Artifact, Event, EyeLine, Reading, Scene, Status, TurnButton, read_event};
-use cardsim_vision::serve::{
-    Capture, CaptureError, Captured, Clock, Frame, Reader, ServeConfig, serve,
+use cardsim_nerve::{
+    Artifact, Event, EyeLine, Reading, Scene, SceneState, Status, TurnButton, read_event,
 };
+use cardsim_vision::serve::{
+    Capture, CaptureError, Captured, Clock, Frame, Reader, ServeConfig, Stage, StageObservation,
+    serve,
+};
+
+/// `serve` の流れを確かめるための判定処理。
+/// 画面全体を160×90に縮めた明度画像の差から変化を判定する。
+pub(crate) struct TestStage {
+    saved: Option<Vec<u8>>,
+    prev: Option<Vec<u8>>,
+    steady_run: u32,
+    last_save_ms: Option<u64>,
+    stable_frames: u32,
+    max_gap_ms: u64,
+}
+
+/// テスト用に画面全体を160×90の明度画像にする。
+fn test_thumb(frame: &Frame) -> Vec<u8> {
+    const W: usize = 160;
+    const H: usize = 90;
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let mut out = vec![0u8; W * H];
+    if w == 0 || h == 0 || frame.rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return out;
+    }
+    for ty in 0..H {
+        let y0 = ty * h / H;
+        let y1 = ((ty + 1) * h / H).max(y0 + 1).min(h);
+        for tx in 0..W {
+            let x0 = tx * w / W;
+            let x1 = ((tx + 1) * w / W).max(x0 + 1).min(w);
+            let mut sum: u64 = 0;
+            let mut count: u64 = 0;
+            for y in y0..y1 {
+                let row = y * w * 4;
+                for x in x0..x1 {
+                    let index = row + x * 4;
+                    let luma = (77 * u64::from(frame.rgba[index])
+                        + 150 * u64::from(frame.rgba[index + 1])
+                        + 29 * u64::from(frame.rgba[index + 2]))
+                        >> 8;
+                    sum += luma;
+                    count += 1;
+                }
+            }
+            out[ty * W + tx] = sum.checked_div(count).unwrap_or(0) as u8;
+        }
+    }
+    out
+}
+
+fn test_diff(a: &[u8], b: &[u8]) -> f32 {
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
+        .sum();
+    sum as f32 / (a.len() as f32 * 255.0)
+}
+
+impl TestStage {
+    pub(crate) fn new(stable_frames: u32, max_gap_ms: u64) -> Self {
+        Self {
+            saved: None,
+            prev: None,
+            steady_run: 0,
+            last_save_ms: None,
+            stable_frames: stable_frames.max(1),
+            max_gap_ms,
+        }
+    }
+}
+
+impl Stage for TestStage {
+    fn observe(&mut self, frame: &Frame) -> StageObservation {
+        let thumb = test_thumb(frame);
+        let mut settled = false;
+        let mut gap = false;
+        if let Some(saved) = &self.saved {
+            if let Some(prev) = &self.prev {
+                if test_diff(prev, &thumb) < 0.012 {
+                    self.steady_run = self.steady_run.saturating_add(1);
+                } else {
+                    self.steady_run = 0;
+                }
+            }
+            let changed = test_diff(saved, &thumb) > 0.02;
+            let is_stable = self.steady_run >= self.stable_frames;
+            self.prev = Some(thumb.clone());
+            if changed && is_stable {
+                settled = true;
+            } else if changed
+                && self.max_gap_ms != 0
+                && self
+                    .last_save_ms
+                    .is_none_or(|last| frame.time_ms.saturating_sub(last) >= self.max_gap_ms)
+            {
+                gap = true;
+            }
+            if settled || gap {
+                self.saved = Some(thumb);
+                self.steady_run = 0;
+                self.last_save_ms = Some(frame.time_ms);
+            }
+        } else {
+            self.saved = Some(thumb.clone());
+            self.prev = Some(thumb);
+            self.last_save_ms = Some(frame.time_ms);
+            settled = true;
+        }
+        // テストでは保存間隔を過ぎたフレームも読み手に渡す。製品では渡さない。
+        StageObservation {
+            scene: SceneState {
+                scene: Scene::Battle,
+                ..SceneState::default()
+            },
+            settled: settled || gap,
+            gap,
+        }
+    }
+}
+
+/// `ServeConfig` の枚数と間隔を使ってテスト用の判定処理を組み立てる。
+pub(crate) fn test_stage(config: &ServeConfig) -> Box<dyn Stage> {
+    Box::new(TestStage::new(config.stable_frames, config.max_gap_ms))
+}
 
 /// 詰まったときに落とすための待ちの上限。結果はこの長さに懸からない。
 pub(crate) const GUARD: Duration = Duration::from_secs(10);
@@ -421,7 +547,6 @@ pub(crate) fn gated_reader_factory(
 
 pub(crate) fn reading(n: usize) -> Reading {
     Reading {
-        scene: Scene::Battle,
         hud: cardsim_nerve::Hud {
             my_life: Some(u8::try_from(n % 30).unwrap_or(0)),
             ..cardsim_nerve::Hud::default()
@@ -578,12 +703,14 @@ pub(crate) fn start_serve(
 ) -> std::thread::JoinHandle<()> {
     let output = Sink::new(output, None);
     let log = Sink::new(log, None);
+    let stage = test_stage(&config);
     std::thread::spawn(move || {
         serve(
             Box::new(BufReader::new(input)),
             Box::new(output),
             Box::new(log),
             capture,
+            stage,
             reader,
             clock,
             config,

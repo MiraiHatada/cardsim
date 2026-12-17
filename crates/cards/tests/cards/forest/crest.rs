@@ -346,6 +346,61 @@ fn deer_king_damages_at_turn_end_and_creates_a_crest() {
     }
 }
 
+/// 《文面:10414122》
+///
+/// (card:10412110) が自分の効果で手札に戻っても、クレストは「ターンごとに1回」を使う [rule:play.follower-played-gone]。
+/// 続けてプレイした(card:10113110) は進化しない。
+/// 場に残るフォロワーを先にプレイすれば、そのフォロワーは進化する。
+#[test]
+fn yuell_socie_crest_uses_its_once_per_turn_when_the_played_follower_leaves() {
+    let db = card_db();
+
+    // 【エンハンス_8】で(card:10412110) が(card:10001110) を出し、自身が手札に戻る。
+    {
+        let mut g = setup_hand(&db, &[CHLOE, UNYIELDING_FIGHTER, LILY], 10);
+        hold_crest(&mut g, Seat::First, YUELSOCIE_CREST, Some(4));
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(g.phase, Phase::Choosing(Seat::First));
+        g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+        assert_eq!(
+            board_cards(&g, Seat::First),
+            vec![UNYIELDING_FIGHTER],
+            "the chosen follower enters and Chloe returns to hand"
+        );
+        assert!(hand_ids(&g, Seat::First).contains(&CHLOE));
+        assert!(
+            g.player(Seat::First).leader_area.crests[0].once_used,
+            "the crest spent its once-per-turn even though its subject left"
+        );
+
+        play(&mut g, &db, LILY);
+        let board = &g.player(Seat::First).board;
+        assert_eq!(
+            board[0].evolution,
+            Evolution::None,
+            "the fighter did not evolve"
+        );
+        assert_eq!(
+            board[1].evolution,
+            Evolution::None,
+            "Lilia does not evolve because the crest already used its once-per-turn"
+        );
+    }
+
+    // (card:10412110) の代わりにふつうのフォロワーを先にプレイすれば、それが進化する。
+    {
+        let mut g = setup_hand(&db, &[QUICKBLADER, LILY], 10);
+        hold_crest(&mut g, Seat::First, YUELSOCIE_CREST, Some(4));
+        play(&mut g, &db, QUICKBLADER);
+        let board = &g.player(Seat::First).board;
+        assert_eq!(
+            board[0].evolution,
+            Evolution::Evolved,
+            "the crest evolves the played follower"
+        );
+    }
+}
+
 // 《文面:11012310》
 //
 // 《文面:11012312》

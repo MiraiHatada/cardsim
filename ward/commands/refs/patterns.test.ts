@@ -11,7 +11,7 @@ import {
   isToolCode,
   outsidePublic,
 } from "./patterns.ts";
-import { WORDS, DOC_PATH, canonical, patterns, publicPatterns } from "./testing.ts";
+import { WORDS, canonical, patterns, publicPatterns } from "./testing.ts";
 
 await test("internal reference kinds are found in order", () => {
   const p = patterns();
@@ -43,11 +43,11 @@ await test("internal references need a whole number and a real path", () => {
   deepStrictEqual(p.lineReferenceKinds(`// see ${canonical("alpha.md")}`), ["doc"]);
 });
 
-await test("the doc pattern joins the internal path and the canonical directory", () => {
+await test("the doc check joins the internal path and the canonical directory", () => {
   const p = patterns();
-  const doc = p.linePatterns.find(([kind]) => kind === "doc")?.[1];
   // 内部のディレクトリの語に、コードの定数の正規の文書のディレクトリを足したもの。
-  strictEqual(doc?.source, new RegExp(`${DOC_PATH}|${CANONICAL_DIRECTORY}`, "u").source);
+  strictEqual(p.hasDocReference("private/x"), true);
+  strictEqual(p.hasDocReference(CANONICAL_DIRECTORY), true);
   ok(p.lineReferenceKinds("// see private/alpha.md").includes("doc"));
   ok(p.lineReferenceKinds(`// see ${canonical("alpha.md")}`).includes("doc"));
   ok(p.lineReferenceKinds("// see ../private/alpha.md").includes("doc"));
@@ -251,4 +251,37 @@ await test("without the words only the canonical doc names are read", () => {
   const p = Patterns.fromFiles(["private/alpha.md", canonical("beta.md"), "README.md"], undefined);
   ok(p.lineReferenceKinds("see beta.md").includes("doc"));
   ok(!p.lineReferenceKinds("see alpha.md").includes("doc"));
+});
+
+/** 文書のファイル名は大文字小文字を区別し、前後に語の文字が続くものは数えない。 */
+await test("doc names follow the word boundaries of the old pattern", () => {
+  const p = Patterns.fromFiles([canonical("foo.md"), canonical("bar.md")], WORDS);
+  for (const [line, hit] of [
+    ["x-foo.md", true],
+    ["x/foo.md", true],
+    ["-foo.md", true],
+    ["日本語foo.md", false],
+    ["xfoo.md", false],
+    ["foo.md-", true],
+    ["foo.md/", true],
+    ["foo.md日本語", false],
+    ["foo.mdEnglish", false],
+    ["foo.md1", false],
+    ["foo.md_", false],
+    ["foo.MD", false],
+    [`${canonical("foo.md")} and ${canonical("foo.md")}`, true],
+  ] as const) {
+    strictEqual(p.hasDocReference(line), hit, line);
+    strictEqual(
+      p.lineReferenceKinds(line).filter((kind) => kind === "doc").length,
+      hit ? 1 : 0,
+      line,
+    );
+  }
+  // パスと名前が同じ行にあっても、文書の参照は1行に1件。
+  const kinds = p.lineReferenceKinds("private/alpha.md and foo.md");
+  deepStrictEqual(
+    kinds.filter((kind) => kind === "doc"),
+    ["doc"],
+  );
 });

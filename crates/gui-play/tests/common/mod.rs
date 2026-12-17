@@ -11,13 +11,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use cardsim_app::{
     Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, DeckId, DeckVersionId,
-    PlayerRecord, ScreenName, StoredDeck, load_deck,
+    GameSetup, Match, PlayerRecord, ScreenName, Seat, Session, StoredDeck, load_deck,
 };
+use cardsim_core::{Action, Phase, Rng};
 use cardsim_gui_frame::{RecordNames, ScreenEntry, SettingsStore, Shared, Shell};
-use cardsim_gui_play::{PlayOptions, PlayTabs, PlayView};
+use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayTabs, PlayView, ids};
 use cardsim_testcards::TestDeck;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
@@ -52,38 +54,109 @@ pub(crate) fn open_play(
 ) -> OpenedPlay {
     cx.update(cardsim_gui_frame::init);
     cx.update(cardsim_gui_play::register);
-    cx.update(|cx| {
+    let (shared, requests, record_names) = cx.update(|cx| {
         let shared = Shared::new(cards, user_db, images_dir, SettingsStore::default(), cx);
         let requests = shared.requests.clone();
         let record_names = shared.record_names.clone();
-        let screens = vec![ScreenEntry::new(|shared, _, cx| {
-            PlayTabs::new(shared, options, cx)
-        })];
-        let bounds = bounds.unwrap_or_else(|| WindowBounds::Windowed(Bounds::maximized(None, cx)));
-        let (window, shell) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(bounds),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(shared, screens, ScreenName::Play, window, cx)),
-        )
-        .expect("open the test window");
-        let handle = window.downcast::<Root>().expect("a Base Root").into();
-        let tabs = shell
+        (shared, requests, record_names)
+    });
+    let screens = vec![ScreenEntry::new(|shared, _, cx| {
+        PlayTabs::new(shared, options, cx)
+    })];
+    let bounds = bounds.unwrap_or_else(|| {
+        let bounds = cx.update(|cx| Bounds::maximized(None, cx));
+        WindowBounds::Windowed(bounds)
+    });
+    let (handle, shell) = open_window(
+        cx,
+        WindowOptions {
+            window_bounds: Some(bounds),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| Shell::new(shared, screens, ScreenName::Play, window, cx)),
+    );
+    let tabs = cx.update(|cx| {
+        shell
             .read(cx)
             .screen::<PlayTabs>()
-            .expect("the play screen is in front");
-        let view = tabs.read(cx).front_view().clone();
-        OpenedPlay {
-            handle,
-            shell,
-            tabs,
-            view,
-            requests,
-            record_names,
-        }
-    })
+            .expect("the play screen is in front")
+    });
+    let view = cx.update(|cx| tabs.read(cx).front_view().clone());
+    OpenedPlay {
+        handle,
+        shell,
+        tabs,
+        view,
+        requests,
+        record_names,
+    }
+}
+
+/// `humans` で人が操作する席を指定し、待ち時間をなくす。
+pub(crate) fn config(humans: Humans) -> PlayConfig {
+    PlayConfig {
+        humans,
+        delay: Duration::ZERO,
+        ..PlayConfig::default()
+    }
+}
+
+/// 対局を始める前の画面を開く。
+pub(crate) fn open_setup(
+    cx: &mut TestAppContext,
+    cards: Arc<Cards>,
+    decks: Vec<StoredDeck>,
+    config: PlayConfig,
+    user_db: PathBuf,
+) -> OpenedPlay {
+    let options = PlayOptions {
+        decks,
+        config,
+        initial_match: None,
+        show_hidden: false,
+        record_title: None,
+        name: None,
+    };
+    open_play(cx, cards, options, None, user_db, None)
+}
+
+/// ウィンドウを1回描く。
+pub(crate) fn frame(cx: &mut TestAppContext, handle: AnyWindowHandle) {
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("the window is open");
+}
+
+/// ウィンドウを描き直してから指定した要素をクリックする。
+pub(crate) fn click(opened: &OpenedPlay, cx: &mut TestAppContext, id: gpui_kit::ElementId) {
+    frame(cx, opened.handle);
+    cx.update_window(opened.handle, |_, window, cx| window.click(id, cx))
+        .expect("the window is open");
+}
+
+/// ウィンドウを描き直してから指定したキーを押す。
+pub(crate) fn press(opened: &OpenedPlay, cx: &mut TestAppContext, key: &str) {
+    frame(cx, opened.handle);
+    cx.update_window(opened.handle, |_, window, cx| window.press(key, cx))
+        .expect("the window is open");
+}
+
+/// 開始画面のボタンで対局を始める。
+pub(crate) fn start(opened: &OpenedPlay, cx: &mut TestAppContext) {
+    click(opened, cx, ids::PLAY_START.into());
+}
+
+/// ウィンドウを開くタスクが完了するまでテスト用の実行器を進める。
+fn open_window<V: gpui_kit::Render>(
+    cx: &mut TestAppContext,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> (AnyWindowHandle, Entity<V>) {
+    let task = cx.update(|cx| gpui_kit::open_window(options, cx, build));
+    let (window, view) = cx
+        .foreground_executor()
+        .block_test(task)
+        .expect("open the test window");
+    (window.downcast::<Root>().expect("a Base Root").into(), view)
 }
 
 /// 左クリックをイベントごとのフレームを挟まずに送る。
@@ -137,6 +210,112 @@ pub(crate) fn click_position(
         click_count,
     };
     window.dispatch_event(up.to_platform_input(), cx);
+}
+
+/// 対局を記録に変換して再生用に開き直す。
+pub(crate) fn reopened(cards: &Cards, session: &Session) -> Session {
+    let record = session.to_record(cards).expect("a record");
+    let mut opened = Session::default();
+    opened
+        .open(cards, &record, "test.kamo")
+        .expect("the record replays");
+    opened
+}
+
+/// 後攻がエクストラPPを有効化する直前と直後の対局を返す。相手には有効化が見えない。
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the helper plays the game to reach a position the screen hides"
+)]
+pub(crate) fn armed_tail(cards: &Cards) -> (Session, Session) {
+    for seed in 0..40u64 {
+        let (sword, dragon) = (test_sword(), test_dragon());
+        let setup = GameSetup::new(
+            seed,
+            [sword.deck_list().expand(), dragon.deck_list().expand()],
+            [player(&sword, "random"), player(&dragon, "random")],
+        );
+        let mut session = Session::start(cards, setup).expect("a new game");
+        let mut rng = Rng::new(seed ^ 0x1234_5678);
+        for _ in 0..4_000 {
+            if can_arm(session.game(), cards) {
+                let without = session.clone();
+                assert!(session.apply(cards, Action::ArmExtraPp));
+                return (without, session);
+            }
+            if session.is_over() {
+                break;
+            }
+            let legal = session.game().legal_actions(cards.db());
+            if legal.is_empty() {
+                break;
+            }
+            let action = legal[rng.below(legal.len())];
+            if !session.apply(cards, action) {
+                break;
+            }
+        }
+    }
+    panic!("no position where the second player may arm the extra PP");
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the helper plays the game to reach a position the screen hides"
+)]
+fn can_arm(game: &cardsim_core::Game, cards: &Cards) -> bool {
+    matches!(game.phase, Phase::Main(Seat::Second))
+        && game.legal_actions(cards.db()).contains(&Action::ArmExtraPp)
+}
+
+/// 対局を開き、ウィンドウのハンドルと画面のエンティティを返す。
+pub(crate) fn open_in(
+    cx: &mut TestAppContext,
+    cards: Arc<Cards>,
+    session: Session,
+    show_hidden: bool,
+    decks: Vec<StoredDeck>,
+    user_db: PathBuf,
+) -> (AnyWindowHandle, Entity<PlayView>) {
+    let opened = open_tabs(cx, cards, session, show_hidden, decks, user_db);
+    (opened.handle, opened.view)
+}
+
+/// 対局を開き、タブも操作できる `OpenedPlay` を返す。
+pub(crate) fn open_tabs(
+    cx: &mut TestAppContext,
+    cards: Arc<Cards>,
+    session: Session,
+    show_hidden: bool,
+    decks: Vec<StoredDeck>,
+    user_db: PathBuf,
+) -> OpenedPlay {
+    let config = PlayConfig {
+        decks: [0, 1],
+        delay: Duration::ZERO,
+        ..PlayConfig::default()
+    };
+    let initial_match = Match::from_session(cards.clone(), session, config.agent, config.seed);
+    let options = PlayOptions {
+        decks,
+        config,
+        initial_match: Some(initial_match),
+        show_hidden,
+        record_title: None,
+        name: None,
+    };
+    open_play(cx, cards, options, None, user_db, None)
+}
+
+/// 対局を直接開く。
+pub(crate) fn open_session(
+    cx: &mut TestAppContext,
+    cards: Arc<Cards>,
+    session: Session,
+    show_hidden: bool,
+) -> (AnyWindowHandle, Entity<PlayView>) {
+    let user_db = Path::new(env!("CARGO_TARGET_TMPDIR")).join("opened-record-unused");
+    open_in(cx, cards, session, show_hidden, Vec::new(), user_db)
 }
 
 /// 自作のカードの `Cards`。スクリプトは組み込まない。
@@ -213,6 +392,7 @@ pub(crate) fn stored(decks: impl IntoIterator<Item = DeckFile>) -> Vec<StoredDec
                 version_number: 1,
                 tags: Vec::new(),
                 memo: String::new(),
+                archetype: None,
             }
         })
         .collect()
@@ -229,6 +409,10 @@ pub(crate) fn root() -> &'static Path {
             .to_path_buf()
     })
 }
+
+/// 最新の環境のデッキなら何でもよいテストが使う2つ（ロイヤルとドラゴン）。新しい弾では、ここを差し替える。
+pub(crate) const SWORD_DECK: &str = "env10/r1/sword_rally";
+pub(crate) const DRAGON_DECK: &str = "env10/r1/dragon_ramp";
 
 /// リポジトリのデッキ `fixtures/decks/<name>.damo`。無ければ落ちる。
 pub(crate) fn require_deck(name: &str) -> DeckFile {

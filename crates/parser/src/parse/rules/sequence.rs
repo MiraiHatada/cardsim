@@ -157,11 +157,12 @@ pub(super) fn rule_afterwards(cur: &mut Cur<'_>, body: &mut Body, _ctx: &Ctx) ->
     Some(Effect::Seq(Vec::new()))
 }
 
-/// 「下記の能力から順に1つの能力が働く。」と選択肢（InTurn／RandomOptions）。
+/// 選び方を指定する文と、それに続く選択肢を読む。順次選択とランダム選択を区別し、未使用に限るかも読み分ける。
 pub(super) fn rule_below_options(cur: &mut Cur<'_>, body: &mut Body, ctx: &Ctx) -> Option<Effect> {
     let mut probe = *cur;
     enum Kind {
         InTurn,
+        NextUnused,
         Random(u8),
         Unused,
     }
@@ -172,7 +173,7 @@ pub(super) fn rule_below_options(cur: &mut Cur<'_>, body: &mut Body, ctx: &Ctx) 
         } else if take_parts(&mut words, &["順に1つの", "働いていない", "能力が働く。"])
         {
             // 未使用の選択肢のうち、最初のものを働かせる [rule:crest.sequential]。
-            Kind::InTurn
+            Kind::NextUnused
         } else if take_parts(
             &mut words,
             &["働いていない", "ランダム1つの", "能力が働く。"],
@@ -202,6 +203,7 @@ pub(super) fn rule_below_options(cur: &mut Cur<'_>, body: &mut Body, ctx: &Ctx) 
     *cur = probe;
     Some(match kind {
         Kind::InTurn => Effect::InTurn(effects),
+        Kind::NextUnused => Effect::NextUnusedOption(effects),
         Kind::Random(n) => Effect::RandomOptions(UNREAD_OPTION_REVEAL, n, effects),
         Kind::Unused => Effect::RandomUnusedOption(effects),
     })
@@ -316,6 +318,33 @@ mod tests {
             .concat(),
             &names,
             CardKind::Spell,
+        );
+    }
+
+    #[test]
+    fn sequential_and_next_unused_options_are_different_effects() {
+        let names = Names::default();
+        let options = "\n（1）自分のリーダーを1回復。\n（2）相手のリーダーに1ダメージ。";
+        let sequential = sentence(
+            &format!("下記の能力から順に1つの能力が働く。{options}"),
+            &names,
+            CardKind::Crest,
+        );
+        assert!(
+            matches!(sequential, Effect::InTurn(ref steps) if steps.len() == 2),
+            "{sequential:?}"
+        );
+        let next_unused = sentence(
+            &format!(
+                "{}{}{options}",
+                "下記の能力から順に1つの", "働いていない能力が働く。"
+            ),
+            &names,
+            CardKind::Crest,
+        );
+        assert!(
+            matches!(next_unused, Effect::NextUnusedOption(ref steps) if steps.len() == 2),
+            "{next_unused:?}"
         );
     }
 

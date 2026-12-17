@@ -77,7 +77,7 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/solve` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-cards(dev) |
 | `crates/store` | サービス | shell | lib | — | — | cardsim-core, cardsim-kamo, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/testcards` | 道具 | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data |
-| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-core, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
+| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
 
 ## 製品
 

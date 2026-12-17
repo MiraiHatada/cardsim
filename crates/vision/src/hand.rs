@@ -257,7 +257,7 @@ pub fn slots(cost_badges: &[CostBadge]) -> Vec<Slot> {
         return Vec::new();
     };
     let d = cost_badges.iter().map(|b| b.d).sum::<f32>() / cost_badges.len() as f32;
-    // カードの重なりは間隔が約4.45 d で止まる。これより広い間隔は想定しない。
+    // カードの重なりは間隔が約4.45dで止まる。これより広い間隔は想定しない。
     let mut gaps: Vec<f32> = cost_badges.windows(2).map(|p| p[1].cx - p[0].cx).collect();
     gaps.sort_by(f32::total_cmp);
     let typical = gaps

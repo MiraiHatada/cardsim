@@ -1,27 +1,17 @@
 // 公開版に入るファイルの走査：公式の文面の写しと、公開版で使わない語。
 // 印の区画は、書き出しが落とす行だけを除く。
 
-import { isWhiteSpace, trimStartWhitespace } from "../../lib/ja-style-read.ts";
-import { lex, type Lexeme } from "../../lib/rust-lex.ts";
 import {
+  Corpus,
   copyLine,
   deckCopyText,
   isJapaneseCodePoint,
-  type Corpus,
   withoutSeparatorRunsWithLines,
 } from "./copy.ts";
 import type { NameMatcher } from "./check-cards.ts";
+import type { SourceText } from "./file-view.ts";
 import { type Corpora, type Hit, type Loader } from "./load.ts";
-import { blankMarkedStrings, typescriptMarks } from "./marks.ts";
-import {
-  areaOf,
-  extOf,
-  isDeck,
-  isToolCode,
-  outsidePublic,
-  withoutCommentMarker,
-  type Patterns,
-} from "./patterns.ts";
+import { areaOf, extOf, isDeck, isToolCode, outsidePublic, type Patterns } from "./patterns.ts";
 import { type AreaCount, type Results } from "./report.ts";
 import type { Words } from "./words-read.ts";
 
@@ -78,84 +68,148 @@ export async function scanPublicFiles(
 ): Promise<void> {
   const paths = listed.filter((path) => !outsidePublic(path, words));
   for (const path of paths) {
-    const source = await loader.strict(path);
+    const view = loader.view(path);
+    const source = await view.strictText();
     if (source === undefined) {
       continue;
     }
     const area = areaOf(path);
+    const base = view.analysisOf(source);
+    const markers = base.markerLines(patterns);
+    const streams = streamCache(patterns, markers);
     // カードの文面は、`ward-ignore refs:` の印が文字列の中身（`.ts` は JSDoc を飛ばした次の1行）を除いた形で照らす。
     // 用語集・キーワード・FAQは、書き出しと同じく印を読まずに照らす（書き出しは印で外さずに止まる）。
-    scanCopies(path, area, copySource(path, source), patterns, corpora.cards, "copy:", {
-      counts: results.copyCounts,
-      hits: results.copyHits,
-    });
-    scanCopies(
-      path,
-      area,
-      unmarkedCopySource(path, source),
-      patterns,
-      corpora.references,
-      "reference:",
-      {
-        counts: results.referenceCopyCounts,
-        hits: results.referenceCopyHits,
-      },
-    );
+    const cardText = corpora.cards === undefined ? undefined : copySource(path, base);
+    const referenceText =
+      corpora.references === undefined ? undefined : unmarkedCopySource(path, source);
+    if (
+      corpora.cards !== undefined &&
+      corpora.references !== undefined &&
+      cardText === referenceText
+    ) {
+      scanCopyTargets(path, area, cardText ?? "", patterns, streams, [
+        {
+          corpus: corpora.cards,
+          prefix: "copy:",
+          counts: results.copyCounts,
+          hits: results.copyHits,
+          seen: new Set<number>(),
+        },
+        {
+          corpus: corpora.references,
+          prefix: "reference:",
+          counts: results.referenceCopyCounts,
+          hits: results.referenceCopyHits,
+          seen: new Set<number>(),
+        },
+      ]);
+    } else {
+      if (corpora.cards !== undefined && cardText !== undefined) {
+        scanCopyTargets(path, area, cardText, patterns, streams, [
+          {
+            corpus: corpora.cards,
+            prefix: "copy:",
+            counts: results.copyCounts,
+            hits: results.copyHits,
+            seen: new Set<number>(),
+          },
+        ]);
+      }
+      if (corpora.references !== undefined && referenceText !== undefined) {
+        scanCopyTargets(path, area, referenceText, patterns, streams, [
+          {
+            corpus: corpora.references,
+            prefix: "reference:",
+            counts: results.referenceCopyCounts,
+            hits: results.referenceCopyHits,
+            seen: new Set<number>(),
+          },
+        ]);
+      }
+    }
   }
 }
 
-/** `text` を1本の並びにして `corpus` と照らし、`into` に数える。区分は `prefix` と `area` を合わせた語にする。 */
-function scanCopies(
+/** ファイル内では文字列とタグの処理が同じなら照合用の並びを再利用する。 */
+function streamCache(
+  patterns: Patterns,
+  markers: ReadonlySet<number>,
+): (
+  text: string,
+  stripTags: boolean,
+) => { readonly chars: readonly number[]; readonly lines: readonly number[] } {
+  const cache = new Map<
+    string,
+    Map<boolean, { readonly chars: readonly number[]; readonly lines: readonly number[] }>
+  >();
+  return (text, stripTags) => {
+    let byFlags = cache.get(text);
+    if (byFlags === undefined) {
+      byFlags = new Map();
+      cache.set(text, byFlags);
+    }
+    let stream = byFlags.get(stripTags);
+    if (stream === undefined) {
+      stream = copyStream(text, stripTags, patterns, markers);
+      byFlags.set(stripTags, stream);
+    }
+    return stream;
+  };
+}
+
+/** 照合する文面の集合と、見つかった写しの集計先。 */
+interface CopyTarget {
+  readonly corpus: Corpus;
+  readonly prefix: string;
+  readonly counts: AreaCount;
+  readonly hits: Hit[];
+  readonly seen: Set<number>;
+}
+
+/** `text` を1本の並びにして、各 `target` の文面と照らし、それぞれに数える。 */
+function scanCopyTargets(
   path: string,
   area: string,
   text: string,
   patterns: Patterns,
-  corpus: Corpus | undefined,
-  prefix: string,
-  into: { readonly counts: AreaCount; readonly hits: Hit[] },
+  streams: (
+    text: string,
+    stripTags: boolean,
+  ) => { readonly chars: readonly number[]; readonly lines: readonly number[] },
+  targets: readonly CopyTarget[],
 ): void {
-  if (corpus === undefined) {
-    return;
-  }
-  // 印の区画は、書き出しが落とす行（Rust の行コメント）だけを除く。
-  const markers = markerSectionLines(path, text, patterns);
   const hasTags = patterns.hasTag(text);
-  // 同じ行から始まる一致は1件にまとめる（書き出しの重複の除き方と同じ）。タグの2つの形をまたいでまとめる。
-  const seen = new Set<number>();
   for (const stripTags of [true, false]) {
     // タグが無ければ2つの形は同じ。1度だけ見る。
     if (!stripTags && !hasTags) {
       continue;
     }
-    const stream = copyStream(text, stripTags, patterns, markers);
+    const stream = streams(text, stripTags);
     const japanese = stream.chars.some(isJapaneseCodePoint);
-    collectCopies(corpus, stream, japanese, path, area, prefix, into.counts, into.hits, seen);
-  }
-}
-
-/** `stream` の中の `corpus` の写しを数える。同じ行から始まる一致は1件にまとめる。 */
-function collectCopies(
-  corpus: Corpus | undefined,
-  stream: { readonly chars: readonly number[]; readonly lines: readonly number[] },
-  japanese: boolean,
-  path: string,
-  area: string,
-  prefix: string,
-  counts: AreaCount,
-  hits: Hit[],
-  seen: Set<number>,
-): void {
-  if (corpus === undefined) {
-    return;
-  }
-  for (const found of corpus.runsChars(stream.chars, japanese)) {
-    const line = stream.lines[found.start] ?? 1;
-    if (seen.has(line)) {
-      continue;
+    const results = Corpus.runsCharsMany(
+      targets.map((target) => target.corpus),
+      stream.chars,
+      japanese,
+    );
+    for (let index = 0; index < targets.length; index += 1) {
+      const target = targets[index];
+      if (target === undefined) {
+        continue;
+      }
+      for (const found of results[index] ?? []) {
+        const line = stream.lines[found.start] ?? 1;
+        if (target.seen.has(line)) {
+          continue;
+        }
+        target.seen.add(line);
+        target.counts.add(area, 1);
+        target.hits.push({
+          at: `${path}:${line}`,
+          area: `${target.prefix}${area}`,
+          text: found.fragment,
+        });
+      }
     }
-    seen.add(line);
-    counts.add(area, 1);
-    hits.push({ at: `${path}:${line}`, area: `${prefix}${area}`, text: found.fragment });
   }
 }
 
@@ -164,15 +218,15 @@ function collectCopies(
  *
  * 印は道具のコードと、正規の文書を読むテストにだけ効く。テストの項目は除かない（公開版のテストの文字列も照らす）。
  */
-function copySource(file: string, source: string): string {
-  const text = unmarkedCopySource(file, source);
+function copySource(file: string, base: SourceText): string {
+  const text = unmarkedCopySource(file, base.text);
   if (!(isToolCode(file) || file === FINGERPRINTS_TEST)) {
     return text;
   }
   if (extOf(file) === "typescript") {
-    return typescriptMarks(text).text;
+    return base.typescriptMarked().text;
   }
-  return blankMarkedStrings(text).text;
+  return base.markedStrings().text;
 }
 
 /** 印を読まずに照らすソース。書き出しはデッキの注釈とカード名を落としてから照らす。 */
@@ -205,47 +259,6 @@ function copyStream(
   return withoutSeparatorRunsWithLines(chars, lines);
 }
 
-/**
- * 書き出しが落とす印の区画の行（1から）。
- *
- * 書き出しは、道具のコードを除く Rust のファイルの `//` コメントだけを、印の行と続きの行として落とす。
- * 印の行は `《文面:id》` で始まり、続きの行は `｜` で始まる。文字列リテラルの中や、コメントでない行、ほかの言語のファイルは落とさない。
- */
-function markerSectionLines(file: string, text: string, patterns: Patterns): ReadonlySet<number> {
-  const lines = new Set<number>();
-  if (isToolCode(file) || extOf(file) !== "rust") {
-    return lines;
-  }
-  let lexemes: readonly Lexeme[];
-  try {
-    lexemes = lex(text);
-  } catch {
-    return lines;
-  }
-  const chars = Array.from(text);
-  for (const lexeme of lexemes) {
-    if (lexeme.kind !== "comment" || !lexeme.text.startsWith("//")) {
-      continue;
-    }
-    // 行頭のコメントだけ。コードの後ろのコメントは印の行ではない。
-    let lineStart = 0;
-    for (let index = lexeme.start - 1; index >= 0; index -= 1) {
-      if (chars[index] === "\n") {
-        lineStart = index + 1;
-        break;
-      }
-    }
-    if (chars.slice(lineStart, lexeme.start).some((c) => !isWhiteSpace(c))) {
-      continue;
-    }
-    const body = trimStartWhitespace(withoutCommentMarker(lexeme.text));
-    if (patterns.markerOf(body) !== undefined || body.startsWith("｜")) {
-      lines.add(lexeme.line);
-    }
-  }
-  return lines;
-}
-
 // --- 公開版で使わない語 -------------------------------------------------------
 
 /** 公開版に入るファイルの中身とファイル名から、使わない語を探す。 */
@@ -263,22 +276,24 @@ export async function scanAvoidedWords(
     if (patterns.hasAvoidedWord(path)) {
       failures.push(`avoided word: in the file name ${path}`);
     }
-    const bytes = await loader.read(path);
+    const view = loader.view(path);
+    const bytes = await view.read();
     // NULを含むファイルとUTF-8でないファイルはバイナリとして読まない。
     if (bytes.includes(0)) {
       continue;
     }
-    const source = await loader.strict(path);
+    const source = await view.strictText();
     if (source === undefined) {
       continue;
     }
     // テストも公開版に入るので除かない。除くのは、項目に付けた印の範囲だけ。
     let measured = source;
     if (isToolCode(path)) {
+      const base = view.analysisOf(source);
       if (extOf(path) === "rust") {
-        measured = blankMarkedStrings(source).text;
+        measured = base.markedStrings().text;
       } else if (extOf(path) === "typescript") {
-        measured = typescriptMarks(source).text;
+        measured = base.typescriptMarked().text;
       }
     }
     for (const line of patterns.avoidedWordLines(measured)) {
