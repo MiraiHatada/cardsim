@@ -306,6 +306,69 @@ mod basic_rules {
             "the follower is destroyed"
         );
     }
+
+    /// リーダーの【バリア】を消費してからダメージの無効化を判定する [rule:damage.leader-barrier] [rule:damage.leader-barrier-and-shield]。
+    /// 受けるダメージの加算は無効化されなかったときだけ適用する [rule:damage.plus-one-and-zero]。
+    /// 適用順だけを確かめるため、【バリア】・無効化・加算をリーダーに直接設定し、テスト用のカードで攻撃する。
+    #[test]
+    fn a_leader_spends_barrier_then_uses_the_shield_then_applies_the_damage_bonus() {
+        let db = db();
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        let turn = game.turn;
+        player_mut(&mut game, Seat::First).board = vec![
+            make_unit(101, 4, CardKind::Follower, 2, 1, Keywords::STORM, 0),
+            make_unit(102, 4, CardKind::Follower, 2, 1, Keywords::STORM, 0),
+        ];
+        let second = player_mut(&mut game, Seat::Second);
+        second.leader_barrier = true;
+        second.leader_shielded_until = turn;
+        second.leader_damage_taken_bonus = 1;
+
+        game.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .unwrap();
+        let second = game.player(Seat::Second);
+        assert_eq!(second.life, 20, "the barrier stops the first hit");
+        assert!(!second.leader_barrier, "the barrier is spent first");
+        assert_eq!(
+            second.leader_shielded_until, turn,
+            "the shield is not consumed with the barrier"
+        );
+
+        game.step(
+            &db,
+            Action::Attack {
+                attacker: 1,
+                target: Target::Leader,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            game.player(Seat::Second).life,
+            20,
+            "the shield still blocks the second hit and ignores the bonus"
+        );
+
+        end_turns(&mut game, &db, 2);
+        game.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            game.player(Seat::Second).life,
+            17,
+            "after the shield expires, 2 attack + 1 bonus"
+        );
+    }
 }
 
 mod rulings {
@@ -473,7 +536,10 @@ mod splits_and_transforms {
     use crate::cards::splits_and_transforms::*;
 
     use cardsim_core::Target as AttackTarget;
-    use cardsim_core::{Action, CardKind, Keywords, Seat};
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger, ViewEvent,
+    };
 
     // ----- 割りふりの余りをリーダーへ -----------------------------------
 
@@ -492,6 +558,81 @@ mod splits_and_transforms {
             opp.board.is_empty(),
             "both take their life and are destroyed"
         );
+    }
+
+    /// (card:10363210) の【ラストワード】では、体力2のフォロワーに2ダメージ、余りの2ダメージはリーダーへ [rule:damage.distribute-with-leader]。
+    /// 記録はリーダーへのダメージ → フォロワーへのダメージ → 破壊 → 自分のリーダーの回復の順 [rule:resolve.step-check]。
+    #[test]
+    fn glint_last_word_damages_the_leader_then_the_follower_then_heals() {
+        const GLINT: u32 = 780;
+        const BREAK_AMULETS: u32 = 781;
+        let mut db = splits_and_transforms_db();
+        db.insert(CardDef {
+            id: CardId::new(GLINT),
+            name: "glint test amulet".to_string(),
+            kind: CardKind::Amulet,
+            cost: 4,
+            abilities: vec![Ability::new(
+                Trigger::last_words(),
+                Effect::Seq(vec![
+                    Effect::SplitDamage(EffectTarget::EnemyFollowersAndLeader, 4.into()),
+                    Effect::Heal(EffectTarget::OwnLeader, 4.into()),
+                ]),
+            )],
+            ..Default::default()
+        });
+        db.insert(spell(
+            BREAK_AMULETS,
+            1,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::Destroy(EffectTarget::AllyAmulets),
+            )],
+        ));
+        let mut g = start(&db, &[BREAK_AMULETS, 1, 2, 3]);
+        let glint = make_unit(50, GLINT, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+        player_mut(&mut g, Seat::First).board.push(glint);
+        player_mut(&mut g, Seat::First).life = 16;
+        let enemy = enemy_unit(&mut g, 60, 2, 2, 2);
+        let moments = g
+            .step_recording(&db, Action::Play { hand: 0 })
+            .expect("play the amulet breaker");
+        let events: Vec<ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+        let find = |predicate: &dyn Fn(&ViewEvent) -> bool| {
+            events
+                .iter()
+                .position(predicate)
+                .expect("the event is recorded")
+        };
+        let leader_damage = find(&|event| {
+            matches!(
+                *event,
+                ViewEvent::LeaderDamaged {
+                    seat: Seat::Second,
+                    amount: 2
+                }
+            )
+        });
+        let follower_damage = find(
+            &|event| matches!(*event, ViewEvent::UnitDamaged { unit, amount: 2 } if unit == enemy),
+        );
+        let follower_destroyed =
+            find(&|event| matches!(*event, ViewEvent::Destroyed { unit, .. } if unit == enemy));
+        let heal = find(&|event| {
+            matches!(
+                *event,
+                ViewEvent::LeaderHealed {
+                    seat: Seat::First,
+                    amount: 4
+                }
+            )
+        });
+        assert!(leader_damage < follower_damage);
+        assert!(follower_damage < follower_destroyed);
+        assert!(follower_destroyed < heal);
+        assert_eq!(g.player(Seat::First).life, 20);
+        assert!(g.player(Seat::Second).board.is_empty());
+        assert_eq!(g.player(Seat::Second).life, 18);
     }
 
     #[test]

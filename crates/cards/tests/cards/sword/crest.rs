@@ -28,6 +28,29 @@ fn kagemitsu_returns_from_its_crest() {
     assert_eq!(me.board[0].card, CardId::new(KAGEMITSU));
 }
 
+/// (card:10124130) の【ラストワード】で、すでに(card:10124132) を持つときは2つ目を持たない《カードQ&A:10124130》。
+#[test]
+fn kagemitsu_does_not_stack_a_second_crest() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    common::player_mut(&mut game, Seat::First).board = vec![card_unit(&db, 600, KAGEMITSU)];
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .crests
+        .push(cardsim_core::Crest {
+            id: common::test_id(800),
+            card: CardId::new(KAGEMITSU_CREST),
+            countdown: Some(2),
+            once_used: false,
+            options_used: 0,
+        });
+    put_in_hand(&mut game, Seat::First, &[DISASTER_BREATH], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.leader_area.crests.len(), 1, "no second crest");
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(KAGEMITSU_CREST));
+}
+
 #[test]
 fn unkei_banishes_and_adds_a_coin() {
     let db = card_db();

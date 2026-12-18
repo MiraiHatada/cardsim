@@ -3,10 +3,11 @@
 use alloc::boxed::Box;
 use alloc::vec;
 
-use cardsim_core::effect::{EvolveKind, Target::*};
+use cardsim_core::effect::{Event, EvolveKind, Target::*};
 use cardsim_core::{
-    Ability, AllyFilter, CardDb, CardFilter, CardId, CardKind, ChoiceFilter::*, Class, Cond,
-    DeckBanish, Effect::*, Keywords, Tribes, Trigger::*, Value,
+    Ability, Actor, AllyFilter, AttackTargetKind, CardDb, CardFilter, CardId, CardKind,
+    ChoiceFilter::*, Class, Cond, DeckBanish, Effect::*, EvolutionKind, EvolutionMethod, Keywords,
+    Rewrite, Tribes, Trigger, Trigger::*, TurnSide, Until, Value, Watch, Zone,
 };
 
 use crate::Registry;
@@ -95,7 +96,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 ]),
             ),
             Ability::new(
-                LastWords,
+                Trigger::last_words(),
                 GainCrest {
                     crest: DRAKE_ALZARD_CREST,
                     enemy: false,
@@ -110,7 +111,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         DRAKE_ALZARD_CREST.raw(),
         &[],
         vec![Ability::new(
-            LastWords,
+            Trigger::last_words(),
             Seq(vec![AddToHand(DRAKE_ALZARD, 1.into()), SetCost(Added, 2)]),
         )],
     )
@@ -177,7 +178,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         10942110,
         &[],
         vec![Ability::new(
-            Strike,
+            Trigger::strike(),
             If(
                 Cond::AttackedLeaderLastTurn,
                 Box::new(BuffUntilEndOfTurn(This, 1)),
@@ -208,7 +209,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![
             Ability::new(
-                OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Seq(vec![
                     If(
                         Cond::Not(Box::new(Cond::ThisEvolved)),
@@ -227,7 +228,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Evolve,
                 Seq(vec![
                     Lose(This, Keywords::WARD),
-                    Grant(This, Keywords::INTIMIDATE),
+                    Grant(This, Keywords::INTIMIDATE.into()),
                 ]),
             ),
         ],
@@ -248,7 +249,10 @@ pub(crate) fn register(r: &mut impl Registry) {
                 ]),
             )
             .choose(AllyFollower, 1),
-            Ability::new(Granted, Summon(CardId::new(10242210), 1.into())),
+            Ability::granted(
+                Trigger::last_words(),
+                Summon(CardId::new(10242210), 1.into()),
+            ),
         ],
     );
 
@@ -261,11 +265,11 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Fanfare,
                 If(
                     Cond::AttackedLeaderLastTurn,
-                    Box::new(Grant(This, Keywords::STORM)),
+                    Box::new(Grant(This, Keywords::STORM.into())),
                 ),
             ),
             Ability::new(
-                LastWords,
+                Trigger::last_words(),
                 Seq(vec![
                     AddToHand(CardId::new(10941110), 1.into()),
                     LoseLastWords(Added),
@@ -385,8 +389,12 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:10841120》
-    r.script(10841120, &[], vec![Ability::new(LastWords, Draw(3.into()))])
-        .keywords(Keywords::WARD);
+    r.script(
+        10841120,
+        &[],
+        vec![Ability::new(Trigger::last_words(), Draw(3.into()))],
+    )
+    .keywords(Keywords::WARD);
 
     // 《文面:10542110》
     r.script(
@@ -487,7 +495,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Fanfare,
                 If(Cond::Enhanced(6), Box::new(Summon(RIPE_FISH, 2.into()))),
             ),
-            Ability::new(LastWords, Heal(OwnLeader, 1.into())),
+            Ability::new(Trigger::last_words(), Heal(OwnLeader, 1.into())),
         ],
     );
 
@@ -518,7 +526,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 ),
             ),
             Ability::new(
-                OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Heal(OwnLeader, Value::when(Cond::ThisEvolved, 2, 1)),
             ),
         ],
@@ -530,7 +538,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![Ability::new(
             Fanfare,
-            If(Cond::Overflow, Box::new(Grant(This, Keywords::INTIMIDATE))),
+            If(
+                Cond::Overflow,
+                Box::new(Grant(This, Keywords::INTIMIDATE.into())),
+            ),
         )],
     )
     .keywords(Keywords::STORM);
@@ -540,7 +551,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         10142130,
         &[],
         vec![
-            Ability::new(SuperEvolve, Grant(Chosen(0), Keywords::STORM))
+            Ability::new(SuperEvolve, Grant(Chosen(0), Keywords::STORM.into()))
                 .choose(OtherAllyFollower, 1),
         ],
     );
@@ -570,7 +581,13 @@ pub(crate) fn register(r: &mut impl Registry) {
                     Box::new(EvolveTargets(This, EvolveKind::Evolve)),
                 ),
             ),
-            Ability::new(AnyEvolution, RaiseMaxPp(1)),
+            Ability::new(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either,
+                }),
+                RaiseMaxPp(1),
+            ),
         ],
     );
 
@@ -628,7 +645,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![Ability::new(
             Fanfare,
-            If(Cond::Overflow, Box::new(Grant(This, Keywords::STORM))),
+            If(
+                Cond::Overflow,
+                Box::new(Grant(This, Keywords::STORM.into())),
+            ),
         )],
     );
 
@@ -654,7 +674,13 @@ pub(crate) fn register(r: &mut impl Registry) {
                     Box::new(EvolveTargets(This, EvolveKind::Evolve)),
                 ),
             ),
-            Ability::new(AnyEvolution, Damage(EnemyFollowers, 3.into())),
+            Ability::new(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either,
+                }),
+                Damage(EnemyFollowers, 3.into()),
+            ),
         ],
     );
 
@@ -727,7 +753,10 @@ pub(crate) fn register(r: &mut impl Registry) {
     r.script(
         10141110,
         &[],
-        vec![Ability::new(LastWords, Summon(WINGED_DRAGON, 1.into()))],
+        vec![Ability::new(
+            Trigger::last_words(),
+            Summon(WINGED_DRAGON, 1.into()),
+        )],
     )
     .keywords(Keywords::WARD);
 
@@ -749,8 +778,17 @@ pub(crate) fn register(r: &mut impl Registry) {
         10642120,
         &[],
         vec![
-            Ability::new(OwnTurnEnd, EvolveTargets(This, EvolveKind::Evolve)),
-            Ability::new(AnyEvolution, Damage(EnemyFollowersAndLeader, 3.into())),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                EvolveTargets(This, EvolveKind::Evolve),
+            ),
+            Ability::new(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either,
+                }),
+                Damage(EnemyFollowersAndLeader, 3.into()),
+            ),
         ],
     );
 
@@ -774,8 +812,11 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![
             Ability::new(Fanfare, AddToHand(ORCA, 1.into())),
             Ability::new(
-                AllyFollowerEnters(Tribes::MARINE),
-                Grant(This, Keywords::RUSH.union(Keywords::BANE)),
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower)
+                    .tribe(Tribes::MARINE),
+                Grant(This, (Keywords::RUSH | Keywords::BANE).into()),
             ),
         ],
     );
@@ -787,8 +828,11 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![
             Ability::new(Fanfare, Summon(ORCA, Value::when(Cond::Overflow, 2, 1))),
             Ability::new(
-                AllyFollowerEnters(Tribes::MARINE),
-                Grant(Entering, Keywords::WARD),
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower)
+                    .tribe(Tribes::MARINE),
+                Grant(Entering, Keywords::WARD.into()),
             ),
         ],
     );
@@ -800,7 +844,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![
             Ability::new(Fanfare, Summon(ORCA, 1.into())),
             Ability::new(
-                AllyFollowerEnters(Tribes::MARINE),
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower)
+                    .tribe(Tribes::MARINE),
                 Heal(OwnLeader, 2.into()),
             ),
         ],
@@ -812,7 +859,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![
             Ability::new(Fanfare, Summon(LEAF_RORO, 1.into())),
-            Ability::new(OwnTurnEnd, AddToHand(ORCA, 1.into())),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                AddToHand(ORCA, 1.into()),
+            ),
         ],
     )
     .keywords(Keywords::RUSH);
@@ -861,12 +911,15 @@ pub(crate) fn register(r: &mut impl Registry) {
         10843110,
         &[],
         vec![Ability::new(
-            Strike,
+            Trigger::strike(),
             Seq(vec![
-                Grant(This, Keywords::BARRIER),
+                Grant(This, Keywords::BARRIER.into()),
                 If(
                     Cond::AttackingFollower,
-                    Box::new(GrantUntilEndOfTurn(This, Keywords::DOUBLE_ATTACK)),
+                    Box::new(Grant(
+                        This,
+                        Rewrite::AttacksPerTurn(2).until(Until::EndOfTurn),
+                    )),
                 ),
             ]),
         )],
@@ -899,7 +952,16 @@ pub(crate) fn register(r: &mut impl Registry) {
         10241110,
         &[],
         vec![
-            Ability::new(InHandAllySuperEvolved, ModifyCost(This, -3)),
+            Ability::new(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
+                ModifyCost(This, -3),
+            ),
             Ability::new(Fanfare, Summon(WINGED_DRAGON, 1.into())),
         ],
     );
@@ -910,13 +972,22 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![
             Ability::new(
-                InHandAllySuperEvolved,
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
                 If(
                     Cond::SubjectOriginalCostIs(3),
                     Box::new(SetCostUntilEndOfTurn(This, 0)),
                 ),
             ),
-            Ability::new(OwnTurnEnd, Buff(RandomAllySuperEvolved(1), 1, 1)),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Buff(RandomAllySuperEvolved(1), 1, 1),
+            ),
         ],
     );
 
@@ -945,7 +1016,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![
             Ability::new(
-                Discarded,
+                Watch::on(Event::Discarded).at(Zone::HAND),
                 If(
                     Cond::ThisCostIs(4),
                     Box::new(Seq(vec![
@@ -972,7 +1043,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         BEHEADING_BLADE.raw(),
         &[],
         vec![
-            Ability::new(Discarded, Seq(vec![next_blade(7, 5), next_blade(5, 3)])),
+            Ability::new(
+                Watch::on(Event::Discarded).at(Zone::HAND),
+                Seq(vec![next_blade(7, 5), next_blade(5, 3)]),
+            ),
             Ability::new(Spell, Damage(EnemyFollowers, Value::ThisCost)),
         ],
     );
@@ -993,7 +1067,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         VORALAI.raw(),
         &[],
         vec![
-            Ability::new(Discarded, Summon(VORALAI, 1.into())),
+            Ability::new(
+                Watch::on(Event::Discarded).at(Zone::HAND),
+                Summon(VORALAI, 1.into()),
+            ),
             Ability::new(
                 Evolve,
                 AddToHand(TENTOU_ABYSS, Value::when(Cond::SuperEvolving, 3, 1)),
@@ -1013,7 +1090,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         TENTOU_ABYSS.raw(),
         &[],
         vec![
-            Ability::new(Discarded, abyss()),
+            Ability::new(Watch::on(Event::Discarded).at(Zone::HAND), abyss()),
             Ability::new(Spell, abyss()),
         ],
     );
@@ -1035,7 +1112,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![
             Ability::new(Fanfare, Discard(0)).choose(AllyHandCard, 1),
-            Ability::new(LastWords, Draw(2.into())),
+            Ability::new(Trigger::last_words(), Draw(2.into())),
         ],
     );
 
@@ -1068,7 +1145,10 @@ pub(crate) fn register(r: &mut impl Registry) {
     r.script(
         10142110,
         &[],
-        vec![Ability::new(Discarded, Buff(RandomAllyFollowers(1), 1, 0))],
+        vec![Ability::new(
+            Watch::on(Event::Discarded).at(Zone::HAND),
+            Buff(RandomAllyFollowers(1), 1, 0),
+        )],
     )
     .keywords(Keywords::RUSH);
 
@@ -1128,10 +1208,12 @@ pub(crate) fn register(r: &mut impl Registry) {
                 ),
             ),
             Ability::new(
-                AllyFollowerEnters(Tribes::NONE),
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .kind(CardKind::Follower),
                 If(
                     Cond::SubjectOriginalCostIs(2),
-                    Box::new(Grant(This, Keywords::WARD)),
+                    Box::new(Grant(This, Keywords::WARD.into())),
                 ),
             ),
         ],
@@ -1146,7 +1228,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Fanfare,
                 If(
                     Cond::GaugeAtLeast(15),
-                    Box::new(Grant(This, Keywords::STORM)),
+                    Box::new(Grant(This, Keywords::STORM.into())),
                 ),
             ),
             Ability::new(SuperEvolve, Destroy(Chosen(0))).choose(EnemyFollower, 2),
@@ -1163,7 +1245,10 @@ pub(crate) fn register(r: &mut impl Registry) {
     r.script(
         CRESCENT_CREST.raw(),
         &[],
-        vec![Ability::new(OwnTurnEnd, Buff(RandomAllyFollowers(1), 1, 1))],
+        vec![Ability::new(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
+            Buff(RandomAllyFollowers(1), 1, 1),
+        )],
     )
     .countdown(4);
 
@@ -1181,7 +1266,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         WADATSUMI_CREST.raw(),
         &[],
         vec![Ability::new(
-            AllyFollowerEnters(Tribes::MARINE),
+            Watch::on(Event::Entered)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::MARINE),
             Buff(Entering, 1, 1),
         )],
     );
@@ -1204,7 +1292,12 @@ pub(crate) fn register(r: &mut impl Registry) {
         YUUBE_CREST.raw(),
         &[],
         vec![Ability::new(
-            AllyFollowerAttacks(Tribes::MARINE),
+            Watch::on(Event::Attacked {
+                target: AttackTargetKind::Either,
+            })
+            .by(Actor::Ally)
+            .kind(CardKind::Follower)
+            .tribe(Tribes::MARINE),
             Seq(vec![
                 BuffUntilEndOfTurn(Entering, 1),
                 OncePerTurn(Box::new(AddToHand(ORCA, 1.into()))),
@@ -1230,7 +1323,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         NEPTUNE_CREST.raw(),
         &[],
         vec![Ability::new(
-            AllyFollowerEnters(Tribes::MARINE),
+            Watch::on(Event::Entered)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::MARINE),
             Heal(OwnLeader, 1.into()),
         )],
     );
@@ -1256,9 +1352,12 @@ pub(crate) fn register(r: &mut impl Registry) {
         SCORCHING_CREST.raw(),
         &[],
         vec![
-            Ability::new(OwnTurnStart, Damage(OwnLeader, 1.into())),
             Ability::new(
-                OwnLeaderHealed,
+                Watch::on(Event::TurnStart(TurnSide::Own)),
+                Damage(OwnLeader, 1.into()),
+            ),
+            Ability::new(
+                Watch::on(Event::LeaderHealed).by(Actor::Ally),
                 OncePerTurn(Box::new(Damage(OwnLeader, 1.into()))),
             ),
         ],
@@ -1278,9 +1377,12 @@ pub(crate) fn register(r: &mut impl Registry) {
         ASHEN_CREST.raw(),
         &[],
         vec![
-            Ability::new(OwnTurnStart, Damage(OwnLeader, 2.into())),
             Ability::new(
-                OwnLeaderHealed,
+                Watch::on(Event::TurnStart(TurnSide::Own)),
+                Damage(OwnLeader, 2.into()),
+            ),
+            Ability::new(
+                Watch::on(Event::LeaderHealed).by(Actor::Ally),
                 OncePerTurn(Box::new(Damage(OwnLeader, 1.into()))),
             ),
         ],
@@ -1303,7 +1405,10 @@ pub(crate) fn register(r: &mut impl Registry) {
     r.script(
         ELDER_CREST.raw(),
         &[],
-        vec![Ability::new(OwnTurnEnd, Summon(WINGED_DRAGON, 1.into()))],
+        vec![Ability::new(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
+            Summon(WINGED_DRAGON, 1.into()),
+        )],
     )
     .countdown(2);
 
@@ -1316,7 +1421,10 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Spell,
                 Seq(vec![
                     Damage(Chosen(0), 3.into()),
-                    GrantUntilOpponentTurnEnd(Chosen(0), Keywords::CANNOT_ATTACK),
+                    Grant(
+                        Chosen(0),
+                        Rewrite::CannotAttack.until(Until::OpponentTurnEnd),
+                    ),
                 ]),
             )
             .choose(EnemyFollower, 1),
@@ -1359,7 +1467,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         10342110,
         &[],
         vec![Ability::new(
-            OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Seq(vec![HealToFull(This), Heal(OwnLeader, Value::LastHealed)]),
         )],
     )
@@ -1389,7 +1497,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Seq(vec![
                     Modes(vec![
                         EvolveTargets(This, EvolveKind::Evolve),
-                        Grant(This, Keywords::AMBUSH),
+                        Grant(This, Keywords::AMBUSH.into()),
                     ]),
                     Destroy(RandomEnemyMaxAtk(1)),
                 ]),
@@ -1416,9 +1524,12 @@ pub(crate) fn register(r: &mut impl Registry) {
                 If(
                     Cond::Enhanced(10),
                     Box::new(Seq(vec![
-                        Grant(This, Keywords::STORM),
+                        Grant(This, Keywords::STORM.into()),
                         SetOwnLeaderMaxLife(1),
-                        ShieldOwnLeaderUntilOpponentTurnEnd,
+                        Grant(
+                            OwnLeader,
+                            Rewrite::DamageCap { at_least: 1, to: 0 }.until(Until::OpponentTurnEnd),
+                        ),
                     ])),
                 ),
             ]),
@@ -1445,11 +1556,12 @@ pub(crate) fn register(r: &mut impl Registry) {
             Fanfare,
             If(
                 Cond::AttackedLeaderLastTurn,
-                Box::new(Grant(This, Keywords::STORM)),
+                Box::new(Grant(This, Keywords::STORM.into())),
             ),
         )],
     )
-    .keywords(Keywords::RUSH | Keywords::IGNORE_WARD);
+    .keywords(Keywords::RUSH)
+    .rewrite(Rewrite::IgnoreWard);
 
     // 《文面:10144130》
     r.script(
@@ -1466,8 +1578,8 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(
                 SuperEvolve,
                 Seq(vec![
-                    Grant(AllyNamed(HAIDOU_GOLD), Keywords::STORM),
-                    Grant(AllyNamed(HAIDOU_SILVER), Keywords::BARRIER),
+                    Grant(AllyNamed(HAIDOU_GOLD), Keywords::STORM.into()),
+                    Grant(AllyNamed(HAIDOU_SILVER), Keywords::BARRIER.into()),
                 ]),
             ),
         ],
@@ -1495,7 +1607,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         10341110,
         &[],
         vec![Ability::new(
-            SurvivedDamage,
+            Watch::on(Event::SurvivedDamage),
             If(
                 Cond::OwnTurn,
                 Box::new(DrawFiltered(
@@ -1520,7 +1632,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![
             Ability::new(Fanfare, Damage(AllFollowers, 3.into())),
             Ability::new(
-                OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 If(
                     Cond::ThisLifeAtMost(3),
                     Box::new(Buff(
@@ -1544,7 +1656,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![
             Ability::new(Fanfare, Repeat(3, Box::new(Damage(AllFollowers, 2.into())))),
             Ability::new(
-                SurvivedDamage,
+                Watch::on(Event::SurvivedDamage),
                 If(Cond::OwnTurn, Box::new(Damage(EnemyLeader, 1.into()))),
             ),
             Ability::new(
@@ -1567,11 +1679,14 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Fanfare,
                 Seq(vec![
                     gain(GARMIYU_CREST),
-                    If(Cond::Enhanced(7), Box::new(Grant(This, Keywords::STORM))),
+                    If(
+                        Cond::Enhanced(7),
+                        Box::new(Grant(This, Keywords::STORM.into())),
+                    ),
                 ]),
             ),
             Ability::new(
-                SurvivedDamage,
+                Watch::on(Event::SurvivedDamage),
                 OncePerTurn(Box::new(Damage(RandomEnemyFollowers(1), 3.into()))),
             ),
         ],
@@ -1581,7 +1696,9 @@ pub(crate) fn register(r: &mut impl Registry) {
         GARMIYU_CREST.raw(),
         &[],
         vec![Ability::new(
-            AllyFollowerSurvivedDamage,
+            Watch::on(Event::SurvivedDamage)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower),
             OncePerTurn(Box::new(AddToHand(GARMIYU_FANG, 1.into()))),
         )],
     );
@@ -1590,7 +1707,10 @@ pub(crate) fn register(r: &mut impl Registry) {
     r.script(
         11041110,
         &[],
-        vec![Ability::new(LastWords, AddToHand(CLUE, 1.into()))],
+        vec![Ability::new(
+            Trigger::last_words(),
+            AddToHand(CLUE, 1.into()),
+        )],
     )
     .keywords(Keywords::RUSH);
 
@@ -1642,7 +1762,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         11042120,
         &[],
         vec![Ability::new(
-            Strike,
+            Trigger::strike(),
             EvolveTargets(
                 RandomAllyWhere(
                     AllyFilter {
@@ -1741,7 +1861,10 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Fanfare,
                 SplitDamage(EnemyFollowers, Value::EnemyLeaderMissingLife),
             ),
-            Ability::new(SuperEvolve, Grant(This, Keywords::STORM | Keywords::WARD)),
+            Ability::new(
+                SuperEvolve,
+                Grant(This, (Keywords::STORM | Keywords::WARD).into()),
+            ),
         ],
     );
 }

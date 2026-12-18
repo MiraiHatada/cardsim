@@ -35,13 +35,13 @@ fn geno_prints_double_attack_and_gearda_does_not() {
     let db = card_db();
     assert!(
         db.get(CardId::new(GENO))
-            .keywords
+            .marks()
             .contains(Keywords::DOUBLE_ATTACK)
     );
     // (card:10843110) は付与するだけで、印刷されたキーワードではない。
     assert!(
         !db.get(CardId::new(GEARDA))
-            .keywords
+            .marks()
             .contains(Keywords::DOUBLE_ATTACK)
     );
 }
@@ -51,14 +51,14 @@ fn immovable_officer_prints_cannot_attack_and_the_granters_do_not() {
     let db = card_db();
     assert!(
         db.get(CardId::new(IMMOVABLE_OFFICER))
-            .keywords
+            .marks()
             .contains(Keywords::CANNOT_ATTACK)
     );
     // 付与する側のカードは付与する「攻撃できない」を印刷されたキーワードとして持たない。
     for id in [SHIRLEY, LOVEMAX_BOMBER, YURIUS] {
         assert!(
             !db.get(CardId::new(id))
-                .keywords
+                .marks()
                 .contains(Keywords::CANNOT_ATTACK),
             "card {id} should not have static CANNOT_ATTACK"
         );

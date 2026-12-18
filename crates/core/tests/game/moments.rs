@@ -1,11 +1,13 @@
 //! 1手の中の経過。
 
 use crate::common::*;
+use cardsim_core::effect;
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::moments::Moment;
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardId, CardKind, Class, Effect, EnterSource, Event, Game,
-    InstanceId, Keywords, Phase, RandomValue, Rng, Seat, Target, Tribes, Trigger, Value, ViewEvent,
+    InstanceId, Keywords, Phase, RandomValue, Rng, Seat, Target, Tribes, Trigger, TurnSide, Value,
+    ViewEvent, Watch, Zone,
 };
 
 /// 能力を持つカードを足したデータベース。ダメージ・ドロー・破壊・カウントダウンが経過に出る。
@@ -56,7 +58,7 @@ fn moments_db() -> CardDb {
             atk: 3,
             life: 3,
             abilities: vec![Ability::new(
-                Trigger::LastWords,
+                Trigger::last_words(),
                 Effect::Draw(Value::Const(1)),
             )],
             ..Default::default()
@@ -389,7 +391,10 @@ fn a_drawn_trigger_stays_private_without_the_trace() {
         cost: 1,
         atk: 1,
         life: 1,
-        abilities: vec![Ability::new(Trigger::Drawn, Effect::Seq(Vec::new()))],
+        abilities: vec![Ability::new(
+            Watch::on(effect::Event::Drawn).at(Zone::HAND),
+            Effect::Seq(Vec::new()),
+        )],
         ..Default::default()
     });
     let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 21);
@@ -554,7 +559,10 @@ fn an_ability_moment_names_the_unit_it_came_from() {
         cost: 1,
         atk: 1,
         life: 1,
-        abilities: vec![Ability::new(Trigger::OwnTurnStart, Effect::Seq(Vec::new()))],
+        abilities: vec![Ability::new(
+            Watch::on(effect::Event::TurnStart(TurnSide::Own)),
+            Effect::Seq(Vec::new()),
+        )],
         ..Default::default()
     });
     let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 11);
@@ -587,7 +595,7 @@ fn a_last_words_moment_names_the_unit_that_left() {
         class: Class::Neutral,
         kind: CardKind::Amulet,
         cost: 1,
-        abilities: vec![Ability::new(Trigger::LastWords, Effect::Seq(Vec::new()))],
+        abilities: vec![Ability::new(Trigger::last_words(), Effect::Seq(Vec::new()))],
         ..Default::default()
     });
     let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 12);

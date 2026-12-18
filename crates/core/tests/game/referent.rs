@@ -70,7 +70,7 @@ mod referents {
             Trigger::Spell,
             Effect::Seq(vec![
                 Effect::Summon(CardId::new(PAIR), 1.into()),
-                Effect::Grant(Target::Summoned, Keywords::STORM),
+                Effect::Grant(Target::Summoned, Keywords::STORM.into()),
                 Effect::Buff(Target::Summoned, 1, 0),
             ]),
         ));

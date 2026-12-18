@@ -6,8 +6,9 @@ use cardsim_core::effect::Target;
 
 mod sequential_options {
     use super::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Crest, Effect, Trigger,
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Crest, Effect, TurnSide, Watch,
     };
 
     const SEQUENTIAL: u32 = 501;
@@ -31,24 +32,34 @@ mod sequential_options {
     fn test_db() -> CardDb {
         let mut db = crate::common::db();
         for (id, kind, trigger, next_unused) in [
-            (SEQUENTIAL, CardKind::Crest, Trigger::OwnTurnEnd, false),
+            (
+                SEQUENTIAL,
+                CardKind::Crest,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                false,
+            ),
             (
                 START_SEQUENTIAL,
                 CardKind::Crest,
-                Trigger::OwnTurnStart,
+                Watch::on(Event::TurnStart(TurnSide::Own)),
                 false,
             ),
-            (NEXT_UNUSED, CardKind::Crest, Trigger::OwnTurnEnd, true),
+            (
+                NEXT_UNUSED,
+                CardKind::Crest,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                true,
+            ),
             (
                 UNIT_SEQUENTIAL,
                 CardKind::Follower,
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 false,
             ),
             (
                 UNIT_NEXT_UNUSED,
                 CardKind::Follower,
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 true,
             ),
         ] {

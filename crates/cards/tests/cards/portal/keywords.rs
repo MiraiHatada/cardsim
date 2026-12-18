@@ -55,6 +55,72 @@ fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extr
     assert_eq!(g.player(Seat::Second).life, life - 4);
 }
 
+/// (card:10474120) が相手リーダーに与えるダメージ増加は重複する《カードQ&A:10474120#1》。
+#[test]
+fn beelzebub_damage_bonus_stacks() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[BEELZEBUB, BEELZEBUB], 9));
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        unit(700, common::QUICKBLADER, 1, 30, 0),
+        unit(701, common::QUICKBLADER, 1, 30, 0),
+    ];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(1))).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(1))).unwrap();
+    let attacker = g.player(Seat::First).board.len();
+    common::player_mut(&mut g, Seat::First)
+        .board
+        .push(unit(602, common::QUICKBLADER, 1, 2, 0));
+    let life = g.player(Seat::Second).life;
+    g.step(
+        &db,
+        Action::Attack {
+            attacker,
+            target: Target::Leader,
+        },
+    )
+    .unwrap();
+    assert_eq!(g.player(Seat::Second).life, life - 3);
+}
+
+/// 自分のリーダーが受けるダメージが1増えていると、(card:10152120) の【ファンファーレ】で4ダメージを受ける《カードQ&A:10474120#2》。
+#[test]
+fn beelzebub_bonus_raises_velly_self_damage_to_four() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[10152120], 2));
+    common::player_mut(&mut g, Seat::First).leader_damage_taken_bonus = 1;
+    let life = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, life - 4);
+}
+
+/// 自分のリーダーが受けるダメージが1増えていると、相手の超進化によるぶっとびで2ダメージを受ける《カードQ&A:10474120#3》。
+#[test]
+fn beelzebub_bonus_raises_the_super_evolution_knockout_to_two() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[], 10));
+    common::player_mut(&mut g, Seat::First).leader_damage_taken_bonus = 1;
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, common::QUICKBLADER, 1, 1, 0)];
+    let mut attacker = unit(700, common::QUICKBLADER, 4, 4, 0);
+    attacker.evolution = Evolution::SuperEvolved;
+    common::player_mut(&mut g, Seat::Second).board = vec![attacker];
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Follower(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(g.player(Seat::First).life, 18);
+}
+
 /// 《文面:10224120》
 ///
 /// 誘発済みの能力はそのユニットが能力をすべて失った後でも解決される。
@@ -280,7 +346,7 @@ fn loid_has_ward_and_choice_lock() {
     let db = common::card_db();
     let def = db.get(CardId::new(LOID));
     assert!(def.keywords.contains(Keywords::WARD));
-    assert!(def.keywords.contains(Keywords::CHOICE_LOCK));
+    assert!(def.rewrites.contains(&Rewrite::ChoiceLock));
     assert_eq!((def.atk, def.life), (1, 6));
 }
 

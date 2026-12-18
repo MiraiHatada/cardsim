@@ -118,12 +118,27 @@ fn loupe_strips_ward() {
     assert!(!enemy.keywords.contains(Keywords::WARD));
 }
 
-// 相手のフォロワーがいなくても【アクト】は働き、選ぶ段階だけ飛ばす [rule:amulet.act-choose-empty]。
+// 相手のフォロワーがいなくても【アクト】は働き、選ぶ段階だけ飛ばす [rule:amulet.act-choose-empty] 《カードQ&A:10001210》。
 #[test]
 fn loupe_engages_without_a_target() {
     let db = card_db();
     let mut game = common::init_game(&db);
     play(&db, &mut game, LOUPE, 2);
+    assert_eq!(engages(&db, &game), vec![0]);
+    game.step(&db, Action::Engage { unit: 0 }).unwrap();
+    assert!(
+        game.player(Seat::First).board.is_empty(),
+        "destroyed itself"
+    );
+}
+
+// 自分の場にフォロワーがいなくても【アクト】でき、自身は破壊される [rule:amulet.act-choose-empty] 《カードQ&A:10002210》。
+#[test]
+fn guild_engages_without_an_own_follower() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    play(&db, &mut game, GUILD, 3);
+    assert_eq!(game.player(Seat::First).board.len(), 1);
     assert_eq!(engages(&db, &game), vec![0]);
     game.step(&db, Action::Engage { unit: 0 }).unwrap();
     assert!(

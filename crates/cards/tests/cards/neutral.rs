@@ -133,7 +133,7 @@ pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32, keywords: Keywords) 
 /// カードデータどおりのユニットを前のターンから場にいる状態で作る。
 pub(super) fn board_card(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.keywords, 0)
+    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
 }
 
 /// 手札をカードIDの並びにする。インスタンスIDは `base` から順に振る。
@@ -228,7 +228,7 @@ pub(super) fn enemy_followers(db: &CardDb, game: &mut Game, lives: &[i32]) {
                 CardKind::Follower,
                 1,
                 life,
-                def.keywords,
+                def.marks(),
                 0,
             )
         })

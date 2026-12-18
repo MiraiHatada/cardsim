@@ -23,16 +23,16 @@ use alloc::vec::Vec;
 
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, SigilKind, Tribes};
 use crate::effect::{
-    AbilityHome, CardFilter, ChoiceFilter, Cond, Effect, EvolveKind, FaithGain, FusionFilter,
-    Settled, Target, Trigger, Value,
+    AbilityHome, Actor, CardFilter, ChoiceFilter, Cond, Effect, EvolveKind, FaithGain,
+    FusionFilter, Settled, Target, Trigger, Value, WatchEvent,
 };
 use crate::moments::ViewEvent;
 use crate::random::RandomValue;
 use crate::rules::SUPER_EVOLVE_TURN;
 use crate::state::{
-    Activation, Evolution, Game, HandGroup, HandOrigin, Held, InstanceId, MAX_BOARD, MAX_HAND,
-    MAX_PP, Pending, Phase, Pick, Player, QueueEntry, QueueItem, Queued, ReserveCard,
-    ReserveMutation, ReserveZone, Seat, Slot, Unit, deck_card_cost,
+    Activation, DirectSummonKind, Evolution, Game, HandGroup, HandOrigin, Held, InstanceId,
+    MAX_BOARD, MAX_HAND, MAX_PP, Pending, Phase, Pick, Player, QueueEntry, QueueItem, Queued,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Unit, deck_card_cost,
 };
 use crate::trace::{GroupRef, HandPublic, Latent, SeatSet, Selector};
 
@@ -113,7 +113,7 @@ pub(crate) struct Ctx {
     pub returned: usize,
     /// 能力を働かせたユニットが場を離れたときの小さな姿。`Effect::SummonDeadCard`・`Cond::ThisEvolved`・`Cond::ThisSuperEvolved` が読む。
     /// `Effect::CopyBanishedToBoard` はこれとは別に、消滅する直前のユニット全体（`GoneUnit::unit`）を読む。
-    /// 見張りの能力（`Trigger::AllyCardBanishedFromField`・`Trigger::EnemyFollowerBanishedFromField`）では、見張るカード自身ではなく、消滅したカードの姿が入る。
+    /// 消滅を見張る能力には、能力を持つカードではなく消滅したカードの姿が入る。
     /// [rule:grant.lastword-evolved-state]
     pub gone: Option<crate::state::GoneUnit>,
     /// このカードがスペルブーストした回数：解決中のカードのプレイ時のスペルブーストの回数（`Value::SpellboostsFrom`、`Cond::SpellboostsAtLeast`） [rule:spellboost.x-from-count]。
@@ -263,16 +263,11 @@ impl Game {
             | Effect::SetStats { .. }
             | Effect::SetOwnLeaderMaxLife(..)
             | Effect::SetEnemyLeaderMaxLife(..)
-            | Effect::GrantLeaderBarrier
-            | Effect::ShieldOwnLeaderUntilOpponentTurnEnd
             | Effect::GrantText(..)
             | Effect::LoseLastWords(..)
             | Effect::LoseAbilities(..)
-            | Effect::RaiseEnemyLeaderDamageTaken(..)
             | Effect::Lose(..)
             | Effect::BuffUntilEndOfTurn(..)
-            | Effect::GrantUntilEndOfTurn(..)
-            | Effect::GrantUntilOpponentTurnEnd(..)
             | Effect::EvolveTargets(..)
             | Effect::LowerEnemyLeaderMaxLife(..)
             | Effect::HalveEnemyLeaderMaxLife

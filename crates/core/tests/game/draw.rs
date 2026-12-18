@@ -3,7 +3,7 @@
 mod ordering {
     use crate::cards::ordering::*;
     use cardsim_core::effect::Target;
-    use cardsim_core::{Effect, Keywords, Seat};
+    use cardsim_core::{Effect, Rewrite, Seat};
 
     // ----- 引いたとき -----------------------------------------------------------
 
@@ -12,7 +12,10 @@ mod ordering {
     fn drawn_trigger_waits_for_the_rest_of_the_ability() {
         let db = order_db(Effect::Seq(vec![
             Effect::Draw(1.into()),
-            Effect::Grant(Target::EnemyFollowers, Keywords::INDESTRUCTIBLE),
+            Effect::Grant(
+                Target::EnemyFollowers,
+                Rewrite::IndestructibleByAbilities.into(),
+            ),
         ]));
         let mut g = setup(&db);
         set_deck(&mut g, Seat::First, &[DRAWN_DESTROYER]);

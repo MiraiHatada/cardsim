@@ -6,7 +6,10 @@ use alloc::vec::Vec;
 
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, Tribes};
 use crate::deck::Deck;
-use crate::effect::{AbilityHome, ChoiceFilter, FaithGain, Trigger};
+use crate::effect::{
+    AbilityHome, ChoiceFilter, Event, EvolutionKind, EvolutionMethod, FaithGain, Rewrite, Trigger,
+    TurnSide, WatchEvent, Zone,
+};
 use crate::moments::MomentLog;
 use crate::random::{GameRng, GivenValues, RandomValue};
 use crate::trace::{EnterSource, GroupRef, History, Latent, SeatSet};
@@ -131,12 +134,12 @@ impl Held {
         Self(((1u32 << def.abilities.len().min(Self::WIDTH)) - 1) as u16)
     }
 
-    /// `db` の `card` が印刷している能力のうち、トリガーが `trigger` のものだけのビット集合（「【ラストワード】を失う」が消すビット）。
+    /// `card` に印刷された【ラストワード】のビット集合。ラストワードを失うときに消すビットを表す。
     /// `AbilityHome::Faith`・`Granted` の雛形はカードの能力として働かないので数えない。
-    pub fn of_trigger(db: &CardDb, card: CardId, trigger: Trigger) -> Self {
+    pub fn of_last_words(db: &CardDb, card: CardId) -> Self {
         db.get(card)
             .card_abilities()
-            .filter(|(_, ability)| ability.trigger == trigger)
+            .filter(|(_, ability)| ability.trigger.is_last_words())
             .fold(Self::NONE, |held, (ai, _)| held.union(Self::bit(ai)))
     }
 
@@ -507,9 +510,7 @@ impl ReserveState {
 
     /// 「【ラストワード】を失う」：印刷されたラストワードと、与えられたものも失う [rule:grant.lose-lastword]。
     fn lose_last_words(&mut self, db: &CardDb, card: CardId) {
-        self.held = self
-            .held
-            .without(Held::of_trigger(db, card, Trigger::LastWords));
+        self.held = self.held.without(Held::of_last_words(db, card));
         self.granted = None;
     }
 
@@ -729,7 +730,7 @@ pub struct Unit {
     pub options_used: u8,
     /// `Effect::GrantText` がこのユニットに与えたテキスト、与えた順 [rule:text.granted-after-printed]。
     /// 要素は (テキストを与えたカード, その能力の番号)。
-    /// それぞれ自分のトリガーで、このユニットの能力として働く（`Trigger::Granted` は【ラストワード】）。
+    /// それぞれ固有の誘発条件で、このユニットの能力として働く。
     /// 与えたカードでは働かない [rule:text.works-as-holder]（[`Unit::abilities`]）。
     pub granted: Vec<(CardId, u8)>,
     /// 印刷された能力のうち、このユニットがまだ持っているもの（[`Held`]）。
@@ -810,22 +811,23 @@ impl Unit {
     }
 
     /// 「【ラストワード】」：まだ持っている印刷の【ラストワード】（番号の順）と、与えられた【ラストワード】のテキスト（与えた順）。
-    /// 働く順 [rule:grant.lastword-after-own]。印刷された `Trigger::Granted` の能力は与える側の雛形で、このカード自身では働かないので入らない。
+    /// 能力が働く順に返す [rule:grant.lastword-after-own]。他のカードに与えるための雛形は含めない。
     pub fn last_words<'a>(&'a self, db: &'a CardDb) -> impl Iterator<Item = (CardId, u8)> + 'a {
         self.held_printed(db)
-            .filter(|&(_, _, own)| own == Trigger::LastWords)
+            .filter(|&(_, _, own)| own.is_last_words())
             .map(|(card, ai, _)| (card, ai))
             .chain(
                 self.granted
                     .iter()
                     .filter(move |&&(card, ai)| {
-                        db.get(card).abilities[usize::from(ai)].trigger == Trigger::Granted
+                        let ability = &db.get(card).abilities[usize::from(ai)];
+                        ability.home == AbilityHome::Granted && ability.trigger.is_last_words()
                     })
                     .copied(),
             )
     }
 
-    /// 「【ラストワード】を持つ」：印刷された【ラストワード】をまだ持っているか、与えられた【ラストワード】のテキスト（`Trigger::Granted`）を持つ。
+    /// 印刷された【ラストワード】が残っているか、付与された【ラストワード】を持つか。
     pub fn has_last_words(&self, db: &CardDb) -> bool {
         self.last_words(db).next().is_some()
     }
@@ -841,10 +843,8 @@ impl Unit {
     pub fn lost_last_words(&self, db: &CardDb) -> bool {
         db.get(self.card)
             .card_abilities()
-            .any(|(_, ability)| ability.trigger == Trigger::LastWords)
-            && !self
-                .held_printed(db)
-                .any(|(_, _, own)| own == Trigger::LastWords)
+            .any(|(_, ability)| ability.trigger.is_last_words())
+            && !self.held_printed(db).any(|(_, _, own)| own.is_last_words())
     }
 
     /// 手札の分を受けた個体：コピーならその元、そうでなければ自身。
@@ -878,7 +878,7 @@ impl Unit {
             && db
                 .get(self.card)
                 .card_abilities()
-                .any(|(_, ability)| ability.trigger == Trigger::LastWords)
+                .any(|(_, ability)| ability.trigger.is_last_words())
     }
 
     /// 手札で受けた喪失を除いて、[`Unit::lost_all_abilities`] と同じ判定をする。相手に見える値。
@@ -887,7 +887,7 @@ impl Unit {
         printed.peek().is_some()
             && printed.all(|(_, ability)| match self.board_loss {
                 BoardLoss::None => false,
-                BoardLoss::LastWords => ability.trigger == Trigger::LastWords,
+                BoardLoss::LastWords => ability.trigger.is_last_words(),
                 BoardLoss::All => true,
             })
     }
@@ -895,11 +895,10 @@ impl Unit {
     /// 「【ラストワード】を失う」：印刷された【ラストワード】のビットを落とし、与えられた【ラストワード】のテキストを外す。
     /// ターン終了時に働くテキストはラストワードではない [rule:grant.lose-lastword]。
     pub(crate) fn lose_last_words(&mut self, db: &CardDb) {
-        self.held = self
-            .held
-            .without(Held::of_trigger(db, self.card, Trigger::LastWords));
+        self.held = self.held.without(Held::of_last_words(db, self.card));
         let keeps = |&(card, ai): &(CardId, u8)| {
-            db.get(card).abilities[usize::from(ai)].trigger != Trigger::Granted
+            let ability = &db.get(card).abilities[usize::from(ai)];
+            !(ability.home == AbilityHome::Granted && ability.trigger.is_last_words())
         };
         let hand = usize::from(self.hand_granted);
         self.hand_granted = self.granted[..hand].iter().filter(|g| keeps(g)).count() as u8;
@@ -916,14 +915,41 @@ impl Unit {
     }
 }
 
+/// 付与されたテキストまたは書き換え。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gained {
+    /// テキストを与えたカードと能力の番号（`Effect::GrantFaith`）。
+    Text(CardId, u8),
+    /// 与えられた書き換え（`Effect::Grant`）。
+    Rewrite(Rewrite),
+}
+
 /// リーダーエリアに置く【信仰】：デッキの信仰を持つカードが指す、信仰の持ち主ごとに1つ [rule:faith.placed]。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Faith {
     /// これを持ち込んだカードの `faith_source()`。`CardDef::faith_source` がこのカードを指すカードが、この信仰を読む [rule:faith.linked]。
     pub source: CardId,
     pub value: u32,
-    /// 得た能力、得た順、繰り返しを (カード, 能力の番号) で持つ。
-    pub granted: Vec<(CardId, u8)>,
+    /// 付与されたテキストと書き換え。付与された順に持つ。
+    pub granted: Vec<Gained>,
+}
+
+impl Faith {
+    /// テキストだけを付与された順に返す。
+    pub fn texts(&self) -> impl Iterator<Item = (CardId, u8)> + '_ {
+        self.granted.iter().filter_map(|gained| match *gained {
+            Gained::Text(card, ability) => Some((card, ability)),
+            Gained::Rewrite(_) => None,
+        })
+    }
+
+    /// 書き換えだけを付与された順に返す。
+    pub fn rewrites(&self) -> impl Iterator<Item = Rewrite> + '_ {
+        self.granted.iter().filter_map(|gained| match *gained {
+            Gained::Rewrite(rewrite) => Some(rewrite),
+            Gained::Text(..) => None,
+        })
+    }
 }
 
 /// リーダーエリアに置くクレスト。場のカードではないので、対象にならず、カウントダウンが尽きるまで働く [rule:crest.definition]。
@@ -1191,7 +1217,7 @@ pub struct GoneForm {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GoneUnit {
     pub form: GoneForm,
-    /// 消滅する直前のユニット全体。コピーを出す `Trigger::EnemyFollowerBanishedFromField` の見張りだけが `Some`。
+    /// 消滅直前のユニット全体。相手のフォロワーの消滅を見張る能力にだけ渡し、コピーを出す効果が使う。
     pub unit: Option<Box<Unit>>,
 }
 
@@ -1205,7 +1231,7 @@ pub(crate) struct Queued {
     pub super_evolving: bool,
     /// 能力を働かせたユニット（`Target::Entering`）。
     pub subject: Option<InstanceId>,
-    /// 捨てられたときのカードのコスト（`Trigger::Discarded`）。
+    /// 捨てられたときのカードのコスト（`Event::Discarded` の見張り）。
     pub cost: Option<u8>,
     /// 能力を働かせたユニットが場を離れたときの小さな姿。ラストワードと「場で消滅したとき」の能力が読む。
     /// コピーの見張りだけは、消滅する直前のユニット全体も別に持つ。ほかの能力では None。
@@ -1228,13 +1254,20 @@ pub(crate) struct QueueEntry {
     pub in_hand: bool,
 }
 
+/// デッキの【直接召喚】が働く時点。持ち主のターン開始か終了。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum DirectSummonKind {
+    TurnStart,
+    TurnEnd,
+}
+
 /// 処理待ちの項目：能力、起点グループ（`HandGroup`）、デッキの【直接召喚】、信仰値の+1、カウントダウン、印の合算。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum QueueItem {
     Ability(QueueEntry),
     HandGroup(HandGroup),
-    /// デッキの【直接召喚】。トリガーは `Trigger::DeckOwnTurnStart` か `Trigger::DeckOwnTurnEnd`。
-    DirectSummon(Seat, Trigger),
+    /// デッキの【直接召喚】。
+    DirectSummon(Seat, DirectSummonKind),
     /// ターン終了ボタンを押した時点で条件を満たした【直接召喚】の候補（個体IDとカードID）。
     /// 解決時には条件を判定し直さない [rule:turn-end.settled]。
     TurnEndDirectSummon(Seat, Vec<(InstanceId, CardId)>),
@@ -1255,10 +1288,16 @@ pub(crate) enum QueueItem {
 pub enum HandOrigin {
     /// 自分のアミュレットの【アクト】 [rule:in-hand.act]。`card` はアクトしたアミュレット。
     AllyAmuletEngaged { card: CardId },
-    /// 自分のフォロワーの進化。`super_evolve` なら超進化も [rule:in-hand.evolve] [rule:in-hand.super-evolve]。
-    AllyEvolved { super_evolve: bool },
+    /// 自分のフォロワーの進化。`kind` は進化か超進化かを表し、`method` は進化の方法を表す [rule:in-hand.evolve] [rule:in-hand.super-evolve]。
+    AllyEvolved {
+        kind: EvolutionKind,
+        method: EvolutionMethod,
+    },
     /// 相手のフォロワーの超進化 [rule:in-hand.enemy-super-evolve]。
-    EnemySuperEvolved,
+    EnemySuperEvolved {
+        kind: EvolutionKind,
+        method: EvolutionMethod,
+    },
     /// フォロワーが場に出た。名前と元のコストは `entered` の定義から読む [rule:in-hand.named-enters]。
     CardEnters { entered: CardId },
     /// 自分のフォロワーが場からいなくなった [rule:leave.ally-left-each]。
@@ -1279,32 +1318,106 @@ pub enum HandOrigin {
 }
 
 impl HandOrigin {
-    /// 能力のトリガーがこの起点で働くか。
-    pub fn fires(&self, db: &CardDb, trigger: Trigger) -> bool {
-        match *self {
-            HandOrigin::AllyAmuletEngaged { card } => match trigger {
-                Trigger::InHandAllyAmuletEngaged(tribe) => db.get(card).tribes.matches(tribe),
-                _ => false,
-            },
-            HandOrigin::AllyEvolved { super_evolve } => {
-                trigger == Trigger::InHandAllyEvolved
-                    || (super_evolve && trigger == Trigger::InHandAllySuperEvolved)
-            }
-            HandOrigin::EnemySuperEvolved => trigger == Trigger::InHandEnemySuperEvolved,
-            HandOrigin::CardEnters { entered } => match trigger {
-                Trigger::InHandAllyCardEnters(named) => db.get(named).name == db.get(entered).name,
-                Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(n) => {
-                    db.get(entered).cost >= n
-                }
-                _ => false,
-            },
-            HandOrigin::AllyFollowerLeft => trigger == Trigger::AllyFollowerLeft,
-            HandOrigin::CardPlayed => trigger == Trigger::InHandCardPlayed,
-            HandOrigin::EarthRite => trigger == Trigger::InHandEarthRite,
-            HandOrigin::OwnTurnEnd { .. } => trigger == Trigger::InHandOwnTurnEnd,
-            HandOrigin::Drawn => trigger == Trigger::Drawn,
-            HandOrigin::Spellboosted => trigger == Trigger::Spellboosted,
+    /// この起点で手札の個体 `source` の能力が働くか。`controller` はその持ち主。
+    /// `actor` は出来事の本人で、`Watch::actor` の照合に使う。
+    /// 【スペルブースト時】は `source_zone`（`source` の現在の領域）で照合する [rule:spellboost.gone]。
+    /// ほかの手札の誘発はデッキへ戻った後も働くので、手札として照合する [rule:in-hand.must-be-in-hand]。
+    pub fn fires(
+        &self,
+        db: &CardDb,
+        source: InstanceId,
+        controller: Seat,
+        actor: Option<InstanceId>,
+        source_zone: Zone,
+        trigger: Trigger,
+    ) -> bool {
+        let needs_actor = matches!(
+            self,
+            HandOrigin::AllyEvolved { .. }
+                | HandOrigin::EnemySuperEvolved { .. }
+                | HandOrigin::CardEnters { .. }
+                | HandOrigin::CardPlayed
+        );
+        // 本人が必要なのに復元できなければ、能力は働かない。デバッグビルドでは復元漏れを検出する。
+        debug_assert!(!needs_actor || actor.is_some(), "{self:?} needs an actor");
+        if needs_actor && actor.is_none() {
+            return false;
         }
+        let event = match *self {
+            HandOrigin::AllyAmuletEngaged { card } => {
+                let mut event = WatchEvent::without_actor(Event::Engaged, controller);
+                event.card = Some(card);
+                event.kind = Some(db.get(card).kind);
+                event.tribes = db.get(card).tribes;
+                event
+            }
+            HandOrigin::AllyEvolved { kind, method } => {
+                debug_assert!(
+                    kind != EvolutionKind::Either && method != EvolutionMethod::Either,
+                    "a hand evolution event uses the actual kind and method"
+                );
+                let mut event = WatchEvent::with_actor(
+                    Event::Evolved { kind, method },
+                    controller,
+                    actor.expect("an evolved event has an actor"),
+                );
+                event.kind = Some(CardKind::Follower);
+                event
+            }
+            HandOrigin::EnemySuperEvolved { kind, method } => {
+                debug_assert!(
+                    kind != EvolutionKind::Either && method != EvolutionMethod::Either,
+                    "a hand evolution event uses the actual kind and method"
+                );
+                let mut event = WatchEvent::with_actor(
+                    Event::Evolved { kind, method },
+                    controller.other(),
+                    actor.expect("an evolved event has an actor"),
+                );
+                event.kind = Some(CardKind::Follower);
+                event
+            }
+            HandOrigin::CardEnters { entered } => {
+                let mut event = WatchEvent::with_actor(
+                    Event::Entered,
+                    controller,
+                    actor.expect("an entered event has an actor"),
+                );
+                event.card = Some(entered);
+                event.kind = Some(db.get(entered).kind);
+                event.tribes = db.get(entered).tribes;
+                event
+            }
+            HandOrigin::AllyFollowerLeft => {
+                let mut event = WatchEvent::without_actor(Event::Left, controller);
+                event.kind = Some(CardKind::Follower);
+                event
+            }
+            HandOrigin::CardPlayed => {
+                let actor = actor.expect("a played event has an actor");
+                let mut event = WatchEvent::with_actor(Event::Played, controller, actor);
+                event.subject = Some(actor);
+                event
+            }
+            HandOrigin::EarthRite => WatchEvent::without_actor(Event::EarthRite, controller),
+            HandOrigin::OwnTurnEnd { .. } => {
+                let mut event =
+                    WatchEvent::without_actor(Event::TurnEnd(TurnSide::Own), controller);
+                event.turn = Some(controller);
+                event
+            }
+            HandOrigin::Drawn => WatchEvent::with_actor(Event::Drawn, controller, source),
+            HandOrigin::Spellboosted => {
+                WatchEvent::with_actor(Event::Spellboosted, controller, source)
+            }
+        };
+        let zone = match self {
+            HandOrigin::Spellboosted => source_zone,
+            _ => Zone::HAND,
+        };
+        trigger
+            .fires(db, source, controller, AbilityHome::Card, zone, &event)
+            .is_some()
     }
 
     /// 能力 `(id, ability)` を積んだ時点で判定した条件。ターン終了時だけ値を持つ [rule:turn-end.settled]。
@@ -1331,6 +1444,8 @@ pub(crate) struct HandGroup {
     pub snapshot: Vec<(InstanceId, CardId)>,
     /// トリガーを起こしたフォロワー（`Cond::SubjectOriginalCostIs`）。
     pub subject: Option<InstanceId>,
+    /// 出来事の本人。`Watch::actor` の照合に使う。
+    pub actor: Option<InstanceId>,
     /// 記録に積んだときのまとまり。封をしていなければ None。
     pub group: Option<GroupRef>,
 }
@@ -1536,6 +1651,7 @@ fn numbered_deck(cards: Vec<CardId>, next_id: &mut u32) -> Deck {
 fn faith_sources(db: &CardDb, cards: impl IntoIterator<Item = CardId>) -> Vec<CardId> {
     let mut cards: Vec<CardId> = cards.into_iter().collect();
     // 山札は順の無い集まりなので、走査の順で結果が変わらないように並べる。
+    // 信仰どうしの並びは実機で決まっていない [rule:faith.order]。
     cards.sort_unstable();
     let mut sources: Vec<CardId> = Vec::new();
     for card in cards {

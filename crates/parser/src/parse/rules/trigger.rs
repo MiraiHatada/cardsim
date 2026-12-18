@@ -1,4 +1,9 @@
 //! トリガーの文。
+use cardsim_core::effect::Event;
+use cardsim_core::{
+    Actor, AtTrigger, AttackTargetKind, CardKind, EvolutionKind, EvolutionMethod, SubjectKind,
+    TurnSide, Watch, Zone,
+};
 
 use super::readers::take_cost_list;
 use crate::parse::cursor::Cur;
@@ -29,16 +34,34 @@ pub(in crate::parse) fn take_trigger_sentence(
         if after.eat("が場に出たとき、") {
             *cur = after;
             if in_hand {
-                return Some(Trigger::InHandAllyCardEnters(id));
+                return Some(Trigger::On(
+                    Watch::on(Event::Entered)
+                        .by(Actor::Ally)
+                        .at(Zone::HAND)
+                        .card(id),
+                ));
             }
             conds.push(Cond::SubjectNamed(id));
-            return Some(Trigger::AllyFollowerEnters(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ));
         }
         // 「自分の『X』が攻撃するとき、」：攻撃したのが名指しのカード（(card:10634112)）。
         if !in_hand && after.eat(ATTACKS_WHEN) {
             *cur = after;
             conds.push(Cond::SubjectNamed(id));
-            return Some(Trigger::AllyFollowerAttacks(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::NONE),
+            ));
         }
         return None;
     }
@@ -49,7 +72,12 @@ pub(in crate::parse) fn take_trigger_sentence(
         && named_only.eat("が破壊されたとき、")
     {
         *cur = named_only;
-        return Some(Trigger::CardDestroyed(id));
+        return Some(Trigger::On(
+            Watch::on(Event::Destroyed)
+                .by(Actor::Either)
+                .at(Zone::FIELD)
+                .card(id),
+        ));
     }
     // 「自分の（tribe）・フォロワーが…」.
     let mut own = probe;
@@ -60,15 +88,37 @@ pub(in crate::parse) fn take_trigger_sentence(
         {
             if take_parts(&mut after, &[ENTERS_FIELD, WHEN]) {
                 *cur = after;
-                return Some(Trigger::AllyFollowerEnters(tribe));
+                return Some(Trigger::On(
+                    Watch::on(Event::Entered)
+                        .by(Actor::Ally)
+                        .at(Zone::FIELD)
+                        .kind(CardKind::Follower)
+                        .tribe(tribe),
+                ));
             }
             if after.eat(ATTACKING_WHEN) {
                 *cur = after;
-                return Some(Trigger::AllyFollowerAttacks(tribe));
+                return Some(Trigger::On(
+                    Watch::on(Event::Attacked {
+                        target: AttackTargetKind::Either,
+                    })
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .tribe(tribe),
+                ));
             }
             if take_parts(&mut after, &[FOLLOWER, WO, ATTACKS, WHEN]) {
                 *cur = after;
-                return Some(Trigger::AllyFollowerAttacksFollower(tribe));
+                return Some(Trigger::On(
+                    Watch::on(Event::Attacked {
+                        target: AttackTargetKind::Follower,
+                    })
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .tribe(tribe),
+                ));
             }
         }
         if let Some(n) = take_num_before(&mut after, "元のコスト", "以上の")
@@ -76,9 +126,21 @@ pub(in crate::parse) fn take_trigger_sentence(
         {
             *cur = after;
             return Some(if in_hand {
-                Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(n)
+                Trigger::On(
+                    Watch::on(Event::Entered)
+                        .by(Actor::Ally)
+                        .at(Zone::HAND)
+                        .kind(CardKind::Follower)
+                        .min_original_cost(n),
+                )
             } else {
-                Trigger::AllyFollowerEntersOriginalCostAtLeast(n)
+                Trigger::On(
+                    Watch::on(Event::Entered)
+                        .by(Actor::OtherAlly)
+                        .at(Zone::FIELD)
+                        .kind(CardKind::Follower)
+                        .min_original_cost(n),
+                )
             });
         }
         // 超進化後の自分のフォロワーがフォロワーを攻撃するとき：「超進化後」は状態で、出来事ではない（`Cond::SubjectSuperEvolved`）。
@@ -89,7 +151,15 @@ pub(in crate::parse) fn take_trigger_sentence(
         ) {
             *cur = evolved;
             conds.push(Cond::SubjectSuperEvolved);
-            return Some(Trigger::AllyFollowerAttacksFollower(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Follower,
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::NONE),
+            ));
         }
         // 「自分の元のコストnのフォロワーが場に出たとき、」: exactly cost n.
         let mut after = own;
@@ -98,7 +168,12 @@ pub(in crate::parse) fn take_trigger_sentence(
         {
             *cur = after;
             conds.push(Cond::SubjectOriginalCostIs(n));
-            return Some(Trigger::AllyFollowerEnters(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ));
         }
     }
     // 自分が、並べたコストのどれかのカードを引いたとき：引いたカードのコストは主語の条件。
@@ -110,7 +185,9 @@ pub(in crate::parse) fn take_trigger_sentence(
     {
         *cur = drew;
         conds.push(Cond::SubjectCostIn(bits));
-        return Some(Trigger::AllyDrew);
+        return Some(Trigger::On(
+            Watch::on(Event::Drawn).by(Actor::Ally).at(Zone::FIELD),
+        ));
     }
     // 「自分が（tribe）・スペルをプレイしたとき、」.
     let mut played = probe;
@@ -120,22 +197,39 @@ pub(in crate::parse) fn take_trigger_sentence(
             && after.eat("スペルをプレイしたとき、")
         {
             *cur = after;
-            return Some(Trigger::SpellPlayedOfTribe(tribe));
+            return Some(Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Spell)
+                    .tribe(tribe),
+            ));
         }
     }
-    // 「自分の他のフォロワーが場に出たとき、」：出たカードが見張る側自身になることはないので、「他の」は `AllyFollowerEnters` に何も足さない。
+    // 「他の」は `Actor::OtherAlly` で表す。
     let mut other = probe;
     if other.eat(OWN) && other.eat(OTHER) {
         if other.eat(FOLLOWER_ENTERS) {
             *cur = other;
-            return Some(Trigger::AllyFollowerEnters(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ));
         }
         let mut after = other;
         if let Some(n) = take_num_before(&mut after, "元のコスト", "以上の")
             && after.eat(FOLLOWER_ENTERS)
         {
             *cur = after;
-            return Some(Trigger::AllyFollowerEntersOriginalCostAtLeast(n));
+            return Some(Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .min_original_cost(n),
+            ));
         }
         // 「自分の他の（クラス）・フォロワーが場に出たとき、」：出たフォロワーのクラスはトリガーではなく主語の条件（`Cond::SubjectClass`）で読む（(card:10754110)）。
         let mut class = other;
@@ -145,12 +239,25 @@ pub(in crate::parse) fn take_trigger_sentence(
         {
             *cur = class;
             conds.push(Cond::SubjectClass(c));
-            return Some(Trigger::AllyFollowerEnters(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ));
         }
         // 「自分の他のフォロワーが超進化したとき、」：超進化したのは他のフォロワー（(card:10252110)）。
         if other.eat(FOLLOWER_SUPER_EVOLVES) {
             *cur = other;
-            return Some(Trigger::OtherAllyFollowerSuperEvolved);
+            return Some(Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::OtherAlly)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower),
+            ));
         }
     }
     // 「自分の【…】を持つフォロワーが場に出たとき、」「自分の【…】を持つフォロワーが破壊されたとき、」。
@@ -165,11 +272,22 @@ pub(in crate::parse) fn take_trigger_sentence(
         if enters.eat(HAS_FOLLOWER_ENTERS) {
             *cur = enters;
             conds.push(Cond::SubjectHasKeyword(kw));
-            return Some(Trigger::AllyFollowerEnters(Tribes::NONE));
+            return Some(Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ));
         }
         if keyword.eat(HAS_FOLLOWER_DESTROYED) {
             *cur = keyword;
-            return Some(Trigger::AllyFollowerDestroyedWithKeyword(kw));
+            return Some(Trigger::On(
+                Watch::on(Event::Destroyed)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .keyword(kw),
+            ));
         }
     }
     // 相手のキーワード持ちのフォロワーがリーダーを攻撃するとき。
@@ -184,18 +302,15 @@ pub(in crate::parse) fn take_trigger_sentence(
         )
     {
         *cur = enemy_keyword;
-        return Some(Trigger::EnemyFollowerAttacksLeaderWith(kw));
-    }
-    // 自分のフォロワーの【ファンファーレ】と【エンハンス】を封じる文：効果の無い文（スクリプトでは `Seq([])`）。
-    let mut no_fanfare = probe;
-    if take_parts(&mut no_fanfare, &[OWN, FOLLOWER, NO])
-        && no_fanfare.take_tag() == Some("ファンファーレ")
-        && no_fanfare.eat("や")
-        && no_fanfare.take_tag() == Some("エンハンス")
-        && no_fanfare.eat("は働かない。")
-    {
-        *cur = no_fanfare;
-        return Some(Trigger::NoFollowerFanfare);
+        return Some(Trigger::On(
+            Watch::on(Event::Attacked {
+                target: AttackTargetKind::Leader,
+            })
+            .by(Actor::Enemy)
+            .at(Zone::FIELD)
+            .kind(CardKind::Follower)
+            .keyword(kw),
+        ));
     }
     // 証拠・アミュレットを自分が【アクト】したとき：タイプを絞った手札の版だけがある。
     // 「手札で働く。」の印が無ければ場の版を作れないので、読まない（タイプを落として別のトリガーにしない）。
@@ -208,122 +323,296 @@ pub(in crate::parse) fn take_trigger_sentence(
             return None;
         }
         *cur = engaged_clue;
-        return Some(Trigger::InHandAllyAmuletEngaged(Tribes::CLUE));
+        return Some(Trigger::On(
+            Watch::on(Event::Engaged)
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Amulet)
+                .tribe(Tribes::CLUE),
+        ));
     }
     // トリガーの文は、主語（誰の・誰が）と出来事（何が起きたか）の部品に分けて持つ。
     const PHRASES: &[(&[&str], Trigger)] = &[
         (
             &[OWN, FOLLOWER, GA, TAKES_DAMAGE, NOT_DESTROYED, WHEN],
-            Trigger::AllyFollowerSurvivedDamage,
+            Trigger::On(
+                Watch::on(Event::SurvivedDamage)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ),
         ),
         (
             &[OWN, FOLLOWER, GA, "場を離れた", WHEN],
-            Trigger::AllyFollowerLeft,
+            Trigger::On(
+                Watch::on(Event::Left)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD.union(Zone::HAND))
+                    .kind(CardKind::Follower),
+            ),
         ),
         (
             &[ENEMY, FOLLOWER, NO, "体力", GA, ON_FIELD, "-された", WHEN],
-            Trigger::EnemyFollowerLifeLowered,
+            Trigger::On(
+                Watch::on(Event::LifeLowered)
+                    .by(Actor::Enemy)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ),
         ),
-        (&[OWN, "ターン終了時、"], Trigger::OwnTurnEnd),
-        (&[ENEMY, "ターン終了時、"], Trigger::OpponentTurnEnd),
-        (&[OWN, "ターン開始時、"], Trigger::OwnTurnStart),
-        (&[THIS, "進化した", WHEN], Trigger::AnyEvolution),
-        (&[THIS, ENTERS_FIELD, WHEN], Trigger::ThisEnters),
+        (
+            &[OWN, "ターン終了時、"],
+            Trigger::On(
+                Watch::on(Event::TurnEnd(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::FIELD),
+            ),
+        ),
+        (
+            &[ENEMY, "ターン終了時、"],
+            Trigger::On(
+                Watch::on(Event::TurnEnd(TurnSide::Opponent))
+                    .by(Actor::Nobody)
+                    .at(Zone::FIELD),
+            ),
+        ),
+        (
+            &[OWN, "ターン開始時、"],
+            Trigger::On(
+                Watch::on(Event::TurnStart(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::FIELD),
+            ),
+        ),
+        (
+            &[THIS, "進化した", WHEN],
+            Trigger::On(Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })),
+        ),
+        (
+            &[THIS, ENTERS_FIELD, WHEN],
+            Trigger::On(Watch::on(Event::Entered)),
+        ),
         // 「これが場で消滅したとき、」：消滅で場を離れたときだけ働く[rule:leave.banished-trigger]。
         (
             &[THIS, ON_FIELD, "消滅した", WHEN],
-            Trigger::BanishedFromField,
+            Trigger::On(Watch::on(Event::Banished)),
         ),
         // 「自分のカードが場で消滅したとき、」「相手のフォロワーが場で消滅したとき、」：
         // 場で消滅したことを見張る能力（(card:11052110)・(card:11064120)）[rule:leave.banished-watchers]。
         (
             &[OWN, CARD, GA, ON_FIELD, "消滅した", WHEN],
-            Trigger::AllyCardBanishedFromField,
+            Trigger::On(
+                Watch::on(Event::Banished)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kinds(SubjectKind::FollowerOrAmulet),
+            ),
         ),
         (
             &[ENEMY, FOLLOWER, GA, ON_FIELD, "消滅した", WHEN],
-            Trigger::EnemyFollowerBanishedFromField,
+            Trigger::On(
+                Watch::on(Event::Banished)
+                    .by(Actor::Enemy)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ),
         ),
         (
             &[THIS, TAKES_DAMAGE, NOT_DESTROYED, WHEN],
-            Trigger::SurvivedDamage,
+            Trigger::On(Watch::on(Event::SurvivedDamage)),
         ),
-        (&[THIS, "捨てられた", WHEN], Trigger::Discarded),
+        (
+            &[THIS, "捨てられた", WHEN],
+            Trigger::On(Watch::on(Event::Discarded).at(Zone::HAND)),
+        ),
         (
             &[OWN, LEADER, GA, "回復した", WHEN],
-            Trigger::OwnLeaderHealed,
+            Trigger::On(
+                Watch::on(Event::LeaderHealed)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD),
+            ),
         ),
-        (&[SELF, "スペル", WO, PLAYS, WHEN], Trigger::SpellPlayed),
-        (&[SELF, CARD, WO, "引いた", WHEN], Trigger::AllyDrew),
+        (
+            &[SELF, "スペル", WO, PLAYS, WHEN],
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Spell),
+            ),
+        ),
+        (
+            &[SELF, CARD, WO, "引いた", WHEN],
+            Trigger::On(Watch::on(Event::Drawn).by(Actor::Ally).at(Zone::FIELD)),
+        ),
         (
             &[SELF, CARD, WO, "【エンハンス】", DE, PLAYS, WHEN],
-            Trigger::EnhancedPlay,
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .enhanced(),
+            ),
         ),
         (
             &[SELF, "【モード】", WO, "選んだ", WHEN],
-            Trigger::SpellPlayed,
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Spell),
+            ),
         ),
         (
             &[OWN, AMULET, GA, DESTROYED, WHEN],
-            Trigger::AllyAmuletDestroyed,
+            Trigger::On(
+                Watch::on(Event::Destroyed)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Amulet),
+            ),
         ),
         (
             &[SELF, AMULET, WO, "【アクト】", "した", WHEN],
-            Trigger::AllyAmuletEngaged,
+            Trigger::On(
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Amulet),
+            ),
         ),
         (
             &[OWN, FOLLOWER, GA, "超進化した", WHEN],
-            Trigger::InHandAllySuperEvolved,
+            Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
+            ),
         ),
         (
             &[OWN, FOLLOWER, GA, "進化した", WHEN],
-            Trigger::AllyFollowerEvolved,
+            Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower),
+            ),
         ),
         (
             &[OWN, FOLLOWER, GA, ENTERS_FIELD, WHEN],
-            Trigger::AllyFollowerEnters(Tribes::NONE),
+            Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ),
         ),
         (
             &[OWN, FOLLOWER, GA, FOLLOWER, WO, ATTACKS, WHEN],
-            Trigger::AllyFollowerAttacksFollower(Tribes::NONE),
+            Trigger::On(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Follower,
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::NONE),
+            ),
         ),
         (
             &[OWN, FOLLOWER, GA, ATTACKS, WHEN],
-            Trigger::AllyFollowerAttacks(Tribes::NONE),
+            Trigger::On(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::NONE),
+            ),
         ),
         (
             &[ENEMY, FOLLOWER, GA, ENTERS_FIELD, WHEN],
-            Trigger::EnemyFollowerEnters,
+            Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::Enemy)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ),
         ),
         (
             &[ENEMY, FOLLOWER, GA, LEADER, WO, ATTACKS, WHEN],
-            Trigger::EnemyFollowerAttacksLeaderWith(Keywords::STORM),
+            Trigger::On(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Leader,
+                })
+                .by(Actor::Enemy)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+                .keyword(Keywords::STORM),
+            ),
         ),
-        (&[SELF, CARD, WO, PLAYS, WHEN], Trigger::InHandCardPlayed),
+        (
+            &[SELF, CARD, WO, PLAYS, WHEN],
+            Trigger::On(Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND)),
+        ),
         (
             &[SELF, FOLLOWER, WO, PLAYS, WHEN],
-            Trigger::AllyFollowerPlayed,
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower),
+            ),
         ),
-        (&["これを", "引いた", WHEN], Trigger::Drawn),
-        // 「自分が【融合】したとき」。操作者のクレストと場のカードが、手札のカードへの融合を見張る（`Trigger::AllyFused`）。
-        (&[SELF, "【融合】", "した", WHEN], Trigger::AllyFused),
-        // 「自分がアミュレットを【融合】したとき」：素材にアミュレットがあるときだけ（`Trigger::AllyFusedAmulet`）。
+        (
+            &["これを", "引いた", WHEN],
+            Trigger::On(Watch::on(Event::Drawn).at(Zone::HAND)),
+        ),
+        // 持ち主が手札のカードに融合したとき。クレストと場のカードが見張る。
+        (
+            &[SELF, "【融合】", "した", WHEN],
+            Trigger::On(Watch::on(Event::Fused).by(Actor::Ally).at(Zone::FIELD)),
+        ),
+        // アミュレットを融合素材にした場合に絞る。
         (
             &[SELF, AMULET, WO, "【融合】", "した", WHEN],
-            Trigger::AllyFusedAmulet,
+            Trigger::On(
+                Watch::on(Event::Fused)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .amulet_material(),
+            ),
         ),
         (
             &[THIS_OF, "攻撃力", OR, "体力", GA, ON_FIELD, "+された", WHEN],
-            Trigger::StatRaised,
+            Trigger::On(Watch::on(Event::StatRaised)),
         ),
         (
             &[SELF, "【土の秘術】", "した", WHEN],
-            Trigger::InHandEarthRite,
+            Trigger::On(Watch::on(Event::EarthRite).by(Actor::Ally).at(Zone::HAND)),
         ),
         // コストが変化したフォロワーのプレイ（(card:10332210)）と、財宝・カードのプレイまたは【融合】（(card:10323110)）。
         (
             &[SELF, "コストが変化している", FOLLOWER, WO, PLAYS, WHEN],
-            Trigger::AllyFollowerPlayedCostChanged,
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .cost_changed(),
+            ),
         ),
         (
             &[
@@ -340,13 +629,21 @@ pub(in crate::parse) fn take_trigger_sentence(
                 "した",
                 WHEN,
             ],
-            Trigger::LootPlayedOrFused,
+            Trigger::On(
+                Watch::on(Event::PlayedOrFused)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .loot(),
+            ),
         ),
         (
             &[THIS, "【直接召喚】", "された", WHEN],
-            Trigger::DirectSummoned,
+            Trigger::On(Watch::on(Event::DirectSummoned)),
         ),
-        (&["これを", "持った", WHEN], Trigger::CrestGained),
+        (
+            &["これを", "持った", WHEN],
+            Trigger::On(Watch::on(Event::CrestGained)),
+        ),
         // 「元のコストX」のXは次の定義の文で、同じカードを出したことを言う。
         (
             &[
@@ -364,17 +661,66 @@ pub(in crate::parse) fn take_trigger_sentence(
                 "ある",
                 IF,
             ],
-            Trigger::AllyCardPlayedSameCostOnBoard,
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .at_trigger(AtTrigger::AllyCardPlayedSameCostOnBoard),
+            ),
         ),
     ];
     for (phrase, trigger) in PHRASES {
         if take_parts(&mut probe, phrase) {
             let trigger = if in_hand {
-                match trigger {
-                    Trigger::OwnTurnEnd => Trigger::InHandOwnTurnEnd,
-                    Trigger::AllyFollowerEvolved => Trigger::InHandAllyEvolved,
-                    Trigger::AllyAmuletEngaged => Trigger::InHandAllyAmuletEngaged(Tribes::NONE),
-                    other => *other,
+                if *trigger
+                    == Trigger::On(
+                        Watch::on(Event::TurnEnd(TurnSide::Own))
+                            .by(Actor::Nobody)
+                            .at(Zone::FIELD),
+                    )
+                {
+                    Trigger::On(
+                        Watch::on(Event::TurnEnd(TurnSide::Own))
+                            .by(Actor::Nobody)
+                            .at(Zone::HAND),
+                    )
+                } else if *trigger
+                    == Trigger::On(
+                        Watch::on(Event::Evolved {
+                            kind: EvolutionKind::Either,
+                            method: EvolutionMethod::Either,
+                        })
+                        .by(Actor::Ally)
+                        .at(Zone::FIELD)
+                        .kind(CardKind::Follower),
+                    )
+                {
+                    Trigger::On(
+                        Watch::on(Event::Evolved {
+                            kind: EvolutionKind::Either,
+                            method: EvolutionMethod::Either,
+                        })
+                        .by(Actor::Ally)
+                        .at(Zone::HAND)
+                        .kind(CardKind::Follower),
+                    )
+                } else if *trigger
+                    == Trigger::On(
+                        Watch::on(Event::Engaged)
+                            .by(Actor::Ally)
+                            .at(Zone::FIELD)
+                            .kind(CardKind::Amulet),
+                    )
+                {
+                    Trigger::On(
+                        Watch::on(Event::Engaged)
+                            .by(Actor::Ally)
+                            .at(Zone::HAND)
+                            .kind(CardKind::Amulet)
+                            .tribe(Tribes::NONE),
+                    )
+                } else {
+                    *trigger
                 }
             } else {
                 *trigger
@@ -386,14 +732,30 @@ pub(in crate::parse) fn take_trigger_sentence(
     // 手札の「自分のフォロワーが進化したとき、」には独自のトリガーがある。
     if in_hand && probe.eat("自分のフォロワーが進化したとき、") {
         *cur = probe;
-        return Some(Trigger::InHandAllyEvolved);
+        return Some(Trigger::On(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .at(Zone::HAND)
+            .kind(CardKind::Follower),
+        ));
     }
     // 手札で働くトリガーのうち、相手のフォロワーが超進化したときと、自分の元のコストnのフォロワーが超進化したとき。
     // 2つ目の条件は進化したフォロワーの元のコストで判定する（`Cond::SubjectOriginalCostIs`）。「場に出たとき」の形と同じ。
     if in_hand {
         if probe.eat("相手のフォロワーが超進化したとき、") {
             *cur = probe;
-            return Some(Trigger::InHandEnemySuperEvolved);
+            return Some(Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Enemy)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
+            ));
         }
         let mut after = probe;
         if let Some(n) = take_num_before(&mut after, "自分の元のコスト", "の")
@@ -401,7 +763,15 @@ pub(in crate::parse) fn take_trigger_sentence(
         {
             *cur = after;
             conds.push(Cond::SubjectOriginalCostIs(n));
-            return Some(Trigger::InHandAllySuperEvolved);
+            return Some(Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
+            ));
         }
     }
     None
@@ -422,7 +792,10 @@ mod tests {
         let text = format!("{trigger}自分のターンなら、相手のリーダーに3ダメージ。");
         let survived = abilities(&text, &Names::default(), CardKind::Follower);
         assert_eq!(survived.len(), 1);
-        assert_eq!(survived[0].trigger, Trigger::SurvivedDamage);
+        assert_eq!(
+            survived[0].trigger,
+            Trigger::On(Watch::on(Event::SurvivedDamage))
+        );
         assert_eq!(
             survived[0].effect,
             Effect::If(
@@ -440,7 +813,10 @@ mod tests {
             CardKind::Follower,
         );
         assert_eq!(abilities.len(), 1);
-        assert_eq!(abilities[0].trigger, Trigger::Discarded);
+        assert_eq!(
+            abilities[0].trigger,
+            Trigger::On(Watch::on(Event::Discarded).at(Zone::HAND))
+        );
         assert_eq!(
             abilities[0].effect,
             Effect::Summon(CardId::new(5550002), 1.into())
@@ -449,35 +825,35 @@ mod tests {
 
     #[test]
     fn the_other_enters_and_keyword_destroyed_triggers_are_read() {
-        // 「他の」の付いた、場に出たときのトリガー。「他の」は `AllyFollowerEnters` に何も足さない。
+        // 「他の」が付く登場の誘発条件は `Actor::OtherAlly`。
         let text = [OWN, OTHER, FOLLOWER_ENTERS, "それは【突進】を持つ。"].concat();
         let other = abilities(&text, &Names::default(), CardKind::Follower);
-        assert_eq!(other[0].trigger, Trigger::AllyFollowerEnters(Tribes::NONE));
+        assert_eq!(
+            other[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+            )
+        );
         assert_eq!(
             other[0].effect,
-            Effect::Grant(Target::Entering, Keywords::RUSH)
+            Effect::Grant(Target::Entering, Keywords::RUSH.into())
         );
         // 【守護】を持つ自分のフォロワーが破壊されたときのトリガー。
         let text = [OWN, "【守護】", HAS_FOLLOWER_DESTROYED, "これは+3/+2する。"].concat();
         let keyword = abilities(&text, &Names::default(), CardKind::Follower);
         assert_eq!(
             keyword[0].trigger,
-            Trigger::AllyFollowerDestroyedWithKeyword(Keywords::WARD)
+            Trigger::On(
+                Watch::on(Event::Destroyed)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .keyword(Keywords::WARD)
+            )
         );
-        // 【ファンファーレ】とエンハンスを働かなくする文は、効果の無いトリガー能力になる。
-        let text = [
-            OWN,
-            FOLLOWER,
-            NO,
-            "【ファンファーレ】",
-            "や",
-            "【エンハンス】",
-            "は働かない。",
-        ]
-        .concat();
-        let no_fanfare = abilities(&text, &Names::default(), CardKind::Crest);
-        assert_eq!(no_fanfare[0].trigger, Trigger::NoFollowerFanfare);
-        assert_eq!(no_fanfare[0].effect, Effect::Seq(Vec::new()));
     }
 
     #[test]
@@ -527,12 +903,20 @@ mod tests {
         .concat();
         let card = abilities(&text, &names, CardKind::Follower);
         assert_eq!(card.len(), 1, "{card:?}");
-        assert_eq!(card[0].trigger, Trigger::AllyFollowerEnters(Tribes::NONE));
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+            )
+        );
         assert_eq!(
             card[0].effect,
             Effect::If(
                 Cond::SubjectClass(Class::Haven),
-                Box::new(Effect::Grant(Target::Entering, Keywords::RUSH)),
+                Box::new(Effect::Grant(Target::Entering, Keywords::RUSH.into())),
             )
         );
         // キーワードはトリガーで絞らず、出たカードを判定する条件にする。
@@ -555,7 +939,18 @@ mod tests {
         ]
         .concat();
         let card = abilities(&text, &names, CardKind::Follower);
-        assert_eq!(card[0].trigger, Trigger::OtherAllyFollowerSuperEvolved);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either
+                })
+                .by(Actor::OtherAlly)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+            )
+        );
         assert_eq!(
             card[0].effect,
             Effect::Seq(vec![
@@ -566,7 +961,18 @@ mod tests {
         // 「自分の『X』が攻撃するとき」：攻撃したのが名指しのカード。
         let text = [OWN, "『試験用の指輪』", ATTACKS_WHEN, "それは+2/+1する。"].concat();
         let card = abilities(&text, &names, CardKind::Follower);
-        assert_eq!(card[0].trigger, Trigger::AllyFollowerAttacks(Tribes::NONE));
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Either
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::NONE)
+            )
+        );
         assert_eq!(
             card[0].effect,
             Effect::If(
@@ -579,7 +985,7 @@ mod tests {
         let card = abilities(&text, &names, CardKind::Follower);
         assert_eq!(
             card[0].effect,
-            Effect::Grant(Target::Entering, Keywords::RUSH)
+            Effect::Grant(Target::Entering, Keywords::RUSH.into())
         );
         // 似ているが、クラスの付いた「スペル」はこのトリガーの形ではない。
         assert!(
@@ -645,7 +1051,13 @@ mod tests {
         let card = abilities(&text, &names, CardKind::Follower);
         assert_eq!(
             card[0].trigger,
-            Trigger::InHandAllyAmuletEngaged(Tribes::CLUE)
+            Trigger::On(
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::CLUE)
+            )
         );
         // 印が無ければ、タイプを絞らない場の版しか無い。タイプを落として読まない。
         assert!(
@@ -689,7 +1101,13 @@ mod tests {
         let card = abilities(&text, &names, CardKind::Follower);
         assert_eq!(
             card[0].trigger,
-            Trigger::InHandAllyAmuletEngaged(Tribes::NONE)
+            Trigger::On(
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::NONE)
+            )
         );
         let trigger = [
             SELF,
@@ -707,7 +1125,15 @@ mod tests {
         ]
         .concat();
         let card = abilities(&trigger, &names, CardKind::Follower);
-        assert_eq!(card[0].trigger, Trigger::AllyAmuletEngaged);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Amulet)
+            )
+        );
     }
 
     #[test]
@@ -718,7 +1144,10 @@ mod tests {
             &Names::default(),
             CardKind::Amulet,
         );
-        assert_eq!(fused[0].trigger, Trigger::AllyFused);
+        assert_eq!(
+            fused[0].trigger,
+            Trigger::On(Watch::on(Event::Fused).by(Actor::Ally).at(Zone::FIELD))
+        );
     }
 
     #[test]
@@ -742,7 +1171,14 @@ mod tests {
         ]
         .concat();
         let card = abilities(&text, &names, CardKind::Follower);
-        assert_eq!(card[0].trigger, Trigger::DeckOwnTurnStart);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::TurnStart(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::DECK)
+            )
+        );
         assert_eq!(
             card[0].effect,
             Effect::If(
@@ -761,7 +1197,14 @@ mod tests {
         ]
         .concat();
         let card = abilities(&text, &names, CardKind::Follower);
-        assert_eq!(card[0].trigger, Trigger::DeckOwnTurnEnd);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::TurnEnd(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::DECK)
+            )
+        );
         assert_eq!(
             card[0].effect,
             Effect::If(
@@ -784,7 +1227,7 @@ mod tests {
                 CardKind::Follower,
             )[0]
             .trigger,
-            Trigger::DirectSummoned
+            Trigger::On(Watch::on(Event::DirectSummoned))
         );
         assert_eq!(
             abilities(
@@ -805,7 +1248,7 @@ mod tests {
                 CardKind::Crest,
             )[0]
             .trigger,
-            Trigger::CrestGained
+            Trigger::On(Watch::on(Event::CrestGained))
         );
     }
 
@@ -830,7 +1273,10 @@ mod tests {
             draw("1")
         );
         let card = abilities(&text, &names, CardKind::Crest);
-        assert_eq!(card[0].trigger, Trigger::AllyDrew);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(Watch::on(Event::Drawn).by(Actor::Ally).at(Zone::FIELD))
+        );
         assert!(
             format!("{:?}", card[0].effect)
                 .contains(&format!("{:?}", Cond::SubjectCostIn(0b10_1010))),
@@ -844,7 +1290,15 @@ mod tests {
             X_PLAYED_COST
         );
         let card = abilities(&text, &names, CardKind::Amulet);
-        assert_eq!(card[0].trigger, Trigger::AllyCardPlayedSameCostOnBoard);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .at_trigger(AtTrigger::AllyCardPlayedSameCostOnBoard)
+            )
+        );
         assert_eq!(card[0].effect, Effect::AddCountdown(Value::Const(-1)));
         // このXを条件で読む文と、定義の文の重なりは読まない。
         assert!(

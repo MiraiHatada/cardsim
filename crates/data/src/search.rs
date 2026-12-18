@@ -110,7 +110,7 @@ impl CardCatalog {
             if !def.tribes.matches(query.tribes) {
                 return false;
             }
-            if !def.keywords.contains(query.keywords) {
+            if !def.marks().contains(query.keywords) {
                 return false;
             }
         }

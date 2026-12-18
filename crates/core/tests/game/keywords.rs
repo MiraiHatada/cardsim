@@ -226,6 +226,43 @@ mod basic_rules {
     }
 }
 
+mod filters {
+    use cardsim_core::{CardDef, CardFilter, CardId, CardKind, Keywords, Rewrite};
+
+    /// カードの絞り込みでは、印刷された書き換えから写した印もキーワードの条件に使う。
+    #[test]
+    fn card_filter_keyword_matches_a_printed_rewrite_mark() {
+        let def = CardDef {
+            id: CardId::new(1),
+            kind: CardKind::Follower,
+            rewrites: vec![Rewrite::AttacksPerTurn(2), Rewrite::BanishOnLeave],
+            keywords: Keywords::WARD,
+            ..Default::default()
+        };
+        let filter = CardFilter {
+            keywords: Keywords::DOUBLE_ATTACK,
+            ..CardFilter::ANY
+        };
+        assert!(filter.matches(&def));
+        assert!(filter.matches_at(&def, def.cost));
+        let banishing = CardFilter {
+            keywords: Keywords::BANISH_ON_LEAVE,
+            ..CardFilter::ANY
+        };
+        assert!(banishing.matches(&def));
+        let ward = CardFilter {
+            keywords: Keywords::WARD,
+            ..CardFilter::ANY
+        };
+        assert!(ward.matches(&def));
+        let storm = CardFilter {
+            keywords: Keywords::STORM,
+            ..CardFilter::ANY
+        };
+        assert!(!storm.matches(&def));
+    }
+}
+
 mod rulings {
     use crate::cards::rulings::*;
 

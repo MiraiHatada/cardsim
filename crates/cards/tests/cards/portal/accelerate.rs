@@ -48,6 +48,31 @@ fn accelerate_plays_the_spell_only_when_pp_is_short_of_the_cost() {
     assert!(g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
 }
 
+/// (card:90074320) でコスト2になった(card:10672110) は、コスト2のプレイが【アクセラレート】より優先される《カードQ&A:10672110》。
+#[test]
+fn cost_two_clumsy_puppet_is_played_as_a_follower_not_accelerated() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::new(&[CLUMSY_PUPPET], 3));
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state
+        .cost_mod = -3;
+    let def = db.get(CardId::new(CLUMSY_PUPPET));
+    assert_eq!(g.player(Seat::First).hand[0].raw_cost(def), 2);
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    let me = g.player(Seat::First);
+    assert_eq!(me.pp, 1, "paid 2 as a follower");
+    assert_eq!(me.cemetery, 0, "not played as a spell");
+    assert_eq!(me.board.len(), 2);
+    assert!(
+        me.board
+            .iter()
+            .all(|u| u.card == CardId::new(CLUMSY_PUPPET) && u.evolution == Evolution::Evolved),
+        "the normal play evolves both"
+    );
+}
+
 /// 《文面:10844122》
 ///
 /// 《文面:10901112》

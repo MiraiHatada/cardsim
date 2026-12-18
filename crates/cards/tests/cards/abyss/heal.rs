@@ -32,6 +32,71 @@ fn fatal_taker_heals_when_a_skeleton_is_destroyed() {
     assert_eq!(g.player(Seat::First).life, 16);
 }
 
+/// (card:10162110) は味方の【守護】フォロワーの破壊を見張る。
+const SARISSA: u32 = 10162110;
+
+/// カード名を条件とする見張りは両方の場から積む。どちらもキーワードを条件とする見張りより先。
+/// 今の振る舞いを固める。実機の根拠は無い。
+/// この順は [rule:lastword.destroyed-order] の読みと一致しない。
+#[test]
+fn skeleton_destruction_runs_card_name_watchers_before_the_keyword_watcher() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).life = 10;
+    common::player_mut(&mut g, Seat::Second).life = 10;
+    common::player_mut(&mut g, Seat::First).board =
+        vec![unit(600, QUICKBLADER, 5, 5), unit(601, FATAL_TAKER, 7, 7)];
+    let mut skeleton = unit(700, SKELETON, 1, 1);
+    skeleton.keywords = Keywords::WARD;
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        skeleton,
+        unit(701, FATAL_TAKER, 7, 7),
+        unit(702, SARISSA, 1, 3),
+    ];
+    let moments = g
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: cardsim_core::Target::Follower(0),
+            },
+        )
+        .expect("the skeleton is destroyed");
+    let fired: Vec<(Seat, u32)> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { seat, card, .. } => Some((seat, card.raw())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![
+            (Seat::Second, FATAL_TAKER),
+            (Seat::First, FATAL_TAKER),
+            (Seat::Second, SARISSA),
+        ],
+        "the owner's watcher, the opponent's watcher, then the keyword watcher"
+    );
+    assert_eq!(
+        g.player(Seat::First).life,
+        11,
+        "the opponent's watcher heals 1"
+    );
+    assert_eq!(
+        g.player(Seat::Second).life,
+        11,
+        "the owner's watcher heals 1"
+    );
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 2);
+    assert_eq!(
+        (opp.board[1].atk, opp.board[1].life),
+        (2, 4),
+        "the keyword watcher grew by +1/+1"
+    );
+}
+
 /// 《文面:10152120》
 /// 体力10から3減って7になり、進化で5回復して12になる。
 #[test]
@@ -57,6 +122,18 @@ fn vlad_damages_a_follower_and_heals() {
     g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     assert_eq!(g.player(Seat::Second).board[0].life, 3);
     assert_eq!(g.player(Seat::First).life, 17);
+}
+
+/// 相手の場にフォロワーがいなくても【ファンファーレ】の5回復は働く《カードQ&A:10152140》。
+#[test]
+fn vlad_heals_without_an_enemy_follower() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10152140], 8);
+    common::player_mut(&mut g, Seat::First).life = 12;
+    assert!(g.player(Seat::Second).board.is_empty());
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, 17, "heals 5 without a target");
+    assert_eq!(g.player(Seat::First).board.len(), 1);
 }
 
 /// 《文面:10153110》

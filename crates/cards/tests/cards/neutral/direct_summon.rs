@@ -419,7 +419,7 @@ fn rose_queen_lacks_double_attack_before_the_patch() {
     let db = card_db();
     assert!(
         db.get(CardId::new(10114120))
-            .keywords
+            .marks()
             .contains(Keywords::DOUBLE_ATTACK)
     );
     let mut old = db.clone();
@@ -430,7 +430,7 @@ fn rose_queen_lacks_double_attack_before_the_patch() {
     .unwrap();
     assert!(
         !old.get(CardId::new(10114120))
-            .keywords
+            .marks()
             .contains(Keywords::DOUBLE_ATTACK)
     );
 }

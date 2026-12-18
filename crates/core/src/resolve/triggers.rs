@@ -6,11 +6,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    AbilityHome, CardDb, CardFilter, CardId, CardKind, Ctx, Effect, FAITH_SOURCE, FaithGain, Game,
-    HandGroup, HandOrigin, HandPublic, Held, InstanceId, Keywords, MAX_BOARD, QueueEntry,
-    QueueItem, Queued, ReferentGroups, ReserveMutation, ReserveZone, Seat, Selector, Settled,
-    Tribes, Trigger, Unit, ViewEvent,
+    AbilityHome, Actor, CardDb, CardFilter, CardId, CardKind, Ctx, DirectSummonKind, Effect,
+    Evolution, FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId,
+    Keywords, MAX_BOARD, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveMutation,
+    ReserveZone, Seat, Selector, Settled, Trigger, Unit, ViewEvent, WatchEvent,
 };
+use crate::effect::{
+    AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
+};
+use crate::state::Faith;
 
 /// 同じ契機で働く能力を積むための情報。積む順は [`Game::queue_stage`] が決める [rule:resolve.same-trigger-order]。
 #[derive(Default)]
@@ -29,7 +33,7 @@ struct Stage<'a> {
 struct FaithStage {
     seat: Option<Seat>,
     gains: [Option<FaithGain>; 2],
-    trigger: Option<(Trigger, Option<InstanceId>)>,
+    trigger: Option<WatchEvent>,
 }
 
 impl FaithStage {
@@ -46,8 +50,36 @@ impl FaithStage {
         }
     }
 
-    fn trigger(&mut self, trigger: Trigger, subject: Option<InstanceId>) {
-        self.trigger = Some((trigger, subject));
+    fn trigger(&mut self, event: WatchEvent) {
+        self.trigger = Some(event);
+    }
+}
+
+/// 見張るカードの範囲。
+#[derive(Clone, Copy, Debug)]
+enum WatchSources {
+    /// クレストと場。
+    Seat(Seat),
+    /// 場だけ。
+    Board(Seat),
+}
+
+/// この段で拾う誘発条件を `Watch::actor` で絞る。
+#[derive(Clone, Copy, Debug, Default)]
+enum WatchPick {
+    /// 見張るカード自身（`Actor::This`）以外の組。
+    #[default]
+    Others,
+    /// 指定の `Actor` だけを拾う。破壊を見張る能力の段を分けるため。
+    Only(Actor),
+}
+
+impl WatchPick {
+    fn accepts(self, actor: Actor) -> bool {
+        match self {
+            WatchPick::Others => actor != Actor::This,
+            WatchPick::Only(wanted) => actor == wanted,
+        }
     }
 }
 
@@ -61,17 +93,18 @@ enum WatchStage<'a> {
         seat: Seat,
         event: WatchEvent,
         skip: Option<InstanceId>,
+        pick: WatchPick,
     },
     /// 指定したプレイヤーの場に残っているカード。クレストは含まない。
     Board { seat: Seat, event: WatchEvent },
     /// ターン終了時の能力。条件はターン終了を押した時点で判定する [rule:turn-end.settled]。
-    TurnEnd { seat: Seat, trigger: Trigger },
+    TurnEnd { seat: Seat, turn: Seat },
     /// 場で消滅したカード `gone` を見張る能力。消える直前の姿を渡す [rule:leave.banished-watchers]。
     Banished {
         watcher: Seat,
         owner: Seat,
         gone: &'a Unit,
-        trigger: Trigger,
+        full: bool,
     },
 }
 
@@ -89,601 +122,37 @@ pub(crate) struct PlayFacts {
     pub cost_changed_follower: bool,
     /// 場に同じ元のコストの別のカードがあった。
     pub same_cost_on_board: bool,
-    /// プレイしたフォロワーが場で持つ個体ID。
-    pub entered: Option<InstanceId>,
+    /// プレイしたカードの個体ID（場に出るカードは場でのID、スペルは手札にあったときのID）。
+    /// 出来事の本人であり、能力に渡す対象でもある。
+    pub actor: InstanceId,
 }
 
 impl PlayFacts {
-    /// `trigger` の能力がこのプレイで働くか。
-    fn fires(&self, db: &CardDb, trigger: Trigger) -> bool {
-        match trigger {
-            Trigger::SpellPlayed => self.kind == CardKind::Spell,
-            Trigger::SpellPlayedOfTribe(filter) => {
-                self.kind == CardKind::Spell && db.get(self.card).tribes.matches(filter)
-            }
-            Trigger::EnhancedPlay => self.enhanced,
-            Trigger::AllyFollowerPlayed => self.kind == CardKind::Follower,
-            Trigger::AllyFollowerPlayedCostChanged => self.cost_changed_follower,
-            Trigger::LootPlayedOrFused => self.loot,
-            Trigger::AllyCardPlayedSameCostOnBoard => self.same_cost_on_board,
-            Trigger::Fanfare
-            | Trigger::Spell
-            | Trigger::LastWords
-            | Trigger::Evolve
-            | Trigger::SuperEvolve
-            | Trigger::AnyEvolution
-            | Trigger::OwnTurnEnd
-            | Trigger::AllyFollowerEnters(_)
-            | Trigger::Discarded
-            | Trigger::Strike
-            | Trigger::InHandAllySuperEvolved
-            | Trigger::InHandAllyEvolved
-            | Trigger::InHandOwnTurnEnd
-            | Trigger::InHandCardPlayed
-            | Trigger::Engage(_)
-            | Trigger::Drawn
-            | Trigger::Granted
-            | Trigger::GrantedOwnTurnEnd
-            | Trigger::GrantedOpponentTurnEnd
-            | Trigger::GrantedTurnEnd
-            | Trigger::OwnTurnStart
-            | Trigger::OwnLeaderHealed
-            | Trigger::AllyFollowerAttacks(_)
-            | Trigger::EnemyFollowerEnters
-            | Trigger::StatRaised
-            | Trigger::ThisEnters
-            | Trigger::OpponentTurnEnd
-            | Trigger::Fused
-            | Trigger::AllyFused
-            | Trigger::AllyFusedAmulet
-            | Trigger::Clash
-            | Trigger::AllyAmuletEngaged
-            | Trigger::InHandAllyAmuletEngaged(_)
-            | Trigger::AllyDrew
-            | Trigger::AllyAmuletDestroyed
-            | Trigger::CardDestroyed(_)
-            | Trigger::AllyFollowerAttacksFollower(_)
-            | Trigger::NoFollowerFanfare
-            | Trigger::Spellboosted
-            | Trigger::InHandEarthRite
-            | Trigger::InHandAllyCardEnters(_)
-            | Trigger::AllyFollowerEvolved
-            | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-            | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-            | Trigger::EnemyFollowerAttacksLeaderWith(_)
-            | Trigger::AllyFollowerLeft
-            | Trigger::InHandEnemySuperEvolved
-            | Trigger::EnemyFollowerLifeLowered
-            | Trigger::SurvivedDamage
-            | Trigger::AllyFollowerSurvivedDamage
-            | Trigger::AllyFollowerDestroyedWithKeyword(_)
-            | Trigger::OtherAllyFollowerSuperEvolved
-            | Trigger::DeckOwnTurnStart
-            | Trigger::DeckOwnTurnEnd
-            | Trigger::DirectSummoned
-            | Trigger::ModeCountPlusOne
-            | Trigger::CrestGained
-            | Trigger::BanishedFromField
-            | Trigger::AllyCardBanishedFromField
-            | Trigger::EnemyFollowerBanishedFromField => false,
-        }
-    }
-
-    /// `trigger` の能力の「それ」。
-    fn subject(&self, trigger: Trigger) -> Option<InstanceId> {
-        match trigger {
-            Trigger::AllyFollowerPlayed => self.entered,
-            _ => None,
-        }
+    /// このプレイの出来事。
+    fn event(&self, db: &CardDb, seat: Seat) -> WatchEvent {
+        let mut event = WatchEvent::with_actor(Event::Played, seat, self.actor);
+        event.subject = Some(self.actor);
+        event.card = Some(self.card);
+        event.kind = Some(self.kind);
+        event.tribes = db.get(self.card).tribes;
+        event.cost_changed = self.cost_changed_follower;
+        event.enhanced = self.enhanced;
+        event.loot = self.loot;
+        event.same_cost_on_board = self.same_cost_on_board;
+        event
     }
 }
 
-/// クレストと場のカードの能力が同じ契機で働くかの判定。
-#[derive(Clone, Copy, Debug)]
-enum WatchEvent {
-    /// 指定したトリガーを持つ能力。`except` の個体は除く。
-    Trigger {
-        trigger: Trigger,
-        subject: Option<InstanceId>,
-        except: Option<InstanceId>,
-    },
-    /// カードのプレイ。
-    Play(PlayFacts),
-    /// フォロワーが場に出た。
-    Enter {
-        card: CardId,
-        entered: InstanceId,
-        tribes: Tribes,
-    },
-    /// フォロワーが進化した。
-    Evolve {
-        evolved: InstanceId,
-        super_evolve: bool,
-    },
-    /// 融合した。
-    Fuse { amulet: bool, loot: bool },
-    /// フォロワーが攻撃した（自分のクレストの攻撃時の能力）。
-    Attack {
-        attacker: InstanceId,
-        tribes: Tribes,
-        engaged: bool,
-    },
-    /// キーワードを持つ相手のフォロワーが自分のリーダーを攻撃する。
-    /// 攻撃される側のクレストの能力で、攻撃する側の段の後に積む [rule:crest.attacked-by-keyword]。
-    AttacksLeaderWith {
-        attacker: InstanceId,
-        keywords: Keywords,
-    },
-    /// キーワードを持つフォロワーが破壊された。
-    DestroyedWithKeyword { keywords: Keywords },
+/// 処理待ちの能力を解決する間のぶっとび判定に使う攻撃の情報。
+struct AttackKnockback {
+    attacker: InstanceId,
+    target: Option<InstanceId>,
+    opponent: Seat,
+    dealt: bool,
 }
 
-impl WatchEvent {
-    fn fires(&self, db: &CardDb, source: InstanceId, trigger: Trigger) -> bool {
-        match self {
-            WatchEvent::Trigger {
-                trigger: wanted,
-                except,
-                ..
-            } => Some(source) != *except && granted_fires(trigger, *wanted),
-            WatchEvent::Play(facts) => facts.fires(db, trigger),
-            WatchEvent::Enter {
-                card,
-                entered,
-                tribes,
-            } => {
-                source != *entered
-                    && match trigger {
-                        Trigger::AllyFollowerEnters(filter) => tribes.matches(filter),
-                        Trigger::AllyFollowerEntersOriginalCostAtLeast(n) => {
-                            db.get(*card).cost >= n
-                        }
-                        Trigger::Fanfare
-                        | Trigger::Spell
-                        | Trigger::LastWords
-                        | Trigger::Evolve
-                        | Trigger::SuperEvolve
-                        | Trigger::AnyEvolution
-                        | Trigger::OwnTurnEnd
-                        | Trigger::Discarded
-                        | Trigger::Strike
-                        | Trigger::InHandAllySuperEvolved
-                        | Trigger::InHandAllyEvolved
-                        | Trigger::InHandOwnTurnEnd
-                        | Trigger::InHandCardPlayed
-                        | Trigger::Engage(_)
-                        | Trigger::Drawn
-                        | Trigger::Granted
-                        | Trigger::GrantedOwnTurnEnd
-                        | Trigger::GrantedOpponentTurnEnd
-                        | Trigger::GrantedTurnEnd
-                        | Trigger::OwnTurnStart
-                        | Trigger::OwnLeaderHealed
-                        | Trigger::AllyFollowerAttacks(_)
-                        | Trigger::EnhancedPlay
-                        | Trigger::SpellPlayed
-                        | Trigger::EnemyFollowerEnters
-                        | Trigger::StatRaised
-                        | Trigger::ThisEnters
-                        | Trigger::OpponentTurnEnd
-                        | Trigger::Fused
-                        | Trigger::AllyFused
-                        | Trigger::AllyFusedAmulet
-                        | Trigger::Clash
-                        | Trigger::AllyFollowerPlayed
-                        | Trigger::AllyAmuletEngaged
-                        | Trigger::InHandAllyAmuletEngaged(_)
-                        | Trigger::AllyDrew
-                        | Trigger::AllyAmuletDestroyed
-                        | Trigger::CardDestroyed(_)
-                        | Trigger::AllyFollowerAttacksFollower(_)
-                        | Trigger::NoFollowerFanfare
-                        | Trigger::Spellboosted
-                        | Trigger::InHandEarthRite
-                        | Trigger::InHandAllyCardEnters(_)
-                        | Trigger::SpellPlayedOfTribe(_)
-                        | Trigger::AllyFollowerEvolved
-                        | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                        | Trigger::EnemyFollowerAttacksLeaderWith(_)
-                        | Trigger::AllyFollowerLeft
-                        | Trigger::InHandEnemySuperEvolved
-                        | Trigger::EnemyFollowerLifeLowered
-                        | Trigger::SurvivedDamage
-                        | Trigger::AllyFollowerSurvivedDamage
-                        | Trigger::AllyFollowerDestroyedWithKeyword(_)
-                        | Trigger::LootPlayedOrFused
-                        | Trigger::AllyFollowerPlayedCostChanged
-                        | Trigger::OtherAllyFollowerSuperEvolved
-                        | Trigger::DeckOwnTurnStart
-                        | Trigger::DeckOwnTurnEnd
-                        | Trigger::DirectSummoned
-                        | Trigger::ModeCountPlusOne
-                        | Trigger::AllyCardPlayedSameCostOnBoard
-                        | Trigger::CrestGained
-                        | Trigger::BanishedFromField
-                        | Trigger::AllyCardBanishedFromField
-                        | Trigger::EnemyFollowerBanishedFromField => false,
-                    }
-            }
-            WatchEvent::Evolve {
-                evolved,
-                super_evolve,
-            } => match trigger {
-                Trigger::AllyFollowerEvolved => true,
-                Trigger::OtherAllyFollowerSuperEvolved => *super_evolve && source != *evolved,
-                Trigger::Fanfare
-                | Trigger::Spell
-                | Trigger::LastWords
-                | Trigger::Evolve
-                | Trigger::SuperEvolve
-                | Trigger::AnyEvolution
-                | Trigger::OwnTurnEnd
-                | Trigger::AllyFollowerEnters(_)
-                | Trigger::Discarded
-                | Trigger::Strike
-                | Trigger::InHandAllySuperEvolved
-                | Trigger::InHandAllyEvolved
-                | Trigger::InHandOwnTurnEnd
-                | Trigger::InHandCardPlayed
-                | Trigger::Engage(_)
-                | Trigger::Drawn
-                | Trigger::Granted
-                | Trigger::GrantedOwnTurnEnd
-                | Trigger::GrantedOpponentTurnEnd
-                | Trigger::GrantedTurnEnd
-                | Trigger::OwnTurnStart
-                | Trigger::OwnLeaderHealed
-                | Trigger::AllyFollowerAttacks(_)
-                | Trigger::EnhancedPlay
-                | Trigger::SpellPlayed
-                | Trigger::EnemyFollowerEnters
-                | Trigger::StatRaised
-                | Trigger::ThisEnters
-                | Trigger::OpponentTurnEnd
-                | Trigger::Fused
-                | Trigger::AllyFused
-                | Trigger::AllyFusedAmulet
-                | Trigger::Clash
-                | Trigger::AllyFollowerPlayed
-                | Trigger::AllyAmuletEngaged
-                | Trigger::InHandAllyAmuletEngaged(_)
-                | Trigger::AllyDrew
-                | Trigger::AllyAmuletDestroyed
-                | Trigger::CardDestroyed(_)
-                | Trigger::AllyFollowerAttacksFollower(_)
-                | Trigger::NoFollowerFanfare
-                | Trigger::Spellboosted
-                | Trigger::InHandEarthRite
-                | Trigger::InHandAllyCardEnters(_)
-                | Trigger::SpellPlayedOfTribe(_)
-                | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::EnemyFollowerAttacksLeaderWith(_)
-                | Trigger::AllyFollowerLeft
-                | Trigger::InHandEnemySuperEvolved
-                | Trigger::EnemyFollowerLifeLowered
-                | Trigger::SurvivedDamage
-                | Trigger::AllyFollowerSurvivedDamage
-                | Trigger::AllyFollowerDestroyedWithKeyword(_)
-                | Trigger::LootPlayedOrFused
-                | Trigger::AllyFollowerPlayedCostChanged
-                | Trigger::DeckOwnTurnStart
-                | Trigger::DeckOwnTurnEnd
-                | Trigger::DirectSummoned
-                | Trigger::ModeCountPlusOne
-                | Trigger::AllyCardPlayedSameCostOnBoard
-                | Trigger::CrestGained
-                | Trigger::BanishedFromField
-                | Trigger::AllyCardBanishedFromField
-                | Trigger::EnemyFollowerBanishedFromField => false,
-            },
-            WatchEvent::Fuse { amulet, loot } => match trigger {
-                Trigger::AllyFused => true,
-                Trigger::AllyFusedAmulet => *amulet,
-                Trigger::LootPlayedOrFused => *loot,
-                Trigger::Fanfare
-                | Trigger::Spell
-                | Trigger::LastWords
-                | Trigger::Evolve
-                | Trigger::SuperEvolve
-                | Trigger::AnyEvolution
-                | Trigger::OwnTurnEnd
-                | Trigger::AllyFollowerEnters(_)
-                | Trigger::Discarded
-                | Trigger::Strike
-                | Trigger::InHandAllySuperEvolved
-                | Trigger::InHandAllyEvolved
-                | Trigger::InHandOwnTurnEnd
-                | Trigger::InHandCardPlayed
-                | Trigger::Engage(_)
-                | Trigger::Drawn
-                | Trigger::Granted
-                | Trigger::GrantedOwnTurnEnd
-                | Trigger::GrantedOpponentTurnEnd
-                | Trigger::GrantedTurnEnd
-                | Trigger::OwnTurnStart
-                | Trigger::OwnLeaderHealed
-                | Trigger::AllyFollowerAttacks(_)
-                | Trigger::EnhancedPlay
-                | Trigger::SpellPlayed
-                | Trigger::EnemyFollowerEnters
-                | Trigger::StatRaised
-                | Trigger::ThisEnters
-                | Trigger::OpponentTurnEnd
-                | Trigger::Fused
-                | Trigger::Clash
-                | Trigger::AllyFollowerPlayed
-                | Trigger::AllyAmuletEngaged
-                | Trigger::InHandAllyAmuletEngaged(_)
-                | Trigger::AllyDrew
-                | Trigger::AllyAmuletDestroyed
-                | Trigger::CardDestroyed(_)
-                | Trigger::AllyFollowerAttacksFollower(_)
-                | Trigger::NoFollowerFanfare
-                | Trigger::Spellboosted
-                | Trigger::InHandEarthRite
-                | Trigger::InHandAllyCardEnters(_)
-                | Trigger::SpellPlayedOfTribe(_)
-                | Trigger::AllyFollowerEvolved
-                | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::EnemyFollowerAttacksLeaderWith(_)
-                | Trigger::AllyFollowerLeft
-                | Trigger::InHandEnemySuperEvolved
-                | Trigger::EnemyFollowerLifeLowered
-                | Trigger::SurvivedDamage
-                | Trigger::AllyFollowerSurvivedDamage
-                | Trigger::AllyFollowerDestroyedWithKeyword(_)
-                | Trigger::AllyFollowerPlayedCostChanged
-                | Trigger::OtherAllyFollowerSuperEvolved
-                | Trigger::DeckOwnTurnStart
-                | Trigger::DeckOwnTurnEnd
-                | Trigger::DirectSummoned
-                | Trigger::ModeCountPlusOne
-                | Trigger::AllyCardPlayedSameCostOnBoard
-                | Trigger::CrestGained
-                | Trigger::BanishedFromField
-                | Trigger::AllyCardBanishedFromField
-                | Trigger::EnemyFollowerBanishedFromField => false,
-            },
-            WatchEvent::Attack {
-                attacker: _,
-                tribes,
-                engaged,
-            } => match trigger {
-                Trigger::AllyFollowerAttacks(filter) => tribes.matches(filter),
-                Trigger::AllyFollowerAttacksFollower(filter) => *engaged && tribes.matches(filter),
-                Trigger::Fanfare
-                | Trigger::Spell
-                | Trigger::LastWords
-                | Trigger::Evolve
-                | Trigger::SuperEvolve
-                | Trigger::AnyEvolution
-                | Trigger::OwnTurnEnd
-                | Trigger::AllyFollowerEnters(_)
-                | Trigger::Discarded
-                | Trigger::Strike
-                | Trigger::InHandAllySuperEvolved
-                | Trigger::InHandAllyEvolved
-                | Trigger::InHandOwnTurnEnd
-                | Trigger::InHandCardPlayed
-                | Trigger::Engage(_)
-                | Trigger::Drawn
-                | Trigger::Granted
-                | Trigger::GrantedOwnTurnEnd
-                | Trigger::GrantedOpponentTurnEnd
-                | Trigger::GrantedTurnEnd
-                | Trigger::OwnTurnStart
-                | Trigger::OwnLeaderHealed
-                | Trigger::EnhancedPlay
-                | Trigger::SpellPlayed
-                | Trigger::EnemyFollowerEnters
-                | Trigger::StatRaised
-                | Trigger::ThisEnters
-                | Trigger::OpponentTurnEnd
-                | Trigger::Fused
-                | Trigger::AllyFused
-                | Trigger::AllyFusedAmulet
-                | Trigger::Clash
-                | Trigger::AllyFollowerPlayed
-                | Trigger::AllyAmuletEngaged
-                | Trigger::InHandAllyAmuletEngaged(_)
-                | Trigger::AllyDrew
-                | Trigger::AllyAmuletDestroyed
-                | Trigger::CardDestroyed(_)
-                | Trigger::NoFollowerFanfare
-                | Trigger::Spellboosted
-                | Trigger::InHandEarthRite
-                | Trigger::InHandAllyCardEnters(_)
-                | Trigger::SpellPlayedOfTribe(_)
-                | Trigger::AllyFollowerEvolved
-                | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::EnemyFollowerAttacksLeaderWith(_)
-                | Trigger::AllyFollowerLeft
-                | Trigger::InHandEnemySuperEvolved
-                | Trigger::EnemyFollowerLifeLowered
-                | Trigger::SurvivedDamage
-                | Trigger::AllyFollowerSurvivedDamage
-                | Trigger::AllyFollowerDestroyedWithKeyword(_)
-                | Trigger::LootPlayedOrFused
-                | Trigger::AllyFollowerPlayedCostChanged
-                | Trigger::OtherAllyFollowerSuperEvolved
-                | Trigger::DeckOwnTurnStart
-                | Trigger::DeckOwnTurnEnd
-                | Trigger::DirectSummoned
-                | Trigger::ModeCountPlusOne
-                | Trigger::AllyCardPlayedSameCostOnBoard
-                | Trigger::CrestGained
-                | Trigger::BanishedFromField
-                | Trigger::AllyCardBanishedFromField
-                | Trigger::EnemyFollowerBanishedFromField => false,
-            },
-            WatchEvent::AttacksLeaderWith {
-                attacker: _,
-                keywords,
-            } => match trigger {
-                Trigger::EnemyFollowerAttacksLeaderWith(kw) => keywords.contains(kw),
-                Trigger::Fanfare
-                | Trigger::Spell
-                | Trigger::LastWords
-                | Trigger::Evolve
-                | Trigger::SuperEvolve
-                | Trigger::AnyEvolution
-                | Trigger::OwnTurnEnd
-                | Trigger::AllyFollowerEnters(_)
-                | Trigger::Discarded
-                | Trigger::Strike
-                | Trigger::InHandAllySuperEvolved
-                | Trigger::InHandAllyEvolved
-                | Trigger::InHandOwnTurnEnd
-                | Trigger::InHandCardPlayed
-                | Trigger::Engage(_)
-                | Trigger::Drawn
-                | Trigger::Granted
-                | Trigger::GrantedOwnTurnEnd
-                | Trigger::GrantedOpponentTurnEnd
-                | Trigger::GrantedTurnEnd
-                | Trigger::OwnTurnStart
-                | Trigger::OwnLeaderHealed
-                | Trigger::AllyFollowerAttacks(_)
-                | Trigger::EnhancedPlay
-                | Trigger::SpellPlayed
-                | Trigger::EnemyFollowerEnters
-                | Trigger::StatRaised
-                | Trigger::ThisEnters
-                | Trigger::OpponentTurnEnd
-                | Trigger::Fused
-                | Trigger::AllyFused
-                | Trigger::AllyFusedAmulet
-                | Trigger::Clash
-                | Trigger::AllyFollowerPlayed
-                | Trigger::AllyAmuletEngaged
-                | Trigger::InHandAllyAmuletEngaged(_)
-                | Trigger::AllyDrew
-                | Trigger::AllyAmuletDestroyed
-                | Trigger::CardDestroyed(_)
-                | Trigger::AllyFollowerAttacksFollower(_)
-                | Trigger::NoFollowerFanfare
-                | Trigger::Spellboosted
-                | Trigger::InHandEarthRite
-                | Trigger::InHandAllyCardEnters(_)
-                | Trigger::SpellPlayedOfTribe(_)
-                | Trigger::AllyFollowerEvolved
-                | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::AllyFollowerLeft
-                | Trigger::InHandEnemySuperEvolved
-                | Trigger::EnemyFollowerLifeLowered
-                | Trigger::SurvivedDamage
-                | Trigger::AllyFollowerSurvivedDamage
-                | Trigger::AllyFollowerDestroyedWithKeyword(_)
-                | Trigger::LootPlayedOrFused
-                | Trigger::AllyFollowerPlayedCostChanged
-                | Trigger::OtherAllyFollowerSuperEvolved
-                | Trigger::DeckOwnTurnStart
-                | Trigger::DeckOwnTurnEnd
-                | Trigger::DirectSummoned
-                | Trigger::ModeCountPlusOne
-                | Trigger::AllyCardPlayedSameCostOnBoard
-                | Trigger::CrestGained
-                | Trigger::BanishedFromField
-                | Trigger::AllyCardBanishedFromField
-                | Trigger::EnemyFollowerBanishedFromField => false,
-            },
-            WatchEvent::DestroyedWithKeyword { keywords } => match trigger {
-                Trigger::AllyFollowerDestroyedWithKeyword(kw) => keywords.contains(kw),
-                Trigger::Fanfare
-                | Trigger::Spell
-                | Trigger::LastWords
-                | Trigger::Evolve
-                | Trigger::SuperEvolve
-                | Trigger::AnyEvolution
-                | Trigger::OwnTurnEnd
-                | Trigger::AllyFollowerEnters(_)
-                | Trigger::Discarded
-                | Trigger::Strike
-                | Trigger::InHandAllySuperEvolved
-                | Trigger::InHandAllyEvolved
-                | Trigger::InHandOwnTurnEnd
-                | Trigger::InHandCardPlayed
-                | Trigger::Engage(_)
-                | Trigger::Drawn
-                | Trigger::Granted
-                | Trigger::GrantedOwnTurnEnd
-                | Trigger::GrantedOpponentTurnEnd
-                | Trigger::GrantedTurnEnd
-                | Trigger::OwnTurnStart
-                | Trigger::OwnLeaderHealed
-                | Trigger::AllyFollowerAttacks(_)
-                | Trigger::EnhancedPlay
-                | Trigger::SpellPlayed
-                | Trigger::EnemyFollowerEnters
-                | Trigger::StatRaised
-                | Trigger::ThisEnters
-                | Trigger::OpponentTurnEnd
-                | Trigger::Fused
-                | Trigger::AllyFused
-                | Trigger::AllyFusedAmulet
-                | Trigger::Clash
-                | Trigger::AllyFollowerPlayed
-                | Trigger::AllyAmuletEngaged
-                | Trigger::InHandAllyAmuletEngaged(_)
-                | Trigger::AllyDrew
-                | Trigger::AllyAmuletDestroyed
-                | Trigger::CardDestroyed(_)
-                | Trigger::AllyFollowerAttacksFollower(_)
-                | Trigger::NoFollowerFanfare
-                | Trigger::Spellboosted
-                | Trigger::InHandEarthRite
-                | Trigger::InHandAllyCardEnters(_)
-                | Trigger::SpellPlayedOfTribe(_)
-                | Trigger::AllyFollowerEvolved
-                | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::EnemyFollowerAttacksLeaderWith(_)
-                | Trigger::AllyFollowerLeft
-                | Trigger::InHandEnemySuperEvolved
-                | Trigger::EnemyFollowerLifeLowered
-                | Trigger::SurvivedDamage
-                | Trigger::AllyFollowerSurvivedDamage
-                | Trigger::LootPlayedOrFused
-                | Trigger::AllyFollowerPlayedCostChanged
-                | Trigger::OtherAllyFollowerSuperEvolved
-                | Trigger::DeckOwnTurnStart
-                | Trigger::DeckOwnTurnEnd
-                | Trigger::DirectSummoned
-                | Trigger::ModeCountPlusOne
-                | Trigger::AllyCardPlayedSameCostOnBoard
-                | Trigger::CrestGained
-                | Trigger::BanishedFromField
-                | Trigger::AllyCardBanishedFromField
-                | Trigger::EnemyFollowerBanishedFromField => false,
-            },
-        }
-    }
-
-    fn subject(&self, trigger: Trigger) -> Option<InstanceId> {
-        match self {
-            WatchEvent::Trigger { subject, .. } => *subject,
-            WatchEvent::Play(facts) => facts.subject(trigger),
-            WatchEvent::Enter { entered, .. } => Some(*entered),
-            WatchEvent::Evolve { evolved, .. } => Some(*evolved),
-            WatchEvent::Attack { attacker, .. }
-            | WatchEvent::AttacksLeaderWith { attacker, .. } => Some(*attacker),
-            WatchEvent::Fuse { .. } | WatchEvent::DestroyedWithKeyword { .. } => None,
-        }
-    }
-}
-
-/// 見張るカードを取り出す範囲。
+/// 場で消滅したカードの消滅直前の姿。
 #[derive(Clone, Copy)]
-enum WatchSources {
-    Seat(Seat),
-    Board(Seat),
-}
-
-/// 契機に応じて処理待ちの項目に持たせる情報。
 enum WatchExtra<'a> {
     None,
     Banished {
@@ -692,21 +161,13 @@ enum WatchExtra<'a> {
     },
 }
 
-/// トリガー `own` の能力が出来事 `trigger` で働くか。
-/// 他のカードに与えたテキスト（`Trigger::Granted…`、`Effect::GrantText`）は、その文面が名指す出来事で働き、
-/// 書いたカードでは働かない。
-/// `Granted` は【ラストワード】。
-/// `GrantedOwnTurnEnd`・`GrantedOpponentTurnEnd` は受け取ったカードの側から見た2つのターン終了時、`GrantedTurnEnd`（自分・相手の無い「ターン終了時」）はその両方 [rule:text.works-as-holder]。
-fn granted_fires(own: Trigger, trigger: Trigger) -> bool {
-    match own {
-        Trigger::Granted => trigger == Trigger::LastWords,
-        Trigger::GrantedOwnTurnEnd => trigger == Trigger::OwnTurnEnd,
-        Trigger::GrantedOpponentTurnEnd => trigger == Trigger::OpponentTurnEnd,
-        Trigger::GrantedTurnEnd => {
-            matches!(trigger, Trigger::OwnTurnEnd | Trigger::OpponentTurnEnd)
-        }
-        _ => own == trigger,
-    }
+/// 見張りの段で、各カードの能力を積むのに共通する情報。
+#[derive(Clone, Copy)]
+struct WatchCall<'a> {
+    controller: Seat,
+    event: &'a WatchEvent,
+    extra: WatchExtra<'a>,
+    pick: WatchPick,
 }
 
 impl Game {
@@ -731,8 +192,8 @@ impl Game {
                     queue.push_back(QueueItem::FaithGain(seat, gain));
                 }
             }
-            if let Some((trigger, subject)) = faith.trigger {
-                self.push_faith_abilities(&mut queue, db, seat, trigger, subject);
+            if let Some(event) = faith.trigger {
+                self.push_faith_abilities(&mut queue, db, seat, &event);
             }
         }
         self.push_watch_stage(&mut queue, db, watchers);
@@ -759,59 +220,58 @@ impl Game {
     ) {
         match stage {
             WatchStage::None => {}
-            WatchStage::Seat { seat, event, skip } => {
-                self.push_watched_abilities(
-                    queue,
-                    db,
-                    seat,
-                    WatchSources::Seat(seat),
-                    skip,
-                    &event,
-                    &WatchExtra::None,
-                );
+            WatchStage::Seat {
+                seat,
+                event,
+                skip,
+                pick,
+            } => {
+                let call = WatchCall {
+                    controller: seat,
+                    event: &event,
+                    extra: WatchExtra::None,
+                    pick,
+                };
+                self.push_watched_abilities(queue, db, WatchSources::Seat(seat), skip, call);
             }
             WatchStage::Board { seat, event } => {
-                self.push_watched_abilities(
-                    queue,
-                    db,
-                    seat,
-                    WatchSources::Board(seat),
-                    None,
-                    &event,
-                    &WatchExtra::None,
-                );
+                let call = WatchCall {
+                    controller: seat,
+                    event: &event,
+                    extra: WatchExtra::None,
+                    pick: WatchPick::Others,
+                };
+                self.push_watched_abilities(queue, db, WatchSources::Board(seat), None, call);
             }
-            WatchStage::TurnEnd { seat, trigger } => {
-                self.push_turn_end_abilities(queue, db, seat, trigger);
+            WatchStage::TurnEnd { seat, turn } => {
+                self.push_turn_end_abilities(queue, db, seat, turn);
             }
             WatchStage::Banished {
                 watcher,
                 owner,
                 gone,
-                trigger,
+                full,
             } => {
+                let mut event = WatchEvent::with_actor(Event::Banished, owner, gone.id);
+                event.card = Some(gone.card);
+                event.kind = Some(gone.kind);
+                event.tribes = gone.tribes(db);
+                event.keywords = gone.keywords;
                 let extra = WatchExtra::Banished {
                     form: crate::state::GoneForm {
                         card: gone.card,
                         evolution: gone.evolution,
                         seat: owner,
                     },
-                    unit: (trigger == Trigger::EnemyFollowerBanishedFromField).then_some(gone),
+                    unit: full.then_some(gone),
                 };
-                let event = WatchEvent::Trigger {
-                    trigger,
-                    subject: None,
-                    except: None,
+                let call = WatchCall {
+                    controller: watcher,
+                    event: &event,
+                    extra,
+                    pick: WatchPick::Others,
                 };
-                self.push_watched_abilities(
-                    queue,
-                    db,
-                    watcher,
-                    WatchSources::Seat(watcher),
-                    None,
-                    &event,
-                    &extra,
-                );
+                self.push_watched_abilities(queue, db, WatchSources::Seat(watcher), None, call);
             }
         }
     }
@@ -826,36 +286,28 @@ impl Game {
         &self,
         queue: &mut VecDeque<QueueItem>,
         db: &CardDb,
-        controller: Seat,
         sources: WatchSources,
         skip: Option<InstanceId>,
-        event: &WatchEvent,
-        extra: &WatchExtra<'_>,
+        call: WatchCall<'_>,
     ) {
         match sources {
             WatchSources::Seat(seat) => {
                 let p = self.player(seat);
                 for crest in &p.leader_area.crests {
                     if skip != Some(crest.id) {
-                        self.push_watched_source(
-                            queue, db, controller, crest.id, crest.card, event, extra,
-                        );
+                        self.push_watched_source(queue, db, call, crest.id, crest.card);
                     }
                 }
                 for unit in &p.board {
                     if !unit.is_dead() && skip != Some(unit.id) {
-                        self.push_watched_source(
-                            queue, db, controller, unit.id, unit.card, event, extra,
-                        );
+                        self.push_watched_source(queue, db, call, unit.id, unit.card);
                     }
                 }
             }
             WatchSources::Board(seat) => {
                 for unit in &self.player(seat).board {
                     if !unit.is_dead() && skip != Some(unit.id) {
-                        self.push_watched_source(
-                            queue, db, controller, unit.id, unit.card, event, extra,
-                        );
+                        self.push_watched_source(queue, db, call, unit.id, unit.card);
                     }
                 }
             }
@@ -866,23 +318,35 @@ impl Game {
         &self,
         queue: &mut VecDeque<QueueItem>,
         db: &CardDb,
-        controller: Seat,
+        call: WatchCall<'_>,
         source: InstanceId,
         card: CardId,
-        event: &WatchEvent,
-        extra: &WatchExtra<'_>,
     ) {
+        let WatchCall {
+            controller,
+            event,
+            extra,
+            pick,
+        } = call;
         if !self.on_field(source) {
             return;
         }
         self.visit_own_abilities(db, source, card, |given, ai, own| {
-            if !event.fires(db, source, own) {
+            let Some(watch) = own.watch() else {
+                return;
+            };
+            if !pick.accepts(watch.actor) {
                 return;
             }
+            let ability = &db.get(given).abilities[usize::from(ai)];
+            let Some(matched) = own.fires(db, source, controller, ability.home, Zone::FIELD, event)
+            else {
+                return;
+            };
             let gone = match extra {
                 WatchExtra::None => None,
                 WatchExtra::Banished { form, unit } => Some(crate::state::GoneUnit {
-                    form: *form,
+                    form,
                     unit: unit.map(|u| Box::new(u.clone())),
                 }),
             };
@@ -892,7 +356,7 @@ impl Game {
                 card: given,
                 ability: usize::from(ai),
                 super_evolving: false,
-                subject: event.subject(own),
+                subject: matched.subject,
                 cost: None,
                 gone,
             };
@@ -902,27 +366,33 @@ impl Game {
         });
     }
 
+    /// リーダーエリアの並びの信仰ごとに、得た順に積む [rule:faith.order] [rule:faith.granted-order]。
     fn push_faith_abilities(
         &self,
         queue: &mut VecDeque<QueueItem>,
         db: &CardDb,
         seat: Seat,
-        trigger: Trigger,
-        subject: Option<InstanceId>,
+        event: &WatchEvent,
     ) {
         for faith in &self.player(seat).leader_area.faiths {
-            for &(card, ability) in &faith.granted {
+            for (card, ability) in faith.texts() {
                 let def = &db.get(card).abilities[usize::from(ability)];
-                if def.home != AbilityHome::Faith || def.trigger != trigger {
+                if def.home != AbilityHome::Faith {
                     continue;
                 }
+                let Some(matched) =
+                    def.trigger
+                        .fires(db, FAITH_SOURCE, seat, def.home, Zone::FIELD, event)
+                else {
+                    continue;
+                };
                 let q = Queued {
                     controller: seat,
                     source: FAITH_SOURCE,
                     card,
                     ability: usize::from(ability),
                     super_evolving: false,
-                    subject,
+                    subject: matched.subject,
                     cost: None,
                     gone: None,
                 };
@@ -967,14 +437,17 @@ impl Game {
         controller: Seat,
         source: InstanceId,
         card: CardId,
-        trigger: Trigger,
+        event: &WatchEvent,
         mut visit: impl FnMut(QueueEntry),
     ) {
         self.visit_own_abilities(db, source, card, |given, ai, own| {
-            if !granted_fires(own, trigger) {
+            let ability = &db.get(given).abilities[usize::from(ai)];
+            if own
+                .fires(db, source, controller, ability.home, Zone::FIELD, event)
+                .is_none()
+            {
                 return;
             }
-            let ability = &db.get(given).abilities[usize::from(ai)];
             let mut ctx = self.eval_ctx(controller, 0, false);
             ctx.source = Some(source);
             ctx.source_card = Some(given);
@@ -1005,14 +478,16 @@ impl Game {
         queue: &mut VecDeque<QueueItem>,
         db: &CardDb,
         seat: Seat,
-        trigger: Trigger,
+        turn: Seat,
     ) {
+        let mut event = WatchEvent::without_actor(Event::TurnEnd(TurnSide::Own), seat);
+        event.turn = Some(turn);
         let p = self.player(seat);
         for crest in &p.leader_area.crests {
-            self.push_turn_end_source(queue, db, seat, crest.id, crest.card, trigger);
+            self.push_turn_end_source(queue, db, seat, crest.id, crest.card, &event);
         }
         for unit in &p.board {
-            self.push_turn_end_source(queue, db, seat, unit.id, unit.card, trigger);
+            self.push_turn_end_source(queue, db, seat, unit.id, unit.card, &event);
         }
     }
 
@@ -1023,9 +498,9 @@ impl Game {
         controller: Seat,
         source: InstanceId,
         card: CardId,
-        trigger: Trigger,
+        event: &WatchEvent,
     ) {
-        self.visit_turn_end_entries(db, controller, source, card, trigger, |entry| {
+        self.visit_turn_end_entries(db, controller, source, card, event, |entry| {
             queue.push_back(QueueItem::Ability(entry));
         });
     }
@@ -1033,7 +508,6 @@ impl Game {
     /// `source` が現時点で持っている能力を `(その能力を持つカード, 能力の番号, 働かせるトリガー)` で返す：場のユニットなら [`Unit::abilities`] を通す。
     /// まだ持っている印刷された能力と、その後に与えられたテキスト `Effect::GrantText` が対象で、この並びが働く順になる [rule:text.granted-after-printed]。
     /// クレストや手札・デッキのカードなら `card` のカード自身の能力すべて（そこでは能力を取り去る効果が無い）。
-    /// テキストは自分のトリガーを保つので、出来事のトリガーとではなく [`granted_fires`] で比べる。
     pub(super) fn own_abilities(
         &self,
         db: &CardDb,
@@ -1047,47 +521,31 @@ impl Game {
         out
     }
 
-    /// `source` の能力のうち、この出来事 `trigger` で働くものを `(カード, 能力の番号)` で返す。
-    /// 印刷のものと与えられたテキスト（`Game::own_abilities`）が対象。
-    pub(super) fn firing(
-        &self,
-        db: &CardDb,
-        source: InstanceId,
-        card: CardId,
-        trigger: Trigger,
-    ) -> Vec<(CardId, u8)> {
-        self.own_abilities(db, source, card)
-            .into_iter()
-            .filter(|&(_, _, own)| granted_fires(own, trigger))
-            .map(|(given, ai, _)| (given, ai))
-            .collect()
-    }
-
-    /// `seat` のクレストのどれかにある、フォロワーに【ファンファーレ】と【エンハンス】を働かせない能力。
+    /// `seat` のクレストが、そのプレイヤーのフォロワーの【ファンファーレ】と【エンハンス】を止めるか [rule:play.fanfare-enhance-suppressed]。
     pub(crate) fn follower_fanfare_suppressed(&self, db: &CardDb, seat: Seat) -> bool {
         self.player(seat).leader_area.crests.iter().any(|c| {
             db.get(c.card)
-                .abilities(Trigger::NoFollowerFanfare)
-                .next()
-                .is_some()
+                .rewrites
+                .contains(&Rewrite::SuppressFollowerFanfare)
         })
     }
 
     /// 自分のアミュレットを【アクト】したときに働く能力を積む [rule:in-hand.act] [rule:in-hand.act-crest]。
     /// `amulet` はアクトしたアミュレット（手札の能力はタイプで絞る）。
+    /// アクト効果自体でそのアミュレットが壊れる場合でも働く [rule:amulet.act-trigger-self-destroy]。
     pub(super) fn queue_amulet_engaged(&mut self, db: &CardDb, seat: Seat, amulet: CardId) {
         let group = self.hand_group(
             db,
             seat,
             None,
             None,
+            None,
             HandOrigin::AllyAmuletEngaged { card: amulet },
         );
-        let event = WatchEvent::Trigger {
-            trigger: Trigger::AllyAmuletEngaged,
-            subject: None,
-            except: None,
-        };
+        let mut event = WatchEvent::without_actor(Event::Engaged, seat);
+        event.card = Some(amulet);
+        event.kind = Some(db.get(amulet).kind);
+        event.tribes = db.get(amulet).tribes;
         self.queue_stage(
             db,
             Stage {
@@ -1096,6 +554,7 @@ impl Game {
                     seat,
                     event,
                     skip: None,
+                    pick: WatchPick::default(),
                 },
                 ..Stage::default()
             },
@@ -1118,19 +577,8 @@ impl Game {
             .collect()
     }
 
-    /// `seat` のクレストと場のカードの `trigger` を、`subject`（`Target::Entering`）と一緒に処理待ちに積む。
-    pub(super) fn queue_watchers(
-        &mut self,
-        db: &CardDb,
-        seat: Seat,
-        trigger: Trigger,
-        subject: Option<InstanceId>,
-    ) {
-        let event = WatchEvent::Trigger {
-            trigger,
-            subject,
-            except: None,
-        };
+    /// 出来事 `event` に反応する `seat` のクレストと場のカードの能力を積む。
+    pub(super) fn queue_watchers(&mut self, db: &CardDb, seat: Seat, event: WatchEvent) {
         self.queue_stage(
             db,
             Stage {
@@ -1138,6 +586,7 @@ impl Game {
                     seat,
                     event,
                     skip: None,
+                    pick: WatchPick::default(),
                 },
                 ..Stage::default()
             },
@@ -1150,21 +599,29 @@ impl Game {
         controller: Seat,
         source: InstanceId,
         card: CardId,
-        trigger: Trigger,
+        event: &WatchEvent,
         super_evolving: bool,
     ) {
         let mut queue = core::mem::take(&mut self.queue);
         self.visit_own_abilities(db, source, card, |given, ai, own| {
-            if !granted_fires(own, trigger) {
+            let Some(watch) = own.watch() else {
+                return;
+            };
+            if !matches!(watch.actor, Actor::This | Actor::Nobody) {
                 return;
             }
+            let ability = &db.get(given).abilities[usize::from(ai)];
+            let Some(matched) = own.fires(db, source, controller, ability.home, Zone::FIELD, event)
+            else {
+                return;
+            };
             let q = Queued {
                 controller,
                 source,
                 card: given,
                 ability: usize::from(ai),
                 super_evolving,
-                subject: None,
+                subject: matched.subject,
                 cost: None,
                 gone: None,
             };
@@ -1173,6 +630,21 @@ impl Game {
             }
         });
         self.queue = queue;
+    }
+
+    /// 破壊されたカード（クレストを含む）自身の能力を積む。
+    pub(super) fn queue_destroyed_trigger(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        id: InstanceId,
+        card: CardId,
+    ) {
+        let mut event = WatchEvent::with_actor(Event::Destroyed, seat, id);
+        event.card = Some(card);
+        event.kind = Some(db.get(card).kind);
+        event.tribes = db.get(card).tribes;
+        self.queue_triggers(db, seat, id, card, &event, false);
     }
 
     /// `attacker` の【攻撃時】の能力を処理待ちに積む。`engaged` は攻撃されたフォロワー。
@@ -1188,21 +660,19 @@ impl Game {
             return;
         };
         let card = self.player(seat).board[i].card;
-        for (given, ai) in self.firing(db, attacker, card, Trigger::Strike) {
-            self.enqueue(
-                db,
-                Queued {
-                    controller: seat,
-                    source: attacker,
-                    card: given,
-                    ability: usize::from(ai),
-                    super_evolving: false,
-                    subject: engaged,
-                    cost: None,
-                    gone: None,
+        let mut strike_event = WatchEvent::with_actor(
+            Event::Attacked {
+                target: if engaged.is_some() {
+                    AttackTargetKind::Follower
+                } else {
+                    AttackTargetKind::Leader
                 },
-            );
-        }
+            },
+            seat,
+            attacker,
+        );
+        strike_event.subject = engaged;
+        self.queue_triggers(db, seat, attacker, card, &strike_event, false);
         // 【交戦時】：攻撃した側、守る側の順に積む [rule:combat.clash-order]。リーダーへの攻撃では積まない [rule:combat.clash]。
         if let Some(defender) = engaged {
             self.queue_clash(db, seat, attacker, card, defender);
@@ -1211,8 +681,8 @@ impl Game {
                 self.queue_clash(db, ds, defender, dcard, attacker);
             }
         }
-        // クレストにある自分のフォロワーの攻撃時の能力。攻撃したフォロワー自身の【攻撃時】の後 [rule:crest.attack-order]。
-        // 指定のキーワードを持つフォロワーがリーダーを攻撃したら、守る側のクレストの能力も積む（(card:10474112)）。
+        // 攻撃を見張る能力は、攻撃したフォロワー自身の【攻撃時】より後に積む [rule:crest.attack-order]。
+        // リーダーが攻撃された場合は守る側の能力も積む（(card:10474112) など）。
         // 攻撃する側の【攻撃時】と同じく戦闘の前に働く [rule:crest.attacked-by-keyword]。
         let def = db.get(card);
         if def.kind != CardKind::Follower {
@@ -1220,11 +690,28 @@ impl Game {
         }
         let tribes = self.player(seat).board[i].tribes(db);
         let keywords = self.player(seat).board[i].keywords;
+        let mut attack_event = WatchEvent::with_actor(
+            Event::Attacked {
+                target: if engaged.is_some() {
+                    AttackTargetKind::Follower
+                } else {
+                    AttackTargetKind::Leader
+                },
+            },
+            seat,
+            attacker,
+        );
+        attack_event.subject = Some(attacker);
+        attack_event.card = Some(card);
+        attack_event.kind = Some(def.kind);
+        attack_event.tribes = tribes;
+        attack_event.keywords = keywords;
         let opponent = if engaged.is_none() {
             WatchStage::Seat {
                 seat: seat.other(),
-                event: WatchEvent::AttacksLeaderWith { attacker, keywords },
+                event: attack_event,
                 skip: None,
+                pick: WatchPick::default(),
             }
         } else {
             WatchStage::None
@@ -1234,12 +721,9 @@ impl Game {
             Stage {
                 watchers: WatchStage::Seat {
                     seat,
-                    event: WatchEvent::Attack {
-                        attacker,
-                        tribes,
-                        engaged: engaged.is_some(),
-                    },
+                    event: attack_event,
                     skip: None,
+                    pick: WatchPick::default(),
                 },
                 opponent,
                 ..Stage::default()
@@ -1256,21 +740,11 @@ impl Game {
         card: CardId,
         other: InstanceId,
     ) {
-        for (given, ai) in self.firing(db, unit, card, Trigger::Clash) {
-            self.enqueue(
-                db,
-                Queued {
-                    controller: seat,
-                    source: unit,
-                    card: given,
-                    ability: usize::from(ai),
-                    super_evolving: false,
-                    subject: Some(other),
-                    cost: None,
-                    gone: None,
-                },
-            );
-        }
+        let mut event = WatchEvent::with_actor(Event::Clashed, seat, unit);
+        event.subject = Some(other);
+        event.card = Some(card);
+        event.kind = Some(db.get(card).kind);
+        self.queue_triggers(db, seat, unit, card, &event, false);
     }
 
     /// `seat` の手札（左から、能力は文面の順）のカードの能力を、1つの起点グループとして処理待ちに積む。
@@ -1284,7 +758,7 @@ impl Game {
         subject: Option<InstanceId>,
         origin: HandOrigin,
     ) {
-        let group = self.hand_group(db, seat, hand, subject, origin);
+        let group = self.hand_group(db, seat, hand, subject, None, origin);
         self.queue_stage(
             db,
             Stage {
@@ -1301,6 +775,7 @@ impl Game {
         seat: Seat,
         hand: Option<Vec<(InstanceId, CardId)>>,
         subject: Option<InstanceId>,
+        actor: Option<InstanceId>,
         origin: HandOrigin,
     ) -> HandGroup {
         let snapshot = hand.unwrap_or_else(|| {
@@ -1322,6 +797,7 @@ impl Game {
             origin,
             snapshot,
             subject,
+            actor,
             group,
         }
     }
@@ -1348,12 +824,18 @@ impl Game {
             .map(|h| (h.id, h.card))
             .collect();
         let mut settled = Vec::new();
+        let mut turn_end = WatchEvent::without_actor(Event::TurnEnd(TurnSide::Own), seat);
+        turn_end.turn = Some(seat);
         for &(id, card) in &snapshot {
             let mut ctx = self.eval_ctx(seat, 0, false);
             ctx.source = Some(id);
             ctx.source_card = Some(card);
             for (ai, ability) in db.get(card).card_abilities() {
-                if ability.trigger != Trigger::InHandOwnTurnEnd {
+                if ability
+                    .trigger
+                    .fires(db, id, seat, ability.home, Zone::HAND, &turn_end)
+                    .is_none()
+                {
                     continue;
                 }
                 let values = ability
@@ -1370,6 +852,7 @@ impl Game {
             seat,
             Some(snapshot),
             None,
+            None,
             HandOrigin::OwnTurnEnd { settled },
         )
     }
@@ -1381,10 +864,7 @@ impl Game {
             db,
             Stage {
                 hand: Some(group),
-                watchers: WatchStage::TurnEnd {
-                    seat,
-                    trigger: Trigger::OwnTurnEnd,
-                },
+                watchers: WatchStage::TurnEnd { seat, turn: seat },
                 ..Stage::default()
             },
         );
@@ -1397,7 +877,7 @@ impl Game {
             Stage {
                 watchers: WatchStage::TurnEnd {
                     seat: opponent,
-                    trigger: Trigger::OpponentTurnEnd,
+                    turn: opponent.other(),
                 },
                 ..Stage::default()
             },
@@ -1438,20 +918,32 @@ impl Game {
     }
 
     /// 自分のフォロワーの進化の段を積む [rule:evolve.ally-evolved-order]。
-    /// 自分の手札 → 超進化なら相手の手札 → 信仰 → クレスト → 場のカードの順 [rule:resolve.same-trigger-order]。
+    /// 自分の手札 → 信仰 → クレスト → 場のカードの順に積む [rule:resolve.same-trigger-order]。
+    /// 超進化なら、最後に相手の手札の段を積む [rule:evolve.ally-evolved-order]。
     pub(super) fn queue_evolution_stage(
         &mut self,
         db: &CardDb,
         seat: Seat,
         evolved: InstanceId,
         super_evolve: bool,
+        method: EvolutionMethod,
     ) {
+        let kind = if super_evolve {
+            EvolutionKind::SuperEvolved
+        } else {
+            EvolutionKind::Evolved
+        };
+        debug_assert!(
+            method != EvolutionMethod::Either,
+            "an evolution event uses the actual method"
+        );
         let own = self.hand_group(
             db,
             seat,
             None,
             Some(evolved),
-            HandOrigin::AllyEvolved { super_evolve },
+            Some(evolved),
+            HandOrigin::AllyEvolved { kind, method },
         );
         let enemy = super_evolve.then(|| {
             self.hand_group(
@@ -1459,16 +951,24 @@ impl Game {
                 seat.other(),
                 None,
                 Some(evolved),
-                HandOrigin::EnemySuperEvolved,
+                Some(evolved),
+                HandOrigin::EnemySuperEvolved { kind, method },
             )
         });
         let mut faith = FaithStage::at(seat);
         faith.gain(FaithGain::AllyEvolved);
-        faith.trigger(Trigger::AllyFollowerEvolved, Some(evolved));
-        let event = WatchEvent::Evolve {
-            evolved,
-            super_evolve,
-        };
+        let unit = self.find_unit(evolved).map(|(s, i)| {
+            let u = &self.player(s).board[i];
+            (u.card, u.tribes(db))
+        });
+        let mut event = WatchEvent::with_actor(Event::Evolved { kind, method }, seat, evolved);
+        event.subject = Some(evolved);
+        event.kind = Some(CardKind::Follower);
+        if let Some((card, tribes)) = unit {
+            event.card = Some(card);
+            event.tribes = tribes;
+        }
+        faith.trigger(event);
         self.queue_stage(
             db,
             Stage {
@@ -1478,6 +978,7 @@ impl Game {
                     seat,
                     event,
                     skip: None,
+                    pick: WatchPick::default(),
                 },
                 opponent_hand: enemy,
                 ..Stage::default()
@@ -1496,7 +997,14 @@ impl Game {
         modes_played: bool,
         skip: Option<InstanceId>,
     ) {
-        let group = self.hand_group(db, seat, Some(hand), None, HandOrigin::CardPlayed);
+        let group = self.hand_group(
+            db,
+            seat,
+            Some(hand),
+            None,
+            Some(facts.actor),
+            HandOrigin::CardPlayed,
+        );
         let mut faith = FaithStage::default();
         if facts.enhanced || modes_played {
             faith.seat = Some(seat);
@@ -1507,9 +1015,10 @@ impl Game {
                 faith.gain(FaithGain::ModePlay);
             }
             if facts.enhanced {
-                faith.trigger(Trigger::EnhancedPlay, None);
+                faith.trigger(facts.event(db, seat));
             }
         }
+        let event = facts.event(db, seat);
         self.queue_stage(
             db,
             Stage {
@@ -1517,8 +1026,9 @@ impl Game {
                 faith,
                 watchers: WatchStage::Seat {
                     seat,
-                    event: WatchEvent::Play(facts),
+                    event,
                     skip,
+                    pick: WatchPick::default(),
                 },
                 ..Stage::default()
             },
@@ -1577,14 +1087,17 @@ impl Game {
             .find(|h| h.id == id)
             .map(|h| h.card);
         if let Some(card) = card {
-            let hand_group =
-                self.hand_group(db, seat, Some(vec![(id, card)]), None, HandOrigin::Drawn);
+            let hand_group = self.hand_group(
+                db,
+                seat,
+                Some(vec![(id, card)]),
+                None,
+                None,
+                HandOrigin::Drawn,
+            );
             // クレストと場のカードが持つ、カードを引いたときに働く能力。「これを引いたとき」の後 [rule:draw.ally-drew]。
-            let event = WatchEvent::Trigger {
-                trigger: Trigger::AllyDrew,
-                subject: Some(id),
-                except: None,
-            };
+            let mut event = WatchEvent::with_actor(Event::Drawn, seat, id);
+            event.subject = Some(id);
             self.queue_stage(
                 db,
                 Stage {
@@ -1593,6 +1106,7 @@ impl Game {
                         seat,
                         event,
                         skip: None,
+                        pick: WatchPick::default(),
                     },
                     ..Stage::default()
                 },
@@ -1603,6 +1117,7 @@ impl Game {
     /// `seat` の場に直前に出た `entered` の「…が場に出たとき」の段を積む [rule:play.stage] [rule:resolve.same-trigger-order]。
     /// 手札（`CardEnters`）→ 信仰の+1（`CardEntered`）→ クレストと場のカード → 相手の「相手のフォロワーが場に出たとき」。
     /// 手札・クレスト・場のカードの能力は、フォロワーが場に出たときだけ積む。
+    /// プレイでも効果でも誘発する。タイプ指定があれば自身を含み、「他の」指定なら自身を除く [rule:play.tribe-enters]。
     pub(super) fn queue_enter_stage(
         &mut self,
         db: &CardDb,
@@ -1621,6 +1136,7 @@ impl Game {
                 seat,
                 None,
                 Some(entered),
+                Some(entered),
                 HandOrigin::CardEnters {
                     entered: entered_card,
                 },
@@ -1629,28 +1145,21 @@ impl Game {
         let mut faith = FaithStage::at(seat);
         faith.gain(FaithGain::CardEntered(entered_card));
         let (watchers, opponent) = if follower {
-            let tribes = entered_tribes.expect("a follower entry has a unit").1;
-            let event = WatchEvent::Enter {
-                card: entered_card,
-                entered,
-                tribes,
-            };
+            let (kind, tribes) = entered_tribes.expect("a follower entry has a unit");
+            let mut event = WatchEvent::with_actor(Event::Entered, seat, entered);
+            event.subject = Some(entered);
+            event.card = Some(entered_card);
+            event.kind = Some(kind);
+            event.tribes = tribes;
             let opp = seat.other();
-            let enemy_event = WatchEvent::Trigger {
-                trigger: Trigger::EnemyFollowerEnters,
-                subject: Some(entered),
-                except: None,
-            };
             (
                 WatchStage::Seat {
                     seat,
                     event,
-                    skip: Some(entered),
+                    skip: None,
+                    pick: WatchPick::default(),
                 },
-                WatchStage::Board {
-                    seat: opp,
-                    event: enemy_event,
-                },
+                WatchStage::Board { seat: opp, event },
             )
         } else {
             (WatchStage::None, WatchStage::None)
@@ -1668,22 +1177,50 @@ impl Game {
     }
     /// 処理待ちの項目を順に解決する。解決の途中で積まれたものも含む。
     pub(crate) fn drain_queue(&mut self, db: &CardDb) {
+        self.drain_queue_until_knockback(db, None);
+    }
+
+    /// 攻撃に伴う処理待ちを解決する。
+    /// 能力の解決で攻撃対象が死んだら、次の項目を解決する前にぶっとびが働く [rule:evolve.knockout-on-attack] [rule:evolve.knockout-timing]。
+    /// ぶっとびは攻撃ごとに一度だけ。記録の有無にかかわらず、攻撃した側と対象の状態から判定する。
+    pub(crate) fn drain_attack_queue(
+        &mut self,
+        db: &CardDb,
+        attacker: InstanceId,
+        target: Option<InstanceId>,
+        opponent: Seat,
+    ) {
+        let mut knockout = AttackKnockback {
+            attacker,
+            target,
+            opponent,
+            dealt: false,
+        };
+        self.drain_queue_until_knockback(db, Some(&mut knockout));
+    }
+
+    fn drain_queue_until_knockback(
+        &mut self,
+        db: &CardDb,
+        mut knockout: Option<&mut AttackKnockback>,
+    ) {
         while let Some(item) = self.queue.pop_front() {
             if self.is_over() {
                 self.queue.clear();
                 return;
             }
+            let resolved = matches!(&item, QueueItem::Ability(_));
             match item {
                 QueueItem::Ability(entry) => self.resolve_queued(db, entry),
                 QueueItem::HandGroup(group) => self.expand_hand_group(db, group),
-                QueueItem::DirectSummon(seat, trigger) => self.direct_summon(db, seat, trigger),
+                QueueItem::DirectSummon(seat, kind) => self.direct_summon(db, seat, kind),
                 QueueItem::TurnEndDirectSummon(seat, candidates) => {
                     self.direct_summon_settled(db, seat, &candidates);
                 }
                 QueueItem::FaithGain(seat, gain) => self.gain_faith(db, seat, gain),
                 QueueItem::CrestCountdown(seat, id, card) => {
                     if self.add_crest_countdown(seat, id, card, -1) {
-                        self.queue_triggers(db, seat, id, card, Trigger::LastWords, false);
+                        self.queue_destroyed_trigger(db, seat, id, card);
                     }
                 }
                 QueueItem::UnitCountdown(seat, id) => {
@@ -1698,23 +1235,73 @@ impl Game {
                 }
                 QueueItem::SigilMerge(seat, id) => self.merge_sigils(db, seat, id),
             }
+            if resolved && let Some(knockout) = knockout.as_deref_mut() {
+                self.apply_attack_knockback(knockout);
+            }
+            if self.is_over() {
+                self.queue.clear();
+                return;
+            }
         }
     }
 
-    /// デッキのカードが `trigger` の【直接召喚】を持ち、その条件を満たすか。
+    /// 攻撃対象が死に、超進化した攻撃側が生きていれば、ぶっとびで相手リーダーにダメージを与える [rule:evolve.knockout-timing]。
+    fn apply_attack_knockback(&mut self, knockout: &mut AttackKnockback) {
+        if knockout.dealt || self.is_over() {
+            return;
+        }
+        let Some(target) = knockout.target else {
+            return;
+        };
+        let attacker_alive_and_super = self.find_unit(knockout.attacker).is_some_and(|(s, i)| {
+            let u = &self.player(s).board[i];
+            !u.is_dead() && u.evolution == Evolution::SuperEvolved
+        });
+        let target_dead = !self
+            .find_unit(target)
+            .is_some_and(|(s, i)| !self.player(s).board[i].is_dead());
+        if attacker_alive_and_super && target_dead {
+            knockout.dealt = true;
+            self.damage_leader(knockout.opponent, 1);
+            self.check_leaders();
+        }
+    }
+
+    /// デッキのカードが `kind` の【直接召喚】を持ち、その条件を満たすか。
     fn direct_summon_matches(
         &self,
         db: &CardDb,
         card: CardId,
-        trigger: Trigger,
+        kind: DirectSummonKind,
         ctx: &Ctx,
     ) -> bool {
+        let mut event = WatchEvent::without_actor(
+            match kind {
+                DirectSummonKind::TurnStart => Event::TurnStart(TurnSide::Own),
+                DirectSummonKind::TurnEnd => Event::TurnEnd(TurnSide::Own),
+            },
+            ctx.controller,
+        );
+        event.turn = Some(ctx.controller);
         let def = db.get(card);
-        def.abilities(trigger).any(|ability| match &ability.effect {
-            Effect::If(cond, inner) => {
-                matches!(**inner, Effect::DirectSummon) && self.eval_cond(db, cond, ctx)
-            }
-            _ => false,
+        def.card_abilities().any(|(_, ability)| {
+            ability
+                .trigger
+                .fires(
+                    db,
+                    InstanceId::NONE,
+                    ctx.controller,
+                    ability.home,
+                    Zone::DECK,
+                    &event,
+                )
+                .is_some()
+                && match &ability.effect {
+                    Effect::If(cond, inner) => {
+                        matches!(**inner, Effect::DirectSummon) && self.eval_cond(db, cond, ctx)
+                    }
+                    _ => false,
+                }
         })
     }
 
@@ -1728,16 +1315,16 @@ impl Game {
         self.player(seat)
             .deck
             .iter()
-            .filter(|c| self.direct_summon_matches(db, c.card, Trigger::DeckOwnTurnEnd, &ctx))
+            .filter(|c| self.direct_summon_matches(db, c.card, DirectSummonKind::TurnEnd, &ctx))
             .map(|c| (c.id, c.card))
             .collect()
     }
 
-    /// 【直接召喚】：`trigger` の能力の条件を満たすデッキのカードを、1種類につき1枚、場に空きがある間だけ場に出す [rule:zones.board-overflow-direct-summon]。
+    /// 【直接召喚】：デッキから `kind` の条件を満たすカードを1種類につき1枚ずつ出す。場が埋まれば止める [rule:zones.board-overflow-direct-summon]。
     /// 順はランダムで、同名のカードが多いほど選ばれやすい 《用語集:直接召喚》。プレイではないので【ファンファーレ】は働かない。
-    pub(crate) fn direct_summon(&mut self, db: &CardDb, seat: Seat, trigger: Trigger) {
+    pub(crate) fn direct_summon(&mut self, db: &CardDb, seat: Seat, kind: DirectSummonKind) {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.direct_summon_with(db, seat, trigger, &ctx, None);
+        self.direct_summon_with(db, seat, kind, &ctx, None);
     }
 
     /// ターン終了ボタンを押した時点の候補だけから【直接召喚】する [rule:turn-end.settled]。
@@ -1749,14 +1336,14 @@ impl Game {
         candidates: &[(InstanceId, CardId)],
     ) {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.direct_summon_with(db, seat, Trigger::DeckOwnTurnEnd, &ctx, Some(candidates));
+        self.direct_summon_with(db, seat, DirectSummonKind::TurnEnd, &ctx, Some(candidates));
     }
 
     fn direct_summon_with(
         &mut self,
         db: &CardDb,
         seat: Seat,
-        trigger: Trigger,
+        kind: DirectSummonKind,
         ctx: &Ctx,
         settled: Option<&[(InstanceId, CardId)]>,
     ) {
@@ -1777,7 +1364,7 @@ impl Game {
                             Some(candidates) => candidates
                                 .iter()
                                 .any(|&(id, card)| id == c.id && card == c.card),
-                            None => self.direct_summon_matches(db, c.card, trigger, ctx),
+                            None => self.direct_summon_matches(db, c.card, kind, ctx),
                         }
                 })
                 .map(|(i, _)| i)
@@ -1793,31 +1380,36 @@ impl Game {
             let id = self.alloc_id();
             let old = card.id;
             card.id = id;
-            let kind = card.card;
+            let entered_card = card.card;
             self.trace_leave(
                 seat,
                 crate::LeaveTo::Board(id),
                 ReserveZone::Deck,
-                &[(old, kind)],
+                &[(old, entered_card)],
                 crate::SeatSet::ALL,
                 crate::SeatSet::ALL,
             );
             self.enter_board(db, seat, &card);
-            self.queue_triggers(db, seat, id, kind, Trigger::DirectSummoned, false);
+            let mut event = WatchEvent::with_actor(Event::DirectSummoned, seat, id);
+            event.card = Some(entered_card);
+            event.kind = Some(db.get(entered_card).kind);
+            event.tribes = db.get(entered_card).tribes;
+            self.queue_triggers(db, seat, id, entered_card, &event, false);
         }
     }
 
-    /// 自分の【信仰】が持つ、選ぶ【モード】の数を増やす能力の数。与えるたびに重なる（《カードQ&A:10354110》）。
-    pub(crate) fn mode_count_bonus(&self, db: &CardDb, seat: Seat) -> usize {
+    /// 自分の信仰が受けた書き換えによって増える【モード】の選択数。付与された分をすべて足す 《カードQ&A:10354110#1》。
+    pub(crate) fn mode_count_bonus(&self, seat: Seat) -> usize {
         self.player(seat)
             .leader_area
             .faiths
             .iter()
-            .flat_map(|f| f.granted.iter())
-            .filter(|&&(c, a)| {
-                db.get(c).abilities[usize::from(a)].trigger == Trigger::ModeCountPlusOne
+            .flat_map(Faith::rewrites)
+            .map(|rewrite| match rewrite {
+                Rewrite::ModeCountPlus(n) => usize::from(n),
+                _ => 0,
             })
-            .count()
+            .sum()
     }
 
     /// 処理待ちの能力の項目を1つ解決する。
@@ -1840,7 +1432,7 @@ impl Game {
         let mut spellboosts = 0;
         if in_hand {
             match self.card_in_hand_or_deck(q.controller, q.source) {
-                Some(h) if ability.trigger == Trigger::Spellboosted => {
+                Some(h) if ability.trigger.is_spellboosted() => {
                     spellboosts = h.state.spellboosts;
                 }
                 Some(_) => {}
@@ -1921,6 +1513,7 @@ impl Game {
             origin,
             snapshot,
             subject,
+            actor,
             group: queued,
         } = group;
         // 展開した点を記録に積む。
@@ -1928,11 +1521,23 @@ impl Game {
             let public = self.hand_public(db, controller, subject);
             self.trace_hand_group_resolved(queued, controller, &origin, public);
         }
+        let ability_subject = match origin {
+            HandOrigin::CardPlayed => actor.or(subject),
+            _ => subject,
+        };
         for (index, (id, card)) in snapshot.into_iter().enumerate().rev() {
             let abilities = &db.get(card).abilities;
             for ai in (0..abilities.len()).rev() {
                 let ability = &abilities[ai];
-                if ability.home != AbilityHome::Card || !origin.fires(db, ability.trigger) {
+                let source_zone = match origin {
+                    HandOrigin::Spellboosted => self
+                        .card_zone_in_hand_or_deck(controller, id)
+                        .unwrap_or(Zone::HAND),
+                    _ => Zone::HAND,
+                };
+                if ability.home != AbilityHome::Card
+                    || !origin.fires(db, id, controller, actor, source_zone, ability.trigger)
+                {
                     continue;
                 }
                 self.queue.push_front(QueueItem::Ability(QueueEntry {
@@ -1942,7 +1547,7 @@ impl Game {
                         card,
                         ability: ai,
                         super_evolving: false,
-                        subject,
+                        subject: ability_subject,
                         cost: None,
                         gone: None,
                     },
@@ -2007,22 +1612,27 @@ impl Game {
     /// プラスの部分を持つバフ、「ターン終了まで」の攻撃力の上乗せ、進化が該当する [rule:stat-up.evolve] [rule:resolve.queue-order]。
     pub(super) fn queue_stat_raised(&mut self, db: &CardDb, id: InstanceId) {
         if let Some((seat, i)) = self.find_unit(id) {
-            let card = self.player(seat).board[i].card;
-            self.queue_triggers(db, seat, id, card, Trigger::StatRaised, false);
+            let (card, kind, tribes, keywords) = {
+                let u = &self.player(seat).board[i];
+                (u.card, u.kind, u.tribes(db), u.keywords)
+            };
+            let mut event = WatchEvent::with_actor(Event::StatRaised, seat, id);
+            event.card = Some(card);
+            event.kind = Some(kind);
+            event.tribes = tribes;
+            event.keywords = keywords;
+            self.queue_triggers(db, seat, id, card, &event, false);
         }
     }
 
     // ----- フォロワーが場を離れた・破壊された・融合した・下げられた・生き残った --
 
     /// 自分のアミュレットの破壊で働く信仰値の+1を、クレストと場のカードの能力より先に積む [rule:faith.amulet-gain-queued] [rule:faith.amulet-gain-before-watchers]。
-    pub(super) fn queue_amulet_destroyed(&mut self, db: &CardDb, seat: Seat) {
+    pub(super) fn queue_amulet_destroyed(&mut self, db: &CardDb, seat: Seat, id: InstanceId) {
         let mut faith = FaithStage::at(seat);
         faith.gain(FaithGain::AmuletDestroyed);
-        let event = WatchEvent::Trigger {
-            trigger: Trigger::AllyAmuletDestroyed,
-            subject: None,
-            except: None,
-        };
+        let mut event = WatchEvent::with_actor(Event::Destroyed, seat, id);
+        event.kind = Some(CardKind::Amulet);
         self.queue_stage(
             db,
             Stage {
@@ -2031,6 +1641,7 @@ impl Game {
                     seat,
                     event,
                     skip: None,
+                    pick: WatchPick::Only(Actor::Ally),
                 },
                 ..Stage::default()
             },
@@ -2042,12 +1653,9 @@ impl Game {
     /// ラストワードの後 [rule:lastword.destroyed-order]。
     /// 離れたフォロワーはもう場にいないので、自分が離れたことには反応しない。
     pub(super) fn queue_follower_left(&mut self, db: &CardDb, seat: Seat) {
-        let group = self.hand_group(db, seat, None, None, HandOrigin::AllyFollowerLeft);
-        let event = WatchEvent::Trigger {
-            trigger: Trigger::AllyFollowerLeft,
-            subject: None,
-            except: None,
-        };
+        let group = self.hand_group(db, seat, None, None, None, HandOrigin::AllyFollowerLeft);
+        let mut event = WatchEvent::without_actor(Event::Left, seat);
+        event.kind = Some(CardKind::Follower);
         self.queue_stage(
             db,
             Stage {
@@ -2056,6 +1664,7 @@ impl Game {
                     seat,
                     event,
                     skip: None,
+                    pick: WatchPick::default(),
                 },
                 ..Stage::default()
             },
@@ -2074,45 +1683,48 @@ impl Game {
             evolution: gone.evolution,
             seat,
         };
+        let mut event = WatchEvent::with_actor(Event::Banished, seat, gone.id);
+        event.card = Some(gone.card);
+        event.kind = Some(gone.kind);
+        event.tribes = gone.tribes(db);
+        event.keywords = gone.keywords;
         for (card, ai, own) in gone.abilities(db) {
-            if own == Trigger::BanishedFromField {
-                self.enqueue(
-                    db,
-                    Queued {
-                        controller: seat,
-                        source: gone.id,
-                        card,
-                        ability: usize::from(ai),
-                        super_evolving: false,
-                        subject: None,
-                        cost: None,
-                        gone: Some(crate::state::GoneUnit { form, unit: None }),
-                    },
-                );
+            let ability = &db.get(card).abilities[usize::from(ai)];
+            if own
+                .fires(db, gone.id, seat, ability.home, Zone::FIELD, &event)
+                .is_none()
+            {
+                continue;
             }
-        }
-        self.queue_banished_watchers(db, seat, seat, gone, Trigger::AllyCardBanishedFromField);
-        if gone.is_follower() {
-            self.queue_banished_watchers(
+            self.enqueue(
                 db,
-                seat.other(),
-                seat,
-                gone,
-                Trigger::EnemyFollowerBanishedFromField,
+                Queued {
+                    controller: seat,
+                    source: gone.id,
+                    card,
+                    ability: usize::from(ai),
+                    super_evolving: false,
+                    subject: None,
+                    cost: None,
+                    gone: Some(crate::state::GoneUnit { form, unit: None }),
+                },
             );
+        }
+        self.queue_banished_watchers(db, seat, seat, gone, false);
+        if gone.is_follower() {
+            self.queue_banished_watchers(db, seat.other(), seat, gone, true);
         }
     }
 
-    /// 場で消滅したカード `gone`（持ち主は `owner`）を見張る `watcher` のクレストと場のカードの `trigger` を、消える直前の姿と一緒に積む [rule:leave.banished-watchers]。
-    /// ユニット全体の複製は、コピーを出す能力（(card:11064120) の `Effect::CopyBanishedToBoard`）を持つ `Trigger::EnemyFollowerBanishedFromField` の見張りにだけ持たせる。
-    /// ほかの見張りは小さな姿だけ。
+    /// `owner` のカード `gone` の消滅を見張る `watcher` の能力を積む [rule:leave.banished-watchers]。
+    /// 消滅直前の姿を渡す。相手側の見張りには `Effect::CopyBanishedToBoard` のためにユニット全体を渡す。
     fn queue_banished_watchers(
         &mut self,
         db: &CardDb,
         watcher: Seat,
         owner: Seat,
         gone: &Unit,
-        trigger: Trigger,
+        full: bool,
     ) {
         self.queue_stage(
             db,
@@ -2121,7 +1733,7 @@ impl Game {
                     watcher,
                     owner,
                     gone,
-                    trigger,
+                    full,
                 },
                 ..Stage::default()
             },
@@ -2135,9 +1747,11 @@ impl Game {
         seat: Seat,
         dead: &Unit,
     ) {
-        let event = WatchEvent::DestroyedWithKeyword {
-            keywords: dead.keywords,
-        };
+        let mut event = WatchEvent::with_actor(Event::Destroyed, seat, dead.id);
+        event.card = Some(dead.card);
+        event.kind = Some(CardKind::Follower);
+        event.tribes = dead.tribes(db);
+        event.keywords = dead.keywords;
         self.queue_stage(
             db,
             Stage {
@@ -2145,6 +1759,7 @@ impl Game {
                     seat,
                     event,
                     skip: None,
+                    pick: WatchPick::Only(Actor::Ally),
                 },
                 ..Stage::default()
             },
@@ -2157,13 +1772,17 @@ impl Game {
     /// 素材にアミュレットがあればアミュレットを素材にした融合の見張りも積む [rule:fusion.ally-fused-amulet]。
     /// 財宝の融合で働く能力も同じ段に積む [rule:play.loot-or-fused]。
     pub(super) fn queue_ally_fused(&mut self, db: &CardDb, seat: Seat, amulet: bool, loot: bool) {
+        let mut event = WatchEvent::without_actor(Event::Fused, seat);
+        event.amulet_material = amulet;
+        event.loot = loot;
         self.queue_stage(
             db,
             Stage {
                 watchers: WatchStage::Seat {
                     seat,
-                    event: WatchEvent::Fuse { amulet, loot },
+                    event,
                     skip: None,
+                    pick: WatchPick::default(),
                 },
                 ..Stage::default()
             },
@@ -2173,15 +1792,20 @@ impl Game {
     /// 相手のフォロワーの体力に-Xを加えたとき（(card:10314110)）：下げられたユニットの持ち主の相手プレイヤーのクレストと場のカードが働く。
     /// `Target::Entering` は下げられたフォロワーを指す。
     pub(super) fn queue_enemy_life_lowered(&mut self, db: &CardDb, id: InstanceId) {
-        let Some((owner, _)) = self.find_unit(id) else {
+        let Some((owner, i)) = self.find_unit(id) else {
             return;
         };
-        self.queue_watchers(
-            db,
-            owner.other(),
-            Trigger::EnemyFollowerLifeLowered,
-            Some(id),
-        );
+        let (card, kind, tribes, keywords) = {
+            let u = &self.player(owner).board[i];
+            (u.card, u.kind, u.tribes(db), u.keywords)
+        };
+        let mut event = WatchEvent::with_actor(Event::LifeLowered, owner, id);
+        event.subject = Some(id);
+        event.card = Some(card);
+        event.kind = Some(kind);
+        event.tribes = tribes;
+        event.keywords = keywords;
+        self.queue_watchers(db, owner.other(), event);
     }
 
     /// これがダメージを受けたうえで破壊されなかったとき／ダメージを受けた自分のフォロワーが破壊されなかったとき：フォロワーへのダメージと死亡の処理の後に、生き残った `damaged` について積む。
@@ -2194,9 +1818,19 @@ impl Game {
             if self.player(seat).board[i].is_dead() {
                 continue;
             }
-            let card = self.player(seat).board[i].card;
-            self.queue_triggers(db, seat, id, card, Trigger::SurvivedDamage, false);
-            self.queue_watchers(db, seat, Trigger::AllyFollowerSurvivedDamage, Some(id));
+            let (card, kind, tribes, keywords) = {
+                let u = &self.player(seat).board[i];
+                (u.card, u.kind, u.tribes(db), u.keywords)
+            };
+            let mut event = WatchEvent::with_actor(Event::SurvivedDamage, seat, id);
+            event.card = Some(card);
+            event.kind = Some(kind);
+            event.tribes = tribes;
+            event.keywords = keywords;
+            self.queue_triggers(db, seat, id, card, &event, false);
+            let mut watcher_event = event;
+            watcher_event.subject = Some(id);
+            self.queue_watchers(db, seat, watcher_event);
         }
     }
 }
@@ -2256,5 +1890,226 @@ mod tests {
         game.drain_queue(&db);
         assert!(game.queue.is_empty());
         assert_eq!(game, before);
+    }
+
+    /// 観測した出来事で `actor` の有無が `Event::has_actor` と一致する。
+    #[test]
+    fn every_created_event_carries_an_actor_iff_has_actor() {
+        use crate::action::Action;
+        use crate::effect::{Ability, Cond, Effect, Watch};
+        use crate::state::ReserveCard;
+        use crate::trace::SeatSet;
+
+        let mut db = CardDb::new();
+        db.insert(CardDef {
+            id: CardId::new(1),
+            name: "follower".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(2),
+            name: "amulet".to_string(),
+            kind: CardKind::Amulet,
+            cost: 1,
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(3),
+            name: "crest".to_string(),
+            kind: CardKind::Crest,
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(4),
+            name: "direct summon".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Watch::on(Event::TurnStart(TurnSide::Own)).at(Zone::DECK),
+                Effect::If(Cond::HandCountAtLeast(0), Box::new(Effect::DirectSummon)),
+            )],
+            ..Default::default()
+        });
+        let deck: Vec<CardId> = vec![CardId::new(1); 10];
+
+        let _ = crate::effect::test_log::take();
+        let seat = Seat::First;
+        let mut game = Game::new(&db, [deck.clone(), deck.clone()], 1).expect("a valid deck");
+        let unit = |game: &Game, raw: u32, card: CardId| {
+            game.fresh_unit(&db, &ReserveCard::new(InstanceId(raw), card))
+        };
+
+        // 手札で働く誘発の起点（`HandOrigin::fires`）。
+        let hand_id = InstanceId(900);
+        let origins = [
+            (
+                HandOrigin::AllyAmuletEngaged {
+                    card: CardId::new(2),
+                },
+                None,
+            ),
+            (
+                HandOrigin::AllyEvolved {
+                    kind: EvolutionKind::Evolved,
+                    method: EvolutionMethod::Points,
+                },
+                Some(InstanceId(910)),
+            ),
+            (
+                HandOrigin::EnemySuperEvolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Points,
+                },
+                Some(InstanceId(911)),
+            ),
+            (
+                HandOrigin::CardEnters {
+                    entered: CardId::new(1),
+                },
+                Some(InstanceId(912)),
+            ),
+            (HandOrigin::AllyFollowerLeft, None),
+            (HandOrigin::CardPlayed, Some(InstanceId(913))),
+            (HandOrigin::EarthRite, None),
+            (
+                HandOrigin::OwnTurnEnd {
+                    settled: Vec::new(),
+                },
+                None,
+            ),
+            (HandOrigin::Drawn, None),
+            (HandOrigin::Spellboosted, None),
+        ];
+        for (origin, actor) in origins {
+            let _ = origin.fires(&db, hand_id, seat, actor, Zone::HAND, Trigger::Fanfare);
+        }
+
+        // ドロー、捨てる処理、アクト、融合、回復、クレストの付与、破壊。
+        game.player_mut(seat)
+            .hand
+            .push(ReserveCard::new(hand_id, CardId::new(1)));
+        game.queue_drawn_triggers(&db, seat, hand_id);
+        let mut ctx = game.eval_ctx(seat, 0, false);
+        game.discard(&db, &mut ctx, |_| true, SeatSet::ALL);
+        game.queue_amulet_engaged(&db, seat, CardId::new(2));
+        game.queue_ally_fused(&db, seat, false, false);
+        game.heal_leader(&db, seat, 0);
+        game.gain_crest(&db, seat, CardId::new(3));
+        game.queue_destroyed_trigger(&db, seat, InstanceId(920), CardId::new(3));
+        game.queue_amulet_destroyed(&db, seat, InstanceId(921));
+
+        // 場のユニットの出来事。
+        let holder = unit(&game, 930, CardId::new(1));
+        game.player_mut(seat).board.push(holder);
+        game.queue_stat_raised(&db, InstanceId(930));
+        game.queue_survived_damage(&db, &[InstanceId(930)]);
+        game.queue_enemy_life_lowered(&db, InstanceId(930));
+        game.arrive(&db, seat, unit(&game, 931, CardId::new(1)));
+        game.after_evolution(
+            &db,
+            seat,
+            InstanceId(930),
+            CardId::new(1),
+            false,
+            EvolutionMethod::Points,
+        );
+        let facts = PlayFacts {
+            card: CardId::new(1),
+            kind: CardKind::Follower,
+            enhanced: false,
+            loot: false,
+            cost_changed_follower: false,
+            same_cost_on_board: false,
+            actor: InstanceId(931),
+        };
+        game.queue_play_stage(&db, seat, facts, Vec::new(), false, None);
+        game.queue_play_stage(
+            &db,
+            seat,
+            PlayFacts {
+                enhanced: true,
+                ..facts
+            },
+            Vec::new(),
+            false,
+            None,
+        );
+        let attacker = unit(&game, 932, CardId::new(1));
+        game.player_mut(seat).board.push(attacker);
+        let defender = unit(&game, 933, CardId::new(1));
+        game.player_mut(Seat::Second).board.push(defender);
+        game.queue_attack_triggers(&db, seat, InstanceId(932), Some(InstanceId(933)));
+        game.queue_banished_from_field(&db, seat, &unit(&game, 950, CardId::new(1)));
+
+        // 【直接召喚】。ターン開始の条件を持つカードをデッキに置く。
+        game.player_mut(seat).deck = (0..10)
+            .map(|i| ReserveCard::new(InstanceId(1000 + i), CardId::new(4)))
+            .collect::<Vec<_>>()
+            .into();
+        game.direct_summon(&db, seat, DirectSummonKind::TurnStart);
+        let _ = game.turn_end_direct_summon_candidates(&db, seat);
+
+        // 破壊されたフォロワーとアミュレット。
+        let mut dead_follower = unit(&game, 940, CardId::new(1));
+        dead_follower.destroyed = true;
+        game.player_mut(seat).board.push(dead_follower);
+        let mut dead_amulet = unit(&game, 941, CardId::new(2));
+        dead_amulet.destroyed = true;
+        game.player_mut(seat).board.push(dead_amulet);
+        game.collect_deaths(&db);
+
+        // 場にユニットを置いてからターンを進め、開始と終了を観測する。
+        let mut turn_game = Game::new(&db, [deck.clone(), deck], 1).expect("a valid deck");
+        turn_game
+            .step(&db, Action::Mulligan { swap: 0 })
+            .expect("first mulligan");
+        turn_game
+            .step(&db, Action::Mulligan { swap: 0 })
+            .expect("second mulligan");
+        let first_unit = unit(&turn_game, 2000, CardId::new(1));
+        turn_game.player_mut(Seat::First).board.push(first_unit);
+        let second_unit = unit(&turn_game, 2001, CardId::new(1));
+        turn_game.player_mut(Seat::Second).board.push(second_unit);
+        turn_game.step(&db, Action::EndTurn).expect("end turn");
+
+        let events = crate::effect::test_log::take();
+        assert_eq!(
+            events.mismatches(),
+            0,
+            "the creation side sets actor iff Event::has_actor"
+        );
+        assert!(events.has(Event::Entered));
+        assert!(events.has(Event::DirectSummoned));
+        assert!(events.has(Event::Played));
+        assert!(events.has(Event::Fused));
+        assert!(events.has(Event::Evolved {
+            kind: EvolutionKind::Either,
+            method: EvolutionMethod::Either,
+        }));
+        assert!(events.has(Event::Attacked {
+            target: AttackTargetKind::Either,
+        }));
+        assert!(events.has(Event::Clashed));
+        assert!(events.has(Event::Destroyed));
+        assert!(events.has(Event::Left));
+        assert!(events.has(Event::Banished));
+        assert!(events.has(Event::SurvivedDamage));
+        assert!(events.has(Event::LifeLowered));
+        assert!(events.has(Event::StatRaised));
+        assert!(events.has(Event::LeaderHealed));
+        assert!(events.has(Event::Drawn));
+        assert!(events.has(Event::Discarded));
+        assert!(events.has(Event::Spellboosted));
+        assert!(events.has(Event::EarthRite));
+        assert!(events.has(Event::Engaged));
+        assert!(events.has(Event::CrestGained));
+        assert!(events.has(Event::TurnStart(TurnSide::Own)));
+        assert!(events.has(Event::TurnEnd(TurnSide::Own)));
     }
 }

@@ -534,3 +534,37 @@ fn winged_lion_statue_engage_and_last_words() {
             .any(|u| u.card == CardId::new(HOLYFLAME_TIGER))
     );
 }
+
+/// （3）が働いた後にアミュレットが破壊されると、順番が戻って（1）が働く《カードQ&A:10964120》。
+#[test]
+fn ormelio_returns_to_the_first_option_after_the_third() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[QUICKBLADER, QUICKBLADER], 0);
+    let mut ormelio = unit(600, ORMELIO, 3, 5);
+    ormelio.seq_step = 2;
+    common::player_mut(&mut g, Seat::First).board = vec![
+        ormelio,
+        amulet(601, SUNLIGHT_EARRING, None),
+        amulet(602, SUNLIGHT_EARRING, None),
+    ];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 1, 10), unit(701, QUICKBLADER, 1, 10)];
+
+    // 1枚目の破壊で（3）が働き、(card:90061110) が出る。
+    g.step(&db, Action::Engage { unit: 1 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    assert!(
+        g.player(Seat::First)
+            .board
+            .iter()
+            .any(|u| u.card == CardId::new(HOLY_FALCON)),
+        "the third option works first"
+    );
+
+    // 2枚目の破壊では（1）に戻り、ランダム2枚に3ダメージ。
+    g.step(&db, Action::Engage { unit: 1 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board[0].life, 7);
+    assert_eq!(opp.board[1].life, 7);
+}

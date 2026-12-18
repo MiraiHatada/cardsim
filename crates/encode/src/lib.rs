@@ -7,16 +7,18 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use cardsim_core::effect::Target as EffectTarget;
+use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
-    Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class, Cond, Effect, Evolution, Game,
-    Keywords, Phase, Pick, Seat, SigilKind, Target as ActionTarget, Tribes, Trigger, Unit,
-    UnordMap, Value,
+    Action, Actor, AtTrigger, AttackTargetKind, CardDb, CardDef, CardId, CardKind, ChoiceFilter,
+    Class, Cond, Effect, Evolution, EvolutionKind, EvolutionMethod, Game, Gift, GrantReceiver,
+    GrantShape, Keywords, Phase, Pick, Rewrite, Seat, SigilKind, SubjectKind,
+    Target as ActionTarget, Tribes, Trigger, TurnSide, Unit, UnordMap, Until, Value, Watch, Zone,
     effect::MAX_MODES,
     state::{Activation, MAX_BOARD, MAX_HAND, Pending},
 };
@@ -28,7 +30,7 @@ use cardsim_core::{
 /// `option_0_used`…`option_7_used` は働いた選択肢（`Unit::options_used`・`Crest::options_used`）で、働いた能力の表示として両者に見える [rule:visible.random-option]。
 /// 場とリーダーエリアの公開の欄で、`InTurn` のクレストの働いた段も含む。
 /// その段はターンの中で働いた回数で決まり、働いた効果は場に見えるので、公開の盤面から数えられる。
-pub const ENCODING_VERSION: u32 = 49;
+pub const ENCODING_VERSION: u32 = 51;
 
 /// 場の枠を誰が見ているか。自分のユニットだけ、行動の可否と手札で受けた変化を出す。
 #[derive(Clone, Copy)]
@@ -49,7 +51,7 @@ impl SlotView {
 }
 
 /// カード定義ごとの静的特徴の数。
-pub const CARD_FEATS: usize = 192;
+pub const CARD_FEATS: usize = 248;
 
 const ZERO_CARD_FEATS: [f32; CARD_FEATS] = [0.0; CARD_FEATS];
 
@@ -308,7 +310,7 @@ impl Encoder {
     pub fn card_features(&self, id: CardId) -> &[f32] {
         self.card_feats
             .get(&id)
-            .map(<[f32; 192]>::as_slice)
+            .map(<[f32; CARD_FEATS]>::as_slice)
             .unwrap_or(&ZERO_CARD_FEATS)
     }
 
@@ -792,12 +794,17 @@ impl Encoder {
     }
 }
 
-/// 場のカードに与えられたテキストのフラグ名。`granted_texts` の出力順。
-const GRANTED_TEXT_NAMES: [&str; 5] = [
-    "granted_last_words",
+/// 場で働く付与テキストの誘発条件を表すフラグ名。`granted_texts` の出力順。
+const GRANTED_TEXT_FEATS: usize = 9;
+const GRANTED_TEXT_NAMES: [&str; GRANTED_TEXT_FEATS] = [
+    "granted_event_destroyed",
+    "granted_event_turn_end",
+    "granted_actor_this",
+    "granted_actor_nobody",
+    "granted_zone_field",
     "granted_turn_end_own",
     "granted_turn_end_opponent",
-    "granted_turn_end_any",
+    "granted_turn_end_either",
     "granted_other",
 ];
 
@@ -967,19 +974,36 @@ fn bool_f32(b: bool) -> f32 {
     if b { 1.0 } else { 0.0 }
 }
 
-/// 付与された能力数を3で正規化した値と誘発種別ごとの有無（公開情報）。
-/// フラグの順序はこの関数の `match` の割り当てに対応する。
-fn granted_texts(db: &CardDb, granted: &[(CardId, u8)]) -> (f32, [bool; 5]) {
-    let mut flags = [false; 5];
+/// 公開の付与能力を数え、3で正規化した値と誘発条件のフラグを返す。
+fn granted_texts(db: &CardDb, granted: &[(CardId, u8)]) -> (f32, [bool; GRANTED_TEXT_FEATS]) {
+    let mut flags = [false; GRANTED_TEXT_FEATS];
     for &(card, ai) in granted {
-        let slot = match db.get(card).abilities[usize::from(ai)].trigger {
-            Trigger::Granted => 0,
-            Trigger::GrantedOwnTurnEnd => 1,
-            Trigger::GrantedOpponentTurnEnd => 2,
-            Trigger::GrantedTurnEnd => 3,
-            _ => 4,
+        let trigger = db.get(card).abilities[usize::from(ai)].trigger;
+        let Some(watch) = trigger.watch() else {
+            flags[8] = true;
+            continue;
         };
-        flags[slot] = true;
+        match watch.event {
+            Event::Destroyed => flags[0] = true,
+            Event::TurnEnd(side) => {
+                flags[1] = true;
+                match side {
+                    TurnSide::Own => flags[5] = true,
+                    TurnSide::Opponent => flags[6] = true,
+                    TurnSide::Either => flags[7] = true,
+                }
+            }
+            _ => flags[8] = true,
+        }
+        if watch.actor == Actor::This {
+            flags[2] = true;
+        }
+        if watch.actor == Actor::Nobody {
+            flags[3] = true;
+        }
+        if watch.zone == Zone::FIELD {
+            flags[4] = true;
+        }
     }
     (granted.len() as f32 / 3.0, flags)
 }
@@ -1022,88 +1046,360 @@ fn choice_filter_index(filter: ChoiceFilter) -> usize {
 
 const CHOICE_FILTERS: usize = 7;
 
-fn trigger_index(trigger: Trigger) -> usize {
-    match trigger {
-        Trigger::Fanfare => 0,
-        Trigger::Spell => 1,
-        Trigger::LastWords => 2,
-        Trigger::Evolve => 3,
-        Trigger::SuperEvolve => 4,
-        Trigger::AnyEvolution => 5,
-        Trigger::OwnTurnEnd => 6,
-        Trigger::AllyFollowerEnters(_) => 7,
-        Trigger::Discarded => 8,
-        Trigger::Strike => 9,
-        Trigger::Engage(_) => 10,
-        Trigger::InHandAllySuperEvolved => 11,
-        Trigger::Drawn => 12,
-        Trigger::Granted => 13,
-        Trigger::OwnTurnStart => 14,
-        Trigger::OwnLeaderHealed => 15,
-        Trigger::AllyFollowerAttacks(_) => 16,
-        Trigger::EnhancedPlay => 17,
-        Trigger::SpellPlayed => 18,
-        Trigger::EnemyFollowerEnters => 19,
-        Trigger::InHandAllyEvolved => 20,
-        Trigger::InHandOwnTurnEnd => 21,
-        Trigger::InHandCardPlayed => 22,
-        Trigger::StatRaised => 23,
-        Trigger::ThisEnters => 24,
-        Trigger::OpponentTurnEnd => 25,
-        Trigger::Clash => 26,
-        Trigger::Fused => 27,
-        Trigger::AllyFollowerPlayed => 28,
-        Trigger::AllyAmuletEngaged => 29,
-        Trigger::InHandAllyAmuletEngaged(_) => 30,
-        Trigger::AllyDrew => 31,
-        Trigger::AllyAmuletDestroyed => 32,
-        Trigger::CardDestroyed(_) => 33,
-        Trigger::AllyFollowerAttacksFollower(_) => 16,
-        Trigger::NoFollowerFanfare => 34,
-        Trigger::Spellboosted => 35,
-        Trigger::InHandEarthRite => 36,
-        Trigger::InHandAllyCardEnters(_) => 37,
-        // スペルをプレイしたときと同じ出来事。タイプの絞り込みは能力の中にあり、特徴にはしない。
-        Trigger::SpellPlayedOfTribe(_) => 18,
-        Trigger::AllyFollowerEvolved => 38,
-        Trigger::AllyFollowerEntersOriginalCostAtLeast(_) => 39,
-        Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_) => 40,
-        Trigger::EnemyFollowerAttacksLeaderWith(_) => 41,
-        // 誘発の種類ごとに別の特徴に数える。
-        Trigger::AllyFollowerLeft => 42,
-        Trigger::InHandEnemySuperEvolved => 43,
-        Trigger::EnemyFollowerLifeLowered => 44,
-        Trigger::SurvivedDamage => 45,
-        Trigger::AllyFollowerSurvivedDamage => 46,
-        Trigger::AllyFollowerDestroyedWithKeyword(_) => 47,
-        Trigger::LootPlayedOrFused => 48,
-        Trigger::AllyFollowerPlayedCostChanged => 49,
-        // 超進化したのが他の味方フォロワーなら働く。超進化した本人では働かない。
-        Trigger::OtherAllyFollowerSuperEvolved => 50,
-        // 自身の融合時の誘発と `Effect::GrantText` の特徴。
-        Trigger::AllyFused => 51,
-        Trigger::GrantedOwnTurnEnd => 52,
-        Trigger::GrantedOpponentTurnEnd => 53,
-        Trigger::GrantedTurnEnd => 54,
-        // デッキで働く【直接召喚】と、それに続く能力。
-        Trigger::DeckOwnTurnStart => 55,
-        Trigger::DeckOwnTurnEnd => 56,
-        Trigger::DirectSummoned => 57,
-        // 【信仰】が持つ、選ぶ【モード】の数を増やす常時の能力。
-        Trigger::ModeCountPlusOne => 58,
-        Trigger::AllyCardPlayedSameCostOnBoard => 59,
-        Trigger::CrestGained => 60,
-        // 場で消滅したときに働く能力。
-        Trigger::BanishedFromField => 61,
-        // 場で消滅したことを見張る側（持ち主のカード／相手のフォロワー）。消滅する側の `BanishedFromField` とは別の特徴に数える。
-        Trigger::AllyCardBanishedFromField => 62,
-        Trigger::EnemyFollowerBanishedFromField => 63,
-        // アミュレット素材の融合の見張り。素材の種類で絞らない形とは別の特徴に数える。
-        Trigger::AllyFusedAmulet => 64,
+const ACTION_TRIGGERS: [&str; 6] = [
+    "card_trig_fanfare",
+    "card_trig_spell",
+    "card_trig_evolve",
+    "card_trig_super_evolve",
+    "card_trig_engage",
+    "card_trig_fused",
+];
+
+const STATIC_TRIGGERS: [&str; 2] = [
+    "card_static_no_follower_fanfare",
+    "card_static_mode_count_plus_one",
+];
+
+const WATCH_EVENTS: [&str; 23] = [
+    "card_watch_event_entered",
+    "card_watch_event_direct_summoned",
+    "card_watch_event_played",
+    "card_watch_event_played_or_fused",
+    "card_watch_event_fused",
+    "card_watch_event_evolved",
+    "card_watch_event_attacked",
+    "card_watch_event_clashed",
+    "card_watch_event_destroyed",
+    "card_watch_event_left",
+    "card_watch_event_banished",
+    "card_watch_event_survived_damage",
+    "card_watch_event_life_lowered",
+    "card_watch_event_stat_raised",
+    "card_watch_event_leader_healed",
+    "card_watch_event_drawn",
+    "card_watch_event_discarded",
+    "card_watch_event_spellboosted",
+    "card_watch_event_earth_rite",
+    "card_watch_event_engaged",
+    "card_watch_event_crest_gained",
+    "card_watch_event_turn_start",
+    "card_watch_event_turn_end",
+];
+
+const WATCH_ACTORS: [&str; 6] = [
+    "card_watch_actor_this",
+    "card_watch_actor_ally",
+    "card_watch_actor_other_ally",
+    "card_watch_actor_enemy",
+    "card_watch_actor_either",
+    "card_watch_actor_nobody",
+];
+
+const WATCH_ZONES: [&str; 3] = [
+    "card_watch_zone_field",
+    "card_watch_zone_hand",
+    "card_watch_zone_deck",
+];
+
+const WATCH_EVOLUTION_KINDS: [&str; 3] = [
+    "card_watch_evolve_kind_evolved",
+    "card_watch_evolve_kind_super_evolved",
+    "card_watch_evolve_kind_either",
+];
+
+const WATCH_EVOLUTION_METHODS: [&str; 3] = [
+    "card_watch_evolve_method_points",
+    "card_watch_evolve_method_effect",
+    "card_watch_evolve_method_either",
+];
+
+const WATCH_ATTACK_TARGETS: [&str; 3] = [
+    "card_watch_attack_target_follower",
+    "card_watch_attack_target_leader",
+    "card_watch_attack_target_either",
+];
+
+const WATCH_TURN_SIDES: [&str; 3] = [
+    "card_watch_turn_side_own",
+    "card_watch_turn_side_opponent",
+    "card_watch_turn_side_either",
+];
+
+const WATCH_SUBJECT_KINDS: [&str; 6] = [
+    "card_watch_subject_kind_any",
+    "card_watch_subject_kind_follower",
+    "card_watch_subject_kind_spell",
+    "card_watch_subject_kind_amulet",
+    "card_watch_subject_kind_crest",
+    "card_watch_subject_kind_follower_or_amulet",
+];
+
+const WATCH_FILTER_KEYWORDS: [&str; Keywords::COUNT] = [
+    "card_watch_filter_kw_ward",
+    "card_watch_filter_kw_storm",
+    "card_watch_filter_kw_rush",
+    "card_watch_filter_kw_bane",
+    "card_watch_filter_kw_drain",
+    "card_watch_filter_kw_ambush",
+    "card_watch_filter_kw_intimidate",
+    "card_watch_filter_kw_aura",
+    "card_watch_filter_kw_barrier",
+    "card_watch_filter_kw_double_attack",
+    "card_watch_filter_kw_cannot_attack",
+    "card_watch_filter_kw_indestructible",
+    "card_watch_filter_kw_triple_attack",
+    "card_watch_filter_kw_ignore_ward",
+    "card_watch_filter_kw_banish_on_leave",
+    "card_watch_filter_kw_damage_cap_3",
+    "card_watch_filter_kw_choice_lock",
+];
+
+fn event_index(event: Event) -> usize {
+    match event {
+        Event::Entered => 0,
+        Event::DirectSummoned => 1,
+        Event::Played => 2,
+        Event::PlayedOrFused => 3,
+        Event::Fused => 4,
+        Event::Evolved { .. } => 5,
+        Event::Attacked { .. } => 6,
+        Event::Clashed => 7,
+        Event::Destroyed => 8,
+        Event::Left => 9,
+        Event::Banished => 10,
+        Event::SurvivedDamage => 11,
+        Event::LifeLowered => 12,
+        Event::StatRaised => 13,
+        Event::LeaderHealed => 14,
+        Event::Drawn => 15,
+        Event::Discarded => 16,
+        Event::Spellboosted => 17,
+        Event::EarthRite => 18,
+        Event::Engaged => 19,
+        Event::CrestGained => 20,
+        Event::TurnStart(_) => 21,
+        Event::TurnEnd(_) => 22,
     }
 }
 
-const TRIGGERS: usize = 65;
+fn actor_index(actor: Actor) -> usize {
+    match actor {
+        Actor::This => 0,
+        Actor::Ally => 1,
+        Actor::OtherAlly => 2,
+        Actor::Enemy => 3,
+        Actor::Either => 4,
+        Actor::Nobody => 5,
+    }
+}
+
+fn subject_kind_index(kind: SubjectKind) -> usize {
+    match kind {
+        SubjectKind::Any => 0,
+        SubjectKind::Card(CardKind::Follower) => 1,
+        SubjectKind::Card(CardKind::Spell) => 2,
+        SubjectKind::Card(CardKind::Amulet) => 3,
+        SubjectKind::Card(CardKind::Crest) => 4,
+        SubjectKind::FollowerOrAmulet => 5,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TriggerFeatures {
+    action: [f32; 6],
+    static_: [f32; 2],
+    event: [f32; 23],
+    actor: [f32; 6],
+    zone: [f32; 3],
+    evolution_kind: [f32; 3],
+    evolution_method: [f32; 3],
+    attack_target: [f32; 3],
+    turn_side: [f32; 3],
+    subject_kind: [f32; 6],
+    tribe: [f32; Tribes::ID_COUNT],
+    keyword: [f32; Keywords::COUNT],
+    card_named: f32,
+    min_original_cost: f32,
+    min_original_cost_value: f32,
+    cost_changed: f32,
+    enhanced: f32,
+    loot: f32,
+    amulet_material: f32,
+    at_trigger: f32,
+}
+
+impl Default for TriggerFeatures {
+    fn default() -> Self {
+        Self {
+            action: [0.0; 6],
+            static_: [0.0; 2],
+            event: [0.0; 23],
+            actor: [0.0; 6],
+            zone: [0.0; 3],
+            evolution_kind: [0.0; 3],
+            evolution_method: [0.0; 3],
+            attack_target: [0.0; 3],
+            turn_side: [0.0; 3],
+            subject_kind: [0.0; 6],
+            tribe: [0.0; Tribes::ID_COUNT],
+            keyword: [0.0; Keywords::COUNT],
+            card_named: 0.0,
+            min_original_cost: 0.0,
+            min_original_cost_value: 0.0,
+            cost_changed: 0.0,
+            enhanced: 0.0,
+            loot: 0.0,
+            amulet_material: 0.0,
+            at_trigger: 0.0,
+        }
+    }
+}
+
+impl TriggerFeatures {
+    fn add(&mut self, trigger: Trigger) {
+        match trigger {
+            Trigger::Fanfare => self.action[0] = 1.0,
+            Trigger::Spell => self.action[1] = 1.0,
+            Trigger::Evolve => self.action[2] = 1.0,
+            Trigger::SuperEvolve => self.action[3] = 1.0,
+            Trigger::Engage(_) => self.action[4] = 1.0,
+            Trigger::Fused => self.action[5] = 1.0,
+            Trigger::On(watch) => self.add_watch(watch),
+        }
+    }
+
+    fn add_watch(&mut self, watch: Watch) {
+        self.event[event_index(watch.event)] = 1.0;
+        self.actor[actor_index(watch.actor)] = 1.0;
+        if watch.zone.contains(Zone::FIELD) {
+            self.zone[0] = 1.0;
+        }
+        if watch.zone.contains(Zone::HAND) {
+            self.zone[1] = 1.0;
+        }
+        if watch.zone.contains(Zone::DECK) {
+            self.zone[2] = 1.0;
+        }
+        match watch.event {
+            Event::Evolved { kind, method } => {
+                self.evolution_kind[match kind {
+                    EvolutionKind::Evolved => 0,
+                    EvolutionKind::SuperEvolved => 1,
+                    EvolutionKind::Either => 2,
+                }] = 1.0;
+                self.evolution_method[match method {
+                    EvolutionMethod::Points => 0,
+                    EvolutionMethod::Effect => 1,
+                    EvolutionMethod::Either => 2,
+                }] = 1.0;
+            }
+            Event::Attacked { target } => {
+                self.attack_target[match target {
+                    AttackTargetKind::Follower => 0,
+                    AttackTargetKind::Leader => 1,
+                    AttackTargetKind::Either => 2,
+                }] = 1.0;
+            }
+            Event::TurnStart(side) | Event::TurnEnd(side) => {
+                self.turn_side[match side {
+                    TurnSide::Own => 0,
+                    TurnSide::Opponent => 1,
+                    TurnSide::Either => 2,
+                }] = 1.0;
+            }
+            _ => {}
+        }
+        let filter = watch.filter;
+        self.subject_kind[subject_kind_index(filter.kind)] = 1.0;
+        if filter.tribe != Tribes::NONE {
+            for id in 0..Tribes::ID_COUNT {
+                if filter.tribe.matches(Tribes::from_id(id as u32)) {
+                    self.tribe[id] = 1.0;
+                }
+            }
+        }
+        if filter.keyword != Keywords::NONE {
+            for (i, &(kw, _, _, _)) in KEYWORD_TABLE.iter().enumerate() {
+                if filter.keyword.contains(kw) {
+                    self.keyword[i] = 1.0;
+                }
+            }
+        }
+        if filter.card.is_some() {
+            self.card_named = 1.0;
+        }
+        if let Some(cost) = filter.min_original_cost {
+            self.min_original_cost = 1.0;
+            self.min_original_cost_value = f32::from(cost) / 10.0;
+        }
+        if filter.cost_changed {
+            self.cost_changed = 1.0;
+        }
+        if filter.enhanced {
+            self.enhanced = 1.0;
+        }
+        if filter.loot {
+            self.loot = 1.0;
+        }
+        if filter.amulet_material {
+            self.amulet_material = 1.0;
+        }
+        if watch.at_trigger == AtTrigger::AllyCardPlayedSameCostOnBoard {
+            self.at_trigger = 1.0;
+        }
+    }
+}
+
+fn emit_trigger_features(f: &mut impl FnMut(&str, f32), t: &TriggerFeatures) {
+    for (name, value) in ACTION_TRIGGERS.iter().zip(t.action) {
+        f(name, value);
+    }
+    for (name, value) in STATIC_TRIGGERS.iter().zip(t.static_) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_EVENTS.iter().zip(t.event) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_ACTORS.iter().zip(t.actor) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_ZONES.iter().zip(t.zone) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_EVOLUTION_KINDS.iter().zip(t.evolution_kind) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_EVOLUTION_METHODS.iter().zip(t.evolution_method) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_ATTACK_TARGETS.iter().zip(t.attack_target) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_TURN_SIDES.iter().zip(t.turn_side) {
+        f(name, value);
+    }
+    for (name, value) in WATCH_SUBJECT_KINDS.iter().zip(t.subject_kind) {
+        f(name, value);
+    }
+    for (id, value) in t.tribe.iter().enumerate() {
+        let name = format!("card_watch_filter_tribe_{id}");
+        f(&name, *value);
+    }
+    for (name, value) in WATCH_FILTER_KEYWORDS.iter().zip(t.keyword) {
+        f(name, value);
+    }
+    f("card_watch_filter_card_named", t.card_named);
+    f("card_watch_filter_min_original_cost", t.min_original_cost);
+    f(
+        "card_watch_filter_min_original_cost_value",
+        t.min_original_cost_value,
+    );
+    f("card_watch_filter_cost_changed", t.cost_changed);
+    f("card_watch_filter_enhanced", t.enhanced);
+    f("card_watch_filter_loot", t.loot);
+    f("card_watch_filter_amulet_material", t.amulet_material);
+    f("card_watch_at_trigger_same_cost_on_board", t.at_trigger);
+}
 
 fn class_index(class: Class) -> usize {
     match class {
@@ -1126,6 +1422,21 @@ struct EffectSummary {
     buff_atk_total: f32,
     buff_life_total: f32,
     grant_keyword_count: f32,
+    /// 付与する常時の書き換えの数を10で割った値。
+    grant_rewrite_count: f32,
+    /// `Target` が場を含む区分に入る付与の数。
+    /// `Chosen` などは選択できる領域によらず場として数える。
+    grant_to_field: f32,
+    /// `Target` がリーダーを含む区分に入る付与の数。
+    grant_to_leader: f32,
+    /// `Target` が手札・デッキの区分に入る付与の数。
+    grant_to_reserve: f32,
+    /// 永続の付与の数。
+    grant_permanent: f32,
+    /// ターン終了までの付与の数。
+    grant_until_end_of_turn: f32,
+    /// 相手のターン終了までの付与の数。
+    grant_until_opponent_turn_end: f32,
     heal_total: f32,
     summon_count: f32,
     summon_stats: f32,
@@ -1166,6 +1477,8 @@ struct EffectSummary {
     leader_change: f32,
     /// 【信仰】の段の数（支払い・付与）。
     faith: f32,
+    /// 信仰への付与に【モード】の選択数を増やす書き換えがあれば1。
+    faith_mode_count_plus: f32,
     /// 能力をすべて失わせる段の数。
     lose_abilities: f32,
     /// 相手のリーダーが受けるダメージを増やす量の合計。
@@ -1262,6 +1575,13 @@ impl EffectSummary {
             buff_atk_total,
             buff_life_total,
             grant_keyword_count,
+            grant_rewrite_count,
+            grant_to_field,
+            grant_to_leader,
+            grant_to_reserve,
+            grant_permanent,
+            grant_until_end_of_turn,
+            grant_until_opponent_turn_end,
             heal_total,
             summon_count,
             summon_stats,
@@ -1290,6 +1610,7 @@ impl EffectSummary {
             transform,
             leader_change,
             faith,
+            faith_mode_count_plus,
             lose_abilities,
             enemy_leader_damage_up,
             necromancy,
@@ -1515,6 +1836,7 @@ fn walk_target(target: &EffectTarget, s: &mut EffectSummary) {
         | EffectTarget::Entering
         | EffectTarget::Added
         | EffectTarget::AddedThisActivation
+        | EffectTarget::LinkedFaith
         | EffectTarget::Engaged
         | EffectTarget::MaxLifeFollowers
         | EffectTarget::MaxLifeLeaders
@@ -1635,6 +1957,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
                 | EffectTarget::Engaged
                 | EffectTarget::Added
                 | EffectTarget::AddedThisActivation
+                | EffectTarget::LinkedFaith
                 | EffectTarget::AllAmulets
                 | EffectTarget::EnemyHandFollowers
                 | EffectTarget::EnemyHandCards
@@ -1678,13 +2001,12 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             walk_target(target, s);
             s.lose_abilities += 1.0;
         }
-        Effect::RaiseEnemyLeaderDamageTaken(n) => s.enemy_leader_damage_up += f32::from(*n),
         Effect::PayFaith { then, .. } => {
             s.faith += 1.0;
             walk_effect(db, then, s);
         }
         Effect::GrantFaith(_) => s.faith += 1.0,
-        Effect::SetOwnLeaderMaxLife(_) | Effect::ShieldOwnLeaderUntilOpponentTurnEnd => {
+        Effect::SetOwnLeaderMaxLife(_) => {
             s.leader_change += 1.0;
         }
         Effect::PutFromHand(_) => s.put_from_hand += 1.0,
@@ -1741,10 +2063,63 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
         Effect::AddCrestCountdown(_, n) => {
             s.countdown_change += f32::from(*n) / 10.0;
         }
-        Effect::Grant(target, kw)
-        | Effect::GrantUntilEndOfTurn(target, kw)
-        | Effect::GrantUntilOpponentTurnEnd(target, kw)
-        | Effect::Lose(target, kw) => {
+        Effect::Grant(to, gift) => {
+            let Gift {
+                keywords,
+                rewrites,
+                until,
+            } = gift;
+            walk_target(to, s);
+            let receiver = to.grant_receiver();
+            // 信仰への付与は信仰を使う効果に数える。場・リーダー・手札への付与には数えない。
+            if receiver == GrantReceiver::Faith {
+                s.faith += 1.0;
+                if rewrites
+                    .iter()
+                    .any(|rewrite| matches!(rewrite, Rewrite::ModeCountPlus(_)))
+                {
+                    s.faith_mode_count_plus = 1.0;
+                }
+                return;
+            }
+            match until {
+                Until::Permanent => s.grant_permanent += 1.0,
+                Until::EndOfTurn => s.grant_until_end_of_turn += 1.0,
+                Until::OpponentTurnEnd => s.grant_until_opponent_turn_end += 1.0,
+            }
+            match receiver {
+                GrantReceiver::Field | GrantReceiver::FieldAmulets => s.grant_to_field += 1.0,
+                GrantReceiver::Leader => s.grant_to_leader += 1.0,
+                GrantReceiver::Reserve => s.grant_to_reserve += 1.0,
+                GrantReceiver::Mixed => {
+                    s.grant_to_field += 1.0;
+                    s.grant_to_leader += 1.0;
+                }
+                GrantReceiver::Faith => unreachable!("faith grants are counted above"),
+            }
+            let count = KEYWORD_TABLE
+                .iter()
+                .filter(|&&(flag, _, _, _)| keywords.contains(flag))
+                .count();
+            s.grant_keyword_count += count as f32 / 10.0;
+            s.grant_rewrite_count += rewrites.len() as f32 / 10.0;
+            match effect.grant_shape(receiver) {
+                Some(GrantShape::LeaderBarrier | GrantShape::LeaderShield) => {
+                    s.leader_change += 1.0;
+                }
+                Some(GrantShape::LeaderDamageTakenPlus(n)) if *to == EffectTarget::EnemyLeader => {
+                    s.enemy_leader_damage_up += f32::from(n);
+                }
+                Some(
+                    GrantShape::LeaderDamageTakenPlus(_)
+                    | GrantShape::FieldKeywords(_)
+                    | GrantShape::ReserveKeywords(_)
+                    | GrantShape::FaithRewrites,
+                )
+                | None => {}
+            }
+        }
+        Effect::Lose(target, kw) => {
             walk_target(target, s);
             let count = KEYWORD_TABLE
                 .iter()
@@ -1993,8 +2368,6 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
         }
         // デッキで重複するカードを1枚ずつに減らす。デッキを薄くする。
         Effect::DedupeDeck => s.deck_dedupe += 1.0,
-        // リーダーに【バリア】を与える。
-        Effect::GrantLeaderBarrier => s.leader_change += 1.0,
         // 相手プレイヤーのリーダーの最大体力を指定値にする効果は、最大体力を下げる効果と同じ欄に数える。
         Effect::SetEnemyLeaderMaxLife(_) => s.enemy_max_life_down += 1.0,
         Effect::DrawFilteredDistinct(_filter, count) => {
@@ -2055,11 +2428,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
 }
 
 /// カードの静的特徴を定められた順序の `(name, value)` として出力する。
-fn emit_card_features(
-    db: Option<&CardDb>,
-    def: Option<&CardDef>,
-    mut f: impl FnMut(&'static str, f32),
-) {
+fn emit_card_features(db: Option<&CardDb>, def: Option<&CardDef>, mut f: impl FnMut(&str, f32)) {
     let default_def = CardDef::default();
     let d = def.unwrap_or(&default_def);
 
@@ -2092,26 +2461,20 @@ fn emit_card_features(
     f("card_class_haven", class_oh[6]);
     f("card_class_portal", class_oh[7]);
 
-    // キーワードのビット。
+    // キーワードの特徴は、場に出るときの印から作る。
+    let marks = d.marks();
     for &(kw, _, _, card_field_name) in &KEYWORD_TABLE {
-        f(card_field_name, bool_f32(d.keywords.contains(kw)));
+        f(card_field_name, bool_f32(marks.contains(kw)));
     }
 
     // 誘発の有無と効果・選択条件の走査。
-    let mut trig_oh = [0.0f32; TRIGGERS];
-    let mut in_hand_amulet_clue = 0.0f32;
+    let mut trig = TriggerFeatures::default();
     let mut eff = EffectSummary::default();
     let mut choice_count = 0usize;
     let mut choice_oh = [0.0f32; CHOICE_FILTERS];
 
     for ability in &d.abilities {
-        trig_oh[trigger_index(ability.trigger)] = 1.0;
-        // 手札で働く【アクト】の誘発を証拠のアミュレットに絞るか。trig_oh[30] は絞らない形と共有する。
-        if let Trigger::InHandAllyAmuletEngaged(tribe) = ability.trigger
-            && tribe.matches(Tribes::CLUE)
-        {
-            in_hand_amulet_clue = 1.0;
-        }
+        trig.add(ability.trigger);
         for spec in &ability.choices {
             choice_count += 1;
             choice_oh[choice_filter_index(spec.filter)] = 1.0;
@@ -2122,77 +2485,15 @@ fn emit_card_features(
         }
     }
 
-    f("card_trig_fanfare", trig_oh[0]);
-    f("card_trig_spell", trig_oh[1]);
-    f("card_trig_last_words", trig_oh[2]);
-    f("card_trig_evolve", trig_oh[3]);
-    f("card_trig_super_evolve", trig_oh[4]);
-    f("card_trig_evolved", trig_oh[5]);
-    f("card_trig_own_turn_end", trig_oh[6]);
-    f("card_trig_ally_enters", trig_oh[7]);
-    f("card_trig_discarded", trig_oh[8]);
-    f("card_trig_strike", trig_oh[9]);
-    f("card_trig_engage", trig_oh[10]);
-    f("card_trig_in_hand_super_evolved", trig_oh[11]);
-    f("card_trig_drawn", trig_oh[12]);
-    f("card_trig_granted", trig_oh[13]);
-    f("card_trig_own_turn_start", trig_oh[14]);
-    f("card_trig_own_leader_healed", trig_oh[15]);
-    f("card_trig_ally_attacks", trig_oh[16]);
-    f("card_trig_enhanced_play", trig_oh[17]);
-    f("card_trig_spell_played", trig_oh[18]);
-    f("card_trig_enemy_follower_enters", trig_oh[19]);
-    f("card_trig_in_hand_evolved", trig_oh[20]);
-    f("card_trig_in_hand_turn_end", trig_oh[21]);
-    f("card_trig_in_hand_card_played", trig_oh[22]);
-    f("card_trig_stat_raised", trig_oh[23]);
-    f("card_trig_this_enters", trig_oh[24]);
-    f("card_trig_opponent_turn_end", trig_oh[25]);
-    f("card_trig_clash", trig_oh[26]);
-    f("card_trig_fused", trig_oh[27]);
-    f("card_trig_ally_follower_played", trig_oh[28]);
-    f("card_trig_amulet_engaged", trig_oh[29]);
-    f("card_trig_in_hand_amulet_engaged", trig_oh[30]);
-    f("card_trig_in_hand_amulet_engaged_clue", in_hand_amulet_clue);
-    f("card_trig_ally_drew", trig_oh[31]);
-    f("card_trig_amulet_destroyed", trig_oh[32]);
-    f("card_trig_card_destroyed", trig_oh[33]);
-    f("card_trig_no_follower_fanfare", trig_oh[34]);
-    f("card_trig_spellboosted", trig_oh[35]);
-    f("card_trig_in_hand_sigil_spent", trig_oh[36]);
-    f("card_trig_in_hand_card_enters", trig_oh[37]);
-    f("card_trig_ally_follower_evolved", trig_oh[38]);
-    f("card_trig_ally_enters_original_cost", trig_oh[39]);
-    f("card_trig_in_hand_ally_enters_original_cost", trig_oh[40]);
-    f("card_trig_enemy_attacks_leader", trig_oh[41]);
-    f("card_trig_ally_follower_left", trig_oh[42]);
-    f("card_trig_in_hand_enemy_super_evolved", trig_oh[43]);
-    f("card_trig_enemy_stat_lowered", trig_oh[44]);
-    f("card_trig_survived_damage", trig_oh[45]);
-    f("card_trig_ally_follower_survived_damage", trig_oh[46]);
+    if d.rewrites.contains(&Rewrite::SuppressFollowerFanfare) {
+        trig.static_[0] = 1.0;
+    }
+    trig.static_[1] = bool_f32(eff.faith_mode_count_plus > 0.0);
+    emit_trigger_features(&mut f, &trig);
     f(
-        "card_trig_ally_follower_destroyed_with_keyword",
-        trig_oh[47],
+        "card_unplayable",
+        bool_f32(d.rewrites.contains(&Rewrite::Unplayable)),
     );
-    f("card_trig_loot_played_or_fused", trig_oh[48]);
-    f("card_trig_ally_follower_played_cost_changed", trig_oh[49]);
-    f("card_trig_other_ally_follower_super_evolved", trig_oh[50]);
-    // 自身の融合時の誘発と付与するテキストの発動時期。
-    f("card_trig_ally_fused", trig_oh[51]);
-    f("card_trig_granted_own_turn_end", trig_oh[52]);
-    f("card_trig_granted_opponent_turn_end", trig_oh[53]);
-    f("card_trig_granted_turn_end", trig_oh[54]);
-    f("card_trig_deck_own_turn_start", trig_oh[55]);
-    f("card_trig_deck_own_turn_end", trig_oh[56]);
-    f("card_trig_direct_summoned", trig_oh[57]);
-    f("card_trig_mode_count_plus_one", trig_oh[58]);
-    f("card_trig_ally_card_played_same_cost", trig_oh[59]);
-    f("card_trig_crest_gained", trig_oh[60]);
-    f("card_trig_banished_from_field", trig_oh[61]);
-    f("card_trig_ally_card_banished", trig_oh[62]);
-    f("card_trig_enemy_follower_banished", trig_oh[63]);
-    f("card_trig_ally_fused_amulet", trig_oh[64]);
-    f("card_unplayable", bool_f32(d.unplayable));
     f(
         "card_engage_cost",
         d.engage_cost().map_or(0.0, |c| f32::from(c) / 10.0),
@@ -2206,6 +2507,16 @@ fn emit_card_features(
     f("card_buff_atk_total", eff.buff_atk_total);
     f("card_buff_life_total", eff.buff_life_total);
     f("card_grant_keyword_count", eff.grant_keyword_count);
+    f("card_grant_rewrite_count", eff.grant_rewrite_count);
+    f("card_grant_to_field", eff.grant_to_field);
+    f("card_grant_to_leader", eff.grant_to_leader);
+    f("card_grant_to_reserve", eff.grant_to_reserve);
+    f("card_grant_permanent", eff.grant_permanent);
+    f("card_grant_until_end_of_turn", eff.grant_until_end_of_turn);
+    f(
+        "card_grant_until_opponent_turn_end",
+        eff.grant_until_opponent_turn_end,
+    );
     f("card_heal_total", eff.heal_total);
     f("card_summon_count", eff.summon_count);
     f("card_summon_stats", eff.summon_stats);
@@ -2373,7 +2684,7 @@ fn compute_card_features(db: &CardDb, def: &CardDef) -> [f32; CARD_FEATS] {
 trait Sink {
     fn begin_segment(&mut self, name: &'static str);
     fn begin_elem(&mut self, idx: usize);
-    fn push(&mut self, name: &'static str, val: f32);
+    fn push(&mut self, name: &str, val: f32);
     fn push_card_feats(&mut self, feats: &[f32; CARD_FEATS]);
     fn end_segment(&mut self);
     fn push_card(&mut self, slot_name: &'static str, vocab_idx: i32);
@@ -2412,7 +2723,7 @@ impl Sink for SpecBuilder {
         self.recording_fields = idx == 0;
     }
 
-    fn push(&mut self, name: &'static str, _val: f32) {
+    fn push(&mut self, name: &str, _val: f32) {
         self.float_len += 1;
         if self.recording_fields {
             self.segments
@@ -2455,7 +2766,7 @@ impl Sink for SliceSink<'_> {
     fn begin_elem(&mut self, _idx: usize) {}
 
     #[inline(always)]
-    fn push(&mut self, _name: &'static str, val: f32) {
+    fn push(&mut self, _name: &str, val: f32) {
         self.floats[self.float_pos] = val;
         self.float_pos += 1;
     }

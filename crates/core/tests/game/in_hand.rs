@@ -2,9 +2,11 @@
 
 mod hand_triggers {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger,
+        Ability, Action, Actor, CardDef, CardId, CardKind, Effect, EvolutionKind, EvolutionMethod,
+        Keywords, Seat, Watch, Zone,
     };
 
     #[test]
@@ -17,7 +19,13 @@ mod hand_triggers {
             kind: CardKind::Spell,
             cost: 9,
             abilities: vec![Ability::new(
-                Trigger::InHandAllySuperEvolved,
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
                 Effect::DiscardHand,
             )],
             ..Default::default()
@@ -29,7 +37,13 @@ mod hand_triggers {
             kind: CardKind::Spell,
             cost: 9,
             abilities: vec![Ability::new(
-                Trigger::InHandAllySuperEvolved,
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
                 Effect::Damage(Target::EnemyLeader, 5.into()),
             )],
             ..Default::default()
@@ -193,9 +207,11 @@ mod watchers {
 
 mod amulet_engaged_evidence {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Seat, Tribes, Trigger,
+        Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Seat, Tribes,
+        Trigger, Watch, Zone,
     };
 
     const SWAPPER: u32 = 201;
@@ -214,7 +230,11 @@ mod amulet_engaged_evidence {
             atk: 2,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::InHandAllyAmuletEngaged(Tribes::CLUE),
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::CLUE),
                 Effect::Seq(vec![
                     Effect::SwapStats(Target::This),
                     Effect::Buff(Target::This, 1, 0),
@@ -230,7 +250,11 @@ mod amulet_engaged_evidence {
             atk: 1,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::InHandAllyAmuletEngaged(Tribes::NONE),
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::NONE),
                 Effect::ModifyCost(Target::This, -1),
             )],
             ..Default::default()
@@ -330,7 +354,11 @@ mod amulet_engaged_evidence {
             atk: 1,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::InHandAllyAmuletEngaged(Tribes::NONE),
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::NONE),
                 Effect::Damage(Target::EnemyFollowers, 1.into()),
             )],
             ..Default::default()
@@ -343,7 +371,9 @@ mod amulet_engaged_evidence {
             atk: 1,
             life: 5,
             abilities: vec![Ability::new(
-                Trigger::AllyAmuletEngaged,
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Amulet),
                 Effect::Buff(Target::EnemyFollowers, 0, 1),
             )],
             ..Default::default()
@@ -399,7 +429,11 @@ mod amulet_engaged_evidence {
             atk: 1,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::InHandAllyAmuletEngaged(Tribes::NONE),
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::NONE),
                 Effect::Damage(Target::EnemyLeader, 5.into()),
             )],
             ..Default::default()
@@ -436,11 +470,12 @@ mod amulet_engaged_evidence {
 
 mod returned_to_deck {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::state::deck_card_cost;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Game, Keywords, ReserveCard,
-        Seat, Trigger,
+        Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Effect, Game, Keywords,
+        ReserveCard, Seat, Trigger, Watch, Zone,
     };
 
     /// スペル。自分の手札をすべてデッキに戻す。
@@ -472,7 +507,7 @@ mod returned_to_deck {
             atk: 1,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::ModifyCostUntilEndOfTurn(Target::This, -1),
             )],
             ..Default::default()
@@ -485,7 +520,7 @@ mod returned_to_deck {
             atk: 2,
             life: 5,
             abilities: vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::Seq(vec![
                     Effect::Buff(Target::This, 1, 2),
                     Effect::SwapStats(Target::This),
@@ -501,8 +536,8 @@ mod returned_to_deck {
             atk: 2,
             life: 2,
             abilities: vec![Ability::new(
-                Trigger::InHandCardPlayed,
-                Effect::Grant(Target::This, Keywords::RUSH),
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
+                Effect::Grant(Target::This, Keywords::RUSH.into()),
             )],
             ..Default::default()
         });
@@ -515,11 +550,11 @@ mod returned_to_deck {
             life: 2,
             abilities: vec![
                 Ability::new(
-                    Trigger::InHandCardPlayed,
+                    Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                     Effect::GrantText(Target::This, 1),
                 ),
-                Ability::new(
-                    Trigger::Granted,
+                Ability::granted(
+                    Trigger::last_words(),
                     Effect::Damage(Target::EnemyLeader, 1.into()),
                 ),
             ],
@@ -595,9 +630,11 @@ mod returned_to_deck {
 
 mod played_before_crest {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Crest, Effect, Keywords, Seat, Trigger,
+        Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Crest, Effect, Keywords, Seat,
+        Trigger, Watch, Zone,
     };
 
     /// 手札で働き、カードをプレイするたびに相手のフォロワーすべてに1ダメージを与えるフォロワー。
@@ -619,7 +656,7 @@ mod played_before_crest {
             atk: 1,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::Damage(Target::EnemyFollowers, 1.into()),
             )],
             ..Default::default()
@@ -647,11 +684,15 @@ mod played_before_crest {
             kind: CardKind::Crest,
             abilities: vec![
                 Ability::new(
-                    Trigger::AllyFollowerPlayed,
+                    Watch::on(Event::Played)
+                        .by(Actor::OtherAlly)
+                        .kind(CardKind::Follower),
                     Effect::Buff(Target::EnemyFollowers, 0, 1),
                 ),
                 Ability::new(
-                    Trigger::SpellPlayed,
+                    Watch::on(Event::Played)
+                        .by(Actor::Ally)
+                        .kind(CardKind::Spell),
                     Effect::Buff(Target::EnemyFollowers, 0, 1),
                 ),
             ],
@@ -713,9 +754,11 @@ mod played_before_crest {
 
 mod stage_order {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Seat, Tribes, Trigger,
+        Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger,
+        TurnSide, Watch, Zone,
     };
 
     /// 手札の能力が参照するフォロワー。
@@ -747,14 +790,19 @@ mod stage_order {
         db.insert(follower(
             HAND_ENTER_PING,
             vec![Ability::new(
-                Trigger::InHandAllyCardEnters(CardId::new(NAMED)),
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .card(CardId::new(NAMED)),
                 Effect::Damage(Target::EnemyFollowers, 1.into()),
             )],
         ));
         db.insert(follower(
             BOARD_ENTER_BUFF,
             vec![Ability::new(
-                Trigger::AllyFollowerEnters(Tribes::NONE),
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .kind(CardKind::Follower),
                 Effect::Buff(Target::EnemyFollowers, 0, 1),
             )],
         ));
@@ -772,14 +820,14 @@ mod stage_order {
         db.insert(follower(
             HAND_END_PING,
             vec![Ability::new(
-                Trigger::InHandOwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)).at(Zone::HAND),
                 Effect::Damage(Target::EnemyFollowers, 1.into()),
             )],
         ));
         db.insert(follower(
             BOARD_END_BUFF,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Buff(Target::EnemyFollowers, 0, 1),
             )],
         ));

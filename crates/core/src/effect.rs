@@ -5,7 +5,8 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::card::{CardId, CardKind, Class, Keywords, SigilKind, Tribes};
+use crate::card::{CardDb, CardId, CardKind, Class, Keywords, SigilKind, Tribes};
+use crate::state::{InstanceId, Seat};
 
 /// 能力が働く時。ルールは `[rule:…]` の名前で引く。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -14,249 +15,660 @@ pub enum Trigger {
     Fanfare,
     /// プレイしたスペルの効果。
     Spell,
-    /// 【ラストワード】：破壊されたとき。
-    LastWords,
     /// 【進化時】：EP・SEPを使って進化・超進化したとき（効果による進化では働かない）。
     Evolve,
     /// 【超進化時】：SEPを使って超進化したとき（効果による超進化では働かない）。
     SuperEvolve,
-    /// 「これが進化したとき」：効果によるものを含め、どの進化でも。
-    AnyEvolution,
-    /// 場にある間の「自分のターン終了時」。
-    OwnTurnEnd,
-    /// 場にある間、持ち主の指定タイプのフォロワーの登場時。能力を持つカード自身が出たときには働かない。`Tribes::NONE` はどのフォロワーでも。
-    /// `Target::Entering` が「それ」。
-    AllyFollowerEnters(Tribes),
-    /// 「これが捨てられたとき」：手札から捨てられたとき。捨てた能力が終わった後に解決する [rule:resolve.queue-order]。
-    Discarded,
-    /// 【攻撃時】：これが攻撃したとき。
-    /// 戦闘より前にすべて解決し、その後に攻撃した側か攻撃されたフォロワーがいない・死んでいれば、戦闘は起きない [rule:combat.triggers-first]。
-    /// `Target::Engaged` が攻撃されたフォロワー。
-    Strike,
-    /// 手札にある間、持ち主のフォロワーが超進化するときに働く（`Target::This` が手札のカード）。
-    /// 進化そのものの能力の後 [rule:in-hand.super-evolve]。
-    InHandAllySuperEvolved,
-    /// 手札にある間、持ち主のフォロワーが進化するとき：そのフォロワーのどの進化でも（EP・SEP・効果。超進化も数える）。
-    /// 進化そのものの能力の後に処理待ちに積む [rule:in-hand.evolve]。
-    InHandAllyEvolved,
-    /// 自分のターン終了時に手札で働く。手札の左から処理待ちに積む [rule:in-hand.turn-end] [rule:resolve.same-trigger-order]。
-    InHandOwnTurnEnd,
-    /// 自分がカードをプレイしたときに手札で働く。
-    /// プレイした時点で手札にあったカードの能力を「プレイしたとき」の段に積む [rule:in-hand.card-played] [rule:play.stage]。
-    InHandCardPlayed,
     /// 場のアミュレットの「コストn【アクト】」：1ターンに1回、n PPを払って働く [rule:amulet.act]。
     Engage(u8),
-    /// 「これを引いたとき」：ターンのドローか引く効果でデッキから引いたとき（初手とマリガンでは働かない）。`Target::This` が手札のカード。
-    /// 処理待ちに積み、引いた能力の後に解決する [rule:resolve.queue-order]。
-    Drawn,
-    /// このカードが他のカードに与える【ラストワード】のテキスト（`Effect::GrantText`）。
-    /// このカード自身では働かず、受け取ったカードが破壊されたときに働く（`Unit::granted`）。
-    Granted,
-    /// 他のカードに与えるテキストとしての自分のターンの終わり（`Effect::GrantText`）。受け取ったカードのターンの終わりに働く。
-    /// 「自分」はこのカードではなく、受け取ったカードの持ち主（超進化したフォロワーは、与えられた「ターンの終わりに自身を破壊する」能力では破壊されない） [rule:text.works-as-holder]。
-    /// 与えられたテキストだけが持つ。
-    GrantedOwnTurnEnd,
-    /// 他のカードに与えるテキストとしての「相手のターン終了時」：テキストを受け取ったカードの相手のターンの終わり（「相手」も `GrantedOwnTurnEnd` の「自分」と同じく受け取ったカードから読む）。
-    /// 与えられたテキストだけが持つ。
-    GrantedOpponentTurnEnd,
-    /// 他のカードに与えるテキストとしての「ターン終了時」（「自分」が無い）：お互いのすべてのターン終了時 [rule:text.works-as-holder]。
-    /// 与えられたテキストだけが持つ。
-    GrantedTurnEnd,
-    /// 「自分のターン開始時」（クレストを付与された順に、次に場のカードを古い順に [rule:turn-start.order]）。
-    OwnTurnStart,
-    /// 自分の側のリーダーが回復するたび（0回復でも働く） [rule:crest.healed-zero]：クレスト（付与された順）、次に場のカード（古い順）。
-    OwnLeaderHealed,
-    /// 持ち主のフォロワー（タイプで絞る）が攻撃するとき：攻撃したフォロワーの【攻撃時】と一緒に、戦闘の前に解決する（`Target::Entering` が攻撃したフォロワー）。
-    /// 参照するのはクレストの能力だけ。
-    AllyFollowerAttacks(Tribes),
-    /// 自分が【エンハンス】でプレイしたときに働く。
-    /// プレイした時点の信仰・クレスト・場のカードの能力を「プレイしたとき」の段に積む [rule:play.enhance-played] [rule:play.stage]。
-    EnhancedPlay,
-    /// 持ち主のスペルのプレイ時：スペルをプレイした時点にあった、持ち主のクレスト（付与された順）と場のカード（古い順）。
-    /// 「プレイしたとき」の段で処理待ちに積む [rule:play.spell-played] [rule:play.spell-played-order] [rule:play.stage]。
-    SpellPlayed,
-    /// 場にある間の相手のフォロワーの登場時。`Target::Entering` が「それ」。
-    EnemyFollowerEnters,
-    /// これの攻撃力か体力が場にいる間に上がったとき：プラスの部分を持つバフ、「ターン終了まで」の攻撃力の上乗せ、場のこのユニットの進化。
-    /// 処理待ちに積む [rule:resolve.queue-order]。
-    StatRaised,
-    /// 「これが場に出たとき」：プレイしたときと効果で出したとき（場が埋まっていたときは働かない）。
-    /// 処理待ちに積むので、出したファンファーレの後に解決する [rule:enter.after-fanfare]。
-    ThisEnters,
-    /// 場にある間の「相手のターン終了時」：ターンプレイヤーのターン終了時の能力の後に、古い順 [rule:turn-end.order] の3。
-    OpponentTurnEnd,
     /// 【融合】：能力の1つだけの選択の枠（`ChoiceFilter::FusionMaterial`）が素材を選び、効果は「これに【融合】したとき」（無いカードは `Seq(vec![])`）。
     /// 融合はプレイではない [rule:enter.fanfare-play-only]。`Target::This` がこの手札のカード。
     Fused,
-    /// クレストか場のカードの「自分が【融合】したとき」（(card:10173210)）：持ち主が手札のカードに素材を融合したとき。
-    /// 一度に何枚融合しても1回の融合につき1回。
-    /// 融合したカード自身の「これに【融合】したとき」の後に、融合した時点にあったクレストと場のカードが処理待ちに積む [rule:fusion.ally-fused]。
-    AllyFused,
-    /// クレストか場のカードが、アミュレットを素材にした融合を見張る（(card:11072110)・(card:11073110)）。
-    /// `AllyFused` と同じだが、融合した素材にアミュレットが1枚でもあるときだけ働く [rule:fusion.ally-fused-amulet]。
-    /// 1回の融合につき1回。
-    AllyFusedAmulet,
-    /// 【交戦時】：これがフォロワーを攻撃するか攻撃されるとき、戦闘の前、攻撃した側の【攻撃時】の後。`Target::Engaged` が相手のフォロワー。
-    /// 順番が来る前に破壊された防御側は何もしない [rule:combat.clash-order]。
-    Clash,
-    /// 持ち主のフォロワーのプレイ時：フォロワーをプレイした時点にあった、持ち主のクレスト（付与された順）と場の他のカード（古い順）。
-    /// 「プレイしたとき」の段で働く [rule:play.stage]。
-    /// `Target::Entering` はプレイしたフォロワー（「それ」）を指す。
-    /// そのフォロワーが場を離れても能力は働くが、「それ」を対象とする効果は何もしない [rule:play.follower-played-gone]。
-    AllyFollowerPlayed,
-    /// 持ち主のアミュレットの【アクト】時：持ち主のクレスト（付与された順）と場のカード（古い順）。アクトそのものの能力の後に処理待ちに積む。
-    /// アクトでアミュレットが破壊されても働く [rule:amulet.act-trigger-self-destroy]。
-    AllyAmuletEngaged,
-    /// 手札にある間の持ち主のアミュレットの【アクト】時：クレストと場のカードより先 [rule:in-hand.act]。
-    /// タイプが証拠のアミュレットだけに働かせるときはタイプで絞る（`Tribes::NONE` はどのアミュレットでも）。
-    InHandAllyAmuletEngaged(Tribes),
-    /// 持ち主がドローしたとき：クレスト（付与された順）と場のカード（古い順）。
-    /// デッキから手札に入ったカード（ターンのドローか効果）1枚ごとに1回、「これを引いたとき」の後に処理待ちに積む [rule:draw.ally-drew]。
-    /// `Target::Entering` と `Cond::Subject…` が引いた手札のカード。
-    AllyDrew,
-    /// 持ち主のアミュレットの破壊時：持ち主のクレストと場のカード（消滅したアミュレットでは働かない）。
-    /// 破壊されたアミュレットのラストワードと一緒に処理待ちに積む [rule:amulet.destroyed-trigger]。
-    AllyAmuletDestroyed,
-    /// 名前Xに一致するフォロワーの破壊に反応する。両プレイヤーの場のカードが対象で、破壊対象の持ち主は問わない [rule:transform.named-token-trigger]。
-    CardDestroyed(CardId),
-    /// 持ち主のフォロワー（タイプで絞る）が別のフォロワーへの攻撃をするとき：`AllyFollowerAttacks` と同じくクレストだけが見張り、フォロワーへの攻撃のときだけ働く。
-    AllyFollowerAttacksFollower(Tribes),
-    /// 働かない常時の能力：持ち主のクレストが、フォロワーが持つ【ファンファーレ】と【エンハンス】を止める [rule:play.fanfare-enhance-suppressed]。
-    NoFollowerFanfare,
-    /// 【スペルブースト時】：このカードがスペルブーストしたときに働く。
-    /// 手札でもデッキでも働き、処理待ちに積むので、スペルブーストさせた能力の後に解決する [rule:resolve.queue-order]。
-    Spellboosted,
-    /// 手札にある間の持ち主の【土の秘術】時：自分の場の土の印を実際に消費したときに働く。
-    /// 印を消費した能力の後に解決する [rule:in-hand.sigil-spent]。
-    /// その時点でカードが手札にもデッキにも無ければ働かない [rule:in-hand.must-be-in-hand]。
-    InHandEarthRite,
-    /// 手札にある間、名指しのカードが持ち主の場に出たとき（(card:10634120)）：そのカードの登場を数える。
-    /// 登場の段に手札の左から処理待ちに積む [rule:in-hand.named-enters] [rule:play.stage]。
-    /// `Target::This` が手札のカード。
-    InHandAllyCardEnters(CardId),
-    /// 持ち主のマナリア・スペルのプレイ時（(card:10833112)）。
-    /// `SpellPlayed` と同じで、そのタイプのスペルをプレイしたときだけ（`Tribes::NONE` はどのスペルでも）。
-    /// マナリアは公式データのタイプ11（`Tribes::from_id(11)`）。
-    SpellPlayedOfTribe(Tribes),
-    /// 場にある間の、持ち主のフォロワーが進化するとき（(card:10613110)）：そのフォロワーのどの進化でも（EP・SEP・効果。超進化も進化として数える）。
-    /// 進化そのものの能力と「これが進化したとき」の後、手札と信仰の能力の後に処理待ちに積む。
-    /// `AllyFollowerEnters` と違い、進化したフォロワー自身にも働く [rule:evolve.ally-evolved-any] [rule:evolve.ally-evolved-order]。
-    /// `Target::Entering` が進化したフォロワー。
-    AllyFollowerEvolved,
-    /// 場にある間、元のコストがn以上の持ち主のフォロワーの登場時（(card:10674110)）。
-    /// `AllyFollowerEnters` と同じで、出たフォロワーの元のコストで判定する（コスト変更は参照しない [rule:cond.original-cost-enters]）。
-    /// そのカード自身では働かない。
-    AllyFollowerEntersOriginalCostAtLeast(u8),
-    /// 手札にある間、元のコストがn以上の持ち主のフォロワーの登場時（(card:10673310)）：ほかの手札の能力と一緒に、手札の左から処理待ちに積む [rule:cond.original-cost-enters]。
-    /// `Target::This` が手札のカード。
-    InHandAllyFollowerEntersOriginalCostAtLeast(u8),
-    /// 相手の【…】持ちのフォロワーがリーダーへ攻撃するとき（(card:10474112)）。
-    /// そのキーワードを持つ相手のフォロワーがリーダーへ攻撃したとき、守る側のクレストで働く [rule:crest.attacked-by-keyword]。
-    /// `Target::Entering` が攻撃したフォロワー。参照するのはクレストの能力だけ。
-    EnemyFollowerAttacksLeaderWith(Keywords),
-    /// 持ち主のフォロワーが場から離れたとき（(card:10113130)）：そのフォロワーが場からいなくなる。
-    /// 破壊・消滅・ほかの領域への移動（変身は場を離れない） [rule:leave.definition] [rule:leave.ally-left-each]。
-    /// 手札でも、クレストと場のカードでも働く。
-    /// 破壊されたフォロワーのラストワードの後に処理待ちに積む [rule:lastword.destroyed-order]。
-    AllyFollowerLeft,
-    /// 手札にある間、相手プレイヤーのフォロワーが超進化するとき（(card:10302110)・(card:10303110)）。
-    /// そのフォロワーがSEPか効果で超進化したときに働く [rule:in-hand.enemy-super-evolve]。
-    /// 進化そのものの能力の後に処理待ちに積む。
-    /// `Target::This` が手札のカード。「超進化したとき」は【超進化時】ではないので、効果による進化でも働く。
-    InHandEnemySuperEvolved,
-    /// 相手のフォロワーの体力を場で下げたとき（(card:10314110)）：そのフォロワーの体力が、効果で場で下げられたとき（手札・デッキでは働かない）。
-    /// `Target::Entering` がそのフォロワー。相手のクレストと場のカードが見張る。
-    /// 「体力が-された」ときだけ働く（攻撃力だけが下がっても働かない） [rule:stat-down.life-only]。
-    EnemyFollowerLifeLowered,
-    /// これがダメージを受けて生き残ったとき（(card:10341110)、(card:10344110)、(card:10344120)）。
-    /// このユニットがダメージを受け、破壊の判定の後もまだいたとき。
-    /// 0ダメージも数え、交戦のダメージも数える。自分のターンに超進化していて受けないダメージも0ダメージとして数える。
-    /// これが解決する前に破壊する能力があれば何もしない [rule:damage.survived]。
-    /// 「自分のターンごとに1回」はこの型ではなく能力（`Effect::OncePerTurn`）が持つ [rule:crest.once-per-own-turn]。
-    SurvivedDamage,
-    /// 持ち主のフォロワーが、ダメージの後も場に残ったとき（(card:10344122)）：持ち主のどのフォロワーが残っても働く（0ダメージも数える [rule:damage.survived]）。
-    /// `Target::Entering` がそのフォロワー。
-    /// クレストと場のカードが見張る（「これが」の形は `SurvivedDamage`）。
-    AllyFollowerSurvivedDamage,
-    /// 自分の【…】持ちのフォロワーの破壊時（(card:10162110)）：持ち主のそのキーワードを持つフォロワーが壊れたとき（`Keywords::NONE` はどのフォロワーでも）。
-    /// クレストと場のカードが見張る。破壊されたフォロワー自身はもういない。
-    AllyFollowerDestroyedWithKeyword(Keywords),
-    /// 財宝カードのプレイ時か、手札のカードに財宝を【融合】したとき（(card:10323110)、(card:10324122)）。
-    /// 財宝のカードを1枚プレイしたか、手札のカードに財宝のカードを融合したとき。
-    /// 一度に何枚融合しても1回の行動に1回 [rule:play.loot-or-fused]。その時点にあったクレストと場のカードが見張る。
-    LootPlayedOrFused,
-    /// コストが変動しているフォロワーのプレイ時（(card:10332210)）：今のコストが元のコストと違うフォロワーを出したとき（元に戻ったコストは数えない [rule:play.loot-or-fused]）。
-    /// フォロワーを出した時点にあったクレストと場のカードが見張る。
-    AllyFollowerPlayedCostChanged,
-    /// 持ち主の別のフォロワーが超進化するとき（(card:10252110)）：その他のフォロワーがSEPか効果で超進化したとき（`InHandEnemySuperEvolved` と同じく「超進化したとき」）。
-    /// 進化そのものの能力と「これが進化したとき」の後に処理待ちに積む。
-    /// `AllyFollowerEvolved` と違い、超進化したフォロワー自身では働かない [rule:evolve.ally-other-super-evolved]。
-    /// `Target::Entering` が超進化したフォロワー。
-    OtherAllyFollowerSuperEvolved,
-    /// デッキで働く「自分のターン開始時」（(card:10404110)）。
-    /// クレストと場のカードの「自分のターン開始時」の能力の後に出す [rule:turn-start.order] [rule:turn-start.direct-summon]。
-    /// カウントダウンで失ったクレストの【ラストワード】と割れたアミュレットの【ラストワード】はその後。
-    /// 効果は `Effect::If(条件, Effect::DirectSummon)` の形。条件はデッキのカードの個体ではなく持ち主で読む。
-    DeckOwnTurnStart,
-    /// デッキで働く「自分のターン終了時」（(card:10904110)）：自分のターン終了時の場の能力の後に解決する（《カードQ&A:10903210》）。
-    /// 効果の形は `DeckOwnTurnStart` と同じ。
-    DeckOwnTurnEnd,
-    /// 【直接召喚】で場に出た直後に働く能力（(card:10404110)）。
-    /// ターン開始時に先に積まれるクレストの【ラストワード】・場のカードの開始時の能力・割れたアミュレットの【ラストワード】の後に解決する [rule:turn-start.direct-summon]。
+    /// 出来事を見張る誘発条件。
+    On(Watch),
+}
+
+/// 出来事に反応するための誘発条件。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Watch {
+    pub event: Event,
+    pub actor: Actor,
+    pub zone: Zone,
+    pub filter: SubjectFilter,
+    /// 誘発時に判定する条件。偽なら能力を積まない。解決時に判定する条件は `Cond`。
+    pub at_trigger: AtTrigger,
+}
+
+impl Watch {
+    /// 場で `event` を見張る条件。絞り込みと誘発時の条件は指定しない。
+    /// 本人がいる出来事は `Actor::This`、いない出来事は `Actor::Nobody`。
+    #[must_use]
+    pub const fn on(event: Event) -> Self {
+        Self {
+            event,
+            actor: if event.has_actor() {
+                Actor::This
+            } else {
+                Actor::Nobody
+            },
+            zone: Zone::FIELD,
+            filter: SubjectFilter::ANY,
+            at_trigger: AtTrigger::None,
+        }
+    }
+
+    #[must_use]
+    pub const fn by(mut self, actor: Actor) -> Self {
+        self.actor = actor;
+        self
+    }
+
+    #[must_use]
+    pub const fn at(mut self, zone: Zone) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    #[must_use]
+    pub const fn kind(mut self, kind: CardKind) -> Self {
+        self.filter.kind = SubjectKind::Card(kind);
+        self
+    }
+
+    #[must_use]
+    pub const fn kinds(mut self, kind: SubjectKind) -> Self {
+        self.filter.kind = kind;
+        self
+    }
+
+    #[must_use]
+    pub const fn tribe(mut self, tribe: Tribes) -> Self {
+        self.filter.tribe = tribe;
+        self
+    }
+
+    #[must_use]
+    pub const fn keyword(mut self, keyword: Keywords) -> Self {
+        self.filter.keyword = keyword;
+        self
+    }
+
+    #[must_use]
+    pub const fn card(mut self, card: CardId) -> Self {
+        self.filter.card = Some(card);
+        self
+    }
+
+    #[must_use]
+    pub const fn min_original_cost(mut self, cost: u8) -> Self {
+        self.filter.min_original_cost = Some(cost);
+        self
+    }
+
+    #[must_use]
+    pub const fn cost_changed(mut self) -> Self {
+        self.filter.cost_changed = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn enhanced(mut self) -> Self {
+        self.filter.enhanced = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn loot(mut self) -> Self {
+        self.filter.loot = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn amulet_material(mut self) -> Self {
+        self.filter.amulet_material = true;
+        self
+    }
+
+    #[must_use]
+    pub const fn at_trigger(mut self, at: AtTrigger) -> Self {
+        self.at_trigger = at;
+        self
+    }
+}
+
+impl Event {
+    /// 照合に本人の個体IDを使う出来事か。
+    pub const fn has_actor(self) -> bool {
+        !matches!(
+            self,
+            Event::Fused
+                | Event::Left
+                | Event::LeaderHealed
+                | Event::EarthRite
+                | Event::Engaged
+                | Event::TurnStart(_)
+                | Event::TurnEnd(_)
+        )
+    }
+}
+
+/// 出来事の種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Event {
+    /// 場に出た。
+    Entered,
+    /// 直接召喚で場に出た。
     DirectSummoned,
-    /// 働かない常時の能力。【信仰】が持つと、【モード】の選択数が1増える（(card:10354110)）。
-    /// 与えるたびに重なる（《カードQ&A:10354110》）。
-    ModeCountPlusOne,
-    /// 持ち主のカードのプレイ時に、場にそれと同じ元のコストの別のカードがあった（(card:10503210)）：その時点にあったクレストと場のカード。
-    /// プレイしたカードの能力が働く前の場を参照し、この能力を持つカード自身も数える [rule:play.other-same-cost-on-board]。
-    /// 「プレイしたとき」の段に積む [rule:play.stage]。
-    AllyCardPlayedSameCostOnBoard,
-    /// このクレストを持ったとき（(card:10304112)）。
+    /// プレイした。
+    Played,
+    /// プレイしたか融合した。
+    PlayedOrFused,
+    /// 融合した。
+    Fused,
+    /// 進化した。
+    Evolved {
+        kind: EvolutionKind,
+        method: EvolutionMethod,
+    },
+    /// 攻撃した。
+    Attacked { target: AttackTargetKind },
+    /// 交戦した。
+    Clashed,
+    /// 破壊された。
+    Destroyed,
+    /// 場を離れた。
+    Left,
+    /// 消滅した。
+    Banished,
+    /// ダメージを受けて生き残った。
+    SurvivedDamage,
+    /// 体力を下げられた。
+    LifeLowered,
+    /// 攻撃力か体力が上がった。
+    StatRaised,
+    /// リーダーが回復した。
+    LeaderHealed,
+    /// 引いた。
+    Drawn,
+    /// 捨てられた。
+    Discarded,
+    /// スペルブーストした。
+    Spellboosted,
+    /// 土の秘術。
+    EarthRite,
+    /// アクトした。
+    Engaged,
+    /// クレストを持った。
     CrestGained,
-    /// 場にある間の「これが場で消滅したとき」：消滅で場から取り除かれたとき。
-    /// 破壊では働かず、印の合算で消滅したときにも働く [rule:leave.banished-trigger]。
-    /// 処理待ちに積むので、消滅を起こした能力の後に解決する [rule:resolve.queue-order]。
-    BanishedFromField,
-    /// 場にある間の、場の自分のカードが消滅したときの誘発：持ち主のフォロワーかアミュレットが場で消滅したとき。
-    /// 対象は(card:11052110)・(card:11053110)・(card:11054110)。
-    /// 証拠の合算で消えたアミュレットも数え [rule:leave.banished-watchers]、消えたカード1枚につき1回、場の古い順に処理待ちに積む。
-    /// 見張るカード自身が消滅したときには、もう場にいないので働かない。
-    /// `Target::This` は見張るカードのままで、消えたカードのカードIDと進化は `Ctx::gone` の小さな姿が持つ。
-    /// この能力が `Cond::ThisEvolved`・`Cond::ThisSuperEvolved`・`Effect::SummonDeadCard` を使うと、見張るカードではなく消えたカードの姿を読む。
-    AllyCardBanishedFromField,
-    /// 場にある間の、相手のフォロワーが場から消滅したときの誘発（(card:11064120)）：相手のフォロワーが場から消滅したとき [rule:leave.banished-watchers]。
-    /// 消えたフォロワーはもう場にいないので、そのカードと進化は `Ctx::gone` の小さな姿が持ち、コピーのための全体の姿は `Effect::CopyBanishedToBoard` が読む。
-    /// この能力が `Cond::ThisEvolved`・`Cond::ThisSuperEvolved`・`Effect::SummonDeadCard` を使うと、見張るカードではなく消えたフォロワーの姿を読む。
-    EnemyFollowerBanishedFromField,
+    /// ターン開始。
+    TurnStart(TurnSide),
+    /// ターン終了。
+    TurnEnd(TurnSide),
+}
+
+/// 進化の種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EvolutionKind {
+    Evolved,
+    SuperEvolved,
+    Either,
+}
+
+/// 進化の方法。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EvolutionMethod {
+    /// EP・SEPを使った進化。
+    Points,
+    /// 効果による進化。
+    Effect,
+    Either,
+}
+
+/// 攻撃の相手。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AttackTargetKind {
+    Follower,
+    Leader,
+    Either,
+}
+
+/// 能力を持つ個体の持ち主から見たターンの側。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TurnSide {
+    Own,
+    Opponent,
+    Either,
+}
+
+/// 出来事の本人と、能力を持つ個体との関係。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Actor {
+    /// これ自身。
+    This,
+    /// 同じ持ち主。これ自身も含む。
+    Ally,
+    /// 同じ持ち主で、これ自身ではない。
+    OtherAlly,
+    /// 相手プレイヤーのもの。
+    Enemy,
+    /// 持ち主を問わない。
+    Either,
+    /// 本人がいない。
+    Nobody,
+}
+
+/// 能力の働く所を表すビット集合。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Zone(u8);
+
+impl Zone {
+    /// 場とクレスト。
+    pub const FIELD: Self = Self(1);
+    /// 手札。
+    pub const HAND: Self = Self(2);
+    /// デッキ。
+    pub const DECK: Self = Self(4);
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// `self` が `zone` を含む。
+    pub const fn contains(self, zone: Self) -> bool {
+        self.0 & zone.0 == zone.0
+    }
+}
+
+/// 絞り込む対象の種類。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SubjectKind {
+    #[default]
+    Any,
+    Card(CardKind),
+    /// フォロワーかアミュレット。
+    FollowerOrAmulet,
+}
+
+/// 出来事の本人や融合素材の絞り込み。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SubjectFilter {
+    pub kind: SubjectKind,
+    pub tribe: Tribes,
+    pub keyword: Keywords,
+    pub card: Option<CardId>,
+    pub min_original_cost: Option<u8>,
+    pub cost_changed: bool,
+    pub enhanced: bool,
+    pub loot: bool,
+    pub amulet_material: bool,
+}
+
+impl SubjectFilter {
+    pub const ANY: Self = Self {
+        kind: SubjectKind::Any,
+        tribe: Tribes::NONE,
+        keyword: Keywords::NONE,
+        card: None,
+        min_original_cost: None,
+        cost_changed: false,
+        enhanced: false,
+        loot: false,
+        amulet_material: false,
+    };
+}
+
+/// 誘発した時点で判定する条件。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AtTrigger {
+    #[default]
+    None,
+    /// 場に同じ元のコストの別のカードがあった。
+    AllyCardPlayedSameCostOnBoard,
+}
+
+/// 誘発条件との照合に使う出来事の情報。
+#[derive(Clone, Copy)]
+pub(crate) struct WatchEvent {
+    pub(crate) event: Event,
+    pub(crate) seat: Seat,
+    /// 出来事の本人。`Event::has_actor` が真なら `Some`、偽なら `None`。
+    actor: Option<InstanceId>,
+    pub(crate) subject: Option<InstanceId>,
+    pub(crate) card: Option<CardId>,
+    pub(crate) kind: Option<CardKind>,
+    pub(crate) tribes: Tribes,
+    pub(crate) keywords: Keywords,
+    pub(crate) cost_changed: bool,
+    pub(crate) enhanced: bool,
+    pub(crate) loot: bool,
+    pub(crate) same_cost_on_board: bool,
+    pub(crate) amulet_material: bool,
+    pub(crate) turn: Option<Seat>,
+}
+
+impl WatchEvent {
+    const fn base(event: Event, seat: Seat) -> Self {
+        Self {
+            event,
+            seat,
+            actor: None,
+            subject: None,
+            card: None,
+            kind: None,
+            tribes: Tribes::NONE,
+            keywords: Keywords::NONE,
+            cost_changed: false,
+            enhanced: false,
+            loot: false,
+            same_cost_on_board: false,
+            amulet_material: false,
+            turn: None,
+        }
+    }
+
+    /// 本人の個体IDを持つ出来事を作る。
+    pub(crate) fn with_actor(event: Event, seat: Seat, actor: InstanceId) -> Self {
+        debug_assert!(event.has_actor(), "{event:?} is not an event with an actor");
+        let mut base = Self::base(event, seat);
+        base.actor = Some(actor);
+        #[cfg(test)]
+        test_log::record(base);
+        base
+    }
+
+    /// 本人の個体IDを持たない出来事を作る。
+    pub(crate) fn without_actor(event: Event, seat: Seat) -> Self {
+        debug_assert!(!event.has_actor(), "{event:?} is an event with an actor");
+        let base = Self::base(event, seat);
+        #[cfg(test)]
+        test_log::record(base);
+        base
+    }
+
+    /// テストで観測した出来事の本人。
+    #[cfg(test)]
+    pub(crate) fn actor(&self) -> Option<InstanceId> {
+        self.actor
+    }
+}
+
+/// テスト中に作られた `WatchEvent` の集計。
+#[cfg(test)]
+pub(crate) mod test_log {
+    use super::{Event, WatchEvent};
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    /// 観測した出来事の種類（`Event` の列挙子ごとに1ビット）。
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    /// `actor` の有無が `Event::has_actor` と食い違った数。
+    static MISMATCHES: AtomicUsize = AtomicUsize::new(0);
+
+    fn index(event: Event) -> u32 {
+        match event {
+            Event::Entered => 0,
+            Event::DirectSummoned => 1,
+            Event::Played => 2,
+            Event::PlayedOrFused => 3,
+            Event::Fused => 4,
+            Event::Evolved { .. } => 5,
+            Event::Attacked { .. } => 6,
+            Event::Clashed => 7,
+            Event::Destroyed => 8,
+            Event::Left => 9,
+            Event::Banished => 10,
+            Event::SurvivedDamage => 11,
+            Event::LifeLowered => 12,
+            Event::StatRaised => 13,
+            Event::LeaderHealed => 14,
+            Event::Drawn => 15,
+            Event::Discarded => 16,
+            Event::Spellboosted => 17,
+            Event::EarthRite => 18,
+            Event::Engaged => 19,
+            Event::CrestGained => 20,
+            Event::TurnStart(_) => 21,
+            Event::TurnEnd(_) => 22,
+        }
+    }
+
+    pub(crate) fn record(event: WatchEvent) {
+        if event.actor().is_some() != event.event.has_actor() {
+            MISMATCHES.fetch_add(1, Ordering::SeqCst);
+        }
+        SEEN.fetch_or(1 << index(event.event), Ordering::SeqCst);
+    }
+
+    pub(crate) struct Seen {
+        bits: u32,
+        mismatches: usize,
+    }
+
+    impl Seen {
+        pub(crate) fn has(&self, event: Event) -> bool {
+            self.bits & (1 << index(event)) != 0
+        }
+
+        pub(crate) fn mismatches(&self) -> usize {
+            self.mismatches
+        }
+    }
+
+    /// 集計を取り出して0に戻す。
+    pub(crate) fn take() -> Seen {
+        Seen {
+            bits: SEEN.swap(0, Ordering::SeqCst),
+            mismatches: MISMATCHES.swap(0, Ordering::SeqCst),
+        }
+    }
+}
+
+pub(crate) struct WatchMatch {
+    pub(crate) subject: Option<InstanceId>,
+}
+
+impl From<Watch> for Trigger {
+    fn from(watch: Watch) -> Self {
+        Trigger::On(watch)
+    }
 }
 
 impl Trigger {
-    /// 他のカードに与えるテキストのトリガー（`Effect::GrantText`）。
-    /// このトリガーの能力はカード自身からは働かず、与えられたカードの能力としてだけ働く。
-    pub const fn is_granted_text(self) -> bool {
-        matches!(
-            self,
-            Trigger::Granted
-                | Trigger::GrantedOwnTurnEnd
-                | Trigger::GrantedOpponentTurnEnd
-                | Trigger::GrantedTurnEnd
-        )
+    /// 【ラストワード】：破壊されたとき。
+    pub const fn last_words() -> Self {
+        Self::On(Watch::on(Event::Destroyed))
+    }
+
+    /// 【攻撃時】：これが攻撃したとき。
+    pub const fn strike() -> Self {
+        Self::On(Watch::on(Event::Attacked {
+            target: AttackTargetKind::Either,
+        }))
+    }
+
+    /// 【交戦時】：これが交戦したとき。
+    pub const fn clash() -> Self {
+        Self::On(Watch::on(Event::Clashed))
+    }
+
+    /// 【スペルブースト時】：このカードがスペルブーストしたとき。
+    pub const fn spellboosted() -> Self {
+        Self::On(Watch::on(Event::Spellboosted).at(Zone::HAND.union(Zone::DECK)))
+    }
+
+    /// 出来事を見張る条件なら、その部品の組を返す。
+    pub const fn watch(self) -> Option<Watch> {
+        match self {
+            Trigger::On(watch) => Some(watch),
+            _ => None,
+        }
+    }
+
+    /// 【ラストワード】の組（破壊された×これ自身×場）か。
+    pub fn is_last_words(self) -> bool {
+        let Trigger::On(watch) = self else {
+            return false;
+        };
+        watch.event == Event::Destroyed
+            && watch.actor == Actor::This
+            && watch.zone == Zone::FIELD
+            && watch.filter == SubjectFilter::ANY
+            && watch.at_trigger == AtTrigger::None
+    }
+
+    /// 【スペルブースト時】（このカードがスペルブーストした）の能力か。
+    /// 領域などの絞り込みはこの判定に含めない。
+    pub fn is_spellboosted(self) -> bool {
+        let Trigger::On(watch) = self else {
+            return false;
+        };
+        watch.event == Event::Spellboosted && watch.actor == Actor::This
     }
 
     /// 「手札で働く」：カードが手札にある間だけ働く（`Target::This` が手札のカード）。
     pub fn works_in_hand(self) -> bool {
-        matches!(
-            self,
-            Trigger::InHandAllySuperEvolved
-                | Trigger::InHandAllyEvolved
-                | Trigger::InHandOwnTurnEnd
-                | Trigger::InHandCardPlayed
-                | Trigger::InHandAllyAmuletEngaged(_)
-                | Trigger::InHandEarthRite
-                | Trigger::InHandAllyCardEnters(_)
-                | Trigger::InHandAllyFollowerEntersOriginalCostAtLeast(_)
-                | Trigger::InHandEnemySuperEvolved
-        )
+        matches!(self, Trigger::On(w) if w.zone == Zone::HAND && w.actor != Actor::This)
+    }
+
+    /// 誘発条件が出来事に適合すれば、能力に渡す対象を返す。
+    pub(crate) fn fires(
+        &self,
+        db: &CardDb,
+        source: InstanceId,
+        controller: Seat,
+        home: AbilityHome,
+        actual_zone: Zone,
+        event: &WatchEvent,
+    ) -> Option<WatchMatch> {
+        let Trigger::On(watch) = self else {
+            return None;
+        };
+        watch.fires(db, source, controller, home, actual_zone, event)
+    }
+}
+
+impl Watch {
+    pub(crate) fn fires(
+        &self,
+        db: &CardDb,
+        source: InstanceId,
+        controller: Seat,
+        home: AbilityHome,
+        actual_zone: Zone,
+        event: &WatchEvent,
+    ) -> Option<WatchMatch> {
+        if home != AbilityHome::Faith && !self.zone.contains(actual_zone) {
+            return None;
+        }
+        if !event_matches(self.event, event, controller) {
+            return None;
+        }
+        if !actor_matches(self.actor, event, source, controller) {
+            return None;
+        }
+        if !filter_matches(self.filter, db, event) {
+            return None;
+        }
+        if !at_trigger_matches(self.at_trigger, event) {
+            return None;
+        }
+        Some(WatchMatch {
+            subject: event.subject,
+        })
+    }
+}
+
+fn event_matches(pattern: Event, event: &WatchEvent, controller: Seat) -> bool {
+    match (pattern, event.event) {
+        (Event::PlayedOrFused, Event::Played | Event::Fused) => true,
+        (
+            Event::Evolved { kind, method },
+            Event::Evolved {
+                kind: actual_kind,
+                method: actual_method,
+            },
+        ) => {
+            (kind == EvolutionKind::Either || kind == actual_kind)
+                && (method == EvolutionMethod::Either || method == actual_method)
+        }
+        (Event::Attacked { target }, Event::Attacked { target: actual }) => {
+            target == AttackTargetKind::Either || target == actual
+        }
+        (Event::TurnStart(side), Event::TurnStart(_))
+        | (Event::TurnEnd(side), Event::TurnEnd(_)) => {
+            let actual = match event.turn {
+                Some(seat) if seat == controller => TurnSide::Own,
+                _ => TurnSide::Opponent,
+            };
+            side == TurnSide::Either || side == actual
+        }
+        (a, b) => a == b,
+    }
+}
+
+fn actor_matches(actor: Actor, event: &WatchEvent, source: InstanceId, controller: Seat) -> bool {
+    match actor {
+        Actor::This => event.actor == Some(source),
+        Actor::Ally => event.seat == controller,
+        Actor::OtherAlly => event.seat == controller && event.actor.is_some_and(|id| id != source),
+        Actor::Enemy => event.seat != controller,
+        Actor::Either => true,
+        Actor::Nobody => event.actor.is_none(),
+    }
+}
+
+fn filter_matches(filter: SubjectFilter, db: &CardDb, event: &WatchEvent) -> bool {
+    let kind_ok = match filter.kind {
+        SubjectKind::Any => true,
+        SubjectKind::Card(kind) => event.kind == Some(kind),
+        SubjectKind::FollowerOrAmulet => {
+            matches!(event.kind, Some(CardKind::Follower | CardKind::Amulet))
+        }
+    };
+    if !kind_ok {
+        return false;
+    }
+    if !event.tribes.matches(filter.tribe) {
+        return false;
+    }
+    if !event.keywords.contains(filter.keyword) {
+        return false;
+    }
+    if let Some(named) = filter.card {
+        let Some(card) = event.card else {
+            return false;
+        };
+        if db.get(named).name != db.get(card).name {
+            return false;
+        }
+    }
+    if let Some(min) = filter.min_original_cost {
+        let Some(card) = event.card else {
+            return false;
+        };
+        if db.get(card).cost < min {
+            return false;
+        }
+    }
+    if filter.cost_changed && !event.cost_changed {
+        return false;
+    }
+    if filter.enhanced && !event.enhanced {
+        return false;
+    }
+    if filter.loot && !event.loot {
+        return false;
+    }
+    if filter.amulet_material && !event.amulet_material {
+        return false;
+    }
+    true
+}
+
+fn at_trigger_matches(at: AtTrigger, event: &WatchEvent) -> bool {
+    match at {
+        AtTrigger::None => true,
+        AtTrigger::AllyCardPlayedSameCostOnBoard => event.same_cost_on_board,
     }
 }
 
@@ -801,11 +1213,13 @@ pub enum Target {
     OtherFollowers,
     /// 「場のアミュレットすべて」（両方の側）。
     AllAmulets,
-    /// `Trigger::AllyFollowerEnters` を働かせた、場に出たフォロワー（「それ」）。
+    /// 場に出たときの見張りを働かせたフォロワー（「それ」）。
     Entering,
     /// 今の段のまとまりが加えた・引いた手札のカード（「…を引く。それのコストを…」の「それ」）。
     /// まとまりの終わり方は `Summoned` と同じ [rule:referent.same-sentence]。`Value::AddedCost` は能力全体を合計する。
     Added,
+    /// 効果の元のカードに紐づく信仰 [rule:faith.linked]。`Game::faith_of` で引く。
+    LinkedFaith,
     /// 同じ発動（能力の働かせ方）の、この能力より前の能力が加えた・引いた手札のカード。発動をまたがない。
     /// (card:10514110) の【超進化時】の「それ」が、同じ超進化の【進化時】で加えたコピーを指す [rule:referent.evolve-and-super]。
     /// 同じ能力の中の「それ」は `Added`。
@@ -918,6 +1332,317 @@ pub enum OptionReveal {
     Owner,
 }
 
+/// 付与の期限。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Until {
+    /// 永続。
+    Permanent,
+    /// このターンの終了まで。
+    EndOfTurn,
+    /// 相手のターン終了まで。付与したプレイヤーと付与時の手番から期限を決める [rule:grant.until-opponent-turn-end]。
+    OpponentTurnEnd,
+}
+
+impl Until {
+    /// 期限が切れるターンの通し番号。永続なら `None`。
+    /// `active_is_owner` は付与したプレイヤーの手番なら真。
+    pub const fn expires_at(self, turn: u32, active_is_owner: bool) -> Option<u32> {
+        match self {
+            Until::Permanent => None,
+            Until::EndOfTurn => Some(turn),
+            Until::OpponentTurnEnd => Some(if active_is_owner { turn + 1 } else { turn }),
+        }
+    }
+}
+
+/// 印刷または付与で持つ常時の書き換え。結果の重ね方は `Rewrite::stacking` が表す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rewrite {
+    /// 1ターンにn回攻撃できる（2か3）。
+    AttacksPerTurn(u8),
+    /// フォロワーもリーダーも攻撃できない。
+    CannotAttack,
+    /// 【守護】を無視して攻撃できる。
+    IgnoreWard,
+    /// 能力によって破壊できない。
+    IndestructibleByAbilities,
+    /// 受ける `at_least` 以上のダメージを `to` にする。
+    DamageCap { at_least: u8, to: u8 },
+    /// 受けるダメージを+nする（重なる） [rule:damage.taken-plus-one-stacks]。
+    DamageTakenPlus(u8),
+    /// 相手は能力でこれしか選べない。
+    ChoiceLock,
+    /// 場を離れるとき、行き先を消滅に置き換える [rule:leave.ghost] [rule:leave.ghost-bounce]。
+    BanishOnLeave,
+    /// プレイの合法手から除く。融合の可否には影響しない。
+    Unplayable,
+    /// クレストの持ち主側のフォロワーは【ファンファーレ】と【エンハンス】が働かない [rule:play.fanfare-enhance-suppressed]。
+    SuppressFollowerFanfare,
+    /// 【モード】の選択数がn増える 《カードQ&A:10354110》。
+    ModeCountPlus(u8),
+}
+
+/// `Keywords` の場の印では表せない書き換え。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NotAFieldMark;
+
+/// 同種の書き換えが重なったときの結果の合わせ方。期限や保持方法は決めない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Stacking {
+    /// いくつ重なっても単独の場合と結果は同じ。
+    Once,
+    /// 値を足す。
+    Add,
+    /// 最大値を使う。
+    Max,
+}
+
+impl Rewrite {
+    /// ユニットが持つ場の印に変換する。
+    /// 場の印にしない書き換えは `Ok(None)`、印で表せない値は `Err(NotAFieldMark)`。
+    pub const fn field_keyword(self) -> Result<Option<Keywords>, NotAFieldMark> {
+        Ok(Some(match self {
+            Rewrite::AttacksPerTurn(2) => Keywords::DOUBLE_ATTACK,
+            Rewrite::AttacksPerTurn(3) => Keywords::TRIPLE_ATTACK,
+            Rewrite::AttacksPerTurn(_) => return Err(NotAFieldMark),
+            Rewrite::CannotAttack => Keywords::CANNOT_ATTACK,
+            Rewrite::IgnoreWard => Keywords::IGNORE_WARD,
+            Rewrite::IndestructibleByAbilities => Keywords::INDESTRUCTIBLE,
+            Rewrite::DamageCap { at_least: 4, to: 3 } => Keywords::DAMAGE_CAP_3,
+            Rewrite::DamageCap { .. } | Rewrite::DamageTakenPlus(_) => {
+                return Err(NotAFieldMark);
+            }
+            Rewrite::ChoiceLock => Keywords::CHOICE_LOCK,
+            Rewrite::BanishOnLeave => Keywords::BANISH_ON_LEAVE,
+            Rewrite::Unplayable | Rewrite::SuppressFollowerFanfare | Rewrite::ModeCountPlus(_) => {
+                return Ok(None);
+            }
+        }))
+    }
+
+    /// 同種の書き換えが重なったときの結果の合わせ方を返す。
+    pub const fn stacking(self) -> Stacking {
+        match self {
+            Rewrite::DamageTakenPlus(_) | Rewrite::ModeCountPlus(_) => Stacking::Add,
+            Rewrite::AttacksPerTurn(_) => Stacking::Max,
+            Rewrite::CannotAttack
+            | Rewrite::IgnoreWard
+            | Rewrite::IndestructibleByAbilities
+            | Rewrite::DamageCap { .. }
+            | Rewrite::ChoiceLock
+            | Rewrite::BanishOnLeave
+            | Rewrite::Unplayable
+            | Rewrite::SuppressFollowerFanfare => Stacking::Once,
+        }
+    }
+}
+
+/// 付与するキーワード・書き換えとその期限。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Gift {
+    pub keywords: Keywords,
+    /// 文面の順に並べた書き換え。
+    pub rewrites: Vec<Rewrite>,
+    pub until: Until,
+}
+
+impl From<Keywords> for Gift {
+    fn from(keywords: Keywords) -> Self {
+        Self {
+            keywords,
+            rewrites: Vec::new(),
+            until: Until::Permanent,
+        }
+    }
+}
+
+impl From<Rewrite> for Gift {
+    fn from(rewrite: Rewrite) -> Self {
+        Self {
+            keywords: Keywords::NONE,
+            rewrites: vec![rewrite],
+            until: Until::Permanent,
+        }
+    }
+}
+
+/// `.and` で付与に足すキーワードか書き換え。追加する項目は期限を持たず、`Gift` の期限が付与全体にかかる。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GiftItem {
+    keywords: Keywords,
+    rewrites: Vec<Rewrite>,
+}
+
+impl From<Keywords> for GiftItem {
+    fn from(keywords: Keywords) -> Self {
+        Self {
+            keywords,
+            rewrites: Vec::new(),
+        }
+    }
+}
+
+impl From<Rewrite> for GiftItem {
+    fn from(rewrite: Rewrite) -> Self {
+        Self {
+            keywords: Keywords::NONE,
+            rewrites: vec![rewrite],
+        }
+    }
+}
+
+impl Gift {
+    /// 付与の期限を変える。
+    #[must_use]
+    pub fn until(self, until: Until) -> Self {
+        Self { until, ..self }
+    }
+
+    /// 期限は左辺のまま。キーワードは和を取り、書き換えは右辺の分を末尾に加える。
+    #[must_use]
+    pub fn and(self, what: impl Into<GiftItem>) -> Self {
+        let item = what.into();
+        let mut rewrites = self.rewrites;
+        rewrites.extend(item.rewrites);
+        Self {
+            keywords: self.keywords.union(item.keywords),
+            rewrites,
+            until: self.until,
+        }
+    }
+}
+
+// `Keywords` から付与用の `Gift` を作るメソッド。
+impl Keywords {
+    /// 付与の期限を付ける。
+    #[must_use]
+    pub fn until(self, until: Until) -> Gift {
+        Gift::from(self).until(until)
+    }
+
+    /// このキーワードに別のキーワードか書き換えを加えて `Gift` を作る。
+    #[must_use]
+    pub fn and(self, what: impl Into<GiftItem>) -> Gift {
+        Gift::from(self).and(what)
+    }
+}
+
+impl Rewrite {
+    /// 付与の期限を付ける。
+    #[must_use]
+    pub fn until(self, until: Until) -> Gift {
+        Gift::from(self).until(until)
+    }
+
+    /// この書き換えにキーワードか別の書き換えを加えて `Gift` を作る。
+    #[must_use]
+    pub fn and(self, what: impl Into<GiftItem>) -> Gift {
+        Gift::from(self).and(what)
+    }
+}
+
+/// 付与の対象の区分。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GrantReceiver {
+    /// 場のフォロワー・アミュレット。
+    Field,
+    /// 場のアミュレットだけ。
+    FieldAmulets,
+    /// 手札・デッキのカード。
+    Reserve,
+    /// リーダー。
+    Leader,
+    /// フォロワーとリーダーの両方。付与の写し先は未定義。
+    Mixed,
+    /// 効果の元のカードに紐づく信仰。
+    Faith,
+}
+
+/// 付与を盤面の状態に反映するための形。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GrantShape {
+    /// 場のユニットのキーワードの印。
+    FieldKeywords(Keywords),
+    /// 手札・デッキのカードのキーワードの印。
+    ReserveKeywords(Keywords),
+    /// リーダーの【バリア】 [rule:damage.leader-barrier]。
+    LeaderBarrier,
+    /// リーダーが受ける1以上のダメージを期限つきで無効にする [rule:damage.leader-zero-shield]。
+    LeaderShield,
+    /// リーダーが受けるダメージに足す値。
+    LeaderDamageTakenPlus(u8),
+    /// 信仰に付与する永続の書き換え。
+    FaithRewrites,
+}
+
+impl Target {
+    /// 付与の対象の区分。`Chosen` や `Remembered` などは場の対象に分類する。
+    pub fn grant_receiver(&self) -> GrantReceiver {
+        match self {
+            Target::OwnLeader
+            | Target::EnemyLeader
+            | Target::AllLeaders
+            | Target::MaxLifeLeaders
+            | Target::MinLifeLeaders => GrantReceiver::Leader,
+            Target::EnemyFollowersAndLeader
+            | Target::EnemyFollowersAndAllLeaders
+            | Target::AllyFollowersAndLeader => GrantReceiver::Mixed,
+            Target::AllAmulets | Target::AllyAmulets | Target::AllyAmuletsOfTribe(_) => {
+                GrantReceiver::FieldAmulets
+            }
+            Target::Added
+            | Target::AddedThisActivation
+            | Target::AllyHandCards
+            | Target::AllyHandCardsMatching(_)
+            | Target::AllyHandCardsOfClass(_)
+            | Target::AllyHandFollowers
+            | Target::AllyHandFollowersOfTribe(_)
+            | Target::AllyHandSpellsOfTribe(_)
+            | Target::EnemyHandCards
+            | Target::EnemyHandFollowers
+            | Target::RandomAllyHandCardsMatching(..) => GrantReceiver::Reserve,
+            Target::LinkedFaith => GrantReceiver::Faith,
+            Target::Chosen(_)
+            | Target::AllChosen
+            | Target::This
+            | Target::Summoned
+            | Target::EnemyFollowers
+            | Target::RandomEnemyFollowers(_)
+            | Target::RandomEnemyFollowersNotChosen(..)
+            | Target::RandomAllyFollowers(_)
+            | Target::RandomAllySuperEvolved(_)
+            | Target::AllyFollowers
+            | Target::OtherAllyFollowers
+            | Target::AllyUnevolvedFollowers
+            | Target::OtherAllyFollowersOfClass(_)
+            | Target::AllyFollowersOfTribe(_)
+            | Target::AllyNamed(_)
+            | Target::AllFollowers
+            | Target::AllFollowersNotOfTribe(_)
+            | Target::OtherFollowers
+            | Target::Entering
+            | Target::Engaged
+            | Target::MaxLifeFollowers
+            | Target::RandomEnemyMaxAtk(_)
+            | Target::RandomEnemyFollowersWith(..)
+            | Target::EnemyFollowersWithLife(_)
+            | Target::EnemyDamagedFollowers
+            | Target::EnemyFollowersLifeAtMost(_)
+            | Target::RandomAllyNamed(..)
+            | Target::RandomAllyWhere(..)
+            | Target::RandomOtherFollowers(_)
+            | Target::RandomAllyWithLastWords(_)
+            | Target::Remembered
+            | Target::OtherAllyCards
+            | Target::RandomEnemyFollowersExceptEngaged(_)
+            | Target::RandomEnemyFollowersAtkAtMost(..)
+            | Target::EnemySameNameAsChosen
+            | Target::LeftmostAllyFollowerOfClass(_)
+            | Target::LeftmostAllyFollowers(_) => GrantReceiver::Field,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Effect {
     Seq(Vec<Effect>),
@@ -943,7 +1668,12 @@ pub enum Effect {
     /// 手札のカードの攻撃力と体力を交換する（手札での増減を含めた今の値どうし）。
     /// 場のユニットには働かない（この文面は手札で働く能力だけが持つ）。
     SwapStats(Target),
-    Grant(Target, Keywords),
+    /// `Target` が指す対象に `Gift` のキーワードと書き換えを与える。
+    /// 公式のキーワードは `keywords`、常時の書き換えは `rewrites` に書く。
+    /// `Effect::grant_shape` が対象の区分に応じて保持用の表現に変換する。
+    /// 期限なしで付与した印は期限つきの管理から外す [rule:grant.until-end-keeps-own] [rule:grant.until-opponent-turn-end-own]。
+    /// 手札・デッキのカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
+    Grant(Target, Gift),
     Heal(Target, Value),
     /// 「〜を上限まで回復」。
     HealToFull(Target),
@@ -1021,11 +1751,6 @@ pub enum Effect {
     },
     /// 「ターン終了まで、+n/+0する」（場のユニットだけ）。
     BuffUntilEndOfTurn(Target, i32),
-    /// 「ターン終了まで、〜を持つ」（場のユニットだけ）。
-    GrantUntilEndOfTurn(Target, Keywords),
-    /// 「相手のターン終了まで、〜を持つ」（場のユニットだけ）。次の相手のターンの間だけ働く [rule:grant.until-opponent-turn-end]。
-    /// 切れる段階は [rule:grant.until-opponent-turn-end]。
-    GrantUntilOpponentTurnEnd(Target, Keywords),
     /// 「〜を失う」。
     Lose(Target, Keywords),
     /// 「それは能力すべてを失う」（場のユニット）：印刷された能力が働かなくなり、キーワードと付与された能力を失う。
@@ -1034,8 +1759,6 @@ pub enum Effect {
     /// 「それは…に変身する」（場のユニット）。ユニットは場を離れずに、場の同じ位置で新しいカードになる（ラストワードも「場に出たとき」も無い）。
     /// ダメージ、効果、このターンの攻撃は引き継がない [rule:transform.definition] [rule:transform.not-leave]。
     Transform(Target, CardId),
-    /// 相手のリーダーが受けるダメージを+nする（重なる） [rule:damage.taken-plus-one-stacks]。
-    RaiseEnemyLeaderDamageTaken(u8),
     /// これのカウントを±nする（カウントダウンの無いユニットは変わらない。0になれば破壊される）。
     /// これを-XカウントするためにXを `Value` にしている（(card:10362210)・(card:10363210) の【アクト】、X = クレストの数）。
     AddCountdown(Value),
@@ -1053,7 +1776,7 @@ pub enum Effect {
     /// 自分のデッキのカードのコストを全部半分にする（`Player::deck_cost_halvings`） [rule:cost.halve-deck]。
     HalveDeckCosts,
     /// 「それは「…」を持つ」：ユニット（か、それを場に持ち込む手札のカード。(card:10272310)）が、このカードのn番の能力を自分のテキストとして得る。
-    /// 場のテキストは自分のトリガーで働く：【ラストワード】のテキストは `Trigger::Granted`、ターン終了時のテキストは `Trigger::GrantedOwnTurnEnd`・`GrantedOpponentTurnEnd`・`GrantedTurnEnd`。
+    /// 場で働くテキストは固有の誘発条件を持つ。【ラストワード】は `Trigger::last_words()`、ターン終了時は `Event::TurnEnd` の見張り。
     /// このカード自身では働かず、その中の「自分」「これ」は受け取ったカードから読む [rule:text.works-as-holder]。
     GrantText(Target, u8),
     /// ラストワードを失う効果。
@@ -1089,8 +1812,6 @@ pub enum Effect {
     GrantFaith(u8),
     /// 自分のリーダーの最大体力をnにする（体力がそれより上ならそこまで下がる）。
     SetOwnLeaderMaxLife(i32),
-    /// 相手のターンが終わるまで、自分のリーダーは1以上のダメージを受けない [rule:damage.leader-zero-shield]。
-    ShieldOwnLeaderUntilOpponentTurnEnd,
     /// 自分の手札のカードの奥義ゲージを全部+n（`ReserveState::evolutions_seen`）。
     AddGaugeToHand(u8),
     /// このバトルで破壊された、タイプで絞った自分のフォロワーから、ランダムにn種類を選び、それぞれと同名のカードを1枚ずつ、公開せずに自分の手札へ加える。
@@ -1255,11 +1976,8 @@ pub enum Effect {
     /// 同名の組にカードIDか状態の違いがあれば、残す1枚をランダムに選ぶ。
     /// カードIDも状態も同じなら、乱数を使わず個体IDが最小のカードを残す。
     DedupeDeck,
-    /// 自分のリーダーが【バリア】を得る（(card:10362210)）：リーダーのバリアは1回のダメージを0にし、そのとき失う [rule:damage.leader-barrier]。
-    /// ほかに取り除くものが無いので、働くまでターンをまたいで残る。
-    GrantLeaderBarrier,
     /// 【直接召喚】：デッキのこのカードを場に出す。
-    /// `Trigger::DeckOwnTurnStart`・`DeckOwnTurnEnd` の能力だけが書く目印で、`Game::direct_summon` が読む。単独では解決しない。
+    /// デッキで働くターン開始・終了時の能力にだけ付ける目印。`Game::direct_summon` が参照し、効果としては解決しない。
     DirectSummon,
     /// 範囲からランダム1枚にnダメージ（`Trigger` の例は(card:10404110)）。
     /// (card:10524110) も使う。フォロワーとリーダーを同じ確率で選ぶ 《カードQ&A:10404110》。
@@ -1410,6 +2128,91 @@ impl Value {
 }
 
 impl Effect {
+    /// 対象の区分に応じて付与をキーワードの印かリーダー用の形に写す。未対応の組み合わせは `None`。
+    pub fn grant_shape(&self, receiver: GrantReceiver) -> Option<GrantShape> {
+        let Effect::Grant(
+            _,
+            Gift {
+                keywords,
+                rewrites,
+                until,
+            },
+        ) = self
+        else {
+            return None;
+        };
+        match receiver {
+            GrantReceiver::Field => {
+                let mut marks = *keywords;
+                for rewrite in rewrites {
+                    let keyword = rewrite.field_keyword().ok().flatten()?;
+                    marks = marks.union(keyword);
+                }
+                Some(GrantShape::FieldKeywords(marks))
+            }
+            GrantReceiver::FieldAmulets => {
+                if !rewrites.is_empty() {
+                    return None;
+                }
+                Some(GrantShape::FieldKeywords(*keywords))
+            }
+            GrantReceiver::Reserve => {
+                if *until != Until::Permanent {
+                    return None;
+                }
+                let mut marks = *keywords;
+                for rewrite in rewrites {
+                    let keyword = rewrite.field_keyword().ok().flatten()?;
+                    marks = marks.union(keyword);
+                }
+                Some(GrantShape::ReserveKeywords(marks))
+            }
+            GrantReceiver::Leader => {
+                if *keywords == Keywords::BARRIER
+                    && rewrites.is_empty()
+                    && *until == Until::Permanent
+                {
+                    return Some(GrantShape::LeaderBarrier);
+                }
+                if *keywords == Keywords::NONE
+                    && *until == Until::OpponentTurnEnd
+                    && !rewrites.is_empty()
+                    && rewrites
+                        .iter()
+                        .all(|rewrite| matches!(rewrite, Rewrite::DamageCap { at_least: 1, to: 0 }))
+                {
+                    return Some(GrantShape::LeaderShield);
+                }
+                // 受けるダメージの増加は同じ付与に含まれる分も飽和加算する [rule:damage.taken-plus-one-stacks]。
+                if *keywords == Keywords::NONE && *until == Until::Permanent && !rewrites.is_empty()
+                {
+                    let mut total = 0u8;
+                    for rewrite in rewrites {
+                        let Rewrite::DamageTakenPlus(n) = rewrite else {
+                            return None;
+                        };
+                        total = total.saturating_add(*n);
+                    }
+                    return Some(GrantShape::LeaderDamageTakenPlus(total));
+                }
+                None
+            }
+            GrantReceiver::Faith => {
+                if *until != Until::Permanent
+                    || *keywords != Keywords::NONE
+                    || rewrites.is_empty()
+                    || !rewrites
+                        .iter()
+                        .all(|rewrite| matches!(rewrite, Rewrite::ModeCountPlus(_)))
+                {
+                    return None;
+                }
+                Some(GrantShape::FaithRewrites)
+            }
+            GrantReceiver::Mixed => None,
+        }
+    }
+
     /// ターン終了時の能力が、ターン終了を押した時点で決めるもの：`Effect::If`・`Effect::IfElse`・`Value::If` の条件と、`Effect::PayFaith` で払えるか。
     /// 決まった順に返す。`Effect::Afterwards` の中のものと、前の段を読むものを除くすべて [rule:turn-end.settled]。
     pub(crate) fn settled(&self) -> Vec<Settled<'_>> {
@@ -1484,12 +2287,9 @@ impl Effect {
             | Effect::CopyEnemyDeck(..)
             | Effect::SummonFromDeck { .. }
             | Effect::BuffUntilEndOfTurn(..)
-            | Effect::GrantUntilEndOfTurn(..)
-            | Effect::GrantUntilOpponentTurnEnd(..)
             | Effect::Lose(..)
             | Effect::LoseAbilities(..)
             | Effect::Transform(..)
-            | Effect::RaiseEnemyLeaderDamageTaken(..)
             | Effect::AddCountdown(..)
             | Effect::AddCountdownTo(..)
             | Effect::SetCost(..)
@@ -1506,7 +2306,6 @@ impl Effect {
             | Effect::TransformInHand(..)
             | Effect::GrantFaith(..)
             | Effect::SetOwnLeaderMaxLife(..)
-            | Effect::ShieldOwnLeaderUntilOpponentTurnEnd
             | Effect::AddGaugeToHand(..)
             | Effect::AddDestroyedCopies { .. }
             | Effect::Remember(..)
@@ -1542,7 +2341,6 @@ impl Effect {
             | Effect::SetEnemyLeaderMaxLife(..)
             | Effect::ModifyDeckCosts { .. }
             | Effect::DedupeDeck
-            | Effect::GrantLeaderBarrier
             | Effect::DirectSummon
             | Effect::DamageRandom { .. }
             | Effect::RecoverSep(..)
@@ -1677,12 +2475,9 @@ impl Effect {
             | Effect::CopyEnemyDeck(_)
             | Effect::SummonFromDeck { .. }
             | Effect::BuffUntilEndOfTurn(..)
-            | Effect::GrantUntilEndOfTurn(..)
-            | Effect::GrantUntilOpponentTurnEnd(..)
             | Effect::Lose(..)
             | Effect::LoseAbilities(_)
             | Effect::Transform(..)
-            | Effect::RaiseEnemyLeaderDamageTaken(_)
             | Effect::AddCountdownTo(..)
             | Effect::SetCost(..)
             | Effect::ModifyCost(..)
@@ -1699,7 +2494,6 @@ impl Effect {
             | Effect::TransformInHand(_)
             | Effect::GrantFaith(_)
             | Effect::SetOwnLeaderMaxLife(_)
-            | Effect::ShieldOwnLeaderUntilOpponentTurnEnd
             | Effect::AddGaugeToHand(_)
             | Effect::AddDestroyedCopies { .. }
             | Effect::Remember(_)
@@ -1726,7 +2520,6 @@ impl Effect {
             | Effect::AddChosenCardToHand(_)
             | Effect::SetEnemyLeaderMaxLife(_)
             | Effect::DedupeDeck
-            | Effect::GrantLeaderBarrier
             | Effect::DirectSummon
             | Effect::DamageRandom { .. }
             | Effect::RecoverSep(_)
@@ -1755,7 +2548,7 @@ pub enum AbilityHome {
     /// 【信仰】の雛形。リーダーエリアの信仰からのみ働く（`Game::queue_stage`）。
     Faith,
     /// 他のカードに与えるテキストの雛形：`Effect::GrantText` で与えた先のカードの能力としてだけ働く（`Unit::granted_abilities`、`ReserveState::granted`）。
-    /// `Trigger::Granted…` の能力は `Ability::new` がこの場所にする。
+    /// `Ability::granted` が設定する。
     Granted,
 }
 
@@ -1772,20 +2565,20 @@ pub struct Ability {
 
 impl Ability {
     /// カード自身の能力を作る。
-    /// 他のカードに与えるテキストのトリガー（`Trigger::Granted…`）なら、与えた先のカードの能力としてだけ働く `Granted` にする。
-    pub fn new(trigger: Trigger, effect: Effect) -> Self {
-        let home = if trigger.is_granted_text() {
-            AbilityHome::Granted
-        } else {
-            AbilityHome::Card
-        };
-        Self::at(trigger, effect, home)
+    pub fn new(trigger: impl Into<Trigger>, effect: Effect) -> Self {
+        Self::at(trigger.into(), effect, AbilityHome::Card)
+    }
+
+    /// `Effect::GrantText` で他のカードに与えるテキストの雛形を作る。
+    /// 能力は受け取ったカードでのみ働く。
+    pub fn granted(trigger: impl Into<Trigger>, effect: Effect) -> Self {
+        Self::at(trigger.into(), effect, AbilityHome::Granted)
     }
 
     /// 「自分の信仰は「…」を持つ」：このカードが与える【信仰】の能力。
     /// カード自身からは働かず、リーダーエリアの信仰からだけ働く（`Effect::GrantFaith`）。
-    pub fn faith(trigger: Trigger, effect: Effect) -> Self {
-        Self::at(trigger, effect, AbilityHome::Faith)
+    pub fn faith(trigger: impl Into<Trigger>, effect: Effect) -> Self {
+        Self::at(trigger.into(), effect, AbilityHome::Faith)
     }
 
     pub fn at(trigger: Trigger, effect: Effect, home: AbilityHome) -> Self {

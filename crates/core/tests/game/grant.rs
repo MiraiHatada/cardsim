@@ -1,5 +1,251 @@
 //! 能力の付与と与えられたテキスト [rule:text.works-as-holder] ほか。
 
+mod timed_grants {
+    use crate::common::*;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Rewrite, Seat,
+        Trigger, TurnSide, Until, ViewEvent, Watch,
+    };
+
+    /// ターン終了まで自分のフォロワーすべてに【突進】と攻撃制限を付与する。
+    const TEMP_GRANT: u32 = 710;
+    /// 相手のターン終了まで相手のフォロワーすべてに攻撃制限を付与する。
+    const OPP_TURN_GRANT: u32 = 711;
+    /// 自分のリーダーの被ダメージを相手のターン終了まで無効にする [rule:damage.leader-zero-shield]。
+    const SHIELD_LEADER: u32 = 712;
+    /// 自分のターン終了時に両方のリーダーに1ダメージずつ与えるフォロワー。
+    const END_PING: u32 = 713;
+    /// 自分のフォロワーすべてに【突進】と攻撃制限を付与し、続けて【守護】を付与する。いずれも期限なし。
+    const PERMANENT_GRANT: u32 = 714;
+
+    fn timed_db() -> CardDb {
+        let mut db = db();
+        let spell = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("test spell {id}"),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        };
+        db.insert(spell(
+            TEMP_GRANT,
+            Effect::Grant(
+                Target::AllyFollowers,
+                Keywords::RUSH
+                    .and(Rewrite::CannotAttack)
+                    .until(Until::EndOfTurn),
+            ),
+        ));
+        db.insert(spell(
+            OPP_TURN_GRANT,
+            Effect::Grant(
+                Target::EnemyFollowers,
+                Rewrite::CannotAttack.until(Until::OpponentTurnEnd),
+            ),
+        ));
+        db.insert(spell(
+            SHIELD_LEADER,
+            Effect::Grant(
+                Target::OwnLeader,
+                Rewrite::DamageCap { at_least: 1, to: 0 }.until(Until::OpponentTurnEnd),
+            ),
+        ));
+        db.insert(spell(
+            PERMANENT_GRANT,
+            Effect::Seq(vec![
+                Effect::Grant(
+                    Target::AllyFollowers,
+                    Keywords::RUSH.and(Rewrite::CannotAttack),
+                ),
+                Effect::Grant(Target::AllyFollowers, Keywords::WARD.into()),
+            ]),
+        ));
+        db.insert(CardDef {
+            id: CardId::new(END_PING),
+            name: "turn end: all leaders take 1".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::Damage(Target::AllLeaders, 1.into()),
+            )],
+            ..Default::default()
+        });
+        db
+    }
+
+    /// 付与時に持っていなかった印だけを期限つきとして管理する [rule:grant.until-end-keeps-own]。
+    #[test]
+    fn an_until_turn_end_grant_only_tracks_the_keywords_the_unit_lacked() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.board = vec![
+                make_unit(600, 1, CardKind::Follower, 1, 5, Keywords::RUSH, 0),
+                make_unit(601, 1, CardKind::Follower, 1, 5, Keywords::NONE, 0),
+            ];
+            me.hand = vec![make_hand_card(900, TEMP_GRANT)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let board = &g.player(Seat::First).board;
+        assert!(board[0].keywords.contains(Keywords::RUSH));
+        assert!(board[0].keywords.contains(Keywords::CANNOT_ATTACK));
+        assert_eq!(
+            board[0].temp_keywords,
+            Keywords::CANNOT_ATTACK,
+            "the printed rush is not tracked by the deadline"
+        );
+        assert_eq!(
+            board[1].temp_keywords,
+            Keywords::RUSH | Keywords::CANNOT_ATTACK
+        );
+
+        g.step(&db, Action::EndTurn).unwrap();
+        let board = &g.player(Seat::First).board;
+        assert_eq!(
+            board[0].keywords,
+            Keywords::RUSH,
+            "the printed rush remains"
+        );
+        assert_eq!(
+            board[1].keywords,
+            Keywords::NONE,
+            "the granted keywords expire"
+        );
+    }
+
+    /// 付与したプレイヤーと付与時の手番で期限が決まり、再付与で短くはならない [rule:grant.until-opponent-turn-end]。
+    #[test]
+    fn an_opponent_turn_end_grant_uses_the_giver_and_keeps_the_longer_deadline() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        let turn = g.turn;
+        player_mut(&mut g, Seat::Second).board.push(make_unit(
+            700,
+            1,
+            CardKind::Follower,
+            1,
+            5,
+            Keywords::NONE,
+            0,
+        ));
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![
+                make_hand_card(900, OPP_TURN_GRANT),
+                make_hand_card(901, OPP_TURN_GRANT),
+            ];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let unit = &g.player(Seat::Second).board[0];
+        assert!(unit.keywords.contains(Keywords::CANNOT_ATTACK));
+        assert_eq!(unit.opp_turn_keywords, Keywords::CANNOT_ATTACK);
+        assert_eq!(
+            unit.opp_turn_until,
+            turn + 1,
+            "from the giver's own turn it expires at the end of the opponent's next turn"
+        );
+
+        player_mut(&mut g, Seat::Second).board[0].opp_turn_until = turn + 5;
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::Second).board[0].opp_turn_until,
+            turn + 5,
+            "a regrant keeps the longer deadline"
+        );
+    }
+
+    /// リーダーの守りは再付与で期限が短くならず、相手のターン終了時の能力の処理中も働く [rule:damage.leader-zero-shield]。
+    #[test]
+    fn a_leader_shield_keeps_the_longer_deadline_and_works_during_turn_end_abilities() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        let turn = g.turn;
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![make_hand_card(900, SHIELD_LEADER)];
+            me.pp = 10;
+            me.max_pp = 10;
+            me.leader_shielded_until = turn + 5;
+        }
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::First).leader_shielded_until,
+            turn + 5,
+            "a regrant keeps the longer deadline"
+        );
+
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        player_mut(&mut g, Seat::Second).board.push(make_unit(
+            700,
+            END_PING,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+        ));
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![make_hand_card(900, SHIELD_LEADER)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step_recording(&db, Action::EndTurn).unwrap();
+        assert_eq!(
+            g.player(Seat::First).life,
+            20,
+            "the shield works while the opponent's turn-end abilities run"
+        );
+        assert_eq!(g.player(Seat::Second).life, 19, "the other leader takes 1");
+        assert!(
+            g.turn > g.player(Seat::First).leader_shielded_until,
+            "the shield expires after the turn-end stage"
+        );
+    }
+
+    /// 付与ごとに対象が場に出た順に `KeywordsChanged` を1件ずつ記録する。
+    #[test]
+    fn each_grant_records_one_keyword_change_per_target_in_board_order() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.board = vec![
+                make_unit(600, 1, CardKind::Follower, 1, 5, Keywords::NONE, 0),
+                make_unit(601, 1, CardKind::Follower, 1, 5, Keywords::NONE, 0),
+            ];
+            me.hand = vec![make_hand_card(900, PERMANENT_GRANT)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        let moments = g.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+        let changed: Vec<_> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::KeywordsChanged { unit } => Some(unit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changed,
+            vec![test_id(600), test_id(601), test_id(600), test_id(601)],
+            "one event per target for each grant, in board order"
+        );
+    }
+}
+
 mod splits_and_transforms {
     use crate::cards::splits_and_transforms::*;
 
@@ -51,9 +297,11 @@ mod splits_and_transforms {
 mod granted_text {
     use crate::cards::granted_text::*;
 
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDb, CardId, CardKind, Effect, Evolution, Keywords, Seat, Trigger,
+        Ability, Action, CardDb, CardId, CardKind, Effect, Evolution, Keywords, Seat, TurnSide,
+        Watch,
     };
 
     /// 自分のターン終了時にトークンを1枚出す印刷された能力を持つフォロワー。
@@ -71,7 +319,7 @@ mod granted_text {
             PRINTED_SUMMON,
             1,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Summon(CardId::new(TOKEN), 1.into()),
             )],
         ));
@@ -80,8 +328,8 @@ mod granted_text {
         db.insert(follower(
             GIVE_OWN_TURN_END_DAMAGE,
             1,
-            vec![Ability::new(
-                Trigger::GrantedOwnTurnEnd,
+            vec![Ability::granted(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Damage(Target::OwnLeader, 1.into()),
             )],
         ));
@@ -323,6 +571,64 @@ mod granted_text {
         assert!(
             g.player(Seat::First).board.is_empty(),
             "the second granted text destroyed the unit"
+        );
+    }
+}
+
+mod entry {
+    use cardsim_core::{Gift, GiftItem, Keywords, Rewrite, Until};
+
+    #[test]
+    fn gift_builds_the_same_gift_as_the_struct_form() {
+        let keyword: Gift = Keywords::RUSH.into();
+        assert_eq!(
+            keyword,
+            Gift {
+                keywords: Keywords::RUSH,
+                rewrites: Vec::new(),
+                until: Until::Permanent,
+            }
+        );
+        assert_eq!(
+            Rewrite::CannotAttack.until(Until::OpponentTurnEnd),
+            Gift {
+                keywords: Keywords::NONE,
+                rewrites: vec![Rewrite::CannotAttack],
+                until: Until::OpponentTurnEnd,
+            }
+        );
+        assert_eq!(
+            Keywords::WARD.and(Rewrite::IndestructibleByAbilities),
+            Gift {
+                keywords: Keywords::WARD,
+                rewrites: vec![Rewrite::IndestructibleByAbilities],
+                until: Until::Permanent,
+            }
+        );
+        assert_eq!(
+            Keywords::RUSH
+                .and(Rewrite::CannotAttack)
+                .and(Rewrite::ChoiceLock)
+                .until(Until::EndOfTurn),
+            Gift {
+                keywords: Keywords::RUSH,
+                rewrites: vec![Rewrite::CannotAttack, Rewrite::ChoiceLock],
+                until: Until::EndOfTurn,
+            }
+        );
+    }
+
+    #[test]
+    fn gift_item_carries_only_keywords_and_rewrites() {
+        let rewrite: GiftItem = Rewrite::CannotAttack.into();
+        let keywords: GiftItem = Keywords::WARD.into();
+        assert_eq!(
+            Keywords::RUSH.and(rewrite).and(keywords),
+            Gift {
+                keywords: Keywords::RUSH | Keywords::WARD,
+                rewrites: vec![Rewrite::CannotAttack],
+                until: Until::Permanent,
+            }
         );
     }
 }

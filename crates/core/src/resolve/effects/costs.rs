@@ -4,6 +4,7 @@ use super::super::{
     CardDb, CardFilter, Ctx, Effect, Game, HandOrigin, MAX_PP, ReserveMutation, ReserveZone, Seat,
     SigilKind, ViewEvent, step_count,
 };
+use crate::effect::Until;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -53,13 +54,10 @@ impl Game {
                 self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntilEndOfTurn(*n));
             }
             Effect::ModifyCostUntilOpponentTurnEnd(t, n) => {
-                // 「相手のターン終了まで」。
-                // 自分のターンに働いたなら相手のターン（次のターン）の終わりまで、相手のターンに働いたならそのターンの終わりまで（`GrantUntilOpponentTurnEnd` と同じ数え方）。
-                let until = if self.active() == Some(ctx.controller) {
-                    self.turn + 1
-                } else {
-                    self.turn
-                };
+                // 「相手のターン終了まで」 [rule:grant.until-opponent-turn-end]。
+                let until = Until::OpponentTurnEnd
+                    .expires_at(self.turn, self.active() == Some(ctx.controller))
+                    .unwrap_or(self.turn);
                 let ids = self.target_units(db, t, ctx);
                 self.change_hand_cost(
                     db,

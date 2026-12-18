@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use core::ops::BitOr;
 
-use crate::effect::{Ability, AbilityHome, ChoiceFilter, FaithDef, Trigger};
+use crate::effect::{Ability, AbilityHome, ChoiceFilter, FaithDef, Rewrite, Trigger};
 use crate::unordered::UnordMap;
 
 /// 公式のカードID（公式データの `card_id`）。
@@ -453,9 +453,16 @@ impl Tribes {
     /// 証拠（公式データの `tribe_names` の21。アミュレットの見出しのキーワードがこのビットに入る） [rule:evidence.type]。
     pub const CLUE: Self = Self(1 << 21);
 
-    /// 公式のタイプIDからの射（31を超える id は無視する）。
+    /// 公式のタイプIDの数。`from_id` はこの範囲のIDだけを表せる。
+    pub const ID_COUNT: usize = 32;
+
+    /// 公式のタイプIDからの射（範囲外の id は無視する）。
     pub const fn from_id(id: u32) -> Self {
-        if id < 32 { Self(1 << id) } else { Self(0) }
+        if id < Self::ID_COUNT as u32 {
+            Self(1 << id)
+        } else {
+            Self(0)
+        }
     }
 
     #[must_use]
@@ -496,15 +503,16 @@ pub struct CardDef {
     pub atk: i32,
     pub life: i32,
     /// 印刷されたキーワード（【守護】【疾走】など）。カードのスクリプトが書き込む。
+    /// 攻撃回数などの常時の書き換えは `rewrites` に書く。
     pub keywords: Keywords,
+    /// 印刷された常時の書き換え。カードのスクリプトが書き込む。
+    pub rewrites: Vec<Rewrite>,
     pub tribes: Tribes,
     pub abilities: Vec<Ability>,
     /// 【エンハンス_n】のしきい値（昇順）。
     pub enhance: Vec<u8>,
     /// 【カウントダウン_n】：場に出たときの数（カードのスクリプトが書き込む）。
     pub countdown: Option<u8>,
-    /// プレイ不可（例：(card:90071210)）。決して合法な `Action::Play` にならない。
-    pub unplayable: bool,
     /// カードの【信仰】（カードのスクリプトが書き込む）：カードがデッキにあれば、バトルの始めに信仰がリーダーエリアに置かれる [rule:faith.placed]。
     /// 信仰に紐づくだけのカードは持たない。
     pub faith: Option<FaithDef>,
@@ -521,6 +529,18 @@ pub struct CardDef {
 }
 
 impl CardDef {
+    /// 印刷されたキーワードと、常時の書き換えから写した場の印の和集合。
+    /// 場に写せる印だけを加える。場の印に対応するはずの書き換えを表せない場合は印刷の検査で落とす。
+    pub fn marks(&self) -> Keywords {
+        let mut marks = self.keywords;
+        for &rewrite in &self.rewrites {
+            if let Ok(Some(keyword)) = rewrite.field_keyword() {
+                marks = marks.union(keyword);
+            }
+        }
+        marks
+    }
+
     /// カード自身から働く能力と、その番号（`abilities` の添え字）。カードの能力を読む所はすべてここを通す。
     pub fn card_abilities(&self) -> impl Iterator<Item = (usize, &Ability)> {
         self.abilities

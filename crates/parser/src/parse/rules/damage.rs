@@ -10,7 +10,7 @@ use crate::parse::parts::{
     OTHER, OWN, RANDOM, SPLIT_DAMAGE, TO, WO, take_parts,
 };
 use crate::parse::pronoun::take_target;
-use crate::parse::{Ctx, Effect, Target};
+use crate::parse::{Ctx, Effect, Rewrite, Target};
 
 pub(super) fn rule_set_enemy_leader_max_life(
     cur: &mut Cur<'_>,
@@ -239,7 +239,10 @@ pub(super) fn rule_raise_enemy_leader_damage(
         .then_some(())?;
     let n = cur.take_u8()?;
     cur.eat("する。」を持つ").then_some(())?;
-    fin(cur).then_some(Effect::RaiseEnemyLeaderDamageTaken(n))
+    fin(cur).then_some(Effect::Grant(
+        Target::EnemyLeader,
+        Rewrite::DamageTakenPlus(n).into(),
+    ))
 }
 
 pub(super) fn rule_destroy_own_crest(

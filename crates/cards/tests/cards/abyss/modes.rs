@@ -188,7 +188,7 @@ fn lulunai_modes_add_the_token_spells() {
 /// 《カードQ&A:10354110》2回使えば+2される。【モード】を2つ選んでも信仰値は+1だけ。
 #[test]
 fn sham_nakua_adds_a_mode_choice_through_faith() {
-    use cardsim_core::{Action, Pick, Seat};
+    use cardsim_core::{Action, Gained, Pick, Rewrite, Seat};
     let db = common::card_db();
     let sham = 10354110;
     let mode_spell = 10803310;
@@ -204,7 +204,10 @@ fn sham_nakua_adds_a_mode_choice_through_faith() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let faith = &game.player(Seat::First).leader_area.faiths[0];
     assert_eq!(faith.value, 0);
-    assert_eq!(faith.granted.len(), 1);
+    assert_eq!(
+        faith.granted,
+        vec![Gained::Rewrite(Rewrite::ModeCountPlus(1))]
+    );
     // 1つを選ぶ【モード】が2つを選ぶようになる（(card:10803310)）。
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
@@ -212,6 +215,77 @@ fn sham_nakua_adds_a_mode_choice_through_faith() {
         matches!(game.phase, Phase::Choosing(_)),
         "a second mode is chosen"
     );
+}
+
+/// 信仰値が10未満なら【ファンファーレ】で信仰に書き換えを与えない [rule:faith.spend]。
+#[test]
+fn sham_nakua_without_enough_faith_leaves_the_mode_count_unchanged() {
+    use cardsim_core::{Action, Gained, Pick, Seat};
+    let db = common::card_db();
+    let sham = 10354110;
+    let mut game = setup(&db, &[sham, 10803310], 10);
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .faiths
+        .push(cardsim_core::Faith {
+            source: CardId::new(sham),
+            value: 9,
+            granted: Vec::new(),
+        });
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let faith = &game.player(Seat::First).leader_area.faiths[0];
+    assert_eq!(faith.value, 9);
+    assert_eq!(faith.granted, Vec::<Gained>::new());
+    // 【モード】を1つ選ぶとメインに戻る。
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(matches!(game.phase, Phase::Choosing(_)));
+    game.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    assert!(matches!(game.phase, Phase::Main(_)));
+}
+
+/// 別の信仰があっても書き換えを受けるのは紐づく信仰だけ [rule:faith.linked]。
+#[test]
+fn sham_nakua_grants_only_its_linked_faith_alongside_another_faith() {
+    use cardsim_core::{Action, Gained, Pick, Rewrite, Seat};
+    const IDOMETA: u32 = 10624120;
+    let db = common::card_db();
+    let sham = 10354110;
+    let mut game = setup(&db, &[sham, 10803310], 10);
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .faiths = vec![
+        cardsim_core::Faith {
+            source: CardId::new(IDOMETA),
+            value: 0,
+            granted: vec![Gained::Text(CardId::new(IDOMETA), 2)],
+        },
+        cardsim_core::Faith {
+            source: CardId::new(sham),
+            value: 10,
+            granted: Vec::new(),
+        },
+    ];
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let faiths = &game.player(Seat::First).leader_area.faiths;
+    assert_eq!(
+        faiths[0].granted,
+        vec![Gained::Text(CardId::new(IDOMETA), 2)]
+    );
+    assert_eq!(
+        faiths[1].granted,
+        vec![Gained::Rewrite(Rewrite::ModeCountPlus(1))]
+    );
+    assert_eq!(faiths[1].value, 0);
+    // 【モード】は3択から2つ選ぶ。
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(matches!(game.phase, Phase::Choosing(_)));
+    game.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    assert!(
+        matches!(game.phase, Phase::Choosing(_)),
+        "a second mode is chosen"
+    );
+    game.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
+    assert!(matches!(game.phase, Phase::Main(_)));
 }
 
 #[test]
@@ -233,7 +307,7 @@ fn sham_nakua_takes_the_same_name_on_super_evolve() {
 /// 《カードQ&A:10354110》2回使えば選ぶ数は+2。【モード】を2つ以上選んでも信仰値は+1だけ。
 #[test]
 fn sham_nakua_stacks_and_faith_gains_one_per_mode_play() {
-    use cardsim_core::{Action, CardId, Seat};
+    use cardsim_core::{Action, CardId, Gained, Rewrite, Seat};
     let db = common::card_db();
     let sham = 10354110;
     let mut game = setup(&db, &[sham, sham, 10803310], 10);
@@ -247,12 +321,30 @@ fn sham_nakua_stacks_and_faith_gains_one_per_mode_play() {
         });
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let faith = &game.player(Seat::First).leader_area.faiths[0];
     assert_eq!(
-        game.player(Seat::First).leader_area.faiths[0].granted.len(),
-        2
+        faith.granted,
+        vec![
+            Gained::Rewrite(Rewrite::ModeCountPlus(1)),
+            Gained::Rewrite(Rewrite::ModeCountPlus(1)),
+        ]
     );
-    assert_eq!(game.player(Seat::First).leader_area.faiths[0].value, 0);
+    assert_eq!(faith.value, 0);
     // 1つを選ぶ3択が3つになるので、聞かずにすべてが働く。
+    // （1）の相手、（2）で戻る(card:10021110) を置く。
+    common::player_mut(&mut game, Seat::Second).board = vec![unit(901, 10021110, 1, 2)];
+    common::player_mut(&mut game, Seat::First).destroyed_followers = vec![CardId::new(10021110)];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
-    assert_eq!(game.player(Seat::First).leader_area.faiths[0].value, 1);
+    assert!(matches!(game.phase, Phase::Main(_)), "no mode is asked");
+    assert!(game.player(Seat::Second).board.is_empty(), "mode 1 dealt 3");
+    let me = game.player(Seat::First);
+    assert_eq!(
+        me.board
+            .iter()
+            .map(|u| (u.card.raw(), u.atk))
+            .collect::<Vec<_>>(),
+        vec![(sham, 3), (sham, 3), (10021110, 2)],
+        "mode 2 brought the follower back and mode 3 raised every attack by 1"
+    );
+    assert_eq!(me.leader_area.faiths[0].value, 1);
 }

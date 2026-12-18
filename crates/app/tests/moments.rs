@@ -4,11 +4,11 @@
 //! 手札の能力は片方の対局でだけ働かせる。
 
 use cardsim_app::{AttackTarget, Labels, MomentEvent, MomentView, Visibility};
-use cardsim_core::effect::Target as EffectTarget;
+use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
-    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect, Evolution,
-    Game, Held, InstanceId, Keywords, Latent, Moment, Phase, ReserveCard, Seat, SeatSet, Target,
-    Tribes, Trigger, Unit, ViewEvent,
+    Ability, Action, Actor, BoardLoss, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect,
+    Evolution, Game, Held, InstanceId, Keywords, Latent, Moment, Phase, ReserveCard, Seat, SeatSet,
+    Target, Tribes, Trigger, Unit, ViewEvent, Watch, Zone,
 };
 use cardsim_data::CardCatalog;
 
@@ -56,7 +56,7 @@ fn db() -> CardDb {
             1,
             1,
             vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::Seq(Vec::new()),
             )],
         ),
@@ -67,7 +67,7 @@ fn db() -> CardDb {
             1,
             1,
             vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::Transform(EffectTarget::This, CardId::new(TRANSFORMED)),
             )],
         ),
@@ -79,7 +79,7 @@ fn db() -> CardDb {
             1,
             1,
             vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::ModifyCost(EffectTarget::This, -1),
             )],
         ),
@@ -467,7 +467,7 @@ fn an_opponent_cannot_detect_a_hidden_hand_ability_from_a_noop_buff() {
         1,
         1,
         vec![Ability::new(
-            Trigger::InHandCardPlayed,
+            Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
             Effect::Buff(EffectTarget::AllyFollowers, 0, 0),
         )],
     ));
@@ -505,7 +505,10 @@ fn a_discarded_ability_does_not_reveal_the_hidden_hand_instance() {
         1,
         1,
         1,
-        vec![Ability::new(Trigger::Discarded, Effect::Seq(Vec::new()))],
+        vec![Ability::new(
+            Watch::on(Event::Discarded).at(Zone::HAND),
+            Effect::Seq(Vec::new()),
+        )],
     ));
     let (mut first, _) = game(&db, FILLER, 42);
     let mut second = first.clone();

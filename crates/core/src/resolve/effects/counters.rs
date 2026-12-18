@@ -3,8 +3,9 @@
 use alloc::vec::Vec;
 
 use super::super::{
-    CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation, Trigger, ViewEvent,
+    CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation, ViewEvent,
 };
+use crate::state::Gained;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -17,12 +18,13 @@ impl Game {
         match effect {
             Effect::GrantFaith(ability) => {
                 // 紐づく信仰が無ければ、どの信仰にも与えない [rule:faith.linked-absent]。
+                // 今のカードは信仰値を払った後にだけここへ来るので、信仰は必ずある。
                 let (Some(i), Some(card)) = (self.faith_of(db, ctx), ctx.source_card) else {
                     return;
                 };
                 self.player_mut(ctx.controller).leader_area.faiths[i]
                     .granted
-                    .push((card, *ability));
+                    .push(Gained::Text(card, *ability));
             }
             Effect::AddCombo(n) => {
                 let p = self.player_mut(ctx.controller);
@@ -54,7 +56,7 @@ impl Game {
                     .collect();
                 for (id, card) in crests {
                     if self.add_crest_countdown(seat, id, card, n) {
-                        self.queue_triggers(db, seat, id, card, Trigger::LastWords, false);
+                        self.queue_destroyed_trigger(db, seat, id, card);
                     }
                 }
             }
@@ -84,7 +86,7 @@ impl Game {
                 if let Some(id) = found
                     && self.add_crest_countdown(seat, id, *card, i32::from(*n))
                 {
-                    self.queue_triggers(db, seat, id, *card, Trigger::LastWords, false);
+                    self.queue_destroyed_trigger(db, seat, id, *card);
                 }
             }
             Effect::SplitFaith => {
@@ -118,7 +120,7 @@ impl Game {
                         seat,
                         card: crest.card,
                     });
-                    self.queue_triggers(db, seat, crest.id, crest.card, Trigger::LastWords, false);
+                    self.queue_destroyed_trigger(db, seat, crest.id, crest.card);
                 }
             }
             Effect::Spellboost(t, v) => {

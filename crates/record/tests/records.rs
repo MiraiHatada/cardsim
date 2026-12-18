@@ -1,6 +1,7 @@
 //! `.kamo` の記録の書き込み・読み込み・再生。
 
-use cardsim_core::{CardDb, CardDef, CardId, CardKind, Class, Game};
+use cardsim_core::effect::Event;
+use cardsim_core::{CardDb, CardDef, CardId, CardKind, Class, Game, TurnSide, Watch, Zone};
 use cardsim_kamo::{
     AttackTarget, BodyLine, CardValue, ChoosePick, ChooseRow, Hash, Record, RecordKind,
     ResultValue, Row, SeatClass, TurnRow, ValueRow, parse_record, write_record,
@@ -1107,7 +1108,7 @@ fn the_value_rows_of_a_played_game_cover_the_remaining_random_kinds() {
 
 /// 手札で働くターン終了時の能力を持つカードを足したデータ。
 fn db_with_hand_turn_end() -> CardDb {
-    use cardsim_core::{Ability, Effect, Trigger};
+    use cardsim_core::{Ability, Effect};
     let mut db = db();
     db.insert(CardDef {
         id: CardId::new(4),
@@ -1118,7 +1119,7 @@ fn db_with_hand_turn_end() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::InHandOwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)).at(Zone::HAND),
             Effect::RandomHandToDeck(1),
         )],
         ..Default::default()

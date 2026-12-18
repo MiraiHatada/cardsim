@@ -644,6 +644,8 @@ export const PLACES: readonly Place[] = [
   place("LICENSE"),
   place("NOTICE"),
   place("README.md"),
+  // ループのモデルの表。zaako/ の変更と同じく、zaako のテストが読む。
+  place("zaako.models.json", ["ward-test"]),
   // カードのテストと、それに依存する app・gui のテストが読む。
   place("fixtures/decks/", [], [CARDS]),
   // 実行ファイルに埋め込む成果物の置き場。目のテストが読む。

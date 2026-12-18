@@ -1,10 +1,11 @@
 //! 【土の印】と【証拠】のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
     Ability, AbilityHome, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Keywords,
-    SigilKind, Tribes, Trigger,
+    Rewrite, SigilKind, Tribes, Trigger, Watch,
 };
 
 /// 【土の印】を持つアミュレット（タイプID 8）。
@@ -86,7 +87,7 @@ pub(crate) fn sigil_db() -> CardDb {
         cost: 1,
         tribes: Tribes::CLUE,
         abilities: vec![Ability::new(
-            Trigger::BanishedFromField,
+            Watch::on(Event::Banished),
             Effect::Heal(Target::OwnLeader, 2.into()),
         )],
         ..Default::default()
@@ -163,7 +164,7 @@ pub(crate) fn sigil_db() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::BanishedFromField,
+            Watch::on(Event::Banished),
             Effect::Heal(Target::OwnLeader, 2.into()),
         )],
         ..Default::default()
@@ -175,9 +176,9 @@ pub(crate) fn sigil_db() -> CardDb {
         cost: 1,
         atk: 1,
         life: 1,
-        keywords: Keywords::BANISH_ON_LEAVE,
+        rewrites: vec![Rewrite::BanishOnLeave],
         abilities: vec![Ability::new(
-            Trigger::BanishedFromField,
+            Watch::on(Event::Banished),
             Effect::Heal(Target::OwnLeader, 2.into()),
         )],
         ..Default::default()
@@ -191,7 +192,7 @@ pub(crate) fn sigil_db() -> CardDb {
             Ability::new(Trigger::Spell, Effect::GrantText(Target::Chosen(0), 1))
                 .choose(ChoiceFilter::AllyCard, 1),
             Ability::at(
-                Trigger::BanishedFromField,
+                Watch::on(Event::Banished).into(),
                 Effect::Heal(Target::OwnLeader, 3.into()),
                 AbilityHome::Granted,
             ),

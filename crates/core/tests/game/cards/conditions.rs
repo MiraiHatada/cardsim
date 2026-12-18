@@ -1,10 +1,11 @@
 //! 条件（`Cond`）のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardId, CardKind, Class, Cond, Crest, Effect, Game, Keywords, Seat,
-    Trigger,
+    Ability, Actor, CardDb, CardDef, CardId, CardKind, Class, Cond, Crest, Effect, Game, Keywords,
+    Seat, Trigger, TurnSide, Watch,
 };
 
 /// (card:10223120)（`Cond::OwnNamedOnBoard` が名前で参照するカード）。
@@ -84,7 +85,7 @@ pub(crate) fn conditions_db() -> CardDb {
                 Cond::OwnNamedOnBoard(CardId::new(PRIM)),
                 Box::new(Effect::Seq(vec![
                     Effect::Buff(Target::This, 1, 1),
-                    Effect::Grant(Target::This, Keywords::BANE),
+                    Effect::Grant(Target::This, Keywords::BANE.into()),
                 ])),
             ),
         )],
@@ -92,7 +93,7 @@ pub(crate) fn conditions_db() -> CardDb {
     db.insert(crest(
         ACE_CREST,
         vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::Seq(vec![
                 Effect::If(
                     Cond::HandCountAtLeast(6),
@@ -120,7 +121,7 @@ pub(crate) fn conditions_db() -> CardDb {
     db.insert(crest(
         REST_CREST,
         vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::If(
                 Cond::NoAllyFollowerAttackedThisTurn,
                 Box::new(Effect::Heal(Target::OwnLeader, 1.into())),
@@ -133,7 +134,7 @@ pub(crate) fn conditions_db() -> CardDb {
         5,
         7,
         vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::If(
                 Cond::ThisLifeAtMost(3),
                 Box::new(Effect::Buff(
@@ -150,7 +151,9 @@ pub(crate) fn conditions_db() -> CardDb {
     db.insert(crest(
         WILBERT_CREST,
         vec![Ability::new(
-            Trigger::AllyFollowerEnters(cardsim_core::Tribes::NONE),
+            Watch::on(Event::Entered)
+                .by(Actor::OtherAlly)
+                .kind(CardKind::Follower),
             Effect::If(
                 Cond::SubjectHasKeyword(Keywords::WARD),
                 Box::new(Effect::Buff(Target::Entering, 1, 2)),
@@ -165,7 +168,7 @@ pub(crate) fn conditions_db() -> CardDb {
             1,
             1,
             vec![Ability::new(
-                Trigger::ThisEnters,
+                Watch::on(Event::Entered),
                 Effect::If(
                     Cond::OwnCardsOfOriginalCostAtLeast {
                         cost: 1,

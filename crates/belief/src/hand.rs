@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    CardDb, CardId, Cond, Effect, HandOrigin, HandPublic, InstanceId, ReserveCard, ReserveMutation,
-    ReserveZone, Trigger, UnordMap,
+    CardDb, CardId, Cond, Effect, GrantReceiver, GrantShape, HandOrigin, HandPublic, InstanceId,
+    ReserveCard, ReserveMutation, ReserveZone, UnordMap, Zone,
 };
 
 use crate::{QueuedHandGroup, Reserve};
@@ -40,8 +40,11 @@ pub fn hand_effect_is_replayable(effect: &Effect) -> bool {
         | Effect::SetCostUntilEndOfTurn(Target::This, _)
         | Effect::Buff(Target::This, _, _)
         | Effect::SwapStats(Target::This)
-        | Effect::Grant(Target::This, _)
         | Effect::TransformInHand(_) => true,
+        Effect::Grant(Target::This, _) => matches!(
+            effect.grant_shape(GrantReceiver::Reserve),
+            Some(GrantShape::ReserveKeywords(_))
+        ),
         _ => false,
     }
 }
@@ -92,8 +95,13 @@ fn fired(effect: &Effect, public: HandPublic, spellboosts: u8) -> Vec<Fired> {
         })],
         // 手札のカードの攻撃力と体力の交換 [rule:stats.swap-hand]。
         Effect::SwapStats(Target::This) => vec![Fired::Op(ReserveMutation::SwapStats)],
-        Effect::Grant(Target::This, keywords) => {
-            vec![Fired::Op(ReserveMutation::GrantKeywords(*keywords))]
+        Effect::Grant(Target::This, _) => {
+            let Some(GrantShape::ReserveKeywords(keywords)) =
+                effect.grant_shape(GrantReceiver::Reserve)
+            else {
+                return Vec::new();
+            };
+            vec![Fired::Op(ReserveMutation::GrantKeywords(keywords))]
         }
         Effect::TransformInHand(into) => vec![Fired::Transform(*into)],
         _ => Vec::new(),
@@ -118,9 +126,12 @@ fn option_mutations(effect: &Effect, target: &Target) -> Option<Vec<ReserveMutat
         }
         // 条件を評価しないので、`If` は引き直せない形とする。
         Effect::If(..) => None,
-        Effect::Grant(t, keywords) if t == target => {
-            Some(vec![ReserveMutation::GrantKeywords(*keywords)])
-        }
+        Effect::Grant(to, _) if to == target => match effect.grant_shape(GrantReceiver::Reserve) {
+            Some(GrantShape::ReserveKeywords(keywords)) => {
+                Some(vec![ReserveMutation::GrantKeywords(keywords)])
+            }
+            _ => None,
+        },
         Effect::Buff(t, atk, life) if t == target => Some(vec![ReserveMutation::Buff {
             atk: *atk,
             life: *life,
@@ -185,13 +196,25 @@ fn steps_inner(
     let mut changed: ChangedCards = UnordMap::new();
     for (index, &(id, card)) in queued.snapshot.iter().enumerate() {
         for (_, ability) in db.get(card).card_abilities() {
-            if !queued.origin.fires(db, ability.trigger) {
-                continue;
-            }
             let state = match changed.get(&id) {
                 Some(state) => state.clone(),
                 None => reserve.get(id).map(|(zone, c)| (zone, c.clone())),
             };
+            let zone = match state {
+                Some((ReserveZone::Hand, _)) => Zone::HAND,
+                Some((ReserveZone::Deck, _)) => Zone::DECK,
+                None => Zone::HAND,
+            };
+            if !queued.origin.fires(
+                db,
+                id,
+                queued.controller,
+                queued.actor,
+                zone,
+                ability.trigger,
+            ) {
+                continue;
+            }
             // 能力を解決できるかの判定は `Game::resolve_queued` と同じ。
             // 手札で働く能力（【スペルブースト時】を含む）は、手札かデッキにあれば働く。
             let in_hand = matches!(state, Some((ReserveZone::Hand, _)));
@@ -199,8 +222,8 @@ fn steps_inner(
             if !in_reach {
                 continue;
             }
-            let spellboosts = match (&state, ability.trigger) {
-                (Some((_, c)), Trigger::Spellboosted) => c.state.spellboosts,
+            let spellboosts = match &state {
+                Some((_, c)) if ability.trigger.is_spellboosted() => c.state.spellboosts,
                 _ => 0,
             };
             for step in fired(&ability.effect, public, spellboosts) {
@@ -233,17 +256,17 @@ mod tests {
     use alloc::string::ToString;
 
     use super::*;
-    use cardsim_core::effect::Target;
+    use cardsim_core::effect::{Event, Target};
     use cardsim_core::{
-        Ability, Action, CardDef, CardKind, Game, HandPublic, Keywords, Seat, Tribes, Trigger,
-        Value,
+        Ability, Action, Actor, CardDef, CardKind, Game, HandPublic, Keywords, Seat, Tribes,
+        Trigger, Value, Watch,
     };
 
     /// 結果を隠す選択肢の形を縛る判定 [rule:visible.random-option-hidden]。
     /// 引き直す計算（`option_mutations`）と同じ `match` が、当て先と効果の種類を決める。
     #[test]
     fn only_options_that_change_the_added_cards_are_replayable() {
-        let keyword = || Effect::Grant(Target::Added, Keywords::BANE);
+        let keyword = || Effect::Grant(Target::Added, Keywords::BANE.into());
         assert!(option_effect_is_replayable(&keyword()));
         assert!(option_effect_is_replayable(&Effect::Seq(vec![
             keyword(),
@@ -258,7 +281,7 @@ mod tests {
         )));
         assert!(!option_effect_is_replayable(&Effect::Seq(vec![
             keyword(),
-            Effect::Grant(Target::This, Keywords::WARD),
+            Effect::Grant(Target::This, Keywords::WARD.into()),
         ])));
         // 条件は評価しない。
         assert!(!option_effect_is_replayable(&Effect::If(
@@ -287,14 +310,26 @@ mod tests {
             life: 1,
             abilities: vec![
                 Ability::new(
-                    Trigger::InHandAllyAmuletEngaged(Tribes::CLUE),
+                    Trigger::On(
+                        Watch::on(Event::Engaged)
+                            .by(Actor::Ally)
+                            .at(Zone::HAND)
+                            .kind(CardKind::Amulet)
+                            .tribe(Tribes::CLUE),
+                    ),
                     Effect::Seq(vec![
                         Effect::SwapStats(Target::This),
                         Effect::Buff(Target::This, 1, 0),
                     ]),
                 ),
                 Ability::new(
-                    Trigger::InHandAllyAmuletEngaged(Tribes::CLUE),
+                    Trigger::On(
+                        Watch::on(Event::Engaged)
+                            .by(Actor::Ally)
+                            .at(Zone::HAND)
+                            .kind(CardKind::Amulet)
+                            .tribe(Tribes::CLUE),
+                    ),
                     Effect::ModifyCost(Target::This, -1),
                 ),
             ],
@@ -356,6 +391,7 @@ mod tests {
             controller: Seat::First,
             origin: HandOrigin::AllyAmuletEngaged { card: clue },
             snapshot: vec![(id, hand)],
+            actor: None,
             public,
         };
         let (_, changed) = steps_inner(&db, &reserve, &queued, public);
@@ -374,5 +410,54 @@ mod tests {
             "the replay applies the steps in order"
         );
         assert_eq!(replayed.state, played.state);
+    }
+
+    /// 手札だけで働く【スペルブースト時】も自身のスペルブースト回数で条件を判定する。
+    #[test]
+    fn a_narrowed_spellboost_watch_reads_the_spellboost_count() {
+        let mut db = CardDb::new();
+        let hand = CardId::new(1);
+        db.insert(CardDef {
+            id: hand,
+            name: "narrowed spellboost hand card".to_string(),
+            kind: CardKind::Follower,
+            cost: 2,
+            atk: 2,
+            life: 2,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Spellboosted).at(Zone::HAND),
+                Effect::If(
+                    Cond::SpellboostsAtLeast(2),
+                    Box::new(Effect::Buff(Target::This, 1, 1)),
+                ),
+            )],
+            ..Default::default()
+        });
+        let id = InstanceId(10_001);
+        let mut card = ReserveCard::new(id, hand);
+        card.state.spellboosts = 2;
+        let reserve = Reserve {
+            hand: vec![card],
+            deck: Vec::new(),
+        };
+        let public = HandPublic {
+            leader_life: 20,
+            combo: 0,
+            subject_cost: None,
+        };
+        let queued = QueuedHandGroup {
+            controller: Seat::First,
+            origin: HandOrigin::Spellboosted,
+            snapshot: vec![(id, hand)],
+            actor: Some(id),
+            public,
+        };
+        let (_, changed) = steps_inner(&db, &reserve, &queued, public);
+        let replayed = changed
+            .get(&id)
+            .and_then(core::clone::Clone::clone)
+            .map(|(_, card)| card)
+            .expect("the hand card changed");
+        assert_eq!((replayed.state.atk_mod, replayed.state.life_mod), (1, 1));
     }
 }

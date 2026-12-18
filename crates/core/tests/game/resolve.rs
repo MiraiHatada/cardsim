@@ -155,10 +155,11 @@ mod text_order {
 
 mod hand_groups {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDef, CardId, CardKind, ChoiceFilter, Effect, Keywords, Pick, Seat,
-        Trigger,
+        Ability, Action, Actor, CardDef, CardId, CardKind, ChoiceFilter, Effect, EvolutionKind,
+        EvolutionMethod, Keywords, Pick, Seat, Trigger, Watch, Zone,
     };
 
     /// グループの中の能力が積んだ項目は、グループの残りの能力の後に解決する。
@@ -172,7 +173,13 @@ mod hand_groups {
             kind: CardKind::Spell,
             cost: 9,
             abilities: vec![Ability::new(
-                Trigger::InHandAllySuperEvolved,
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
                 Effect::Destroy(Target::AllyFollowers),
             )],
             ..Default::default()
@@ -183,7 +190,13 @@ mod hand_groups {
             kind: CardKind::Spell,
             cost: 9,
             abilities: vec![Ability::new(
-                Trigger::InHandAllySuperEvolved,
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
                 Effect::Summon(CardId::new(1), 1.into()),
             )],
             ..Default::default()
@@ -196,7 +209,7 @@ mod hand_groups {
             atk: 1,
             life: 1,
             abilities: vec![Ability::new(
-                Trigger::LastWords,
+                Trigger::last_words(),
                 Effect::Buff(Target::AllyFollowers, 1, 1),
             )],
             ..Default::default()
@@ -236,11 +249,23 @@ mod hand_groups {
             cost: 9,
             abilities: vec![
                 Ability::new(
-                    Trigger::InHandAllySuperEvolved,
+                    Watch::on(Event::Evolved {
+                        kind: EvolutionKind::SuperEvolved,
+                        method: EvolutionMethod::Either,
+                    })
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Follower),
                     Effect::TransformInHand(CardId::new(921)),
                 ),
                 Ability::new(
-                    Trigger::InHandAllySuperEvolved,
+                    Watch::on(Event::Evolved {
+                        kind: EvolutionKind::SuperEvolved,
+                        method: EvolutionMethod::Either,
+                    })
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Follower),
                     Effect::Damage(Target::EnemyLeader, 3.into()),
                 ),
             ],
@@ -301,7 +326,7 @@ mod hand_groups {
             kind: CardKind::Spell,
             cost: 9,
             abilities: vec![Ability::new(
-                Trigger::Spellboosted,
+                Trigger::spellboosted(),
                 Effect::Damage(Target::EnemyLeader, 3.into()),
             )],
             ..Default::default()
@@ -351,7 +376,7 @@ mod hand_groups {
             atk: 2,
             life: 2,
             abilities: vec![Ability::new(
-                Trigger::Spellboosted,
+                Trigger::spellboosted(),
                 Effect::Damage(Target::EnemyLeader, 3.into()),
             )],
             ..Default::default()

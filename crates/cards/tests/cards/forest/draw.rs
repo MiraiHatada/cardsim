@@ -288,6 +288,32 @@ fn hand_cards_that_return_to_the_deck_are_drawn_back() {
     }
 }
 
+// (card:10021310) で【疾走】を持つ(card:10022120) をデッキに戻して引き直すと、その【疾走】は残る《カードQ&A:10021310》。
+#[test]
+fn maid_etiquette_returns_a_storm_rusty_and_draws_it_back_with_storm() {
+    let db = card_db();
+    let rusty = 10022120;
+    let mut game = setup_game(&db);
+    common::set_deck(&mut game, Seat::First, &[]);
+    give_hand(&mut game, Seat::First, MAID_ETIQUETTE);
+    give_hand(&mut game, Seat::First, rusty);
+    common::player_mut(&mut game, Seat::First).hand[1]
+        .state
+        .keywords = Keywords::STORM;
+
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(game.phase, Phase::Choosing(Seat::First));
+    game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+
+    let me = game.player(Seat::First);
+    assert_eq!(me.hand.len(), 1);
+    assert_eq!(me.hand[0].card, CardId::new(rusty));
+    assert!(
+        me.hand[0].state.keywords.contains(Keywords::STORM),
+        "the storm stays on the returned and redrawn card"
+    );
+}
+
 // 《文面:10711310》
 // 《文面:10811130》
 //

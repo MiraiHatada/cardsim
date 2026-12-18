@@ -78,6 +78,32 @@ fn researcher_evolve_picks_an_immersive_subject() {
     );
 }
 
+/// (card:10432120) の【土の秘術_2】で2体が進化すると、手札のカードの奥義ゲージが+2される《カードQ&A:10432120》。
+#[test]
+fn mireille_rizet_evolves_both_and_adds_two_to_the_gauge() {
+    let db = common::card_db();
+    let mireille_rizet = 10432120;
+    let mut g = setup(&db, &Setup::main(vec![mireille_rizet, NOVA], 5));
+    common::player_mut(&mut g, Seat::First).board = vec![earth_sigil_amulet(9001, 2)];
+
+    step(&mut g, &db, Action::Play { hand: 0 });
+
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 2);
+    assert!(
+        me.board
+            .iter()
+            .all(|u| u.card == CardId::new(mireille_rizet) && u.evolution == Evolution::Evolved),
+        "both Mireille & Rizet evolve"
+    );
+    assert_eq!(me.hand.len(), 1);
+    assert_eq!(me.hand[0].card, CardId::new(NOVA));
+    assert_eq!(
+        me.hand[0].state.evolutions_seen, 2,
+        "two evolutions add +2 to the gauge"
+    );
+}
+
 // 《文面:10533110》
 #[test]
 fn governor_super_evolve_grants_storm_to_one_golem() {

@@ -269,7 +269,7 @@ fn map_target(effect: &Effect, slot: usize, all: &Target) -> Effect {
         Effect::BuffX(t, a, l) => Effect::BuffX(swap(t), a.clone(), l.clone()),
         Effect::Heal(t, v) => Effect::Heal(swap(t), v.clone()),
         Effect::HealToFull(t) => Effect::HealToFull(swap(t)),
-        Effect::Grant(t, kw) => Effect::Grant(swap(t), *kw),
+        Effect::Grant(to, gift) => Effect::Grant(swap(to), gift.clone()),
         Effect::Lose(t, kw) => Effect::Lose(swap(t), *kw),
         Effect::ModifyCost(t, d) => Effect::ModifyCost(swap(t), *d),
         Effect::SetCost(t, c) => Effect::SetCost(swap(t), *c),

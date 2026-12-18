@@ -2,9 +2,10 @@
 
 use alloc::vec::Vec;
 
+use cardsim_core::effect::Event;
 use cardsim_core::{
-    Action, ActionError, CardDb, Cond, Effect, Game, Outcome, Phase, RandomClass, RandomRequest,
-    RandomValue, Seat, Trigger, UnordMap,
+    Action, ActionError, Actor, CardDb, Cond, Effect, EvolutionKind, EvolutionMethod, Game,
+    Outcome, Phase, RandomClass, RandomRequest, RandomValue, Seat, Trigger, UnordMap, Watch, Zone,
 };
 
 use crate::plan::{Branch, BranchValue, Next, Node, NodeId, Plan};
@@ -447,9 +448,19 @@ impl<'a> Search<'a> {
         // 印刷された能力と、与えられたテキストの両方を見る。
         follower.abilities(self.db).any(|(card, index, trigger)| {
             let evolves = match trigger {
-                Trigger::Evolve | Trigger::AnyEvolution => true,
+                Trigger::Evolve => true,
                 Trigger::SuperEvolve => super_evolve,
-                _ => false,
+                _ => {
+                    trigger
+                        == Trigger::On(
+                            Watch::on(Event::Evolved {
+                                kind: EvolutionKind::Either,
+                                method: EvolutionMethod::Either,
+                            })
+                            .by(Actor::This)
+                            .at(Zone::FIELD),
+                        )
+                }
             };
             evolves
                 && effect_reads_the_unseen_hand(

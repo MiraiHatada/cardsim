@@ -21,6 +21,31 @@ fn jailer_hits_the_chosen_follower_and_a_random_other_one() {
     assert_eq!((opp.board[0].life, opp.board[1].life), (3, 7));
 }
 
+/// 相手の場に【オーラ】を持つ(card:10234110) しかいなくても、ランダムな対象への2ダメージは働く《カードQ&A:10901110》。
+#[test]
+fn jailer_hits_the_unchosen_aura_follower_on_its_own() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::new(&[JAILER], 6));
+    common::player_mut(&mut g, Seat::Second).board = vec![common::make_unit(
+        700,
+        10234110,
+        CardKind::Follower,
+        5,
+        5,
+        Keywords::AURA,
+        0,
+    )];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(
+        g.phase,
+        Phase::Main(Seat::First),
+        "the aura cannot be chosen, so no pick is needed"
+    );
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(opp.board[0].life, 3, "2 damage to the unchosen aura");
+}
+
 // (card:10472310)。
 #[test]
 fn stone_break_deals_six_random_damage() {
@@ -208,6 +233,23 @@ fn lifes_current_needs_an_enemy_follower() {
     g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     assert_eq!(g.player(Seat::Second).board[0].life, 2);
     assert_eq!(hand_ids(&g, Seat::First), vec![PAST_CORE]);
+}
+
+/// 相手の場にフォロワーがいないときはプレイできない《カードQ&A:10071310》。
+#[test]
+fn bullet_from_beyond_needs_an_enemy_follower() {
+    let db = common::card_db();
+    let bullet_from_beyond = 10071310;
+    let mut g = setup(&db, &Setup::new(&[bullet_from_beyond], 4));
+    assert!(
+        !g.legal_actions(&db).contains(&Action::Play { hand: 0 }),
+        "not playable without an enemy follower"
+    );
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, common::QUICKBLADER, 1, 5, 0)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(hand_ids(&g, Seat::First), vec![FUTURE_CORE, PAST_CORE]);
 }
 
 /// 《文面:10372110》

@@ -6,11 +6,12 @@ use alloc::vec::Vec;
 
 use crate::action::{Action, ActionError, Target};
 use crate::card::{CardDb, CardId, CardKind, Keywords, Tribes};
-use crate::effect::{CardFilter, ChoiceFilter, Trigger};
+use crate::effect::{CardFilter, ChoiceFilter, Event, Rewrite, Trigger, TurnSide, WatchEvent};
 use crate::moments::{AttackTarget, ViewEvent};
 use crate::state::{
-    Activation, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP, OPENING_HAND, Outcome,
-    Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat, Unit,
+    Activation, DirectSummonKind, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP,
+    OPENING_HAND, Outcome, Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat,
+    Unit,
 };
 use crate::trace::{EnterSource, EntryView, Latent, LeaveTo, PublicPlay, SeatSet};
 
@@ -88,7 +89,7 @@ impl Game {
                         && self.spell_targets_ok(db, seat, hand_card, hand_card.card)
                 }
             };
-            if !def.unplayable && ok {
+            if !def.rewrites.contains(&Rewrite::Unplayable) && ok {
                 out.push(Action::Play { hand: i });
             }
         }
@@ -416,7 +417,12 @@ impl Game {
         // 1：クレストの「自分のターン開始時」。付与された順 [rule:turn-start.crests-first] [rule:crest.turn-order]。
         // 0になったターンにも働く [rule:crest.countdown]。
         for &(id, card) in &crests {
-            self.queue_triggers(db, seat, id, card, Trigger::OwnTurnStart, false);
+            let mut event = WatchEvent::without_actor(Event::TurnStart(TurnSide::Own), seat);
+            event.turn = Some(seat);
+            event.card = Some(card);
+            event.kind = Some(db.get(card).kind);
+            event.tribes = db.get(card).tribes;
+            self.queue_triggers(db, seat, id, card, &event, false);
         }
         // 2：クレストのカウントダウン。能力の後に進み、0になったクレストは失われる [rule:crest.countdown]。
         for &(id, card) in &crests {
@@ -429,11 +435,16 @@ impl Game {
         }
         // 4：場のカードの「自分のターン開始時」。古い順 [rule:turn-start.order]。
         for (id, card) in board {
-            self.queue_triggers(db, seat, id, card, Trigger::OwnTurnStart, false);
+            let mut event = WatchEvent::without_actor(Event::TurnStart(TurnSide::Own), seat);
+            event.turn = Some(seat);
+            event.card = Some(card);
+            event.kind = Some(db.get(card).kind);
+            event.tribes = db.get(card).tribes;
+            self.queue_triggers(db, seat, id, card, &event, false);
         }
         // 5：【直接召喚】。場のカードの能力の後、割れたアミュレットの【ラストワード】より前 [rule:turn-start.direct-summon]。
         self.queue
-            .push_back(QueueItem::DirectSummon(seat, Trigger::DeckOwnTurnStart));
+            .push_back(QueueItem::DirectSummon(seat, DirectSummonKind::TurnStart));
         self.collect_deaths(db);
         self.drain_queue(db);
         if self.is_over() {
@@ -751,23 +762,14 @@ impl Game {
         });
 
         // 【攻撃時】は戦闘の前に解決する。攻撃した側か対象が死んでいれば戦闘は無い [rule:combat.triggers-first]。
+        // 能力の解決で攻撃対象が死んだら、次の項目を解決する前にぶっとびが働く [rule:evolve.knockout-on-attack] [rule:evolve.knockout-timing]。
         self.queue_attack_triggers(db, seat, att_id, def_id);
-        self.drain_queue(db);
+        self.drain_attack_queue(db, att_id, def_id, opp);
         let living = |g: &Game, id: InstanceId| {
             g.find_unit(id)
                 .is_some_and(|(s, i)| !g.player(s).board[i].is_dead())
         };
         if self.is_over() || !living(self, att_id) || def_id.is_some_and(|d| !living(self, d)) {
-            // 攻撃の間の能力が交戦相手を破壊したときもぶっとびが働く [rule:evolve.knockout-on-attack]。
-            // 攻撃の対象でないフォロワーを壊しても数えない。
-            let super_evolved = living(self, att_id)
-                && self.find_unit(att_id).is_some_and(|(s, i)| {
-                    self.player(s).board[i].evolution == Evolution::SuperEvolved
-                });
-            if !self.is_over() && super_evolved && def_id.is_some_and(|d| !living(self, d)) {
-                self.damage_leader(opp, 1);
-                self.check_leaders();
-            }
             self.collect_deaths(db);
             self.drain_queue(db);
             return;
@@ -778,6 +780,7 @@ impl Game {
         };
 
         let mut damaged = Vec::new();
+        let mut knockback = false;
         let dealt = match def_id {
             None => self.damage_leader(opp, att.atk.max(0)),
             Some(def_id) => {
@@ -797,13 +800,12 @@ impl Game {
                 if def.keywords.contains(Keywords::BANE) {
                     self.destroy_unit(db, att.id);
                 }
-                // ぶっとび：フォロワーを破壊した超進化の攻撃側は、リーダーに1ダメージ与える [rule:evolve.super-knockout]。
+                // 交戦相手が死んだかは場から取り除く前に判定する。
                 let def_dies = self
                     .find_unit(def.id)
                     .is_some_and(|(s, i)| self.player(s).board[i].is_dead());
-                if def_dies && att.evolution == Evolution::SuperEvolved {
-                    self.damage_leader(opp, 1);
-                }
+                // ぶっとびは超進化した攻撃側だけが起こす [rule:evolve.super-knockout]。
+                knockback = def_dies && att.evolution == Evolution::SuperEvolved;
                 dealt
             }
         };
@@ -811,8 +813,12 @@ impl Game {
         if dealt > 0 && att.keywords.contains(Keywords::DRAIN) {
             self.heal_leader(db, seat, dealt);
         }
-        self.check_leaders();
         self.collect_deaths(db);
+        // ぶっとびは破壊の後、【ラストワード】など処理待ちの能力より先に働く [rule:evolve.knockout-timing]。
+        if knockback {
+            self.damage_leader(opp, 1);
+        }
+        self.check_leaders();
         // 交戦でダメージを受けたうえで破壊されなかった場合も数える [rule:damage.survived]。
         self.queue_survived_damage(db, &damaged);
         self.drain_queue(db);

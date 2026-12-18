@@ -5,7 +5,7 @@ mod basic_rules {
     use cardsim_core::effect::Target as EffectTarget;
     use cardsim_core::{
         Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Evolution, Game, Keywords,
-        Seat, Target, Trigger,
+        Seat, Target, Trigger, Until,
     };
 
     /// 0コストのスペル。自分のフォロワーすべては能力すべてを失う。
@@ -34,7 +34,10 @@ mod basic_rules {
         ));
         db.insert(spell(
             TEMP_RUSH,
-            Effect::GrantUntilEndOfTurn(EffectTarget::AllyFollowers, Keywords::RUSH),
+            Effect::Grant(
+                EffectTarget::AllyFollowers,
+                Keywords::RUSH.until(Until::EndOfTurn),
+            ),
         ));
         db.insert(spell(
             TRANSFORM,
@@ -47,7 +50,7 @@ mod basic_rules {
             cost: 2,
             atk: 2,
             life: 2,
-            abilities: vec![Ability::new(Trigger::LastWords, Effect::Draw(1.into()))],
+            abilities: vec![Ability::new(Trigger::last_words(), Effect::Draw(1.into()))],
             ..Default::default()
         });
         db
@@ -592,9 +595,11 @@ mod effect_steps {
 
 mod action_stage {
     use crate::common::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger,
+        Ability, Action, Actor, CardDef, CardId, CardKind, Effect, EvolutionKind, EvolutionMethod,
+        Keywords, Seat, Trigger, Watch,
     };
 
     const EVOLVER: u32 = 320;
@@ -625,7 +630,12 @@ mod action_stage {
             atk: 1,
             life: 3,
             abilities: vec![Ability::new(
-                Trigger::AllyFollowerEvolved,
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .kind(CardKind::Follower),
                 Effect::Damage(Target::EnemyLeader, 5.into()),
             )],
             ..Default::default()

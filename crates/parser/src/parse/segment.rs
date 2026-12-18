@@ -8,6 +8,8 @@ use super::{
     TokenTrigger, Trigger, Unread, Value, Vars, is_replacement_only, keyword_of, take_cond_header,
     take_cond_prefix, take_fusion_material, take_trigger_sentence, trigger_of_token, try_instead,
 };
+use cardsim_core::effect::Event;
+use cardsim_core::{Actor, AtTrigger, EvolutionKind, EvolutionMethod, TurnSide, Watch, Zone};
 
 pub(super) fn parse_segment(
     segment: &Segment,
@@ -85,12 +87,12 @@ pub(super) fn parse_segment(
             }
             let simple = match token {
                 "ファンファーレ" => Some(Trigger::Fanfare),
-                "ラストワード" => Some(Trigger::LastWords),
+                "ラストワード" => Some(Trigger::last_words()),
                 "進化時" => Some(Trigger::Evolve),
                 "超進化時" => Some(Trigger::SuperEvolve),
-                "攻撃時" => Some(Trigger::Strike),
-                "交戦時" => Some(Trigger::Clash),
-                "スペルブースト時" => Some(Trigger::Spellboosted),
+                "攻撃時" => Some(Trigger::strike()),
+                "交戦時" => Some(Trigger::clash()),
+                "スペルブースト時" => Some(Trigger::spellboosted()),
                 "アクト" => Some(Trigger::Engage(0)),
                 "融合" => Some(Trigger::Fused),
                 _ => None,
@@ -213,8 +215,32 @@ pub(super) fn parse_segment(
     // 「デッキで働く。」：デッキにある間のターンの区切りのトリガーだけがある。
     if in_deck {
         trigger = Some(match trigger {
-            Some(Trigger::OwnTurnStart) => Trigger::DeckOwnTurnStart,
-            Some(Trigger::OwnTurnEnd) => Trigger::DeckOwnTurnEnd,
+            Some(t)
+                if t == Trigger::On(
+                    Watch::on(Event::TurnStart(TurnSide::Own))
+                        .by(Actor::Nobody)
+                        .at(Zone::FIELD),
+                ) =>
+            {
+                Trigger::On(
+                    Watch::on(Event::TurnStart(TurnSide::Own))
+                        .by(Actor::Nobody)
+                        .at(Zone::DECK),
+                )
+            }
+            Some(t)
+                if t == Trigger::On(
+                    Watch::on(Event::TurnEnd(TurnSide::Own))
+                        .by(Actor::Nobody)
+                        .at(Zone::FIELD),
+                ) =>
+            {
+                Trigger::On(
+                    Watch::on(Event::TurnEnd(TurnSide::Own))
+                        .by(Actor::Nobody)
+                        .at(Zone::DECK),
+                )
+            }
             _ => return Err("an ability in the deck without a turn trigger".into()),
         });
     }
@@ -229,7 +255,14 @@ pub(super) fn parse_segment(
     body.settles = settles_trigger(trigger);
     body.set_last(trigger.map(trigger_subject).unwrap_or_default());
     body.at_play = plays_the_card(trigger, ctx, enhance);
-    if trigger == Some(Trigger::AllyCardPlayedSameCostOnBoard) {
+    if trigger
+        == Some(Trigger::On(
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .at_trigger(AtTrigger::AllyCardPlayedSameCostOnBoard),
+        ))
+    {
         body.played_cost = Some(false);
     }
     parse_body(&mut cur, ctx, &mut body)?;
@@ -238,7 +271,7 @@ pub(super) fn parse_segment(
     }
     // 【スペルブースト時】のXを増やす文に「その後、」で文が続く形：Xの定義は能力ではないが、続く文は【スペルブースト時】の能力。
     if spellboost_header && trigger.is_none() && !body.steps.is_empty() {
-        trigger = Some(Trigger::Spellboosted);
+        trigger = Some(Trigger::spellboosted());
     }
 
     let mut choices = std::mem::take(&mut body.choices);
@@ -312,7 +345,8 @@ pub(super) fn parse_segment(
     effect = wrap_conditions(conds, effect, &mut choices);
     // 手札にある間に働く能力（【スペルブースト時】・【融合】したとき・「手札で働く。」）を持つカードの「これは『…』に変身する」：カード自身が手札で新しいカードになる（`Effect::TransformInHand`）。
     // 場のユニットではない。
-    if in_hand || matches!(trigger, Some(Trigger::Spellboosted | Trigger::Fused)) {
+    if in_hand || matches!(trigger, Some(t) if t == Trigger::spellboosted() || t == Trigger::Fused)
+    {
         effect = transform_in_hand(effect);
     }
     let Some(trigger) = trigger
@@ -465,7 +499,16 @@ pub(super) fn apply_play_mode_modification(
             // 前の能力に畳み込むのは、前の能力が【進化時】か「これが進化したとき」で、見出しが【超進化時】で、本文が「これが超進化したとき、…」（`trigger_sentence`）か「それ」で始まる行だけ。
             // それ以外の文は独自の【超進化時】の能力として読む。
             // 前の【進化時】が加えたカードを指す「それ」は、この分岐の前に `from_the_evolve` で扱いを決めている。
-            let folds = matches!(previous.trigger, Trigger::Evolve | Trigger::AnyEvolution);
+            let folds = previous.trigger == Trigger::Evolve
+                || previous.trigger
+                    == Trigger::On(
+                        Watch::on(Event::Evolved {
+                            kind: EvolutionKind::Either,
+                            method: EvolutionMethod::Either,
+                        })
+                        .by(Actor::This)
+                        .at(Zone::FIELD),
+                    );
             if !(matches!(heading, PlayModeHeading::SuperEvolve)
                 && folds
                 && (trigger_sentence || cur.peek("それ")))
@@ -617,10 +660,9 @@ fn starts_trigger_sentence(text: &str, ctx: &Ctx) -> bool {
 /// 条件をターン終了を押した時点で決めるトリガー（`Effect::settled_conds` を見る能力）[rule:turn-end.settled]。
 /// このトリガーの能力では、「その後、」の後ろの条件を `Effect::Afterwards` に包んで決め直す [rule:resolve.afterwards]。
 fn settles_trigger(trigger: Option<Trigger>) -> bool {
-    matches!(
-        trigger,
-        Some(Trigger::OwnTurnEnd | Trigger::OpponentTurnEnd | Trigger::InHandOwnTurnEnd)
-    )
+    trigger
+        .and_then(Trigger::watch)
+        .is_some_and(|w| matches!(w.event, Event::TurnEnd(_)))
 }
 
 /// カードをプレイしたときに働く能力か（【ファンファーレ】とスペル）。トリガーの無い能力は、スペルか【エンハンス】の【ファンファーレ】。
@@ -633,19 +675,18 @@ fn plays_the_card(trigger: Option<Trigger>, ctx: &Ctx, enhance: Option<u8>) -> b
 
 /// 他のユニットで誘発するトリガーの「それ」：出た・攻撃したユニット。
 pub(super) fn trigger_subject(trigger: Trigger) -> LastRef {
-    match trigger {
-        Trigger::AllyFollowerEnters(_)
-        | Trigger::AllyFollowerEntersOriginalCostAtLeast(_)
-        | Trigger::EnemyFollowerEnters
-        | Trigger::AllyFollowerPlayed
-        | Trigger::AllyFollowerAttacks(_)
-        | Trigger::AllyFollowerAttacksFollower(_)
-        | Trigger::AllyFollowerEvolved
-        // 特定のキーワード持ちの相手フォロワーがリーダーを攻撃するときの能力：攻撃するフォロワー。
-        | Trigger::EnemyFollowerAttacksLeaderWith(_)
-        // 自分の他のフォロワーが超進化したときの能力：超進化したフォロワー。
-        | Trigger::OtherAllyFollowerSuperEvolved
-        | Trigger::AllyDrew => LastRef::Entering,
+    let Some(watch) = trigger.watch() else {
+        return LastRef::None;
+    };
+    if watch.zone != Zone::FIELD {
+        return LastRef::None;
+    }
+    match (watch.event, watch.actor) {
+        (Event::Entered, Actor::Ally | Actor::OtherAlly | Actor::Enemy)
+        | (Event::Played, Actor::OtherAlly)
+        | (Event::Attacked { .. }, Actor::Ally | Actor::Enemy)
+        | (Event::Evolved { .. }, Actor::Ally | Actor::OtherAlly)
+        | (Event::Drawn, Actor::Ally) => LastRef::Entering,
         _ => LastRef::None,
     }
 }
@@ -962,7 +1003,7 @@ mod tests {
         let text = "Xは2から始まる。\n【スペルブースト時】これのXを+3する。その後、Xが7以上なら、これは『試験用の変身先』に変身する。";
         let abilities = abilities(text, &names, CardKind::Spell);
         assert_eq!(abilities.len(), 1);
-        assert_eq!(abilities[0].trigger, Trigger::Spellboosted);
+        assert_eq!(abilities[0].trigger, Trigger::spellboosted());
         assert_eq!(
             abilities[0].effect,
             Effect::If(
@@ -1127,8 +1168,22 @@ mod tests {
         );
         let card = card_abilities(&text, &Names::default(), CardKind::Crest);
         assert_eq!(card.len(), 2, "{card:?}");
-        assert_eq!(card[0].trigger, Trigger::OwnTurnStart);
-        assert_eq!(card[1].trigger, Trigger::OwnLeaderHealed);
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::TurnStart(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::FIELD)
+            )
+        );
+        assert_eq!(
+            card[1].trigger,
+            Trigger::On(
+                Watch::on(Event::LeaderHealed)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+            )
+        );
         assert_eq!(
             card[1].effect,
             Effect::OncePerTurn(Box::new(Effect::Damage(Target::OwnLeader, 3.into())))

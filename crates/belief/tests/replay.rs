@@ -1,9 +1,10 @@
 //! 真の値で `Trace` をたどり直すこと。
 
 use cardsim_belief::{Hypothesis, PlayerKnowledge, ReplayError, event_count, replay_truth};
+use cardsim_core::effect;
 use cardsim_core::{
-    Action, CardDb, CardDef, CardId, CardKind, Event, Game, InstanceId, Latent, ReserveMutation,
-    ReserveZone, Seat, SeatSet, Selector, SetupError, Trace,
+    Action, Actor, CardDb, CardDef, CardId, CardKind, Event, Game, InstanceId, Latent,
+    ReserveMutation, ReserveZone, Seat, SeatSet, Selector, SetupError, Trace, Watch, Zone,
 };
 
 mod common;
@@ -58,7 +59,9 @@ fn db() -> CardDb {
             atk: 1,
             life: 1,
             abilities: vec![cardsim_core::Ability::new(
-                cardsim_core::Trigger::InHandCardPlayed,
+                Watch::on(effect::Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND),
                 cardsim_core::Effect::ModifyCostUntilEndOfTurn(
                     cardsim_core::effect::Target::This,
                     -1,

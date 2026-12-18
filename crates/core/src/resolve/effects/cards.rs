@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::super::{
     CardDb, CardFilter, CardId, CardKind, Ctx, Effect, Game, InstanceId, Latent, MAX_BOARD,
-    RandomValue, ReserveCard, ReserveMutation, ReserveZone, Seat, SigilKind, Tribes, Trigger, Unit,
+    RandomValue, ReserveCard, ReserveMutation, ReserveZone, Seat, SigilKind, Tribes, Unit,
     ViewEvent, deck_card_cost, step_count,
 };
 
@@ -799,7 +799,10 @@ impl Game {
                     .filter(|&c| {
                         let def = db.get(c);
                         def.cost <= *max_cost
-                            && (!*last_words || def.abilities(Trigger::LastWords).next().is_some())
+                            && (!*last_words
+                                || def
+                                    .card_abilities()
+                                    .any(|(_, ability)| ability.trigger.is_last_words()))
                     })
                     .collect();
                 // 「元のコスト最大の」（(card:10162130)）：ほかの条件が残したもののうち、印刷されたコストが最大のカードだけを候補に残す。
@@ -1000,11 +1003,11 @@ impl Game {
                 let Some(gone) = ctx.gone.clone() else {
                     return;
                 };
-                // 全体の姿は `Trigger::EnemyFollowerBanishedFromField` の見張りだけが持つ。
+                // 全体の姿は、相手のフォロワーの消滅を見張る `Watch` だけが持つ。
                 // ほかの見張りにこの効果を書いたら、ここで気づけるようにする。
                 debug_assert!(
                     gone.unit.is_some(),
-                    "CopyBanishedToBoard needs the whole unit of an EnemyFollowerBanishedFromField watcher"
+                    "CopyBanishedToBoard needs the whole unit of a watcher on a banished enemy follower"
                 );
                 let Some(unit) = gone.unit.as_deref() else {
                     return;

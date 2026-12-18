@@ -529,7 +529,8 @@ impl Game {
             | Target::OwnLeader
             | Target::MaxLifeLeaders
             | Target::AllLeaders
-            | Target::MinLifeLeaders => Vec::new(),
+            | Target::MinLifeLeaders
+            | Target::LinkedFaith => Vec::new(),
         }
     }
 

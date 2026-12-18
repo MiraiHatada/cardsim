@@ -71,6 +71,7 @@ fn randall_gains_storm_only_when_enhanced() {
 }
 
 // (card:10121150)：【突進】。【ファンファーレ】で超進化可能ターンなら【必殺】を得る。
+// 超進化可能ターンならSEPがなくても【必殺】を得る《カードQ&A:10121150》。
 #[test]
 fn heretic_samurai_gains_bane_on_super_evolve_turn() {
     let db = card_db();
@@ -102,6 +103,21 @@ fn heretic_samurai_gains_bane_on_super_evolve_turn() {
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         let p1 = game.player(Seat::First);
         assert!(p1.board[0].keywords.contains(Keywords::RUSH));
+        assert!(p1.board[0].keywords.contains(Keywords::BANE));
+    }
+
+    // 3. 先攻9ターン目でSEPが0でも、超進化可能ターンなので【必殺】を得る。
+    {
+        let mut game = common::init_game(&db);
+        let p1 = common::player_mut(&mut game, Seat::First);
+        p1.pp = 2;
+        p1.max_pp = 2;
+        p1.turns_taken = 9;
+        p1.sep = 0;
+        p1.hand = vec![common::make_hand_card(1, HERETIC_SAMURAI)];
+
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let p1 = game.player(Seat::First);
         assert!(p1.board[0].keywords.contains(Keywords::BANE));
     }
 }

@@ -8,10 +8,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use cardsim_core::effect::{FaithDef, FaithGain};
+use cardsim_core::effect::{Event, FaithDef, FaithGain};
 use cardsim_core::{
-    Ability, AllyFilter, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class, Cond,
-    DeckBanish, Effect, FusionFilter, Keywords, Tribes, Trigger, Value,
+    Ability, AbilityHome, Actor, AllyFilter, AtTrigger, AttackTargetKind, CardDef, CardFilter,
+    CardId, CardKind, ChoiceFilter, Class, Cond, DeckBanish, Effect, EvolutionKind,
+    EvolutionMethod, FusionFilter, Gift, Keywords, Rewrite, SubjectKind, Tribes, Trigger, TurnSide,
+    Until, Value, Watch, Zone,
 };
 use cardsim_data::CardMeta;
 
@@ -108,10 +110,12 @@ fn file_header(set: u32, title: &str) -> String {
 //! 選択肢の結果の見え方（`OptionReveal`）は効果文から読めないので仮に `Owner` で出す。
 //! 実機で確かめて `Both` か `Owner` を選ぶ [rule:visible.random-option] [rule:visible.random-option-hidden]。
 
-use cardsim_core::effect::{{FaithGain, Target::*}};
+use cardsim_core::effect::{{Event, FaithGain, Target::*}};
 use cardsim_core::{{
-    Ability, AllyFilter, CardFilter, CardId, CardKind, ChoiceFilter::*, Class, Cond, Effect::*,
-    FusionFilter, Keywords, OptionReveal, Tribes, Trigger::*, Value,
+    Ability, AllyFilter, AtTrigger, AttackTargetKind, CardFilter, CardId, CardKind,
+    ChoiceFilter::*, Class, Cond, Effect::*, EvolutionMethod, EvolutionKind, FusionFilter, Keywords,
+    OptionReveal, Rewrite, SubjectKind, Tribes, Trigger, Trigger::*, TurnSide, Until, Watch,
+    Actor, Zone, Value,
 }};
 
 use crate::Registry;
@@ -205,11 +209,11 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// パースしたカードの印刷された性質（キーワード・カウントダウン・「プレイできない。」・【スペルブースト時】・【信仰】）：`Props` が保持する性質。
+/// 下書きで `Props` に書き込む印刷された性質。
 struct Props {
     keywords: Keywords,
     countdown: Option<u8>,
-    unplayable: bool,
+    rewrites: Vec<Rewrite>,
     has_spellboost: bool,
     faith: Option<FaithDef>,
     /// 定数として下書きに書けない性質の値（TODOとして残す）。
@@ -230,7 +234,7 @@ impl Props {
         Props {
             keywords: card.keywords,
             countdown: card.countdown,
-            unplayable: card.unplayable,
+            rewrites: card.rewrites.clone(),
             has_spellboost: card.has_spellboost,
             faith: card.faith,
             todos,
@@ -240,7 +244,7 @@ impl Props {
     fn is_empty(&self) -> bool {
         self.keywords == Keywords::NONE
             && self.countdown.is_none()
-            && !self.unplayable
+            && self.rewrites.is_empty()
             && !self.has_spellboost
             && self.faith.is_none()
     }
@@ -256,8 +260,8 @@ impl Props {
         if let Some(count) = self.countdown {
             methods.push(format!("countdown({count})"));
         }
-        if self.unplayable {
-            methods.push("unplayable()".to_string());
+        for rewrite in &self.rewrites {
+            methods.push(format!("rewrite({})", rewrite_expr(*rewrite)));
         }
         if self.has_spellboost {
             methods.push("spellboost()".to_string());
@@ -440,8 +444,13 @@ fn struct_lit_default(name: &str, fields: &[(&str, String)], level: usize) -> St
 }
 
 fn ability_expr(ability: &Ability, level: usize) -> String {
+    let constructor = match ability.home {
+        AbilityHome::Card => "Ability::new",
+        AbilityHome::Faith => "Ability::faith",
+        AbilityHome::Granted => "Ability::granted",
+    };
     let base = call(
-        "Ability::new",
+        constructor,
         &[
             trigger_expr(ability.trigger),
             effect_expr(&ability.effect, level + 1),
@@ -525,9 +534,9 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
             ],
             level,
         ),
-        Grant(target, keywords) => call(
+        Grant(to, gift) => call(
             "Grant",
-            &[target_expr(target, level + 1), keywords_arg(*keywords)],
+            &[target_expr(to, level + 1), gift_expr(gift, level + 1)],
             level,
         ),
         Heal(target, value) => call(
@@ -653,16 +662,6 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
             "BuffUntilEndOfTurn({}, {atk})",
             target_expr(target, level + 1)
         ),
-        GrantUntilEndOfTurn(target, keywords) => call(
-            "GrantUntilEndOfTurn",
-            &[target_expr(target, level + 1), keywords_arg(*keywords)],
-            level,
-        ),
-        GrantUntilOpponentTurnEnd(target, keywords) => call(
-            "GrantUntilOpponentTurnEnd",
-            &[target_expr(target, level + 1), keywords_arg(*keywords)],
-            level,
-        ),
         Lose(target, keywords) => call(
             "Lose",
             &[target_expr(target, level + 1), keywords_arg(*keywords)],
@@ -676,11 +675,9 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
             card_id(*card)
         ),
         TransformInHand(card) => format!("TransformInHand({})", card_id(*card)),
-        RaiseEnemyLeaderDamageTaken(n) => format!("RaiseEnemyLeaderDamageTaken({n})"),
         LowerEnemyLeaderMaxLife(n) => format!("LowerEnemyLeaderMaxLife({n})"),
         HalveEnemyLeaderMaxLife => "HalveEnemyLeaderMaxLife".to_string(),
         SetOwnLeaderMaxLife(life) => format!("SetOwnLeaderMaxLife({life})"),
-        ShieldOwnLeaderUntilOpponentTurnEnd => "ShieldOwnLeaderUntilOpponentTurnEnd".to_string(),
         AddCountdown(delta) => format!("AddCountdown({})", value_arg(delta, level + 1)),
         AddCountdownTo(target, delta) => format!(
             "AddCountdownTo({}, {delta})",
@@ -870,7 +867,6 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
             level,
         ),
         DedupeDeck => "DedupeDeck".to_string(),
-        GrantLeaderBarrier => "GrantLeaderBarrier".to_string(),
         DirectSummon => "DirectSummon".to_string(),
         DamageRandom { pool, amount } => {
             format!("DamageRandom {{ pool: RandomDamagePool::{pool:?}, amount: {amount} }}")
@@ -1113,6 +1109,7 @@ fn target_expr(target: &cardsim_core::effect::Target, level: usize) -> String {
         Summoned => "Summoned".to_string(),
         Added => "Added".to_string(),
         AddedThisActivation => "AddedThisActivation".to_string(),
+        LinkedFaith => "LinkedFaith".to_string(),
         Entering => "Entering".to_string(),
         Engaged => "Engaged".to_string(),
         Remembered => "Remembered".to_string(),
@@ -1349,97 +1346,171 @@ fn card_filter_expr(filter: &CardFilter, level: usize) -> String {
 }
 
 fn trigger_expr(trigger: Trigger) -> String {
-    use Trigger::*;
     match trigger {
-        Fanfare => "Fanfare".to_string(),
-        Spell => "Spell".to_string(),
-        LastWords => "LastWords".to_string(),
-        Evolve => "Evolve".to_string(),
-        SuperEvolve => "SuperEvolve".to_string(),
-        AnyEvolution => "AnyEvolution".to_string(),
-        OwnTurnEnd => "OwnTurnEnd".to_string(),
-        AllyFollowerEnters(tribe) => {
-            format!("AllyFollowerEnters({})", tribes_expr(tribe))
+        Trigger::Fanfare => "Fanfare".to_string(),
+        Trigger::Spell => "Spell".to_string(),
+        Trigger::Evolve => "Evolve".to_string(),
+        Trigger::SuperEvolve => "SuperEvolve".to_string(),
+        Trigger::Engage(cost) => format!("Engage({cost})"),
+        Trigger::Fused => "Fused".to_string(),
+        Trigger::On(watch) => watch_expr(watch),
+    }
+}
+
+fn watch_expr(watch: Watch) -> String {
+    for (trigger, name) in [
+        (Trigger::last_words(), "Trigger::last_words()"),
+        (Trigger::strike(), "Trigger::strike()"),
+        (Trigger::clash(), "Trigger::clash()"),
+        (Trigger::spellboosted(), "Trigger::spellboosted()"),
+    ] {
+        if trigger.watch() == Some(watch) {
+            return name.to_string();
         }
-        AllyFollowerEntersOriginalCostAtLeast(cost) => {
-            format!("AllyFollowerEntersOriginalCostAtLeast({cost})")
+    }
+    let mut out = format!("Watch::on({})", event_expr(watch.event));
+    let default_actor = if watch.event.has_actor() {
+        Actor::This
+    } else {
+        Actor::Nobody
+    };
+    if watch.actor != default_actor {
+        out.push_str(&format!(".by({})", actor_expr(watch.actor)));
+    }
+    if watch.zone != Zone::FIELD {
+        out.push_str(&format!(".at({})", zone_expr(watch.zone)));
+    }
+    let filter = watch.filter;
+    match filter.kind {
+        SubjectKind::Any => {}
+        SubjectKind::Card(kind) => {
+            out.push_str(&format!(".kind({})", kind_expr(kind)));
         }
-        InHandAllyFollowerEntersOriginalCostAtLeast(cost) => {
-            format!("InHandAllyFollowerEntersOriginalCostAtLeast({cost})")
+        SubjectKind::FollowerOrAmulet => {
+            out.push_str(".kinds(SubjectKind::FollowerOrAmulet)");
         }
-        Discarded => "Discarded".to_string(),
-        Strike => "Strike".to_string(),
-        Clash => "Clash".to_string(),
-        InHandAllySuperEvolved => "InHandAllySuperEvolved".to_string(),
-        InHandAllyEvolved => "InHandAllyEvolved".to_string(),
-        InHandOwnTurnEnd => "InHandOwnTurnEnd".to_string(),
-        InHandCardPlayed => "InHandCardPlayed".to_string(),
-        InHandAllyAmuletEngaged(tribe) => {
-            format!("InHandAllyAmuletEngaged({})", tribes_expr(tribe))
+    }
+    if filter.tribe != Tribes::NONE {
+        out.push_str(&format!(".tribe({})", tribes_expr(filter.tribe)));
+    }
+    if filter.keyword != Keywords::NONE {
+        out.push_str(&format!(".keyword({})", keywords_arg(filter.keyword)));
+    }
+    if let Some(card) = filter.card {
+        out.push_str(&format!(".card({})", card_id(card)));
+    }
+    if let Some(cost) = filter.min_original_cost {
+        out.push_str(&format!(".min_original_cost({cost})"));
+    }
+    if filter.cost_changed {
+        out.push_str(".cost_changed()");
+    }
+    if filter.enhanced {
+        out.push_str(".enhanced()");
+    }
+    if filter.loot {
+        out.push_str(".loot()");
+    }
+    if filter.amulet_material {
+        out.push_str(".amulet_material()");
+    }
+    match watch.at_trigger {
+        AtTrigger::None => {}
+        AtTrigger::AllyCardPlayedSameCostOnBoard => {
+            out.push_str(".at_trigger(AtTrigger::AllyCardPlayedSameCostOnBoard)");
         }
-        InHandEarthRite => "InHandEarthRite".to_string(),
-        InHandAllyCardEnters(card) => format!("InHandAllyCardEnters({})", card_id(card)),
-        Engage(cost) => format!("Engage({cost})"),
-        Drawn => "Drawn".to_string(),
-        Granted => "Granted".to_string(),
-        OwnTurnStart => "OwnTurnStart".to_string(),
-        OwnLeaderHealed => "OwnLeaderHealed".to_string(),
-        AllyFollowerAttacks(tribe) => {
-            format!("AllyFollowerAttacks({})", tribes_expr(tribe))
-        }
-        AllyFollowerAttacksFollower(tribe) => {
-            format!("AllyFollowerAttacksFollower({})", tribes_expr(tribe))
-        }
-        AllyFollowerEvolved => "AllyFollowerEvolved".to_string(),
-        AllyFollowerPlayed => "AllyFollowerPlayed".to_string(),
-        AllyDrew => "AllyDrew".to_string(),
-        AllyAmuletEngaged => "AllyAmuletEngaged".to_string(),
-        AllyAmuletDestroyed => "AllyAmuletDestroyed".to_string(),
-        EnhancedPlay => "EnhancedPlay".to_string(),
-        SpellPlayed => "SpellPlayed".to_string(),
-        SpellPlayedOfTribe(tribe) => {
-            format!("SpellPlayedOfTribe({})", tribes_expr(tribe))
-        }
-        EnemyFollowerEnters => "EnemyFollowerEnters".to_string(),
-        EnemyFollowerAttacksLeaderWith(keywords) => {
-            format!("EnemyFollowerAttacksLeaderWith({})", keywords_arg(keywords))
-        }
-        StatRaised => "StatRaised".to_string(),
-        ThisEnters => "ThisEnters".to_string(),
-        OpponentTurnEnd => "OpponentTurnEnd".to_string(),
-        Fused => "Fused".to_string(),
-        CardDestroyed(card) => format!("CardDestroyed({})", card_id(card)),
-        NoFollowerFanfare => "NoFollowerFanfare".to_string(),
-        Spellboosted => "Spellboosted".to_string(),
-        // 味方のフォロワーが場を離れたとき。
-        AllyFollowerLeft => "AllyFollowerLeft".to_string(),
-        InHandEnemySuperEvolved => "InHandEnemySuperEvolved".to_string(),
-        EnemyFollowerLifeLowered => "EnemyFollowerLifeLowered".to_string(),
-        SurvivedDamage => "SurvivedDamage".to_string(),
-        AllyFollowerSurvivedDamage => "AllyFollowerSurvivedDamage".to_string(),
-        AllyFollowerDestroyedWithKeyword(keywords) => format!(
-            "AllyFollowerDestroyedWithKeyword({})",
-            keywords_arg(keywords)
+    }
+    out
+}
+
+fn event_expr(event: Event) -> String {
+    match event {
+        Event::Entered => "Event::Entered".to_string(),
+        Event::DirectSummoned => "Event::DirectSummoned".to_string(),
+        Event::Played => "Event::Played".to_string(),
+        Event::PlayedOrFused => "Event::PlayedOrFused".to_string(),
+        Event::Fused => "Event::Fused".to_string(),
+        Event::Evolved { kind, method } => format!(
+            "Event::Evolved {{ kind: EvolutionKind::{}, method: EvolutionMethod::{} }}",
+            match kind {
+                EvolutionKind::Evolved => "Evolved",
+                EvolutionKind::SuperEvolved => "SuperEvolved",
+                EvolutionKind::Either => "Either",
+            },
+            match method {
+                EvolutionMethod::Points => "Points",
+                EvolutionMethod::Effect => "Effect",
+                EvolutionMethod::Either => "Either",
+            }
         ),
-        LootPlayedOrFused => "LootPlayedOrFused".to_string(),
-        AllyFollowerPlayedCostChanged => "AllyFollowerPlayedCostChanged".to_string(),
-        // 他の味方フォロワーの超進化。
-        OtherAllyFollowerSuperEvolved => "OtherAllyFollowerSuperEvolved".to_string(),
-        DeckOwnTurnStart => "DeckOwnTurnStart".to_string(),
-        DeckOwnTurnEnd => "DeckOwnTurnEnd".to_string(),
-        DirectSummoned => "DirectSummoned".to_string(),
-        ModeCountPlusOne => "ModeCountPlusOne".to_string(),
-        AllyCardPlayedSameCostOnBoard => "AllyCardPlayedSameCostOnBoard".to_string(),
-        CrestGained => "CrestGained".to_string(),
-        BanishedFromField => "BanishedFromField".to_string(),
-        AllyCardBanishedFromField => "AllyCardBanishedFromField".to_string(),
-        EnemyFollowerBanishedFromField => "EnemyFollowerBanishedFromField".to_string(),
-        // 「自分が【融合】したとき」と、与えられたテキスト。
-        AllyFused => "AllyFused".to_string(),
-        AllyFusedAmulet => "AllyFusedAmulet".to_string(),
-        GrantedOwnTurnEnd => "GrantedOwnTurnEnd".to_string(),
-        GrantedOpponentTurnEnd => "GrantedOpponentTurnEnd".to_string(),
-        GrantedTurnEnd => "GrantedTurnEnd".to_string(),
+        Event::Attacked { target } => format!(
+            "Event::Attacked {{ target: AttackTargetKind::{} }}",
+            match target {
+                AttackTargetKind::Follower => "Follower",
+                AttackTargetKind::Leader => "Leader",
+                AttackTargetKind::Either => "Either",
+            }
+        ),
+        Event::Clashed => "Event::Clashed".to_string(),
+        Event::Destroyed => "Event::Destroyed".to_string(),
+        Event::Left => "Event::Left".to_string(),
+        Event::Banished => "Event::Banished".to_string(),
+        Event::SurvivedDamage => "Event::SurvivedDamage".to_string(),
+        Event::LifeLowered => "Event::LifeLowered".to_string(),
+        Event::StatRaised => "Event::StatRaised".to_string(),
+        Event::LeaderHealed => "Event::LeaderHealed".to_string(),
+        Event::Drawn => "Event::Drawn".to_string(),
+        Event::Discarded => "Event::Discarded".to_string(),
+        Event::Spellboosted => "Event::Spellboosted".to_string(),
+        Event::EarthRite => "Event::EarthRite".to_string(),
+        Event::Engaged => "Event::Engaged".to_string(),
+        Event::CrestGained => "Event::CrestGained".to_string(),
+        Event::TurnStart(side) => {
+            format!("Event::TurnStart(TurnSide::{})", turn_side_name(side))
+        }
+        Event::TurnEnd(side) => {
+            format!("Event::TurnEnd(TurnSide::{})", turn_side_name(side))
+        }
+    }
+}
+
+fn turn_side_name(side: TurnSide) -> &'static str {
+    match side {
+        TurnSide::Own => "Own",
+        TurnSide::Opponent => "Opponent",
+        TurnSide::Either => "Either",
+    }
+}
+
+fn actor_expr(actor: Actor) -> String {
+    format!(
+        "Actor::{}",
+        match actor {
+            Actor::This => "This",
+            Actor::Ally => "Ally",
+            Actor::OtherAlly => "OtherAlly",
+            Actor::Enemy => "Enemy",
+            Actor::Either => "Either",
+            Actor::Nobody => "Nobody",
+        }
+    )
+}
+
+fn zone_expr(zone: Zone) -> String {
+    if zone == Zone::FIELD {
+        "Zone::FIELD".to_string()
+    } else if zone == Zone::HAND {
+        "Zone::HAND".to_string()
+    } else if zone == Zone::DECK {
+        "Zone::DECK".to_string()
+    } else if zone == Zone::FIELD.union(Zone::HAND) {
+        "Zone::FIELD.union(Zone::HAND)".to_string()
+    } else if zone == Zone::FIELD.union(Zone::DECK) {
+        "Zone::FIELD.union(Zone::DECK)".to_string()
+    } else if zone == Zone::HAND.union(Zone::DECK) {
+        "Zone::HAND.union(Zone::DECK)".to_string()
+    } else {
+        "Zone::FIELD.union(Zone::HAND).union(Zone::DECK)".to_string()
     }
 }
 
@@ -1530,6 +1601,56 @@ fn keywords_expr(keywords: Keywords) -> Option<String> {
 
 fn keywords_arg(keywords: Keywords) -> String {
     keywords_expr(keywords).unwrap_or_else(|| "Keywords::NONE".to_string())
+}
+
+/// `Rewrite` をRustの式として出力する。
+fn rewrite_expr(rewrite: Rewrite) -> String {
+    match rewrite {
+        Rewrite::AttacksPerTurn(n) => format!("Rewrite::AttacksPerTurn({n})"),
+        Rewrite::CannotAttack => "Rewrite::CannotAttack".to_string(),
+        Rewrite::IgnoreWard => "Rewrite::IgnoreWard".to_string(),
+        Rewrite::IndestructibleByAbilities => "Rewrite::IndestructibleByAbilities".to_string(),
+        Rewrite::DamageCap { at_least, to } => {
+            format!("Rewrite::DamageCap {{ at_least: {at_least}, to: {to} }}")
+        }
+        Rewrite::DamageTakenPlus(n) => format!("Rewrite::DamageTakenPlus({n})"),
+        Rewrite::ChoiceLock => "Rewrite::ChoiceLock".to_string(),
+        Rewrite::BanishOnLeave => "Rewrite::BanishOnLeave".to_string(),
+        Rewrite::Unplayable => "Rewrite::Unplayable".to_string(),
+        Rewrite::SuppressFollowerFanfare => "Rewrite::SuppressFollowerFanfare".to_string(),
+        Rewrite::ModeCountPlus(n) => format!("Rewrite::ModeCountPlus({n})"),
+    }
+}
+
+/// キーワードか書き換えを起点に `Gift` の式を組み立てる。永続なら `.until(…)` は付けない。
+fn gift_expr(gift: &Gift, level: usize) -> String {
+    let mut methods: Vec<String> = Vec::new();
+    let base = if gift.keywords != Keywords::NONE {
+        methods.extend(
+            gift.rewrites
+                .iter()
+                .map(|r| format!("and({})", rewrite_expr(*r))),
+        );
+        keywords_arg(gift.keywords)
+    } else if let Some((first, rest)) = gift.rewrites.split_first() {
+        methods.extend(rest.iter().map(|r| format!("and({})", rewrite_expr(*r))));
+        rewrite_expr(*first)
+    } else {
+        "Keywords::NONE".to_string()
+    };
+    let base = if base.contains(" | ") {
+        format!("({base})")
+    } else {
+        base
+    };
+    if gift.until != Until::Permanent {
+        methods.push(format!("until(Until::{:?})", gift.until));
+    }
+    if methods.is_empty() {
+        format!("{base}.into()")
+    } else {
+        chain(base, &methods, level)
+    }
 }
 
 /// タイプのビット集合を定数名の和として出力する。定数がないビットは `Tribes::from_id` で表す。
@@ -1862,6 +1983,34 @@ mod tests {
     }
 
     #[test]
+    fn printed_rewrites_become_rewrite_methods() {
+        let follower = meta(
+            5000005,
+            Class::Forest,
+            CardKind::Follower,
+            "【守護】\n1ターンに2回攻撃できる。",
+            None,
+        );
+        let block = card_block(&follower, &parsed(&follower));
+        assert!(block.contains(".keywords(Keywords::WARD)"), "{block}");
+        assert!(
+            block.contains(".rewrite(Rewrite::AttacksPerTurn(2))"),
+            "{block}"
+        );
+        assert!(!block.contains("Keywords::DOUBLE_ATTACK"), "{block}");
+
+        let amulet = meta(
+            5000006,
+            Class::Portal,
+            CardKind::Amulet,
+            "プレイできない。",
+            None,
+        );
+        let block = card_block(&amulet, &parsed(&amulet));
+        assert!(block.contains(".rewrite(Rewrite::Unplayable)"), "{block}");
+    }
+
+    #[test]
     fn long_abilities_wrap_like_the_scripts() {
         let meta = meta(
             5000004,
@@ -1945,11 +2094,69 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_is_drafted_with_the_grant_effect() {
+        use cardsim_core::effect::Target;
+
+        let keyword = Effect::Grant(Target::Chosen(0), Keywords::RUSH.into());
+        assert_eq!(
+            effect_expr(&keyword, 0),
+            "Grant(Chosen(0), Keywords::RUSH.into())"
+        );
+        let rewrite = Effect::Grant(
+            Target::OwnLeader,
+            Rewrite::CannotAttack.until(Until::OpponentTurnEnd),
+        );
+        assert_eq!(
+            effect_expr(&rewrite, 0),
+            "Grant(OwnLeader, Rewrite::CannotAttack.until(Until::OpponentTurnEnd))"
+        );
+        let both = Effect::Grant(
+            Target::Chosen(0),
+            Keywords::WARD.and(Rewrite::IndestructibleByAbilities),
+        );
+        assert_eq!(
+            effect_expr(&both, 0),
+            "Grant(Chosen(0), Keywords::WARD.and(Rewrite::IndestructibleByAbilities))"
+        );
+        let union = Effect::Grant(Target::Chosen(0), (Keywords::RUSH | Keywords::BANE).into());
+        assert_eq!(
+            effect_expr(&union, 0),
+            "Grant(Chosen(0), (Keywords::RUSH | Keywords::BANE).into())"
+        );
+        let both_timed = Effect::Grant(
+            Target::Chosen(0),
+            Keywords::WARD
+                .and(Rewrite::IndestructibleByAbilities)
+                .until(Until::EndOfTurn),
+        );
+        assert_eq!(
+            effect_expr(&both_timed, 0),
+            "Grant(Chosen(0), Keywords::WARD.and(Rewrite::IndestructibleByAbilities).until(Until::EndOfTurn))"
+        );
+        let faith = Effect::Grant(Target::LinkedFaith, Rewrite::ModeCountPlus(1).into());
+        assert_eq!(
+            effect_expr(&faith, 0),
+            "Grant(LinkedFaith, Rewrite::ModeCountPlus(1).into())"
+        );
+    }
+
+    #[test]
     fn a_cost_bit_set_is_written_in_binary() {
         assert_eq!(cost_bits(0), "0");
         assert_eq!(cost_bits(0b0010_1010), "0b0010_1010");
         assert_eq!(cost_bits(0b1), "0b0001");
         assert_eq!(cost_bits(0b1_0000_0000), "0b0001_0000_0000");
+    }
+
+    #[test]
+    fn the_trigger_shortcuts_round_trip() {
+        assert_eq!(trigger_expr(Trigger::last_words()), "Trigger::last_words()");
+        assert_eq!(trigger_expr(Trigger::strike()), "Trigger::strike()");
+        assert_eq!(trigger_expr(Trigger::clash()), "Trigger::clash()");
+        assert_eq!(
+            trigger_expr(Trigger::spellboosted()),
+            "Trigger::spellboosted()"
+        );
     }
 
     /// データに無い弾の2枚のカードを持つカタログ。

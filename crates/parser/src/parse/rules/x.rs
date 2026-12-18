@@ -162,7 +162,7 @@ pub(super) fn rule_define_x(cur: &mut Cur<'_>, body: &mut Body, ctx: &Ctx) -> Op
     Some(Effect::Seq(Vec::new()))
 }
 
-/// プレイしたカードの元のコストをXとする定義の文：トリガーの「元のコストX」の定義で、段ではない（`Trigger::AllyCardPlayedSameCostOnBoard` が表す）。
+/// プレイしたカードの元のコストをXとする定義の文：トリガーの「元のコストX」の定義で、段ではない（`AtTrigger::AllyCardPlayedSameCostOnBoard` が表す）。
 /// そのトリガーの能力でだけ読み、ほかの文のXには値を与えない。
 pub(super) fn rule_played_cost_definition(
     cur: &mut Cur<'_>,

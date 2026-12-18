@@ -1,11 +1,12 @@
 //! 公式のFAQ・カードのQ&Aが決めたルールのテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::{EvolveKind, Target};
 use cardsim_core::state::Faith;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Crest, Effect, Game, Keywords, Seat,
-    Trigger,
+    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Cond, Crest, Effect, Game, Keywords,
+    Seat, Trigger, TurnSide, Watch,
 };
 
 /// スペル。両方のリーダーへ3ダメージ。
@@ -179,7 +180,7 @@ pub(crate) fn faq_db() -> CardDb {
             2,
             none,
             vec![Ability::new(
-                Trigger::LastWords,
+                Trigger::last_words(),
                 Effect::Heal(Target::OwnLeader, 2.into()),
             )],
         ),
@@ -189,7 +190,7 @@ pub(crate) fn faq_db() -> CardDb {
             3,
             none,
             vec![Ability::new(
-                Trigger::Strike,
+                Trigger::strike(),
                 Effect::Destroy(Target::Engaged),
             )],
         ),
@@ -199,7 +200,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             Keywords::AMBUSH,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Damage(Target::EnemyLeader, 1.into()),
             )],
         ),
@@ -212,7 +213,7 @@ pub(crate) fn faq_db() -> CardDb {
                 Trigger::Fanfare,
                 Effect::Seq(vec![
                     Effect::Damage(Target::EnemyLeader, 1.into()),
-                    Effect::Grant(Target::This, Keywords::AMBUSH),
+                    Effect::Grant(Target::This, Keywords::AMBUSH.into()),
                 ]),
             )],
         ),
@@ -222,7 +223,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::If(
                     Cond::ThisEvolved,
                     Box::new(Effect::Damage(Target::EnemyLeader, 2.into())),
@@ -235,7 +236,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::EvolveTargets(Target::AllyUnevolvedFollowers, EvolveKind::Evolve),
             )],
         ),
@@ -245,7 +246,9 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::EnemyFollowerEnters,
+                Watch::on(Event::Entered)
+                    .by(Actor::Enemy)
+                    .kind(CardKind::Follower),
                 Effect::Damage(Target::EnemyLeader, 1.into()),
             )],
         ),
@@ -262,21 +265,25 @@ pub(crate) fn faq_db() -> CardDb {
         crest(
             CREST_ENTER_SHRINK,
             vec![Ability::new(
-                Trigger::AllyFollowerEnters(cardsim_core::Tribes::NONE),
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .kind(CardKind::Follower),
                 Effect::Buff(Target::Entering, -1, -1),
             )],
         ),
         crest(
             CREST_PLAY_EVOLVE,
             vec![Ability::new(
-                Trigger::AllyFollowerPlayed,
+                Watch::on(Event::Played)
+                    .by(Actor::OtherAlly)
+                    .kind(CardKind::Follower),
                 Effect::EvolveTargets(Target::Entering, EvolveKind::Evolve),
             )],
         ),
         crest(
             CREST_HEAL_PING,
             vec![Ability::new(
-                Trigger::OwnLeaderHealed,
+                Watch::on(Event::LeaderHealed).by(Actor::Ally),
                 Effect::OncePerTurn(Box::new(Effect::Damage(Target::OwnLeader, 1.into()))),
             )],
         ),
@@ -312,7 +319,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Damage(
                     Target::EnemyLeader,
                     cardsim_core::Value::when(Cond::ThisEvolved, 2, 0),
@@ -325,7 +332,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Seq(vec![Effect::Draw(1.into()), spell_in_hand_ping()]),
             )],
         ),
@@ -335,7 +342,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Seq(vec![
                     Effect::Draw(1.into()),
                     Effect::Afterwards(Box::new(spell_in_hand_ping())),
@@ -365,13 +372,16 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnStart,
+                Watch::on(Event::TurnStart(TurnSide::Own)),
                 Effect::Damage(Target::EnemyLeader, hand_count()),
             )],
         ),
         crest(
             CREST_END_DRAW,
-            vec![Ability::new(Trigger::OwnTurnEnd, Effect::Draw(1.into()))],
+            vec![Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::Draw(1.into()),
+            )],
         ),
         follower(
             END_PING_BY_HAND,
@@ -379,14 +389,14 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Damage(Target::EnemyLeader, hand_count()),
             )],
         ),
         crest(
             CREST_OPP_END_DRAW,
             vec![Ability::new(
-                Trigger::OpponentTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Opponent)),
                 Effect::Draw(1.into()),
             )],
         ),
@@ -396,7 +406,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::OpponentTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Opponent)),
                 Effect::Damage(Target::EnemyLeader, hand_count()),
             )],
         ),
@@ -406,7 +416,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::LastWords,
+                Trigger::last_words(),
                 Effect::Damage(Target::EnemyLeader, 1.into()),
             )],
         ),
@@ -416,7 +426,7 @@ pub(crate) fn faq_db() -> CardDb {
             1,
             none,
             vec![Ability::new(
-                Trigger::LastWords,
+                Trigger::last_words(),
                 Effect::Heal(Target::OwnLeader, 1.into()),
             )],
         ),
@@ -483,7 +493,7 @@ pub(crate) fn faq_db() -> CardDb {
     let mut start_ping = crest(
         CREST_START_PING_ONE,
         vec![Ability::new(
-            Trigger::OwnTurnStart,
+            Watch::on(Event::TurnStart(TurnSide::Own)),
             Effect::Damage(Target::EnemyLeader, 1.into()),
         )],
     );
@@ -492,7 +502,7 @@ pub(crate) fn faq_db() -> CardDb {
     let mut last_word_heal = crest(
         CREST_LAST_WORD_HEAL_ONE,
         vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Heal(Target::OwnLeader, 1.into()),
         )],
     );
@@ -504,7 +514,7 @@ pub(crate) fn faq_db() -> CardDb {
         1,
         none,
         vec![Ability::new(
-            Trigger::OwnTurnStart,
+            Watch::on(Event::TurnStart(TurnSide::Own)),
             Effect::If(
                 Cond::OwnLeaderLifeAtMost(19),
                 Box::new(Effect::Damage(Target::EnemyLeader, 1.into())),
@@ -514,7 +524,7 @@ pub(crate) fn faq_db() -> CardDb {
     db.insert(crest(
         CREST_RAISE_HAND,
         vec![Ability::new(
-            Trigger::OwnTurnStart,
+            Watch::on(Event::TurnStart(TurnSide::Own)),
             Effect::ModifyCostUntilEndOfTurn(Target::AllyHandCards, 1),
         )],
     ));
@@ -524,7 +534,7 @@ pub(crate) fn faq_db() -> CardDb {
         kind: CardKind::Amulet,
         cost: 1,
         countdown: Some(3),
-        abilities: vec![Ability::new(Trigger::LastWords, Effect::Draw(2.into()))],
+        abilities: vec![Ability::new(Trigger::last_words(), Effect::Draw(2.into()))],
         ..Default::default()
     });
     db

@@ -5,8 +5,9 @@ mod rulings {
 
     use cardsim_core::effect::Target;
 
+    use cardsim_core::effect::Event;
     use cardsim_core::{
-        Ability, Action, CardDef, CardId, CardKind, Effect, Evolution, Seat, Trigger,
+        Ability, Action, CardDef, CardId, CardKind, Effect, Evolution, Seat, TurnSide, Watch,
     };
 
     // ----- 処理の順番・タイミング ---------------------------------------------------
@@ -132,7 +133,10 @@ mod rulings {
                 id: CardId::new(id),
                 name: "turn end crest".to_string(),
                 kind: CardKind::Crest,
-                abilities: vec![Ability::new(Trigger::OwnTurnEnd, effect)],
+                abilities: vec![Ability::new(
+                    Watch::on(Event::TurnEnd(TurnSide::Own)),
+                    effect,
+                )],
                 ..Default::default()
             });
         }
@@ -165,7 +169,10 @@ mod rulings {
                 id: CardId::new(id),
                 name: "turn start crest".to_string(),
                 kind: CardKind::Crest,
-                abilities: vec![Ability::new(Trigger::OwnTurnStart, effect)],
+                abilities: vec![Ability::new(
+                    Watch::on(Event::TurnStart(TurnSide::Own)),
+                    effect,
+                )],
                 ..Default::default()
             });
         }
@@ -350,10 +357,11 @@ mod turn_start_last_words {
 mod turn_end_direct_summon {
     use crate::common::*;
 
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
         Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Effect, Game, Keywords, Seat,
-        Trigger,
+        TurnSide, Watch, Zone,
     };
 
     const TURN_END_SUMMONER: u32 = 480;
@@ -377,7 +385,7 @@ mod turn_end_direct_summon {
             TURN_END_SUMMONER,
             "turn end direct summoner",
             vec![Ability::new(
-                Trigger::DeckOwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)).at(Zone::DECK),
                 Effect::If(
                     Cond::OwnLeaderLifeAtMost(19),
                     Box::new(Effect::DirectSummon),
@@ -388,7 +396,7 @@ mod turn_end_direct_summon {
             END_HURT_OWN_LEADER,
             "turn end: 1 to own leader",
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Damage(Target::OwnLeader, 1.into()),
             )],
         ));
@@ -396,14 +404,17 @@ mod turn_end_direct_summon {
             END_HEAL_OWN_LEADER,
             "turn end: heal own leader 1",
             vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Heal(Target::OwnLeader, 1.into()),
             )],
         ));
         db.insert(follower(
             END_DRAW_ONE,
             "turn end: draw 1",
-            vec![Ability::new(Trigger::OwnTurnEnd, Effect::Draw(1.into()))],
+            vec![Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::Draw(1.into()),
+            )],
         ));
         db
     }

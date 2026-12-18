@@ -247,7 +247,7 @@ pub(super) fn crest(card: u32, countdown: Option<u8>) -> Crest {
 /// データの数値とキーワードで場に置くカード。
 pub(super) fn board_card(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.keywords, 0)
+    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
 }
 
 /// 席の場のカードIDの並び。

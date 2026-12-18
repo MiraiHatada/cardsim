@@ -62,7 +62,7 @@ fn tenkou_last_words_boosts_the_hand_three_times() {
 fn ravage_oni_boosts_the_hand_when_it_dies() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![BLAZE, FEELING], 10));
-    let keywords = db.get(CardId::new(RAVAGE_ONI)).keywords;
+    let keywords = db.get(CardId::new(RAVAGE_ONI)).marks();
     common::player_mut(&mut g, Seat::First).board = vec![unit(9001, RAVAGE_ONI, 3, 3, keywords, 0)];
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit(9002, QUICKBLADER, 5, 12, Keywords::NONE, 0)];

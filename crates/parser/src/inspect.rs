@@ -158,8 +158,8 @@ pub fn dump(data: &str, id: CardId) {
         );
     }
     println!(
-        "script: keywords={:?} countdown={:?} unplayable={} spellboost={} faith={:?} enhance={:?}",
-        def.keywords, def.countdown, def.unplayable, def.has_spellboost, def.faith, def.enhance
+        "script: keywords={:?} countdown={:?} rewrites={:?} spellboost={} faith={:?} enhance={:?}",
+        def.keywords, def.countdown, def.rewrites, def.has_spellboost, def.faith, def.enhance
     );
     println!("script abilities ({}):", def.abilities.len());
     for (i, ability) in def.abilities.iter().enumerate() {
@@ -167,10 +167,10 @@ pub fn dump(data: &str, id: CardId) {
     }
     let (check, _failures, outcome) = check_one(card, &names);
     println!(
-        "parse: keywords={:?} countdown={:?} unplayable={} spellboost={} faith={:?} enhance={:?}",
+        "parse: keywords={:?} countdown={:?} rewrites={:?} spellboost={} faith={:?} enhance={:?}",
         outcome.card.keywords,
         outcome.card.countdown,
-        outcome.card.unplayable,
+        outcome.card.rewrites,
         outcome.card.has_spellboost,
         outcome.card.faith,
         outcome.card.enhance

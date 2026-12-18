@@ -1,10 +1,11 @@
 //! 人形・アーティファクト・破壊の記録・ハイランダー・交戦時のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, Game, Keywords,
-    Seat, Target as AttackTarget, Tribes, Trigger,
+    Seat, Target as AttackTarget, Tribes, Trigger, TurnSide, Watch,
 };
 
 /// 人形フォロワー1/1。相手のターンが終わるとき自身を破壊する。
@@ -63,7 +64,7 @@ pub(crate) fn portal_db() -> CardDb {
             1,
             Tribes::PUPPETRY,
             vec![Ability::new(
-                Trigger::OpponentTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Opponent)),
                 Effect::Destroy(Target::This),
             )],
         ),
@@ -72,7 +73,10 @@ pub(crate) fn portal_db() -> CardDb {
             1,
             1,
             Tribes::ARTIFACT,
-            vec![Ability::new(Trigger::ThisEnters, Effect::Draw(1.into()))],
+            vec![Ability::new(
+                Watch::on(Event::Entered),
+                Effect::Draw(1.into()),
+            )],
         ),
         follower(ANCIENT, 3, 1, Tribes::ARTIFACT, vec![]),
         spell(
@@ -109,7 +113,7 @@ pub(crate) fn portal_db() -> CardDb {
             5,
             Tribes::NONE,
             vec![Ability::new(
-                Trigger::Clash,
+                Trigger::clash(),
                 Effect::Damage(Target::Engaged, 3.into()),
             )],
         ),
@@ -119,7 +123,7 @@ pub(crate) fn portal_db() -> CardDb {
             5,
             Tribes::NONE,
             vec![Ability::new(
-                Trigger::Strike,
+                Trigger::strike(),
                 Effect::Damage(Target::Engaged, 5.into()),
             )],
         ),

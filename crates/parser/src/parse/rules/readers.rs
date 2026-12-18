@@ -3,10 +3,12 @@
 use crate::parse::body::Body;
 use crate::parse::cursor::Cur;
 use crate::parse::noun::{NKind, Np};
-use crate::parse::printed::SPECIAL_KEYWORD_LINES;
+use crate::parse::printed::rewrite_of_sentence;
 use crate::parse::{CardKind, Ctx, keyword_of};
 use cardsim_core::effect::Target;
-use cardsim_core::{CardFilter, Effect, Keywords, OptionReveal, SigilKind, Tribes, Value};
+use cardsim_core::{
+    CardFilter, Effect, Gift, Keywords, OptionReveal, Rewrite, SigilKind, Tribes, Until, Value,
+};
 
 /// 効果文を読んで組み立てる効果の、選択肢の見え方の仮の値。
 /// 見え方は効果文から読めず、カードごとに実機で決まる [rule:visible.random-option] [rule:visible.random-option-hidden]。
@@ -67,22 +69,22 @@ pub(super) fn take_value(cur: &mut Cur<'_>, body: &Body) -> Option<Value> {
     cur.take_u8().map(|n| Value::Const(i32::from(n)))
 }
 
-/// 【守護】（キーワード1つ。複数は少ない）、または「」で囲んだ行全体の言い回し（攻撃を封じる行など）。
-fn take_keyword(cur: &mut Cur<'_>) -> Option<Keywords> {
-    let mut probe = *cur;
-    if let Some(token) = probe.take_tag()
-        && let Some(kw) = keyword_of(token)
-    {
-        *cur = probe;
-        return Some(kw);
-    }
+/// 「」で囲んだ文を常時の書き換えとして読む。キーワードのタグは対象外。
+fn take_grant_rewrite(cur: &mut Cur<'_>) -> Option<Rewrite> {
     let mut probe = *cur;
     let quoted = probe.take_quoted()?;
-    let (_, kw) = SPECIAL_KEYWORD_LINES
-        .iter()
-        .find(|(line, _)| *line == quoted)?;
+    let rewrite = rewrite_of_sentence(quoted)?;
     *cur = probe;
-    Some(*kw)
+    Some(rewrite)
+}
+
+/// 【守護】などのキーワードのタグを読む。
+fn take_keyword(cur: &mut Cur<'_>) -> Option<Keywords> {
+    let mut probe = *cur;
+    let token = probe.take_tag()?;
+    let kw = keyword_of(token)?;
+    *cur = probe;
+    Some(kw)
 }
 
 /// 「【必殺】と【守護】」：1つの文に複数のキーワード。
@@ -102,23 +104,27 @@ pub(super) fn take_keywords(cur: &mut Cur<'_>) -> Option<Keywords> {
     Some(keywords)
 }
 
-/// 「…は…を持つ」の文が与えるもの：キーワードと、「」の中の、このカード自身の能力になる文（`Effect::GrantText`）。
+/// 「…は…を持つ」で付与するキーワード・書き換え・能力のテキスト。
 #[derive(Default)]
 pub(super) struct GrantItems {
     pub(super) keywords: Keywords,
-    /// 与える文の引数の番号を、文面の順に。
+    /// 常時の書き換え。
+    pub(super) rewrites: Vec<Rewrite>,
+    /// 付与する能力の番号を文面の順に並べる。
     pub(super) texts: Vec<u8>,
 }
 
-/// 「【守護】と「【ラストワード】…。」」、「【突進】と「…」」：「と」でつないだキーワードと「」の文。
-/// 「」の文が既知のキーワードの行（攻撃を封じる行など）ならキーワード。
-/// それ以外の「」の文はこのカードの能力としてパースして記録する（`Ctx::remember_granted`）。
+/// 「と」でつないだキーワードのタグと「」で囲んだ文を読む。
+/// 常時の書き換えと付与する能力の文は分けて扱う。
+/// 付与する能力は `Ctx::remember_granted` で記録する。
 pub(super) fn take_grant_items(cur: &mut Cur<'_>, ctx: &Ctx) -> Option<GrantItems> {
     let mut items = GrantItems::default();
     let mut probe = *cur;
     loop {
         if let Some(kw) = take_keyword(&mut probe) {
             items.keywords = items.keywords | kw;
+        } else if let Some(rewrite) = take_grant_rewrite(&mut probe) {
+            items.rewrites.push(rewrite);
         } else {
             let text = take_granted_text(&mut probe, ctx)?;
             items.texts.push(text);
@@ -141,11 +147,18 @@ fn take_granted_text(cur: &mut Cur<'_>, ctx: &Ctx) -> Option<u8> {
     Some(index)
 }
 
-/// 「…を持つ」の文の効果：キーワードが先、次に文（スクリプトは `Grant` を `GrantText` より先に書く。どちらも同じカードに働く）。
-pub(super) fn grant_items_effect(target: &Target, items: &GrantItems) -> Vec<Effect> {
+/// 同じ対象への `Grant` と `GrantText` を組み立てる。キーワードと書き換えを先に、能力のテキストを後に付与する。
+pub(super) fn grant_items_effect(target: &Target, items: &GrantItems, until: Until) -> Vec<Effect> {
     let mut steps = Vec::new();
-    if items.keywords != Keywords::NONE {
-        steps.push(Effect::Grant(target.clone(), items.keywords));
+    if items.keywords != Keywords::NONE || !items.rewrites.is_empty() {
+        steps.push(Effect::Grant(
+            target.clone(),
+            Gift {
+                keywords: items.keywords,
+                rewrites: items.rewrites.clone(),
+                until,
+            },
+        ));
     }
     for text in &items.texts {
         steps.push(Effect::GrantText(target.clone(), *text));

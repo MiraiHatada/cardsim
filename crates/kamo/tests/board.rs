@@ -2,8 +2,8 @@
 
 use cardsim_core::{
     Activation, BoardLoss, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Crest, Deck, Evolution,
-    Faith, Game, Held, InstanceId, Keywords, LeaderArea, Phase, ReserveCard, ReserveState, Seat,
-    Slot, Tribes, Unit,
+    Faith, Gained, Game, Held, InstanceId, Keywords, LeaderArea, Phase, ReserveCard, ReserveState,
+    Rewrite, Seat, Slot, Tribes, Unit,
 };
 use cardsim_kamo::{Hash, board_hash, board_text};
 
@@ -100,7 +100,11 @@ fn board() -> Game {
         faiths: vec![Faith {
             source: CardId::new(2),
             value: 3,
-            granted: vec![(CardId::new(1), 1)],
+            granted: vec![
+                Gained::Rewrite(Rewrite::ModeCountPlus(1)),
+                Gained::Text(CardId::new(1), 1),
+                Gained::Rewrite(Rewrite::ModeCountPlus(1)),
+            ],
         }],
         crests: vec![Crest {
             id: id(4),
@@ -158,7 +162,7 @@ deck first
 card:2 state:{cost:-1}
 card:3
 leader-area first
-faith:1 card:2 value:3 granted:1.2
+faith:1 card:2 value:3 granted:mode-count-plus.1/1.2/mode-count-plus.1
 crest:1 card:3 countdown:1 once-used:true options-used:2
 banished:3
 entered-by-card:3.2/1.1

@@ -16,7 +16,7 @@ fn catalina_takes_three_from_a_big_hit() {
         CATALINA,
         5,
         5,
-        db.get(CardId::new(CATALINA)).keywords,
+        db.get(CardId::new(CATALINA)).marks(),
     )];
     g.step(
         &db,

@@ -11,7 +11,7 @@ use crate::parse::cursor::Cur;
 use crate::parse::noun::{NKind, Zone, take_np};
 use crate::parse::parts::{ATTACK, DOUBLE_STATS, LIFE, THIS_OF, WO, take_parts};
 use crate::parse::pronoun::take_target;
-use crate::parse::{Ctx, Effect, Target, Value};
+use crate::parse::{Ctx, Effect, Target, Until, Value};
 
 /// 「…は攻撃力nになる。」「…は体力nになる。」 → `Effect::SetStats`。
 /// 攻撃力・体力を指定値へ設定する。加算ではない。
@@ -74,7 +74,7 @@ pub(super) fn rule_buff_then_grant(
             steps.push(first);
         }
         steps.push(Effect::Buff(remembered.clone(), atk, life));
-        steps.extend(grant_items_effect(&remembered, &items));
+        steps.extend(grant_items_effect(&remembered, &items, Until::Permanent));
     }
     Some(Effect::Seq(steps))
 }
@@ -280,7 +280,7 @@ mod tests {
             Effect::Seq(vec![
                 Effect::Remember(Target::RandomAllyFollowers(2)),
                 Effect::Buff(Target::Remembered, -3, 0),
-                Effect::Grant(Target::Remembered, Keywords::WARD),
+                Effect::Grant(Target::Remembered, Keywords::WARD.into()),
             ])
         );
     }

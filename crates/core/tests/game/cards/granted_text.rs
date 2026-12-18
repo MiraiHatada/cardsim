@@ -1,10 +1,11 @@
 //! 与えられたテキストのテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, FusionFilter, Game,
-    Seat, Tribes, Trigger,
+    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, FusionFilter,
+    Game, Seat, Tribes, Trigger, TurnSide, Watch,
 };
 
 /// 持ち主のターンが終わるとき自身を破壊する能力を与えるテキスト。
@@ -45,16 +46,16 @@ pub(crate) fn granted_text_db() -> CardDb {
     db.insert(follower(
         GIVE_DESTROY,
         1,
-        vec![Ability::new(
-            Trigger::GrantedOwnTurnEnd,
+        vec![Ability::granted(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::Destroy(Target::This),
         )],
     ));
     db.insert(follower(
         GIVE_LEADER_DAMAGE,
         1,
-        vec![Ability::new(
-            Trigger::GrantedTurnEnd,
+        vec![Ability::granted(
+            Watch::on(Event::TurnEnd(TurnSide::Either)),
             Effect::Damage(Target::OwnLeader, 1.into()),
         )],
     ));
@@ -62,7 +63,7 @@ pub(crate) fn granted_text_db() -> CardDb {
         EVOLVED_LAST_WORDS,
         2,
         vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::If(
                 cardsim_core::Cond::ThisEvolved,
                 Box::new(Effect::Damage(Target::EnemyLeader, 4.into())),
@@ -75,7 +76,7 @@ pub(crate) fn granted_text_db() -> CardDb {
         kind: CardKind::Amulet,
         cost: 5,
         abilities: vec![Ability::new(
-            Trigger::AllyFused,
+            Watch::on(Event::Fused).by(Actor::Ally),
             Effect::Damage(Target::EnemyLeader, 2.into()),
         )],
         ..Default::default()

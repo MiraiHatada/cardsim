@@ -1,10 +1,12 @@
 //! 割りふり・手札に戻す・手札から場に出す・手札をデッキに戻す・手札で働く能力のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::{EvolveKind, Target};
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class, Effect,
-    Game, Keywords, Seat, Tribes, Trigger, Value,
+    Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class,
+    Effect, EvolutionKind, EvolutionMethod, Game, Keywords, Seat, Tribes, Trigger, TurnSide, Value,
+    Watch, Zone,
 };
 
 /// スペル。相手フォロワー全部に5ダメージを割りふる。
@@ -133,13 +135,34 @@ pub(crate) fn mech_db() -> CardDb {
                     .choose(ChoiceFilter::AllyHandCard, 1),
             ],
         ),
-        spell(HAND_END, 5, vec![cost_down(Trigger::InHandOwnTurnEnd)]),
-        spell(HAND_EVOLVED, 5, vec![cost_down(Trigger::InHandAllyEvolved)]),
+        spell(
+            HAND_END,
+            5,
+            vec![cost_down(
+                Watch::on(Event::TurnEnd(TurnSide::Own))
+                    .at(Zone::HAND)
+                    .into(),
+            )],
+        ),
+        spell(
+            HAND_EVOLVED,
+            5,
+            vec![cost_down(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower)
+                .into(),
+            )],
+        ),
         spell(
             HAND_PLAYED,
             5,
             vec![Ability::new(
-                Trigger::InHandCardPlayed,
+                Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
                 Effect::ModifyCostUntilEndOfTurn(Target::This, -1),
             )],
         ),
@@ -179,7 +202,7 @@ pub(crate) fn mech_db() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             draw_and_put_forest_followers(),
         )],
         ..Default::default()
@@ -205,7 +228,7 @@ pub(crate) fn mech_db() -> CardDb {
         cost: 2,
         atk: 2,
         life: 2,
-        abilities: vec![Ability::new(Trigger::LastWords, Effect::Draw(1.into()))],
+        abilities: vec![Ability::new(Trigger::last_words(), Effect::Draw(1.into()))],
         ..Default::default()
     });
     db.insert(CardDef {
@@ -247,7 +270,7 @@ pub(crate) fn mech_db() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::InHandCardPlayed,
+            Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
             Effect::ModifyCostUntilEndOfTurn(Target::This, -1),
         )],
         ..Default::default()
@@ -312,7 +335,7 @@ pub(crate) fn stat_up_and_copy_db() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::StatRaised,
+            Watch::on(Event::StatRaised),
             Effect::Damage(Target::EnemyLeader, 1.into()),
         )],
         ..Default::default()

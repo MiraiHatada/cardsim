@@ -1,10 +1,11 @@
 //! 数える値（`Value`）のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
     Ability, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Game, InstanceId, Keywords,
-    Seat, Tribes, Trigger, Value,
+    Seat, Tribes, Trigger, Value, Watch,
 };
 
 /// (card:10111130)：場に出たとき1枚引き、リーダーをX回復する。Xは手札の枚数。
@@ -183,7 +184,7 @@ pub(crate) fn counted_values_db() -> CardDb {
         1,
         1,
         vec![Ability::new(
-            Trigger::ThisEnters,
+            Watch::on(Event::Entered),
             Effect::BuffX(
                 Target::This,
                 Value::DestroyedTribeAtkThisTurn(SHIKIGAMI),

@@ -132,6 +132,7 @@ const LUMINOUS_KNIGHT: u32 = 10122110;
 const LUMINOUS_MAGE: u32 = 10122120;
 const LUMINOUS_LANCER: u32 = 10122130;
 const LILALA: u32 = 10121130;
+const IRONCROWN_MAJESTY: u32 = 10122310;
 const AMELIA: u32 = 10123140;
 const MARS: u32 = 10824120;
 const TENKEN_JUYO: u32 = 10621310;
@@ -159,7 +160,7 @@ const REZEAL_CREST: u32 = 11004112;
 /// 前のターンから場にいるカード。種類・スタッツ・キーワードは `db` の定義どおり。
 pub(super) fn card_unit(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.keywords, 0)
+    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
 }
 
 /// キーワードを持たない、前のターンから場にいるフォロワー。
@@ -219,7 +220,7 @@ pub(super) fn flag_countdowns(game: &Game) -> Vec<u8> {
 
 /// 後攻の場を、体力を `lives` にした(card:10021110) の並びにする。
 pub(super) fn set_enemy_lives(db: &CardDb, game: &mut Game, lives: &[i32]) {
-    let keywords = db.get(CardId::new(QUICKBLADER)).keywords;
+    let keywords = db.get(CardId::new(QUICKBLADER)).marks();
     common::player_mut(game, Seat::Second).board = lives
         .iter()
         .enumerate()

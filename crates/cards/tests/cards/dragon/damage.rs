@@ -1351,3 +1351,256 @@ fn gilva_distributes_nothing_when_the_enemy_leader_is_unhurt_and_gains_storm_and
     assert!(gilva.keywords.contains(Keywords::STORM));
     assert!(gilva.keywords.contains(Keywords::WARD));
 }
+
+/// (card:10341110) が進化前の(card:10001120) を攻撃する。
+/// 交戦で受けるダメージが0でもドラゴン・フォロワーを引く《カードQ&A:10341110#1》。
+#[test]
+fn contempt_affirmer_draws_after_attacking_belen_angel_real() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    common::set_deck(&mut g, Seat::First, &[PHILRAIN]);
+    common::player_mut(&mut g, Seat::First).board = vec![follower(600, CONTEMPT_AFFIRMER, 2, 2)];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, 10001120, 0, 2)];
+    attack(&db, &mut g, 0, Target::Follower(0));
+    assert_eq!(g.player(Seat::First).board[0].life, 2, "took 0 damage");
+    assert_eq!(hand_ids(&g, Seat::First), vec![PHILRAIN]);
+}
+
+/// (card:10341110) を超進化させて(card:10001130) を攻撃し、0ダメージで残るとドラゴン・フォロワーを引く《カードQ&A:10341110#2》。
+#[test]
+fn contempt_affirmer_draws_after_a_super_evolved_attack_on_goliath() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    common::set_deck(&mut g, Seat::First, &[PHILRAIN]);
+    let mut affirmer = follower(600, CONTEMPT_AFFIRMER, 5, 5);
+    affirmer.evolution = Evolution::SuperEvolved;
+    common::player_mut(&mut g, Seat::First).board = vec![affirmer];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, GOLIATH, 4, 5)];
+    attack(&db, &mut g, 0, Target::Follower(0));
+    assert_eq!(
+        g.player(Seat::First).board[0].life,
+        5,
+        "the super evolved follower takes 0 damage"
+    );
+    assert_eq!(hand_ids(&g, Seat::First), vec![PHILRAIN]);
+}
+
+/// (card:10344110) が進化前の(card:10001120) を攻撃し、0ダメージで残ると相手のリーダーに1ダメージ《カードQ&A:10344110#1》。
+#[test]
+fn contempt_successor_pings_after_attacking_belen_angel_real() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![follower(600, CONTEMPT_SUCCESSOR, 5, 7)];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, 10001120, 0, 2)];
+    attack(&db, &mut g, 0, Target::Follower(0));
+    assert_eq!(g.player(Seat::First).board[0].life, 7, "took 0 damage");
+    assert_eq!(g.player(Seat::Second).life, 19);
+}
+
+/// (card:10344110) を超進化させて(card:90004120) を攻撃し、0ダメージで残ると相手のリーダーに1ダメージ《カードQ&A:10344110#2》。
+/// (card:90004120) は体力5で残るので、ぶっとびによる1ダメージは入らない。
+#[test]
+fn contempt_successor_pings_after_a_super_evolved_attack_on_satans_servant() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    let mut successor = follower(600, CONTEMPT_SUCCESSOR, 8, 10);
+    successor.evolution = Evolution::SuperEvolved;
+    common::player_mut(&mut g, Seat::First).board = vec![successor];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, 90004120, 13, 13)];
+    attack(&db, &mut g, 0, Target::Follower(0));
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1, "Satan's Servant survives the attack");
+    assert_eq!(opp.board[0].life, 5, "13 life minus 8 attack = 5");
+    assert_eq!(
+        g.player(Seat::First).board[0].life,
+        10,
+        "the super evolved follower takes 0 damage"
+    );
+    assert_eq!(
+        opp.life, 19,
+        "1 damage from the survived-damage ability only"
+    );
+}
+
+/// (card:10314112) を持つ状態で(card:10344110) をプレイする。
+/// 【ファンファーレ】で体力1になった後にクレストで体力0になり、破壊されるので生き残ったときの能力は働かない《カードQ&A:10344110#3》。
+#[test]
+fn contempt_successor_does_not_ping_when_the_kururu_crest_finishes_it() {
+    let db = card_db();
+    let mut g = setup(&db, &[CONTEMPT_SUCCESSOR], 9);
+    let kururu_crest = 10314112;
+    hold(&mut g, Seat::First, kururu_crest, Some(2));
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty(), "the crest's -1/-1 destroys it");
+    assert_eq!(
+        g.player(Seat::Second).life,
+        20,
+        "the survived-damage ability does not work"
+    );
+}
+
+/// (card:10344120) が進化前の(card:10001120) を攻撃する。
+/// 受けたダメージが0でも、生き残ったときの能力は働く《カードQ&A:10344120#1》。
+#[test]
+fn extreme_manifestation_damages_after_attacking_belen_angel_real() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![follower(600, GARMIYU, 5, 5)];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, 10001120, 0, 2)];
+    let moments = g
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .unwrap();
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(g.player(Seat::First).board[0].life, 5, "took 0 damage");
+    assert!(
+        moments.iter().any(|m| matches!(
+            m.event,
+            cardsim_core::ViewEvent::AbilityFired { card, .. } if card == CardId::new(GARMIYU)
+        )),
+        "the survived-damage ability works"
+    );
+}
+
+/// (card:10344120) を超進化させて(card:10001130) を攻撃する。
+/// 受けたダメージが0でも、生き残ったときの能力は働く《カードQ&A:10344120#2》。
+#[test]
+fn extreme_manifestation_damages_after_a_super_evolved_attack_on_goliath() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    let mut garmiyu = follower(600, GARMIYU, 8, 8);
+    garmiyu.evolution = Evolution::SuperEvolved;
+    common::player_mut(&mut g, Seat::First).board = vec![garmiyu];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, GOLIATH, 4, 5)];
+    let moments = g
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .unwrap();
+    let opp = g.player(Seat::Second);
+    assert!(opp.board.is_empty());
+    assert_eq!(opp.life, 19, "1 damage from the super evolution knockout");
+    assert_eq!(g.player(Seat::First).board[0].life, 8, "took 0 damage");
+    assert!(
+        moments.iter().any(|m| matches!(
+            m.event,
+            cardsim_core::ViewEvent::AbilityFired { card, .. } if card == CardId::new(GARMIYU)
+        )),
+        "the survived-damage ability works"
+    );
+}
+
+/// (card:10344120) が進化前の(card:10001120) を攻撃する。
+/// 受けたダメージが0でも(card:10344122) の効果で(card:90044320) が手札に加わる《カードQ&A:10344120#3》。
+#[test]
+fn extreme_manifestation_crest_adds_a_fang_after_attacking_belen_angel_real() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    hold(&mut g, Seat::First, GARMIYU_CREST, None);
+    common::player_mut(&mut g, Seat::First).board = vec![follower(600, GARMIYU, 5, 5)];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, 10001120, 0, 2)];
+    attack(&db, &mut g, 0, Target::Follower(0));
+    let fangs = hand_ids(&g, Seat::First)
+        .iter()
+        .filter(|&&c| c == GARMIYU_FANG)
+        .count();
+    assert_eq!(fangs, 1, "the crest adds a fang for the survived damage");
+}
+
+/// ダメージを受けて残ったフォロワー自身の能力が、クレストの見張りより先に働く。
+/// 今の振る舞いを固める。実機の根拠は無い。
+/// 「ダメージを受けて破壊されなかったとき」の定義は [rule:damage.survived]。
+#[test]
+fn survived_damage_runs_own_ability_before_the_crest_watcher() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 0);
+    hold(&mut g, Seat::First, GARMIYU_CREST, None);
+    common::player_mut(&mut g, Seat::First).board = vec![follower(600, GARMIYU, 5, 5)];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, QUICKBLADER, 1, 10)];
+    let moments = g
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .expect("the attack succeeds");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![GARMIYU, GARMIYU_CREST],
+        "the follower's own ability, then the crest watcher"
+    );
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(
+        opp.board[0].life, 2,
+        "5 combat + 3 from the survived-damage ability"
+    );
+    assert_eq!(hand_ids(&g, Seat::First), vec![GARMIYU_FANG]);
+}
+
+/// 2体が同時にダメージを受けて残った場合、1体目の能力と見張りを処理してから2体目の能力と見張りを処理する。
+/// 今の振る舞いを固める。実機の根拠は無い。
+/// 「ダメージを受けて破壊されなかったとき」の定義は [rule:damage.survived]。
+#[test]
+fn two_surviving_followers_run_each_own_ability_before_its_crest_watcher() {
+    let db = card_db();
+    let mut g = setup(&db, &[GARMIYU_FANG], 0);
+    hold(&mut g, Seat::First, GARMIYU_CREST, None);
+    let crest = g.player(Seat::First).leader_area.crests[0].id;
+    common::player_mut(&mut g, Seat::First).board =
+        vec![follower(600, GARMIYU, 5, 5), follower(601, GARMIYU, 5, 5)];
+    common::player_mut(&mut g, Seat::Second).board = vec![follower(700, QUICKBLADER, 1, 10)];
+    let moments = g
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the spell damages every follower");
+    let fired: Vec<(u32, Option<cardsim_core::InstanceId>)> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, source, .. }
+                if card.raw() == GARMIYU || card.raw() == GARMIYU_CREST =>
+            {
+                Some((card.raw(), source))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![
+            (GARMIYU, Some(test_id(600))),
+            (GARMIYU_CREST, Some(crest)),
+            (GARMIYU, Some(test_id(601))),
+            (GARMIYU_CREST, Some(crest)),
+        ],
+        "each follower's own ability, then its watcher"
+    );
+    for unit in &g.player(Seat::First).board {
+        assert_eq!(unit.life, 4, "both followers survived the 1 damage");
+    }
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(
+        opp.board[0].life, 3,
+        "1 from the spell and 3 + 3 from the two abilities"
+    );
+    assert_eq!(hand_ids(&g, Seat::First), vec![GARMIYU_FANG]);
+}

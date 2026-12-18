@@ -94,3 +94,20 @@ fn saint_flash_enhanced_draws_and_heals() {
     assert_eq!(me.hand.len(), 3);
     assert_eq!(me.life, 18);
 }
+
+/// 手札9枚の状態で(card:10562120) を進化させると、引いたカードは手札の上限で燃え、「自分がカードを引いたとき」は働かない《カードQ&A:10562120》。
+#[test]
+fn cornered_maiden_does_not_damage_when_the_draw_burns_at_nine_cards() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[QUICKBLADER; 9], 0);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, CORNERED_MAIDEN, 1, 3)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 5)];
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 9, "the drawn card burns");
+    assert_eq!(me.cemetery, 1, "the burned card is in the cemetery");
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(opp.board[0].life, 5, "no 1 damage on the burned draw");
+}

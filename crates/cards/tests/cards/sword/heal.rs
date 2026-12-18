@@ -20,6 +20,21 @@ fn lilala_heals_per_soldier() {
     assert_eq!(game.player(Seat::First).life, 13);
 }
 
+// (card:10121130) がいるとき、(card:10122310) の【モード】（1）で出る2枚の兵士で2回復する《カードQ&A:10121130》。
+#[test]
+fn lilala_heals_for_the_two_soldiers_of_ironcrown_majesty() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    common::player_mut(&mut game, Seat::First).life = 10;
+    common::player_mut(&mut game, Seat::First).board = vec![card_unit(&db, 600, LILALA)];
+    put_in_hand(&mut game, Seat::First, &[IRONCROWN_MAJESTY], 3);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.life, 12, "one heal for each entering officer");
+    assert_eq!(me.board.len(), 3);
+}
+
 #[test]
 fn golden_cup_shoes_and_necklace_heal_and_buff() {
     let db = card_db();

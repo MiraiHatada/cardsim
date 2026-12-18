@@ -747,8 +747,8 @@ fn write_old_script(
     def.abilities = old.abilities.clone();
     def.enhance = old.enhance.clone();
     def.keywords = old.keywords;
+    def.rewrites = old.rewrites.clone();
     def.countdown = old.countdown;
-    def.unplayable = old.unplayable;
     def.has_spellboost = old.has_spellboost;
     def.faith = old.faith;
     Ok(())

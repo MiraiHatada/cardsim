@@ -69,9 +69,10 @@ fn unifier_destroys_x_enemy_followers_then_own_others() {
 fn axia_super_evolve_damages_by_other_cards() {
     let db = common::card_db();
     let def = db.get(CardId::new(AXIA));
+    assert!(def.keywords.contains(Keywords::WARD), "ward");
     assert!(
-        def.keywords.contains(Keywords::WARD) && def.keywords.contains(Keywords::INDESTRUCTIBLE),
-        "ward and indestructible"
+        def.rewrites.contains(&Rewrite::IndestructibleByAbilities),
+        "indestructible"
     );
 
     let mut g = setup(&db, &Setup::evolvable(&[AXIA], 3));

@@ -5,6 +5,8 @@ use crate::common;
 use crate::common::card_db;
 
 // 《文面:10012110》
+// 【コンボ】はプレイしたカード自身も数える。
+// 同じターンに3枚目としてプレイした(card:10012110) の【コンボ_3】は働く《カードQ&A:10012110》。
 #[test]
 fn adventure_elf_may_damages_at_combo_three() {
     let db = card_db();

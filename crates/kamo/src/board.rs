@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 
 use cardsim_core::{
     Activation, BoardLoss, CardId, CardKind, ChoiceFilter, Crest, Deck, Evolution, Faith,
-    FusionFilter, Game, Held, InstanceId, Keywords, LeaderArea, Outcome, Pending, Phase, Player,
-    ReserveCard, Seat, Slot, Tribes, Unit,
+    FusionFilter, Gained, Game, Held, InstanceId, Keywords, LeaderArea, Outcome, Pending, Phase,
+    Player, ReserveCard, Rewrite, Seat, Slot, Tribes, Unit,
 };
 
 use crate::deck::class_name;
@@ -363,7 +363,7 @@ fn write_leader_area(out: &mut String, area: &LeaderArea) {
                 format!("faith:{}", index + 1),
                 format!("card:{}", source.raw()),
                 format!("value:{value}"),
-                format!("granted:{}", granted_word(granted)),
+                format!("granted:{}", faith_granted_word(granted)),
             ],
         );
     }
@@ -625,6 +625,21 @@ fn granted_word(granted: &[(CardId, u8)]) -> String {
     let granted: Vec<String> = granted
         .iter()
         .map(|(card, ability)| format!("{}.{}", card.raw(), u16::from(*ability) + 1))
+        .collect();
+    numbers_or_dash(&granted)
+}
+
+/// 信仰への付与を受けた順に書く [kamo:hash]。
+fn faith_granted_word(granted: &[Gained]) -> String {
+    let granted: Vec<String> = granted
+        .iter()
+        .map(|gained| match gained {
+            Gained::Text(card, ability) => format!("{}.{}", card.raw(), u16::from(*ability) + 1),
+            Gained::Rewrite(Rewrite::ModeCountPlus(n)) => format!("mode-count-plus.{n}"),
+            Gained::Rewrite(rewrite) => {
+                panic!("a rewrite granted to a faith has no board word: {rewrite:?}")
+            }
+        })
         .collect();
     numbers_or_dash(&granted)
 }

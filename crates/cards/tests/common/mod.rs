@@ -8,10 +8,11 @@
 //! 取得したデータを読む入口は `common/fetched_data.rs` に分けてある。
 //! 振る舞いのテストはこちらだけを取り込み、データの入口を呼べない。
 
+use cardsim_core::effect;
 use cardsim_core::{
     Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Effect, Event, Evolution, Game,
     Held, InstanceId, Keywords, Moment, Phase, Player, RandomClass, RandomValue, ReserveCard, Seat,
-    Trigger, Unit, ViewEvent,
+    Unit, ViewEvent, Watch,
 };
 
 /// (card:10021110)。【疾走】を持つ1/1のロイヤル・フォロワー。
@@ -57,7 +58,7 @@ pub(crate) fn db_with_leaving_follower() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::ThisEnters,
+            Watch::on(effect::Event::Entered),
             Effect::ReturnToHand(cardsim_core::effect::Target::This),
         )],
         ..Default::default()

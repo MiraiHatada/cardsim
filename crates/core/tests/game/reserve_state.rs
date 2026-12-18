@@ -35,7 +35,7 @@ fn last_words_db() -> CardDb {
         atk: 2,
         life: 2,
         abilities: vec![
-            Ability::new(Trigger::LastWords, Effect::Seq(Vec::new())),
+            Ability::new(Trigger::last_words(), Effect::Seq(Vec::new())),
             Ability::new(Trigger::Fanfare, Effect::Seq(Vec::new())),
         ],
         ..Default::default()

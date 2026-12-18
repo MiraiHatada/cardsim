@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::common;
+use cardsim_core::CardKind;
 use cardsim_core::Target;
 
 // 《文面:10032120》
@@ -152,7 +153,7 @@ fn a_card_discarded_by_the_spell_does_not_fire() {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::Spellboosted,
+            Trigger::spellboosted(),
             Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
         )],
         ..Default::default()

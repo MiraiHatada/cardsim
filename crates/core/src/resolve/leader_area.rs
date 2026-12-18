@@ -1,6 +1,7 @@
 //! リーダーエリア（[`crate::state::LeaderArea`]）のクレストと【信仰】。
 
-use super::{CardDb, CardId, Ctx, FaithGain, Game, InstanceId, Seat, Trigger, ViewEvent};
+use super::{CardDb, CardId, Ctx, FaithGain, Game, InstanceId, Seat, ViewEvent, WatchEvent};
+use crate::effect::Event;
 
 impl Game {
     /// `seat` にクレスト `card` を与える。
@@ -26,7 +27,11 @@ impl Game {
                 options_used: 0,
             });
         self.record(|| ViewEvent::CrestGained { seat, card });
-        self.queue_triggers(db, seat, id, card, Trigger::CrestGained, false);
+        let mut event = WatchEvent::with_actor(Event::CrestGained, seat, id);
+        event.card = Some(card);
+        event.kind = Some(db.get(card).kind);
+        event.tribes = db.get(card).tribes;
+        self.queue_triggers(db, seat, id, card, &event, false);
     }
 
     /// クレストのカウントダウンを変える。0でクレストを取り除いて真を返す。【ラストワード】を積むのは呼び出し側。

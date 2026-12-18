@@ -1,8 +1,8 @@
-use cardsim_core::effect::{EvolveKind, FusionFilter, Target as EffectTarget};
+use cardsim_core::effect::{Event, EvolveKind, FusionFilter, Target as EffectTarget};
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class, Cond,
-    Effect, Evolution, Faith, Game, Held, InstanceId, Keywords, Phase, ReserveCard, Rng, Seat,
-    SigilKind, Tribes, Trigger, Unit, Value,
+    Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class,
+    Cond, Effect, Evolution, Faith, Gained, Game, Held, InstanceId, Keywords, Phase, ReserveCard,
+    Rewrite, Rng, Seat, SigilKind, SubjectKind, Tribes, Trigger, Unit, Value, Watch, Zone,
 };
 use cardsim_encode::{CARD_FEATS, ENCODING_VERSION, Encoder, Spec, Vocab};
 use std::collections::BTreeSet;
@@ -72,9 +72,9 @@ fn test_db() -> CardDb {
             atk: 2,
             life: 3,
             keywords: Keywords::RUSH,
+            rewrites: Vec::new(),
             tribes: Tribes::default(),
             countdown: None,
-            unplayable: false,
             faith: None,
             faith_link: None,
             has_spellboost: false,
@@ -90,7 +90,7 @@ fn test_db() -> CardDb {
                                 Effect::Buff(EffectTarget::Summoned, 1, 2),
                                 Effect::Grant(
                                     EffectTarget::Summoned,
-                                    Keywords::WARD | Keywords::BANE,
+                                    (Keywords::WARD | Keywords::BANE).into(),
                                 ),
                                 Effect::Draw(1.into()),
                             ])),
@@ -148,7 +148,7 @@ fn test_db() -> CardDb {
                     Effect::EvolveTargets(EffectTarget::This, EvolveKind::Evolve),
                 ),
                 Ability::new(
-                    Trigger::LastWords,
+                    Trigger::last_words(),
                     Effect::AddToHand(CardId::new(10), 1.into()),
                 ),
             ],
@@ -206,8 +206,8 @@ fn segment_field(
 
 #[test]
 fn test_vocab_and_spec_consistency() {
-    assert_eq!(ENCODING_VERSION, 49);
-    assert_eq!(CARD_FEATS, 192);
+    assert_eq!(ENCODING_VERSION, 51);
+    assert_eq!(CARD_FEATS, 248);
 
     let db = test_db();
     let vocab = Vocab::new(&db);
@@ -315,9 +315,9 @@ fn test_known_card_features() {
             .unwrap_or_else(|| panic!("missing card feature {name}"))
     };
 
-    // 公式語に合わせた特徴名。位置と数は変えていない。
+    // 公式語に合わせた特徴名。
     let _ = idx_of("card_kw_ambush");
-    let _ = idx_of("card_trig_strike");
+    let _ = idx_of("card_watch_event_attacked");
     let _ = idx_of("card_trig_engage");
     let _ = idx_of("card_engage_cost");
     let _ = idx_of("card_necromancy");
@@ -371,6 +371,11 @@ fn test_known_card_features() {
     assert!((f40[idx_of("card_buff_atk_total")] - 0.1).abs() < 1e-6);
     assert!((f40[idx_of("card_buff_life_total")] - 0.2).abs() < 1e-6);
     assert!((f40[idx_of("card_grant_keyword_count")] - 0.2).abs() < 1e-6);
+    assert_eq!(f40[idx_of("card_grant_rewrite_count")], 0.0);
+    assert_eq!(f40[idx_of("card_grant_to_field")], 1.0);
+    assert_eq!(f40[idx_of("card_grant_to_reserve")], 0.0);
+    assert_eq!(f40[idx_of("card_grant_permanent")], 1.0);
+    assert_eq!(f40[idx_of("card_grant_until_end_of_turn")], 0.0);
     assert!((f40[idx_of("card_heal_total")] - 0.2).abs() < 1e-6);
     assert!((f40[idx_of("card_draw_total")] - 0.1).abs() < 1e-6);
     assert_eq!(f40[idx_of("card_conditional")], 1.0);
@@ -381,6 +386,52 @@ fn test_known_card_features() {
     let f60 = enc.card_features(CardId::new(60));
     assert_eq!(f60[idx_of("card_class_abyss")], 1.0);
     assert!(!card_field_names.iter().any(|f| f == "card_class_nightmare"));
+}
+
+// 相手のリーダーを指定する付与だけを `card_enemy_leader_damage_up` に数える。
+#[test]
+fn test_enemy_leader_damage_up_counts_only_enemy_leader_grants() {
+    const ENEMY_UP: u32 = 110;
+    const OWN_UP: u32 = 111;
+    let mut db = test_db();
+    for (id, target) in [
+        (ENEMY_UP, EffectTarget::EnemyLeader),
+        (OWN_UP, EffectTarget::OwnLeader),
+    ] {
+        db.insert(CardDef {
+            id: CardId::new(id),
+            name: format!("damage taken plus granter {id}"),
+            class: Class::Abyss,
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Trigger::Fanfare,
+                Effect::Grant(target, Rewrite::DamageTakenPlus(1).into()),
+            )],
+            ..Default::default()
+        });
+    }
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let hand_seg = spec
+        .segments
+        .iter()
+        .find(|s| s.name == "my_hand")
+        .expect("my_hand segment");
+    let card_field_names = &hand_seg.fields[hand_seg.fields.len() - CARD_FEATS..];
+    let idx_of = |name: &str| -> usize {
+        card_field_names
+            .iter()
+            .position(|f| f == name)
+            .unwrap_or_else(|| panic!("missing card feature {name}"))
+    };
+    let enemy = enc.card_features(CardId::new(ENEMY_UP));
+    let own = enc.card_features(CardId::new(OWN_UP));
+    assert_eq!(enemy[idx_of("card_enemy_leader_damage_up")], 1.0);
+    assert_eq!(own[idx_of("card_enemy_leader_damage_up")], 0.0);
+    assert_eq!(own[idx_of("card_grant_rewrite_count")], 0.1);
 }
 
 // 【スペルブースト】：カードの特徴と手札の枠の特徴。
@@ -398,7 +449,7 @@ fn test_spellboost_features_and_hand_slots() {
         life: 2,
         has_spellboost: true,
         abilities: vec![Ability::new(
-            Trigger::Spellboosted,
+            Trigger::spellboosted(),
             Effect::Spellboost(EffectTarget::AllyHandCards, 2.into()),
         )],
         ..Default::default()
@@ -418,7 +469,10 @@ fn test_spellboost_features_and_hand_slots() {
             .unwrap_or_else(|| panic!("missing card feature {name}"))
     };
     let feats = enc.card_features(CardId::new(BOOSTED));
-    assert_eq!(feats[idx_of("card_trig_spellboosted")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_event_spellboosted")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_actor_this")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_zone_hand")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_zone_deck")], 1.0);
     assert_eq!(feats[idx_of("card_has_spellboost")], 1.0);
     assert!((feats[idx_of("card_spellboost_total")] - 0.2).abs() < 1e-6);
 
@@ -469,7 +523,7 @@ fn test_sigil_features_and_board_slots() {
                 },
             ),
             Ability::new(
-                Trigger::InHandEarthRite,
+                Watch::on(Event::EarthRite).by(Actor::Ally).at(Zone::HAND),
                 Effect::ModifyCost(EffectTarget::This, -1),
             ),
         ],
@@ -484,7 +538,7 @@ fn test_sigil_features_and_board_slots() {
         tribes: cardsim_core::Tribes::CLUE,
         abilities: vec![
             Ability::new(
-                Trigger::BanishedFromField,
+                Watch::on(Event::Banished),
                 Effect::Heal(EffectTarget::OwnLeader, 2.into()),
             ),
             Ability::new(
@@ -515,12 +569,13 @@ fn test_sigil_features_and_board_slots() {
     let feats = enc.card_features(CardId::new(SIGIL_AMULET));
     assert_eq!(feats[idx_of("card_is_earth_sigil")], 1.0);
     assert_eq!(feats[idx_of("card_is_clue")], 0.0);
-    assert_eq!(feats[idx_of("card_trig_in_hand_sigil_spent")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_event_earth_rite")], 1.0);
     assert!((feats[idx_of("card_sigil_gain")] - 0.2).abs() < 1e-6);
     let clue_feats = enc.card_features(CardId::new(CLUE_AMULET));
     assert_eq!(clue_feats[idx_of("card_is_earth_sigil")], 0.0);
     assert_eq!(clue_feats[idx_of("card_is_clue")], 1.0);
-    assert_eq!(clue_feats[idx_of("card_trig_banished_from_field")], 1.0);
+    assert_eq!(clue_feats[idx_of("card_watch_event_banished")], 1.0);
+    assert_eq!(clue_feats[idx_of("card_watch_actor_this")], 1.0);
     assert!((clue_feats[idx_of("card_sigil_spend")] - 0.1).abs() < 1e-6);
 
     // 印の数と種類は盤面の枠（自分・相手の両方）で、実機で見える公開情報 [rule:sigil.enter]。
@@ -1087,7 +1142,7 @@ mod unit_changes {
             (BOARD_LOSE_WORDS_SPELL, "lost_last_words"),
             (BOARD_SILENCE_SPELL, "lost_abilities"),
         ] {
-            // 手札の2枚のどちらに与えたかは先攻に分からない。場に出たカードは印刷の能力に `Trigger::LastWords` を持つ。
+            // 手札の2枚のどちらに与えたかは先攻に分からない。場に出たカードは印刷の能力に `Trigger::last_words()` を持つ。
             let hand = [HAND_GRANT_SPELL, LAST_WORDS_FOLLOWER, HEAVY];
             let mut game = world(&db, &[spell, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
             end_turn(&mut game, &db);
@@ -1899,16 +1954,16 @@ fn faith_slots_are_public_and_follow_the_order_of_the_player() {
             source: CardId::new(20),
             value: 2,
             granted: vec![
-                (CardId::new(40), 0),
-                (CardId::new(40), 1),
-                (CardId::new(40), 2),
+                Gained::Text(CardId::new(40), 0),
+                Gained::Text(CardId::new(40), 1),
+                Gained::Text(CardId::new(40), 2),
             ],
         },
     ];
     game.players[Seat::Second.index()].leader_area.faiths = vec![Faith {
         source: CardId::new(30),
         value: 7,
-        granted: vec![(CardId::new(40), 0)],
+        granted: vec![Gained::Text(CardId::new(40), 0)],
     }];
 
     let encode = |viewer: Seat| {
@@ -1999,7 +2054,11 @@ fn test_set10_evidence_features_and_player_act_record() {
         life: 1,
         abilities: vec![
             Ability::new(
-                Trigger::InHandAllyAmuletEngaged(Tribes::CLUE),
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::CLUE),
                 Effect::Seq(vec![
                     Effect::SwapStats(EffectTarget::This),
                     Effect::Buff(EffectTarget::This, 1, 0),
@@ -2033,7 +2092,11 @@ fn test_set10_evidence_features_and_player_act_record() {
         life: 1,
         abilities: vec![
             Ability::new(
-                Trigger::InHandAllyAmuletEngaged(Tribes::NONE),
+                Watch::on(Event::Engaged)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Amulet)
+                    .tribe(Tribes::NONE),
                 Effect::ModifyCost(EffectTarget::This, -1),
             ),
             Ability::new(
@@ -2062,8 +2125,11 @@ fn test_set10_evidence_features_and_player_act_record() {
     };
 
     let feats = enc.card_features(CardId::new(TYPED));
-    assert_eq!(feats[idx_of("card_trig_in_hand_amulet_engaged")], 1.0);
-    assert_eq!(feats[idx_of("card_trig_in_hand_amulet_engaged_clue")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_event_engaged")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_actor_ally")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_zone_hand")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_subject_kind_amulet")], 1.0);
+    assert_eq!(feats[idx_of("card_watch_filter_tribe_21")], 1.0);
     assert_eq!(feats[idx_of("card_swap_stats")], 1.0);
     assert_eq!(feats[idx_of("card_cond_this_atk_less_than_life")], 1.0);
     assert_eq!(feats[idx_of("card_cond_this_atk_greater_than_life")], 1.0);
@@ -2072,8 +2138,11 @@ fn test_set10_evidence_features_and_player_act_record() {
 
     // 絞らない【アクト】の誘発と条件には、証拠で絞る特徴も交換も付かない。
     let plain = enc.card_features(CardId::new(PLAIN));
-    assert_eq!(plain[idx_of("card_trig_in_hand_amulet_engaged")], 1.0);
-    assert_eq!(plain[idx_of("card_trig_in_hand_amulet_engaged_clue")], 0.0);
+    assert_eq!(plain[idx_of("card_watch_event_engaged")], 1.0);
+    assert_eq!(plain[idx_of("card_watch_actor_ally")], 1.0);
+    assert_eq!(plain[idx_of("card_watch_zone_hand")], 1.0);
+    assert_eq!(plain[idx_of("card_watch_subject_kind_amulet")], 1.0);
+    assert_eq!(plain[idx_of("card_watch_filter_tribe_21")], 0.0);
     assert_eq!(plain[idx_of("card_swap_stats")], 0.0);
     assert_eq!(plain[idx_of("card_cond_acted_amulet_this_turn")], 1.0);
     assert_eq!(plain[idx_of("card_cond_acted_clue_this_turn")], 0.0);
@@ -2178,7 +2247,7 @@ fn test_set10_tribe_target_features() {
             life: 1,
             abilities: vec![Ability::new(
                 Trigger::Fanfare,
-                Effect::Grant(target, Keywords::WARD),
+                Effect::Grant(target, Keywords::WARD.into()),
             )],
             ..Default::default()
         });
@@ -2249,17 +2318,23 @@ fn test_set10_banish_features_are_distinct() {
     };
     db.insert(follower(
         SELF_BANISH,
-        Trigger::BanishedFromField,
+        Watch::on(Event::Banished).into(),
         Effect::Seq(Vec::new()),
     ));
     db.insert(follower(
         ALLY_BANISH,
-        Trigger::AllyCardBanishedFromField,
+        Watch::on(Event::Banished)
+            .by(Actor::OtherAlly)
+            .kinds(SubjectKind::FollowerOrAmulet)
+            .into(),
         Effect::Seq(Vec::new()),
     ));
     db.insert(follower(
         ENEMY_BANISH,
-        Trigger::EnemyFollowerBanishedFromField,
+        Watch::on(Event::Banished)
+            .by(Actor::Enemy)
+            .kind(CardKind::Follower)
+            .into(),
         Effect::Seq(Vec::new()),
     ));
     db.insert(follower(
@@ -2303,26 +2378,31 @@ fn test_set10_banish_features_are_distinct() {
     };
     let feats = |id: u32| enc.card_features(CardId::new(id));
 
-    // 場から消滅したときの誘発は、味方のカードが消滅したときの誘発と別。
+    // 消滅の誘発条件は、消滅したカードと能力を持つ個体との関係と、カードの種類で区別できる。
+    for card in [SELF_BANISH, ALLY_BANISH, ENEMY_BANISH] {
+        assert_eq!(
+            feats(card)[idx_of("card_watch_event_banished")],
+            1.0,
+            "card {card}"
+        );
+    }
+    assert_eq!(feats(SELF_BANISH)[idx_of("card_watch_actor_this")], 1.0);
+    assert_eq!(feats(ALLY_BANISH)[idx_of("card_watch_actor_this")], 0.0);
     assert_eq!(
-        feats(SELF_BANISH)[idx_of("card_trig_banished_from_field")],
+        feats(ALLY_BANISH)[idx_of("card_watch_actor_other_ally")],
         1.0
     );
     assert_eq!(
-        feats(ALLY_BANISH)[idx_of("card_trig_banished_from_field")],
-        0.0
-    );
-    assert_eq!(
-        feats(ALLY_BANISH)[idx_of("card_trig_ally_card_banished")],
+        feats(ALLY_BANISH)[idx_of("card_watch_subject_kind_follower_or_amulet")],
         1.0
     );
-    // 相手のフォロワーの消滅の誘発は、味方のカードの消滅の誘発と別。
+    assert_eq!(feats(ENEMY_BANISH)[idx_of("card_watch_actor_enemy")], 1.0);
     assert_eq!(
-        feats(ENEMY_BANISH)[idx_of("card_trig_enemy_follower_banished")],
+        feats(ENEMY_BANISH)[idx_of("card_watch_subject_kind_follower")],
         1.0
     );
     assert_eq!(
-        feats(ALLY_BANISH)[idx_of("card_trig_enemy_follower_banished")],
+        feats(ALLY_BANISH)[idx_of("card_watch_subject_kind_follower")],
         0.0
     );
     // 手札の最小コストの消滅は、普通の消滅と別。
@@ -2448,12 +2528,15 @@ fn test_set10_hand_matching_and_amulet_fusion_features() {
     };
     db.insert(card(
         AMULET_WATCHER,
-        Trigger::AllyFusedAmulet,
+        Watch::on(Event::Fused)
+            .by(Actor::Ally)
+            .amulet_material()
+            .into(),
         Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
     ));
     db.insert(card(
         PLAIN_WATCHER,
-        Trigger::AllyFused,
+        Watch::on(Event::Fused).by(Actor::Ally).into(),
         Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
     ));
     db.insert(card(
@@ -2542,14 +2625,15 @@ fn test_set10_hand_matching_and_amulet_fusion_features() {
     let feats = |id: u32| enc.card_features(CardId::new(id));
 
     assert_eq!(
-        feats(AMULET_WATCHER)[idx_of("card_trig_ally_fused_amulet")],
+        feats(AMULET_WATCHER)[idx_of("card_watch_filter_amulet_material")],
         1.0
     );
     assert_eq!(
-        feats(PLAIN_WATCHER)[idx_of("card_trig_ally_fused_amulet")],
+        feats(PLAIN_WATCHER)[idx_of("card_watch_filter_amulet_material")],
         0.0
     );
-    assert_eq!(feats(PLAIN_WATCHER)[idx_of("card_trig_ally_fused")], 1.0);
+    assert_eq!(feats(PLAIN_WATCHER)[idx_of("card_watch_event_fused")], 1.0);
+    assert_eq!(feats(PLAIN_WATCHER)[idx_of("card_watch_actor_ally")], 1.0);
     assert_eq!(
         feats(DISCARD_ALL)[idx_of("card_discard_hand_matching")],
         1.0
@@ -2663,4 +2747,48 @@ fn test_set10_x_sources_are_distinct_features() {
         0.0
     );
     assert_ne!(feats(MISSING_LIFE_X), feats(CONST_X));
+}
+
+// 誘発条件で絞り込むタイプは、公式のタイプIDごとに特徴を持つ。
+#[test]
+fn test_watch_tribe_filter_covers_all_type_ids() {
+    const MYSTERIA_WATCHER: u32 = 140;
+    const GOLEM_WATCHER: u32 = 141;
+    let mut db = test_db();
+    let follower = |id: u32, tribe: Tribes| CardDef {
+        id: CardId::new(id),
+        name: format!("tribe filter watcher {id}"),
+        class: Class::Rune,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Entered).by(Actor::Ally).tribe(tribe),
+            Effect::Seq(Vec::new()),
+        )],
+        ..Default::default()
+    };
+    db.insert(follower(MYSTERIA_WATCHER, Tribes::from_id(11)));
+    db.insert(follower(GOLEM_WATCHER, Tribes::from_id(12)));
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let hand_seg = spec
+        .segments
+        .iter()
+        .find(|s| s.name == "my_hand")
+        .expect("my_hand segment");
+    let card_field_names = &hand_seg.fields[hand_seg.fields.len() - CARD_FEATS..];
+    let idx_of = |name: &str| -> usize {
+        card_field_names
+            .iter()
+            .position(|f| f == name)
+            .unwrap_or_else(|| panic!("missing card feature {name}"))
+    };
+    let mysterya = enc.card_features(CardId::new(MYSTERIA_WATCHER));
+    assert_eq!(mysterya[idx_of("card_watch_filter_tribe_11")], 1.0);
+    assert_eq!(mysterya[idx_of("card_watch_filter_tribe_12")], 0.0);
+    let golem = enc.card_features(CardId::new(GOLEM_WATCHER));
+    assert_eq!(golem[idx_of("card_watch_filter_tribe_12")], 1.0);
+    assert_eq!(golem[idx_of("card_watch_filter_tribe_11")], 0.0);
 }

@@ -4,6 +4,7 @@ use super::*;
 use crate::common;
 
 // 《文面:10642310》
+// 捨てる手札と相手のフォロワーのどちらかが選べなければプレイできない《カードQ&A:10642310》。
 #[test]
 fn choose_discard_spell_needs_another_hand_card() {
     let db = card_db();
@@ -50,6 +51,11 @@ fn choose_discard_spell_needs_another_hand_card() {
         "the discarded card and the spell itself"
     );
     assert!(game.player(Seat::Second).board.is_empty());
+
+    // 相手の場にフォロワーがいなければ、捨てる手札があってもプレイできない。
+    let mut game = common::init_game(&db);
+    set_hand_and_pp(&mut game, Seat::First, &[RED_FLOW, QUICKBLADER], 3);
+    assert!(!can_play(&db, &game, 0), "no enemy follower");
 }
 
 // (card:10521310) はスペルしか捨てられない。

@@ -565,11 +565,11 @@ mod tests {
                 Effect::CopyToBoard(Target::This, Value::Const(2)),
                 Effect::If(
                     Cond::OwnEvolvedFollower,
-                    Box::new(Effect::Grant(Target::Summoned, Keywords::BANE)),
+                    Box::new(Effect::Grant(Target::Summoned, Keywords::BANE.into())),
                 ),
                 Effect::If(
                     Cond::OwnSuperEvolvedFollower,
-                    Box::new(Effect::Grant(Target::Summoned, Keywords::WARD)),
+                    Box::new(Effect::Grant(Target::Summoned, Keywords::WARD.into())),
                 ),
             ])
         );

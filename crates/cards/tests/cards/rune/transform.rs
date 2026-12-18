@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use cardsim_core::Target;
+use std::collections::BTreeSet;
 
 // (card:10534120) の【進化時】は、他のフォロワー1枚を対象に変身させる。
 // 自分の場と相手の場のフォロワーが候補で、進化したフォロワー自身は選べない [rule:transform.definition]。
@@ -116,6 +117,48 @@ fn magnificent_maika_transforms_into_deck_followers() {
         "the new card does not inherit the old stats"
     );
     assert_eq!(me.deck.len(), deck, "the deck does not shrink");
+}
+
+/// (card:10533310) はフォロワーごとに変身先を抽選する。2体の変身先は同じカードにも別々のカードにもなる《カードQ&A:10533310》。
+#[test]
+fn magnificent_maika_draws_independently_for_each_follower() {
+    let db = common::card_db();
+    let fighter = 10001110; // (card:10001110)
+    let goliath = 10001130; // (card:10001130)
+    let mut pairs = BTreeSet::new();
+    for seed in 0..32u64 {
+        let mut g = setup(
+            &db,
+            &Setup {
+                seed,
+                ..Setup::main(vec![FLOWER], 10)
+            },
+        );
+        common::player_mut(&mut g, Seat::First).board = vec![
+            unit(9001, CLAY_GOLEM, 2, 2, Keywords::NONE, 1),
+            unit(9002, CLAY_GOLEM, 2, 2, Keywords::NONE, 1),
+        ];
+        common::set_deck(&mut g, Seat::First, &[fighter, goliath]);
+        step(&mut g, &db, Action::Play { hand: 0 });
+        let me = g.player(Seat::First);
+        assert_eq!(me.deck.len(), 2, "the deck does not shrink");
+        let cards: Vec<u32> = me.board.iter().map(|u| u.card.raw()).collect();
+        assert!(
+            cards.iter().all(|&c| c == fighter || c == goliath),
+            "each follower becomes a copy of a deck follower"
+        );
+        pairs.insert((cards[0], cards[1]));
+    }
+    assert_eq!(
+        pairs,
+        BTreeSet::from([
+            (fighter, fighter),
+            (fighter, goliath),
+            (goliath, fighter),
+            (goliath, goliath),
+        ]),
+        "each follower draws on its own, so all four ordered pairs appear"
+    );
 }
 
 // デッキにフォロワーが無ければ変身しない [rule:transform.deck-copy-none]。

@@ -316,6 +316,27 @@ fn radiant_disappointment_engage_uses_the_crest_count() {
     assert_eq!(g.player(Seat::First).board[0].countdown, Some(2));
 }
 
+/// (card:10363210) の【アクト】で数えるクレストに【信仰】は含まれない《カードQ&A:10363210》。
+#[test]
+fn radiant_disappointment_engage_does_not_count_faith() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[RADIANT_DISAPPOINTMENT], 4);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.leader_area.crests = vec![crest(AFFIRM_CREST, Some(4))];
+    me.leader_area.faiths = vec![Faith {
+        source: CardId::new(10664120),
+        value: 3,
+        granted: Vec::new(),
+    }];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Engage { unit: 0 }).unwrap();
+    assert_eq!(
+        g.player(Seat::First).board[0].countdown,
+        Some(3),
+        "4 minus 1 crest; faith 3 is not counted"
+    );
+}
+
 /// 《文面:10364120》
 ///
 /// トークンを手札に加え、進化で永続のクレストを持つ。
@@ -378,6 +399,26 @@ fn marwyn_crest_splits_crest_count_damage_at_turn_end() {
         "the 1-life follower takes 1 damage and is destroyed"
     );
     assert_eq!(opp.life, 19, "the remaining 1 goes to the leader");
+}
+
+/// (card:10364122) のXを求めるとき、【信仰】は数えない《カードQ&A:10364120》。
+#[test]
+fn marwyn_crest_does_not_count_faith() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.leader_area.crests = vec![crest(MARWYN_CREST, None), crest(AFFIRM_CREST, Some(4))];
+    me.leader_area.faiths = vec![Faith {
+        source: CardId::new(10664120),
+        value: 3,
+        granted: Vec::new(),
+    }];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 5)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(opp.board[0].life, 3, "X = 2 crests, not 5 with faith");
+    assert_eq!(opp.life, 20, "no leftover damage to the leader");
 }
 
 /// 《文面:11063312》
@@ -496,5 +537,68 @@ fn rapid_hat_crest_summons_a_rabbit_at_turn_start() {
     assert!(
         me.leader_area.crests.is_empty(),
         "the countdown 1 crest is gone"
+    );
+}
+
+/// (card:10864112) を持つとき、超進化後の(card:10654110) がフォロワーを攻撃しても3回攻撃できる《カードQ&A:10864110》。
+#[test]
+fn verdilia_castel_crest_keeps_armes_at_three_attacks() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let mut armes = common::make_unit(
+        600,
+        10654110,
+        CardKind::Follower,
+        13,
+        13,
+        db.get(CardId::new(10654110)).marks() | Keywords::TRIPLE_ATTACK,
+        0,
+    );
+    armes.evolution = Evolution::SuperEvolved;
+    let me = common::player_mut(&mut g, Seat::First);
+    me.board = vec![armes];
+    me.leader_area.crests = vec![crest(10864112, None)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 10)];
+    common::player_mut(&mut g, Seat::Second).life = 100;
+
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Follower(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        g.player(Seat::Second).board.len(),
+        0,
+        "Armes destroys its combat opponent"
+    );
+    let armes = &g.player(Seat::First).board[0];
+    assert!(
+        (armes.keywords | armes.temp_keywords).contains(Keywords::DOUBLE_ATTACK),
+        "the crest grants two attacks on top of three"
+    );
+    for _ in 0..2 {
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .unwrap();
+    }
+    let opp = g.player(Seat::Second);
+    assert_eq!(
+        opp.life, 73,
+        "1 knockout damage and two leader attacks of 13"
+    );
+    assert!(g.player(Seat::First).board[0].out_of_attacks());
+    assert!(
+        !g.legal_actions(&db)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { attacker: 0, .. })),
+        "three attacks, not four"
     );
 }

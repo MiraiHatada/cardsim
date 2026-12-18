@@ -43,7 +43,7 @@ fn sarissa_grows_when_a_ward_follower_dies_then_evolves_to_barrier() {
 fn vira_damage_reduction_cap_3() {
     let db = common::card_db();
     let mut g = setup(&db, &[], 0);
-    let vira_keywords = db.get(CardId::new(VIRA)).keywords;
+    let vira_keywords = db.get(CardId::new(VIRA)).marks();
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit_with_keywords(700, VIRA, 6, 8, vira_keywords)];
     let mut attacker = unit(600, QUICKBLADER, 5, 10);

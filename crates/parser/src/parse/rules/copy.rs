@@ -1,4 +1,6 @@
 //! コピーを手札・場に加える規則。
+use cardsim_core::effect::Event;
+use cardsim_core::{Actor, CardKind, Watch, Zone};
 
 use super::fin;
 use crate::parse::body::{Body, LastRef};
@@ -12,7 +14,7 @@ use crate::parse::{Ctx, Effect, Target, Trigger, Value};
 
 /// 「それのコピー1枚を自分の場に出す。」で、「それ」が能力の選択ではなく、場で消滅したフォロワーのとき（(card:11064120)） → `Effect::CopyBanishedToBoard` [rule:copy.banished]。
 /// 消滅したフォロワーは選ばれていないので、`body.last` は「それ」を指さない。
-/// 消滅を見張るトリガーのうち、消滅する直前のユニット全体（`Ctx::gone`）を渡すのは `Trigger::EnemyFollowerBanishedFromField` の見張りだけなので、そのトリガーのときだけ読む。
+/// 消滅直前のユニット全体が必要なので、相手のフォロワーの消滅を見張る条件でだけ読む。
 pub(super) fn rule_copy_banished_to_board(
     cur: &mut Cur<'_>,
     body: &mut Body,
@@ -28,7 +30,14 @@ pub(super) fn rule_copy_banished_to_board(
     if !matches!(body.last, LastRef::None) {
         return None;
     }
-    if !matches!(body.trigger, Some(Trigger::EnemyFollowerBanishedFromField)) {
+    if body.trigger
+        != Some(Trigger::On(
+            Watch::on(Event::Banished)
+                .by(Actor::Enemy)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower),
+        ))
+    {
         return None;
     }
     *cur = probe;
@@ -235,7 +244,7 @@ mod tests {
     #[test]
     fn the_copy_of_a_banished_follower_needs_a_banished_watcher() {
         // 「それのコピー」の「それ」が空でも、消滅したフォロワーを指すことがある。
-        // そのうち、消滅する直前のユニット全体を渡す `EnemyFollowerBanishedFromField` の見張りでだけ読む。
+        // 相手のフォロワーの消滅を見張る条件なら、消滅直前のユニット全体を参照できる。
         let names = Names::default();
         let copy = [COPY_OF_IT, "1", TO_OWN_FIELD, "。"].concat();
         let trigger = [ENEMY, FOLLOWER, GA, "場で消滅したとき、"].concat();

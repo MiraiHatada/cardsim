@@ -69,7 +69,7 @@ mod primitives {
             name: "amulet last words: draw 1".to_string(),
             kind: CardKind::Amulet,
             cost: 1,
-            abilities: vec![Ability::new(Trigger::LastWords, Effect::Draw(1.into()))],
+            abilities: vec![Ability::new(Trigger::last_words(), Effect::Draw(1.into()))],
             ..Default::default()
         });
         let mut g = setup(&db, 5);
@@ -538,5 +538,82 @@ mod banished {
         assert_eq!(me.board.len(), 1, "only the plain amulet stays");
         assert_eq!(me.board[0].card, CardId::new(PLAIN_AMULET));
         assert_eq!(me.banished, vec![CardId::new(EVIDENCE_AMULET)]);
+    }
+}
+
+mod ordering {
+    use crate::cards::watchers::*;
+    use cardsim_core::effect::Event;
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Pick, Seat,
+        Trigger, ViewEvent, Watch,
+    };
+
+    const BANISHED_SELF: u32 = 850;
+    const BANISH_OWN_FOLLOWER: u32 = 851;
+
+    // 相手の見張りを働かせるにはフォロワーの消滅が必要なので、消滅時の能力を持つテスト用フォロワーを使う。
+    fn banish_order_db() -> CardDb {
+        let mut db = watchers_db();
+        db.insert(CardDef {
+            id: CardId::new(BANISHED_SELF),
+            name: "banished trigger follower".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 3,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Banished),
+                Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(BANISH_OWN_FOLLOWER),
+            name: "banish own follower".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::Banish(EffectTarget::Chosen(0)))
+                    .choose(ChoiceFilter::AllyFollower, 1),
+            ],
+            ..Default::default()
+        });
+        db
+    }
+
+    /// 場で消滅したカード自身の能力の後、持ち主の見張り、相手の見張りの順に働く。
+    /// 今の振る舞いを固める。実機の根拠は無い。
+    /// 各能力は場での消滅で誘発する [rule:leave.banished-trigger] [rule:leave.banished-watchers] [rule:leave.banished-watchers-enemy]。
+    #[test]
+    fn a_banished_follower_runs_its_own_ability_then_the_owner_then_the_opponent_watcher() {
+        let db = banish_order_db();
+        let mut g = start(&db, &[BANISH_OWN_FOLLOWER]);
+        add_unit(&mut g, Seat::First, 50, BANISH_DRAWER, 1, 3);
+        add_unit(&mut g, Seat::First, 51, BANISHED_SELF, 1, 3);
+        add_unit(&mut g, Seat::Second, 60, BANISH_COPIER, 1, 3);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let moments = g
+            .step_recording(&db, Action::Choose(Pick::Ally(1)))
+            .expect("the follower is banished");
+        let fired: Vec<u32> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            vec![BANISHED_SELF, BANISH_DRAWER, BANISH_COPIER],
+            "the banished card, the owner's watcher, then the opponent's watcher"
+        );
+        assert_eq!(g.player(Seat::First).hand.len(), 1, "the owner drew 1");
+        assert_eq!(
+            g.player(Seat::Second).board.len(),
+            2,
+            "the opponent made a copy"
+        );
     }
 }

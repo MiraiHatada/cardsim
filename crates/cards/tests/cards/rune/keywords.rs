@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::common;
+use cardsim_core::Target;
 
 // スタッツ・クラス・タイプはカードIDテーブルから、能力も印刷された性質もスクリプトが持つ。
 // (card:10631110) は能力が無いので `r.card` に【突進】だけを書く。
@@ -74,4 +75,48 @@ fn great_return_grants_double_attack() {
 
     let me = g.player(Seat::First);
     assert!(me.board[0].keywords.contains(Keywords::DOUBLE_ATTACK));
+}
+
+/// (card:90034350) で超進化後の(card:10654110) を選んでも、3回攻撃できる《カードQ&A:90034350》。
+#[test]
+fn great_return_keeps_a_super_evolved_armes_at_three_attacks() {
+    let db = common::card_db();
+    let armes = 10654110;
+    let mut g = setup(&db, &Setup::evolve(vec![GREAT_RETURN], 1, 7));
+    let mut unit = unit_from_db(&db, 501, armes);
+    unit.evolution = cardsim_core::Evolution::SuperEvolved;
+    unit.atk += 3;
+    unit.life += 3;
+    unit.max_life += 3;
+    unit.keywords = unit.keywords | Keywords::TRIPLE_ATTACK;
+    common::player_mut(&mut g, Seat::First).board = vec![unit];
+    common::player_mut(&mut g, Seat::Second).life = 100;
+
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Choose(Pick::Ally(0)));
+    let armes = &g.player(Seat::First).board[0];
+    assert!(
+        (armes.keywords | armes.temp_keywords).contains(Keywords::DOUBLE_ATTACK),
+        "the spell grants two attacks on top of three"
+    );
+
+    for _ in 0..3 {
+        step(
+            &mut g,
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        );
+    }
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.life, 61, "three attacks of 13");
+    assert!(g.player(Seat::First).board[0].out_of_attacks());
+    assert!(
+        !g.legal_actions(&db)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { attacker: 0, .. })),
+        "three attacks, not four"
+    );
 }

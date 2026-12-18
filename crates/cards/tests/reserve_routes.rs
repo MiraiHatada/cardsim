@@ -11,8 +11,8 @@
 
 use std::collections::BTreeSet;
 
-use cardsim_core::effect::Target;
-use cardsim_core::{CardFilter, Cond, Effect, OptionReveal, Trigger, Value};
+use cardsim_core::effect::{Event, Target};
+use cardsim_core::{CardFilter, Cond, Effect, OptionReveal, Trigger, Value, Zone};
 
 mod common;
 
@@ -148,11 +148,11 @@ fn every_hand_ability_can_be_replayed_by_a_candidate() {
     for id in cardsim_cards::scripted() {
         let def = db.get(id);
         for (index, ability) in def.card_abilities() {
-            let in_hand = ability.trigger.works_in_hand()
-                || matches!(
-                    ability.trigger,
-                    Trigger::Drawn | Trigger::Spellboosted | Trigger::AllyFollowerLeft
-                );
+            let trigger = ability.trigger;
+            // 働く所に手札を含む見張りは、手札で働きうる。捨てられたときはカードが手札を離れて公開されるので、手札の秘密の再現に入らない。
+            let in_hand = trigger.watch().is_some_and(|watch| {
+                watch.zone.contains(Zone::HAND) && watch.event != Event::Discarded
+            });
             if !in_hand {
                 continue;
             }

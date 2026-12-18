@@ -2,9 +2,11 @@
 
 pub(crate) use crate::common::*;
 use cardsim_core::deck::Deck;
+use cardsim_core::effect::Event;
 use cardsim_core::state::deck_card_cost;
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardFilter, CardId, CardKind, Effect, Game, Seat, Trigger, Value,
+    Ability, CardDb, CardDef, CardFilter, CardId, CardKind, Effect, Game, Seat, Trigger, TurnSide,
+    Value, Watch,
 };
 
 /// (card:10334120)：場に出ると、自分のデッキにいるフォロワーのコストをすべて3下げる。
@@ -124,7 +126,7 @@ pub(crate) fn deck_cards_db() -> CardDb {
         7,
         7,
         vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::SummonDestroyedAmulets {
                 // 「元のコスト最大」なので上限は決めない（`max_cost` は最大値）。
                 max_cost: u8::MAX,
@@ -141,7 +143,7 @@ pub(crate) fn deck_cards_db() -> CardDb {
         kind: CardKind::Crest,
         countdown: Some(4),
         abilities: vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::DrawFiltered(
                 CardFilter {
                     kind: Some(CardKind::Follower),

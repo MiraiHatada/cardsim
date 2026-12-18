@@ -32,7 +32,7 @@ impl CardFilter {
             && self.min_cost.is_none_or(|m| cost >= m)
             && self.card.is_none_or(|c| def.id == c)
             && self.max_cost.is_none_or(|m| cost <= m)
-            && def.keywords.contains(self.keywords)
+            && def.marks().contains(self.keywords)
             && self.life.is_none_or(|l| def.life == i32::from(l))
             && (!self.fusion || def.has_fusion())
             && self.min_original_cost.is_none_or(|m| def.cost >= m)

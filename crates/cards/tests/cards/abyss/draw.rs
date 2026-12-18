@@ -3,7 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::QUICKBLADER;
-use cardsim_core::{Action, Seat};
+use cardsim_core::{Action, Evolution, Pick, Seat};
 
 #[test]
 fn shakudo_returns_all_hand_to_deck_and_draws_the_same_count() {
@@ -71,4 +71,28 @@ fn soul_runaway_adds_a_ghost() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
 
     assert_eq!(hand_ids(&g, Seat::First), vec![GHOST]);
+}
+
+/// (card:10052310) は自分の場の超進化フォロワーを選べる。選んでも破壊されず、2枚引く《カードQ&A:10052310》。
+#[test]
+fn soul_predation_can_choose_a_super_evolved_follower_and_still_draws_two() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10052310], 2);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+    let mut target = unit(600, QUICKBLADER, 1, 1);
+    target.evolution = Evolution::SuperEvolved;
+    common::player_mut(&mut g, Seat::First).board = vec![target];
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+
+    let me = g.player(Seat::First);
+    assert_eq!(
+        me.board.len(),
+        1,
+        "the super evolved follower is not destroyed"
+    );
+    assert_eq!(me.board[0].card, CardId::new(QUICKBLADER));
+    assert_eq!(me.hand.len(), 2, "draw two");
+    assert_eq!(me.deck.len(), 8);
 }

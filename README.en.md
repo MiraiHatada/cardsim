@@ -24,7 +24,7 @@ Use [Issues](https://github.com/MiraiHatada/cardsim/issues) or email num4ta@gmai
 
 - [PolyForm Noncommercial License 1.0.0](LICENSE) with [Additional Permission](LICENSE-PERMISSIONS)
 
-Anyone may use, modify and redistribute this software freely, as long as they do not sell it or its output. What may not be sold is this software and software based on it, services for using it, and its output (data, evaluation tables, trained computer opponents and so on). Using the software for streaming, research, tournament preparation or coaching is fine even if you earn money from them. However, the Additional Permission does not allow any use that the rules of the game or of a tournament forbid. The exact terms are in the license files above.
+Anyone may use, modify and redistribute this software freely, as long as they do not sell the things listed next. What may not be sold is this software and software that includes or is based on it, services for using it, and its output (data, evaluation tables, trained computer opponents and so on). Using the software for streaming, research, tournament preparation or coaching is fine even if you earn money from them. However, this permission does not extend to uses that the rules of the game or of a tournament forbid. Further conditions apply to anyone offering CPU matches. The exact terms are in the license files above.
 
 This license carries the wish that tools for studying and practicing Shadowverse: Worlds Beyond will always remain open to every player, free of charge.
 

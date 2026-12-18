@@ -5,10 +5,11 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cardsim_core::effect::{FaithDef, FaithGain, Target};
+use cardsim_core::effect::{Event, FaithDef, FaithGain, Target};
 use cardsim_core::{
-    Ability, AbilityHome, CardFilter, CardId, CardKind, ChoiceFilter, ChoiceSpec, Class, Cond,
-    Effect, FusionFilter, Keywords, Tribes, Trigger, Value,
+    Ability, AbilityHome, Actor, AtTrigger, CardFilter, CardId, CardKind, ChoiceFilter, ChoiceSpec,
+    Class, Cond, Effect, FusionFilter, Gift, Keywords, Rewrite, Tribes, Trigger, TurnSide, Until,
+    Value, Watch, Zone,
 };
 use cardsim_data::CardMeta;
 
@@ -129,8 +130,8 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// 「…」の文が与える能力：
-/// 【ラストワード】は `Trigger::Granted`、ターン終了の言い回しは与えられたターン終了のトリガー（与えられた文の「自分」／「相手」は受け取ったカードから読む [rule:text.works-as-holder]）。
+/// 引用された文から、他のカードに与える【ラストワード】かターン終了時の能力を読む。
+/// 「自分」と「相手」は能力を受け取ったカードを基準に読む [rule:text.works-as-holder]。
 fn granted_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
     let mut cur = Cur::new(text);
     cur.skip_ws();
@@ -139,13 +140,25 @@ fn granted_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
         if token != "ラストワード" {
             return None;
         }
-        Trigger::Granted
+        Trigger::last_words()
     } else if probe.eat("自分のターン終了時、") {
-        Trigger::GrantedOwnTurnEnd
+        Trigger::On(
+            Watch::on(Event::TurnEnd(TurnSide::Own))
+                .by(Actor::Nobody)
+                .at(Zone::FIELD),
+        )
     } else if probe.eat("相手のターン終了時、") {
-        Trigger::GrantedOpponentTurnEnd
+        Trigger::On(
+            Watch::on(Event::TurnEnd(TurnSide::Opponent))
+                .by(Actor::Nobody)
+                .at(Zone::FIELD),
+        )
     } else if probe.eat("ターン終了時、") {
-        Trigger::GrantedTurnEnd
+        Trigger::On(
+            Watch::on(Event::TurnEnd(TurnSide::Either))
+                .by(Actor::Nobody)
+                .at(Zone::FIELD),
+        )
     } else {
         return None;
     };
@@ -167,19 +180,17 @@ fn granted_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
 fn faith_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
     let mut cur = Cur::new(text);
     cur.skip_ws();
-    // 自分が選ぶ【モード】の数を増やす言い回し：働かない常時の能力で、文は数えるだけ。
-    if text.trim() == "自分が選ぶ【モード】の数を+1する。" {
-        return Some(Ability {
-            trigger: Trigger::ModeCountPlusOne,
-            choices: Vec::new(),
-            effect: Effect::Seq(Vec::new()),
-            home: AbilityHome::Faith,
-        });
-    }
     let mut conds = Vec::new();
     let trigger = take_trigger_sentence(&mut cur, false, ctx, &mut conds)?;
     // Xの定義の文を読むのは `parse_segment` だけ。
-    if trigger == Trigger::AllyCardPlayedSameCostOnBoard {
+    if trigger
+        == Trigger::On(
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .at_trigger(AtTrigger::AllyCardPlayedSameCostOnBoard),
+        )
+    {
         return None;
     }
     // 能力全体の条件はトリガーの文に書かれない（書かれても能力に置く場所が無い）。
@@ -205,8 +216,8 @@ pub struct ParsedCard {
     pub abilities: Vec<Ability>,
     pub enhance: Vec<u8>,
     pub keywords: Keywords,
+    pub rewrites: Vec<Rewrite>,
     pub countdown: Option<u8>,
-    pub unplayable: bool,
     pub has_spellboost: bool,
     pub faith: Option<FaithDef>,
     /// データの【信仰】の文面を読んだ値。別のカードの信仰に紐づくカードは、その文面の値。
@@ -276,12 +287,12 @@ enum TokenTrigger {
 fn trigger_of_token(token: &str) -> TokenTrigger {
     match token {
         "ファンファーレ" => TokenTrigger::Trigger(Trigger::Fanfare),
-        "ラストワード" => TokenTrigger::Trigger(Trigger::LastWords),
+        "ラストワード" => TokenTrigger::Trigger(Trigger::last_words()),
         "進化時" => TokenTrigger::Trigger(Trigger::Evolve),
         "超進化時" => TokenTrigger::Trigger(Trigger::SuperEvolve),
-        "攻撃時" => TokenTrigger::Trigger(Trigger::Strike),
-        "交戦時" => TokenTrigger::Trigger(Trigger::Clash),
-        "スペルブースト時" => TokenTrigger::Trigger(Trigger::Spellboosted),
+        "攻撃時" => TokenTrigger::Trigger(Trigger::strike()),
+        "交戦時" => TokenTrigger::Trigger(Trigger::clash()),
+        "スペルブースト時" => TokenTrigger::Trigger(Trigger::spellboosted()),
         _ => TokenTrigger::Other("と同じ能力が働く: unknown trigger"),
     }
 }
@@ -587,7 +598,7 @@ mod tests {
     use super::*;
     use crate::parse::parts::*;
     use crate::parse::test_support::*;
-    use cardsim_core::SigilKind;
+    use cardsim_core::{EvolutionKind, EvolutionMethod, SigilKind};
     use std::collections::HashMap;
 
     /// 「自分の手札すべてを捨てる。」（文法の部品を意味の切れ目でつなぐ）。
@@ -1060,7 +1071,15 @@ mod tests {
         assert_eq!(card.len(), 2, "{card:?}");
         assert_eq!(card[0].trigger, Trigger::Spell);
         assert_eq!(card[0].effect, Effect::GrantText(Target::Chosen(0), 1));
-        assert_eq!(card[1].trigger, Trigger::GrantedOwnTurnEnd);
+        assert_eq!(
+            card[1].trigger,
+            Trigger::On(
+                Watch::on(Event::TurnEnd(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::FIELD)
+            )
+        );
+        assert_eq!(card[1].home, AbilityHome::Granted);
         assert_eq!(card[1].effect, Effect::Destroy(Target::This));
         // 文の中の「【ラストワード】」は与えられたラストワードのトリガーで、その前のキーワードは `Grant` のまま。
         let text = [
@@ -1077,12 +1096,13 @@ mod tests {
         .concat();
         let mixed = card_abilities(&text, &Names::default(), CardKind::Spell);
         assert_eq!(mixed.len(), 2, "{mixed:?}");
-        assert_eq!(mixed[1].trigger, Trigger::Granted);
+        assert_eq!(mixed[1].trigger, Trigger::last_words());
+        assert_eq!(mixed[1].home, AbilityHome::Granted);
         assert!(matches!(
             &mixed[0].effect,
             Effect::Seq(steps)
                 if steps == &vec![
-                    Effect::Grant(Target::AllyFollowers, Keywords::WARD),
+                    Effect::Grant(Target::AllyFollowers, Keywords::WARD.into()),
                     Effect::GrantText(Target::AllyFollowers, 1),
                 ]
         ));
@@ -1165,7 +1185,15 @@ mod tests {
                     },
                 ),
                 Ability::faith(
-                    Trigger::AllyFollowerEvolved,
+                    Trigger::On(
+                        Watch::on(Event::Evolved {
+                            kind: EvolutionKind::Either,
+                            method: EvolutionMethod::Either
+                        })
+                        .by(Actor::Ally)
+                        .at(Zone::FIELD)
+                        .kind(CardKind::Follower)
+                    ),
                     Effect::Damage(Target::EnemyLeader, Value::Const(3)),
                 ),
             ]
@@ -1226,7 +1254,15 @@ mod tests {
         assert_eq!(outcome.card.abilities[2].home, AbilityHome::Faith);
         assert_eq!(
             outcome.card.abilities[2].trigger,
-            Trigger::AllyFollowerEvolved
+            Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::Either,
+                    method: EvolutionMethod::Either
+                })
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .kind(CardKind::Follower)
+            )
         );
     }
 
@@ -1249,7 +1285,8 @@ mod tests {
         let card = card_abilities(&text, &Names::default(), CardKind::Spell);
         assert_eq!(card.len(), 2, "{card:?}");
         assert_eq!(card[0].effect, Effect::GrantText(Target::Chosen(0), 1));
-        assert_eq!(card[1].trigger, Trigger::Granted);
+        assert_eq!(card[1].trigger, Trigger::last_words());
+        assert_eq!(card[1].home, AbilityHome::Granted);
         assert_eq!(card[1].effect, Effect::SummonDeadCard);
         // 似ているが「これ」ではなく「それ」の与える文は読まない（指すものが無い）。
         assert!(
@@ -1292,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_faith_mode_count_is_a_template_after_the_abilities() {
+    fn a_faith_mode_count_is_a_linked_faith_rewrite_grant() {
         let names = Names::default();
         let text = [
             "【ファンファーレ】信仰値を-10して、",
@@ -1303,13 +1340,17 @@ mod tests {
         .concat();
         let card = card_abilities(&text, &names, CardKind::Follower);
         assert_eq!(
-            card[1],
-            Ability {
-                trigger: Trigger::ModeCountPlusOne,
-                choices: Vec::new(),
-                effect: Effect::Seq(Vec::new()),
-                home: AbilityHome::Faith,
-            }
+            card,
+            vec![Ability::new(
+                Trigger::Fanfare,
+                Effect::PayFaith {
+                    cost: 10,
+                    then: Box::new(Effect::Grant(
+                        Target::LinkedFaith,
+                        Rewrite::ModeCountPlus(1).into(),
+                    )),
+                },
+            )]
         );
         // 似ているが「+2」は読まない。
         assert!(
@@ -1326,5 +1367,76 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn printed_static_rewrites_are_read_into_rewrites() {
+        let text = "【守護】\n1ターンに2回攻撃できる。\nプレイできない。";
+        let outcome = parse_card(&card(CardKind::Amulet, text), &Names::default());
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(outcome.card.keywords, Keywords::WARD);
+        assert_eq!(
+            outcome.card.rewrites,
+            vec![Rewrite::AttacksPerTurn(2), Rewrite::Unplayable]
+        );
+        assert!(outcome.card.abilities.is_empty());
+    }
+
+    #[test]
+    fn a_printed_mode_count_rewrite_line_is_not_read() {
+        let text = "自分が選ぶ【モード】の数を+1する。";
+        let outcome = parse_card(&card(CardKind::Follower, text), &Names::default());
+        assert!(
+            outcome.card.rewrites.is_empty(),
+            "{:?}",
+            outcome.card.rewrites
+        );
+        assert_eq!(outcome.failures.len(), 1, "{:?}", outcome.failures);
+    }
+
+    #[test]
+    fn the_crest_suppression_is_a_printed_rewrite() {
+        let text = [
+            "自分のフォロワーの",
+            "【ファンファーレ】や",
+            "【エンハンス】は",
+            "働かない。",
+        ]
+        .concat();
+        let outcome = parse_card(&card(CardKind::Crest, &text), &Names::default());
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(
+            outcome.card.rewrites,
+            vec![Rewrite::SuppressFollowerFanfare]
+        );
+        assert!(outcome.card.abilities.is_empty());
+    }
+
+    #[test]
+    fn a_quoted_super_evolve_attack_count_is_not_a_printed_rewrite() {
+        let text = [
+            "【超進化時】これは「",
+            "1ターンに3回攻撃できる。",
+            "」を持つ。",
+        ]
+        .concat();
+        let outcome = parse_card(&card(CardKind::Follower, &text), &Names::default());
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert!(outcome.card.rewrites.is_empty());
+        assert_eq!(
+            outcome.card.abilities,
+            vec![Ability::new(
+                Trigger::SuperEvolve,
+                Effect::Grant(Target::This, Rewrite::AttacksPerTurn(3).into()),
+            )]
+        );
+    }
+
+    #[test]
+    fn printed_banish_on_leave_is_a_rewrite() {
+        let text = "場を離れる場合、これを消滅。";
+        let outcome = parse_card(&card(CardKind::Follower, text), &Names::default());
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        assert_eq!(outcome.card.rewrites, vec![Rewrite::BanishOnLeave]);
     }
 }

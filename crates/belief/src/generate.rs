@@ -12,9 +12,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    BoardLoss, CardDb, CardId, EnterSource, Event, Game, Held, InstanceId, Latent, LeaveTo, Picker,
-    ReserveCard, ReserveMutation, ReserveZone, Rng, Seat, SeatSet, Selector, Trace, Trigger,
-    UnordMap, UnordSet,
+    AbilityHome, BoardLoss, CardDb, CardId, EnterSource, Event, Game, HandOrigin, Held, InstanceId,
+    Latent, LeaveTo, Picker, ReserveCard, ReserveMutation, ReserveZone, Rng, Seat, SeatSet,
+    Selector, Trace, UnordMap, UnordSet, Zone,
 };
 
 use crate::HandStep;
@@ -24,6 +24,36 @@ use crate::knowledge::{KnowledgeEvent, KnowledgeSource, PlayerKnowledge, Reveal}
 use crate::prior::{CardCounts, DeckPrior, count_cards};
 use crate::public::{OpponentHidden, UnitPrivate, Zones};
 use crate::{Replay, Reserve};
+
+/// 手札の誘発を起こした個体のIDを公開記録から求める。
+fn hand_origin_actor(
+    origin: &HandOrigin,
+    subject: Option<InstanceId>,
+    events: &[KnowledgeEvent],
+    at: usize,
+    seat: Seat,
+) -> Option<InstanceId> {
+    match origin {
+        HandOrigin::AllyEvolved { .. }
+        | HandOrigin::EnemySuperEvolved { .. }
+        | HandOrigin::CardEnters { .. } => subject,
+        HandOrigin::CardPlayed => played_actor_before(events, at, seat),
+        _ => None,
+    }
+}
+
+/// `at` までに `seat` が最後にプレイしたカードの手札での個体ID。
+fn played_actor_before(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<InstanceId> {
+    events[..=at].iter().rev().find_map(|event| match event {
+        KnowledgeEvent::Leave {
+            seat: owner,
+            to: LeaveTo::Played,
+            cards: Reveal::Known(ids),
+            ..
+        } if *owner == seat => ids.first().copied(),
+        _ => None,
+    })
+}
 
 /// 生成が近似した所の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1361,10 +1391,20 @@ impl<'a> Gen<'a> {
         let mut deadline = at;
         for (i, event) in events.iter().enumerate().rev() {
             if let KnowledgeEvent::HandGroupQueued {
-                controller, origin, ..
+                controller,
+                origin,
+                subject,
+                ..
             } = event
                 && *controller == self.opp
-                && origin.fires(self.db, ability.trigger)
+                && origin.fires(
+                    self.db,
+                    InstanceId::NONE,
+                    *controller,
+                    hand_origin_actor(origin, *subject, events, i, *controller),
+                    Zone::HAND,
+                    ability.trigger,
+                )
             {
                 deadline = i;
                 required = required.saturating_sub(1);
@@ -1402,7 +1442,10 @@ impl<'a> Gen<'a> {
         let mut deadline = at;
         for (i, event) in events.iter().enumerate().rev() {
             let KnowledgeEvent::HandGroupQueued {
-                controller, origin, ..
+                controller,
+                origin,
+                subject,
+                ..
             } = event
             else {
                 continue;
@@ -1410,9 +1453,19 @@ impl<'a> Gen<'a> {
             if *controller != self.opp {
                 continue;
             }
+            let actor = hand_origin_actor(origin, *subject, events, i, *controller);
             let discount = def
                 .card_abilities()
-                .filter(|(_, ability)| origin.fires(self.db, ability.trigger))
+                .filter(|(_, ability)| {
+                    origin.fires(
+                        self.db,
+                        InstanceId::NONE,
+                        self.opp,
+                        actor,
+                        Zone::HAND,
+                        ability.trigger,
+                    )
+                })
                 .find_map(|(_, ability)| self_discount(&ability.effect));
             if let Some(n) = discount {
                 deadline = i;
@@ -2820,11 +2873,10 @@ fn after_board_loss(
     match loss {
         BoardLoss::None => {}
         BoardLoss::LastWords => {
-            private.held = private
-                .held
-                .without(Held::of_trigger(db, card, Trigger::LastWords));
+            private.held = private.held.without(Held::of_last_words(db, card));
             private.granted.retain(|&(c, ai)| {
-                db.get(c).abilities[usize::from(ai)].trigger != Trigger::Granted
+                let ability = &db.get(c).abilities[usize::from(ai)];
+                !(ability.home == AbilityHome::Granted && ability.trigger.is_last_words())
             });
         }
         BoardLoss::All => {
@@ -2886,7 +2938,9 @@ fn named_ids(event: &KnowledgeEvent, out: &mut impl Extend<InstanceId>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cardsim_core::{Ability, CardDef, CardFilter, CardKind, ChoiceFilter, Effect, Tribes};
+    use cardsim_core::{
+        Ability, CardDef, CardFilter, CardKind, ChoiceFilter, Effect, Tribes, Trigger,
+    };
 
     /// 手札のカードは選択と同じ手札のコスト、デッキから置くカードはデッキのコストで見る。
     #[test]

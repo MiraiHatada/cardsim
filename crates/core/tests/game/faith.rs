@@ -232,16 +232,19 @@ mod increase_timing {
 
 mod linked {
     use crate::common::*;
-    use cardsim_core::effect::{FaithDef, FaithGain};
+    use cardsim_core::effect::Event;
+    use cardsim_core::effect::{FaithDef, FaithGain, Target};
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Class, Effect, Faith, Keywords, Seat,
-        Trigger,
+        Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Class, Effect, EvolutionKind,
+        EvolutionMethod, Faith, Keywords, Rewrite, Seat, Trigger, Watch,
     };
 
     /// データの(card:10624120) の形：進化で信仰値5を払い、信仰に能力を与える。
     const IDOMETA: u32 = 10624120;
     /// 上のカードの信仰を持たない、別の信仰のカード。
     const OTHER_FAITH: u32 = 40;
+    /// `IDOMETA` の信仰に書き換えを与えるスペル。
+    const GRANTER: u32 = 41;
 
     fn idometa_db() -> CardDb {
         let mut db = db();
@@ -266,7 +269,15 @@ mod linked {
                         then: Box::new(Effect::GrantFaith(1)),
                     },
                 ),
-                Ability::faith(Trigger::AllyFollowerEvolved, Effect::Seq(Vec::new())),
+                Ability::faith(
+                    Watch::on(Event::Evolved {
+                        kind: EvolutionKind::Either,
+                        method: EvolutionMethod::Either,
+                    })
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower),
+                    Effect::Seq(Vec::new()),
+                ),
             ],
             ..Default::default()
         });
@@ -283,6 +294,19 @@ mod linked {
                 gain: FaithGain::ModePlay,
             }),
             faith_link: Some(CardId::new(OTHER_FAITH)),
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(GRANTER),
+            name: "spell granting a rewrite to the linked faith".to_string(),
+            class: Class::Neutral,
+            kind: CardKind::Spell,
+            cost: 1,
+            faith_link: Some(CardId::new(IDOMETA)),
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::Grant(Target::LinkedFaith, Rewrite::ModeCountPlus(1).into()),
+            )],
             ..Default::default()
         });
         db
@@ -325,6 +349,33 @@ mod linked {
         assert!(
             faiths[0].granted.is_empty(),
             "the ability is not granted to another faith"
+        );
+    }
+
+    /// 紐づく信仰がなければ、別の信仰に書き換えを与えない [rule:faith.linked-absent]。
+    #[test]
+    fn a_linked_faith_rewrite_grant_without_its_faith_does_nothing() {
+        let db = idometa_db();
+        let mut g = build_game(&db, [deck(2, 40), deck(2, 40)], 1);
+        let me = player_mut(&mut g, Seat::First);
+        me.turns_taken = 5;
+        me.max_pp = 5;
+        me.pp = 5;
+        me.hand = vec![make_hand_card(900, GRANTER)];
+        me.leader_area.faiths = vec![Faith {
+            source: CardId::new(OTHER_FAITH),
+            value: 7,
+            granted: Vec::new(),
+        }];
+
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+
+        let faiths = &g.player(Seat::First).leader_area.faiths;
+        assert_eq!(faiths.len(), 1);
+        assert_eq!(faiths[0].value, 7);
+        assert!(
+            faiths[0].granted.is_empty(),
+            "the rewrite is not granted to another faith"
         );
     }
 }

@@ -38,6 +38,31 @@ fn milteo_luzon_crest_suppresses_fanfare_and_enhance() {
     assert!(!wolf.keywords.contains(Keywords::BARRIER));
 }
 
+/// (card:10554112) を持ち、残り4PPで(card:10152110) をプレイする。
+/// 【エンハンス_4】は働かず2PPを払う《カードQ&A:10554110》。
+#[test]
+fn milteo_luzon_crest_suppresses_mino_enhance_and_its_cost() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10152110], 4);
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![cardsim_core::Crest {
+        id: test_id(800),
+        card: CardId::new(MILTEO_LUZON_CREST),
+        countdown: None,
+        once_used: false,
+        options_used: 0,
+    }];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.pp, 2, "pays the normal cost 2, not enhance 4");
+    assert_eq!(me.board[0].card, CardId::new(10152110));
+    assert_eq!(me.board[0].evolution, Evolution::Evolved);
+    assert!(
+        !me.board[0].keywords.contains(Keywords::RUSH)
+            && !me.board[0].keywords.contains(Keywords::BANE),
+        "the enhanced keywords do not apply"
+    );
+}
+
 /// 《文面:10554112》
 ///
 /// プレイしたフォロワーが解決前に場を離れてもパニックせず、次にプレイしたフォロワーは進化する [rule:play.follower-played-gone]。

@@ -3,8 +3,8 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
-use cardsim_core::ViewEvent;
 use cardsim_core::state::Faith;
+use cardsim_core::{Gained, ViewEvent};
 
 // 《文面:10611120》
 #[test]
@@ -230,7 +230,7 @@ fn hand_faith_and_board_work_in_that_order_after_an_evolve() {
         me.leader_area.faiths = vec![Faith {
             source: CardId::new(SASANID),
             value: 0,
-            granted: vec![(CardId::new(SASANID), 1)],
+            granted: vec![Gained::Text(CardId::new(SASANID), 1)],
         }];
     }
     let moments = g
@@ -255,6 +255,52 @@ fn hand_faith_and_board_work_in_that_order_after_an_evolve() {
         4,
         "the hand card's cost falls"
     );
+}
+
+/// 超進化では、超進化した側の手札・信仰・場の能力を処理してから相手の手札の能力を処理する [rule:evolve.ally-evolved-order]。
+#[test]
+fn opponent_hand_works_after_all_own_stages_of_a_super_evolve() {
+    let db = card_db();
+    let mut g = setup_game(&db);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.life = 15;
+        me.board = vec![unit(9001, ATTENDANT, 5, 5), unit(9002, QUICKBLADER, 1, 1)];
+        me.hand = vec![common::make_hand_card(9003, FLOWER_DEDICATION)];
+        me.leader_area.faiths = vec![Faith {
+            source: CardId::new(SASANID),
+            value: 0,
+            granted: vec![Gained::Text(CardId::new(SASANID), 1)],
+        }];
+    }
+    // 《文面:10303110》
+    const COURAGEOUS_FULFILLED: u32 = 10303110;
+    common::player_mut(&mut g, Seat::Second).hand =
+        vec![common::make_hand_card(9100, COURAGEOUS_FULFILLED)];
+    let moments = g
+        .step_recording(&db, Action::SuperEvolve { unit: 1 })
+        .expect("the follower super evolves");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![FLOWER_DEDICATION, SASANID, ATTENDANT, COURAGEOUS_FULFILLED],
+        "the own hand, faith, and board stages run before the enemy hand"
+    );
+    assert!(
+        g.player(Seat::Second).hand[0]
+            .state
+            .keywords
+            .contains(Keywords::STORM),
+        "the enemy hand card gained storm"
+    );
+    assert_eq!(g.player(Seat::First).life, 16, "the attendant heals");
+    assert_eq!(g.player(Seat::Second).life, 19, "1 from the faith");
 }
 
 // 《文面:10514110》

@@ -1,25 +1,55 @@
-//! カードの印刷された性質（キーワード・カウントダウン・「プレイできない。」・エンハンス・スペルブースト・信仰）を文面から読む。
+//! カードの印刷された性質を文面から読む。常時の書き換えの変換表は、引用された付与の文にも使う。
 
 use super::{
     AMULET, CARD, CardMeta, Cur, DE, DESTROYED, FOLLOWER, FaithDef, FaithGain, GA, Keywords,
-    Markup, Names, OWN, PLAYS, ParsedCard, SELF, WO, keyword_of, take_parts,
+    Markup, Names, OWN, PLAYS, ParsedCard, Rewrite, SELF, WO, keyword_of, take_parts,
 };
 
-/// 静的なキーワード（能力ではない）である行全体の言い回し。
-pub(super) const SPECIAL_KEYWORD_LINES: &[(&str, Keywords)] = &[
-    ("1ターンに2回攻撃できる。", Keywords::DOUBLE_ATTACK),
-    ("1ターンに3回攻撃できる。", Keywords::TRIPLE_ATTACK),
+/// 常時の書き換えの文と `Rewrite` の対応表。
+pub(super) const REWRITE_LINES: &[(&str, Rewrite)] = &[
+    ("1ターンに2回攻撃できる。", Rewrite::AttacksPerTurn(2)),
+    ("1ターンに3回攻撃できる。", Rewrite::AttacksPerTurn(3)),
     (
         "フォロワーやリーダーを攻撃できない。",
-        Keywords::CANNOT_ATTACK,
+        Rewrite::CannotAttack,
     ),
-    ("能力によって破壊できない。", Keywords::INDESTRUCTIBLE),
-    ("【守護】を無視して攻撃できる。", Keywords::IGNORE_WARD),
-    ("場を離れる場合、これを消滅。", Keywords::BANISH_ON_LEAVE),
-    ("受ける4以上のダメージを3にする。", Keywords::DAMAGE_CAP_3),
-    // 「相手は能力でこれしか選べない。」：スクリプトはカードのキーワード（選択の制限）として書き、能力としては書かない。
-    ("相手は能力でこれしか選べない。", Keywords::CHOICE_LOCK),
+    (
+        "能力によって破壊できない。",
+        Rewrite::IndestructibleByAbilities,
+    ),
+    ("【守護】を無視して攻撃できる。", Rewrite::IgnoreWard),
+    ("場を離れる場合、これを消滅。", Rewrite::BanishOnLeave),
+    (
+        "受ける4以上のダメージを3にする。",
+        Rewrite::DamageCap { at_least: 4, to: 3 },
+    ),
+    ("相手は能力でこれしか選べない。", Rewrite::ChoiceLock),
+    ("プレイできない。", Rewrite::Unplayable),
+    (
+        concat!(
+            "自分のフォロワーの【ファンファーレ】",
+            "や【エンハンス】は働かない。",
+        ),
+        Rewrite::SuppressFollowerFanfare,
+    ),
+    (
+        "自分が選ぶ【モード】の数を+1する。",
+        Rewrite::ModeCountPlus(1),
+    ),
 ];
+
+/// 文全体が表の文面と一致するときだけ `Rewrite` を返す。
+pub(super) fn rewrite_of_sentence(text: &str) -> Option<Rewrite> {
+    REWRITE_LINES
+        .iter()
+        .find(|(sentence, _)| *sentence == text)
+        .map(|(_, rewrite)| *rewrite)
+}
+
+/// 印刷された書き換えを読む。信仰への付与に限る `ModeCountPlus` は除く。
+fn rewrite_of_printed_line(text: &str) -> Option<Rewrite> {
+    rewrite_of_sentence(text).filter(|rewrite| !matches!(rewrite, Rewrite::ModeCountPlus(_)))
+}
 
 /// 行全体がキーワードのタグ1つだけか（「【守護】」）。
 fn keyword_only_line(line: &str) -> Option<Keywords> {
@@ -37,11 +67,8 @@ pub(super) fn remove_special_lines(text: &str) -> String {
     text.lines()
         .filter(|line| {
             let line = line.trim();
-            // 「プレイできない。」はカードの印刷された性質（`unplayable`）で、能力の文ではない。
-            line != "プレイできない。"
-                && !SPECIAL_KEYWORD_LINES.iter().any(|(s, _)| line == *s)
-                // 能力の文の後ろに置かれたキーワードの行（「【守護】」）も、カードの印刷された性質で、能力の文ではない。
-                && keyword_only_line(line).is_none()
+            // 常時の書き換えの行とキーワードだけの行は、能力の後ろにあっても印刷された性質として扱う。
+            rewrite_of_printed_line(line).is_none() && keyword_only_line(line).is_none()
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -58,15 +85,14 @@ pub(super) fn static_fields(markup: &Markup, faith_text: Option<&str>, card: &mu
                 card.enhance.push(token);
             }
         }
-        if base.lines().any(|l| l.trim() == "プレイできない。") {
-            card.unplayable = true;
-        }
         // 区切りの先頭の【守護】…のトークンはカード自身のキーワード。
         let mut lines: Vec<&str> = Vec::new();
         for line in segment.lines.iter().filter(|l| !l.ev && !l.sev) {
             let text = line.text.trim();
-            if let Some((_, kw)) = SPECIAL_KEYWORD_LINES.iter().find(|(s, _)| text == *s) {
-                card.keywords = card.keywords | *kw;
+            if let Some(rewrite) = rewrite_of_printed_line(text) {
+                if !card.rewrites.contains(&rewrite) {
+                    card.rewrites.push(rewrite);
+                }
                 continue;
             }
             // キーワードだけの行は、能力の文の後ろにあってもカードの性質。

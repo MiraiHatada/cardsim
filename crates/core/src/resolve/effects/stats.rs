@@ -1,6 +1,9 @@
 //! ステータス・キーワード・進化・リーダーを変える効果。
 
 use super::super::{CardDb, Ctx, Effect, Game, Keywords, ReserveMutation, ViewEvent};
+use crate::card::CardKind;
+use crate::effect::{Gift, GrantReceiver, GrantShape, Until};
+use crate::state::Gained;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -49,19 +52,128 @@ impl Game {
                     self.collect_deaths(db);
                 }
             }
-            Effect::Grant(t, kw) => {
-                let ids = self.target_units(db, t, ctx);
-                for &id in &ids {
-                    if let Some(u) = self.unit_mut(id) {
-                        u.keywords = u.keywords | *kw;
-                        // 期限の無い付与は、前の「ターン終了まで」「相手のターン終了まで」のものより長く残る [rule:grant.until-end-keeps-own]。
-                        u.temp_keywords = u.temp_keywords.without(*kw);
-                        u.opp_turn_keywords = u.opp_turn_keywords.without(*kw);
-                        self.record(|| ViewEvent::KeywordsChanged { unit: id });
+            Effect::Grant(
+                to,
+                Gift {
+                    rewrites, until, ..
+                },
+            ) => {
+                let expires_at = until.expires_at(self.turn, self.active() == Some(ctx.controller));
+                let turn_end = expires_at.unwrap_or(self.turn);
+                let receiver = to.grant_receiver();
+                let shape = effect.grant_shape(receiver);
+                debug_assert!(shape.is_some(), "unsupported grant: {effect:?}");
+                let Some(shape) = shape else { return };
+                match receiver {
+                    GrantReceiver::Mixed => {
+                        unreachable!("grant_shape(Mixed) is always None: {effect:?}")
+                    }
+                    GrantReceiver::Faith => {
+                        debug_assert_eq!(shape, GrantShape::FaithRewrites);
+                        // 元のカードに紐づく信仰だけに付与する [rule:faith.linked]。
+                        // 今のカードは信仰値を払った後にだけここへ来るので、信仰は必ずある。無ければ別の信仰を使わない [rule:faith.linked-absent]。
+                        let Some(i) = self.faith_of(db, ctx) else {
+                            return;
+                        };
+                        let faith = &mut self.player_mut(ctx.controller).leader_area.faiths[i];
+                        for rewrite in rewrites {
+                            faith.granted.push(Gained::Rewrite(*rewrite));
+                        }
+                    }
+                    GrantReceiver::Leader => {
+                        let leaders = self.target_leaders(to, ctx);
+                        match shape {
+                            GrantShape::LeaderBarrier => {
+                                for seat in leaders {
+                                    self.player_mut(seat).leader_barrier = true;
+                                }
+                            }
+                            GrantShape::LeaderShield => {
+                                for seat in leaders {
+                                    let p = self.player_mut(seat);
+                                    p.leader_shielded_until = p.leader_shielded_until.max(turn_end);
+                                }
+                            }
+                            GrantShape::LeaderDamageTakenPlus(n) => {
+                                for seat in leaders {
+                                    let p = self.player_mut(seat);
+                                    p.leader_damage_taken_bonus =
+                                        p.leader_damage_taken_bonus.saturating_add(n);
+                                }
+                            }
+                            GrantShape::FieldKeywords(_)
+                            | GrantShape::ReserveKeywords(_)
+                            | GrantShape::FaithRewrites => {
+                                unreachable!(
+                                    "grant_shape(Leader) returned a unit shape: {effect:?}"
+                                )
+                            }
+                        }
+                    }
+                    GrantReceiver::Field | GrantReceiver::FieldAmulets | GrantReceiver::Reserve => {
+                        let ids = self.target_units(db, to, ctx);
+                        let field_marks = match shape {
+                            GrantShape::FieldKeywords(marks) => Some(marks),
+                            GrantShape::ReserveKeywords(_) => None,
+                            _ => unreachable!("grant_shape returned a leader shape: {effect:?}"),
+                        };
+                        if let Some(marks) = field_marks {
+                            for &id in &ids {
+                                // 対象には手札のカードや選択後に場を離れたユニットも含まれうる。
+                                let Some((seat, i)) = self.find_unit(id) else {
+                                    continue;
+                                };
+                                let follower_rewrites_ok = rewrites.is_empty()
+                                    || self.player(seat).board[i].kind == CardKind::Follower;
+                                debug_assert!(
+                                    follower_rewrites_ok,
+                                    "rewrites apply only to followers: {effect:?}"
+                                );
+                                if !follower_rewrites_ok {
+                                    continue;
+                                }
+                                {
+                                    let Some(u) = self.unit_mut(id) else { continue };
+                                    match *until {
+                                        Until::Permanent => {
+                                            u.keywords = u.keywords | marks;
+                                            // 期限なしで付与した印は期限つきの管理から外す [rule:grant.until-end-keeps-own] [rule:grant.until-opponent-turn-end-own]。
+                                            u.temp_keywords = u.temp_keywords.without(marks);
+                                            u.opp_turn_keywords =
+                                                u.opp_turn_keywords.without(marks);
+                                        }
+                                        Until::EndOfTurn => {
+                                            // 付与時に持っていなかった印だけが期限切れで消える [rule:grant.until-end-keeps-own]。
+                                            let added = marks.without(u.keywords);
+                                            u.keywords = u.keywords | added;
+                                            u.temp_keywords = u.temp_keywords | added;
+                                        }
+                                        Until::OpponentTurnEnd => {
+                                            // 付与時に持っていなかった印だけが期限切れで消える [rule:grant.until-opponent-turn-end-own]。
+                                            let added = marks.without(u.keywords);
+                                            u.keywords = u.keywords | added;
+                                            u.opp_turn_keywords = u.opp_turn_keywords | added;
+                                            u.opp_turn_until = u.opp_turn_until.max(turn_end);
+                                        }
+                                    }
+                                }
+                                self.record(|| ViewEvent::KeywordsChanged { unit: id });
+                            }
+                        }
+                        // 手札・デッキのカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
+                        // `Chosen` などは場の区分でも手札・デッキのカードを指しうる。永続ならそちらにも付与して記録する。
+                        if let Some(GrantShape::ReserveKeywords(marks)) =
+                            effect.grant_shape(GrantReceiver::Reserve)
+                        {
+                            self.mutate_targets(
+                                db,
+                                ctx,
+                                &ids,
+                                ReserveMutation::GrantKeywords(marks),
+                            );
+                        }
                     }
                 }
-                // 手札・デッキのカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
-                self.mutate_targets(db, ctx, &ids, ReserveMutation::GrantKeywords(*kw));
             }
             Effect::SetOwnLeaderMaxLife(n) => {
                 // 体力が新しい最大値より上なら最大値まで下がる [rule:stats.leader-max-life]。
@@ -85,20 +197,6 @@ impl Game {
                     seat: ctx.controller.other(),
                     life,
                 });
-            }
-            Effect::GrantLeaderBarrier => {
-                // 自分のリーダーが【バリア】を持つ（(card:10362210)）。1回のダメージで消える [rule:damage.leader-barrier]。
-                // `damage_leader` が消費する。
-                self.player_mut(ctx.controller).leader_barrier = true;
-            }
-            Effect::ShieldOwnLeaderUntilOpponentTurnEnd => {
-                let until = if self.active() == Some(ctx.controller) {
-                    self.turn + 1
-                } else {
-                    self.turn
-                };
-                let p = self.player_mut(ctx.controller);
-                p.leader_shielded_until = p.leader_shielded_until.max(until);
             }
             Effect::GrantText(t, ability) => {
                 let Some(card) = ctx.source_card else { return };
@@ -144,10 +242,6 @@ impl Game {
                     }
                 }
             }
-            Effect::RaiseEnemyLeaderDamageTaken(n) => {
-                let p = self.player_mut(ctx.controller.other());
-                p.leader_damage_taken_bonus = p.leader_damage_taken_bonus.saturating_add(*n);
-            }
             Effect::Lose(t, kw) => {
                 for id in self.target_units(db, t, ctx) {
                     if let Some(u) = self.unit_mut(id) {
@@ -170,34 +264,6 @@ impl Game {
                         self.queue_stat_raised(db, id);
                     }
                     // 攻撃力だけの-Xなので「体力が場で-されたとき」（(card:10314110)）は働かない。
-                }
-            }
-            Effect::GrantUntilEndOfTurn(t, kw) => {
-                for id in self.target_units(db, t, ctx) {
-                    if let Some(u) = self.unit_mut(id) {
-                        // ユニットがその時点で持っていなかったキーワードだけが期限の終わりに切れる。
-                        let added = kw.without(u.keywords);
-                        u.keywords = u.keywords | added;
-                        u.temp_keywords = u.temp_keywords | added;
-                        self.record(|| ViewEvent::KeywordsChanged { unit: id });
-                    }
-                }
-            }
-            Effect::GrantUntilOpponentTurnEnd(t, kw) => {
-                let until = if self.active() == Some(ctx.controller) {
-                    self.turn + 1
-                } else {
-                    self.turn
-                };
-                for id in self.target_units(db, t, ctx) {
-                    if let Some(u) = self.unit_mut(id) {
-                        // ユニットがその時点で持っていなかったキーワードだけが期限の終わりに切れる。
-                        let added = kw.without(u.keywords);
-                        u.keywords = u.keywords | added;
-                        u.opp_turn_keywords = u.opp_turn_keywords | added;
-                        u.opp_turn_until = u.opp_turn_until.max(until);
-                        self.record(|| ViewEvent::KeywordsChanged { unit: id });
-                    }
                 }
             }
             Effect::EvolveTargets(t, kind) => {

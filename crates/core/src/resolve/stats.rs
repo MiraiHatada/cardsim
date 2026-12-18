@@ -2,8 +2,9 @@
 
 use super::{
     CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, EvolveKind, Game, InstanceId,
-    ReserveMutation, ReserveZone, Seat, Trigger, ViewEvent,
+    ReserveMutation, ReserveZone, Seat, ViewEvent, WatchEvent,
 };
+use crate::effect::{Event, EvolutionKind, EvolutionMethod};
 
 impl Game {
     pub(super) fn evolve_by_effect(&mut self, db: &CardDb, id: InstanceId, kind: EvolveKind) {
@@ -17,7 +18,7 @@ impl Game {
         let card = u.card;
         let super_evolve = kind.is_super();
         self.apply_evolution(db, id, super_evolve);
-        self.after_evolution(db, seat, id, card, super_evolve);
+        self.after_evolution(db, seat, id, card, super_evolve, EvolutionMethod::Effect);
     }
 
     /// 進化した後の段。効果による進化と、進化の行動の両方が通る。進化の能力が先に働く [rule:evolve.ally-evolved-order]。
@@ -28,11 +29,27 @@ impl Game {
         id: InstanceId,
         card: CardId,
         super_evolve: bool,
+        by: EvolutionMethod,
     ) {
-        self.queue_triggers(db, seat, id, card, Trigger::AnyEvolution, super_evolve);
+        let mut event = WatchEvent::with_actor(
+            Event::Evolved {
+                kind: if super_evolve {
+                    EvolutionKind::SuperEvolved
+                } else {
+                    EvolutionKind::Evolved
+                },
+                method: by,
+            },
+            seat,
+            id,
+        );
+        event.card = Some(card);
+        event.kind = Some(CardKind::Follower);
+        event.tribes = db.get(card).tribes;
+        self.queue_triggers(db, seat, id, card, &event, super_evolve);
         self.queue_stat_raised(db, id);
         // 手札で働く能力 → 信仰 → クレストと場のカードの順に積む [rule:evolve.ally-evolved-order] [rule:resolve.same-trigger-order]。
-        self.queue_evolution_stage(db, seat, id, super_evolve);
+        self.queue_evolution_stage(db, seat, id, super_evolve, by);
     }
 
     /// 場のユニットへの+攻撃力／+体力。

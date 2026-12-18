@@ -167,6 +167,8 @@ pub struct Replay<'a> {
     played_hand: [Vec<(InstanceId, CardId)>; 2],
     /// 席ごとの、最後に手札へ引いた個体。
     last_drawn: [Option<InstanceId>; 2],
+    /// プレイヤーごとに、最後にプレイしたカードの手札での個体ID。
+    last_played: [Option<InstanceId>; 2],
     /// 最後に【スペルブースト】の回数を上げた個体。
     last_boosted: Vec<InstanceId>,
     /// 積んだ起点グループ（まとまり → 持ち主・起点・個体・積んだ時点の公開の値）。
@@ -179,6 +181,7 @@ pub(crate) struct QueuedHandGroup {
     pub controller: Seat,
     pub origin: HandOrigin,
     pub snapshot: Vec<(InstanceId, CardId)>,
+    pub actor: Option<InstanceId>,
     pub public: HandPublic,
 }
 
@@ -193,6 +196,7 @@ impl<'a> Replay<'a> {
             index: 0,
             played_hand: [Vec::new(), Vec::new()],
             last_drawn: [None, None],
+            last_played: [None, None],
             last_boosted: Vec::new(),
             hand_groups: UnordMap::new(),
         }
@@ -323,6 +327,7 @@ impl<'a> Replay<'a> {
                     }
                 }
                 if *to == LeaveTo::Played {
+                    self.last_played[seat.index()] = cards.truth.first().copied();
                     self.played_hand[seat.index()] = reserves[seat.index()]
                         .hand
                         .iter()
@@ -409,9 +414,16 @@ impl<'a> Replay<'a> {
                 controller,
                 origin,
                 snapshot,
+                subject,
                 public,
-                ..
             } => {
+                let actor = match origin {
+                    HandOrigin::AllyEvolved { .. }
+                    | HandOrigin::EnemySuperEvolved { .. }
+                    | HandOrigin::CardEnters { .. } => *subject,
+                    HandOrigin::CardPlayed => self.last_played[controller.index()],
+                    _ => None,
+                };
                 groups.insert(*group, snapshot.truth.iter().map(|&(id, _)| id).collect());
                 self.hand_groups.insert(
                     *group,
@@ -419,6 +431,7 @@ impl<'a> Replay<'a> {
                         controller: *controller,
                         origin: origin.clone(),
                         snapshot: snapshot.truth.clone(),
+                        actor,
                         public: *public,
                     },
                 );

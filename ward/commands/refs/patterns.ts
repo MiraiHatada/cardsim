@@ -455,6 +455,7 @@ export function outsidePublic(path: string, words: Words | undefined): boolean {
     readsFetchedData(path) ||
     path === ".ignore" ||
     path === "zaako.config.json" ||
+    path === "zaako.models.json" ||
     path === DEVELOPMENT_MARK
   );
 }

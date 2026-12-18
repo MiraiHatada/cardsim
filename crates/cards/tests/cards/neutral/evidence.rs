@@ -187,6 +187,31 @@ fn rezeals_crest_stops_the_played_follower_from_attacking_and_returns_it_on_deat
     assert_eq!((me.board[0].atk, me.board[0].life), (1, 1));
 }
 
+/// (card:11004112) の「それ」は自分がプレイしたフォロワーを指し、先に場にいたフォロワーには働かない《カードQ&A:11004110》。
+#[test]
+fn rezeals_crest_applies_only_to_the_played_follower() {
+    let db = card_db();
+    let mut game = setup(&db, &[QUICKBLADER], 2);
+    common::player_mut(&mut game, Seat::First).board =
+        vec![unit(600, QUICKBLADER, 1, 1, Keywords::NONE)];
+    hold_crest(&mut game, Seat::First, 800, REZEAL_CREST, None);
+
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.board.len(), 2);
+    assert!(
+        !me.board[0].keywords.contains(Keywords::CANNOT_ATTACK),
+        "the follower already on the board is not affected"
+    );
+    assert!(me.board[0].granted.is_empty());
+    assert!(me.board[1].keywords.contains(Keywords::CANNOT_ATTACK));
+    assert_eq!(
+        me.board[1].granted,
+        vec![(CardId::new(REZEAL_CREST), 1)],
+        "only the played follower gets the granted text"
+    );
+}
+
 /// 《文面:11002210》
 #[test]
 fn godslaying_scene_banishes_a_follower_and_gives_the_opponent_evidence_at_turn_end() {

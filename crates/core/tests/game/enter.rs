@@ -2,7 +2,7 @@
 
 use crate::cards::ordering::*;
 use cardsim_core::effect::Target;
-use cardsim_core::{CardId, Effect, Keywords, Seat};
+use cardsim_core::{CardId, Effect, Rewrite, Seat};
 
 // ----- 場に出たとき ---------------------------------------------------------
 
@@ -11,7 +11,10 @@ use cardsim_core::{CardId, Effect, Keywords, Seat};
 fn this_enters_waits_for_the_rest_of_the_ability() {
     let db = order_db(Effect::Seq(vec![
         Effect::Summon(CardId::new(ENTER_DESTROYER), 1.into()),
-        Effect::Grant(Target::EnemyFollowers, Keywords::INDESTRUCTIBLE),
+        Effect::Grant(
+            Target::EnemyFollowers,
+            Rewrite::IndestructibleByAbilities.into(),
+        ),
     ]));
     let mut g = setup(&db);
     enemy(&mut g, &[2]);

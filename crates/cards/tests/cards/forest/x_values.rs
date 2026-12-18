@@ -123,6 +123,22 @@ fn marlon_destroys_the_difference() {
     assert_eq!(g.player(Seat::Second).cemetery, 1);
 }
 
+// 相手の場に(card:90011110) が5枚いる状態で、空の自分の場に(card:10811110) を出す。
+// 自身も数えるので `X = 5 - 1 = 4` となり、相手のフォロワーは1枚残る《カードQ&A:10811110》。
+#[test]
+fn marlon_destroys_four_when_five_fairies_face_an_empty_board() {
+    let db = card_db();
+    let mut g = setup_with(&db, &[MARLON], QUICKBLADER, 42);
+    for i in 0..5 {
+        add_follower(&mut g, Seat::Second, 700 + i, FAIRY, 1, 1);
+    }
+    assert!(g.player(Seat::First).board.is_empty());
+    play(&mut g, &db, MARLON);
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1, "X = 5 - 1 = 4");
+    assert_eq!(opp.board[0].card, CardId::new(FAIRY));
+}
+
 // Xが0以下なら何も破壊しない。
 #[test]
 fn marlon_does_nothing_when_the_difference_is_not_positive() {

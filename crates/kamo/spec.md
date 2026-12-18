@@ -526,6 +526,8 @@
 - `held` は、まだ持っている印刷された能力の番号（1から、昇順）で、場に出たまま1つも失っていない（印がすべて立っている）ときは `all` です。
 - 値が無い `countdown`・`played-as` のような欄は `none` です。
 
+信仰の行の `granted` には、テキストと書き換えを付与された順に書きます。区切りは `/`、空は `-` です。テキストは `カードID.能力の番号`（番号は1から）、書き換えは `mode-count-plus.<n>`（選ぶ【モード】の数に `<n>` を足す）です（例：`granted:10624120.3/mode-count-plus.1`）。
+
 タイプは公式のタイプID（タイプのビットの番号）、コストのビットの集合はそのコストの数、キーワードは `state:{…}` と同じ語で書きます。
 
 例（カードIDは架空の値）：
@@ -545,7 +547,7 @@ deck first
 card:11111120 state:{cost:-1}
 card:11111130
 leader-area first
-faith:1 card:11111120 value:3 granted:11111110.2
+faith:1 card:11111120 value:3 granted:11111110.2/mode-count-plus.1
 crest:1 card:11111130 countdown:1 once-used:true options-used:2
 banished:11111130
 entered-by-card:11111130.2/11111110.1

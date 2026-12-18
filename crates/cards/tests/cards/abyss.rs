@@ -97,7 +97,7 @@ pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32) -> Unit {
 /// データの数値とキーワードを持つ場のフォロワー。
 pub(super) fn board_card(db: &CardDb, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(600, card, def.kind, def.atk, def.life, def.keywords, 0)
+    common::make_unit(600, card, def.kind, def.atk, def.life, def.marks(), 0)
 }
 
 /// 自分の場の `i` 番が【バリア】を持つか。
@@ -117,7 +117,7 @@ pub(super) fn evidence(id: u32) -> Unit {
 /// データの数値とキーワードを持つ場のカード。IDは呼び出し側が決める。
 pub(super) fn card_on_board(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.keywords, 0)
+    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
 }
 
 /// 手札のカードのIDの並び。

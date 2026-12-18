@@ -50,8 +50,9 @@ mod zone_moves {
 
 mod effect_steps {
     use crate::cards::effect_steps::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
-    use cardsim_core::{Ability, Action, CardId, CardKind, Effect, Keywords, Pick, Seat, Trigger};
+    use cardsim_core::{Ability, Action, CardId, CardKind, Effect, Keywords, Pick, Seat, Watch};
 
     // ----- 攻撃力・体力をnにする ---------------------------------------
 
@@ -83,7 +84,7 @@ mod effect_steps {
         // 相手のフォロワーに「自身の攻撃力か体力が場で上がったとき+9/+9」を持たせる。
         let mut watcher = db.get(CardId::new(11)).clone();
         watcher.abilities = vec![Ability::new(
-            Trigger::StatRaised,
+            Watch::on(Event::StatRaised),
             Effect::Buff(Target::This, 9, 9),
         )];
         db.insert(watcher);

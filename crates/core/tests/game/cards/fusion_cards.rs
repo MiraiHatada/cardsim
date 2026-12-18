@@ -1,9 +1,10 @@
 //! 【融合】のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, FusionFilter, Game,
-    Seat, Tribes, Trigger, Value,
+    Ability, Actor, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, FusionFilter,
+    Game, Rewrite, Seat, Tribes, Trigger, Value, Watch,
 };
 
 /// アミュレットのコア。アーティファクトのアミュレットを【融合】の素材にでき、融合すると `ATTACK` へ変身する。プレイはできない。
@@ -65,7 +66,7 @@ pub(crate) fn fusion_db() -> CardDb {
         ..Default::default()
     };
     let core = |id| CardDef {
-        unplayable: true,
+        rewrites: vec![Rewrite::Unplayable],
         ..card(
             id,
             CardKind::Amulet,
@@ -132,18 +133,18 @@ pub(crate) fn fusion_db() -> CardDb {
                 2,
                 vec![
                     Ability::new(
-                        Trigger::AllyFused,
+                        Watch::on(Event::Fused).by(Actor::Ally),
                         Effect::Damage(cardsim_core::effect::Target::EnemyLeader, 2.into()),
                     ),
                     Ability::new(
-                        Trigger::AllyFusedAmulet,
+                        Watch::on(Event::Fused).by(Actor::Ally).amulet_material(),
                         Effect::Damage(cardsim_core::effect::Target::EnemyLeader, 1.into()),
                     ),
                 ],
             )
         },
         CardDef {
-            unplayable: true,
+            rewrites: vec![Rewrite::Unplayable],
             tribes: Tribes::NONE,
             ..card(
                 ANY_CORE,

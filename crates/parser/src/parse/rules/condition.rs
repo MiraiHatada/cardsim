@@ -445,6 +445,8 @@ mod tests {
     use crate::parse::parts::*;
     use crate::parse::test_support::*;
     use crate::parse::*;
+    use cardsim_core::effect::Event;
+    use cardsim_core::{Actor, TurnSide, Watch, Zone};
     use std::collections::HashMap;
 
     #[test]
@@ -460,7 +462,14 @@ mod tests {
             CardKind::Follower,
         );
         assert_eq!(hand_buff.len(), 1);
-        assert_eq!(hand_buff[0].trigger, Trigger::OwnTurnEnd);
+        assert_eq!(
+            hand_buff[0].trigger,
+            Trigger::On(
+                Watch::on(Event::TurnEnd(TurnSide::Own))
+                    .by(Actor::Nobody)
+                    .at(Zone::FIELD)
+            )
+        );
         assert_eq!(
             hand_buff[0].effect,
             Effect::If(
@@ -508,11 +517,11 @@ mod tests {
                 Effect::CopyToBoard(Target::This, Value::Const(2)),
                 Effect::If(
                     Cond::ThisAtkLessThanLife,
-                    Box::new(Effect::Grant(Target::Summoned, Keywords::BANE)),
+                    Box::new(Effect::Grant(Target::Summoned, Keywords::BANE.into())),
                 ),
                 Effect::If(
                     Cond::ThisAtkGreaterThanLife,
-                    Box::new(Effect::Grant(Target::Summoned, Keywords::WARD)),
+                    Box::new(Effect::Grant(Target::Summoned, Keywords::WARD.into())),
                 ),
             ])
         );

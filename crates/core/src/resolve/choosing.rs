@@ -9,6 +9,7 @@ use super::{
     ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, ViewEvent, activates,
 };
 
+use crate::effect::EvolutionMethod;
 use crate::trace::{LeaveTo, Picker, SeatSet, Selector};
 
 impl Game {
@@ -450,7 +451,7 @@ impl Game {
                 let mut count = self.eval_value(db, &spec.count, &ctx).max(0) as usize;
                 let mut modes = Vec::new();
                 if let ChoiceFilter::Mode(n) = spec.filter {
-                    count = (count + self.mode_count_bonus(db, seat)).min(usize::from(n));
+                    count = (count + self.mode_count_bonus(seat)).min(usize::from(n));
                     if count == usize::from(n) {
                         // 1つだけでなくすべてを選ぶ：決めることが無い。
                         modes = (0..n).collect();
@@ -751,6 +752,11 @@ impl Game {
             ),
             Activation::Fuse { .. } | Activation::Evolve { .. } | Activation::Engage { .. } => None,
         };
+        // プレイしたカードの個体ID。スペルは場に出ないので、手札にあったときのIDを使う。
+        let played_card_id = match &activation {
+            Activation::Play { card, .. } => card.id,
+            _ => InstanceId::NONE,
+        };
         let (card, source, enhance, super_evolving, trigger) = match activation {
             Activation::Fuse { card: target } => {
                 // 素材は墓場に行かずに手札を離れる [rule:fusion.definition]。消滅として数える。
@@ -892,7 +898,7 @@ impl Game {
                 loot: loot_action,
                 cost_changed_follower,
                 same_cost_on_board,
-                entered: None,
+                actor: played_card_id,
             };
             self.queue_play_stage(
                 db,
@@ -938,7 +944,7 @@ impl Game {
         if trigger == Trigger::Evolve {
             let id = source.expect("evolve has a source");
             // 進化したカード自身の「これが進化したとき」と「…が+されたとき」は進化の段より先に積む [rule:evolve.ally-evolved-order]。
-            self.after_evolution(db, seat, id, card, super_evolving);
+            self.after_evolution(db, seat, id, card, super_evolving, EvolutionMethod::Points);
         }
         // 同じ発動の前の能力が加えたカード（`Target::AddedThisActivation`）。発動の外へは持ち越さない。
         let mut activation_added: Vec<InstanceId> = Vec::new();

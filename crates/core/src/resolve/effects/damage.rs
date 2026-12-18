@@ -4,8 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::{
-    CardDb, Ctx, Effect, Game, InstanceId, RandomValue, ReserveZone, Seat, Target, Trigger,
-    ViewEvent,
+    CardDb, Ctx, Effect, Game, InstanceId, RandomValue, ReserveZone, Seat, Target, ViewEvent,
 };
 use crate::effect::RandomDamagePool;
 use crate::trace::{LeaveTo, SeatSet};
@@ -106,6 +105,12 @@ impl Game {
                 if shares.iter().any(|&(_, share)| share > 0) || to_leader > 0 {
                     self.reveal_stealth(ctx);
                 }
+                // 同じ段のダメージはリーダーから与え、フォロワーの破壊はすべてのダメージを与えた後に処理する [rule:resolve.step-check] [rule:damage.simultaneous-trigger-order]。
+                if to_leader > 0 {
+                    for seat in leaders {
+                        self.damage_leader(seat, to_leader);
+                    }
+                }
                 let mut damaged = Vec::new();
                 for (id, share) in shares {
                     if share > 0 {
@@ -116,11 +121,6 @@ impl Game {
                 self.collect_deaths(db);
                 // ダメージを受けたうえで破壊されなかったときの判定。0ダメージも数える [rule:damage.survived]。
                 self.queue_survived_damage(db, &damaged);
-                for seat in leaders {
-                    if to_leader > 0 {
-                        self.damage_leader(seat, to_leader);
-                    }
-                }
             }
             Effect::Heal(t, v) => {
                 let amount = self.eval_value(db, v, ctx);
@@ -175,14 +175,7 @@ impl Game {
                         seat: ctx.controller,
                         card: crest.card,
                     });
-                    self.queue_triggers(
-                        db,
-                        ctx.controller,
-                        crest.id,
-                        crest.card,
-                        Trigger::LastWords,
-                        false,
-                    );
+                    self.queue_destroyed_trigger(db, ctx.controller, crest.id, crest.card);
                     return;
                 }
                 // この効果で破壊した枚数（(card:10163110)）は、この段で場から取り除かれた枚数。

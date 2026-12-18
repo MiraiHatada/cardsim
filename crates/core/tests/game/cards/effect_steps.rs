@@ -1,10 +1,12 @@
 //! 効果の段（`Effect`）のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::{EvolveKind, Target};
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect, Game, InstanceId,
-    Keywords, Seat, Tribes, Trigger, Value,
+    Ability, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect,
+    EvolutionKind, EvolutionMethod, Game, InstanceId, Keywords, Seat, Tribes, Trigger, TurnSide,
+    Value, Watch,
 };
 
 /// (card:10113110) の【コンボ_3】を模したテスト用フォロワー。
@@ -130,7 +132,7 @@ pub(crate) fn effect_steps_db() -> CardDb {
         1,
         4,
         vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::Seq(vec![
                 Effect::Heal(
                     Target::OwnLeader,
@@ -142,7 +144,7 @@ pub(crate) fn effect_steps_db() -> CardDb {
                 ),
                 Effect::If(
                     cardsim_core::Cond::ThisSuperEvolved,
-                    Box::new(Effect::Grant(Target::This, Keywords::BARRIER)),
+                    Box::new(Effect::Grant(Target::This, Keywords::BARRIER.into())),
                 ),
             ]),
         )],
@@ -153,7 +155,12 @@ pub(crate) fn effect_steps_db() -> CardDb {
         2,
         4,
         vec![Ability::new(
-            Trigger::OtherAllyFollowerSuperEvolved,
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::SuperEvolved,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::OtherAlly)
+            .kind(CardKind::Follower),
             Effect::Seq(vec![
                 Effect::Buff(Target::Entering, 2, 0),
                 Effect::Buff(Target::This, 2, 0),
@@ -189,7 +196,7 @@ pub(crate) fn effect_steps_db() -> CardDb {
         4,
         6,
         vec![Ability::new(
-            Trigger::ThisEnters,
+            Watch::on(Event::Entered),
             Effect::Seq(vec![
                 Effect::CopyToBoard(Target::This, 1.into()),
                 Effect::Buff(Target::Summoned, 0, -1),

@@ -189,7 +189,7 @@ fn disdain_supplicant_heals_itself_and_the_leader() {
         CardKind::Follower,
         def.atk,
         def.life,
-        def.keywords,
+        def.marks(),
         0,
     );
     supplicant.life = def.life - 3;

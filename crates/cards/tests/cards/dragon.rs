@@ -225,7 +225,7 @@ pub(super) fn setup(db: &CardDb, hand: &[u32], pp: u8) -> Game {
 /// カードデータどおりの `Unit` を前のターンから場に置く。
 pub(super) fn unit(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.keywords, 0)
+    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
 }
 
 /// 盤面のターン数を最大PP以下に揃える。

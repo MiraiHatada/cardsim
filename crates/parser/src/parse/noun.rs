@@ -980,7 +980,7 @@ mod tests {
         );
         assert_eq!(
             steps[1],
-            Effect::Grant(Target::Remembered, Keywords::CANNOT_ATTACK)
+            Effect::Grant(Target::Remembered, Rewrite::CannotAttack.into())
         );
         assert!(
             matches!(steps[2], Effect::GrantText(Target::Remembered, _)),
@@ -1385,7 +1385,7 @@ mod tests {
                     CardId::new(5550021),
                 ),
                 Effect::Draw(Value::Const(1)),
-                Effect::Grant(Target::Added, Keywords::STORM),
+                Effect::Grant(Target::Added, Keywords::STORM.into()),
             ])
         );
         // 変身の後の文を隔てた「それ」は、前の選択を指さない。

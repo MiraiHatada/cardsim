@@ -5,11 +5,11 @@
     reason = "the shared test helpers are not used by every test binary"
 )]
 
-use cardsim_core::effect::Target as EffectTarget;
+use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, DeckBanish,
     Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick, ReserveCard, Seat,
-    Tribes, Trigger, Value,
+    Tribes, Trigger, TurnSide, Value, Watch,
 };
 
 /// 何もしない1コストのフォロワー。番号 `1..=FOLLOWERS`。
@@ -52,9 +52,9 @@ pub(crate) const FREE_DRAW_SPELL: u32 = 34;
 pub(crate) const CHEAP_DRAW_SPELL: u32 = 35;
 /// 【ラストワード】を印刷した1コストのフォロワー。
 pub(crate) const LAST_WORDS_FOLLOWER: u32 = 40;
-/// コスト0のスペル：選んだ手札のフォロワーに、与える `Trigger::Granted` のテキストを書き込む。
+/// コスト0のスペル：選んだ手札のフォロワーに、与える `AbilityHome::Granted` のテキストを書き込む。
 pub(crate) const HAND_GRANT_SPELL: u32 = 41;
-/// コスト0のスペル：選んだ味方のユニットに、与える `Trigger::Granted` のテキストを書き込む。
+/// コスト0のスペル：選んだ味方のユニットに、与える `AbilityHome::Granted` のテキストを書き込む。
 pub(crate) const BOARD_GRANT_SPELL: u32 = 42;
 /// コスト0のスペル：選んだ敵のユニットに `Effect::LoseLastWords`。
 pub(crate) const BOARD_LOSE_WORDS_SPELL: u32 = 43;
@@ -158,8 +158,8 @@ fn hidden_keyword(reveal: OptionReveal) -> Effect {
         reveal,
         1,
         vec![
-            Effect::Grant(EffectTarget::Added, Keywords::BANE),
-            Effect::Grant(EffectTarget::Added, Keywords::WARD),
+            Effect::Grant(EffectTarget::Added, Keywords::BANE.into()),
+            Effect::Grant(EffectTarget::Added, Keywords::WARD.into()),
         ],
     )
 }
@@ -352,7 +352,7 @@ pub(crate) fn db() -> CardDb {
         atk: 1,
         life: 1,
         abilities: vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Draw(Value::Const(1)),
         )],
         ..Default::default()
@@ -399,7 +399,7 @@ pub(crate) fn db() -> CardDb {
                     Effect::GrantText(EffectTarget::Chosen(0), 1),
                 )
                 .choose(filter, 1),
-                Ability::new(Trigger::Granted, Effect::Draw(Value::Const(1))),
+                Ability::granted(Trigger::last_words(), Effect::Draw(Value::Const(1))),
             ],
         ));
     }
@@ -432,7 +432,7 @@ pub(crate) fn db() -> CardDb {
             GROWING_SPELL,
             1,
             vec![Ability::new(
-                Trigger::Spellboosted,
+                Trigger::spellboosted(),
                 Effect::TransformInHand(CardId::new(GROWN_TOKEN)),
             )],
         )
@@ -447,7 +447,7 @@ pub(crate) fn db() -> CardDb {
         life: 1,
         has_spellboost: true,
         abilities: vec![Ability::new(
-            Trigger::Spellboosted,
+            Trigger::spellboosted(),
             Effect::ModifyCost(EffectTarget::This, -1),
         )],
         ..Default::default()
@@ -712,7 +712,7 @@ pub(crate) fn db() -> CardDb {
         kind: CardKind::Amulet,
         cost: 0,
         abilities: vec![Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::Seq(vec![
                 Effect::AddToHand(CardId::new(ADDED_TOKEN), Value::Const(1)),
                 hidden_keyword(OptionReveal::Owner),
@@ -778,8 +778,8 @@ pub(crate) fn db() -> CardDb {
                 Trigger::Spell,
                 Effect::Seq(vec![
                     Effect::AddToHand(CardId::new(ADDED_TOKEN), Value::Const(1)),
-                    Effect::Grant(EffectTarget::Added, Keywords::BANE),
-                    Effect::Grant(EffectTarget::AddedThisActivation, Keywords::WARD),
+                    Effect::Grant(EffectTarget::Added, Keywords::BANE.into()),
+                    Effect::Grant(EffectTarget::AddedThisActivation, Keywords::WARD.into()),
                     hidden_keyword(OptionReveal::Owner),
                 ]),
             ),
@@ -791,7 +791,7 @@ pub(crate) fn db() -> CardDb {
         vec![
             Ability::new(
                 Trigger::Spell,
-                Effect::Grant(EffectTarget::Chosen(0), Keywords::BANE),
+                Effect::Grant(EffectTarget::Chosen(0), Keywords::BANE.into()),
             )
             .choose(ChoiceFilter::AllyHandFollower, 1),
         ],

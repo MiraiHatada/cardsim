@@ -1,9 +1,11 @@
 //! 【コンボ】のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Effect, Game, Seat, Trigger, Value,
+    Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Effect, Game, Seat, Trigger,
+    TurnSide, Value, Watch,
 };
 
 /// スペル。相手のリーダーへXダメージ。Xは自分の【コンボ】。
@@ -82,7 +84,7 @@ pub(crate) fn combo_db() -> CardDb {
         0,
         0,
         Ability::new(
-            Trigger::OwnTurnEnd,
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
             Effect::If(Cond::ComboAtLeast(3), Box::new(Effect::Draw(1.into()))),
         ),
     ));

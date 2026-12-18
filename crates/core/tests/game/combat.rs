@@ -149,6 +149,217 @@ mod basic_rules {
     }
 }
 
+mod ordering {
+    use crate::common::*;
+    use cardsim_core::effect::Event;
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, Action, Actor, AttackTargetKind, CardDb, CardDef, CardId, CardKind, Crest, Effect,
+        Game, Keywords, Moment, Seat, Target, Tribes, Trigger, ViewEvent, Watch,
+    };
+
+    const ATTACKER: u32 = 920;
+    const DEFENDER: u32 = 921;
+    const OWN_CREST: u32 = 922;
+    const OPPONENT_CREST: u32 = 923;
+
+    // 攻撃するフォロワーの【攻撃時】と【交戦時】に加え、防御側の【交戦時】とクレストも同じ攻撃で働かせる。
+    // 4つを1回の攻撃でそろえる実在のカードの組は探さず、テスト用のカードで作る。
+    fn order_db() -> CardDb {
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(ATTACKER),
+            name: "attacker with strike and clash".to_string(),
+            kind: CardKind::Follower,
+            cost: 2,
+            atk: 2,
+            life: 5,
+            keywords: Keywords::STORM,
+            abilities: vec![
+                Ability::new(
+                    Trigger::strike(),
+                    Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
+                ),
+                Ability::new(
+                    Trigger::clash(),
+                    Effect::Heal(EffectTarget::OwnLeader, 2.into()),
+                ),
+            ],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(DEFENDER),
+            name: "defender with clash".to_string(),
+            kind: CardKind::Follower,
+            cost: 2,
+            atk: 1,
+            life: 5,
+            abilities: vec![Ability::new(
+                Trigger::clash(),
+                Effect::Damage(EffectTarget::EnemyLeader, 3.into()),
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(OWN_CREST),
+            name: "own attack watcher".to_string(),
+            kind: CardKind::Crest,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Either,
+                })
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::NONE),
+                Effect::Damage(EffectTarget::EnemyLeader, 4.into()),
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(OPPONENT_CREST),
+            name: "opponent attack watcher".to_string(),
+            kind: CardKind::Crest,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Leader,
+                })
+                .by(Actor::Enemy)
+                .kind(CardKind::Follower)
+                .keyword(Keywords::STORM),
+                Effect::Damage(EffectTarget::EnemyLeader, 5.into()),
+            )],
+            ..Default::default()
+        });
+        db
+    }
+
+    fn crest(id: u32, card: u32) -> Crest {
+        Crest {
+            id: test_id(id),
+            card: CardId::new(card),
+            countdown: None,
+            once_used: false,
+            options_used: 0,
+        }
+    }
+
+    fn seat_name(seat: Seat) -> &'static str {
+        match seat {
+            Seat::First => "First",
+            Seat::Second => "Second",
+        }
+    }
+
+    fn labels(moments: &[Moment]) -> Vec<String> {
+        moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::AbilityFired { seat, card, .. } => {
+                    Some(format!("fired {} {}", seat_name(seat), card.raw()))
+                }
+                ViewEvent::LeaderDamaged { seat, amount } => {
+                    Some(format!("leader damaged {} {amount}", seat_name(seat)))
+                }
+                ViewEvent::LeaderHealed { seat, amount } => {
+                    Some(format!("leader healed {} {amount}", seat_name(seat)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn game(db: &CardDb, with_defender: bool) -> Game {
+        let mut g = build_game(db, [deck(1, 40), deck(1, 40)], 1);
+        let first = player_mut(&mut g, Seat::First);
+        first.life = 10;
+        first.board = vec![make_unit(
+            600,
+            ATTACKER,
+            CardKind::Follower,
+            2,
+            5,
+            Keywords::STORM,
+            0,
+        )];
+        first.leader_area.crests = vec![crest(610, OWN_CREST)];
+        let second = player_mut(&mut g, Seat::Second);
+        if with_defender {
+            second.board = vec![make_unit(
+                700,
+                DEFENDER,
+                CardKind::Follower,
+                1,
+                5,
+                Keywords::NONE,
+                0,
+            )];
+        }
+        second.leader_area.crests = vec![crest(710, OPPONENT_CREST)];
+        g
+    }
+
+    /// 攻撃した本人の【攻撃時】→攻撃側の【交戦時】→防御側の【交戦時】→自分のクレストの見張りの順。
+    /// 攻撃側の【交戦時】は防御側より先に働く [rule:combat.clash-order]。
+    /// 攻撃したフォロワーの【攻撃時】は自分の見張りより先に働く [rule:crest.attack-order]。
+    #[test]
+    fn an_attack_runs_strike_then_both_clashes_then_the_own_crest() {
+        let db = order_db();
+        let mut g = game(&db, true);
+        let moments = g
+            .step_recording(
+                &db,
+                Action::Attack {
+                    attacker: 0,
+                    target: Target::Follower(0),
+                },
+            )
+            .expect("the attack succeeds");
+        assert_eq!(
+            labels(&moments),
+            vec![
+                format!("fired First {ATTACKER}"),
+                "leader damaged Second 1".to_string(),
+                format!("fired First {ATTACKER}"),
+                "leader healed First 2".to_string(),
+                format!("fired Second {DEFENDER}"),
+                "leader damaged First 3".to_string(),
+                format!("fired First {OWN_CREST}"),
+                "leader damaged Second 4".to_string(),
+            ]
+        );
+    }
+
+    /// リーダーへの攻撃で、攻撃した本人の【攻撃時】→自分のクレストの見張り→相手のクレストの見張りの順。
+    /// 攻撃したフォロワーの【攻撃時】は自分の見張りより先に働く [rule:crest.attack-order]。
+    /// 見張り同士の順は今の振る舞いを固める。実機の根拠は無い。
+    #[test]
+    fn a_leader_attack_runs_strike_then_the_own_crest_then_the_opponent_crest() {
+        let db = order_db();
+        let mut g = game(&db, false);
+        let moments = g
+            .step_recording(
+                &db,
+                Action::Attack {
+                    attacker: 0,
+                    target: Target::Leader,
+                },
+            )
+            .expect("the attack succeeds");
+        assert_eq!(
+            labels(&moments),
+            vec![
+                format!("fired First {ATTACKER}"),
+                "leader damaged Second 1".to_string(),
+                format!("fired First {OWN_CREST}"),
+                "leader damaged Second 4".to_string(),
+                format!("fired Second {OPPONENT_CREST}"),
+                "leader damaged First 5".to_string(),
+                "leader damaged Second 2".to_string(),
+            ]
+        );
+    }
+}
+
 mod artifacts_and_puppets {
     use crate::cards::artifacts_and_puppets::*;
 
@@ -186,6 +397,187 @@ mod artifacts_and_puppets {
         player_mut(&mut g, Seat::Second).board = vec![unit(700, CLASHER, 2, 5)];
         attack_follower(&mut g, &db);
         assert_eq!(g.player(Seat::First).board[0].life, 5);
+        assert!(g.player(Seat::Second).board.is_empty());
+    }
+}
+
+mod rulings {
+    use crate::cards::rulings::*;
+
+    use cardsim_core::{Action, CardId, Evolution, Outcome, Phase, Seat, Target, ViewEvent};
+
+    /// 超進化した(card:10154120) の【攻撃時】を再現する [rule:evolve.knockout-on-attack]。
+    /// 記録は交戦相手の破壊 → ぶっとびの1ダメージ → 【ラストワード】の順。ぶっとびは1回だけ [rule:evolve.knockout-timing]。
+    #[test]
+    fn attack_ability_destruction_knocks_back_before_the_last_word() {
+        let db = faq_db();
+        let mut g = setup(&db, &[]);
+        let mut att = unit(10, ATTACK_KILL, 3, 3);
+        att.evolution = Evolution::SuperEvolved;
+        player_mut(&mut g, Seat::First).board.push(att);
+        let defender = unit(20, LW_HEAL, 1, 2);
+        let defender_id = defender.id;
+        player_mut(&mut g, Seat::Second).board.push(defender);
+        player_mut(&mut g, Seat::Second).life = 10;
+        let moments = g
+            .step_recording(
+                &db,
+                Action::Attack {
+                    attacker: 0,
+                    target: Target::Follower(0),
+                },
+            )
+            .expect("the attack succeeds");
+        let events: Vec<ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+        let find = |predicate: &dyn Fn(&ViewEvent) -> bool| {
+            events
+                .iter()
+                .position(predicate)
+                .expect("the event is recorded")
+        };
+        let destroyed = find(
+            &|event| matches!(*event, ViewEvent::Destroyed { unit, .. } if unit == defender_id),
+        );
+        let knockback = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    *event,
+                    ViewEvent::LeaderDamaged {
+                        seat: Seat::Second,
+                        amount: 1
+                    }
+                )
+            })
+            .expect("the knockback is recorded");
+        let fired = find(&|event| {
+            matches!(
+                *event,
+                ViewEvent::AbilityFired { source: Some(id), card, .. }
+                    if id == defender_id && card == CardId::new(LW_HEAL)
+            )
+        });
+        let healed = find(&|event| {
+            matches!(
+                *event,
+                ViewEvent::LeaderHealed {
+                    seat: Seat::Second,
+                    amount: 2
+                }
+            )
+        });
+        assert!(destroyed < knockback);
+        assert!(knockback < fired);
+        assert!(fired < healed);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(**event, ViewEvent::LeaderDamaged { .. }))
+                .count(),
+            1,
+            "the knockback damages the leader once"
+        );
+        assert_eq!(g.player(Seat::Second).life, 11, "10 - 1 + 2");
+        assert!(g.player(Seat::Second).board.is_empty());
+    }
+
+    /// 超進化した(card:10154120) の【攻撃時】で(card:90054120) と同じ回復能力を持つ交戦相手を破壊する。
+    /// 相手リーダーの体力は1。ぶっとびで決着し、【ラストワード】による回復は起きない [rule:evolve.knockout-timing] [rule:zones.leader-zero]。
+    #[test]
+    fn attack_ability_knockback_wins_before_the_last_word_heals() {
+        let db = faq_db();
+        let mut g = setup(&db, &[]);
+        let mut att = unit(10, ATTACK_KILL, 3, 3);
+        att.evolution = Evolution::SuperEvolved;
+        player_mut(&mut g, Seat::First).board.push(att);
+        player_mut(&mut g, Seat::Second)
+            .board
+            .push(unit(20, LW_HEAL, 1, 2));
+        player_mut(&mut g, Seat::Second).life = 1;
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .expect("the attack succeeds");
+        assert_eq!(g.phase, Phase::Over(Outcome::Win(Seat::First)));
+        assert_eq!(g.player(Seat::Second).life, 0);
+    }
+
+    /// 超進化したフォロワーが通常の戦闘で交戦相手を破壊したときの記録を確かめる。
+    /// 破壊 → ぶっとびの1ダメージ → 【ラストワード】の順。ぶっとびは1回だけ [rule:evolve.knockout-timing]。
+    #[test]
+    fn combat_destruction_knocks_back_before_the_last_word() {
+        let db = faq_db();
+        let mut g = setup(&db, &[]);
+        let mut att = unit(10, 11, 4, 4);
+        att.evolution = Evolution::SuperEvolved;
+        player_mut(&mut g, Seat::First).board.push(att);
+        let defender = unit(20, LW_HEAL, 1, 2);
+        let defender_id = defender.id;
+        player_mut(&mut g, Seat::Second).board.push(defender);
+        player_mut(&mut g, Seat::Second).life = 10;
+        let moments = g
+            .step_recording(
+                &db,
+                Action::Attack {
+                    attacker: 0,
+                    target: Target::Follower(0),
+                },
+            )
+            .expect("the attack succeeds");
+        let events: Vec<ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+        let find = |predicate: &dyn Fn(&ViewEvent) -> bool| {
+            events
+                .iter()
+                .position(predicate)
+                .expect("the event is recorded")
+        };
+        let destroyed = find(
+            &|event| matches!(*event, ViewEvent::Destroyed { unit, .. } if unit == defender_id),
+        );
+        let knockback = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    *event,
+                    ViewEvent::LeaderDamaged {
+                        seat: Seat::Second,
+                        amount: 1
+                    }
+                )
+            })
+            .expect("the knockback is recorded");
+        let fired = find(&|event| {
+            matches!(
+                *event,
+                ViewEvent::AbilityFired { source: Some(id), card, .. }
+                    if id == defender_id && card == CardId::new(LW_HEAL)
+            )
+        });
+        let healed = find(&|event| {
+            matches!(
+                *event,
+                ViewEvent::LeaderHealed {
+                    seat: Seat::Second,
+                    amount: 2
+                }
+            )
+        });
+        assert!(destroyed < knockback);
+        assert!(knockback < fired);
+        assert!(fired < healed);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(**event, ViewEvent::LeaderDamaged { .. }))
+                .count(),
+            1,
+            "the knockback damages the leader once"
+        );
+        assert_eq!(g.player(Seat::Second).life, 11, "10 - 1 + 2");
         assert!(g.player(Seat::Second).board.is_empty());
     }
 }

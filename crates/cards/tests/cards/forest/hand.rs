@@ -64,6 +64,33 @@ fn baby_carbuncle_returns_a_card_and_recovers_pp() {
     assert_eq!(g.player(Seat::First).pp, 6, "PP is recovered by 3");
 }
 
+// PP最大値9でエクストラPPを有効にし、3コストのカードをプレイする。残り7PPで超進化すると3PP回復する《カードQ&A:10112130》。
+#[test]
+fn baby_carbuncle_recovers_three_pp_with_extra_pp_armed() {
+    let db = card_db();
+    let gospel = 10102310; // (card:10102310)
+    let mut g = setup_hand(&db, &[gospel], 9);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.max_pp = 9;
+        me.pp = 9;
+        me.extra_pp = true;
+        me.extra_pp_armed = true;
+        me.board = vec![unit(600, BABY_CARBUNCLE, 2, 2)];
+    }
+    assert_eq!(g.player(Seat::First).available_pp(), 10);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.available_pp(), 7, "10 - the cost 3");
+    assert_eq!(me.pp, 6, "the normal PP is spent first");
+    assert!(me.extra_pp && me.extra_pp_armed, "the extra PP stays");
+
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.pp, 9, "recovered 3 up to the max PP");
+    assert_eq!(me.available_pp(), 10, "visible PP recovers by 3");
+}
+
 // 《文面:10012120》
 #[test]
 fn selwyn_returns_an_enemy_follower_on_super_evolve() {

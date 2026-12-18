@@ -5,7 +5,7 @@
 
 use cardsim_core::effect::FaithDef;
 use cardsim_core::effect::Target as EffectTarget;
-use cardsim_core::{Ability, CardId, Cond, Effect, Keywords, OptionReveal};
+use cardsim_core::{Ability, CardId, Cond, Effect, Keywords, OptionReveal, Rewrite};
 
 /// 照合用に効果を正規化する。単一要素の `Seq` と1回の繰り返しを内部の効果に置き換える。
 /// 入れ子の `Seq` は統合しない。パーサー側の平坦化は `morph.rs` が担当する。
@@ -313,7 +313,7 @@ pub struct Fields {
     pub enhance: bool,
     pub keywords: bool,
     pub countdown: bool,
-    pub unplayable: bool,
+    pub rewrites: bool,
     pub has_spellboost: bool,
     pub faith: bool,
     /// データの【信仰】の紐づけと、スクリプトの信仰を使う効果が対応するか。
@@ -326,7 +326,7 @@ impl Fields {
         "enhance",
         "keywords",
         "countdown",
-        "unplayable",
+        "rewrites",
         "has_spellboost",
         "faith",
         "faith_link",
@@ -336,7 +336,7 @@ impl Fields {
     pub fn properties_agree(&self) -> bool {
         self.keywords
             && self.countdown
-            && self.unplayable
+            && self.rewrites
             && self.has_spellboost
             && self.faith
             && self.faith_link
@@ -348,7 +348,7 @@ impl Fields {
             self.enhance,
             self.keywords,
             self.countdown,
-            self.unplayable,
+            self.rewrites,
             self.has_spellboost,
             self.faith,
             self.faith_link,
@@ -406,7 +406,7 @@ pub(crate) struct Target<'a> {
     pub enhance: &'a [u8],
     pub keywords: Keywords,
     pub countdown: Option<u8>,
-    pub unplayable: bool,
+    pub rewrites: &'a [Rewrite],
     pub has_spellboost: bool,
     pub faith: Option<FaithDef>,
     /// データの【信仰】の紐づけ（`CardDef::faith_link`）。信仰を持つカードは自身を指す。
@@ -419,7 +419,7 @@ pub(crate) struct Parsed<'a> {
     pub enhance: &'a [u8],
     pub keywords: Keywords,
     pub countdown: Option<u8>,
-    pub unplayable: bool,
+    pub rewrites: &'a [Rewrite],
     pub has_spellboost: bool,
     pub faith: Option<FaithDef>,
     /// データに【信仰】の文面があるのに、パーサーが読めなかった。
@@ -509,6 +509,7 @@ pub(crate) fn uses_faith(abilities: &[Ability]) -> bool {
 fn effect_uses_faith(effect: &Effect) -> bool {
     match effect {
         Effect::PayFaith { .. } | Effect::GrantFaith(_) | Effect::SplitFaith => true,
+        Effect::Grant(cardsim_core::effect::Target::LinkedFaith, _) => true,
         Effect::Seq(steps)
         | Effect::Modes(steps)
         | Effect::InTurn(steps)
@@ -548,7 +549,7 @@ pub(crate) fn compare(target: Target<'_>, parsed: Parsed<'_>) -> Check {
         enhance: target.enhance == parsed.enhance,
         keywords: target.keywords == parsed.keywords,
         countdown: target.countdown == parsed.countdown,
-        unplayable: target.unplayable == parsed.unplayable,
+        rewrites: target.rewrites == parsed.rewrites,
         has_spellboost: target.has_spellboost == parsed.has_spellboost,
         // 文面が読めない【信仰】は、スクリプトが信仰を書き忘れていても違いにする。
         faith: target.faith == parsed.faith && !parsed.faith_text_unread,
@@ -596,7 +597,7 @@ pub(crate) fn compare(target: Target<'_>, parsed: Parsed<'_>) -> Check {
         ("enhance", fields.enhance),
         ("keywords", fields.keywords),
         ("countdown", fields.countdown),
-        ("unplayable", fields.unplayable),
+        ("rewrites", fields.rewrites),
         ("has_spellboost", fields.has_spellboost),
         ("faith", fields.faith),
         ("faith_link", fields.faith_link),
@@ -674,7 +675,8 @@ pub(crate) fn effect_only_uses_choice(effect: &Effect, slot: usize) -> bool {
 mod tests {
     use super::*;
     use cardsim_core::Value;
-    use cardsim_core::effect::{ChoiceFilter, ChoiceSpec};
+    use cardsim_core::effect::{ChoiceFilter, ChoiceSpec, Event};
+    use cardsim_core::{Actor, EvolutionKind, EvolutionMethod, Watch, Zone};
 
     /// 選んだ1枚を消滅させ、【エンハンス_5】で「すべて」に置き換える文について、見出しの行を独自の能力として書く形（(card:10062110)・(card:10862310) のスクリプト）。
     fn two_abilities_with_the_line_apart() -> Vec<Ability> {
@@ -729,7 +731,7 @@ mod tests {
                 enhance: &[],
                 keywords: Keywords::NONE,
                 countdown: None,
-                unplayable: false,
+                rewrites: &[],
                 has_spellboost: false,
                 faith: None,
                 faith_link: None,
@@ -739,7 +741,7 @@ mod tests {
                 enhance: &[],
                 keywords: Keywords::NONE,
                 countdown: None,
-                unplayable: false,
+                rewrites: &[],
                 has_spellboost: false,
                 faith: None,
                 faith_text_unread: false,
@@ -856,7 +858,7 @@ mod tests {
                 enhance: &[],
                 keywords: Keywords::NONE,
                 countdown: None,
-                unplayable: false,
+                rewrites: &[],
                 has_spellboost: false,
                 faith: None,
                 faith_link,
@@ -866,7 +868,7 @@ mod tests {
                 enhance: &[],
                 keywords: Keywords::NONE,
                 countdown: None,
-                unplayable: false,
+                rewrites: &[],
                 has_spellboost: false,
                 faith: None,
                 faith_text_unread: false,
@@ -935,7 +937,15 @@ mod tests {
                 ]),
             ),
             Ability::faith(
-                cardsim_core::Trigger::AllyFollowerEvolved,
+                cardsim_core::Trigger::On(
+                    Watch::on(Event::Evolved {
+                        kind: EvolutionKind::Either,
+                        method: EvolutionMethod::Either,
+                    })
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .kind(cardsim_core::CardKind::Follower),
+                ),
                 Effect::Damage(EffectTarget::EnemyLeader, Value::Const(1)),
             ),
         ];

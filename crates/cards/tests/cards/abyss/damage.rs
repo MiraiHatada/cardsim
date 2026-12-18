@@ -5,6 +5,8 @@ use crate::common;
 use crate::common::QUICKBLADER;
 use cardsim_core::{Action, Keywords, Phase, Pick, Seat};
 
+/// 《文面:10552310》
+/// 体力が同じなら両方のリーダーが3ダメージを受ける《カードQ&A:10552310#2》。
 #[test]
 fn cruel_burst_damages_the_leaders_with_the_lowest_life() {
     let db = common::card_db();
@@ -32,6 +34,18 @@ fn cruel_burst_damages_the_leaders_with_the_lowest_life() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(g.player(Seat::First).life, 20);
     assert_eq!(g.player(Seat::Second).life, 12);
+}
+
+/// リーダーの体力が自分19・相手20なら、自分のリーダーだけが3ダメージを受ける《カードQ&A:10552310#1》。
+#[test]
+fn cruel_burst_hits_only_the_lower_leader_at_nineteen() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[CRUEL_BURST], 2);
+    common::player_mut(&mut g, Seat::First).life = 19;
+    common::player_mut(&mut g, Seat::Second).life = 20;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, 16);
+    assert_eq!(g.player(Seat::Second).life, 20);
 }
 
 /// 《文面:10151150》

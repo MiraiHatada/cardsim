@@ -6,9 +6,10 @@ use alloc::vec::Vec;
 use super::{
     CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, Game, Held, InstanceId, Keywords,
     MAX_BOARD, MAX_HAND, PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes,
-    Trigger, Unit, ViewEvent, deck_card_cost,
+    Unit, ViewEvent, WatchEvent, deck_card_cost,
 };
 
+use crate::effect::{Event, Zone};
 use crate::state::BoardLoss;
 use crate::trace::{EnterSource, Latent, LeaveTo, SeatSet, Selector};
 
@@ -78,7 +79,7 @@ impl Game {
         let unit = self.fresh_unit(db, &card);
         let card_id = card.card;
         self.arrive_unit(db, seat, unit);
-        self.queue_triggers(db, seat, id, card_id, Trigger::ThisEnters, false);
+        self.queue_enters_trigger(db, seat, id, card_id);
         self.queue_sigil_merge(db, seat, id, card_id);
         // 「プレイしたとき」の段は、プレイした時点の情報で積む [rule:play.stage]。
         let kind = db.get(card_id).kind;
@@ -93,7 +94,7 @@ impl Game {
             loot,
             cost_changed_follower,
             same_cost_on_board,
-            entered: (kind == CardKind::Follower).then_some(id),
+            actor: id,
         };
         self.queue_play_stage(db, seat, facts, hand, modes_played, Some(id));
         self.queue_enter_stage(db, seat, id, card_id);
@@ -109,9 +110,18 @@ impl Game {
     pub(super) fn arrive(&mut self, db: &CardDb, seat: Seat, unit: Unit) {
         let (id, card) = (unit.id, unit.card);
         self.arrive_unit(db, seat, unit);
-        self.queue_triggers(db, seat, id, card, Trigger::ThisEnters, false);
+        self.queue_enters_trigger(db, seat, id, card);
         self.queue_sigil_merge(db, seat, id, card);
         self.queue_enter_stage(db, seat, id, card);
+    }
+
+    /// これが場に出たとき（`Event::Entered` × これ自身）の能力を積む。
+    fn queue_enters_trigger(&mut self, db: &CardDb, seat: Seat, id: InstanceId, card: CardId) {
+        let mut event = WatchEvent::with_actor(Event::Entered, seat, id);
+        event.card = Some(card);
+        event.kind = Some(db.get(card).kind);
+        event.tribes = db.get(card).tribes;
+        self.queue_triggers(db, seat, id, card, &event, false);
     }
 
     /// ユニットを `seat` の場に出し、場に出たカードの履歴を更新する。
@@ -225,7 +235,7 @@ impl Game {
             life: def.life + card.life_mod_total(),
             max_life: def.life + card.life_mod_total(),
             // 手札で与えられたキーワードも一緒に来る（(card:10722310)） [rule:grant.hand-keyword]。
-            keywords: def.keywords | card.state.keywords,
+            keywords: def.marks() | card.state.keywords,
             evolution: Evolution::None,
             entered_turn: self.turn,
             attacks: 0,
@@ -359,6 +369,18 @@ impl Game {
     pub(crate) fn card_in_hand_or_deck(&self, seat: Seat, id: InstanceId) -> Option<&ReserveCard> {
         let p = self.player(seat);
         p.hand.iter().chain(p.deck.iter()).find(|h| h.id == id)
+    }
+
+    /// `seat` のカード `id` がある領域。手札にもデッキにもなければ `None`。
+    pub(crate) fn card_zone_in_hand_or_deck(&self, seat: Seat, id: InstanceId) -> Option<Zone> {
+        let p = self.player(seat);
+        if p.hand.iter().any(|h| h.id == id) {
+            Some(Zone::HAND)
+        } else if p.deck.iter().any(|h| h.id == id) {
+            Some(Zone::DECK)
+        } else {
+            None
+        }
     }
 
     /// 「手札に戻す」：ユニットは新しいカードとして持ち主の手札に行く（ダメージ、バフ、付与された能力は失う）。
@@ -617,8 +639,16 @@ impl Game {
                 card: Latent::new(h.card, known_to),
             });
             ctx.discarded.push((h.card, cost));
+            let mut event = WatchEvent::with_actor(Event::Discarded, seat, h.id);
+            event.card = Some(h.card);
+            event.kind = Some(db.get(h.card).kind);
+            event.tribes = db.get(h.card).tribes;
             for (ai, ability) in db.get(h.card).card_abilities() {
-                if ability.trigger == Trigger::Discarded {
+                if ability
+                    .trigger
+                    .fires(db, h.id, seat, ability.home, Zone::HAND, &event)
+                    .is_some()
+                {
                     self.enqueue(
                         db,
                         Queued {

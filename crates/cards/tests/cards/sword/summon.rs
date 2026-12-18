@@ -175,6 +175,18 @@ fn swordsman_slash_destroys_and_summons_a_steel_knight() {
     assert_eq!(p1.board[0].card, CardId::new(STEEL_KNIGHT));
 }
 
+// 相手の場にフォロワーがいないときはプレイできない《カードQ&A:10121310》。
+#[test]
+fn swordsman_slash_needs_an_enemy_follower() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[SWORDSMAN_SLASH], 4);
+    assert!(
+        !game.legal_actions(&db).contains(&Action::Play { hand: 0 }),
+        "not playable without an enemy follower"
+    );
+}
+
 // 《文面:10322120》
 //
 // 安いロイヤル・フォロワーだけを出す。

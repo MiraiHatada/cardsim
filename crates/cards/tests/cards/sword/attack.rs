@@ -12,7 +12,7 @@ use crate::common::card_db;
 fn bertezol_attacks_three_times() {
     let db = card_db();
     let mut g = common::init_game(&db);
-    let kw = db.get(CardId::new(BERTEZOL)).keywords;
+    let kw = db.get(CardId::new(BERTEZOL)).marks();
     common::player_mut(&mut g, Seat::First).board = vec![common::make_unit(
         600,
         BERTEZOL,
@@ -38,6 +38,34 @@ fn bertezol_attacks_three_times() {
         attacker: 0,
         target: AttackTarget::Leader
     }));
+}
+
+/// 手札からプレイした(card:10924120) はそのターンに3回攻撃できる。
+#[test]
+fn bertezol_played_from_hand_attacks_three_times() {
+    let db = card_db();
+    let mut g = hand_game(&db, &[BERTEZOL], 10);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board[0].keywords.contains(Keywords::TRIPLE_ATTACK));
+    common::player_mut(&mut g, Seat::Second).board.clear();
+    for _ in 0..3 {
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: AttackTarget::Leader,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(g.player(Seat::Second).life, 14);
+    assert!(g.player(Seat::First).board[0].out_of_attacks());
+    assert!(
+        !g.legal_actions(&db)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { attacker: 0, .. }))
+    );
 }
 
 // (card:10823110) の攻撃時能力が交戦前に相手を倒すので、攻撃したフォロワーはダメージを受けない。

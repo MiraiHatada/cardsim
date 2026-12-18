@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use cardsim_core::{
     Action, CardDb, CardId, CardKind, Crest, Evolution, Game, InstanceId, Keywords, Outcome, Phase,
-    Pick, ReserveCard, Seat, Target, Unit,
+    Pick, ReserveCard, Rewrite, Seat, Target, Unit,
 };
 
 use crate::common;
@@ -501,7 +501,7 @@ pub(super) fn amulet(id: u32, card: u32) -> Unit {
 /// カードデータどおりのユニットを前のターンから場に置く（【カウントダウン】もデータから）。
 pub(super) fn board_card(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    let mut u = common::make_unit(id, card, def.kind, def.atk, def.life, def.keywords, 0);
+    let mut u = common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0);
     u.countdown = def.countdown;
     u
 }

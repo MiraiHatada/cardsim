@@ -9,7 +9,7 @@ mod primitives {
     fn ally_follower_choice_and_all_ally_targets() {
         let db = spell_db(
             Effect::Seq(vec![
-                Effect::Grant(Target::Chosen(0), Keywords::WARD),
+                Effect::Grant(Target::Chosen(0), Keywords::WARD.into()),
                 Effect::Buff(Target::AllyFollowers, 1, 1),
             ]),
             Some(ChoiceFilter::AllyFollower),
@@ -34,7 +34,7 @@ mod primitives {
     #[test]
     fn spell_choosing_an_ally_needs_an_ally() {
         let db = spell_db(
-            Effect::Grant(Target::Chosen(0), Keywords::WARD),
+            Effect::Grant(Target::Chosen(0), Keywords::WARD.into()),
             Some(ChoiceFilter::AllyFollower),
         );
         let g = setup(&db, 0);

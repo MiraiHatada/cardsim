@@ -1250,8 +1250,8 @@ mod values {
 
         let options = || {
             vec![
-                Effect::Grant(Target::Added, Keywords::BANE),
-                Effect::Grant(Target::Added, Keywords::WARD),
+                Effect::Grant(Target::Added, Keywords::BANE.into()),
+                Effect::Grant(Target::Added, Keywords::WARD.into()),
             ]
         };
         let effect = |reveal| {

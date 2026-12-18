@@ -10,10 +10,10 @@
 //! どの名前も別の名前の部分文字列にならない。
 
 use cardsim_cards::{CardIdTable, TableCard, TablePrinting};
-use cardsim_core::effect::{FaithDef, FaithGain, Target};
+use cardsim_core::effect::{Event, FaithDef, FaithGain, Target};
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class, Effect, Keywords,
-    OptionReveal, Tribes, Trigger, Value,
+    Ability, Actor, AttackTargetKind, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class,
+    Effect, Keywords, OptionReveal, Tribes, Trigger, Value, Watch,
 };
 use cardsim_data::{CardCatalog, CardMeta, CardText};
 
@@ -38,6 +38,12 @@ pub const FAITH_FOLLOWER: CardId = CardId::new(901);
 pub const TOKEN: CardId = CardId::new(902);
 /// 名前に公式の接頭辞を持つクレスト。
 pub const CREST: CardId = CardId::new(903);
+/// 自分のフォロワーの攻撃を見張り、攻撃したフォロワーの体力を+1するクレスト。
+pub const ATTACK_WATCH_CREST: CardId = CardId::new(904);
+/// 自分のフォロワーの攻撃を見張り、攻撃したフォロワーに1ダメージを与え、自分のリーダーを3回復するフォロワー。
+pub const ATTACK_WATCH_FOLLOWER: CardId = CardId::new(905);
+/// 自分が【エンハンス】でカードをプレイしたとき、そのカードを+1/+1するクレスト。
+pub const ENHANCED_PLAY_CREST: CardId = CardId::new(906);
 
 /// ロイヤルのフォロワー：カードID・名前・コスト・攻撃力・体力。
 const SWORD_FOLLOWERS: [(u32, &str, u8, i32, i32); 7] = [
@@ -198,7 +204,7 @@ pub fn db() -> CardDb {
                     1,
                     vec![
                         Effect::Buff(Target::This, 1, 0),
-                        Effect::Grant(Target::This, Keywords::BANE),
+                        Effect::Grant(Target::This, Keywords::BANE.into()),
                     ],
                 ),
             ]),
@@ -220,7 +226,55 @@ pub fn db() -> CardDb {
         kind: CardKind::Crest,
         ..Default::default()
     });
+    db.insert(CardDef {
+        id: ATTACK_WATCH_CREST,
+        name: "クレスト：試験の号令".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Crest,
+        abilities: vec![Ability::new(
+            attack_watch(),
+            Effect::Buff(Target::Entering, 0, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: ATTACK_WATCH_FOLLOWER,
+        name: "試験の見張り番".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 1,
+        life: 3,
+        abilities: vec![Ability::new(
+            attack_watch(),
+            Effect::Seq(vec![
+                Effect::Damage(Target::Entering, 1.into()),
+                Effect::Heal(Target::OwnLeader, 3.into()),
+            ]),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: ENHANCED_PLAY_CREST,
+        name: "クレスト：試験の増幅".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Crest,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Played).by(Actor::Ally).enhanced(),
+            Effect::Buff(Target::Entering, 1, 1),
+        )],
+        ..Default::default()
+    });
     db
+}
+
+/// 自分のフォロワーの攻撃を見張る、クレストと場のフォロワーに共通の誘発。
+fn attack_watch() -> Watch {
+    Watch::on(Event::Attacked {
+        target: AttackTargetKind::Either,
+    })
+    .by(Actor::Ally)
+    .kind(CardKind::Follower)
 }
 
 /// `db` と同じカードのカタログ。文面と絵のキーはカードIDから作る。

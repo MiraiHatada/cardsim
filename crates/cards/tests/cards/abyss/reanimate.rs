@@ -126,6 +126,24 @@ fn juggling_ghost_reanimates_up_to_cost_four() {
     );
 }
 
+/// リアニメイトで出た(card:10153130) 自身が【死者】として【必殺】を持つ《カードQ&A:10153130》。
+#[test]
+fn mukan_reanimated_by_juggling_ghost_gives_itself_bane() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10151140], 6);
+    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(10153130)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 2);
+    let mukan = &me.board[1];
+    assert_eq!(mukan.card, CardId::new(10153130));
+    assert!(mukan.extra_tribes.matches(Tribes::DEPARTED));
+    assert!(
+        mukan.keywords.contains(Keywords::BANE),
+        "the reanimated Mukan gives itself bane"
+    );
+}
+
 /// 《文面:10254120》
 /// 2体が死者として出て守護を持ち、超進化でクレストを得る。
 #[test]

@@ -2,12 +2,13 @@
 
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect,
+    Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect,
     EnterSource, Event, Game, HandOrigin, Keywords, Picker, RandomClass, ReserveMutation,
-    ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value,
+    ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value, Watch, Zone,
 };
 
 use crate::common::{build_game, deck, player_mut};
+use cardsim_core::effect;
 
 const FOLLOWER: u32 = 1;
 const DRAW_ONE: u32 = 2;
@@ -78,7 +79,7 @@ fn trace_db() -> CardDb {
             CardKind::Spell,
             vec![Ability::new(
                 Trigger::Spell,
-                Effect::Grant(EffectTarget::AllyHandFollowers, Keywords::BANE),
+                Effect::Grant(EffectTarget::AllyHandFollowers, Keywords::BANE.into()),
             )],
         ),
         def(
@@ -573,7 +574,9 @@ fn a_hand_group_is_recorded_when_queued_and_when_expanded() {
         HAND_TRIGGER,
         CardKind::Follower,
         vec![Ability::new(
-            Trigger::InHandCardPlayed,
+            Watch::on(effect::Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::HAND),
             Effect::Seq(Vec::new()),
         )],
     ));
@@ -650,7 +653,9 @@ fn a_hand_ability_result_is_private() {
         HAND_COST,
         CardKind::Follower,
         vec![Ability::new(
-            Trigger::InHandCardPlayed,
+            Watch::on(effect::Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::HAND),
             Effect::ModifyCost(EffectTarget::This, -1),
         )],
     ));

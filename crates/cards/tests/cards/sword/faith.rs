@@ -3,7 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
-use cardsim_core::{SeatSet, ViewEvent};
+use cardsim_core::{Gained, Rewrite, SeatSet, ViewEvent};
 
 #[test]
 fn idometa_faith_starts_at_zero_and_rises_on_enhanced_plays() {
@@ -40,7 +40,7 @@ fn idometa_faith_buffs_before_the_march_crest_summons() {
     {
         let me = common::player_mut(&mut game, Seat::First);
         // 進化で得た能力を信仰に持たせる。
-        me.leader_area.faiths[0].granted = vec![(CardId::new(IDOMETA), 2)];
+        me.leader_area.faiths[0].granted = vec![Gained::Text(CardId::new(IDOMETA), 2)];
         me.board = vec![follower(600, QUICKBLADER, 1, 1)];
         me.leader_area.crests.push(cardsim_core::Crest {
             id: common::test_id(800),
@@ -82,7 +82,7 @@ fn an_enhanced_play_raises_the_faith_after_the_card_and_before_the_faith_and_cre
     let mut game = faith_game(&db, &[REIKINKA]);
     {
         let me = common::player_mut(&mut game, Seat::First);
-        me.leader_area.faiths[0].granted = vec![(CardId::new(IDOMETA), 2)];
+        me.leader_area.faiths[0].granted = vec![Gained::Text(CardId::new(IDOMETA), 2)];
         me.board = vec![follower(600, QUICKBLADER, 1, 1)];
         me.leader_area.crests.push(cardsim_core::Crest {
             id: common::test_id(800),
@@ -208,7 +208,11 @@ fn idometa_faith_buffs_the_knights_from_an_enhanced_reinforcements() {
     common::player_mut(&mut game, Seat::First)
         .leader_area
         .faiths[0]
-        .granted = vec![(CardId::new(IDOMETA), 2)];
+        .granted = vec![
+        Gained::Rewrite(Rewrite::ModeCountPlus(1)),
+        Gained::Text(CardId::new(IDOMETA), 2),
+        Gained::Rewrite(Rewrite::ModeCountPlus(1)),
+    ];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
 
@@ -232,7 +236,10 @@ fn idometa_faith_granted_twice_buffs_the_knights_twice() {
     common::player_mut(&mut game, Seat::First)
         .leader_area
         .faiths[0]
-        .granted = vec![(CardId::new(IDOMETA), 2), (CardId::new(IDOMETA), 2)];
+        .granted = vec![
+        Gained::Text(CardId::new(IDOMETA), 2),
+        Gained::Text(CardId::new(IDOMETA), 2),
+    ];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
 
@@ -256,7 +263,7 @@ fn idometa_faith_buffs_before_the_rezeal_crest() {
     let db = card_db();
     let mut game = faith_game(&db, &[VALIANT_SOLDIER]);
     let me = common::player_mut(&mut game, Seat::First);
-    me.leader_area.faiths[0].granted = vec![(CardId::new(IDOMETA), 2)];
+    me.leader_area.faiths[0].granted = vec![Gained::Text(CardId::new(IDOMETA), 2)];
     me.board = vec![card_unit(&db, 600, REZEAL)];
     me.leader_area.crests.push(cardsim_core::Crest {
         id: common::test_id(800),

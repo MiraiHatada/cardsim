@@ -340,9 +340,11 @@ mod countdown_stage {
 
 mod banished_trigger {
     use crate::cards::rulings::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Seat, Trigger, ViewEvent,
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Seat, Trigger, TurnSide,
+        ViewEvent, Watch,
     };
 
     const TRIGGER_CREST: u32 = 700;
@@ -358,7 +360,7 @@ mod banished_trigger {
             name: "crest with a banished trigger".to_string(),
             kind: CardKind::Crest,
             abilities: vec![Ability::new(
-                Trigger::BanishedFromField,
+                Watch::on(Event::Banished),
                 Effect::Heal(Target::OwnLeader, 2.into()),
             )],
             ..Default::default()
@@ -462,9 +464,12 @@ mod banished_trigger {
             name: "crest that destroys itself".to_string(),
             kind: CardKind::Crest,
             abilities: vec![
-                Ability::new(Trigger::OwnTurnEnd, Effect::Destroy(Target::This)),
                 Ability::new(
-                    Trigger::LastWords,
+                    Watch::on(Event::TurnEnd(TurnSide::Own)),
+                    Effect::Destroy(Target::This),
+                ),
+                Ability::new(
+                    Trigger::last_words(),
                     Effect::Heal(Target::OwnLeader, 1.into()),
                 ),
             ],

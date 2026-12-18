@@ -95,6 +95,54 @@ fn kargadensra_cheapens_before_the_student_heals_for_each_celestial_hand() {
     assert_eq!(g.player(Seat::First).life, 12);
 }
 
+// フォロワーが場に出ると、出た側の手札・クレスト・場の能力を処理してから相手の場の見張りを処理する [rule:play.stage] [rule:resolve.same-trigger-order]。
+#[test]
+fn enemy_board_watcher_runs_after_all_own_enter_stages() {
+    // (card:10724112)
+    const GILDARIA_CREST: u32 = 10724112;
+    // (card:10911210)
+    const FOREST_TRAP: u32 = 10911210;
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![KARGADENSRA, CELESTIAL_HAND], 10));
+    common::player_mut(&mut g, Seat::First).life = 10;
+    common::player_mut(&mut g, Seat::First).board = vec![unit_from_db(&db, 600, CELESTIAL_STUDENT)];
+    push_crest(&mut g, Seat::First, GILDARIA_CREST, Some(1));
+    common::player_mut(&mut g, Seat::Second).board = vec![common::make_unit(
+        900,
+        FOREST_TRAP,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+    )];
+
+    let moments = g
+        .step_recording(&db, Action::Play { hand: 1 })
+        .expect("the celestial hand enters");
+    let fired: Vec<u32> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![KARGADENSRA, GILDARIA_CREST, CELESTIAL_STUDENT, FOREST_TRAP],
+        "the own hand, crest, and board stages run before the opponent board"
+    );
+    assert_eq!(hand_cost(&db, &g, KARGADENSRA), 9);
+    assert_eq!(g.player(Seat::First).life, 11, "the student heals 1");
+    assert_eq!(g.player(Seat::Second).life, 19, "the crest damages 1");
+    assert!(
+        g.player(Seat::Second).board.is_empty(),
+        "the trap destroys itself"
+    );
+    assert_eq!(g.player(Seat::First).board.len(), 1);
+    assert!(board_unit(&g, Seat::First, CELESTIAL_STUDENT).is_some());
+}
+
 // 実機の場：(card:10332210)、(card:10834120)、(card:90031120) 2枚。
 // 研究施設の【アクト】でコストを+1した(card:10431120) をプレイした。
 // 研究施設で1枚引いてカウントを-1した後に、フォロワーの登場で働く能力が手札をスペルブーストした [rule:play.loot-or-fused]。

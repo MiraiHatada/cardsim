@@ -22,6 +22,25 @@ fn tico_crest_fires_only_on_manaria_spells() {
     assert_eq!(g.player(Seat::Second).life, 19, "a Manaria spell");
 }
 
+/// (card:10133110) の【進化時】で、すでに(card:10133112) を持つときは2つ目を持たない《カードQ&A:10133110》。
+#[test]
+fn nono_does_not_stack_a_second_crest() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolve(vec![NONO], 5, 7));
+    let nono_crest = 10133112;
+    push_crest(&mut g, Seat::First, nono_crest, None);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(501, QUICKBLADER, 1, 10, Keywords::NONE, 0)];
+
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Choose(Pick::Enemy(0)));
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+
+    let me = g.player(Seat::First);
+    assert_eq!(me.leader_area.crests.len(), 1, "no second crest");
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(nono_crest));
+}
+
 // 相手のターン終了時は、相手の場のカードとクレストの「相手のターン終了時」を拾う [rule:turn-end.enemy-crests]。
 // クレストのカウントダウンは自分のターン開始時に-1され、0になると失う [rule:crest.countdown]。
 #[test]

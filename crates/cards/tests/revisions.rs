@@ -12,7 +12,11 @@ use cardsim_cards::{
     install_at, last_serial, missing_environments, newest_format, newest_format_at,
     restore_numbers, undo,
 };
-use cardsim_core::{CardDb, CardDef, CardId, CardKind, CardSet, Class, Keywords, Tribes};
+use cardsim_core::effect::Event;
+use cardsim_core::{
+    Actor, CardDb, CardDef, CardId, CardKind, CardSet, Class, EvolutionKind, EvolutionMethod,
+    Keywords, Tribes, Trigger, TurnSide, Watch,
+};
 use cardsim_loadout::{Environment, FormatKind, FormatWord};
 
 mod common;
@@ -81,12 +85,24 @@ fn abilities(db: &CardDb, id: u32) -> String {
 }
 
 /// 能力のトリガー（順に）。
-fn triggers(db: &CardDb, id: u32) -> Vec<String> {
+fn triggers(db: &CardDb, id: u32) -> Vec<Trigger> {
     def(db, id)
         .abilities
         .iter()
-        .map(|ability| format!("{:?}", ability.trigger))
+        .map(|ability| ability.trigger)
         .collect()
+}
+
+fn own_turn_end_on_field() -> Trigger {
+    Watch::on(Event::TurnEnd(TurnSide::Own)).into()
+}
+
+fn golem_enters() -> Trigger {
+    Watch::on(Event::Entered)
+        .by(Actor::Ally)
+        .kind(CardKind::Follower)
+        .tribe(Tribes::from_id(12))
+        .into()
 }
 
 /// `haystack` の中の `needle` の数。
@@ -147,7 +163,10 @@ fn assert_today(db: &CardDb) {
     // (card:10414110)：【突進】
     assert_eq!(def(db, 10414110).keywords, Keywords::RUSH);
     // (card:10114110)：【進化時】
-    assert_eq!(triggers(db, 10114110), vec!["Fanfare", "Evolve"]);
+    assert_eq!(
+        triggers(db, 10114110),
+        vec![Trigger::Fanfare, Trigger::Evolve]
+    );
     // (card:10614120)：信仰の能力は相手リーダーへの1ダメージだけ
     assert_eq!(count(&abilities(db, 10614120), "Damage(EnemyFollowers"), 0);
     assert_eq!(count(&abilities(db, 10614120), "Damage(EnemyLeader"), 1);
@@ -179,7 +198,10 @@ fn assert_today(db: &CardDb) {
     assert_eq!(def(db, 10633310).enhance, vec![6]);
     // (card:10664120)：【守護】と自分のターン終了時
     assert_eq!(def(db, 10664120).keywords, Keywords::WARD);
-    assert_eq!(triggers(db, 10664120), vec!["Fanfare", "OwnTurnEnd"]);
+    assert_eq!(
+        triggers(db, 10664120),
+        vec![Trigger::Fanfare, own_turn_end_on_field()]
+    );
     // (card:10972310)：デッキから【必殺】のネメシス・フォロワーを1枚（条件なしの引きは無い）。
     assert_eq!(count(&abilities(db, 10972310), "DrawFiltered"), 1);
     assert_eq!(count(&abilities(db, 10972310), "Draw(Const(1))"), 0);
@@ -193,12 +215,12 @@ fn assert_today(db: &CardDb) {
     );
     assert_eq!(
         triggers(db, 10514110),
-        vec!["Fanfare", "Evolve", "SuperEvolve"]
+        vec![Trigger::Fanfare, Trigger::Evolve, Trigger::SuperEvolve]
     );
     // (card:10533110)：【超進化時】にゴーレム1枚へ【疾走】
     assert_eq!(
         triggers(db, 10533110),
-        vec!["Fanfare", "AllyFollowerEnters(Tribes(4096))", "SuperEvolve"]
+        vec![Trigger::Fanfare, golem_enters(), Trigger::SuperEvolve]
     );
     // (card:10734110)：コスト6
     assert_eq!(def(db, 10734110).cost, 6);
@@ -313,7 +335,10 @@ fn the_registered_old_versions_of_4_2_and_5_2_are_installed() {
     );
 
     // (card:10114110)：旧版は【超進化時】、調整後の版は【進化時】。(card:90011110) は3枚とも同じカード。
-    assert_eq!(triggers(&old, 10114110), vec!["Fanfare", "SuperEvolve"]);
+    assert_eq!(
+        triggers(&old, 10114110),
+        vec![Trigger::Fanfare, Trigger::SuperEvolve]
+    );
     assert_eq!(
         count(
             &abilities(&old, 10114110),
@@ -349,7 +374,16 @@ fn patching_6_2_restores_sasanido_and_riantose() {
     // 信仰に付与する能力は index 1（ファンファーレの `GrantFaith(1)` が指す所）のまま
     assert_eq!(
         triggers(&old, 10614120),
-        vec!["Fanfare", "AllyFollowerEvolved"]
+        vec![
+            Trigger::Fanfare,
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .kind(CardKind::Follower)
+            .into(),
+        ]
     );
     // 信仰・【ドレイン】・ファンファーレは調整後の版から変わらない。
     let (before, after) = (def(&now, 10614120), def(&old, 10614120));
@@ -363,7 +397,10 @@ fn patching_6_2_restores_sasanido_and_riantose() {
     // 調整後の版は【守護】と自分のターン終了時。
     // ファンファーレと信仰は調整後の版から変わらない。
     let riantose = def(&old, 10664120);
-    assert_eq!(triggers(&old, 10664120), vec!["Fanfare", "Evolve"]);
+    assert_eq!(
+        triggers(&old, 10664120),
+        vec![Trigger::Fanfare, Trigger::Evolve]
+    );
     assert_eq!(
         riantose.keywords,
         Keywords::NONE,
@@ -388,7 +425,10 @@ fn patching_6_2_restores_sasanido_and_riantose() {
     install_at(&mut later, &[PATCH_9_1, PATCH_9_0, PATCH_7_2, PATCH_7_1])
         .expect("patch with old versions");
     assert_eq!(def(&later, 10664120).keywords, Keywords::WARD);
-    assert_eq!(triggers(&later, 10664120), vec!["Fanfare", "OwnTurnEnd"]);
+    assert_eq!(
+        triggers(&later, 10664120),
+        vec![Trigger::Fanfare, own_turn_end_on_field()]
+    );
 
     // 数値はすべて戻っている（(card:10323310) コスト2 → 1、(card:10164120) コスト7 → 8）
     assert_eq!(def(&old, 10323310).cost, 1);
@@ -438,11 +478,17 @@ fn patching_3_1_restores_puppet_cat_and_symphonia_heart() {
         1,
         "card 90074130 is the same: {old_zweite}"
     );
-    assert_eq!(count(&old_zweite, "AllyFollowerEnters"), 1, "{old_zweite}");
     assert_eq!(
-        triggers(&old, 10274110).len(),
-        2,
-        "only fanfare and puppet entrance"
+        triggers(&old, 10274110),
+        vec![
+            Trigger::Fanfare,
+            Watch::on(Event::Entered)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::PUPPETRY)
+                .into(),
+        ],
+        "only fanfare and puppet entrance: {old_zweite}"
     );
     assert_eq!(table_fields(def(&now, 10274110)), table_fields(zweite));
     assert_references_registered(&now, zweite);
@@ -557,7 +603,10 @@ fn patching_10_1_restores_the_four_scripts_and_two_costs() {
         0,
         "{lholesforce}"
     );
-    assert_eq!(triggers(&old, 10514110), vec!["Fanfare", "Evolve"]);
+    assert_eq!(
+        triggers(&old, 10514110),
+        vec![Trigger::Fanfare, Trigger::Evolve]
+    );
     assert_eq!(
         count(&lholesforce, "BuffX(This, Combo, Combo)"),
         1,
@@ -568,7 +617,7 @@ fn patching_10_1_restores_the_four_scripts_and_two_costs() {
     // (card:10533110)：旧版は【超進化時】が無い。
     assert_eq!(
         triggers(&old, 10533110),
-        vec!["Fanfare", "AllyFollowerEnters(Tribes(4096))"]
+        vec![Trigger::Fanfare, golem_enters()]
     );
     assert_same_references(def(&now, 10533110), def(&old, 10533110));
 
@@ -625,7 +674,10 @@ fn the_sixth_environment_last_revision_restores_its_cards() {
     assert_eq!(knight.enhance, vec![9]);
     // (card:10664120)：このリビジョンはPATCH(6,2) を戻さないので調整後の版のまま。
     assert_eq!(def(&old, 10664120).keywords, Keywords::WARD);
-    assert_eq!(triggers(&old, 10664120), vec!["Fanfare", "OwnTurnEnd"]);
+    assert_eq!(
+        triggers(&old, 10664120),
+        vec![Trigger::Fanfare, own_turn_end_on_field()]
+    );
 
     // 数値だけのパッチのカードも戻っている（(card:10921110) 2/2 → 2/1、(card:10922110) 4/2 → 3/1）
     let scout = def(&old, 10921110);

@@ -1,10 +1,12 @@
 //! 場を離れた・超進化した・体力が下がった・ダメージを受けて生き残った・財宝などを見張る能力のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, FusionFilter, Game,
-    InstanceId, Keywords, Seat, Tribes, Trigger, Value,
+    Ability, Actor, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, EvolutionKind,
+    EvolutionMethod, FusionFilter, Game, InstanceId, Keywords, Seat, SubjectKind, Tribes, Trigger,
+    Value, Watch, Zone,
 };
 
 /// (card:10113130)：手札にある間も働く。フォロワーが場から去るたび、自身のコストを1下げる。
@@ -132,7 +134,10 @@ pub(crate) fn watchers_db() -> CardDb {
         4,
         4,
         vec![Ability::new(
-            Trigger::AllyFollowerLeft,
+            Watch::on(Event::Left)
+                .by(Actor::Ally)
+                .at(Zone::FIELD.union(Zone::HAND))
+                .kind(CardKind::Follower),
             Effect::ModifyCost(Target::This, -1),
         )],
     ));
@@ -142,8 +147,14 @@ pub(crate) fn watchers_db() -> CardDb {
         1,
         3,
         vec![Ability::new(
-            Trigger::InHandEnemySuperEvolved,
-            Effect::Grant(Target::This, Keywords::BANE),
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::SuperEvolved,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Enemy)
+            .at(Zone::HAND)
+            .kind(CardKind::Follower),
+            Effect::Grant(Target::This, Keywords::BANE.into()),
         )],
     ));
     db.insert(follower(
@@ -152,7 +163,9 @@ pub(crate) fn watchers_db() -> CardDb {
         1,
         3,
         vec![Ability::new(
-            Trigger::EnemyFollowerLifeLowered,
+            Watch::on(Event::LifeLowered)
+                .by(Actor::Enemy)
+                .kind(CardKind::Follower),
             Effect::OncePerTurn(Box::new(Effect::Heal(Target::OwnLeader, 1.into()))),
         )],
     ));
@@ -162,7 +175,7 @@ pub(crate) fn watchers_db() -> CardDb {
         2,
         5,
         vec![Ability::new(
-            Trigger::SurvivedDamage,
+            Watch::on(Event::SurvivedDamage),
             Effect::If(
                 Cond::OwnTurn,
                 Box::new(Effect::DrawFiltered(
@@ -180,7 +193,9 @@ pub(crate) fn watchers_db() -> CardDb {
         name: "trigger test 804".to_string(),
         kind: CardKind::Crest,
         abilities: vec![Ability::new(
-            Trigger::AllyFollowerSurvivedDamage,
+            Watch::on(Event::SurvivedDamage)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower),
             Effect::OncePerTurn(Box::new(Effect::Heal(Target::OwnLeader, 1.into()))),
         )],
         ..Default::default()
@@ -191,7 +206,10 @@ pub(crate) fn watchers_db() -> CardDb {
         2,
         2,
         vec![Ability::new(
-            Trigger::AllyFollowerDestroyedWithKeyword(Keywords::WARD),
+            Watch::on(Event::Destroyed)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .keyword(Keywords::WARD),
             Effect::Buff(Target::This, 1, 1),
         )],
     ));
@@ -199,7 +217,7 @@ pub(crate) fn watchers_db() -> CardDb {
         USURPER,
         3,
         vec![Ability::new(
-            Trigger::LootPlayedOrFused,
+            Watch::on(Event::PlayedOrFused).by(Actor::Ally).loot(),
             Effect::Damage(Target::RandomEnemyFollowers(1), 3.into()),
         )],
         5,
@@ -208,7 +226,10 @@ pub(crate) fn watchers_db() -> CardDb {
         LAB,
         3,
         vec![Ability::new(
-            Trigger::AllyFollowerPlayedCostChanged,
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .cost_changed(),
             Effect::Seq(vec![
                 Effect::Draw(1.into()),
                 Effect::AddCountdown((-1).into()),
@@ -296,7 +317,9 @@ pub(crate) fn watchers_db() -> CardDb {
         1,
         3,
         vec![Ability::new(
-            Trigger::AllyCardBanishedFromField,
+            Watch::on(Event::Banished)
+                .by(Actor::OtherAlly)
+                .kinds(SubjectKind::FollowerOrAmulet),
             Effect::Draw(1.into()),
         )],
     ));
@@ -306,7 +329,9 @@ pub(crate) fn watchers_db() -> CardDb {
         1,
         3,
         vec![Ability::new(
-            Trigger::EnemyFollowerBanishedFromField,
+            Watch::on(Event::Banished)
+                .by(Actor::Enemy)
+                .kind(CardKind::Follower),
             Effect::CopyBanishedToBoard,
         )],
     ));
@@ -353,7 +378,9 @@ pub(crate) fn watchers_db() -> CardDb {
         kind: CardKind::Amulet,
         cost: 2,
         abilities: vec![Ability::new(
-            Trigger::AllyCardBanishedFromField,
+            Watch::on(Event::Banished)
+                .by(Actor::OtherAlly)
+                .kinds(SubjectKind::FollowerOrAmulet),
             Effect::AddCemetery(1),
         )],
         ..Default::default()
@@ -383,7 +410,10 @@ pub(crate) fn watchers_db() -> CardDb {
         1,
         1,
         1,
-        vec![Ability::new(Trigger::Granted, Effect::Draw(1.into()))],
+        vec![Ability::granted(
+            Trigger::last_words(),
+            Effect::Draw(1.into()),
+        )],
     ));
     db
 }

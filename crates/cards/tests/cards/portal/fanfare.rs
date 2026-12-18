@@ -104,7 +104,7 @@ fn miriam_adds_cores_on_fanfare_and_evolve() {
 fn lishena_adds_soul_solo() {
     let db = common::card_db();
     let def = db.get(CardId::new(LISHENA));
-    assert!(def.keywords.contains(Keywords::INDESTRUCTIBLE));
+    assert!(def.rewrites.contains(&Rewrite::IndestructibleByAbilities));
     let mut g = setup(&db, &Setup::evolvable(&[LISHENA], 4));
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(hand_ids(&g, Seat::First), vec![SOUL_SOLO]);

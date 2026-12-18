@@ -219,6 +219,7 @@ mod rulings {
 
     /// (card:90054120)：
     /// 「ぶっとび」の1ダメージで相手のリーダーが0になり、破壊されたフォロワーのラストワードが相手のリーダーを回復するより先に勝つ [rule:zones.leader-zero] 《カードQ&A:90054120》。
+    /// ぶっとびは破壊の後、【ラストワード】より先に働く [rule:evolve.knockout-timing]。
     #[test]
     fn last_words_heal_comes_too_late_after_the_leader_reached_zero() {
         let db = faq_db();

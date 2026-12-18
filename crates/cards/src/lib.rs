@@ -3,7 +3,7 @@
 //! 不変条件はこの crate の `README.md` が持つ。
 //!
 //! 能力は `cardsim_core::effect` の `Ability` で表す。
-//! 印刷された性質は常時のキーワード（【守護】など）、【カウントダウン_n】、「プレイできない。」、【スペルブースト時】、【信仰】。
+//! 印刷された性質のうち、公式のキーワードは `Keywords`、常時の書き換えは `Rewrite` で表す。
 //!
 //! クラスごとのファイルが1つの関数でカードを登録する。
 //! 各スクリプトの上に `《文面:カードID》` の印を置く。
@@ -39,7 +39,7 @@ mod tokens;
 mod version;
 
 use cardsim_core::effect::FaithGain;
-use cardsim_core::{Ability, CardDb, CardDef, CardId, Keywords};
+use cardsim_core::{Ability, CardDb, CardDef, CardId, Keywords, Rewrite};
 use revision::EnvironmentStore;
 
 pub use card_id_table::{
@@ -111,7 +111,7 @@ pub(crate) fn environments() -> EnvironmentStore {
 /// `CardDb` は今の版の能力と性質を書き込み、`Recorder` はスクリプトのあるカードIDを集め、古い版の登録簿（[`environments`]）は古い版だけを書き込む。
 pub(crate) trait Registry {
     /// カードの【エンハンス】の値と能力を書き込む。
-    /// 印刷された性質（キーワード・カウントダウン…）は、返るハンドルで続けて書き込む。
+    /// 印刷された性質は戻り値の `Props` で書き込む。
     /// 例えば `r.script(id, &[], abilities).keywords(Keywords::STORM);`。
     fn script(&mut self, id: u32, enhance: &[u8], abilities: Vec<Ability>) -> Props<'_>;
 
@@ -167,9 +167,18 @@ impl<'a> Props<'a> {
 
     /// カードに印刷されたキーワード（【守護】【疾走】【突進】など）。
     /// 効果で付与するキーワードは能力の側に `Effect::Grant` などで書く。
+    /// 攻撃回数などの常時の書き換えは `rewrite` で書く。
     pub(crate) fn keywords(mut self, keywords: Keywords) -> Self {
         if let Some(def) = self.def.as_deref_mut() {
             def.keywords = keywords;
+        }
+        self
+    }
+
+    /// カードに印刷された常時の書き換えを文面の順に追加する。
+    pub(crate) fn rewrite(mut self, rewrite: Rewrite) -> Self {
+        if let Some(def) = self.def.as_deref_mut() {
+            def.rewrites.push(rewrite);
         }
         self
     }
@@ -178,14 +187,6 @@ impl<'a> Props<'a> {
     pub(crate) fn countdown(mut self, count: u8) -> Self {
         if let Some(def) = self.def.as_deref_mut() {
             def.countdown = Some(count);
-        }
-        self
-    }
-
-    /// 「プレイできない。」：`Action::Play` として合法にならない（例：(card:90071210)）。
-    pub(crate) fn unplayable(mut self) -> Self {
-        if let Some(def) = self.def.as_deref_mut() {
-            def.unplayable = true;
         }
         self
     }
@@ -214,6 +215,8 @@ impl Registry for CardDb {
             Some(def) => {
                 def.enhance = enhance.to_vec();
                 def.abilities = abilities;
+                // 再登録で書き換えが重複しないよう、追加する前に空にする。
+                def.rewrites.clear();
                 Props::write(def)
             }
             None => Props::none(),

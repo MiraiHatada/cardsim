@@ -164,7 +164,7 @@ impl EntryView {
         Self {
             atk: def.atk + card.atk_mod_total(),
             life: def.life + card.life_mod_total(),
-            keywords: def.keywords | card.state.keywords,
+            keywords: def.marks() | card.state.keywords,
         }
     }
 }

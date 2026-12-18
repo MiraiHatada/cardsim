@@ -240,10 +240,11 @@ mod decided_earlier {
 
 mod primitives {
     use crate::cards::primitives::*;
+    use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
         Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Effect, Evolution, Game,
-        Keywords, Seat, Trigger,
+        Keywords, Seat, TurnSide, Watch,
     };
 
     #[test]
@@ -329,7 +330,7 @@ mod primitives {
             atk: 1,
             life: 5,
             abilities: vec![Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Damage(
                     Target::EnemyLeader,
                     cardsim_core::Value::when(Cond::ThisEvolved, 3, 1),

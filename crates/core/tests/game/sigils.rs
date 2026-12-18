@@ -53,7 +53,7 @@ fn an_enemy_choice_skips_a_sigil_amulet() {
 // 《用語集:選ぶ》：対象を選ぶスペルは、指定された数の対象をすべて選べるときにだけプレイできる。
 // 相手の場が印アミュレットだけなら、選ぶ対象が無いのでプレイできない。
 #[test]
-fn a_choice_spell_is_unplayable_when_only_a_sigil_amulet_is_left() {
+fn a_choice_spell_cannot_be_played_when_only_a_sigil_amulet_is_left() {
     for card in [SIGIL_AMULET, CLUE_AMULET] {
         let (db, mut g) = game(&[BOARD_DESTROY]);
         player_mut(&mut g, Seat::Second).board = vec![amulet(7001, card, 2)];

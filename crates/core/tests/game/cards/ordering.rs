@@ -1,10 +1,11 @@
 //! 処理待ちの順番のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::{EvolveKind, FaithDef, FaithGain, Target};
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, Game, Keywords,
-    Seat, Trigger,
+    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, Game,
+    Keywords, Rewrite, Seat, Trigger, TurnSide, Watch, Zone,
 };
 
 pub(crate) const SPELL: u32 = 100;
@@ -92,7 +93,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         LW_BUFFER,
         "2/2 last words: buff own followers",
         vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Buff(Target::AllyFollowers, 1, 1),
         )],
     ));
@@ -100,7 +101,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         ENTER_DESTROYER,
         "2/2 this enters: destroy enemy followers",
         vec![Ability::new(
-            Trigger::ThisEnters,
+            Watch::on(Event::Entered),
             Effect::Destroy(Target::EnemyFollowers),
         )],
     ));
@@ -109,7 +110,9 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         WATCHER,
         "2/2 spell played: 2 to the enemy leader",
         vec![Ability::new(
-            Trigger::SpellPlayed,
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .kind(CardKind::Spell),
             Effect::Damage(Target::EnemyLeader, 2.into()),
         )],
     ));
@@ -120,7 +123,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         cost: 2,
         countdown: Some(2),
         abilities: vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Summon(CardId::new(PLAIN), 1.into()),
         )],
         ..Default::default()
@@ -132,7 +135,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         cost: 1,
         countdown: Some(1),
         abilities: vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Summon(CardId::new(DIRECT_SUMMONER), 1.into()),
         )],
         ..Default::default()
@@ -144,7 +147,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         cost: 1,
         countdown: Some(1),
         abilities: vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Heal(Target::OwnLeader, 1.into()),
         )],
         ..Default::default()
@@ -153,15 +156,18 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         BOOSTED,
         "2/2 spellboosted: own followers become indestructible",
         vec![Ability::new(
-            Trigger::Spellboosted,
-            Effect::Grant(Target::OtherAllyFollowers, Keywords::INDESTRUCTIBLE),
+            Trigger::spellboosted(),
+            Effect::Grant(
+                Target::OtherAllyFollowers,
+                Rewrite::IndestructibleByAbilities.into(),
+            ),
         )],
     ));
     db.insert(follower(
         DRAWN_DESTROYER,
         "2/2 drawn: destroy enemy followers",
         vec![Ability::new(
-            Trigger::Drawn,
+            Watch::on(Event::Drawn).at(Zone::HAND),
             Effect::Destroy(Target::EnemyFollowers),
         )],
     ));
@@ -169,7 +175,9 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         ENTER_BUFFER,
         "2/2 ally follower enters: +2/+2 to itself",
         vec![Ability::new(
-            Trigger::AllyFollowerEnters(cardsim_core::Tribes::NONE),
+            Watch::on(Event::Entered)
+                .by(Actor::OtherAlly)
+                .kind(CardKind::Follower),
             Effect::Buff(Target::This, 2, 2),
         )],
     ));
@@ -177,7 +185,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         LW_SETTER,
         "2/2 last words: own followers become 4/4",
         vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::SetStats {
                 target: Target::AllyFollowers,
                 atk: Some(4.into()),
@@ -189,7 +197,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         LW_SUMMONER,
         "2/2 last words: summon the enter grower",
         vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Summon(CardId::new(ENTER_GROWER), 1.into()),
         )],
     ));
@@ -197,7 +205,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         ENTER_GROWER,
         "2/2 this enters: +1/+1 to itself",
         vec![Ability::new(
-            Trigger::ThisEnters,
+            Watch::on(Event::Entered),
             Effect::Buff(Target::This, 1, 1),
         )],
     ));
@@ -233,11 +241,11 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         "2/2 deck: direct summon on own turn start",
         vec![
             Ability::new(
-                Trigger::DeckOwnTurnStart,
+                Watch::on(Event::TurnStart(TurnSide::Own)).at(Zone::DECK),
                 Effect::If(Cond::OwnTurn, Box::new(Effect::DirectSummon)),
             ),
             Ability::new(
-                Trigger::DirectSummoned,
+                Watch::on(Event::DirectSummoned),
                 Effect::SetStats {
                     target: Target::This,
                     atk: Some(3.into()),
@@ -250,7 +258,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         START_CHECKER,
         "2/2 own turn start: if the direct summoner is on the board, 3 to the enemy leader",
         vec![Ability::new(
-            Trigger::OwnTurnStart,
+            Watch::on(Event::TurnStart(TurnSide::Own)),
             Effect::If(
                 Cond::OwnNamedOnBoard(CardId::new(DIRECT_SUMMONER)),
                 Box::new(Effect::Seq(vec![
@@ -264,7 +272,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         BOOST_COUNT,
         "2/2 spellboosted three times: 3 to the enemy leader",
         vec![Ability::new(
-            Trigger::Spellboosted,
+            Trigger::spellboosted(),
             Effect::If(
                 Cond::SpellboostsAtLeast(3),
                 Box::new(Effect::Damage(Target::EnemyLeader, 3.into())),
@@ -278,7 +286,7 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         cost: 0,
         countdown: Some(1),
         abilities: vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Summon(CardId::new(ENTER_GROWER), 1.into()),
         )],
         ..Default::default()

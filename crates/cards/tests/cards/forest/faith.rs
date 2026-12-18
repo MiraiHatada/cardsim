@@ -4,7 +4,7 @@ use super::*;
 use crate::common;
 use crate::common::card_db;
 use cardsim_core::state::Faith;
-use cardsim_core::{SeatSet, ViewEvent};
+use cardsim_core::{Gained, SeatSet, ViewEvent};
 
 // 信仰値が10未満なら何も起きず、10以上なら10減って、続く効果（手札に加える・信仰に能力を持たせる）が働く [rule:faith.spend]。
 #[test]
@@ -52,7 +52,7 @@ fn sasanido_pays_ten_faith() {
     );
     assert_eq!(
         p.leader_area.faiths[0].granted,
-        vec![(CardId::new(SASANID), 1)],
+        vec![Gained::Text(CardId::new(SASANID), 1)],
         "the faith gains the ability to deal 1 damage when an own follower evolves"
     );
 }
@@ -68,7 +68,7 @@ fn sasanido_faith_damages_the_enemy_leader_when_a_follower_evolves() {
         p.leader_area.faiths = vec![Faith {
             source: CardId::new(SASANID),
             value: 0,
-            granted: vec![(CardId::new(SASANID), 1)],
+            granted: vec![Gained::Text(CardId::new(SASANID), 1)],
         }];
     }
     step(&mut g, &db, Action::Evolve { unit: 0 });
@@ -95,7 +95,7 @@ fn an_evolve_raises_the_faith_between_the_hand_and_the_faith_ability() {
         me.leader_area.faiths = vec![Faith {
             source: CardId::new(SASANID),
             value: 0,
-            granted: vec![(CardId::new(SASANID), 1)],
+            granted: vec![Gained::Text(CardId::new(SASANID), 1)],
         }];
     }
     let moments = g

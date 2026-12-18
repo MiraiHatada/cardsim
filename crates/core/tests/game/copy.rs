@@ -43,7 +43,10 @@ mod zone_moves {
             name: format!("given text {GIVEN_TEXT}"),
             kind: CardKind::Follower,
             cost: 1,
-            abilities: vec![Ability::new(Trigger::Granted, Effect::Draw(1.into()))],
+            abilities: vec![Ability::granted(
+                Trigger::last_words(),
+                Effect::Draw(1.into()),
+            )],
             ..Default::default()
         });
         let mut g = setup(&db, &[327]);
@@ -60,8 +63,7 @@ mod zone_moves {
         card.state.spellboosts = 2;
         card.state.evolutions_seen = 3;
         card.state.keywords = Keywords::RUSH;
-        card.state.held =
-            Held::ALL.without(Held::of_trigger(&db, CardId::new(308), Trigger::LastWords));
+        card.state.held = Held::ALL.without(Held::of_last_words(&db, CardId::new(308)));
         card.state.granted = Some(Box::new(vec![(CardId::new(GIVEN_TEXT), 0)]));
         player_mut(&mut g, Seat::Second).deck = vec![card.clone()].into();
 

@@ -206,7 +206,7 @@ pub(crate) fn splits_and_transforms_db() -> CardDb {
         )],
     ));
     db.insert(spell(FALSE_PROOF, 4, Vec::new()));
-    // (card:10272310)：付与するラストワードはこのスペルの2番目の能力（`Trigger::Granted`）。
+    // (card:10272310)：付与するラストワードはこのスペルの2番目の能力（`AbilityHome::Granted`）。
     db.insert(spell(
         ICAROS,
         1,
@@ -214,7 +214,7 @@ pub(crate) fn splits_and_transforms_db() -> CardDb {
             Ability::new(
                 Trigger::Spell,
                 Effect::Seq(vec![
-                    Effect::Grant(Target::Chosen(0), Keywords::RUSH),
+                    Effect::Grant(Target::Chosen(0), Keywords::RUSH.into()),
                     Effect::GrantText(Target::Chosen(0), 1),
                 ]),
             )
@@ -225,7 +225,7 @@ pub(crate) fn splits_and_transforms_db() -> CardDb {
                 },
                 1,
             ),
-            Ability::new(Trigger::Granted, Effect::Draw(1.into())),
+            Ability::granted(Trigger::last_words(), Effect::Draw(1.into())),
         ],
     ));
     db.insert(CardDef {
@@ -234,10 +234,10 @@ pub(crate) fn splits_and_transforms_db() -> CardDb {
         kind: CardKind::Amulet,
         cost: 3,
         abilities: vec![Ability::new(
-            Trigger::LastWords,
+            Trigger::last_words(),
             Effect::Seq(vec![
                 Effect::Heal(Target::OwnLeader, 2.into()),
-                Effect::GrantLeaderBarrier,
+                Effect::Grant(Target::OwnLeader, Keywords::BARRIER.into()),
             ]),
         )],
         countdown: Some(2),

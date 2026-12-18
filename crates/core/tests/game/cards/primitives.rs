@@ -34,7 +34,7 @@ pub(crate) fn spell_db(effect: Effect, choose: Option<ChoiceFilter>) -> CardDb {
         cost: 2,
         atk: 2,
         life: 2,
-        abilities: vec![Ability::new(Trigger::LastWords, Effect::Draw(1.into()))],
+        abilities: vec![Ability::new(Trigger::last_words(), Effect::Draw(1.into()))],
         ..Default::default()
     });
     db.insert(CardDef {

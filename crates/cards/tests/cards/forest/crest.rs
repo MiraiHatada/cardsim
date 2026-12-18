@@ -172,6 +172,20 @@ fn aria_crest_gives_fairies_storm() {
     }
 }
 
+/// (card:10114112) をすでに持っているとき、2つ目のクレストは持たない《カードQ&A:10114110》。
+#[test]
+fn aria_does_not_stack_a_second_crest() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[ARIA], 6);
+    hold_crest(&mut g, Seat::First, ARIA_CREST, None);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(
+        g.player(Seat::First).leader_area.crests.len(),
+        1,
+        "does not gain a second crest"
+    );
+}
+
 /// 《文面:10214112》
 ///
 /// 次の自分のターン開始時に手札に加わる。

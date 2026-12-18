@@ -326,7 +326,7 @@ pub(super) fn unit(
 /// カードデータどおりのフォロワー。前のターンから場にいる。
 pub(super) fn unit_from_db(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    unit(id, card, def.atk, def.life, def.keywords, 0)
+    unit(id, card, def.atk, def.life, def.marks(), 0)
 }
 
 /// 印 `sigils` 個の(card:10031210)。
@@ -398,7 +398,7 @@ pub(super) fn order_db() -> CardDb {
     db.insert(follower(
         TEN_COST_BOOSTED,
         vec![Ability::new(
-            Trigger::Spellboosted,
+            Trigger::spellboosted(),
             Effect::ModifyCost(EffectTarget::This, -1),
         )],
     ));

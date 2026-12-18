@@ -214,6 +214,27 @@ fn in_hand_cost_drops_on_super_evolution() {
     }
 }
 
+/// (card:10104110) の【超進化時】で(card:10002110) が超進化すると、コスト10の(card:10241110) は4になる《カードQ&A:10241110》。
+#[test]
+fn protected_wise_dragon_costs_four_after_two_super_evolutions() {
+    let db = card_db();
+    let mut game = setup(&db, &[10241110], 0);
+    {
+        let p1 = common::player_mut(&mut game, Seat::First);
+        p1.board = vec![unit(&db, 600, 10104110), unit(&db, 601, 10002110)];
+        p1.turns_taken = 7;
+        p1.sep = 1;
+    }
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    assert_eq!(
+        game.player(Seat::First).board[1].evolution,
+        Evolution::SuperEvolved,
+        "Olivier super evolves Anriette"
+    );
+    assert_eq!(costs(&db, &game, Seat::First), vec![(10241110, 4)]);
+}
+
 // 生のコストは0未満まで下がる。2 - 3 = -1で表示は0、+1しても0 [rule:cost.negative]。
 #[test]
 fn negative_raw_cost_is_kept() {

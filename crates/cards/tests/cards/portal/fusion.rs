@@ -25,6 +25,15 @@ fn cat_and_whipper_bring_the_cores_and_the_cores_fuse() {
 
     // (card:90071220) を(card:90071210) に融合すると、(card:90072120) になる。
     let mut g = setup(&db, &Setup::new(&[PAST_CORE, FUTURE_CORE], 10));
+    let legal = g.legal_actions(&db);
+    assert!(
+        !legal.contains(&Action::Play { hand: 0 }),
+        "past core is not playable"
+    );
+    assert!(
+        legal.contains(&Action::Fuse { hand: 0 }),
+        "past core can fuse"
+    );
     fuse(&mut g, &db, 0, &[1]);
     assert_eq!(hand_ids(&g, Seat::First), vec![CASTLE_ARTIFACT]);
 }

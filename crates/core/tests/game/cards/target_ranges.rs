@@ -1,10 +1,11 @@
 //! 対象の範囲（`Target`）のテストのカード。
 
 pub(crate) use crate::common::*;
+use cardsim_core::effect::Event;
 use cardsim_core::effect::Target;
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Crest, Effect, Game,
-    InstanceId, Keywords, Pick, Seat, Tribes, Trigger, Value,
+    InstanceId, Keywords, Pick, Rewrite, Seat, Tribes, Trigger, TurnSide, Value, Watch,
 };
 
 /// (card:10371110)：場に出たとき+X/+Xする（Xは自分の場にある他のカードの数）。
@@ -93,7 +94,7 @@ pub(crate) fn target_ranges_db() -> CardDb {
         3,
         4,
         vec![Ability::new(
-            Trigger::Strike,
+            Trigger::strike(),
             Effect::If(
                 Cond::OwnAmuletsAtLeast(2),
                 Box::new(Effect::Destroy(Target::RandomEnemyFollowersExceptEngaged(
@@ -109,15 +110,18 @@ pub(crate) fn target_ranges_db() -> CardDb {
         0,
         vec![
             Ability::new(
-                Trigger::OwnTurnEnd,
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Seq(vec![
                     Effect::Remember(Target::RandomEnemyFollowersAtkAtMost(4, Value::CrestCount)),
-                    Effect::Grant(Target::Remembered, Keywords::CANNOT_ATTACK),
+                    Effect::Grant(Target::Remembered, Rewrite::CannotAttack.into()),
                     Effect::GrantText(Target::Remembered, 1),
                 ]),
             ),
             // 与えるテキスト（このカード自身は働かない）。受け取ったカードは持ち主のターンの終わりに消滅する。
-            Ability::new(Trigger::GrantedOwnTurnEnd, Effect::Banish(Target::This)),
+            Ability::granted(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::Banish(Target::This),
+            ),
         ],
     );
     crest.kind = CardKind::Crest;
