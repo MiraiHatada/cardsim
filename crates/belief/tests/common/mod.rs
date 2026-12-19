@@ -52,8 +52,10 @@ pub(crate) const FREE_DRAW_SPELL: u32 = 34;
 pub(crate) const CHEAP_DRAW_SPELL: u32 = 35;
 /// 【ラストワード】を印刷した1コストのフォロワー。
 pub(crate) const LAST_WORDS_FOLLOWER: u32 = 40;
-/// コスト0のスペル：選んだ手札のフォロワーに、与える `AbilityHome::Granted` のテキストを書き込む。
+/// コスト0のスペル：手札から選んだフォロワーに【ラストワード】を付与する。
 pub(crate) const HAND_GRANT_SPELL: u32 = 41;
+/// コスト0のスペル：手札から選んだフォロワーに【ラストワード】以外のテキストを付与する。
+pub(crate) const HAND_OTHER_GRANT_SPELL: u32 = 88;
 /// コスト0のスペル：選んだ味方のユニットに、与える `AbilityHome::Granted` のテキストを書き込む。
 pub(crate) const BOARD_GRANT_SPELL: u32 = 42;
 /// コスト0のスペル：選んだ敵のユニットに `Effect::LoseLastWords`。
@@ -403,6 +405,21 @@ pub(crate) fn db() -> CardDb {
             ],
         ));
     }
+    db.insert(spell(
+        HAND_OTHER_GRANT_SPELL,
+        0,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::GrantText(EffectTarget::Chosen(0), 1),
+            )
+            .choose(ChoiceFilter::AllyHandFollower, 1),
+            Ability::granted(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::Damage(EffectTarget::OwnLeader, Value::Const(1)),
+            ),
+        ],
+    ));
     for (id, effect, filter) in [
         (
             BOARD_LOSE_WORDS_SPELL,

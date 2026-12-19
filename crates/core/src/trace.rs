@@ -169,8 +169,10 @@ impl EntryView {
     }
 }
 
-/// カードをプレイしたときに観測者に見える値 [rule:zones.battle-logs]：払ったPP、プレイの形、場に出たユニットの画面に出る値。
-/// 融合した種類の数・与えられたテキスト・失った能力は画面に出ないので入れない。
+/// プレイ時に観測者に見える値。支払ったPP、プレイの形、場に出たユニットの表示値を持つ。
+/// プレイしたカードは公開情報 [fact:zones.battle-logs]。
+/// 融合した種類の数と失った能力は画面に出ないので入れない。
+/// 与えられたテキストは場に出た後の公開の盤面で見えるので、ここには持たない [rule:copy.steal-reveals]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PublicPlay {
     /// 払ったPP。

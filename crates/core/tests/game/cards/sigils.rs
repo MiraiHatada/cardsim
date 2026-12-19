@@ -53,6 +53,9 @@ pub(crate) const GRANT_BANISHED: u32 = 33;
 /// 自分の場のカード1枚を手札に戻す。
 pub(crate) const RETURN_TO_HAND: u32 = 34;
 
+/// 自分の場の土の印のアミュレット1枚を、ランダムに選んで手札に戻す。
+pub(crate) const RETURN_RANDOM_SIGIL: u32 = 35;
+
 fn spell(id: u32, effect: Effect, choose: Option<ChoiceFilter>) -> CardDef {
     let mut ability = Ability::new(Trigger::Spell, effect);
     if let Some(filter) = choose {
@@ -155,6 +158,11 @@ pub(crate) fn sigil_db() -> CardDb {
         RETURN_TO_HAND,
         Effect::ReturnToHand(Target::Chosen(0)),
         Some(ChoiceFilter::AllyCard),
+    ));
+    db.insert(spell(
+        RETURN_RANDOM_SIGIL,
+        Effect::ReturnToHand(Target::RandomAllyNamed(CardId::new(SIGIL_AMULET), 1)),
+        None,
     ));
     db.insert(CardDef {
         id: CardId::new(BANISHED_FOLLOWER),

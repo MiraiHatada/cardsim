@@ -266,7 +266,7 @@ impl Game {
     }
 
     /// 「変身する」：ユニットは場の同じ位置で、新しい同一性IDを持つ新しい `card` になる。
-    /// 場を離れないので、ラストワードも「場に出たとき」も無い [rule:transform.definition] [rule:transform.not-leave]。
+    /// 場を離れないので、ラストワードも「場に出たとき」も無い [rule:transform.state-not-kept] [rule:transform.not-leave]。
     /// 古い順の処理でも元の位置のまま働く [rule:transform.board-order]。
     /// 死んだユニットはそのまま。
     pub(super) fn transform_unit(&mut self, db: &CardDb, id: InstanceId, card: CardId) {
@@ -393,7 +393,7 @@ impl Game {
             return;
         }
         let unit = self.player_mut(seat).board.remove(i);
-        // フォロワーが場を離れた場合：手札に戻る場合も、手札があふれて墓場へ行く場合も、場を離れたことになる [rule:leave.definition]。
+        // フォロワーが場を離れた場合：手札に戻る場合も、手札があふれて墓場へ行く場合も、場を離れたことになる [rule:leave.scope]。
         if unit.is_follower() {
             self.queue_follower_left(db, seat);
         }

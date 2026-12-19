@@ -74,6 +74,24 @@ fn radiance_angel_draws_two_and_heals() {
     assert_eq!(me.life, 17);
 }
 
+/// 同じ効果で2枚引いても、ドローに反応する能力は手札に加わったカードごとに働く [rule:draw.ally-drew]。
+/// (card:10562120) は相手のフォロワーすべてに1ダメージを2回与える。
+#[test]
+fn drawing_two_cards_triggers_the_draw_watch_twice() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10161130], 5);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 5]);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, CORNERED_MAIDEN, 1, 3)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 5)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(
+        opp.board[0].life, 3,
+        "two drawn cards trigger the 1 damage twice: 5 - 2"
+    );
+}
+
 /// 《文面:10361310》
 ///
 /// 基本の3ダメージに加えて、3枚引いて3回復。

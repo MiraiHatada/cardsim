@@ -73,7 +73,7 @@ fn temple_last_words_heals_and_grants_leader_barrier() {
 
 /// 《文面:10363210》
 ///
-/// 4ダメージをフォロワーに割りふり、余りだけリーダーに与える。
+/// 4ダメージをフォロワーに割りふり、余りだけリーダーに与える（余りが0ならリーダーには与えない） [rule:damage.distribute-zero]。
 #[test]
 fn radiant_disappointment_splits_four_and_heals() {
     let db = common::card_db();

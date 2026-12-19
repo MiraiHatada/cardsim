@@ -60,7 +60,7 @@ fn rekido_puts_two_copies_with_the_text() {
     );
 }
 
-/// 候補が1枚以下ならプレイできない。《カードQ&A:10172320》。
+/// 候補が1枚以下ならプレイできない《カードQ&A:10172320》 [rule:discard.spell-needs-choice]。
 #[test]
 fn rekido_needs_two_candidates() {
     let db = card_db();

@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, Tribes};
 use crate::deck::Deck;
 use crate::effect::{
-    AbilityHome, ChoiceFilter, Event, EvolutionKind, EvolutionMethod, FaithGain, Rewrite, Trigger,
-    TurnSide, WatchEvent, Zone,
+    AbilityHome, ChoiceFilter, Event, EvolutionKind, EvolutionMethod, Rewrite, Trigger, TurnSide,
+    WatchEvent, Zone,
 };
 use crate::moments::MomentLog;
 use crate::random::{GameRng, GivenValues, RandomValue};
@@ -264,7 +264,7 @@ pub struct ReserveState {
     pub granted: Option<Box<Vec<(CardId, u8)>>>,
     /// 手札・デッキにある間に与えられたキーワード（加えたカードへの「それは【突進】を持つ」）。場に持ち込む。
     pub keywords: Keywords,
-    /// このカードに最後に【融合】した通しのターン番号（0 = 無し）：1ターンに1回 [rule:fusion.definition]。
+    /// このカードに最後に【融合】した通しのターン番号（0 = 無し）：1ターンに1回 [rule:fusion.in-hand-once]。
     /// 変身したカードは新しいカードなので、もう一度融合できる [rule:fusion.again-after-transform]。
     pub fused_turn: u32,
 }
@@ -305,7 +305,7 @@ pub enum ReserveZone {
 /// 記録に積むので、材料の並びは所有する。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReserveMutation {
-    /// 攻撃力・体力の加算。フォロワーだけが受ける [rule:stats.what-has-stats]。デッキでは飽和させて別の欄に持つ。
+    /// 攻撃力・体力の加算。フォロワーだけが受ける [rule:stats.holders]。デッキでは飽和させて別の欄に持つ。
     Buff {
         atk: i32,
         life: i32,
@@ -335,7 +335,7 @@ pub enum ReserveMutation {
     LoseLastWords,
     AddEvolutions(u8),
     AddSpellboosts(u8),
-    /// 素材のカード定義を順に加え、融合したターンを記録する [rule:fusion.definition]。
+    /// 素材のカード定義を順に加え、融合したターンを記録する [rule:fusion.in-hand-once]。
     Fuse {
         materials: Vec<CardId>,
         turn: u32,
@@ -508,10 +508,16 @@ impl ReserveState {
             .push((card, ability));
     }
 
-    /// 「【ラストワード】を失う」：印刷されたラストワードと、与えられたものも失う [rule:grant.lose-lastword]。
+    /// 印刷または付与された【ラストワード】だけを失う [rule:grant.lose-lastword]。
     fn lose_last_words(&mut self, db: &CardDb, card: CardId) {
         self.held = self.held.without(Held::of_last_words(db, card));
-        self.granted = None;
+        let keeps = |&(c, ai): &(CardId, u8)| !granted_text_is_last_words(db, c, ai);
+        if let Some(granted) = self.granted.as_mut() {
+            granted.retain(keeps);
+            if granted.is_empty() {
+                self.granted = None;
+            }
+        }
     }
 
     fn apply(
@@ -712,7 +718,7 @@ pub struct Unit {
     pub countdown: Option<u8>,
     /// 場の印の数。印を持つアミュレット（`CardDef::sigil_kind` が返るカード）だけが1以上を持つ。
     /// 場に出たときに1になる。
-    /// 「土の印を+n」で増え、【土の秘術_n】や「証拠を-n」で減って0になると破壊される [rule:sigil.enter] [rule:earth-sigil.untargetable] [rule:earth-rite.definition] [rule:evidence.subtract]。
+    /// 「土の印を+n」で増え、【土の秘術_n】や「証拠を-n」で減って0になると破壊される [rule:sigil.enter] [rule:earth-sigil.untargetable] [rule:earth-rite.spend] [rule:evidence.subtract]。
     /// 印の種類はカードの定義が持つ。
     pub sigils: u8,
     /// このカードに融合したカードの種類の数（手札から場に出るときに引き継ぐ。(card:10933110) の融合していたかどうかの条件）。
@@ -737,7 +743,8 @@ pub struct Unit {
     /// 場に出たときにそのカードの能力の数だけビットが立ち、「【ラストワード】を失う」「能力すべてを失う」が0にする。
     /// 読む所は `Unit::abilities`（能力のAPI）だけを通す。
     pub held: Held,
-    /// `granted` の先頭のうち、手札で与えられたものの数。手札で受けた変化は相手に見えず、場で受けた変化は見えるので、分けて持つ。
+    /// `granted` の先頭に並ぶ、手札で付与されたテキストの数。付与されたテキストはすべて相手に見える [rule:copy.steal-reveals]。
+    /// [`Unit::reveal_hand_state`] は奪ったコピーでこの数を0にする。盤面の文字列にはこの数を記録する [kamo:hash]。
     pub hand_granted: u8,
     /// 場で受けた能力の喪失。相手に見える。
     pub board_loss: BoardLoss,
@@ -819,10 +826,7 @@ impl Unit {
             .chain(
                 self.granted
                     .iter()
-                    .filter(move |&&(card, ai)| {
-                        let ability = &db.get(card).abilities[usize::from(ai)];
-                        ability.home == AbilityHome::Granted && ability.trigger.is_last_words()
-                    })
+                    .filter(move |&&(card, ai)| granted_text_is_last_words(db, card, ai))
                     .copied(),
             )
     }
@@ -896,10 +900,7 @@ impl Unit {
     /// ターン終了時に働くテキストはラストワードではない [rule:grant.lose-lastword]。
     pub(crate) fn lose_last_words(&mut self, db: &CardDb) {
         self.held = self.held.without(Held::of_last_words(db, self.card));
-        let keeps = |&(card, ai): &(CardId, u8)| {
-            let ability = &db.get(card).abilities[usize::from(ai)];
-            !(ability.home == AbilityHome::Granted && ability.trigger.is_last_words())
-        };
+        let keeps = |&(card, ai): &(CardId, u8)| !granted_text_is_last_words(db, card, ai);
         let hand = usize::from(self.hand_granted);
         self.hand_granted = self.granted[..hand].iter().filter(|g| keeps(g)).count() as u8;
         self.granted.retain(keeps);
@@ -913,6 +914,12 @@ impl Unit {
         self.hand_granted = 0;
         self.board_loss = BoardLoss::All;
     }
+}
+
+/// カードIDと能力番号が指す雛形は【ラストワード】か。
+pub(crate) fn granted_text_is_last_words(db: &CardDb, card: CardId, ability: u8) -> bool {
+    let ability = &db.get(card).abilities[usize::from(ability)];
+    ability.home == AbilityHome::Granted && ability.trigger.is_last_words()
 }
 
 /// 付与されたテキストまたは書き換え。
@@ -952,7 +959,7 @@ impl Faith {
     }
 }
 
-/// リーダーエリアに置くクレスト。場のカードではないので、対象にならず、カウントダウンが尽きるまで働く [rule:crest.definition]。
+/// リーダーエリアに置くクレスト。場のカードではないので、対象にならず、カウントダウンが尽きるまで働く [rule:crest.leader-held]。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Crest {
     pub id: InstanceId,
@@ -1019,11 +1026,11 @@ pub struct Player {
     pub board: Vec<Unit>,
     /// クレストと【信仰】を置くリーダーエリア。
     pub leader_area: LeaderArea,
-    /// 墓場：使い終わったカードの枚数を表す値 [rule:graveyard.definition]。
+    /// 墓場：使い終わったカードの枚数を表す値 [rule:graveyard.count]。
     /// カードを送った数に「墓場を+n」を足し、【ネクロマンス】で使った数を引いた、ゲームで見せる数。
     pub cemetery: u32,
     /// 墓場へ送ったカードの枚数。`cemetery` は【ネクロマンス】で減り「墓場を+n」で増えるので、カードの数の検査には使えない。
-    /// id は持たない [rule:graveyard.definition]。
+    /// id は持たない [rule:graveyard.count]。
     pub cards_sent_to_cemetery: u32,
     /// 消滅したカード。墓場に数えない。
     /// 場の上限を超えて出たカード、【融合】の素材、場を離れる代わりに消滅したカード、置き換えたデッキやデッキから消したカードもここに入る。
@@ -1271,9 +1278,9 @@ pub(crate) enum QueueItem {
     /// ターン終了ボタンを押した時点で条件を満たした【直接召喚】の候補（個体IDとカードID）。
     /// 解決時には条件を判定し直さない [rule:turn-end.settled]。
     TurnEndDirectSummon(Seat, Vec<(InstanceId, CardId)>),
-    /// 信仰値の+1。その席の【信仰】のうち、この契機で上がるものすべてに+1する。
-    /// 信仰の段の先頭に積む [rule:faith.increase-timing] [rule:faith.step-order]。
-    FaithGain(Seat, FaithGain),
+    /// `Seat` と元のカードの `CardId` で指定した【信仰】の信仰値を1増やす。
+    /// この信仰が得た能力より先に積む [rule:faith.increase-timing] [rule:faith.step-order] [rule:faith.order]。
+    FaithGain(Seat, CardId),
     /// ターンの開始に積んだクレストのカウントダウン [rule:turn-start.order] [rule:crest.countdown]。
     CrestCountdown(Seat, InstanceId, CardId),
     /// ターンの開始に積んだ場のカードのカウントダウン [rule:turn-start.order] [rule:amulet.countdown]。
@@ -1321,7 +1328,7 @@ impl HandOrigin {
     /// この起点で手札の個体 `source` の能力が働くか。`controller` はその持ち主。
     /// `actor` は出来事の本人で、`Watch::actor` の照合に使う。
     /// 【スペルブースト時】は `source_zone`（`source` の現在の領域）で照合する [rule:spellboost.gone]。
-    /// ほかの手札の誘発はデッキへ戻った後も働くので、手札として照合する [rule:in-hand.must-be-in-hand]。
+    /// ほかの手札の誘発はデッキへ戻った後も働くので、手札として照合する [rule:in-hand.held-at-resolve]。
     pub fn fires(
         &self,
         db: &CardDb,

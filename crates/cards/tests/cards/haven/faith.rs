@@ -24,7 +24,7 @@ fn hand_ids(game: &Game, seat: Seat) -> Vec<u32> {
 ///
 /// ターン終了時の「信仰値を-10して」は、ターン終了ボタンを押した時点の信仰値で働くかが決まる [rule:turn-end.faith-pay-settled]。
 /// 同じターン終了時に(card:10703210) の（3）が自身（アミュレット）を破壊して信仰値が10になっても、押した時点の9で働かないと決まるので、(card:90064320) は加わらない。
-/// 実機では信仰値9のこの盤面で、押すと信仰値は10になったが(card:90064320) は加わらなかった。
+/// 実機では信仰値9のこの盤面で、押すと信仰値は10になったが(card:90064320) は加わらなかった [rule:faith.increase]。
 #[test]
 fn riantose_does_not_pay_faith_that_reaches_ten_at_the_turn_end() {
     let db = common::card_db();
@@ -57,6 +57,7 @@ fn riantose_does_not_pay_faith_that_reaches_ten_at_the_turn_end() {
 }
 
 /// アミュレットの破壊の+1は、もう待っているターン終了時の能力の後ろに積む [rule:faith.amulet-gain-queued]。
+/// ターン終了時に自壊したアミュレットでも信仰値は1増える [rule:faith.own-amulet-destroyed]。
 /// 場は古い順に(card:10664120)、(card:10703210)（次は（3））、同じカードの2体目。
 /// 信仰値19で押すと、どちらも押した時点で払える [rule:turn-end.faith-pay-settled]。
 /// 手で数えた流れ：1体目が10払って9（(card:90064320) が1枚）→ アミュレットが自身を破壊し、+1を末尾に積む → 2体目は9で払えない → +1で10。

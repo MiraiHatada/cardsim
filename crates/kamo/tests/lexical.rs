@@ -8,6 +8,7 @@ fn error(text: &str) -> cardsim_kamo::ReadError {
     parse_record(text).expect_err("the record is rejected")
 }
 
+// 数は頭に0を置かない [kamo:lexical]。
 #[test]
 fn a_leading_zero_is_rejected() {
     let (text, line) = common::replace(
@@ -36,6 +37,7 @@ fn a_grammar_version_that_is_not_one_is_rejected() {
     assert_eq!(error.line, line);
 }
 
+// 文字列の中で使えるエスケープは \" と \\ だけ [kamo:lexical]。
 #[test]
 fn a_disallowed_escape_is_rejected() {
     let (text, line) = common::replace(
@@ -165,6 +167,7 @@ fn a_missing_final_newline_is_rejected() {
     assert_eq!(error.line, common::REPRODUCIBLE.lines().count() as u32);
 }
 
+// 改行はLF [kamo:lexical]。
 #[test]
 fn a_crlf_is_rejected() {
     let text = common::REPRODUCIBLE.replace('\n', "\r\n");

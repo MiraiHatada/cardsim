@@ -140,7 +140,7 @@ fn ashley_and_lydia_enhance_and_destroy_ward() {
     }
 }
 
-/// 現在のコストが5を超えるアーティファクトフォロワーは選べない。
+/// 現在のコストが5を超えるアーティファクトフォロワーは選べない [rule:hand-to-board.copy]。
 #[test]
 fn geographer_skips_artifact_followers_above_five() {
     let db = card_db();

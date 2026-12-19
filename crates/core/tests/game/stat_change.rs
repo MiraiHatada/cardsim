@@ -1,4 +1,4 @@
-//! 攻撃力・体力が変わったとき [rule:stat-up.evolve] ほか。
+//! 攻撃力・体力が変わったとき [rule:stat-up.plus] ほか。
 
 mod zone_moves {
     use crate::cards::zone_moves::*;
@@ -22,6 +22,55 @@ mod zone_moves {
         assert_eq!(g.player(Seat::Second).life, 19, "EP evolution");
         play(&mut g, &db, 0);
         assert_eq!(g.player(Seat::Second).life, 18, "evolution by effect");
+    }
+
+    // 1枚のフォロワーが「これが進化したとき」と「これの攻撃力か体力が場で+されたとき」の両方を持って進化したら、
+    // 進化の+2/+2（超進化は+3/+3）で両方が同時に働き、「これが進化したとき」が先 [rule:stat-up.after-evolved]。
+    #[test]
+    fn evolve_and_stat_raised_triggers_work_with_the_evolve_trigger_first() {
+        use cardsim_core::effect::{Event, Target};
+        use cardsim_core::{Ability, CardDef, CardId, CardKind, Effect, Trigger, Watch};
+        const BOTH: u32 = 340;
+        let mut db = stat_up_and_copy_db();
+        db.insert(CardDef {
+            id: CardId::new(BOTH),
+            name: "evolve and stat watch".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![
+                Ability::new(
+                    Trigger::Evolve,
+                    Effect::Damage(Target::EnemyLeader, 2.into()),
+                ),
+                Ability::new(
+                    Watch::on(Event::StatRaised),
+                    Effect::Heal(Target::EnemyLeader, 1.into()),
+                ),
+            ],
+            ..Default::default()
+        });
+        for (super_evolve, turns, expected) in [(false, 5, (3, 3)), (true, 7, (4, 4))] {
+            let mut g = setup(&db, &[]);
+            let me = player_mut(&mut g, Seat::First);
+            me.turns_taken = turns;
+            me.ep = 2;
+            me.sep = 2;
+            me.board = vec![unit(600, BOTH, 1)];
+            if super_evolve {
+                g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+            } else {
+                g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+            }
+            let u = &g.player(Seat::First).board[0];
+            assert_eq!((u.atk, u.life), expected);
+            assert_eq!(
+                g.player(Seat::Second).life,
+                19,
+                "evolve damage 2, then stat-raised heal 1"
+            );
+        }
     }
 }
 
@@ -79,6 +128,41 @@ mod watchers {
             g.player(Seat::First).life,
             15,
             "attack alone does not trigger it"
+        );
+    }
+
+    /// 「nになる」で攻撃力・体力を下げても「-された」とは扱わない [rule:stat-down.set-not-minus]。
+    #[test]
+    fn setting_stats_lower_does_not_count_as_lowered() {
+        const SET_ENEMY_STATS: u32 = 850;
+        let mut db = watchers_db();
+        db.insert(CardDef {
+            id: CardId::new(SET_ENEMY_STATS),
+            name: "set enemy stats".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::SetStats {
+                    target: Target::EnemyFollowers,
+                    atk: Some(1.into()),
+                    life: Some(1.into()),
+                },
+            )],
+            ..Default::default()
+        });
+        let mut g = start(&db, &[SET_ENEMY_STATS, NOTHING, NOTHING, NOTHING]);
+        add_unit(&mut g, Seat::First, 50, KURURU, 1, 3);
+        add_unit(&mut g, Seat::Second, 60, 11, 4, 4);
+        player_mut(&mut g, Seat::First).life = 15;
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("set stats to 1/1");
+        let enemy = &g.player(Seat::Second).board[0];
+        assert_eq!((enemy.atk, enemy.life), (1, 1));
+        assert_eq!(
+            g.player(Seat::First).life,
+            15,
+            "setting the stats is not lowering them"
         );
     }
 
@@ -220,6 +304,7 @@ mod this_stats {
         );
     }
 
+    /// 攻撃力と体力を解決する時点の値で比べる [rule:cond.this-stats]。
     #[test]
     fn this_attack_is_less_than_this_life() {
         let db = test_db();
@@ -246,6 +331,7 @@ mod this_stats {
         );
     }
 
+    /// 等しいときはどちらの条件も満たさない [rule:cond.this-stats]。
     #[test]
     fn equal_attack_and_life_satisfy_neither_condition() {
         let db = test_db();

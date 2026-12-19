@@ -47,6 +47,7 @@ mod zone_moves {
 
     use cardsim_core::{Action, CardId, CardKind, Keywords, Pick, Seat};
 
+    // 自分の場のカード1枚を選ぶ形は、フォロワーとアミュレットのどちらも選べる [rule:bounce.choose-board-card]。
     #[test]
     fn own_board_card_choice_includes_amulets() {
         let db = mech_db();

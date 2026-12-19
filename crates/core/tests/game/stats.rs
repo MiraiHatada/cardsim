@@ -1,11 +1,11 @@
-//! 攻撃力・体力 [rule:stats.what-has-stats] ほか。
+//! 攻撃力・体力 [rule:stats.holders] ほか。
 
 mod deck_changes {
     use crate::cards::deck_changes::*;
 
     use cardsim_core::{Action, CardId, Pick, Seat};
 
-    // 汎用のバフ（`Effect::Buff`）がデッキのカードに当たる経路でも、変更はデッキの欄（`deck_atk_mod`／`deck_life_mod`）に入る [rule:stats.what-has-stats]。
+    // 汎用のバフ（`Effect::Buff`）がデッキのカードに当たる経路でも、変更はデッキの欄（`deck_atk_mod`／`deck_life_mod`）に入る [rule:stats.holders]。
     #[test]
     fn a_buff_on_a_deck_card_lands_in_the_deck_stat_columns() {
         let db = deck_db();
@@ -79,7 +79,7 @@ mod effect_steps {
     #[test]
     fn the_super_evolve_sets_every_enemy_attack_to_four_without_a_raise_trigger() {
         // (card:10364110)：相手フォロワーすべての攻撃力を4にする。
-        // 「nにする」は「+された」ではない [rule:stat-up.set-not-plus] 《カードQ&A:10361120》。
+        // 「nにする」は「+された」ではない [rule:stat-up.plus] 《カードQ&A:10361120》。
         let mut db = effect_steps_db();
         // 相手のフォロワーに「自身の攻撃力か体力が場で上がったとき+9/+9」を持たせる。
         let mut watcher = db.get(CardId::new(11)).clone();
@@ -143,7 +143,7 @@ mod reserve_stats {
 
     use cardsim_core::{Action, CardId, Pick, Seat};
 
-    // 手札全体を対象にする `Buff` は、フォロワーには付き、スペル・アミュレットには付かない [rule:stats.what-has-stats]。
+    // 手札全体を対象にする `Buff` は、フォロワーには付き、スペル・アミュレットには付かない [rule:stats.holders]。
     #[test]
     fn a_buff_on_the_hand_skips_spells_and_amulets() {
         let db = reserve_db();
@@ -316,5 +316,84 @@ mod leader_max_life {
         opp.life = 12;
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(g.player(Seat::Second).life, 4, "20 - 12 = 8 damage");
+    }
+}
+
+mod negative_attack {
+    use crate::common::*;
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Game, Keywords, Seat, Target,
+        Trigger,
+    };
+
+    const LOWER: u32 = 860;
+    const RAISE: u32 = 861;
+
+    fn attack_db() -> CardDb {
+        let mut db = db();
+        let spell = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("negative attack test {id}"),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        };
+        db.insert(spell(
+            LOWER,
+            Effect::Buff(EffectTarget::AllyFollowers, -3, 0),
+        ));
+        db.insert(spell(
+            RAISE,
+            Effect::Buff(EffectTarget::AllyFollowers, 1, 0),
+        ));
+        db
+    }
+
+    fn start(db: &CardDb, hand: &[u32]) -> Game {
+        let mut g = build_game(db, [deck(1, 30), deck(1, 30)], 3);
+        let me = player_mut(&mut g, Seat::First);
+        me.hand = hand
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| make_hand_card(900 + i as u32, c))
+            .collect();
+        me.max_pp = 10;
+        me.pp = 10;
+        me.board = vec![make_unit(
+            600,
+            1,
+            CardKind::Follower,
+            1,
+            5,
+            Keywords::NONE,
+            0,
+        )];
+        g
+    }
+
+    /// 0未満の攻撃力は内部では負のまま保持し、ダメージは0にする [rule:stats.negative-attack]。
+    #[test]
+    fn a_negative_attack_deals_zero_and_keeps_the_raw_value_for_later_buffs() {
+        let db = attack_db();
+        let mut g = start(&db, &[LOWER, RAISE]);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(g.player(Seat::First).board[0].atk, -2, "1 - 3");
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::First).board[0].atk,
+            -1,
+            "-2 + 1 stays negative"
+        );
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .unwrap();
+        assert_eq!(g.player(Seat::Second).life, 20, "negative attack deals 0");
     }
 }

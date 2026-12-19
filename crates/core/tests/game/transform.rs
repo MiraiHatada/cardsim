@@ -1,7 +1,11 @@
-//! 変身 [rule:transform.definition] ほか。
+//! 変身 [rule:transform.state-not-kept] ほか。
 
 use crate::cards::splits_and_transforms::*;
-use cardsim_core::{Action, CardId, Pick, Seat};
+use cardsim_core::effect::{Event, Target};
+use cardsim_core::{
+    Ability, Action, CardId, CardKind, ChoiceFilter, Effect, Keywords, Pick, Seat, Trigger,
+    TurnSide, Watch,
+};
 
 // ----- 手札の変身（条件に適合する・選ぶ・ランダム） -------------------
 
@@ -113,4 +117,118 @@ fn leo_transforms_one_random_spell_and_makes_it_free_until_the_turn_ends() {
         4,
         "the until-end-of-turn change ends"
     );
+}
+
+/// 場で変身しても、カードが場に出た順は変わらない [rule:transform.board-order]。
+/// ターン終了時の能力は変身前の順で働く。
+#[test]
+fn transformed_card_keeps_its_board_order_at_turn_end() {
+    const TRANSFORM_ONE: u32 = 790;
+    const HEAL_TURN_END: u32 = 791;
+    const DAMAGE_TURN_END: u32 = 792;
+    let mut db = splits_and_transforms_db();
+    db.insert(spell(
+        TRANSFORM_ONE,
+        1,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::Transform(Target::Chosen(0), CardId::new(DAMAGE_TURN_END)),
+            )
+            .choose(ChoiceFilter::AllyFollower, 1),
+        ],
+    ));
+    db.insert(follower(
+        HEAL_TURN_END,
+        1,
+        1,
+        1,
+        vec![Ability::new(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
+            Effect::Heal(Target::EnemyLeader, 1.into()),
+        )],
+    ));
+    db.insert(follower(
+        DAMAGE_TURN_END,
+        1,
+        1,
+        1,
+        vec![Ability::new(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
+            Effect::Damage(Target::EnemyLeader, 5.into()),
+        )],
+    ));
+    let mut g = start(&db, &[TRANSFORM_ONE, 1, 2, 3]);
+    player_mut(&mut g, Seat::First).board = vec![
+        make_unit(600, 1, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+        make_unit(
+            601,
+            HEAL_TURN_END,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+        ),
+    ];
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    g.step(&db, Action::Choose(Pick::Ally(0)))
+        .expect("choose the oldest follower");
+    assert_eq!(
+        g.player(Seat::First).board[0].card,
+        CardId::new(DAMAGE_TURN_END)
+    );
+    g.step(&db, Action::EndTurn).expect("end the turn");
+    assert_eq!(
+        g.player(Seat::Second).life,
+        16,
+        "the transformed card works at its old position before the newer heal"
+    );
+}
+
+/// 場で変身したカードは場を離れたと扱わず、ダメージを割りふる順番も変わらない [rule:transform.not-leave]。
+#[test]
+fn transforming_keeps_the_split_damage_order() {
+    const TRANSFORM_FIRST: u32 = 793;
+    const BIG: u32 = 794;
+    let mut db = splits_and_transforms_db();
+    db.insert(spell(
+        TRANSFORM_FIRST,
+        1,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::Transform(Target::Chosen(0), CardId::new(BIG)),
+            )
+            .choose(ChoiceFilter::EnemyFollower, 1),
+        ],
+    ));
+    db.insert(follower(BIG, 1, 1, 10, Vec::new()));
+    let mut g = start(&db, &[TRANSFORM_FIRST, AFTERGLOW, 1, 2]);
+    enemy_unit(&mut g, 500, 2, 1, 5);
+    enemy_unit(&mut g, 501, 2, 1, 1);
+    enemy_unit(&mut g, 502, 2, 1, 1);
+    g.step(&db, Action::Play { hand: 0 })
+        .expect("play transform");
+    g.step(&db, Action::Choose(Pick::Enemy(0)))
+        .expect("choose the oldest enemy follower");
+    assert_eq!(
+        g.player(Seat::Second).board[0].card,
+        CardId::new(BIG),
+        "the oldest follower transformed in place"
+    );
+    g.step(&db, Action::Play { hand: 0 })
+        .expect("play split damage");
+    let lives: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(
+        lives,
+        vec![6, 1, 1],
+        "the transformed follower is still hit first by the split damage"
+    );
+    assert_eq!(g.player(Seat::Second).life, 20);
 }

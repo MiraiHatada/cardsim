@@ -401,6 +401,17 @@ fn marwyn_crest_splits_crest_count_damage_at_turn_end() {
     assert_eq!(opp.life, 19, "the remaining 1 goes to the leader");
 }
 
+/// 自分が持つクレストの数には、その数を参照するクレスト自身も含める [rule:crest.count-includes-self]。
+#[test]
+fn marwyn_crest_counts_itself_in_the_crest_count() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(MARWYN_CREST, None)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.life, 19, "X = 1 with only the triggering crest itself");
+}
+
 /// (card:10364122) のXを求めるとき、【信仰】は数えない《カードQ&A:10364120》。
 #[test]
 fn marwyn_crest_does_not_count_faith() {
@@ -540,7 +551,8 @@ fn rapid_hat_crest_summons_a_rabbit_at_turn_start() {
     );
 }
 
-/// (card:10864112) を持つとき、超進化後の(card:10654110) がフォロワーを攻撃しても3回攻撃できる《カードQ&A:10864110》。
+/// (card:10864112) を持つ状態で超進化後の(card:10654110) がフォロワーを攻撃する。
+/// クレストが働いても攻撃回数の上限は3のまま [rule:combat.attack-limit] 《カードQ&A:10864110》。
 #[test]
 fn verdilia_castel_crest_keeps_armes_at_three_attacks() {
     let db = common::card_db();

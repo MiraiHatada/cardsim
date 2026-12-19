@@ -159,7 +159,7 @@ fn a_mutation_that_cannot_change_a_chosen_card_still_replays() {
     assert!(report.passed(), "{report:?}");
 }
 
-/// 能力を持つ手札のカードが処理待ちの間にデッキへ戻っても、再生したデッキのコストは実際の解決結果と一致する [rule:in-hand.must-be-in-hand]。
+/// 能力を持つ手札のカードが処理待ちの間にデッキへ戻っても、再生したデッキのコストは実際の解決結果と一致する [rule:in-hand.held-at-resolve]。
 #[test]
 fn a_hand_ability_replays_onto_a_card_returned_to_the_deck() {
     let db = db();

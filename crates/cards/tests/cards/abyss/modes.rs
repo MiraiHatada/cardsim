@@ -5,6 +5,7 @@ use crate::common;
 use crate::common::QUICKBLADER;
 use cardsim_core::{Action, CardId, Keywords, Phase, Pick, Seat};
 
+// スペル自身が解決後に墓場へ送られるので、+4に加えて墓場が1増える [rule:graveyard.direct-add]。
 #[test]
 fn departure_exit_applies_the_two_chosen_modes() {
     let db = common::card_db();
@@ -304,7 +305,7 @@ fn sham_nakua_takes_the_same_name_on_super_evolve() {
     assert_eq!(game.player(Seat::First).hand[0].card.raw(), 10021110);
 }
 
-/// 《カードQ&A:10354110》2回使えば選ぶ数は+2。【モード】を2つ以上選んでも信仰値は+1だけ。
+/// 《カードQ&A:10354110》2回使えば選ぶ数は+2。【モード】を2つ以上選んでも信仰値は+1だけ [rule:faith.increase]。
 #[test]
 fn sham_nakua_stacks_and_faith_gains_one_per_mode_play() {
     use cardsim_core::{Action, CardId, Gained, Rewrite, Seat};

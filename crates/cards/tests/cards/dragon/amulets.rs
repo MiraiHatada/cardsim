@@ -3,7 +3,7 @@
 use super::*;
 use crate::common;
 
-// (card:10342210) の【アクト】は1ターンに1回。次の自分のターンにまた働く。
+// (card:10342210) の【アクト】は1ターンに1回。次の自分のターンにまた働く [rule:amulet.act]。
 #[test]
 fn scorn_engage_once_per_turn_paying_pp() {
     let db = card_db();

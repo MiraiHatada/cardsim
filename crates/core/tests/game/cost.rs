@@ -39,6 +39,7 @@ mod deck_changes {
 
     // 2回働けば、半分にしたコストをもう一度半分にする（7 → 4 → 2） [rule:cost.halve-deck]。
     // 1回目と2回目の間に戻したカードは1回だけ半分になる。
+    // デッキのコストを半分にするたびに端数を切り上げる [rule:cost.halve-deck-round-up]。
     #[test]
     fn two_halvings_apply_to_the_cards_in_the_deck_each_time() {
         let db = deck_db();
@@ -99,6 +100,7 @@ mod target_ranges {
 
     // ----- 相手の手札すべて（相手のターン終了まで） ---------------------
 
+    // 相手の手札のコスト上昇は相手のターンの間も続き、相手のターン終了時に戻る [rule:cost.opponent-hand-until-their-end]。
     #[test]
     fn the_enemy_hand_costs_rise_until_the_end_of_the_opponents_turn() {
         let db = target_ranges_db();
@@ -131,6 +133,7 @@ mod target_ranges {
         );
     }
 
+    // デッキに戻したカードの中でも、コスト上昇は相手のターン終了まで続く [rule:cost.opponent-hand-until-their-end]。
     #[test]
     fn the_opponent_turn_cost_change_stays_on_a_card_returned_to_the_deck() {
         // 《カードQ&A:90044310》：手札からデッキに戻したカードのコストは+1のままで、相手のターン終了時に戻る。
@@ -373,5 +376,44 @@ mod chosen {
             g.players[1].board[0].life, 4,
             "5 - 3 = 2 damage, not the printed 5"
         );
+    }
+}
+
+mod enhance {
+    use crate::common::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{Ability, Action, CardDef, CardId, CardKind, Cond, Effect, Seat, Trigger};
+
+    // 【エンハンス】を選んでプレイしたときは、コスト変更に関係なくエンハンスの値を払う [rule:cost.enhance]。
+    #[test]
+    fn enhance_pays_the_enhance_cost_not_the_discounted_cost() {
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(60),
+            name: "enhance test".to_string(),
+            kind: CardKind::Follower,
+            cost: 3,
+            atk: 1,
+            life: 1,
+            enhance: vec![5],
+            abilities: vec![Ability::new(
+                Trigger::Fanfare,
+                Effect::If(
+                    Cond::Enhanced(5),
+                    Box::new(Effect::Damage(Target::EnemyLeader, 2.into())),
+                ),
+            )],
+            ..Default::default()
+        });
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        let me = player_mut(&mut g, Seat::First);
+        me.max_pp = 5;
+        me.pp = 5;
+        let mut card = make_hand_card(900, 60);
+        card.state.cost_mod = -2; // 手札でのコストは1だが、【エンハンス】では5を払う。
+        me.hand = vec![card];
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(g.player(Seat::First).pp, 0, "paid 5, not the discounted 1");
+        assert_eq!(g.player(Seat::Second).life, 18, "enhance worked");
     }
 }

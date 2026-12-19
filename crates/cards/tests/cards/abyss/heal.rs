@@ -5,6 +5,7 @@ use crate::common;
 use crate::common::QUICKBLADER;
 use cardsim_core::{Action, Pick, Seat};
 
+/// (card:90051110) が破壊されるたびに自分のリーダーを1回復する能力は、相手の場の(card:90051110) が破壊されたときに働く [rule:transform.named-token-trigger]。
 #[test]
 fn fatal_taker_heals_when_a_skeleton_is_destroyed() {
     let db = common::card_db();
@@ -30,6 +31,29 @@ fn fatal_taker_heals_when_a_skeleton_is_destroyed() {
 
     // (card:90051110) が破壊されると、自分のリーダーが1回復する。
     assert_eq!(g.player(Seat::First).life, 16);
+}
+
+/// (card:10553110) の【ファンファーレ】で生まれた(card:90051110) が破壊されても回復する [rule:transform.named-token-trigger]。
+#[test]
+fn fatal_taker_heals_when_its_transformed_skeleton_is_destroyed() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[FATAL_TAKER], 9);
+    common::player_mut(&mut g, Seat::First).life = 15;
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 2, 2)];
+    g.step(&db, Action::Play { hand: 0 })
+        .expect("play the taker");
+    assert_eq!(
+        g.player(Seat::Second).board[0].card,
+        CardId::new(SKELETON),
+        "the fanfare transforms the opponent's follower"
+    );
+    g.step(&db, Action::Evolve { unit: 0 }).expect("evolve");
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(
+        g.player(Seat::First).life,
+        16,
+        "the transformed Skeleton triggers the heal"
+    );
 }
 
 /// (card:10162110) は味方の【守護】フォロワーの破壊を見張る。

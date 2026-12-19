@@ -57,6 +57,7 @@ fn an_unknown_record_format_word_is_rejected() {
     assert_eq!(error.line, 2);
 }
 
+// 見出しのキーは文書が示す順に置く [kamo:header]。
 #[test]
 fn a_key_out_of_order_is_rejected() {
     let (text, line) = common::replace(
@@ -161,6 +162,7 @@ fn a_hash_in_a_replay_only_record_is_rejected() {
     assert_eq!(error.line, line);
 }
 
+// 再現できる記録で、`opening` と `end` の `hash` は省いても読める [kamo:rows]。
 #[test]
 fn an_opening_without_a_hash_in_a_reproducible_record_is_read() {
     let (text, _) = common::replace(
@@ -185,6 +187,7 @@ fn an_end_without_a_hash_in_a_reproducible_record_is_read() {
     )));
 }
 
+/// 再現できる記録の `result` は `hash` を省いても読める [kamo:result]。
 #[test]
 fn a_result_without_a_hash_in_a_reproducible_record_is_read() {
     let (text, _) = common::replace(
@@ -485,6 +488,7 @@ fn an_unknown_deck_row_is_rejected() {
     assert_eq!(error.line, line);
 }
 
+// 仮定のシートのデッキは `source:assumed` だけ [kamo:guess]。
 #[test]
 fn an_observed_deck_in_a_guess_is_rejected() {
     let (text, line) = common::replace(common::GUESS, "source:assumed", "source:observed");
@@ -812,6 +816,7 @@ fn an_event_row_in_a_reproducible_record_stops_the_writer() {
     let _ = write_record(&record);
 }
 
+// `dealt` は `opening` の下だけに置ける [kamo:events]。
 #[test]
 fn a_dealt_event_under_a_turn_row_is_rejected() {
     let (text, line) = common::insert_before(
@@ -848,6 +853,7 @@ fn a_dealt_event_under_a_mulligan_row_is_rejected() {
     assert_eq!(error.line, line);
 }
 
+// `dealt` は `result` の下に置けない [kamo:events]。
 #[test]
 fn a_dealt_event_under_the_result_is_rejected() {
     let (text, line) = common::replace(

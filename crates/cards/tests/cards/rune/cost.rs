@@ -206,6 +206,52 @@ fn truth_uniter_copies_depend_on_the_cost_and_carry_super_evolution() {
     );
 }
 
+/// コピーはこのターンに攻撃したかを写さないので、攻撃後に超進化して出たコピーも同じターンに攻撃できる [rule:copy.no-attack-state]。
+#[test]
+fn truth_uniter_super_evolve_copy_can_attack_after_the_original_attacked() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolve(vec![TRUTH_UNITER], 4, 10));
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state
+        .cost_mod = 1;
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, common::QUICKBLADER, 0, 10, Keywords::NONE, 0)];
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(
+        g.player(Seat::First).board.len(),
+        3,
+        "two copies from the fanfare"
+    );
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    );
+    assert!(
+        g.player(Seat::First).board[0].out_of_attacks(),
+        "the original attacked"
+    );
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 4);
+    let copy = &me.board[3];
+    assert_eq!(copy.evolution, Evolution::SuperEvolved);
+    assert_eq!(copy.attacks, 0, "the attack state is not copied");
+    assert!(
+        g.legal_actions(&db).iter().any(|action| matches!(
+            action,
+            Action::Attack {
+                attacker: 3,
+                target: cardsim_core::Target::Follower(0),
+            }
+        )),
+        "the copy can attack this turn"
+    );
+}
+
 /// 《文面:10333310》
 /// 手札のフォロワーのコストが上がり、相手のフォロワーが1枚壊れる。
 #[test]

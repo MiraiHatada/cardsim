@@ -7,11 +7,13 @@ use cardsim_core::{Action, CardId, Pick, Seat};
 
 /// 《文面:10152210》
 /// 墓場が2増え、アクトで自身が破壊されて(card:90051130) が2枚出る。
+/// 文面にコストの無い【アクト】はPPを払わずに使える [rule:amulet.act-free]。
 #[test]
 fn graveyard_amulet_fanfare_and_engage() {
     let db = common::card_db();
     let mut g = setup(&db, &[10152210], 3);
     g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).pp, 0, "the cost 3 used all PP");
     assert_eq!(g.player(Seat::First).cemetery, 2, "the cemetery gains 2");
     g.step(&db, Action::Engage { unit: 0 }).unwrap();
     let me = g.player(Seat::First);
@@ -20,6 +22,7 @@ fn graveyard_amulet_fanfare_and_engage() {
         "the amulet is destroyed and two tokens are summoned"
     );
     assert_eq!(me.board.len(), 2);
+    assert_eq!(me.pp, 0, "a free act pays no PP");
 }
 
 /// 《文面:10352210》

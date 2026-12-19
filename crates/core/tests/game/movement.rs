@@ -85,7 +85,7 @@ mod deck_changes {
         assert!(u.keywords.contains(Keywords::WARD), "granted keyword kept");
     }
 
-    // 「元のコスト4以下」の消滅は、コストを半分にしたデッキでも印刷されたコストで判定する [rule:cond.original-cost]。
+    // 「元のコスト4以下」の消滅は、コストを半分にしたデッキでも印刷されたコストで判定する [rule:cond.original-cost] [rule:cond.original-cost-deck]。
     #[test]
     fn banishing_by_original_cost_ignores_a_halved_deck_cost() {
         let db = deck_db();
@@ -107,7 +107,7 @@ mod deck_changes {
         );
     }
 
-    // 「元のコスト5以上」のドローも、コストを半分にしたデッキでは印刷されたコストで選ぶ [rule:cond.original-cost]。
+    // 「元のコスト5以上」のドローも、コストを半分にしたデッキでは印刷されたコストで選ぶ [rule:cond.original-cost] [rule:cond.original-cost-deck]。
     #[test]
     fn drawing_by_original_cost_ignores_a_halved_deck_cost() {
         let db = deck_db();
@@ -130,6 +130,7 @@ mod deck_changes {
     }
 
     // 山札の Vec の並びを逆にしても、消滅させる順・残る山札・盤面のハッシュは同じ。
+    // デッキの並びは結果を変えない [rule:deck.hidden-order]。
     #[test]
     fn banishing_does_not_depend_on_the_deck_vector_order() {
         let db = deck_db();
@@ -161,6 +162,7 @@ mod deck_changes {
         assert_eq!(a.state_hash(), b.state_hash());
     }
 
+    // デッキの並びは結果を変えない [rule:deck.hidden-order]。
     #[test]
     fn replacing_does_not_depend_on_the_deck_vector_order() {
         let db = deck_db();
@@ -219,6 +221,7 @@ mod zone_moves {
 
     // ----- 手札に戻す ------------------------------------------------------------
 
+    // 手札に戻したカードはダメージや効果を引き継がない [rule:bounce.reset]。
     #[test]
     fn returned_unit_comes_back_fresh() {
         let db = mech_db();
@@ -294,6 +297,7 @@ mod zone_moves {
         );
     }
 
+    // 場が5枚で埋まっていれば、引いたカードは場に出ず手札に残る [rule:zones.board-overflow-kept]。
     #[test]
     fn put_on_board_leaves_the_drawn_card_in_hand_when_the_board_is_full() {
         let db = mech_db();
@@ -323,6 +327,7 @@ mod zone_moves {
         assert_eq!(g.player(Seat::Second).life, 20);
     }
 
+    // 手札から場に出すのはプレイではなく、ファンファーレも働かずコンボも増えない [rule:enter.fanfare-play-only]。
     #[test]
     fn put_from_hand_is_not_a_play() {
         let db = mech_db();
@@ -337,6 +342,7 @@ mod zone_moves {
         assert_eq!(me.followers_entered, 1, "it did enter the board");
     }
 
+    // 場が5枚で埋まっていれば、手札から出そうとしたカードは手札に残る [rule:zones.board-overflow-kept]。
     #[test]
     fn put_from_hand_onto_a_full_board_leaves_the_card_in_hand() {
         let db = mech_db();
@@ -390,6 +396,7 @@ mod zone_moves {
         assert!(me.banished.is_empty());
     }
 
+    // 場が5枚で埋まったら、それ以上のカードはデッキに残る [rule:zones.board-overflow-kept]。
     #[test]
     fn summon_from_deck_onto_a_full_board_leaves_the_rest_in_the_deck() {
         let db = stat_up_and_copy_db();
@@ -470,7 +477,7 @@ mod deck_cards {
 mod discards {
     use crate::cards::zone_moves::*;
 
-    use cardsim_core::Seat;
+    use cardsim_core::{Action, Phase, Seat, ViewEvent};
 
     fn hand_cards(g: &cardsim_core::Game) -> Vec<u32> {
         g.player(Seat::First)
@@ -480,7 +487,34 @@ mod discards {
             .collect()
     }
 
-    // 手札の証拠アミュレットをすべて捨てる。枚数はXに数える。
+    // ランダムに捨てるスペルは選択をしないので、捨てる手札が無くてもプレイできる [rule:discard.random-spell]。
+    #[test]
+    fn a_random_discard_spell_is_playable_with_an_empty_hand() {
+        let db = discard_db();
+        let mut g = setup(&db, &[DISCARD_RANDOM_ANY]);
+        assert!(
+            g.legal_actions(&db).contains(&Action::Play { hand: 0 }),
+            "no choice is required before playing"
+        );
+        let moments = g
+            .step_recording(&db, Action::Play { hand: 0 })
+            .expect("the spell is playable with nothing else in hand");
+        assert_eq!(g.phase, Phase::Main(Seat::First));
+        assert_eq!(g.player(Seat::First).cemetery, 1, "only the spell");
+        assert_eq!(
+            g.player(Seat::Second).life,
+            20,
+            "nothing was discarded, so the follow-up did not work"
+        );
+        assert!(
+            !moments
+                .iter()
+                .any(|m| matches!(m.event, ViewEvent::Discarded { .. })),
+            "no card was discarded"
+        );
+    }
+
+    // 手札の証拠アミュレットをすべて捨てる。枚数はXに数える [rule:discard.graveyard]。
     #[test]
     fn discarding_all_clues_leaves_the_other_cards_and_counts_them() {
         let db = discard_db();
@@ -500,7 +534,7 @@ mod discards {
         assert_eq!(me.cemetery, 3, "the spell and the two clues");
     }
 
-    // 証拠アミュレットが無ければ、捨てず、続きの1ダメージも働かない。
+    // 証拠アミュレットが無ければ、捨てず、続きの1ダメージも働かない [rule:discard.random-clue-then]。
     #[test]
     fn discarding_a_random_clue_does_nothing_without_one() {
         let db = discard_db();
@@ -517,7 +551,7 @@ mod discards {
         assert_eq!(g.phase, cardsim_core::Phase::Main(Seat::First));
     }
 
-    // 証拠アミュレットが2種類あれば、その中の1枚だけを捨て、続きの1ダメージが働く。
+    // 証拠アミュレットが2種類あれば、その中の1枚だけを捨て、続きの1ダメージが働く [rule:discard.random-clue-then] [rule:discard.graveyard]。
     // 複数の乱数の結果で、どちらの種類も捨てられうる。
     #[test]
     fn discarding_a_random_clue_works_the_follow_up_for_either_candidate() {
@@ -607,5 +641,76 @@ mod discards {
                 );
             }
         }
+    }
+
+    // 選択順にかかわらず、手札の左から順に捨てる。捨てられたカードの能力も同じ順に働く [rule:discard.left-order]。
+    #[test]
+    fn discarded_cards_work_in_hand_order_not_selection_order() {
+        use cardsim_core::effect::{Event, Target};
+        use cardsim_core::{
+            Ability, CardDef, CardId, CardKind, ChoiceFilter, Effect, Trigger, Watch, Zone,
+        };
+
+        const DISCARD_TWO: u32 = 340;
+        const LEFT_DAMAGE: u32 = 341;
+        const RIGHT_HEAL: u32 = 342;
+        let mut db = discard_db();
+        db.insert(CardDef {
+            id: CardId::new(DISCARD_TWO),
+            name: "discard two chosen cards".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::Discard(0))
+                    .choose(ChoiceFilter::AllyHandCard, 2),
+            ],
+            ..Default::default()
+        });
+        let discarded = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("discarded order test {id}"),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Discarded).at(Zone::HAND),
+                effect,
+            )],
+            ..Default::default()
+        };
+        db.insert(discarded(
+            LEFT_DAMAGE,
+            Effect::Damage(Target::EnemyLeader, 5.into()),
+        ));
+        db.insert(discarded(
+            RIGHT_HEAL,
+            Effect::Heal(Target::EnemyLeader, 1.into()),
+        ));
+        let mut g = setup(&db, &[DISCARD_TWO, LEFT_DAMAGE, RIGHT_HEAL]);
+        play(&mut g, &db, 0);
+        g.step(&db, Action::Choose(cardsim_core::Pick::Hand(1)))
+            .expect("choose the right card first");
+        let moments = g
+            .step_recording(&db, Action::Choose(cardsim_core::Pick::Hand(0)))
+            .expect("choose the left card second");
+        let order: Vec<u32> = moments
+            .iter()
+            .filter_map(|m| match m.event {
+                ViewEvent::Discarded {
+                    seat: Seat::First,
+                    card,
+                } => Some(card.truth.raw()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            vec![LEFT_DAMAGE, RIGHT_HEAL],
+            "cards are discarded and trigger in hand order, not in the order they were chosen"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            16,
+            "left damage 5 then right heal 1: 20 - 5 + 1"
+        );
     }
 }

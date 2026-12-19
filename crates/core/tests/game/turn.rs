@@ -96,7 +96,8 @@ mod rulings {
         );
     }
 
-    /// ターン終了時は、クレスト（付与された順）の後に場のカードが働く。クレストのドローを場のカードの能力が数える [rule:turn-end.order]。
+    /// ターン終了時は、クレスト（付与された順）の後に場のカードが働く [rule:turn-end.crests-first]。
+    /// クレストのドローを場のカードの能力が数える [rule:turn-end.order]。
     #[test]
     fn the_turn_end_runs_crests_before_the_board_cards() {
         let db = faq_db();
@@ -108,7 +109,7 @@ mod rulings {
         assert_eq!(g.player(Seat::Second).life, 19);
     }
 
-    /// 相手の「相手のターン終了時」の段にもクレストがあり、場のカードより先に働く [rule:turn-end.enemy-crests]。
+    /// 相手の「相手のターン終了時」の段にもクレストがあり、場のカードより先に働く [rule:turn-end.enemy-crests] [rule:turn-end.crests-first]。
     #[test]
     fn the_opponents_turn_end_runs_their_crests_before_their_board_cards() {
         let db = faq_db();
@@ -121,7 +122,7 @@ mod rulings {
         assert_eq!(g.player(Seat::First).life, 19);
     }
 
-    /// クレストは付与された順に働く [rule:crest.turn-order]。先のクレストのダメージを、後のクレストの回復が打ち消す。
+    /// クレストは付与された順に働く [rule:crest.turn-order] [rule:turn-end.crests-first]。先のクレストのダメージを、後のクレストの回復が打ち消す。
     #[test]
     fn turn_end_crests_work_in_grant_order() {
         let mut db = faq_db();
@@ -197,7 +198,30 @@ mod rulings {
 mod artifacts_and_puppets {
     use crate::cards::artifacts_and_puppets::*;
 
-    use cardsim_core::{Action, Seat};
+    use cardsim_core::{Action, Seat, ViewEvent};
+
+    // 相手のターン終了時に自身を破壊するフォロワーが複数いると、場の左から順に破壊される [rule:turn-end.self-destroy-order]。
+    #[test]
+    fn puppets_are_destroyed_from_left_to_right_at_the_opponents_turn_end() {
+        let db = portal_db();
+        let mut g = setup(&db, &[]);
+        player_mut(&mut g, Seat::First).board =
+            vec![unit(600, PUPPET, 1, 1), unit(601, PUPPET, 1, 1)];
+        g.step(&db, Action::EndTurn).unwrap();
+        let moments = g.step_recording(&db, Action::EndTurn).unwrap();
+        let destroyed: Vec<_> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::Destroyed { unit, .. } => Some(unit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            destroyed,
+            vec![crate::common::test_id(600), crate::common::test_id(601)],
+            "destroyed from left to right"
+        );
+    }
 
     #[test]
     fn puppet_breaks_at_the_end_of_the_opponents_turn_only() {

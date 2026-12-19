@@ -33,7 +33,11 @@ mod ordering {
 mod effect_steps {
     use crate::cards::effect_steps::*;
 
-    use cardsim_core::{Action, CardId, CardKind, Keywords, Seat};
+    use cardsim_core::effect::Target;
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, ChoiceFilter, Effect, Keywords, Pick, Seat,
+        Trigger,
+    };
 
     // ----- クレストのカウントをまとめて減らす ---------------------------
 
@@ -60,6 +64,34 @@ mod effect_steps {
         g.step(&db, Action::Engage { unit: 0 }).expect("engage");
         let me = g.player(Seat::First);
         assert_eq!(me.board[0].countdown, Some(2), "4 minus 2 crests");
+    }
+
+    // 能力を失ったアミュレットは【アクト】できない [rule:silence.amulet-no-act]。
+    #[test]
+    fn a_silenced_amulet_cannot_engage() {
+        let mut db = effect_steps_db();
+        db.insert(CardDef {
+            id: CardId::new(750),
+            name: "silence one".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::LoseAbilities(Target::Chosen(0)))
+                    .choose(ChoiceFilter::BoardCard, 1),
+            ],
+            ..Default::default()
+        });
+        let mut g = start(&db, &[750, 1, 2, 3]);
+        let mut temple = make_unit(50, TEMPLE, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+        temple.countdown = Some(4);
+        player_mut(&mut g, Seat::First).board.push(temple);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+        assert!(g.player(Seat::First).board[0].lost_all_abilities(&db));
+        assert!(
+            !g.legal_actions(&db).contains(&Action::Engage { unit: 0 }),
+            "a silenced amulet has no engage"
+        );
     }
 
     #[test]

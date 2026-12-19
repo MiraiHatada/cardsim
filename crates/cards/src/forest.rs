@@ -1064,7 +1064,7 @@ pub(crate) fn register(r: &mut impl Registry) {
     .countdown(3);
 
     // 《文面:10811110》
-    // 解決時に数える。Xが0以下なら何も破壊しない。自分の場の枚数にはこのカード自身も含む [rule:cond.marlon-x]。
+    // 解決時に数える。Xが0以下なら何も破壊しない。自分の場の枚数にはこのカード自身も含む [rule:cond.board-difference-at-resolve]。
     r.script(
         10811110,
         &[],

@@ -5,6 +5,8 @@ use crate::common;
 use crate::common::card_db;
 use cardsim_core::{Gained, Rewrite, SeatSet, ViewEvent};
 
+// 信仰値はどれも0から始まる [rule:faith.start-zero]。
+// 【エンハンス】でプレイするたびに信仰値が+1される [rule:faith.increase]。
 #[test]
 fn idometa_faith_starts_at_zero_and_rises_on_enhanced_plays() {
     let db = card_db();
@@ -74,7 +76,7 @@ fn idometa_faith_buffs_before_the_march_crest_summons() {
 }
 
 // 【エンハンス】のプレイの+1は信仰の段の先頭の1項目。
-// プレイしたカードの能力の後、信仰が得た能力とクレストの能力の前に出る [rule:faith.enhanced-after-played] [rule:faith.enhanced-play-before-crest] [rule:faith.step-order]。
+// プレイしたカードの能力の後、信仰が得た能力とクレストの能力の前に出る [rule:faith.enhanced-after-played] [rule:faith.enhanced-play-before-crest] [rule:faith.step-order] [rule:faith.same-trigger]。
 // 《文面:10523310》
 #[test]
 fn an_enhanced_play_raises_the_faith_after_the_card_and_before_the_faith_and_crest() {

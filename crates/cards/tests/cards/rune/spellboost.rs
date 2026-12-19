@@ -6,7 +6,7 @@ use cardsim_core::CardKind;
 use cardsim_core::Target;
 
 // 《文面:10032120》
-// スペルをプレイすると手札が1回ブーストされる [rule:spellboost.definition]。
+// スペルをプレイすると手札が1回ブーストされる [rule:spellboost.each-spell]。
 #[test]
 fn playing_a_spell_boosts_every_hand_card() {
     let db = common::card_db();
@@ -40,7 +40,7 @@ fn a_card_drawn_by_the_spell_is_not_boosted() {
     assert_eq!(g.player(Seat::Second).board[0].life, 1, "X is 2");
 }
 
-// (card:10032120) はブーストごとにコスト-1 [rule:spellboost.definition]。
+// (card:10032120) はブーストごとにコスト-1 [rule:spellboost.each-spell]。
 // 内部ではマイナスも持ち、表示と支払いは0で止まる [rule:cost.negative]。
 // 4回で10 - 4 = 6。
 #[test]
@@ -64,7 +64,7 @@ fn blaze_destroyer_costs_less_with_each_boost() {
 fn a_card_returned_to_the_deck_is_still_boosted() {
     let db = common::card_db();
     let g = return_blaze_to_deck(&db);
-    // 空のデッキに2枚戻して2枚引くので、(card:10032120) は必ず手札に戻る。
+    // 空のデッキに2枚戻して2枚引くので、(card:10032120) は必ず手札に戻る [rule:hand-to-deck.redraw-same]。
     let blaze = hand_card(&g, BLAZE);
     assert_eq!(
         blaze.state.spellboosts, 5,
@@ -280,7 +280,7 @@ fn the_card_chosen_by_the_opponent_with_miracle_of_the_rainbow_is_not_known() {
     );
 }
 // 《文面:10431120》
-// ターン終了時に攻撃力の回数だけブーストする。
+// ターン終了時に攻撃力の回数だけブーストする [rule:spellboost.x-attack-at-resolve]。
 #[test]
 fn homeroom_teacher_boosts_by_its_attack_at_turn_end() {
     let db = common::card_db();
@@ -291,6 +291,34 @@ fn homeroom_teacher_boosts_by_its_attack_at_turn_end() {
     let blaze = hand_card(&g, BLAZE);
     assert_eq!(blaze.state.spellboosts, 2, "X = the attack (2)");
     assert_eq!(blaze.cost(db.get(blaze.card)), 8);
+}
+
+// Xは働く時点の攻撃力を読む [rule:spellboost.x-attack-at-resolve]。
+// 古い(card:10222110) が先に+1/+1するので、攻撃力3で3回ブーストする。
+#[test]
+fn homeroom_teacher_reads_the_attack_raised_earlier_at_turn_end() {
+    const GERT: u32 = 10222110;
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![BLAZE], 10));
+    let mut evolved = unit(7102, QUICKBLADER, 1, 3, Keywords::NONE, 1);
+    evolved.evolution = cardsim_core::Evolution::SuperEvolved;
+    g.players[Seat::First.index()].board = vec![
+        unit(7101, GERT, 3, 3, Keywords::NONE, 1),
+        evolved,
+        unit(7100, HOMEROOM, 2, 1, Keywords::NONE, 1),
+    ];
+
+    step(&mut g, &db, Action::EndTurn);
+    let me = g.player(Seat::First);
+    assert_eq!(
+        me.board[2].atk, 3,
+        "raised by one before its own ability works"
+    );
+    let blaze = hand_card(&g, BLAZE);
+    assert_eq!(
+        blaze.state.spellboosts, 3,
+        "X = the attack at resolution (3)"
+    );
 }
 
 // (card:10833310)・(card:10834110) のXはブーストした回数（0から）で決まる。

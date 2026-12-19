@@ -56,7 +56,7 @@ impl Game {
     /// 手札・デッキのカードへの同じ変化は [`Game::mutate_reserve`] を通す（記録の当て先をまとめて1つの `Mutate` にするため）。
     ///
     /// 控えの札が変化を受けるのはフォロワーのときだけ。
-    /// 攻撃力はフォロワーだけ、体力はフォロワーとリーダーだけが持つ値なので [rule:stats.what-has-stats]、手札やデッキのスペル・アミュレットを名指す変化は何もしない。
+    /// 攻撃力はフォロワーだけ、体力はフォロワーとリーダーだけが持つ値なので [rule:stats.holders]、手札やデッキのスペル・アミュレットを名指す変化は何もしない。
     /// 【アクセラレート】・【結晶】を持つカードは手札ではフォロワー（ほかの形は別の記録）なので、変化を受ける。
     pub(super) fn buff(&mut self, db: &CardDb, id: InstanceId, atk: i32, life: i32) {
         if let Some((seat, i)) = self.find_unit(id) {
@@ -77,7 +77,7 @@ impl Game {
     }
 
     /// 「それは攻撃力/体力がnになる」（(card:10113110)、(card:10364110)）。
-    /// 値をその値にする。+/-の変化ではないので「+された」「-された」のトリガーは働かない [rule:stat-up.set-not-plus]。
+    /// 値をその値にする。+/-の変化ではないので「+された」「-された」のトリガーは働かない [rule:stat-up.plus]。
     /// 体力は今の体力と最大値の両方をnにする [rule:stats.set-life]。
     /// 書き込むのは場のユニットだけ。手札・デッキのカードには書き込まない（スペル・アミュレットはそもそも攻撃力・体力を持たない）。
     pub(super) fn set_stats(&mut self, id: InstanceId, atk: Option<i32>, life: Option<i32>) {

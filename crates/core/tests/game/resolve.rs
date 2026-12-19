@@ -77,7 +77,7 @@ mod ordering {
 mod primitives {
     use crate::cards::primitives::*;
     use cardsim_core::effect::Target;
-    use cardsim_core::{CardKind, Effect, Keywords, Seat};
+    use cardsim_core::{Action, CardKind, ChoiceFilter, Effect, Keywords, Pick, Seat};
 
     #[test]
     fn board_wide_damage_and_negative_buffs_kill_immediately() {
@@ -115,6 +115,29 @@ mod primitives {
             vec![1],
             "3-life dies to 2 + (-2), 5-life is left with 1"
         );
+    }
+
+    /// -X/-Yで体力が0になったフォロワーは、ダメージと同じくその時点ですぐ破壊される [rule:resolve.die-at-once-debuff]。
+    /// 同じ能力の後の段で体力を戻しても、破壊されたカードは戻らない。
+    #[test]
+    fn a_debuff_that_reaches_zero_life_destroys_at_that_step() {
+        let db = spell_db(
+            Effect::Seq(vec![
+                Effect::Buff(Target::Chosen(0), 0, -2),
+                Effect::Buff(Target::Chosen(0), 0, 2),
+            ]),
+            Some(ChoiceFilter::EnemyFollower),
+        );
+        let mut g = setup(&db, 0);
+        enemy(&mut g, &[(500, 2, 2, Keywords::NONE)]);
+        cast(&mut g, &db);
+        g.step(&db, Action::Choose(Pick::Enemy(0)))
+            .expect("choose the enemy follower");
+        assert!(
+            g.player(Seat::Second).board.is_empty(),
+            "the follower killed by the debuff is not buffed back"
+        );
+        assert_eq!(g.player(Seat::Second).cemetery, 1);
     }
 }
 
@@ -162,6 +185,7 @@ mod hand_groups {
         EvolutionMethod, Keywords, Pick, Seat, Trigger, Watch, Zone,
     };
 
+    /// 手札で働く同じ契機の能力はまとめて並べる [rule:resolve.hand-trigger-group]。
     /// グループの中の能力が積んだ項目は、グループの残りの能力の後に解決する。
     /// 手札の1枚目が場のフォロワーを破壊し、その【ラストワード】が2枚目の能力が場に出したフォロワーを強化する（先に解決していれば強化されない）。
     #[test]

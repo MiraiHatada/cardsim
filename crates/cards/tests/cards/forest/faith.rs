@@ -57,7 +57,7 @@ fn sasanido_pays_ten_faith() {
     );
 }
 
-// 信仰が得た能力はリーダーエリアから働く [rule:faith.granted-stack]。
+// 信仰が得た能力はリーダーエリアから働く [rule:faith.granted-stack] [rule:faith.granted-only-from-faith]。
 #[test]
 fn sasanido_faith_damages_the_enemy_leader_when_a_follower_evolves() {
     let db = card_db();
@@ -82,7 +82,7 @@ fn sasanido_faith_damages_the_enemy_leader_when_a_follower_evolves() {
 // 《文面:10612310》
 // 《文面:10614120》
 // 《文面:10613110》
-// 進化の+1は信仰の段の1項目：手札の能力の後、信仰が得た能力の前、場のカードの前に出る [rule:faith.evolve-step] [rule:faith.step-order]。
+// 進化で信仰値が1増えるのは、手札の能力の後、信仰が得た能力や場のカードの能力の前 [rule:faith.evolve-step] [rule:faith.step-order] [rule:faith.increase]。
 // 信仰値の変化は両方の席に見える。
 #[test]
 fn an_evolve_raises_the_faith_between_the_hand_and_the_faith_ability() {
@@ -135,7 +135,7 @@ fn an_evolve_raises_the_faith_between_the_hand_and_the_faith_ability() {
     assert_eq!(g.player(Seat::First).leader_area.faiths[0].value, 1);
 }
 
-// 信仰が得る能力を(card:10614120) 自身も持つが、場のカードとしては働かない（`AbilityHome::Faith`）。
+// (card:10614120) の `AbilityHome::Faith` の能力は、場からは働かない [rule:faith.granted-only-from-faith]。
 #[test]
 fn sasanido_on_the_board_does_not_work_the_faith_ability() {
     let db = card_db();

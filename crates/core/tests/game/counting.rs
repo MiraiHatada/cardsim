@@ -64,6 +64,7 @@ mod combo {
         assert_eq!((buffed.atk, buffed.life), (2, 2));
     }
 
+    // ターン終了時のコンボはそのターンにプレイしたカードの最終合計で判定する [rule:combo.turn-end]。
     #[test]
     fn turn_end_combo_uses_the_final_count() {
         let db = combo_db();
@@ -127,7 +128,8 @@ mod artifacts_and_puppets {
 
     use cardsim_core::{Action, CardId, Seat};
 
-    // このバトルで場に出たアーティファクトフォロワーの種類は名前で数え、場の上限で出られなかったものは数えない [rule:count.artifact-kinds]。
+    // このバトルで場に出たアーティファクトフォロワーの種類は名前で数える [rule:count.artifact-kinds]。
+    // 効果で直接出たトークンも数えるが、場の上限で出られなかったものは数えない [rule:count.artifact-kinds-tokens]。
     #[test]
     fn this_enters_fires_for_summons_and_counts_artifact_kinds_by_name() {
         let db = portal_db();
@@ -148,6 +150,7 @@ mod artifacts_and_puppets {
         assert!(g.player(Seat::First).artifacts_entered.is_empty());
     }
 
+    // 破壊されたフォロワーとアミュレットは別々に記録し、破壊されたカードを種類ごとに数える [rule:count.destroyed-two-kinds]。
     #[test]
     fn destroyed_followers_are_recorded_and_copied_by_kind() {
         let db = portal_db();
@@ -183,6 +186,7 @@ mod deck_cards {
 
     // ----- 元のコストが最大のアミュレット ------------------------------
 
+    // 破壊されたアミュレットは、破壊されたフォロワーとは別に記録される [rule:count.destroyed-two-kinds]。
     #[test]
     fn mieve_calls_back_only_the_most_expensive_destroyed_amulet() {
         // (card:10162130)：このバトルで破壊された自分のアミュレットのうち、元のコストが最大のものからランダムに1枚、その同名のカードを1枚自分の場に出す。

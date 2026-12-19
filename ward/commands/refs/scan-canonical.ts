@@ -58,9 +58,12 @@ export async function scanCanonical(
           defined.set(key, at);
         }
         skip = 1;
+      } else if (trimStartWhitespace(line).startsWith(`- ${UNVERIFIABLE_STATE}`)) {
+        // 名前の無い行は理由の表と結べない。
+        results.failures.push(`a ${UNVERIFIABLE_STATE} line without an item name: ${at}`);
       }
       for (const [kind, name] of patterns.anchorRefs(line).slice(skip)) {
-        results.refs.push([at, `${kind}:${name}`]);
+        results.refs.push([at, `${kind}:${name}`, false]);
       }
       for (const kind of patterns.lineReferenceKinds(line)) {
         results.failures.push(`internal reference (${kind}) in a canonical document: ${at}`);

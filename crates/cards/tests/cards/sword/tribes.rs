@@ -6,7 +6,7 @@ use crate::common::card_db;
 
 // 《文面:10122120》
 //
-// (card:10122120)：自身の【ファンファーレ】で出た兵士フォロワーは【守護】を持ち、兵士でないフォロワーは【守護】を持たない。
+// (card:10122120)：自身の【ファンファーレ】で出た兵士フォロワーは【守護】を持ち、兵士でないフォロワーは【守護】を持たない [rule:play.tribe-enters]。
 #[test]
 fn luminous_mage_wards_soldiers_from_its_own_fanfare() {
     let db = card_db();
@@ -32,7 +32,7 @@ fn luminous_mage_wards_soldiers_from_its_own_fanfare() {
     assert!(!quick.keywords.contains(Keywords::WARD));
 }
 
-// (card:10122130)：後から出た兵士フォロワーが【突進】を持つ。
+// (card:10122130)：後から出た兵士フォロワーが【突進】を持つ [rule:play.tribe-enters]。
 #[test]
 fn luminous_lancer_gives_rush_to_soldiers() {
     let db = card_db();
@@ -54,7 +54,7 @@ fn luminous_lancer_gives_rush_to_soldiers() {
     assert_eq!(soldier.atk, 2, "no buff from the lancer");
 }
 
-// (card:10123140)：他のフォロワーが場に出るたびに、出たフォロワーに+1/+0と【突進】【守護】を与える。
+// (card:10123140)：他のフォロワーが場に出るたびに、出たフォロワーに+1/+0と【突進】【守護】を与える [rule:play.tribe-enters]。
 #[test]
 fn amelia_buffs_every_other_follower() {
     let db = card_db();
@@ -74,7 +74,7 @@ fn amelia_buffs_every_other_follower() {
     }
 }
 
-// (card:10824120)：自分の兵士フォロワーが場に出るたびに、出た兵士に+2/+0と【突進】を与え、自身は+1/+0する。
+// (card:10824120)：自分の兵士フォロワーが場に出るたびに、出た兵士に+2/+0と【突進】を与え、自身は+1/+0する [rule:play.tribe-enters]。
 #[test]
 fn mars_grows_with_each_soldier() {
     let db = card_db();

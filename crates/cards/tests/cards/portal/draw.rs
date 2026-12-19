@@ -74,7 +74,7 @@ fn wilderness_draws_nothing_with_nothing_to_choose() {
 
 /// 《文面:10574120》
 ///
-/// 「2種類」は名前が違う2枚を指す。
+/// 「2種類」は名前が違う2枚を指す [rule:deck-to-board.two-kinds]。
 #[test]
 fn imari_super_evolve_draws_two_kinds_of_one_cost_spells() {
     let db = card_db();

@@ -3,9 +3,12 @@
 mod basic_rules {
     use crate::common::*;
     use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::effect::{Event, EvolveKind, FaithDef, FaithGain};
+    use cardsim_core::state::Faith;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Evolution, Game, Keywords,
-        Seat, Target, Trigger, Until,
+        Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Crest, Effect, Evolution,
+        EvolutionKind, EvolutionMethod, Gained, Game, Keywords, Seat, Target, Tribes, Trigger,
+        Until, ViewEvent, Watch, Zone,
     };
 
     /// 0コストのスペル。自分のフォロワーすべては能力すべてを失う。
@@ -57,7 +60,8 @@ mod basic_rules {
     }
 
     // 進化できる時：先攻は自分の5ターン目から、後攻は4ターン目から。
-    // 進化は+2/+2を与え（場に出たターンでも進化した後はフォロワーを攻撃できる。【突進】のキーワードは持たない）、1ターンに1回だけ。EPが減る。
+    // 進化すると+2/+2され、場に出たターンにもフォロワーを攻撃できる。【突進】は得ない [rule:evolve.bonus]。
+    // 進化にはEPを使い、1ターンに1回だけ行える [rule:evolve.once-per-turn]。
     #[test]
     fn evolve_timing_and_effects() {
         let db = db();
@@ -253,6 +257,7 @@ mod basic_rules {
 
         // 超進化で+3/+3され、出たばかりのターンのうちに相手のフォロワーへ攻撃できる（【突進】のキーワードは持たない）ことを確かめる。
         // フォロワーとの戦闘でダメージを受けず、ぶっとびが働き、SEPが1減り、同じターンに再度超進化できないことも確かめる。
+        // [rule:evolve.super-sep-cost] [rule:evolve.super-rules-kept] [rule:evolve.once-per-turn] [rule:evolve.super-bonus] [rule:evolve.super-knockout]。
         {
             let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
             let turn = game.turn;
@@ -340,6 +345,186 @@ mod basic_rules {
         }
     }
 
+    // 進化済み・超進化済みのフォロワーは、もう一度進化・超進化できない [rule:evolve.no-re-evolve]。
+    #[test]
+    fn an_evolved_follower_cannot_evolve_again() {
+        let db = db();
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        let p = player_mut(&mut game, Seat::First);
+        p.turns_taken = 7;
+        p.ep = 2;
+        p.sep = 2;
+        p.evolved_this_turn = false;
+        let mut evolved = make_unit(600, 2, CardKind::Follower, 2, 2, Keywords::NONE, 0);
+        evolved.evolution = Evolution::Evolved;
+        let mut super_evolved = make_unit(601, 2, CardKind::Follower, 2, 2, Keywords::NONE, 0);
+        super_evolved.evolution = Evolution::SuperEvolved;
+        p.board = vec![evolved, super_evolved];
+        let legal = game.legal_actions(&db);
+        assert!(!legal.contains(&Action::Evolve { unit: 0 }));
+        assert!(!legal.contains(&Action::SuperEvolve { unit: 0 }));
+        assert!(!legal.contains(&Action::Evolve { unit: 1 }));
+        assert!(!legal.contains(&Action::SuperEvolve { unit: 1 }));
+    }
+
+    // 能力を失ったフォロワーは、EP・SEPで進化しても【進化時】【超進化時】が働かない [rule:silence.no-evolve-triggers]。
+    #[test]
+    fn a_silenced_follower_does_not_work_evolve_or_super_evolve_triggers() {
+        const SILENCED_EVOLVE: u32 = 125;
+        let mut db = rules_db();
+        db.insert(CardDef {
+            id: CardId::new(SILENCED_EVOLVE),
+            name: "evolve trigger test".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![
+                Ability::new(
+                    Trigger::Evolve,
+                    Effect::Damage(EffectTarget::EnemyLeader, 2.into()),
+                ),
+                Ability::new(
+                    Trigger::SuperEvolve,
+                    Effect::Damage(EffectTarget::EnemyLeader, 3.into()),
+                ),
+            ],
+            ..Default::default()
+        });
+        for (super_evolve, turns) in [(false, 5), (true, 7)] {
+            let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+            let p = player_mut(&mut game, Seat::First);
+            p.turns_taken = turns;
+            p.pp = 5;
+            p.max_pp = 5;
+            p.ep = 2;
+            p.sep = 2;
+            p.hand = vec![make_hand_card(900, LOSE_ABILITIES)];
+            p.board = vec![make_unit(
+                600,
+                SILENCED_EVOLVE,
+                CardKind::Follower,
+                1,
+                1,
+                Keywords::NONE,
+                0,
+            )];
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert!(game.player(Seat::First).board[0].lost_all_abilities(&db));
+            if super_evolve {
+                game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+            } else {
+                game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+            }
+            assert_eq!(
+                game.player(Seat::Second).life,
+                20,
+                "a silenced follower has no evolve triggers"
+            );
+        }
+    }
+
+    // 味方のフォロワーの進化に反応するクレストは、信仰の後、場のカードより先に働く [rule:evolve.ally-evolved-crest]。
+    #[test]
+    fn a_crest_watching_an_ally_evolution_works_between_faith_and_board() {
+        const HAND_PING: u32 = 130;
+        const FAITH_PING: u32 = 131;
+        const CREST_PING: u32 = 132;
+        const BOARD_PING: u32 = 133;
+        let mut db = db();
+        let evolve_watch = || {
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .kind(CardKind::Follower)
+        };
+        let follower = |id: u32, abilities: Vec<Ability>| CardDef {
+            id: CardId::new(id),
+            name: format!("evolve order test {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities,
+            ..Default::default()
+        };
+        db.insert(follower(
+            HAND_PING,
+            vec![Ability::new(
+                evolve_watch().at(Zone::HAND),
+                Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
+            )],
+        ));
+        let mut faith_card = follower(
+            FAITH_PING,
+            vec![Ability::faith(
+                evolve_watch(),
+                Effect::Damage(EffectTarget::EnemyLeader, 2.into()),
+            )],
+        );
+        faith_card.faith = Some(FaithDef {
+            start: 0,
+            gain: FaithGain::AllyEvolved,
+        });
+        db.insert(faith_card);
+        db.insert(CardDef {
+            id: CardId::new(CREST_PING),
+            name: "crest ping".to_string(),
+            kind: CardKind::Crest,
+            abilities: vec![Ability::new(
+                evolve_watch(),
+                Effect::Damage(EffectTarget::EnemyLeader, 3.into()),
+            )],
+            ..Default::default()
+        });
+        db.insert(follower(
+            BOARD_PING,
+            vec![Ability::new(
+                evolve_watch(),
+                Effect::Damage(EffectTarget::EnemyLeader, 4.into()),
+            )],
+        ));
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        let me = player_mut(&mut game, Seat::First);
+        me.turns_taken = 5;
+        me.ep = 2;
+        me.hand = vec![make_hand_card(700, HAND_PING)];
+        me.board = vec![
+            make_unit(600, BOARD_PING, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+            make_unit(601, 2, CardKind::Follower, 2, 2, Keywords::NONE, 0),
+        ];
+        me.leader_area.crests.push(Crest {
+            id: test_id(800),
+            card: CardId::new(CREST_PING),
+            countdown: None,
+            once_used: false,
+            options_used: 0,
+        });
+        me.leader_area.faiths = vec![Faith {
+            source: CardId::new(FAITH_PING),
+            value: 0,
+            granted: vec![Gained::Text(CardId::new(FAITH_PING), 0)],
+        }];
+        let moments = game
+            .step_recording(&db, Action::Evolve { unit: 1 })
+            .expect("the follower evolves");
+        let fired: Vec<u32> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::AbilityFired { card, .. } => Some(card.raw()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            vec![HAND_PING, FAITH_PING, CREST_PING, BOARD_PING],
+            "hand, faith, crest, then board"
+        );
+        assert_eq!(game.player(Seat::Second).life, 10);
+    }
+
     /// 場に出たターンの自分のフォロワー1体と、相手のフォロワー1体がいる、先攻が進化できるゲーム。
     fn game_with_followers(
         db: &CardDb,
@@ -375,7 +560,70 @@ mod basic_rules {
         game
     }
 
-    /// 印刷された【突進】は進化しても失わない。
+    /// 効果による進化・超進化は、EP・SEPを消費せず、1ターンに1回の進化の権利も使わない [rule:evolve.by-effect-free]。
+    #[test]
+    fn evolution_by_effect_spends_no_points_and_keeps_the_evolution_right() {
+        const EFFECT_EVOLVE: u32 = 126;
+        const EFFECT_SUPER_EVOLVE: u32 = 127;
+        let mut db = rules_db();
+        for (id, kind) in [
+            (EFFECT_EVOLVE, EvolveKind::Evolve),
+            (EFFECT_SUPER_EVOLVE, EvolveKind::SuperEvolve),
+        ] {
+            db.insert(CardDef {
+                id: CardId::new(id),
+                name: format!("effect evolution {id}"),
+                kind: CardKind::Follower,
+                cost: 1,
+                atk: 1,
+                life: 1,
+                abilities: vec![Ability::new(
+                    Trigger::Fanfare,
+                    Effect::EvolveTargets(EffectTarget::This, kind),
+                )],
+                ..Default::default()
+            });
+        }
+        for (id, expected) in [
+            (EFFECT_EVOLVE, Evolution::Evolved),
+            (EFFECT_SUPER_EVOLVE, Evolution::SuperEvolved),
+        ] {
+            let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+            let me = player_mut(&mut game, Seat::First);
+            me.turns_taken = 7;
+            me.pp = 5;
+            me.max_pp = 5;
+            me.ep = 2;
+            me.sep = 2;
+            me.hand = vec![make_hand_card(900, id)];
+            me.board = vec![make_unit(
+                600,
+                2,
+                CardKind::Follower,
+                2,
+                2,
+                Keywords::NONE,
+                0,
+            )];
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            let me = game.player(Seat::First);
+            assert_eq!(me.board[1].evolution, expected);
+            assert_eq!(
+                (me.ep, me.sep),
+                (2, 2),
+                "effect evolution spends neither EP nor SEP"
+            );
+            assert!(
+                !me.evolved_this_turn,
+                "effect evolution does not use the once-per-turn right"
+            );
+            let legal = game.legal_actions(&db);
+            assert!(legal.contains(&Action::Evolve { unit: 0 }));
+            assert!(legal.contains(&Action::SuperEvolve { unit: 0 }));
+        }
+    }
+
+    /// 印刷された【突進】は進化しても失わない [rule:evolve.bonus]。
     #[test]
     fn printed_rush_stays_after_evolution() {
         let db = db();
@@ -412,31 +660,132 @@ mod basic_rules {
         );
     }
 
-    /// 進化の後に能力すべてを失っても、同じターンにフォロワーを攻撃できる。
+    /// 進化・超進化の後に能力すべてを失っても、同じターンにフォロワーを攻撃できる。攻撃権は【突進】のキーワードではない [rule:evolve.attack-kept]。
     #[test]
     fn losing_abilities_after_evolution_keeps_the_attack_right() {
         let db = rules_db();
+        for super_evolve in [false, true] {
+            let mut game = game_with_followers(&db, ABLED, 2, 2, Keywords::NONE);
+            if super_evolve {
+                let me = player_mut(&mut game, Seat::First);
+                me.turns_taken = 7;
+                me.sep = 2;
+            }
+            player_mut(&mut game, Seat::First)
+                .hand
+                .push(make_hand_card(901, LOSE_ABILITIES));
+            if super_evolve {
+                game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+            } else {
+                game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+            }
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+
+            let u = &game.player(Seat::First).board[0];
+            assert!(u.lost_all_abilities(&db));
+            assert_eq!(
+                u.evolution,
+                if super_evolve {
+                    Evolution::SuperEvolved
+                } else {
+                    Evolution::Evolved
+                }
+            );
+            assert!(!u.keywords.contains(Keywords::RUSH));
+
+            let legal = game.legal_actions(&db);
+            assert!(legal.contains(&Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0)
+            }));
+            assert!(!legal.contains(&Action::Attack {
+                attacker: 0,
+                target: Target::Leader
+            }));
+        }
+    }
+
+    /// 「能力すべてを失う」を受けても、+された攻撃力・体力、タイプ、超進化のルールによる能力は失わない [rule:silence.keeps-buffs]。
+    #[test]
+    fn losing_abilities_keeps_buffs_tribes_and_super_evolution_rules() {
+        const BUFF_ALLY: u32 = 128;
+        const HIT_AND_DESTROY_ALLY: u32 = 129;
+        let spell = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("test spell {id}"),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        };
+        let mut db = rules_db();
+        db.insert(spell(
+            BUFF_ALLY,
+            Effect::Buff(EffectTarget::AllyFollowers, 2, 1),
+        ));
+        db.insert(spell(
+            HIT_AND_DESTROY_ALLY,
+            Effect::Seq(vec![
+                Effect::Damage(EffectTarget::AllyFollowers, 3.into()),
+                Effect::Destroy(EffectTarget::AllyFollowers),
+            ]),
+        ));
         let mut game = game_with_followers(&db, ABLED, 2, 2, Keywords::NONE);
-        player_mut(&mut game, Seat::First)
-            .hand
-            .push(make_hand_card(901, LOSE_ABILITIES));
-        game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        {
+            let me = player_mut(&mut game, Seat::First);
+            me.turns_taken = 7;
+            me.sep = 2;
+            me.pp = 10;
+            me.max_pp = 10;
+            me.board[0].extra_tribes = Tribes::DEPARTED;
+            me.hand = vec![
+                make_hand_card(900, BUFF_ALLY),
+                make_hand_card(901, LOSE_ABILITIES),
+            ];
+        }
+        game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
         game.step(&db, Action::Play { hand: 0 }).unwrap();
-
-        let u = &game.player(Seat::First).board[0];
-        assert!(u.lost_all_abilities(&db));
-        assert_eq!(u.evolution, Evolution::Evolved);
-        assert!(!u.keywords.contains(Keywords::RUSH));
-
-        let legal = game.legal_actions(&db);
-        assert!(legal.contains(&Action::Attack {
-            attacker: 0,
-            target: Target::Follower(0)
-        }));
-        assert!(!legal.contains(&Action::Attack {
-            attacker: 0,
-            target: Target::Leader
-        }));
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        {
+            let u = &game.player(Seat::First).board[0];
+            assert!(u.lost_all_abilities(&db));
+            assert_eq!(
+                (u.atk, u.life),
+                (7, 6),
+                "2/2 +3/+3 super evolution +2/+1 buff are kept"
+            );
+            assert!(
+                u.extra_tribes.matches(Tribes::DEPARTED),
+                "the added tribe is kept"
+            );
+            assert_eq!(u.evolution, Evolution::SuperEvolved);
+        }
+        player_mut(&mut game, Seat::First).hand = vec![make_hand_card(902, HIT_AND_DESTROY_ALLY)];
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let u = game
+            .player(Seat::First)
+            .board
+            .first()
+            .expect("the super evolved follower is not destroyed by the ability");
+        assert_eq!(u.card, CardId::new(ABLED));
+        assert_eq!(
+            u.life, 6,
+            "the super evolved follower takes 0 damage from the ability"
+        );
+        game.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .unwrap();
+        assert!(game.player(Seat::Second).board.is_empty());
+        assert_eq!(
+            game.player(Seat::Second).life,
+            19,
+            "super evolution's knockback still works"
+        );
     }
 
     /// 攻撃できない能力は進化の攻撃権より優先する。
@@ -488,7 +837,7 @@ mod rulings {
     // ----- 戦闘・キーワード ---------------------------------------------------------
 
     /// (card:10154120) のQ&A。
-    /// 【攻撃時】で交戦相手を破壊した超進化の攻撃側も、相手のリーダーに1与える [rule:evolve.knockout-on-attack]。
+    /// 【攻撃時】で交戦相手を破壊した超進化の攻撃側も、相手のリーダーに1与える [rule:evolve.knockout-on-attack] [rule:evolve.super-knockout]。
     #[test]
     fn buttobi_also_when_the_attack_ability_destroys_the_engaged_follower() {
         let db = faq_db();

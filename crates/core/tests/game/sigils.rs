@@ -27,7 +27,7 @@ fn clue(g: &cardsim_core::Game, seat: Seat) -> Option<&cardsim_core::Unit> {
 
 // ----- 相手の能力で選べない（`candidates` を直接） -------------------
 
-// 《FAQ:c3qs5tyrhkq》。印を持つカードは相手の能力で選べない [rule:earth-sigil.untargetable] [rule:evidence.untargetable]。
+// 《FAQ:c3qs5tyrhkq》。印を持つカードは相手の能力で選べない [rule:sigil.untargetable] [rule:earth-sigil.untargetable] [rule:evidence.untargetable]。
 // `chosen_by_enemy` が相手側の候補から印アミュレットを外すことを土の印と証拠の両方で確かめる。
 #[test]
 fn an_enemy_choice_skips_a_sigil_amulet() {
@@ -343,6 +343,39 @@ fn a_follower_banished_on_leave_works_the_trigger() {
     assert_eq!(me.life, 20, "the banished follower healed the leader");
 }
 
+// 場から手札に戻った土の印のアミュレットは印を引き継がず、出し直すと印が1に戻る [rule:earth-sigil.bounce-resets]。
+#[test]
+fn a_bounced_sigil_amulet_returns_with_one_sigil() {
+    let (db, mut g) = game(&[RETURN_TO_HAND]);
+    player_mut(&mut g, Seat::First).board = vec![amulet(600, SIGIL_AMULET, 2)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty(), "returned to hand");
+    assert_eq!(me.hand.len(), 1);
+    assert_eq!(me.hand[0].card, CardId::new(SIGIL_AMULET));
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let u = &g.player(Seat::First).board[0];
+    assert_eq!(
+        (u.card, u.sigils),
+        (CardId::new(SIGIL_AMULET), 1),
+        "replayed from hand with one sigil"
+    );
+}
+
+// ランダムな対象の抽選には土の印のアミュレットも入る [rule:earth-sigil.random-target]。
+// 今のカードに相手の場のアミュレットからランダムに選ぶ能力は無いので、自分の場のランダムな対象で確かめる。
+#[test]
+fn a_random_target_includes_a_sigil_amulet() {
+    let (db, mut g) = game(&[RETURN_RANDOM_SIGIL]);
+    player_mut(&mut g, Seat::First).board = vec![amulet(600, SIGIL_AMULET, 2)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty(), "the sigil amulet was selected");
+    assert_eq!(me.hand.len(), 1);
+    assert_eq!(me.hand[0].card, CardId::new(SIGIL_AMULET));
+}
+
 // 手札に戻す効果でも、場を離れる代わりに消滅するキーワードが働き、場で消滅したときを積む [rule:leave.ghost-bounce] [rule:leave.banished-trigger]。
 #[test]
 fn returning_a_banished_on_leave_follower_works_the_trigger() {
@@ -366,4 +399,94 @@ fn returning_a_banished_on_leave_follower_works_the_trigger() {
     assert!(me.banished.contains(&CardId::new(GHOST_WITH_TRIGGER)));
     assert_eq!(me.cards_sent_to_cemetery, 1, "only the spell");
     assert_eq!(me.life, 20, "the banished follower healed the leader");
+}
+
+// 「土の印を+0する」は何もせず、印が無くても(card:90031210) を出さない [rule:earth-sigil.add-zero]。
+#[test]
+fn adding_zero_sigils_does_nothing_and_summons_no_shard() {
+    const ADD_ZERO: u32 = 40;
+    let add_zero = || cardsim_core::CardDef {
+        id: CardId::new(ADD_ZERO),
+        name: "add zero earth sigils".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![cardsim_core::Ability::new(
+            cardsim_core::Trigger::Spell,
+            cardsim_core::Effect::AddEarthSigils {
+                token: CardId::new(SIGIL_AMULET),
+                count: 0,
+            },
+        )],
+        ..Default::default()
+    };
+
+    let (mut db, mut g) = game(&[ADD_ZERO]);
+    db.insert(add_zero());
+    let created = g.player(Seat::First).cards_created;
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty(), "no amulet and no shard are put out");
+    assert_eq!(me.cards_created, created, "no card is created");
+    assert_eq!(me.cemetery, 1, "only the spell itself");
+
+    let (mut db, mut g) = game(&[ADD_ZERO]);
+    db.insert(add_zero());
+    player_mut(&mut g, Seat::First).board = vec![amulet(7001, SIGIL_AMULET, 2)];
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].sigils, 2, "the existing count is unchanged");
+}
+
+// 【土の秘術】の能力は抽選順ではなく文面の順に働く [rule:earth-rite.random-two-text-order]。
+#[test]
+fn random_rite_options_work_in_text_order() {
+    const RANDOM_RITE: u32 = 41;
+    let mut db = sigil_db();
+    db.insert(cardsim_core::CardDef {
+        id: CardId::new(RANDOM_RITE),
+        name: "random earth rite".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![cardsim_core::Ability::new(
+            cardsim_core::Trigger::Spell,
+            cardsim_core::Effect::EarthRite {
+                cost: 1,
+                then: Box::new(cardsim_core::Effect::RandomOptions(
+                    cardsim_core::OptionReveal::Both,
+                    2,
+                    vec![
+                        cardsim_core::Effect::Damage(
+                            cardsim_core::effect::Target::EnemyLeader,
+                            5.into(),
+                        ),
+                        cardsim_core::Effect::Heal(
+                            cardsim_core::effect::Target::EnemyLeader,
+                            1.into(),
+                        ),
+                    ],
+                )),
+            },
+        )],
+        ..Default::default()
+    });
+    for seed in 0..20u64 {
+        let mut g = build_game(&db, [deck(1, 30), deck(2, 30)], seed);
+        let me = player_mut(&mut g, Seat::First);
+        me.hand = vec![make_hand_card(900, RANDOM_RITE)];
+        me.max_pp = 10;
+        me.pp = 10;
+        me.board = vec![amulet(7001, SIGIL_AMULET, 2)];
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        assert_eq!(
+            g.player(Seat::First).board[0].sigils,
+            1,
+            "seed {seed}: the rite spends 1 sigil"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            16,
+            "seed {seed}: damage 5 then heal 1, in text order regardless of the pick order"
+        );
+    }
 }

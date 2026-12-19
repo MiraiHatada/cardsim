@@ -117,7 +117,7 @@ fn celestial_abyss_raises_the_linked_faith_after_it_resolves() {
     assert_eq!(changes, vec![(Seat::First, linked, 6)], "one faith change");
 }
 
-// 魔手が場に出るたびの+1は、ほかのカードの「…が場に出たとき」より先に入る [rule:faith.enter-step]。
+// 魔手が場に出るたびの+1は、ほかのカードの「…が場に出たとき」より先に入る [rule:faith.enter-step] [rule:faith.increase]。
 // 《文面:10632110》
 // 《文面:10631310》
 // 手で数えた順：魔手2枚が出て、処理待ちは1枚目の+1、生徒、2枚目の+1、生徒の順に並ぶ。

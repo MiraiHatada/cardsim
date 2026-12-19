@@ -5,7 +5,7 @@ use crate::common;
 
 /// 《文面:10671112》
 ///
-/// PPが本来のコストに届かず、アクセラレートのコスト以上なら、スペルの形でプレイできる。
+/// 通常のプレイにはPPが足りず、【アクセラレート】のコストは払えるなら、スペルとしてプレイできる [rule:accelerate.auto]。
 #[test]
 fn accelerate_plays_the_spell_only_when_pp_is_short_of_the_cost() {
     let db = common::card_db();
@@ -48,7 +48,7 @@ fn accelerate_plays_the_spell_only_when_pp_is_short_of_the_cost() {
     assert!(g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
 }
 
-/// (card:90074320) でコスト2になった(card:10672110) は、コスト2のプレイが【アクセラレート】より優先される《カードQ&A:10672110》。
+/// (card:90074320) でコスト2になった(card:10672110) は、コスト2のプレイが【アクセラレート】より優先される《カードQ&A:10672110》 [rule:accelerate.auto]。
 #[test]
 fn cost_two_clumsy_puppet_is_played_as_a_follower_not_accelerated() {
     let db = common::card_db();
@@ -71,6 +71,36 @@ fn cost_two_clumsy_puppet_is_played_as_a_follower_not_accelerated() {
             .all(|u| u.card == CardId::new(CLUMSY_PUPPET) && u.evolution == Evolution::Evolved),
         "the normal play evolves both"
     );
+}
+
+/// 手札でのコスト変更は本体のコストにだけかかり、アクセラレートのコストは変わらない。
+/// エクストラPPを有効にしたときだけ残りPPに含める [rule:accelerate.cost]。
+#[test]
+fn accelerate_cost_ignores_hand_cost_changes_and_extra_pp_only_when_armed() {
+    let db = common::card_db();
+
+    // 本体のコストを+1しても【アクセラレート】のコストは2のまま。
+    let mut g = setup(&db, &Setup::new(&[INFERIOR_TOY], 2));
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state
+        .cost_mod = 1;
+    let def = db.get(CardId::new(INFERIOR_TOY));
+    assert_eq!(g.player(Seat::First).hand[0].raw_cost(def), 7);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).pp, 0, "paid the accelerate cost 2");
+
+    // 残りPP1では、エクストラPPのスイッチを入れるまでアクセラレートできない。
+    let mut g = setup(&db, &Setup::new(&[INFERIOR_TOY], 1));
+    common::player_mut(&mut g, Seat::First).extra_pp = true;
+    assert!(!g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
+    g.step(&db, Action::ArmExtraPp).unwrap();
+    assert!(g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.pp, 0, "paid 1 PP and the extra PP");
+    assert!(!me.extra_pp, "the extra PP was spent");
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(INFERIOR_TOY));
 }
 
 /// 《文面:10844122》

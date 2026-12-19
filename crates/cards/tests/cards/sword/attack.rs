@@ -193,7 +193,7 @@ fn geno_attacks_twice() {
     );
 }
 
-// 最初の攻撃の後に2回攻撃を獲得・喪失すると、残りの攻撃回数が変わる。
+// 最初の攻撃の後に2回攻撃を獲得・喪失すると、残りの攻撃回数が変わる [rule:combat.attack-limit]。
 #[test]
 fn attacks_left_follow_double_attack_changes() {
     let db = card_db();
@@ -330,6 +330,7 @@ fn shirley_evolve_locks_target_through_opponent_turn_then_expires() {
     }));
 }
 
+// ファンファーレで相手の場に出た(card:90021110)2枚にも、このカードの能力が働く [rule:combat.knights-entering-enemy]。
 #[test]
 fn yurius_heals_and_locks_entering_followers_through_the_turn() {
     let db = card_db();

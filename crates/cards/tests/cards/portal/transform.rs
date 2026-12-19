@@ -5,7 +5,8 @@ use crate::common;
 
 /// 《文面:10573310》
 ///
-/// 変身は場の同じ位置で起き、ダメージは引き継がず、【ラストワード】も働かない。自分のカードも選べる。
+/// 変身したカードは場の同じ位置に残り、【ラストワード】は働かない [rule:transform.not-leave] [rule:text.lost-with-abilities]。
+/// ダメージは引き継がず、自分のカードも選べる。
 #[test]
 fn sincere_blossom_transforms_in_place_without_last_words() {
     let db = common::card_db();

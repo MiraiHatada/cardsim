@@ -195,8 +195,9 @@ mod target_ranges {
         );
     }
 
-    // ----- 左からn枚 ---------------------------------------------------
+    // ----- 左からn枚 [rule:choose.leftmost-n] ---------------------------------
 
+    // 場は出た順に並び、古い＝左 [rule:order.board]。
     #[test]
     fn the_leftmost_two_followers_get_the_buff_in_board_order() {
         let db = target_ranges_db();
@@ -210,7 +211,7 @@ mod target_ranges {
         assert_eq!(atk, vec![2, 2, 1], "only the two oldest");
     }
 
-    // ----- 選んだフォロワーと同じ名前のものすべて -------------------
+    // ----- 選んだフォロワーと同じ名前のものすべて [rule:choose.same-name-as-chosen] -----
 
     #[test]
     fn the_chosen_followers_name_finds_the_same_name_followers() {

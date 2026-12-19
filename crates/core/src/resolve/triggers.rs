@@ -7,9 +7,9 @@ use alloc::vec::Vec;
 
 use super::{
     AbilityHome, Actor, CardDb, CardFilter, CardId, CardKind, Ctx, DirectSummonKind, Effect,
-    Evolution, FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId,
-    Keywords, MAX_BOARD, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveMutation,
-    ReserveZone, Seat, Selector, Settled, Trigger, Unit, ViewEvent, WatchEvent,
+    FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId, Keywords,
+    MAX_BOARD, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveMutation, ReserveZone, Seat,
+    Selector, Settled, Trigger, Unit, ViewEvent, WatchEvent,
 };
 use crate::effect::{
     AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
@@ -172,6 +172,8 @@ struct WatchCall<'a> {
 
 impl Game {
     /// 同じ契機で働く能力を手札 → 信仰 → クレスト → 場のカードの順に処理待ちに積む [rule:resolve.same-trigger-order]。
+    /// 信仰の段はリーダーエリアの古い信仰から順に積む [rule:faith.order]。
+    /// 信仰ごとに、この契機で上がるなら+1を積み、続けてその信仰が得た能力を積む。
     /// 領域間の順は呼び出し側ではなくここで決める。
     fn queue_stage(&mut self, db: &CardDb, stage: Stage<'_>) {
         let Stage {
@@ -187,13 +189,17 @@ impl Game {
             queue.push_back(QueueItem::HandGroup(group));
         }
         if let Some(seat) = faith.seat {
-            for gain in faith.gains.into_iter().flatten() {
-                if self.has_faith_gain(db, seat, gain) {
-                    queue.push_back(QueueItem::FaithGain(seat, gain));
+            for f in &self.player(seat).leader_area.faiths {
+                let raises = db
+                    .get(f.source)
+                    .faith
+                    .is_some_and(|d| faith.gains.iter().flatten().any(|&gain| d.gain == gain));
+                if raises {
+                    queue.push_back(QueueItem::FaithGain(seat, f.source));
                 }
-            }
-            if let Some(event) = faith.trigger {
-                self.push_faith_abilities(&mut queue, db, seat, &event);
+                if let Some(event) = &faith.trigger {
+                    self.push_faith_abilities(&mut queue, db, seat, f, event);
+                }
             }
         }
         self.push_watch_stage(&mut queue, db, watchers);
@@ -202,14 +208,6 @@ impl Game {
         }
         self.push_watch_stage(&mut queue, db, opponent);
         self.queue = queue;
-    }
-
-    fn has_faith_gain(&self, db: &CardDb, seat: Seat, gain: FaithGain) -> bool {
-        self.player(seat)
-            .leader_area
-            .faiths
-            .iter()
-            .any(|f| db.get(f.source).faith.is_some_and(|d| d.gain == gain))
     }
 
     fn push_watch_stage(
@@ -366,38 +364,37 @@ impl Game {
         });
     }
 
-    /// リーダーエリアの並びの信仰ごとに、得た順に積む [rule:faith.order] [rule:faith.granted-order]。
+    /// `event` で働く能力だけを、`faith` が得た順に積む [rule:faith.order] [rule:faith.granted-order]。
     fn push_faith_abilities(
         &self,
         queue: &mut VecDeque<QueueItem>,
         db: &CardDb,
         seat: Seat,
+        faith: &Faith,
         event: &WatchEvent,
     ) {
-        for faith in &self.player(seat).leader_area.faiths {
-            for (card, ability) in faith.texts() {
-                let def = &db.get(card).abilities[usize::from(ability)];
-                if def.home != AbilityHome::Faith {
-                    continue;
-                }
-                let Some(matched) =
-                    def.trigger
-                        .fires(db, FAITH_SOURCE, seat, def.home, Zone::FIELD, event)
-                else {
-                    continue;
-                };
-                let q = Queued {
-                    controller: seat,
-                    source: FAITH_SOURCE,
-                    card,
-                    ability: usize::from(ability),
-                    super_evolving: false,
-                    subject: matched.subject,
-                    cost: None,
-                    gone: None,
-                };
-                self.push_queued(queue, db, q);
+        for (card, ability) in faith.texts() {
+            let def = &db.get(card).abilities[usize::from(ability)];
+            if def.home != AbilityHome::Faith {
+                continue;
             }
+            let Some(matched) =
+                def.trigger
+                    .fires(db, FAITH_SOURCE, seat, def.home, Zone::FIELD, event)
+            else {
+                continue;
+            };
+            let q = Queued {
+                controller: seat,
+                source: FAITH_SOURCE,
+                card,
+                ability: usize::from(ability),
+                super_evolving: false,
+                subject: matched.subject,
+                cost: None,
+                gone: None,
+            };
+            self.push_queued(queue, db, q);
         }
     }
 
@@ -897,7 +894,7 @@ impl Game {
         self.queue_hand_triggers(db, seat, Some(snapshot), None, HandOrigin::Spellboosted);
     }
 
-    /// スペルのプレイ時、手札すべてが1回スペルブーストする [rule:spellboost.definition]。
+    /// スペルのプレイ時、手札すべてが1回スペルブーストする [rule:spellboost.each-spell]。
     /// `hand` はスペルをプレイしたときに取った手札のコピーなので、スペルが後で引いたカードはこのブーストを受けない [rule:spellboost.new-cards-not-boosted]。
     /// 回数はこの時点で上がり、【スペルブースト時】の能力は処理待ちで待つ [rule:resolve.queue-order]。
     pub(super) fn spellboost_played_hand(
@@ -1217,7 +1214,7 @@ impl Game {
                 QueueItem::TurnEndDirectSummon(seat, candidates) => {
                     self.direct_summon_settled(db, seat, &candidates);
                 }
-                QueueItem::FaithGain(seat, gain) => self.gain_faith(db, seat, gain),
+                QueueItem::FaithGain(seat, source) => self.gain_faith(seat, source),
                 QueueItem::CrestCountdown(seat, id, card) => {
                     if self.add_crest_countdown(seat, id, card, -1) {
                         self.queue_destroyed_trigger(db, seat, id, card);
@@ -1253,14 +1250,7 @@ impl Game {
         let Some(target) = knockout.target else {
             return;
         };
-        let attacker_alive_and_super = self.find_unit(knockout.attacker).is_some_and(|(s, i)| {
-            let u = &self.player(s).board[i];
-            !u.is_dead() && u.evolution == Evolution::SuperEvolved
-        });
-        let target_dead = !self
-            .find_unit(target)
-            .is_some_and(|(s, i)| !self.player(s).board[i].is_dead());
-        if attacker_alive_and_super && target_dead {
+        if self.knockback_happens(knockout.attacker, target) {
             knockout.dealt = true;
             self.damage_leader(knockout.opponent, 1);
             self.check_leaders();
@@ -1428,7 +1418,7 @@ impl Game {
             return;
         }
         // 手札で働く能力と【スペルブースト時】は、処理待ちの間にカードが手札からデッキへ戻っても働く。
-        // 手札にもデッキにも無ければ（プレイした、捨てた、変身した）何もしない [rule:in-hand.must-be-in-hand] [rule:spellboost.gone]。
+        // 手札にもデッキにも無ければ（プレイした、捨てた、変身した）何もしない [rule:in-hand.held-at-resolve] [rule:spellboost.gone]。
         let mut spellboosts = 0;
         if in_hand {
             match self.card_in_hand_or_deck(q.controller, q.source) {
@@ -1609,7 +1599,7 @@ impl Game {
     }
 
     /// 場のユニット `id` が持つ能力のうち、場で攻撃力か体力が+されたときのもの。
-    /// プラスの部分を持つバフ、「ターン終了まで」の攻撃力の上乗せ、進化が該当する [rule:stat-up.evolve] [rule:resolve.queue-order]。
+    /// プラスの部分を持つバフ、「ターン終了まで」の攻撃力の上乗せ、進化が該当する [rule:stat-up.plus] [rule:resolve.queue-order]。
     pub(super) fn queue_stat_raised(&mut self, db: &CardDb, id: InstanceId) {
         if let Some((seat, i)) = self.find_unit(id) {
             let (card, kind, tribes, keywords) = {

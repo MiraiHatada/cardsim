@@ -1,0 +1,4 @@
+# テストからまだ引かれていない rule: の項目。1行に1つの名前。
+# 足すのは、実機で確かめた正を、実装とテストより先に文書へ入れるときだけ。テストから引かれたら消す（残すと ward refs が落ちる）。
+rule:resolve.side-order
+rule:resolve.subject-first

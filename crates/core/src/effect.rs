@@ -8,26 +8,6 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardId, CardKind, Class, Keywords, SigilKind, Tribes};
 use crate::state::{InstanceId, Seat};
 
-/// 能力が働く時。ルールは `[rule:…]` の名前で引く。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Trigger {
-    /// 【ファンファーレ】：手札からプレイして場に出たとき。
-    Fanfare,
-    /// プレイしたスペルの効果。
-    Spell,
-    /// 【進化時】：EP・SEPを使って進化・超進化したとき（効果による進化では働かない）。
-    Evolve,
-    /// 【超進化時】：SEPを使って超進化したとき（効果による超進化では働かない）。
-    SuperEvolve,
-    /// 場のアミュレットの「コストn【アクト】」：1ターンに1回、n PPを払って働く [rule:amulet.act]。
-    Engage(u8),
-    /// 【融合】：能力の1つだけの選択の枠（`ChoiceFilter::FusionMaterial`）が素材を選び、効果は「これに【融合】したとき」（無いカードは `Seq(vec![])`）。
-    /// 融合はプレイではない [rule:enter.fanfare-play-only]。`Target::This` がこの手札のカード。
-    Fused,
-    /// 出来事を見張る誘発条件。
-    On(Watch),
-}
-
 /// 出来事に反応するための誘発条件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Watch {
@@ -465,6 +445,26 @@ pub(crate) mod test_log {
 
 pub(crate) struct WatchMatch {
     pub(crate) subject: Option<InstanceId>,
+}
+
+/// 能力が働く時。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Trigger {
+    /// 【ファンファーレ】：手札からプレイして場に出たとき。
+    Fanfare,
+    /// プレイしたスペルの効果。
+    Spell,
+    /// 【進化時】：EP・SEPを使って進化・超進化したとき（効果による進化では働かない）。
+    Evolve,
+    /// 【超進化時】：SEPを使って超進化したとき（効果による超進化では働かない）。
+    SuperEvolve,
+    /// 場のアミュレットの「コストn【アクト】」：1ターンに1回、n PPを払って働く [rule:amulet.act]。
+    Engage(u8),
+    /// 【融合】：能力の1つだけの選択の枠（`ChoiceFilter::FusionMaterial`）が素材を選び、効果は「これに【融合】したとき」（無いカードは `Seq(vec![])`）。
+    /// 融合はプレイではない [rule:enter.fanfare-play-only]。`Target::This` がこの手札のカード。
+    Fused,
+    /// 出来事を見張る誘発条件。
+    On(Watch),
 }
 
 impl From<Watch> for Trigger {
@@ -1757,7 +1757,7 @@ pub enum Effect {
     /// ステータスの変化は残り、後からの付与は働く [rule:silence.scope] [rule:silence.keeps-buffs] [rule:silence.later-grants]。
     LoseAbilities(Target),
     /// 「それは…に変身する」（場のユニット）。ユニットは場を離れずに、場の同じ位置で新しいカードになる（ラストワードも「場に出たとき」も無い）。
-    /// ダメージ、効果、このターンの攻撃は引き継がない [rule:transform.definition] [rule:transform.not-leave]。
+    /// ダメージ、効果、このターンの攻撃は引き継がない [rule:transform.state-not-kept] [rule:transform.not-leave]。
     Transform(Target, CardId),
     /// これのカウントを±nする（カウントダウンの無いユニットは変わらない。0になれば破壊される）。
     /// これを-XカウントするためにXを `Value` にしている（(card:10362210)・(card:10363210) の【アクト】、X = クレストの数）。
@@ -1849,7 +1849,7 @@ pub enum Effect {
         then: Box<Effect>,
     },
     /// 【リアニメイト_n】：
-    /// 持ち主がこのバトルで失ったフォロワー（元のコストn以下で最大、同点はランダム、繰り返しの分だけ重く）の新しいコピーを、死者でもあるものとして出す [rule:reanimate.definition]。
+    /// 持ち主がこのバトルで失ったフォロワー（元のコストn以下で最大、同点はランダム、繰り返しの分だけ重く）の新しいコピーを、死者でもあるものとして出す [rule:reanimate.pick]。
     /// 場が埋まっていれば、選んだフォロワーは一度現れてすぐ消滅する [rule:zones.board-overflow-created]。
     /// `Target::Summoned` が「それ」（あふれたときは積まない）。
     Reanimate(u8),
@@ -1880,7 +1880,7 @@ pub enum Effect {
         then: Option<Box<Effect>>,
     },
     /// 【土の秘術_n】：自分の場の土の印がn以上ならn消費して `then` を実行する。足りなければ何もしない。
-    /// 選ばずに必ず消費する（選択肢にしない） [rule:earth-rite.definition] [rule:earth-rite.forced]。
+    /// 選ばずに必ず消費する（選択肢にしない） [rule:earth-rite.spend] [rule:earth-rite.forced]。
     EarthRite {
         cost: u8,
         then: Box<Effect>,
@@ -1899,7 +1899,7 @@ pub enum Effect {
     /// 選んだ結果を誰が知るかは `OptionReveal` で選ぶ。見え方はカードで決まる [rule:visible.random-option] [rule:visible.random-option-hidden]。
     RandomOptions(OptionReveal, u8, Vec<Effect>),
     /// 自分の場のフォロワーが1体ずつ、自分のデッキにいるフォロワーからランダムに選んだ1枚のコピーに変身する（(card:10533310)）：フォロワーごとに別々に引く。
-    /// デッキは減らず、「場に出たとき」の能力は働かない [rule:transform.deck-copy-no-decrease] [rule:transform.no-enter-triggers]。
+    /// デッキは減らず、「場に出たとき」の能力は働かない [rule:transform.deck-copy-no-decrease] [rule:transform.no-enter]。
     TransformAllToDeckFollower,
     /// 「自分のPPをn消費して、…」（(card:10934110) の【融合】したとき）：使えるPP（有効化したエクストラPPの権利を含む）がn未満なら何もしない。
     /// カードをプレイするときと同じく、今のPPが足りなければ有効化した権利を使う [rule:fusion.extra-pp-cost]。
@@ -1913,7 +1913,7 @@ pub enum Effect {
     SplitFaith,
     /// 相手の場にいるフォロワーから無作為にX枚を破壊（(card:10811110)）。
     /// 段が解決するときに選ぶ、生きている相手のフォロワーX枚（重複なし。`Target::RandomEnemyFollowers` と同じくオーラと潜伏は守らない）。
-    /// Xが0以下なら何も壊さない [rule:cond.marlon-x]。
+    /// Xが0以下なら何も壊さない [rule:cond.board-difference-at-resolve]。
     DestroyRandomEnemyFollowers(Value),
     /// 自分のデッキにいるフォロワー全部に+n/+n（(card:10714112)）：この時点の持ち主のデッキのすべてのフォロワーのカードに+攻撃力／+体力。
     /// 名指しのデッキのカードへの `Effect::Buff` と同じ [rule:deck.buff-followers]（デッキのカードは `ReserveCard`）。
@@ -1942,7 +1942,7 @@ pub enum Effect {
     /// 信仰はクレストではない。
     AddAllCrestCountdown(Value),
     /// 「それは攻撃力/体力がnになる」（(card:10113110)、(card:10132320)、(card:10364110)）。
-    /// 値そのものを決めるので、「+された」ではない [rule:stat-up.set-not-plus] [rule:stat-down.set-not-minus]。
+    /// 値そのものを決めるので、「+された」ではない [rule:stat-up.plus] [rule:stat-down.set-not-minus]。
     /// `None` の側はそのまま。
     /// 攻撃力は何であっても `n` になり、体力は今の体力と最大値の両方が `n` になる [rule:stats.set-life]。
     /// ステータスの変化の後と同じく、破壊の判定が続く。

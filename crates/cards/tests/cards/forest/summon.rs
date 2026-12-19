@@ -236,6 +236,7 @@ fn ardent_elf_leoneel_summons_two_carbuncles() {
 /// 《文面:10313110》
 ///
 /// コピーはその時点のステータスをコピーするので4/6 → 4/5 → 4/4 … と場の上限（5枚）まで積み重なる 《FAQ:bf7m_i6su》。
+/// コピーの「これが場に出たとき」も働く [rule:copy.self-to-board]。
 #[test]
 fn unkilling_unity_copies_itself_up_to_the_board_limit() {
     let db = card_db();

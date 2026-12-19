@@ -115,6 +115,7 @@ export async function scanCode(
     }
     let previousMarked = false;
     const lines = textSource.lines();
+    const testStart = ext === "rust" ? sourceTestStart(file, lines) : undefined;
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
       const line = lines[lineIndex] ?? "";
       const number = lineIndex + 1;
@@ -132,8 +133,9 @@ export async function scanCode(
         results.counts.add(area, 1);
         results.hits.push({ at, area, text: kinds.join(",") });
       }
+      const inTest = isTestPath(file) || (testStart !== undefined && number >= testStart);
       for (const [kind, anchorName] of patterns.anchorRefs(line)) {
-        results.refs.push([at, `${kind}:${anchorName}`]);
+        results.refs.push([at, `${kind}:${anchorName}`, inTest]);
       }
       for (const [start, id] of patterns.cardPairs(line)) {
         results.pairs.push({ at, before: line.slice(0, start), id });
@@ -415,6 +417,39 @@ function rustCommentBodies(
     bodies.set(lexeme.line, trimStartWhitespace(body));
   }
   return bodies;
+}
+
+/** `crates/<crate>/tests/` の下のファイルか。 */
+function isTestPath(file: string): boolean {
+  return /^crates\/[^/]+\/tests\//u.test(file);
+}
+
+/**
+ * `crates/<crate>/src/` でテスト区画が始まる行番号（1オリジン）。
+ *
+ * `#[cfg(test)]` に `mod tests` が続く形を探し、その属性の行以降をテストとみなす。
+ * 関数や定数に付いた `#[cfg(test)]` からは区画を始めない。
+ */
+function sourceTestStart(file: string, lines: readonly string[]): number | undefined {
+  if (!/^crates\/[^/]+\/src\//u.test(file)) {
+    return undefined;
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    if ((lines[index] ?? "").trim() !== "#[cfg(test)]") {
+      continue;
+    }
+    for (let next = index + 1; next < lines.length; next += 1) {
+      const text = (lines[next] ?? "").trim();
+      if (text === "") {
+        continue;
+      }
+      if (/^(?:pub(?:\([^)]*\))?\s+)?mod tests\b/u.test(text)) {
+        return index + 1;
+      }
+      break;
+    }
+  }
+  return undefined;
 }
 
 /** 文字列リテラルの内側。接頭辞・生文字列の `#`・引用符を落とす。 */

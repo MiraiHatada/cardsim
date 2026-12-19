@@ -103,7 +103,7 @@ mod rulings {
         }
     }
 
-    /// クレストは場のカードではないので、場のカードを選ぶ効果の対象にならない [rule:crest.definition]。
+    /// クレストは場のカードではないので、場のカードを選ぶ効果の対象にならない [rule:crest.leader-held]。
     #[test]
     fn a_crest_is_not_a_target_of_a_board_card_choice() {
         let mut db = faq_db();
@@ -494,5 +494,60 @@ mod banished_trigger {
             me.cards_sent_to_cemetery, 0,
             "the crest is not counted as a card sent to the cemetery"
         );
+    }
+}
+
+mod ordering {
+    use crate::cards::rulings::*;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{Ability, Actor, CardDef, CardId, CardKind, Effect, Seat, Trigger, Watch};
+
+    /// ターン開始時・終了時の外でも、同じ段のクレスト同士は付与された順に処理する [rule:crest.grant-order]。
+    #[test]
+    fn crests_work_in_grant_order_on_spell_played() {
+        const PING: u32 = 480;
+        const HEAL: u32 = 481;
+        const PLAY_SPELL: u32 = 482;
+        let mut db = faq_db();
+        for (id, effect) in [
+            (PING, Effect::Damage(Target::EnemyLeader, 1.into())),
+            (HEAL, Effect::Heal(Target::EnemyLeader, 1.into())),
+        ] {
+            db.insert(CardDef {
+                id: CardId::new(id),
+                name: "spell played crest".to_string(),
+                kind: CardKind::Crest,
+                abilities: vec![Ability::new(
+                    Watch::on(Event::Played)
+                        .by(Actor::Ally)
+                        .kind(CardKind::Spell),
+                    effect,
+                )],
+                ..Default::default()
+            });
+        }
+        db.insert(CardDef {
+            id: CardId::new(PLAY_SPELL),
+            name: "empty spell".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, Effect::Seq(vec![]))],
+            ..Default::default()
+        });
+        for (order, expected) in [([PING, HEAL], 20), ([HEAL, PING], 19)] {
+            let mut g = setup(&db, &[PLAY_SPELL]);
+            {
+                let me = player_mut(&mut g, Seat::First);
+                for (i, &card) in order.iter().enumerate() {
+                    me.leader_area.crests.push(crest_of(60 + i as u32, card));
+                }
+            }
+            play(&mut g, &db, 0);
+            assert_eq!(
+                g.player(Seat::Second).life,
+                expected,
+                "crests on spell played in grant order {order:?}"
+            );
+        }
     }
 }

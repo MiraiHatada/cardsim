@@ -5,20 +5,203 @@ use cardsim_belief::{
     PlayerKnowledge, Reveal, check,
 };
 use cardsim_core::{
-    Action, CardDef, CardFilter, CardId, CardKind, Event, Game, GroupRef, Keywords, Latent,
-    LeaveTo, Phase, Pick, RandomClass, ReserveMutation, ReserveZone, Seat, SeatSet, Selector,
-    Trace,
+    Ability, Action, BoardLoss, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter,
+    Effect, Event, FusionFilter, Game, GroupRef, Keywords, Latent, LeaveTo, Phase, Pick,
+    RandomClass, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Trace, Tribes, Trigger,
 };
 
 mod common;
 use common::{
-    ADDED_TOKEN, BANISH_HAND_SPELL, BLANK_SPELL, BOOST_SPELL, CHOOSE_BUFF_FOLLOWER,
-    CHOOSE_TRANSFORM_FOLLOWER, CLUE_AMULET, COPY_DECK_SPELL, COPY_HAND_SPELL, DEDUPE_SPELL,
-    DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, FUSE_SPELL, GROWING_SPELL, GROWN_TOKEN,
-    HAND_KEYWORD_SPELL, KIND_TRANSFORM_SPELL, PICK_SPELL, PRIVATE_OPTION_SPELL,
-    PUBLIC_OPTION_SPELL, RANDOM_FOLLOWERS_SPELL, RANDOM_PICK_SPELL, SUMMON_SPELL,
-    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, play, world,
+    ADDED_TOKEN, BANISH_HAND_SPELL, BLANK_SPELL, BOARD_GRANT_SPELL, BOOST_SPELL,
+    CHOOSE_BUFF_FOLLOWER, CHOOSE_TRANSFORM_FOLLOWER, CLUE_AMULET, COPY_DECK_SPELL, COPY_HAND_SPELL,
+    DEDUPE_SPELL, DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, FAT, FUSE_SPELL, GROWING_SPELL,
+    GROWN_TOKEN, HAND_GRANT_SPELL, HAND_KEYWORD_SPELL, HAND_LOSE_WORDS_SPELL,
+    HAND_OTHER_GRANT_SPELL, HEAVY, KIND_TRANSFORM_SPELL, LAST_WORDS_FOLLOWER, PICK_SPELL,
+    PRIVATE_OPTION_SPELL, PUBLIC_OPTION_SPELL, RANDOM_FOLLOWERS_SPELL, RANDOM_PICK_SPELL,
+    SUMMON_SPELL, ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, play, world,
 };
+
+/// 後攻が `first`・`second` の順に手札のフォロワーへテキストを付与してから場に出す。
+/// `board_grant` が真なら場でテキストを追加する。
+fn granted_hand_game(db: &CardDb, first: u32, second: u32, board_grant: bool) -> Game {
+    let mut hand = vec![first, second, FAT, HEAVY];
+    if board_grant {
+        hand.push(BOARD_GRANT_SPELL);
+    }
+    let mut game = world(db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, db);
+    play(&mut game, db, Seat::Second, first);
+    let index = hand_index(&game, Seat::Second, FAT);
+    choose_hand(&mut game, db, index);
+    play(&mut game, db, Seat::Second, second);
+    let index = hand_index(&game, Seat::Second, FAT);
+    choose_hand(&mut game, db, index);
+    play(&mut game, db, Seat::Second, FAT);
+    if board_grant {
+        play(&mut game, db, Seat::Second, BOARD_GRANT_SPELL);
+        game.step(db, Action::Choose(Pick::Ally(0)))
+            .expect("choose the follower");
+    }
+    game
+}
+
+/// 手札で付与されたテキストは、カードが場に出ると【ラストワード】以外も相手に見える [rule:copy.steal-reveals]。
+#[test]
+fn all_hand_granted_texts_are_visible_on_the_board() {
+    let db = db();
+    let game = granted_hand_game(&db, HAND_OTHER_GRANT_SPELL, HAND_GRANT_SPELL, false);
+    let unit = &game.player(Seat::Second).board[0];
+    let expected = vec![
+        (CardId::new(HAND_OTHER_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    assert_eq!(unit.granted, expected);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let public = &knowledge.board().players[Seat::Second.index()].board[0];
+    assert_eq!(public.granted, expected, "every hand text is visible");
+    assert_eq!(public.hand_granted, 2);
+}
+
+/// 公開の盤面からユニットを復元しても、手札と場での付与順は保たれる [rule:text.granted-after-printed]。
+#[test]
+fn the_granted_order_round_trips_through_the_public_board() {
+    let db = db();
+    for (first, second) in [
+        (HAND_OTHER_GRANT_SPELL, HAND_GRANT_SPELL),
+        (HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL),
+    ] {
+        let game = granted_hand_game(&db, first, second, true);
+        let original = &game.player(Seat::Second).board[0];
+        assert_eq!(original.granted.len(), 3);
+        assert_eq!(original.hand_granted, 2);
+        let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+        let public = &knowledge.board().players[Seat::Second.index()].board[0];
+        assert_eq!(public.granted, original.granted);
+        assert_eq!(public.hand_granted, 2);
+        let hidden = OpponentHidden::from_truth(&game, Seat::First);
+        let assembled = knowledge
+            .board()
+            .assemble(Seat::First, knowledge.own(), &hidden, 0);
+        let restored = &assembled.player(Seat::Second).board[0];
+        assert_eq!(restored.granted, original.granted);
+        assert_eq!(restored.hand_granted, original.hand_granted);
+        assert_eq!(
+            restored.last_words(&db).collect::<Vec<_>>(),
+            original.last_words(&db).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            restored.abilities(&db).collect::<Vec<_>>(),
+            original.abilities(&db).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// 手札で失った能力は相手の知識に出ない [rule:copy.steal-reveals]。
+#[test]
+fn an_ability_lost_in_the_hand_stays_hidden_from_the_opponent() {
+    let db = db();
+    let hand = [HAND_LOSE_WORDS_SPELL, LAST_WORDS_FOLLOWER, FAT];
+    let mut a = world(&db, &[], &[1; 6], &hand, &[3, 3, 3], 1);
+    let mut b = world(&db, &[], &[1; 6], &hand, &[3, 3, 3], 1);
+    for game in [&mut a, &mut b] {
+        end_turn(game, &db);
+        play(game, &db, Seat::Second, HAND_LOSE_WORDS_SPELL);
+    }
+    let target = hand_index(&a, Seat::Second, LAST_WORDS_FOLLOWER);
+    choose_hand(&mut a, &db, target);
+    let other = hand_index(&b, Seat::Second, FAT);
+    choose_hand(&mut b, &db, other);
+    for game in [&mut a, &mut b] {
+        play(game, &db, Seat::Second, LAST_WORDS_FOLLOWER);
+    }
+    assert!(a.player(Seat::Second).board[0].lost_last_words(&db));
+    assert!(!b.player(Seat::Second).board[0].lost_last_words(&db));
+    assert_same_for_first_but_not_for_second(&a, &b);
+    let first = PlayerKnowledge::observe(&a, Seat::First).expect("knowledge");
+    assert_eq!(
+        first.board().players[Seat::Second.index()].board[0].board_loss,
+        BoardLoss::None
+    );
+}
+
+/// 手札で融合した種類の数は相手の知識に出ない [rule:copy.steal-reveals]。
+#[test]
+fn fused_kinds_in_the_hand_stay_hidden_from_the_opponent() {
+    const FUSER: u32 = 89;
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(FUSER),
+        name: "belief test fuser".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                2,
+            ),
+        ],
+        ..Default::default()
+    });
+    let mut a = world(&db, &[], &[1; 6], &[FUSER, 1, 1], &[3, 3, 3], 1);
+    let mut b = world(&db, &[], &[1; 6], &[FUSER, 1, 2], &[3, 3, 3], 1);
+    for game in [&mut a, &mut b] {
+        end_turn(game, &db);
+    }
+    let fuser = |game: &Game| hand_index(game, Seat::Second, FUSER);
+    let first = fuser(&a);
+    let second = fuser(&b);
+    a.step(&db, Action::Fuse { hand: first }).expect("fuse");
+    b.step(&db, Action::Fuse { hand: second }).expect("fuse");
+    let hand_a = &a.player(Seat::Second).hand;
+    let picks_a: Vec<usize> = hand_a
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.card == CardId::new(1))
+        .map(|(i, _)| i)
+        .take(2)
+        .collect();
+    assert_eq!(picks_a.len(), 2);
+    let hand_b = &b.player(Seat::Second).hand;
+    let picks_b: Vec<usize> = [1u32, 2]
+        .into_iter()
+        .map(|card| {
+            hand_b
+                .iter()
+                .position(|h| h.card == CardId::new(card))
+                .expect("a material")
+        })
+        .collect();
+    for &index in &picks_a {
+        a.step(&db, Action::Choose(Pick::Hand(index)))
+            .expect("pick");
+    }
+    for &index in &picks_b {
+        b.step(&db, Action::Choose(Pick::Hand(index)))
+            .expect("pick");
+    }
+    for game in [&mut a, &mut b] {
+        if matches!(game.phase, Phase::Choosing(_)) {
+            game.step(&db, Action::Choose(Pick::Done)).expect("done");
+        }
+        play(game, &db, Seat::Second, FUSER);
+    }
+    assert_eq!(a.player(Seat::Second).board[0].fused_kinds, 1);
+    assert_eq!(b.player(Seat::Second).board[0].fused_kinds, 2);
+    assert_same_for_first_but_not_for_second(&a, &b);
+    for game in [&a, &b] {
+        let first = PlayerKnowledge::observe(game, Seat::First).expect("knowledge");
+        assert_eq!(
+            first.board().players[Seat::Second.index()].board[0].public_fused_kinds,
+            None
+        );
+    }
+}
 
 /// 先攻の観測者の知識が等しく、後攻（秘密を持つ側）の知識は違う。
 fn assert_same_for_first_but_not_for_second(a: &Game, b: &Game) {
@@ -62,7 +245,7 @@ fn games_that_differ_only_in_the_opponent_initial_hand_give_the_same_knowledge()
     assert_same_for_first_but_not_for_second(&a, &b);
 }
 
-/// 相手のエクストラPPの有効化は、消費が確定するまで観測者の知識に出ない。
+/// 相手のエクストラPPの有効化は、消費が確定するまで観測者の知識に出ない [rule:extra-pp.arm-hidden]。
 #[test]
 fn the_opponent_extra_pp_arm_is_hidden_from_the_opponent_knowledge() {
     let db = db();
@@ -726,6 +909,7 @@ fn the_recorded_fuse_target_matches_the_true_candidates_on_a_second_fusion() {
     cardsim_belief::replay_truth(&db, game.trace().expect("sealed")).expect("replays");
 }
 
+/// 相手のカードをコピーしたとき、コピー元のどの個体かを知る者はない [rule:copy.source-hidden]。
 #[test]
 fn copying_an_enemy_card_does_not_tell_which_individual_it_was() {
     let db = db();
@@ -782,6 +966,7 @@ fn copying_an_enemy_card_does_not_tell_which_individual_it_was() {
     }
 }
 
+/// コピーした側に分かるのはコピーしたカードの種類までで、元の手札・デッキの位置は分からない [rule:copy.source-hidden]。
 #[test]
 fn copying_an_enemy_card_does_not_tell_its_position() {
     let db = db();
@@ -920,6 +1105,7 @@ fn a_constrained_random_is_unknown_to_the_deck_owner() {
     }
 }
 
+/// デッキの並びは誰にも見えない [rule:visible.counts]。
 #[test]
 fn the_deck_order_is_unknown_to_the_deck_owner() {
     let db = db();
@@ -1261,7 +1447,7 @@ fn a_remembered_hand_choice_stays_hidden_after_a_group_transform() {
 }
 
 /// 手札の上限で引いてあふれたカードの種類は、持ち主の射影には出て、相手の射影には出ない [rule:zones.hand-limit]。
-/// 個体はどちらの席にも見えない（墓場の数だけが増える）。
+/// 個体はどちらの席にも見えない（墓場の数だけが増える） [rule:visible.counts]。
 #[test]
 fn a_burned_deck_card_is_hidden_from_the_opponent() {
     let db = db();
@@ -1310,6 +1496,7 @@ fn a_burned_deck_card_is_hidden_from_the_opponent() {
 }
 
 /// 手札から消滅したカードは持ち主だけが知る。相手には消滅したことだけが見える [rule:leave.banish-hand-hidden]。
+/// 手札の枚数の増減は両者に見える [rule:visible.counts]。
 #[test]
 fn a_banished_hand_card_stays_with_its_owner() {
     let db = db();

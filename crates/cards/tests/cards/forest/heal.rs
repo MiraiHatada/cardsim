@@ -145,6 +145,7 @@ fn kou_and_you_heals_the_followers_and_the_leader_in_one_step() {
 /// 《文面:10314110》
 ///
 /// -X/-Yの効果でだけ働き、ダメージでは働かない [rule:stat-down.life-only]。同じターンに2回下げても回復は1回。
+/// 自身の【ファンファーレ】で相手フォロワーに-0/-2しても働く [rule:stat-down.own-fanfare]。
 #[test]
 fn kururu_heals_once_on_a_lowered_enemy_but_not_on_damage() {
     let db = card_db();
@@ -177,6 +178,26 @@ fn kururu_heals_once_on_a_lowered_enemy_but_not_on_damage() {
         g.player(Seat::First).life,
         16,
         "damage does not count as being lowered"
+    );
+}
+
+// 体力を下げる効果で相手フォロワーが破壊されても、(card:10314110) の能力は働く [rule:stat-down.own-fanfare]。
+#[test]
+fn kururu_heals_when_the_lowered_follower_dies() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[UNKILLING_PRIEST], 12);
+    common::player_mut(&mut g, Seat::First).life = 15;
+    add_follower(&mut g, Seat::First, 9001, KURURU, 1, 3);
+    add_follower(&mut g, Seat::Second, 700, QUICKBLADER, 1, 2);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(
+        g.player(Seat::Second).board.is_empty(),
+        "the follower died from -0/-3"
+    );
+    assert_eq!(
+        g.player(Seat::First).life,
+        16,
+        "the lowered follower died, but the heal still worked"
     );
 }
 

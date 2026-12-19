@@ -4,7 +4,8 @@ use super::*;
 use crate::common;
 
 // 《文面:10642310》
-// 捨てる手札と相手のフォロワーのどちらかが選べなければプレイできない《カードQ&A:10642310》。
+// 捨てる手札と相手のフォロワーのどちらかが選べなければプレイできない《カードQ&A:10642310》 [rule:discard.spell-needs-choice]。
+// 手札から選んで捨てる選択は、スペルを出す時点で行う [rule:discard.choose-at-play]。
 #[test]
 fn choose_discard_spell_needs_another_hand_card() {
     let db = card_db();
@@ -89,7 +90,7 @@ fn spell_filter_discard_needs_a_spell() {
     );
 }
 
-// (card:10942310) は手札2枚を選ぶので、2枚無いとプレイできない。
+// (card:10942310) は手札2枚を選ぶので、2枚無いとプレイできない [rule:discard.spell-needs-choice]。
 #[test]
 fn two_card_discard_spell_needs_two_cards() {
     let db = card_db();

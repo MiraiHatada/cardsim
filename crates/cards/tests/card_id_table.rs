@@ -312,6 +312,8 @@ fn alt_forms_are_in_the_table_and_are_cheaper_cards() {
     );
 }
 
+// クラスはエルフ、ロイヤル、ウィッチ、ドラゴン、ナイトメア、ビショップ、ネメシスの7つ [rule:deck.classes]。
+// ニュートラルを除く7つを番号に変換して元に戻せることと、8番目のクラスが無いことを確かめる。
 #[test]
 fn the_class_kind_and_tribe_numbers_round_trip() {
     for class in [

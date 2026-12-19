@@ -86,7 +86,7 @@ fn axia_super_evolve_damages_by_other_cards() {
 
 /// 《文面:10473110》
 ///
-/// Xは選んだカードの手札での攻撃力。手札での変更も含む。
+/// Xは選んだカードの手札での攻撃力。手札での変更も含む [rule:damage.x-chosen-attack]。
 #[test]
 fn cassius_damages_all_enemy_followers_by_the_chosen_artifacts_attack() {
     let db = card_db();
@@ -117,6 +117,34 @@ fn cassius_damages_all_enemy_followers_by_the_chosen_artifacts_attack() {
         (5, 1),
         "4 damage from the chosen follower attack"
     );
+}
+
+/// Xは選んだカードの現在の攻撃力。手札での変更も反映する [rule:damage.x-chosen-attack]。
+#[test]
+fn cassius_counts_the_hand_attack_modification() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[CASSIUS, MYSTIC_ARTIFACT], common::QUICKBLADER, 42),
+    );
+    common::player_mut(&mut g, Seat::First)
+        .hand
+        .iter_mut()
+        .find(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .expect("the artifact is in hand")
+        .state
+        .atk_mod = 2;
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(9003, common::QUICKBLADER, 1, 8, 1)];
+    play(&mut g, &db, CASSIUS);
+    let artifact = g
+        .player(Seat::First)
+        .hand
+        .iter()
+        .position(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .expect("an artifact follower is in hand");
+    choose(&mut g, &db, Pick::Hand(artifact));
+    let e = &g.player(Seat::Second).board[0];
+    assert_eq!(e.life, 2, "4 printed attack + 2 in hand = 6 damage");
 }
 
 /// 手札に候補が無ければX=0で、0ダメージ。《カードQ&A:10473110》。

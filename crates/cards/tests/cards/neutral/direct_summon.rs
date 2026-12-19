@@ -14,6 +14,7 @@ const AZVOLT: u32 = 10903210;
 const QUIET_CHURCH: u32 = 10161210;
 
 /// 《文面:10404110》
+/// 進化回数はプレイヤーごとのバトル通算で数える。手札の各カードの奥義ゲージとは別 [rule:ougi.battle-evolve-count]。
 #[test]
 fn sandalphon_direct_summons_at_six_evolutions_and_returns_to_hand_with_the_crest() {
     let db = card_db();
@@ -44,6 +45,65 @@ fn sandalphon_direct_summons_at_six_evolutions_and_returns_to_hand_with_the_cres
     }
 }
 
+/// 自分のフォロワーの進化をバトル全体で数える [rule:ougi.battle-evolve-count]。
+/// デッキ内のカードの奥義ゲージは0のままでも、進化が6回に達すると【直接召喚】される。
+#[test]
+fn sandalphon_direct_summons_after_six_real_evolutions_while_in_the_deck() {
+    let db = card_db();
+    let mut game = setup(&db, &[common::QUICKBLADER], 10);
+    for i in 0..6u32 {
+        // 前のターンに引いた場合も、進化の前にデッキに置き直す。
+        let mut cards = vec![SANDALPHON];
+        cards.extend([10021110; 10]);
+        common::set_deck(&mut game, Seat::First, &cards);
+        {
+            let p = common::player_mut(&mut game, Seat::First);
+            p.turns_taken = 10;
+            p.pp = 10;
+            p.max_pp = 10;
+            p.ep = 1;
+            p.sep = 1;
+            p.board = vec![unit(700 + i, common::QUICKBLADER, 1, 1, Keywords::NONE)];
+        }
+        if i % 3 == 2 {
+            game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+        } else {
+            game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        }
+        let p = game.player(Seat::First);
+        assert_eq!(p.battle_evolves, (i + 1) as u16);
+        assert_eq!(
+            p.hand[0].state.evolutions_seen,
+            (i + 1) as u8,
+            "the hand card's gauge counts the evolutions"
+        );
+        let in_deck = p
+            .deck
+            .iter()
+            .find(|c| c.card.raw() == SANDALPHON)
+            .expect("Sandalphon is in the deck");
+        assert_eq!(
+            in_deck.state.evolutions_seen, 0,
+            "the deck card has its own hand gauge of zero"
+        );
+        if i < 5 {
+            game.step(&db, Action::EndTurn).unwrap();
+            game.step(&db, Action::EndTurn).unwrap();
+        }
+    }
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    let me = game.player(Seat::First);
+    assert!(
+        me.leader_area
+            .crests
+            .iter()
+            .any(|c| c.card.raw() == SANDALPHON_CREST),
+        "the direct summon happens after six real evolutions"
+    );
+    assert!(hand_ids(&game, Seat::First).contains(&SANDALPHON));
+}
+
 /// 《カードQ&A:10404110》コストが変わった個体でも、手札に戻ると新しいカードなのでコスト6。
 #[test]
 fn sandalphon_returns_as_a_new_card_without_its_deck_cost_change() {
@@ -66,7 +126,7 @@ fn sandalphon_returns_as_a_new_card_without_its_deck_cost_change() {
     assert_eq!(card.cost(def), 6);
 }
 
-/// 《FAQ:qomv5-cztf》場が埋まっていれば場に出ない。デッキに残る。
+/// 《FAQ:qomv5-cztf》場が埋まっていれば場に出ない。デッキに残る [rule:zones.board-overflow-direct-summon]。
 #[test]
 fn sandalphon_stays_in_the_deck_when_the_board_is_full() {
     let db = card_db();
@@ -79,6 +139,28 @@ fn sandalphon_stays_in_the_deck_when_the_board_is_full() {
     let p = game.player(Seat::Second);
     assert!(p.leader_area.crests.is_empty());
     assert_eq!(p.board.len(), 5);
+}
+
+/// 場に空きがなければ【直接召喚】は働かず、カードはデッキに残る [rule:zones.board-overflow-direct-summon]。
+#[test]
+fn a_direct_summon_stays_in_the_deck_when_the_board_is_full() {
+    let db = card_db();
+    let mut game = setup(&db, &[], 5);
+    common::set_deck(&mut game, Seat::First, &[ZERAEL, 10021110]);
+    let p = common::player_mut(&mut game, Seat::First);
+    p.played_original_costs = 0b1_1111_1110;
+    p.board = (0..5).map(|i| board_card(&db, 700 + i, 10021110)).collect();
+    game.step(&db, Action::EndTurn).unwrap();
+    let me = game.player(Seat::First);
+    assert!(
+        me.board.iter().all(|u| u.card.raw() != ZERAEL),
+        "the direct summon does not enter the full board"
+    );
+    assert_eq!(me.board.len(), 5);
+    assert!(
+        me.deck.iter().any(|c| c.card.raw() == ZERAEL),
+        "the direct summon does not happen on a full board, so the card stays in the deck"
+    );
 }
 
 /// (card:10163132) をカウントダウン1で持たせ、自分の場を `board` 枚にする。
@@ -257,6 +339,56 @@ fn aika_adds_a_destroyed_follower_to_the_hand() {
     common::player_mut(&mut game, Seat::First).destroyed_followers = vec![CardId::new(ZERAEL)];
     play(&db, &mut game, 10803110, 5);
     assert_eq!(hand_ids(&game, Seat::First), vec![ZERAEL]);
+}
+
+/// 同名のカードは印刷どおりの新しいカードとして手札に加わり、手札が上限なら加わらず墓場を増やす [rule:count.destroyed-same-name-new]。
+#[test]
+fn aika_adds_a_new_printed_card_and_burns_it_when_the_hand_is_full() {
+    use cardsim_core::ReserveState;
+    use cardsim_core::state::MAX_HAND;
+
+    let db = card_db();
+    // 破壊されたフォロワーと同じ種類のカードを手札に持っていても、加わるのは印刷どおりの新しい1枚。
+    let mut game = setup(&db, &[10803110], 5);
+    {
+        let p = common::player_mut(&mut game, Seat::First);
+        p.destroyed_followers = vec![CardId::new(ZERAEL)];
+        let mut modified = common::make_hand_card(800, ZERAEL);
+        modified.state.atk_mod = 3;
+        modified.state.life_mod = 2;
+        modified.state.cost_mod = -2;
+        p.hand.push(modified);
+    }
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let p = game.player(Seat::First);
+    assert_eq!(p.hand.len(), 2);
+    let added = &p.hand[1];
+    assert_eq!(added.card, CardId::new(ZERAEL));
+    assert_eq!(
+        added.state,
+        ReserveState::default(),
+        "the new card has the printed state"
+    );
+    assert_ne!(added.id, p.hand[0].id, "a new card, not the modified one");
+
+    // 手札が上限に達していれば新しいカードは燃え、墓場が増える。
+    let mut game = setup(&db, &[], 5);
+    {
+        let p = common::player_mut(&mut game, Seat::First);
+        p.destroyed_followers = vec![CardId::new(ZERAEL)];
+        p.board = vec![board_card(&db, 700, 10803110)];
+        while p.hand.len() < MAX_HAND {
+            p.hand.push(common::make_hand_card(
+                800 + p.hand.len() as u32,
+                common::QUICKBLADER,
+            ));
+        }
+    }
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let p = game.player(Seat::First);
+    assert_eq!(p.hand.len(), MAX_HAND, "no room for the new card");
+    assert!(!hand_ids(&game, Seat::First).contains(&ZERAEL));
+    assert_eq!(p.cemetery, 1, "the overflowed card goes to the cemetery");
 }
 
 /// 《文面:10501110》

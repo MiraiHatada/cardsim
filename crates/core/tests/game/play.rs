@@ -29,7 +29,7 @@ mod rulings {
 
     use cardsim_core::{Evolution, Seat};
 
-    /// フォロワーのプレイで働く能力は、クレストを得た順によらず、ほかのカードの「…が場に出たとき」より先に働く [rule:play.stage]。
+    /// フォロワーのプレイで働く能力は、クレストを得た順によらず、ほかのカードの「…が場に出たとき」より先に働く [rule:play.stage] [rule:play.order-over-held]。
     #[test]
     fn played_triggers_before_other_cards_enter_triggers() {
         let db = faq_db();

@@ -12,9 +12,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    AbilityHome, BoardLoss, CardDb, CardId, EnterSource, Event, Game, HandOrigin, Held, InstanceId,
-    Latent, LeaveTo, Picker, ReserveCard, ReserveMutation, ReserveZone, Rng, Seat, SeatSet,
-    Selector, Trace, UnordMap, UnordSet, Zone,
+    BoardLoss, CardDb, CardId, EnterSource, Event, Game, HandOrigin, Held, InstanceId, Latent,
+    LeaveTo, Picker, ReserveCard, ReserveMutation, ReserveZone, Rng, Seat, SeatSet, Selector,
+    Trace, UnordMap, UnordSet, Zone,
 };
 
 use crate::HandStep;
@@ -2848,7 +2848,6 @@ fn private_of(db: &CardDb, card: &ReserveCard) -> UnitPrivate {
     let def = db.get(card.card);
     UnitPrivate {
         fused_kinds: card.fused_kinds(db) as u8,
-        granted: card.granted().to_vec(),
         held: card.state.held & Held::of(def),
     }
 }
@@ -2857,13 +2856,11 @@ fn private_of(db: &CardDb, card: &ReserveCard) -> UnitPrivate {
 fn default_private(db: &CardDb, card: CardId) -> UnitPrivate {
     UnitPrivate {
         fused_kinds: 0,
-        granted: Vec::new(),
         held: Held::of(db.get(card)),
     }
 }
 
 /// 場に出たときの隠れた欄に、場で受けた公開の喪失を当てる。
-/// 手札で与えられたテキストは場で与えられたテキストより前に持っていたので、喪失はどれにも及ぶ [rule:grant.lose-lastword]。
 fn after_board_loss(
     db: &CardDb,
     card: CardId,
@@ -2874,14 +2871,9 @@ fn after_board_loss(
         BoardLoss::None => {}
         BoardLoss::LastWords => {
             private.held = private.held.without(Held::of_last_words(db, card));
-            private.granted.retain(|&(c, ai)| {
-                let ability = &db.get(c).abilities[usize::from(ai)];
-                !(ability.home == AbilityHome::Granted && ability.trigger.is_last_words())
-            });
         }
         BoardLoss::All => {
             private.held = Held::NONE;
-            private.granted.clear();
         }
     }
     private

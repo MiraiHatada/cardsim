@@ -112,13 +112,13 @@ impl Game {
             }
             Effect::EarthRite { cost, then } => {
                 let seat = ctx.controller;
-                // 自分の場の土の印が `cost` 以上なら、`cost` を使って中身を実行する [rule:earth-rite.definition]。
+                // 自分の場の土の印が `cost` 以上なら、`cost` を使って中身を実行する [rule:earth-rite.spend]。
                 // 足りなければ何もしない。強制で、選ばない [rule:earth-rite.forced]。
                 let Some(i) = self.subtract_sigils(db, seat, SigilKind::EarthSigil, *cost) else {
                     return;
                 };
                 // 手札で働く「自分が【土の秘術】を使ったとき」の能力。
-                // 実際に消費したので1回と数え、処理待ちに積む [rule:in-hand.sigil-spent] [rule:earth-sigil.spent-trigger]。
+                // 実際に消費したので1回と数え、処理待ちに積む [rule:in-hand.sigil-spent] [rule:earth-rite.ally-spent]。
                 self.queue_hand_triggers(db, seat, None, None, HandOrigin::EarthRite);
                 // 0になったら破壊 [rule:earth-sigil.untargetable]。破壊は中身より先に起きる [rule:earth-rite.zero-destroy-timing]。
                 if self.player(seat).board[i].sigils == 0 {
@@ -167,7 +167,7 @@ impl Game {
     }
 
     /// 自分の場の `kind` の印を `count` 減らし、そのユニットの場の位置を返す。印の数が `count` に足りなければ何もせず `None`。
-    /// 【土の秘術】も「証拠を-n」も足りないときは働かない [rule:earth-rite.definition] [rule:evidence.subtract]。
+    /// 【土の秘術】も「証拠を-n」も足りないときは働かない [rule:earth-rite.spend] [rule:evidence.subtract]。
     /// 0になった印の破壊は呼び出し側で行う（【土の秘術】は破壊より先に「使ったとき」を積む [rule:earth-rite.zero-destroy-timing]）。
     fn subtract_sigils(
         &mut self,

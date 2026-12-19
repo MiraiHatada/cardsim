@@ -59,7 +59,8 @@ export class Results {
   readonly referenceCopyHits: Hit[] = [];
   readonly nameHits: Hit[] = [];
   readonly stringNameHits: Hit[] = [];
-  readonly refs: [string, string][] = [];
+  /** 引用の位置、項目名、テストからの引用かどうか。 */
+  readonly refs: [string, string, boolean][] = [];
   readonly pairs: Pair[] = [];
   readonly unverifiable: [string, string][] = [];
   readonly failures: string[] = [];

@@ -85,6 +85,7 @@ mod decided_earlier {
         player_mut(g, Seat::First).deck = deck.into();
     }
 
+    // プレイした時点のデッキで判定する [rule:cond.highlander-at-play]。
     #[test]
     fn a_condition_at_play_ignores_the_draw_before_it() {
         // 引くと重複は消えるが、プレイした時点で重複があった。
@@ -132,6 +133,38 @@ mod decided_earlier {
         deck_of_two_same(&mut g);
         cast(&mut g, &db);
         assert_eq!(g.player(Seat::Second).life, 20);
+    }
+
+    // 奥義ゲージは、カードをプレイした時点の値を見る [rule:ougi.at-play]。
+    // プレイ中に手札のカードのゲージが進んでも、そのカード自身の判定はプレイ時の9のまま。
+    #[test]
+    fn a_gauge_condition_reads_the_value_at_play() {
+        use cardsim_core::Evolution;
+        use cardsim_core::effect::{EvolveKind, Target as EffectTarget};
+        let db = order_db(Effect::Seq(vec![
+            Effect::EvolveTargets(EffectTarget::AllyUnevolvedFollowers, EvolveKind::Evolve),
+            Effect::If(
+                Cond::GaugeAtLeast(10),
+                Box::new(Effect::Damage(EffectTarget::EnemyLeader, 2.into())),
+            ),
+        ]));
+        let mut g = setup(&db);
+        let me = player_mut(&mut g, Seat::First);
+        me.turns_taken = 9;
+        me.board = vec![unit(600, PLAIN)];
+        me.hand.push(make_hand_card(701, PLAIN));
+        cast(&mut g, &db);
+        assert_eq!(g.player(Seat::First).board[0].evolution, Evolution::Evolved);
+        assert_eq!(
+            g.player(Seat::First).hand[0].state.evolutions_seen,
+            1,
+            "the hand card saw the evolution"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            20,
+            "the played card's gauge was 9 at play"
+        );
     }
 
     /// 再実行の段も、プレイした時点の答えを読む。
@@ -354,6 +387,7 @@ mod artifacts_and_puppets {
 
     use cardsim_core::{Action, Seat};
 
+    // デッキの残りが1枚でも「重複するカードがない」を満たす [rule:cond.highlander-one]。
     #[test]
     fn highlander_checks_the_deck_now() {
         let db = portal_db();
@@ -374,6 +408,16 @@ mod artifacts_and_puppets {
             g.player(Seat::Second).life,
             19,
             "one card left: no duplicates"
+        );
+
+        // 0枚でも「重複するカードがない」を満たす [rule:cond.highlander-zero]。
+        let mut g = setup(&db, &[HIGHLANDER]);
+        set_deck(&mut g, Seat::First, &[]);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::Second).life,
+            19,
+            "no cards left: no duplicates"
         );
     }
 }
@@ -505,6 +549,23 @@ mod conditions {
         assert_eq!(g.player(Seat::First).life, 15);
     }
 
+    // 攻撃できない状態のフォロワーが場にいても、攻撃宣言をしていなければ休息の条件を満たす [rule:combat.rest-cannot-attack]。
+    #[test]
+    fn a_cannot_attack_follower_still_satisfies_the_rest_condition() {
+        let db = conditions_db();
+        let mut g = start(&db, &[1, 2, 3, 4]);
+        give_crest(&mut g, 50, REST_CREST);
+        player_mut(&mut g, Seat::First).life = 15;
+        let weak = make_unit(60, 2, CardKind::Follower, 2, 2, Keywords::CANNOT_ATTACK, 0);
+        player_mut(&mut g, Seat::First).board.push(weak);
+        g.step(&db, Action::EndTurn).expect("end the turn");
+        assert_eq!(
+            g.player(Seat::First).life,
+            16,
+            "it cannot attack, so it never attacked"
+        );
+    }
+
     // ----- このカードの体力がn以下 ----------------------------------
 
     #[test]
@@ -598,6 +659,7 @@ mod conditions {
 
     // ----- 場のカードを元のコストで数える --------------------------
 
+    // フォロワーとアミュレットを両方数える [rule:cond.original-cost-count]。
     #[test]
     fn the_original_cost_count_includes_amulets_and_other_cards() {
         let db = conditions_db();
@@ -614,6 +676,7 @@ mod conditions {
         );
     }
 
+    // 「他の」は能力を持つカード自身を除く [rule:cond.original-cost-count]。
     #[test]
     fn the_other_count_excludes_the_card_itself() {
         // 「他の」は自分自身を除く。場に元のコスト1のアミュレット1枚だけでは、ほかの1枚が無い。
@@ -634,6 +697,43 @@ mod conditions {
         let played = g.player(Seat::First).board.last().expect("the played card");
         assert_eq!((played.atk, played.life), (3, 2), "it counts itself");
     }
+
+    /// コストを下げて出したカードも、印刷されたコストで数える [rule:cond.original-cost-count]。
+    #[test]
+    fn the_original_cost_count_uses_the_printed_cost_of_discounted_cards() {
+        let db = conditions_db();
+        let mut g = start(&db, &[ORIGINAL_COST_SELF, ORIGINAL_COST_OTHER]);
+        player_mut(&mut g, Seat::First).board =
+            vec![make_unit(50, 9, CardKind::Amulet, 0, 0, Keywords::NONE, 0)];
+        player_mut(&mut g, Seat::First).hand[0].state.cost_mod = -1;
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("play the discounted card");
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("play the other card");
+        let played = g.player(Seat::First).board.last().expect("the played card");
+        assert_eq!(
+            (played.atk, played.life),
+            (3, 2),
+            "the discounted card still counts by its printed cost"
+        );
+    }
+
+    /// 元のコストが指定値と異なるカードは数えない [rule:cond.original-cost-count]。
+    #[test]
+    fn the_original_cost_count_ignores_cards_of_other_original_costs() {
+        let db = conditions_db();
+        let mut g = start(&db, &[ORIGINAL_COST_OTHER, 1, 2, 3]);
+        let amulet = make_unit(50, 9, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+        let other = make_unit(51, 2, CardKind::Follower, 2, 2, Keywords::NONE, 0);
+        player_mut(&mut g, Seat::First).board = vec![amulet, other];
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        let played = g.player(Seat::First).board.last().expect("the played card");
+        assert_eq!(
+            (played.atk, played.life),
+            (1, 1),
+            "the cost-1 amulet and the cost-2 follower do not make two cost-1 cards"
+        );
+    }
 }
 
 mod effect_steps {
@@ -643,6 +743,7 @@ mod effect_steps {
 
     // ----- このカードが超進化後なら -------------------------------------
 
+    // 超進化していなければ【バリア】を持たない [rule:cond.barrier-under-super]。
     #[test]
     fn the_turn_end_heals_two_before_any_evolution() {
         let db = effect_steps_db();
@@ -659,6 +760,7 @@ mod effect_steps {
         );
     }
 
+    // 進化しただけでは【バリア】を持たない [rule:cond.barrier-under-super]。
     #[test]
     fn the_turn_end_heals_two_after_a_normal_evolution() {
         let db = effect_steps_db();
@@ -680,6 +782,7 @@ mod effect_steps {
         );
     }
 
+    // 超進化している状態のターン終了時にだけ【バリア】を持つ [rule:cond.barrier-under-super]。
     #[test]
     fn the_turn_end_heals_four_and_grants_barrier_after_a_super_evolution() {
         let db = effect_steps_db();
@@ -783,7 +886,7 @@ mod acted_amulet_this_turn {
         db
     }
 
-    /// アクトした証拠のアミュレットが場を離れても条件は成り立つ。
+    /// アクトした証拠のアミュレットが場を離れても条件は成り立つ [rule:amulet.act-this-turn]。
     #[test]
     fn acting_a_clue_amulet_counts_even_after_it_leaves_the_field() {
         let db = test_db();
@@ -809,6 +912,7 @@ mod acted_amulet_this_turn {
         assert_eq!(game.player(Seat::Second).life, 15);
     }
 
+    /// 指定と異なるタイプのアミュレットをアクトしても条件を満たさない [rule:amulet.act-this-turn]。
     #[test]
     fn a_non_clue_amulet_does_not_satisfy_the_condition() {
         let db = test_db();
@@ -833,6 +937,7 @@ mod acted_amulet_this_turn {
         assert_eq!(game.player(Seat::Second).life, 20);
     }
 
+    /// 前のターンのアクトは数えない [rule:amulet.act-this-turn]。
     #[test]
     fn the_count_is_recomputed_each_turn() {
         let db = test_db();
@@ -879,7 +984,7 @@ mod acted_amulet_this_turn {
         assert_eq!(game.player(Seat::Second).life, 20);
     }
 
-    /// タイプを持たないアミュレットをアクトしても、絞らない形は成り立つ。
+    /// タイプを持たないアミュレットをアクトしても、絞らない形は成り立つ [rule:amulet.act-this-turn]。
     #[test]
     fn an_unfiltered_condition_is_true_for_any_amulet_act() {
         let db = test_db();

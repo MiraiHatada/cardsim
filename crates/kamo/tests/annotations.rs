@@ -45,6 +45,7 @@ fn turn_line(record: &Record, seat: Seat, number: u32) -> &BodyLine {
         .expect("the turn")
 }
 
+// 入力の注釈が生成した注釈と異なっても、警告を出すだけで読み込みは続ける [kamo:annotations]。
 #[test]
 fn a_wrong_name_is_a_notice_not_an_error() {
     let mut record = parse_record(common::REPRODUCIBLE).expect("the example is readable");
@@ -97,6 +98,7 @@ fn refresh_keeps_the_free_annotations_and_fixes_the_generated_ones() {
     assert!(check_annotations(&record, &lookup()).is_empty());
 }
 
+// `turn` の注釈は席の名前と節目の語から作り、節目の語は解禁される自分のターンにだけ付ける [kamo:annotations]。
 #[test]
 fn refresh_writes_the_unlock_turns() {
     let mut record = parse_record(common::REPLAY_ONLY).expect("the example is readable");
@@ -175,6 +177,7 @@ fn a_turn_annotation_omits_an_empty_player_name() {
     assert!(check_annotations(&read, &lookup()).is_empty());
 }
 
+// 攻撃の行では攻撃側と対象のフォロワーのIDそれぞれの直後に名前を付ける [kamo:annotations]。
 #[test]
 fn an_attack_names_both_cards() {
     let mut record = parse_record(common::REPRODUCIBLE).expect("the example is readable");

@@ -1,6 +1,6 @@
 //! ウィッチ（Rune）のカード。【スペルブースト】と【土の印】・【土の秘術】。
 //!
-//! スペルをプレイすると、その時点の手札すべてのスペルブーストの回数が1増える [rule:spellboost.definition]。
+//! スペルをプレイすると、その時点の手札すべてのスペルブーストの回数が1増える [rule:spellboost.each-spell]。
 //! 回数は `ReserveState::spellboosts` に持ち、デッキに戻しても引き継ぐ。
 //! Xを回数から読むカードはスクリプトに【スペルブースト時】の能力を書かない。
 //! Xを読むのは `Value::SpellboostsFrom` と `Cond::SpellboostsAtLeast`。
@@ -159,7 +159,7 @@ pub(crate) fn register(r: &mut impl Registry) {
     // 《文面:10533310》
     // デッキは減らない。
     // 変身なので「場に出たとき」の能力は働かない。
-    // 変身は場を離れない [rule:leave.definition] 《FAQ:0b04ud-9ak》。
+    // 変身は場を離れない [rule:leave.scope] 《FAQ:0b04ud-9ak》。
     r.script(
         10533310,
         &[],

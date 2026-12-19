@@ -1,6 +1,6 @@
 // `pnpm ward refs`：コードが正規の文書だけを引いているか、公式の文面の写しに印があるかを確かめる。
 //
-// 判定は9個。
+// 判定は10個。
 //
 // 1. コードとそのファイル名に、内部への参照が無い。対象は `crates`・`tools`・`ward` の追跡している `.rs`・`.py`・`.ps1`・`.toml`・`.ts`。
 //   見るもの：タスク番号、D・I・Qの番号、内部の文書の名前とそのパス、作業の単位の名前、コメントの中の日付。
@@ -20,10 +20,15 @@
 // 8. 印の外のコメントと正規の文書にある、`『名前』(card:id)` の形でないカード名を1行1件と数える。
 //    id の無い『カード名』、3文字以上の裸のカード名、カード名の「・」の後ろの部分を数える（3文字以上で、除外の一覧の語を除く）。
 //    道具の文字列リテラルにあるカード名も1行1件と数える。
-// 9. 正規の文書の `[検証不能]` の項目の名前と、内部のノートにある理由の表の項目が一対一。
+// 9. 正規の文書の `[検証不能]` の項目の名前と、内部のノートにある理由の表の項目が一対一。名前の無い `[検証不能]` の行は落とす。
 //    公開版の形には内部のノートが無いので確かめない。
+// 10. 正規の文書の全項目（`[rule:…]`・`[fact:…]`・`[kamo:…]`）を `crates/` から引いている。
+//     正規の文書からの引用は数えない。`rule:`・`kamo:` はテストから引かれていなければ落とす。
+//     テストは `crates/<crate>/tests/` のファイルと、`crates/<crate>/src/` の `#[cfg(test)]` の直後の `mod tests` から後ろ。
+//     `fact:` はコードかテストのどちらかから引かれていればよい。
+//     実装かテストをまだ持たない `rule:` は `ward/rules/untested-rules.txt` に並べ、テストから引かれたら消す。
 //
-// 1・7・8・9は、1件でもあれば落ちる。
+// 1・7・8・9・10は、1件でもあれば落ちる。
 //
 // `.ts`（公開版に入るのは `ward/` の道具のコードだけ）で見るのは、判定1・8と公開版で使わない語と写し（7）だけ。
 // 字句に分けず、行をそのまま照らす（判定8はコメントか文字列かを問わず行の全体）。
@@ -45,7 +50,14 @@ import { listFiles } from "../../lib/git.ts";
 import { describeError } from "../../lib/json.ts";
 import { checkPairs, NameMatcher } from "./check-cards.ts";
 import { Corpus } from "./copy.ts";
-import { loadCards, loadExcludedNameParts, loadReferences, loadStats } from "./data.ts";
+import {
+  loadCards,
+  loadExcludedNameParts,
+  loadReferences,
+  loadStats,
+  loadUntestedRules,
+  UNTESTED_RULES_FILE,
+} from "./data.ts";
 import { type Corpora, Loader, existingFiles } from "./load.ts";
 import { canonicalDocuments, codeFiles, Patterns } from "./patterns.ts";
 import { Results, renderReport, strict } from "./report.ts";
@@ -188,6 +200,9 @@ export async function runFiles(
     .filter(([, name]) => !defined.has(name))
     .map(([at, name]) => `undefined name: [${name}] at ${at}`);
   results.failures.push(...undefinedRefs);
+  results.failures.push(
+    ...uncitedFailures(defined, results.refs, canonical, await loadUntestedRules(root)),
+  );
   results.defined = defined.size;
   results.failures.push(...checkPairs(checkout.shape, results.pairs, cards));
 
@@ -196,6 +211,75 @@ export async function runFiles(
     write(line);
   }
   return report.code;
+}
+
+/**
+ * `crates/` に引用の無い項目と、`crates/` の実装コードにだけ引用のある `rule:`・`kamo:` を分けて報告する。
+ * 正規の文書からの引用は数えない。
+ * `untested` にある `rule:` は引用を免除する（実機で確かめた正を、実装とテストより先に文書へ入れたもの）。
+ * テストから引用された名前や定義の無い名前が一覧に残っていればエラーにする。
+ */
+function uncitedFailures(
+  defined: ReadonlyMap<string, string>,
+  refs: readonly (readonly [string, string, boolean])[],
+  canonical: readonly string[],
+  untested: readonly string[],
+): readonly string[] {
+  const cited = new Set<string>();
+  const citedByTest = new Set<string>();
+  for (const [at, name, inTest] of refs) {
+    if (!at.startsWith("crates/")) {
+      continue;
+    }
+    const path = at.slice(0, at.lastIndexOf(":"));
+    if (canonical.includes(path)) {
+      continue;
+    }
+    cited.add(name);
+    if (inTest) {
+      citedByTest.add(name);
+    }
+  }
+  const uncited: [string, string][] = [];
+  const notInTests: [string, string][] = [];
+  for (const [name, at] of defined) {
+    if (untested.includes(name)) {
+      continue;
+    }
+    if (!cited.has(name)) {
+      uncited.push([name, at]);
+    } else if (needsTest(name) && !citedByTest.has(name)) {
+      notInTests.push([name, at]);
+    }
+  }
+  const failures: string[] = [];
+  if (uncited.length > 0) {
+    failures.push(
+      `canonical names defined but not cited in crates: ${uncited.length}`,
+      ...uncited.map(([name, at]) => `[${name}] at ${at}`),
+    );
+  }
+  if (notInTests.length > 0) {
+    failures.push(
+      `canonical names cited in crates but not in tests: ${notInTests.length}`,
+      ...notInTests.map(([name, at]) => `[${name}] at ${at}`),
+    );
+  }
+  for (const name of untested) {
+    if (!defined.has(name)) {
+      failures.push(`${UNTESTED_RULES_FILE}: ${name} is not defined`);
+    } else if (citedByTest.has(name)) {
+      failures.push(
+        `${UNTESTED_RULES_FILE}: ${name} is cited by a test now; remove it from the list`,
+      );
+    }
+  }
+  return failures;
+}
+
+/** `rule:`・`kamo:` の項目はテストから引かれていなければならない。`fact:` はコードだけでも通す。 */
+function needsTest(name: string): boolean {
+  return name.startsWith("rule:") || name.startsWith("kamo:");
 }
 
 /** チェックアウトの形と、開発の形なら `.devrepo` から読んだ語。目印が無ければ語を持たない。

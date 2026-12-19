@@ -156,7 +156,8 @@ fn swaying_flower_overflow() {
     }
 }
 
-// (card:10442110) はPP最大値10なら【ファンファーレ】で進化。進化すると相手のフォロワー全体へ3ダメージ。
+// (card:10442110) はPP最大値10なら【ファンファーレ】で進化。
+// 進化すると相手のフォロワー全体へ3ダメージ [rule:evolve.when-evolved-any] [rule:evolve.counts-all]。
 #[test]
 fn ishmir_fanfare_and_evolved() {
     let db = card_db();
@@ -936,7 +937,7 @@ fn extreme_fang_hits_every_follower() {
     assert_eq!(g.player(Seat::Second).board[0].life, 4);
 }
 
-// (card:10341110) の、ダメージを受けた後も場に残ったときの能力は、自分のターンに超進化で受けない0ダメージでも働く [rule:damage.survived]。
+// (card:10341110) の、ダメージを受けた後も場に残ったときの能力は、自分のターンに超進化で受けない0ダメージでも働く [rule:damage.survived] [rule:evolve.super-bonus]。
 #[test]
 fn contempt_affirmer_draws_on_zero_damage_to_a_super_evolved_follower() {
     let db = common::card_db();
@@ -1299,7 +1300,7 @@ fn lightoff_banishes_low_costs_discards_clues_and_hits_for_each() {
 
 /// 《文面:11044120》
 ///
-/// 相手リーダーの減った体力だけを割りふる。
+/// 相手リーダーの減った体力だけを割りふる [rule:damage.x-leader-missing-life]。
 #[test]
 fn gilva_distributes_the_life_the_enemy_leader_has_lost() {
     let db = card_db();
@@ -1325,7 +1326,7 @@ fn gilva_distributes_the_life_the_enemy_leader_has_lost() {
     assert_eq!(enemy[0].life, 4, "12 life minus X = 8");
 }
 
-/// 《カードQ&A:11044120》：相手のリーダーの最大値と体力がともに20なら、Xは0で、相手の場のフォロワーにダメージを割りふらない。
+/// 《カードQ&A:11044120》：相手のリーダーの最大値と体力がともに20なら、Xは0で、相手の場のフォロワーにダメージを割りふらない [rule:damage.x-leader-missing-life]。
 /// 【超進化時】は【疾走】と【守護】を与える。
 #[test]
 fn gilva_distributes_nothing_when_the_enemy_leader_is_unhurt_and_gains_storm_and_ward() {

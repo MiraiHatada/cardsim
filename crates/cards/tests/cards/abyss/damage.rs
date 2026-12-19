@@ -7,6 +7,7 @@ use cardsim_core::{Action, Keywords, Phase, Pick, Seat};
 
 /// 《文面:10552310》
 /// 体力が同じなら両方のリーダーが3ダメージを受ける《カードQ&A:10552310#2》。
+/// 体力が異なれば低いほうだけに3ダメージを与える [rule:damage.lowest-life-leaders]。
 #[test]
 fn cruel_burst_damages_the_leaders_with_the_lowest_life() {
     let db = common::card_db();

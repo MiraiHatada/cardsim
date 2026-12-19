@@ -1,4 +1,4 @@
-//! 場を離れる・消滅 [rule:leave.definition] ほか。
+//! 場を離れる・消滅 [rule:leave.scope] ほか。
 
 mod primitives {
     use crate::cards::primitives::*;
@@ -8,6 +8,7 @@ mod primitives {
         Pick, Seat, Trigger,
     };
 
+    // 効果で直接破壊したカードは破壊されたカードの記録に入り、消滅させたカードは入らない [rule:count.destroyed-scope]。
     #[test]
     fn destroy_fires_last_words_banish_does_not() {
         for (effect, last_words) in [
@@ -33,7 +34,68 @@ mod primitives {
         }
     }
 
-    /// 超進化は自分のターン中、能力による破壊を防ぐ [rule:evolve.super-indestructible]。
+    /// 手札から捨てたカードは破壊されたカードの記録に入らない [rule:count.destroyed-scope]。
+    #[test]
+    fn discarding_a_follower_does_not_record_it_as_destroyed() {
+        let db = spell_db(Effect::DiscardHand, None);
+        let mut g = setup(&db, 3);
+        player_mut(&mut g, Seat::First)
+            .hand
+            .push(make_hand_card(901, 1));
+        cast(&mut g, &db);
+        let me = g.player(Seat::First);
+        assert!(me.hand.is_empty(), "the follower was discarded");
+        assert!(
+            me.destroyed_followers.is_empty(),
+            "a discarded card is not recorded as destroyed"
+        );
+    }
+
+    /// 破壊されたフォロワーの記録にはトークンも入り、破壊されたフォロワーを参照する再召喚の候補になる [rule:count.destroyed-tokens]。
+    #[test]
+    fn a_destroyed_token_is_recorded_and_reanimated() {
+        const TOKEN: u32 = 90071110;
+        let mut db = spell_db(
+            Effect::Seq(vec![
+                Effect::Destroy(Target::AllyFollowers),
+                Effect::Reanimate(4),
+            ]),
+            None,
+        );
+        db.insert(CardDef {
+            id: CardId::new(TOKEN),
+            name: "token follower 1/1".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            ..Default::default()
+        });
+        let mut g = setup(&db, 3);
+        player_mut(&mut g, Seat::First).board = vec![make_unit(
+            500,
+            TOKEN,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+        )];
+        cast(&mut g, &db);
+        let me = g.player(Seat::First);
+        assert_eq!(
+            me.destroyed_followers,
+            vec![CardId::new(TOKEN)],
+            "the destroyed token is recorded"
+        );
+        assert_eq!(
+            me.board.iter().map(|u| u.card).collect::<Vec<_>>(),
+            vec![CardId::new(TOKEN)],
+            "the token is a reanimate candidate"
+        );
+    }
+
+    /// 超進化は自分のターン中、能力による破壊を防ぐ [rule:evolve.super-indestructible] [rule:evolve.super-bonus]。
     /// 消滅は防がない [rule:leave.banish-vs-super]。
     #[test]
     fn banishing_a_super_evolved_follower_removes_it_but_destroying_does_not() {
@@ -108,6 +170,7 @@ mod watchers {
 
     // ----- 自分のフォロワーが場から去るたび -----------------------------
 
+    /// 自分のフォロワーが場を離れると、破壊でも手札の「場を離れたとき」の能力が働く [rule:leave.ally-left-each]。
     #[test]
     fn a_destroyed_follower_lowers_the_cost_of_the_hand_card() {
         let db = watchers_db();
@@ -123,6 +186,7 @@ mod watchers {
         );
     }
 
+    /// フォロワーが場から手札に戻ったときも、場を離れたとみなす [rule:leave.ally-left-each]。
     #[test]
     fn a_follower_returned_to_the_hand_also_counts() {
         let db = watchers_db();
@@ -151,6 +215,7 @@ mod watchers {
         );
     }
 
+    /// 場で変身したカードは場を離れたとは扱わない [rule:transform.not-leave]。
     #[test]
     fn a_transformation_does_not_count_as_leaving_the_board() {
         let db = watchers_db();
@@ -180,6 +245,52 @@ mod watchers {
             cost_in_hand(&g, &db2, Seat::First, BALE),
             8,
             "a transformation does not leave the board"
+        );
+    }
+
+    /// 同時に離れた枚数だけ働き、消滅でも働く [rule:leave.ally-left-each]。
+    #[test]
+    fn simultaneous_leaves_and_banish_each_count() {
+        let db = watchers_db();
+        // 5体が同時に破壊され、手札のコストは8から3になる。
+        let mut g = start(&db, &[BALE, PING_ALLY, 1, 2]);
+        for i in 0..5 {
+            add_unit(&mut g, Seat::First, 50 + i, 1, 1, 1);
+        }
+        assert_eq!(cost_in_hand(&g, &db, Seat::First, BALE), 8);
+        g.step(&db, Action::Play { hand: 1 })
+            .expect("damage all followers");
+        assert!(g.player(Seat::First).board.is_empty());
+        assert_eq!(
+            cost_in_hand(&g, &db, Seat::First, BALE),
+            3,
+            "five simultaneous leaves lower it by five"
+        );
+
+        // 1体の消滅でコストは8から7になる。
+        let mut g = start(&db, &[BALE, 1, 2, 3]);
+        add_unit(&mut g, Seat::First, 60, 2, 2, 2);
+        let mut db2 = db.clone();
+        db2.insert(CardDef {
+            id: CardId::new(822),
+            name: "banish ally".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::Banish(Target::Chosen(0)))
+                    .choose(ChoiceFilter::AllyFollower, 1),
+            ],
+            ..Default::default()
+        });
+        player_mut(&mut g, Seat::First)
+            .hand
+            .push(make_hand_card(300, 822));
+        g.step(&db2, Action::Play { hand: 4 }).expect("play");
+        g.step(&db2, Action::Choose(Pick::Ally(0))).expect("choose");
+        assert_eq!(
+            cost_in_hand(&g, &db2, Seat::First, BALE),
+            7,
+            "banishing also leaves the board"
         );
     }
 

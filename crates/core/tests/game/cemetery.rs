@@ -1,4 +1,4 @@
-//! 墓場 [rule:graveyard.definition] と、手札の上限であふれたカード [rule:zones.hand-limit]。
+//! 墓場 [rule:graveyard.count] と、手札の上限であふれたカード [rule:zones.hand-limit]。
 
 mod hand_overflow {
     use crate::cards::primitives::*;
@@ -89,7 +89,7 @@ mod hand_overflow {
         );
     }
 
-    /// 「墓場を+n」は数を増やし、【ネクロマンス】は数を減らす [rule:graveyard.definition] [rule:necromance.forced]。
+    /// 「墓場を+n」は数を増やし、【ネクロマンス】は数を減らす [rule:graveyard.count] [rule:necromance.spend]。
     #[test]
     fn add_cemetery_raises_the_number_and_necromancy_spends_it() {
         let db = spell_db(
@@ -114,6 +114,29 @@ mod hand_overflow {
         assert_eq!(g.player(Seat::First).cemetery, 1);
         assert_eq!(g.player(Seat::Second).life, 19);
         assert_eq!(g.player(Seat::First).cards_sent_to_cemetery, 1);
+    }
+
+    /// 働く相手がいなくても、【ネクロマンス】は墓場を使う [rule:necromance.forced]。
+    #[test]
+    fn necromancy_spends_the_cemetery_without_a_target() {
+        let db = spell_db(
+            Effect::Necromancy {
+                cost: 3,
+                then: Box::new(Effect::Damage(
+                    cardsim_core::effect::Target::EnemyFollowers,
+                    1.into(),
+                )),
+            },
+            None,
+        );
+        let mut g = setup(&db, 3);
+        player_mut(&mut g, Seat::First).cemetery = 3;
+        assert!(g.player(Seat::Second).board.is_empty());
+
+        cast(&mut g, &db);
+
+        // 3 - 3 + 1（スペル自身）。
+        assert_eq!(g.player(Seat::First).cemetery, 1);
     }
 
     /// 手札に戻す効果で上限を超えたカードも墓場を増やす [rule:zones.hand-limit]。

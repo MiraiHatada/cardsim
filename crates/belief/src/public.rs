@@ -35,8 +35,10 @@ pub struct PublicUnit {
     pub once_used: bool,
     pub seq_step: u8,
     pub options_used: u8,
-    /// 場で与えられたテキスト。
-    pub board_granted: Vec<(CardId, u8)>,
+    /// 手札と場で付与されたテキストを付与順に並べる [rule:copy.steal-reveals] [rule:text.granted-after-printed]。
+    pub granted: Vec<(CardId, u8)>,
+    /// `granted` の先頭に並ぶ、手札で付与されたテキストの数。ユニットの復元に使う。
+    pub hand_granted: u8,
     pub board_loss: BoardLoss,
     pub copy_source: InstanceId,
     /// 両プレイヤーに見える `fused_kinds`。
@@ -49,8 +51,6 @@ pub struct PublicUnit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitPrivate {
     pub fused_kinds: u8,
-    /// 手札で与えられ、今も持っているテキスト。
-    pub granted: Vec<(CardId, u8)>,
     /// 今も持っている印刷の能力。
     pub held: Held,
 }
@@ -60,7 +60,6 @@ impl UnitPrivate {
     pub fn of(unit: &Unit) -> Self {
         Self {
             fused_kinds: unit.fused_kinds,
-            granted: unit.granted[..usize::from(unit.hand_granted)].to_vec(),
             held: unit.held,
         }
     }
@@ -94,11 +93,10 @@ impl PublicUnit {
             once_used,
             seq_step,
             options_used,
-            // 手札で与えられたテキストは画面に出ない。場で与えられた分は `board_granted` で写す。
-            granted: _,
+            granted,
             // 手札で失った能力は画面に出ない。場で失った分は `board_loss` で写す。
             held: _,
-            hand_granted: _,
+            hand_granted,
             board_loss,
             copy_source,
             extra_tribes,
@@ -125,7 +123,8 @@ impl PublicUnit {
             once_used: *once_used,
             seq_step: *seq_step,
             options_used: *options_used,
-            board_granted: unit.board_granted().to_vec(),
+            granted: granted.clone(),
+            hand_granted: *hand_granted,
             board_loss: *board_loss,
             copy_source: *copy_source,
             public_fused_kinds: fused_public.then_some(*fused_kinds),
@@ -134,7 +133,7 @@ impl PublicUnit {
     }
 
     /// 隠れた欄を足して、ユニットに戻す。
-    fn assemble(&self, private: UnitPrivate) -> Unit {
+    fn assemble(&self, private: &UnitPrivate) -> Unit {
         Unit {
             id: self.id,
             card: self.card,
@@ -158,8 +157,8 @@ impl PublicUnit {
             once_used: self.once_used,
             seq_step: self.seq_step,
             options_used: self.options_used,
-            hand_granted: private.granted.len() as u8,
-            granted: [private.granted, self.board_granted.clone()].concat(),
+            hand_granted: self.hand_granted,
+            granted: self.granted.clone(),
             held: private.held,
             board_loss: self.board_loss,
             copy_source: self.copy_source,
@@ -184,9 +183,9 @@ pub struct PublicPlayer {
     pub banished_len: usize,
     pub board: Vec<PublicUnit>,
     pub leader_area: LeaderArea,
-    /// 墓場：ゲームで見せる数 [rule:graveyard.definition]。候補の生成は中身を読まない。
+    /// 墓場：ゲームで見せる数 [rule:graveyard.count]。候補の生成は中身を読まない。
     pub cemetery: u32,
-    /// 墓場へ送ったカードの枚数。カードの数の検査が読む [rule:graveyard.definition]。
+    /// 墓場へ送ったカードの枚数。カードの数の検査が読む [rule:graveyard.count]。
     pub cards_sent_to_cemetery: u32,
     pub turns_taken: u32,
     pub extra_pp: bool,
@@ -338,7 +337,7 @@ impl PublicPlayer {
                 .iter()
                 .map(|u| {
                     let p = private(u);
-                    u.assemble(p)
+                    u.assemble(&p)
                 })
                 .collect(),
             leader_area: self.leader_area.clone(),

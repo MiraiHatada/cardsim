@@ -71,6 +71,7 @@ fn an_unknown_seat_class_word_is_rejected() {
     assert_eq!(error(&text).kind, ErrorKind::NotCanonical);
 }
 
+// 席の見出しのキーは `player`、`agent`、`class` の順 [kamo:header]。
 #[test]
 fn the_seat_keys_must_be_in_order() {
     let (text, line) = common::replace(

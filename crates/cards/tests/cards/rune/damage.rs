@@ -180,7 +180,7 @@ fn chimera_splits_its_damage_by_the_earth_sigils() {
     );
 }
 
-// (card:11034120) のXが0なら、何も割りふらない《カードQ&A:11034120》。
+// (card:11034120) のXが0なら、何も割りふらない《カードQ&A:11034120》 [rule:damage.distribute-zero]。
 #[test]
 fn chimera_does_nothing_without_earth_sigils() {
     let db = common::card_db();

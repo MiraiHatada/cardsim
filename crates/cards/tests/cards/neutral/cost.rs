@@ -7,7 +7,7 @@ use crate::common::card_db;
 use cardsim_core::{Action, Keywords, Seat};
 
 /// 《文面:10502120》
-/// 現在のコスト変更は無視する。
+/// 現在のコスト変更は無視する [rule:cost.top-three-sum]。
 #[test]
 fn gunbai_compares_original_costs() {
     let db = card_db();
@@ -44,7 +44,7 @@ fn gunbai_compares_original_costs() {
 }
 
 /// 《文面:10301310》
-/// 判定はプレイした時点で行う 《カードQ&A:10301310》。引いて重複が消えても回復しない。
+/// 判定はプレイした時点で行う [rule:cond.highlander-at-play] 《カードQ&A:10301310》。引いて重複が消えても回復しない。
 #[test]
 fn supreme_surpass_recovers_pp_only_when_the_deck_was_highlander() {
     let db = common::card_db();

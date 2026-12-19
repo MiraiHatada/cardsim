@@ -149,7 +149,7 @@ pub enum ViewEvent {
         seat: Seat,
         card: Latent<CardId>,
     },
-    /// プレイしたスペルのカードが解決後に墓場へ行った [rule:graveyard.definition]。
+    /// プレイしたスペルのカードが解決後に墓場へ行った [rule:graveyard.count]。
     /// 破壊・捨てる・あふれは、それぞれの出来事が表す。
     PutInCemetery {
         seat: Seat,

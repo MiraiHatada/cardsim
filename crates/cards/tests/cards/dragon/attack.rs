@@ -4,7 +4,7 @@ use super::*;
 use crate::common;
 
 // 《文面:10843110》
-// フォロワーへの攻撃のときだけ2回目の攻撃ができ、その付与はターン終了まで残る。
+// フォロワーへの攻撃のときだけ2回目の攻撃ができ、その付与はターン終了まで残る [rule:combat.attack-limit]。
 #[test]
 fn gearda_second_attack_until_end_of_turn() {
     let db = card_db();

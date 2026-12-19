@@ -34,7 +34,7 @@ fn hand_cost(db: &CardDb, game: &Game, card: u32) -> Option<u8> {
         .map(|h| h.cost(db.get(h.card)))
 }
 
-/// (card:11021110) は、手札にある間に証拠タイプのアミュレットのアクトで二つの値が入れ替わり、その後に攻撃力だけ+1される。
+/// (card:11021110) は、手札にある間に証拠タイプのアミュレットのアクトで二つの値が入れ替わり、その後に攻撃力だけ+1される [rule:stats.swap-hand]。
 /// 2/1が1回で2/2、2回目で3/2になる。
 #[test]
 fn newspaper_seller_swaps_in_hand_after_a_clue_is_engaged() {
@@ -51,6 +51,21 @@ fn newspaper_seller_swaps_in_hand_after_a_clue_is_engaged() {
     common::player_mut(&mut game, Seat::First).board = vec![amulet(&db, 601, CLUE)];
     game.step(&db, Action::Engage { unit: 0 }).unwrap();
     assert_eq!(hand_stats(&db, &game, NEWSPAPER_SELLER), (3, 2));
+}
+
+/// 交換は手札での増減を含めた今の値どうしで行い、続く+1/+0は交換後の値に働く [rule:stats.swap-hand]。
+#[test]
+fn newspaper_seller_swaps_the_current_hand_stats() {
+    let db = card_db();
+    let mut game = hand_game(&db, &[NEWSPAPER_SELLER], 2);
+    // 印刷は2/1。手札での+2/+1で今は4/2。
+    let card = &mut common::player_mut(&mut game, Seat::First).hand[0];
+    card.state.atk_mod = 2;
+    card.state.life_mod = 1;
+    common::player_mut(&mut game, Seat::First).board = vec![amulet(&db, 600, CLUE)];
+    game.step(&db, Action::Engage { unit: 0 }).unwrap();
+    // 4/2 → 2/4 → +1/+0 = 3/4。
+    assert_eq!(hand_stats(&db, &game, NEWSPAPER_SELLER), (3, 4));
 }
 
 /// 証拠タイプ以外のアミュレットのアクトでは、(card:11021110) は変わらない。

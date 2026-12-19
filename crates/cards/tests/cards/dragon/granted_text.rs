@@ -115,6 +115,7 @@ fn flame_sword_grants_a_last_word_that_returns_the_sword() {
     assert_eq!(board_ids(&game, Seat::First), vec![FLAME_SWORD]);
 }
 
+// 与えられたテキストは、手札に戻すと失われる [rule:text.lost-with-abilities]。
 #[test]
 fn thief_returns_to_hand_without_its_last_word() {
     let db = card_db();

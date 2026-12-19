@@ -98,6 +98,7 @@ mod target_ranges {
 
     // ----- 交戦していないフォロワーをランダムに1枚 ---------------------
 
+    // 交戦相手でないフォロワーからランダムに1枚選ぶ [rule:random.not-engaged]。
     #[test]
     fn the_random_pick_leaves_out_the_engaged_follower() {
         let db = target_ranges_db();

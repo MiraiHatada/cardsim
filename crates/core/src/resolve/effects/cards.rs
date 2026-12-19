@@ -173,7 +173,7 @@ impl Game {
                 }
             }
             Effect::Transform(t, card) => {
-                // 場のカード [rule:transform.definition] と、手札のカードの両方。
+                // 場のカード [rule:transform.state-not-kept] と、手札のカードの両方。
                 // 手札を変身させるのは(card:10114120)・(card:10272110)・(card:10334120) など。
                 // 手札の変身は手札での変更を引き継がない [rule:transform.in-hand-new]（`TransformInHand` と同じく、変身した後のカードを「これ」とする）。
                 let ids = self.target_units(db, t, ctx);
@@ -857,7 +857,7 @@ impl Game {
                 let candidates: Vec<RandomValue> =
                     pool.iter().map(|&card| RandomValue::Card(card)).collect();
                 for id in ids {
-                    // 1体ずつ別々に引く。変身なので「場に出たとき」は働かない [rule:transform.no-enter-triggers]。
+                    // 1体ずつ別々に引く。変身なので「場に出たとき」は働かない [rule:transform.no-enter]。
                     let card = pool[self.pick_constrained(ctx.controller, &candidates)];
                     self.transform_unit(db, id, card);
                 }
@@ -942,7 +942,7 @@ impl Game {
                 else {
                     return;
                 };
-                // 破壊は1回ごとに1つの項目なので、繰り返しの分だけ重くなる [rule:reanimate.definition]。
+                // 破壊は1回ごとに1つの項目なので、繰り返しの分だけ重くなる [rule:reanimate.pick]。
                 let pool: Vec<CardId> = lost
                     .iter()
                     .copied()
@@ -970,7 +970,7 @@ impl Game {
                     if self.player(seat).board[i].is_dead() {
                         continue;
                     }
-                    // 場から消えてこちらの場にコピーが出る。元のカードは場を離れた [rule:leave.definition]。
+                    // 場から消えてこちらの場にコピーが出る。元のカードは場を離れた [rule:leave.scope]。
                     // 消滅なので「場で消滅したとき」も積む [rule:leave.banished-trigger]。
                     // コピーの作り方は `copy_unit_to_board` に揃える（破壊の印を写さない・手札の分を公開する）[rule:copy.banished]。
                     let gone = self.banish_unit(db, seat, i);

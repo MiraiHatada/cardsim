@@ -1,4 +1,4 @@
-//! 【融合】 [rule:fusion.definition] ほか。
+//! 【融合】 [rule:fusion.in-hand-once] ほか。
 
 mod fusion_cards {
     use crate::cards::fusion_cards::*;
@@ -34,6 +34,7 @@ mod fusion_cards {
         assert_eq!(me.pp, 10, "fusion costs no PP");
     }
 
+    /// 【融合】で変身したカードは、同じターンに変身後のカードとしてもう一度融合できる [rule:fusion.again-after-transform]。
     #[test]
     fn transformed_card_may_fuse_again_and_cost_total_picks_the_result() {
         let db = fusion_db();
@@ -114,7 +115,7 @@ mod fusion_cards {
         let _ = Target::This;
     }
 
-    // アミュレット素材の融合の見張りは、素材にアミュレットがあるときだけ働く。
+    // アミュレット素材の融合の見張りは、素材にアミュレットがあるときだけ働く [rule:fusion.ally-fused-amulet]。
     #[test]
     fn the_amulet_watcher_only_works_with_amulet_materials() {
         for (material, expected) in [(PLAIN_AMULET, 17), (PLAIN_FOLLOWER, 18)] {
@@ -139,7 +140,7 @@ mod fusion_cards {
         }
     }
 
-    // 1回の融合でアミュレットを2枚素材にしても、アミュレット素材の見張りは1回だけ。
+    // 1回の融合でアミュレットを2枚素材にしても、アミュレット素材の見張りは1回だけ [rule:fusion.ally-fused-amulet-once] [rule:fusion.once-per-fuse]。
     #[test]
     fn the_amulet_watcher_works_once_with_two_amulet_materials() {
         let db = fusion_db();
@@ -169,7 +170,7 @@ mod granted_text {
 
     use cardsim_core::{Action, CardKind, Keywords, Pick, Seat};
 
-    /// 「自分が【融合】したとき」は、1回の融合（素材が2枚でも）で1回だけ働く。
+    /// 「自分が【融合】したとき」は、1回の融合（素材が2枚でも）で1回だけ働く [rule:fusion.once-per-fuse]。
     #[test]
     fn ally_fused_works_once_per_fusion() {
         let db = granted_text_db();

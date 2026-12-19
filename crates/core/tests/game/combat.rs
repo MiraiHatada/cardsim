@@ -365,6 +365,7 @@ mod artifacts_and_puppets {
 
     use cardsim_core::{CardId, Seat};
 
+    /// 【交戦時】は攻撃するときも攻撃されるときも、戦闘ダメージを与え合う前に働く [rule:combat.clash]。
     #[test]
     fn clash_hits_before_combat_and_needs_a_living_source() {
         let db = portal_db();
@@ -406,7 +407,7 @@ mod rulings {
 
     use cardsim_core::{Action, CardId, Evolution, Outcome, Phase, Seat, Target, ViewEvent};
 
-    /// 超進化した(card:10154120) の【攻撃時】を再現する [rule:evolve.knockout-on-attack]。
+    /// 超進化した(card:10154120) の【攻撃時】を再現する [rule:evolve.knockout-on-attack] [rule:combat.attack-counts]。
     /// 記録は交戦相手の破壊 → ぶっとびの1ダメージ → 【ラストワード】の順。ぶっとびは1回だけ [rule:evolve.knockout-timing]。
     #[test]
     fn attack_ability_destruction_knocks_back_before_the_last_word() {
@@ -479,6 +480,11 @@ mod rulings {
         );
         assert_eq!(g.player(Seat::Second).life, 11, "10 - 1 + 2");
         assert!(g.player(Seat::Second).board.is_empty());
+        assert_eq!(
+            g.player(Seat::First).board[0].attacks,
+            1,
+            "the attack counts even though no combat happened"
+        );
     }
 
     /// 超進化した(card:10154120) の【攻撃時】で(card:90054120) と同じ回復能力を持つ交戦相手を破壊する。
@@ -579,5 +585,180 @@ mod rulings {
         );
         assert_eq!(g.player(Seat::Second).life, 11, "10 - 1 + 2");
         assert!(g.player(Seat::Second).board.is_empty());
+    }
+}
+
+mod zero_attack {
+    use crate::common::*;
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Seat, Target, Trigger,
+    };
+
+    const ZERO_ATTACKER: u32 = 930;
+    const DEFENDER: u32 = 931;
+
+    fn zero_attack_db() -> CardDb {
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(ZERO_ATTACKER),
+            name: "zero attack with strike and clash".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 0,
+            life: 3,
+            abilities: vec![
+                Ability::new(
+                    Trigger::strike(),
+                    Effect::Heal(EffectTarget::OwnLeader, 2.into()),
+                ),
+                Ability::new(
+                    Trigger::clash(),
+                    Effect::Heal(EffectTarget::OwnLeader, 1.into()),
+                ),
+            ],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(DEFENDER),
+            name: "defender with barrier".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 5,
+            keywords: Keywords::BARRIER,
+            ..Default::default()
+        });
+        db
+    }
+
+    /// 攻撃力0でも攻撃でき、攻撃時・交戦時の能力が働き、バリアもはがす [rule:stats.zero-attack]。
+    #[test]
+    fn a_zero_attack_follower_attacks_triggers_its_abilities_and_removes_barriers() {
+        let db = zero_attack_db();
+        // リーダーのバリア。
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        player_mut(&mut g, Seat::First).life = 10;
+        player_mut(&mut g, Seat::First).board = vec![make_unit(
+            600,
+            ZERO_ATTACKER,
+            CardKind::Follower,
+            0,
+            3,
+            Keywords::NONE,
+            0,
+        )];
+        player_mut(&mut g, Seat::Second).leader_barrier = true;
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .unwrap();
+        assert_eq!(g.player(Seat::Second).life, 20, "0 damage to the leader");
+        assert!(
+            !g.player(Seat::Second).leader_barrier,
+            "0 damage removes the leader's barrier"
+        );
+        assert_eq!(g.player(Seat::First).life, 12, "the strike ability worked");
+
+        // フォロワーのバリアと交戦時。
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        player_mut(&mut g, Seat::First).life = 10;
+        player_mut(&mut g, Seat::First).board = vec![make_unit(
+            600,
+            ZERO_ATTACKER,
+            CardKind::Follower,
+            0,
+            3,
+            Keywords::NONE,
+            0,
+        )];
+        player_mut(&mut g, Seat::Second).board = vec![make_unit(
+            700,
+            DEFENDER,
+            CardKind::Follower,
+            1,
+            5,
+            Keywords::BARRIER,
+            0,
+        )];
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .unwrap();
+        let defender = &g.player(Seat::Second).board[0];
+        assert_eq!(defender.life, 5, "0 damage to the follower");
+        assert!(
+            !defender.keywords.contains(Keywords::BARRIER),
+            "0 damage removes the follower's barrier"
+        );
+        assert_eq!(
+            g.player(Seat::First).life,
+            13,
+            "both strike and clash worked: 10 + 2 + 1"
+        );
+    }
+}
+
+mod attacked_last_turn {
+    use crate::common::*;
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Seat, Target, Trigger,
+    };
+
+    const SELF_DESTRUCTING_ATTACKER: u32 = 940;
+
+    /// 攻撃を宣言した時点で数えるので、攻撃時の能力で戦闘が起きなくても前のターンのリーダー攻撃として残る [rule:combat.attacked-last-turn]。
+    #[test]
+    fn declaring_a_leader_attack_counts_even_if_the_attack_ability_ends_the_fight() {
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(SELF_DESTRUCTING_ATTACKER),
+            name: "self destructing attacker".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            keywords: Keywords::STORM,
+            abilities: vec![Ability::new(
+                Trigger::strike(),
+                Effect::Destroy(EffectTarget::This),
+            )],
+            ..Default::default()
+        });
+        let mut g = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        player_mut(&mut g, Seat::First).board = vec![make_unit(
+            600,
+            SELF_DESTRUCTING_ATTACKER,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::STORM,
+            0,
+        )];
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .expect("the attack is declared");
+        assert!(
+            g.player(Seat::First).board.is_empty(),
+            "the strike ability destroyed it"
+        );
+        assert_eq!(g.player(Seat::Second).life, 20, "no combat damage");
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+        assert!(g.player(Seat::First).attacked_leader_last_turn);
     }
 }

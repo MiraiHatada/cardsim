@@ -39,6 +39,9 @@ pub(super) const PRIEST_OF_THE_IRON_FIST: u32 = 10062110;
 /// (card:10461110)。
 pub(super) const TRUE: u32 = 10461110;
 
+/// (card:10461210)。
+pub(super) const LILIE_LIGHTS: u32 = 10461210;
+
 /// (card:10462210)。
 pub(super) const AIRSHIP: u32 = 10462210;
 

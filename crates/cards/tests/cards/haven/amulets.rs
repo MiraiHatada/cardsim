@@ -4,6 +4,38 @@ use super::*;
 use crate::common;
 use cardsim_core::Evolution;
 
+// (card:10461210) の【アクト】でフォロワーから変身したアミュレットは、変身した同じターンに【アクト】できる [rule:transform.amulet-act]。
+#[test]
+fn the_transformed_lilie_amulet_can_engage_in_the_same_turn() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 4);
+    common::player_mut(&mut g, Seat::First).board = vec![
+        amulet(600, LILIE_LIGHTS, None),
+        unit(601, QUICKBLADER, 1, 1),
+        unit(602, QUICKBLADER, 1, 1),
+    ];
+    g.step(&db, Action::Engage { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 2);
+    assert_eq!(me.board[0].card, CardId::new(LILIE_LIGHTS));
+    assert!(
+        !me.board[0].engage_used,
+        "the transformed amulet has not engaged"
+    );
+    assert!(
+        g.legal_actions(&db).contains(&Action::Engage { unit: 0 }),
+        "the transformed amulet can engage in the same turn"
+    );
+    g.step(&db, Action::Engage { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.pp, 0, "paid 2 twice");
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(LILIE_LIGHTS));
+}
+
+/// アクト効果自体でアミュレットが壊れる場合でも、アクトの見張りは働く [rule:amulet.act-trigger-self-destroy]。
 #[test]
 fn tycho_and_true_drain_on_amulet_engaged() {
     let db = common::card_db();

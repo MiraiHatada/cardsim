@@ -6,7 +6,7 @@ mod basic_rules {
         Action, CardId, CardKind, Keywords, Outcome, Phase, Seat, Target, ViewEvent,
     };
 
-    // PPは自分のターンごとに1増え、10で止まる。
+    // PPは自分のターンごとに1増え、10で止まる [rule:zones.pp]。
     #[test]
     fn pp_grows_by_one_and_caps_at_ten() {
         let db = db();
@@ -25,6 +25,19 @@ mod basic_rules {
             assert_eq!(game.player(Seat::Second).pp, expected_pp);
 
             game.step(&db, Action::EndTurn).unwrap();
+        }
+    }
+
+    // リーダーの体力は20 [rule:zones.leader-life]。
+    #[test]
+    fn leader_life_is_twenty() {
+        let db = db();
+        let game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        for seat in [Seat::First, Seat::Second] {
+            assert_eq!(
+                (game.player(seat).life, game.player(seat).max_life),
+                (20, 20)
+            );
         }
     }
 
@@ -171,6 +184,7 @@ mod primitives {
 
     use cardsim_core::{Effect, Seat};
 
+    // PP回復はPP最大値を超えず、エクストラPPで増えた分の枠も回復しない [rule:zones.pp-recover-cap]。
     #[test]
     fn recover_pp_is_capped_by_max_pp() {
         let db = spell_db(Effect::RecoverPp(3.into()), None);

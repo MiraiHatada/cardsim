@@ -4,7 +4,7 @@ mod basic_rules {
     use crate::common::*;
     use cardsim_core::{Action, CardKind, Keywords, Seat, Target};
 
-    // ドレイン：リーダーを攻撃したドレインのフォロワーは、与えたダメージだけ自分のリーダーを回復する。最大値20で止まる。
+    // ドレイン：リーダーを攻撃したドレインのフォロワーは、与えたダメージだけ自分のリーダーを回復する。最大値20で止まる [rule:damage.heal-cap]。
     #[test]
     fn drain_heals_leader_capped_at_max_life() {
         let db = db();
@@ -374,9 +374,10 @@ mod basic_rules {
 mod rulings {
     use crate::cards::rulings::*;
 
-    use cardsim_core::Seat;
+    use cardsim_core::{Action, Seat, ViewEvent};
 
-    /// 相手のフォロワーとリーダーすべてへの2ダメージは、2つの段に分けて書いても1つの段で書いても、観測できる状態が変わらない（リーダーが同じ段で0以下になるときも、生き残るときも）。
+    /// この盤面では相手のフォロワーとリーダーへの2ダメージを同じ段で与えても、別々の段で与えても、観測できる状態は変わらない [rule:damage.followers-and-leader]。
+    /// 相手のリーダーの体力が0以下になる場合も確かめる。
     /// 段の中で変わるのはリーダー → フォロワーの順だけ。「ダメージを受けたとき」の順は [rule:damage.simultaneous-trigger-order] を参照する。
     /// 決着したら処理待ちを捨てるので【ラストワード】はどちらでも働かない。
     #[test]
@@ -402,6 +403,68 @@ mod rulings {
         assert_eq!(state(TWO_STEP_DAMAGE, 1), state(ONE_STEP_DAMAGE, 1));
         // リーダーが生き残るなら、フォロワーは破壊され、そのラストワードは能力の後にリーダーを回復する。
         assert_eq!(state(TWO_STEP_DAMAGE, 20), state(ONE_STEP_DAMAGE, 20));
+    }
+
+    /// フォロワーとリーダーの両方にダメージを与えてから破壊する [rule:damage.followers-and-leader]。
+    /// フォロワーへのダメージだけを先に処理すると、破壊がリーダーへのダメージより先に記録される。
+    #[test]
+    fn the_follower_and_leader_damage_land_before_any_destruction() {
+        let db = faq_db();
+        let mut g = setup(&db, &[ONE_STEP_DAMAGE]);
+        let follower = unit(300, LW_HEAL, 1, 2);
+        let id = follower.id;
+        player_mut(&mut g, Seat::Second).board = vec![follower];
+        let moments = g
+            .step_recording(&db, Action::Play { hand: 0 })
+            .expect("playable");
+        let events: Vec<ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+        let index = |predicate: &dyn Fn(&ViewEvent) -> bool| {
+            events
+                .iter()
+                .position(predicate)
+                .expect("the event is recorded")
+        };
+        let leader = index(&|event| {
+            matches!(
+                *event,
+                ViewEvent::LeaderDamaged {
+                    seat: Seat::Second,
+                    amount: 2
+                }
+            )
+        });
+        let follower_hit = index(
+            &|event| matches!(*event, ViewEvent::UnitDamaged { unit, amount } if unit == id && amount == 2),
+        );
+        let destroyed =
+            index(&|event| matches!(*event, ViewEvent::Destroyed { unit, .. } if unit == id));
+        assert!(leader < destroyed, "leader damage lands before destruction");
+        assert!(
+            follower_hit < destroyed,
+            "follower damage lands before destruction"
+        );
+
+        // リーダーが0になっても、同じ段のフォロワーへのダメージは入る。
+        let mut g = setup(&db, &[ONE_STEP_DAMAGE]);
+        player_mut(&mut g, Seat::Second).life = 1;
+        let follower = unit(300, LW_HEAL, 1, 2);
+        let id = follower.id;
+        player_mut(&mut g, Seat::Second).board = vec![follower];
+        let moments = g
+            .step_recording(&db, Action::Play { hand: 0 })
+            .expect("playable");
+        let events: Vec<ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+        assert!(events.iter().any(|event| matches!(
+            *event,
+            ViewEvent::UnitDamaged { unit, amount } if unit == id && amount == 2
+        )));
+        assert!(events.iter().any(|event| matches!(
+            *event,
+            ViewEvent::LeaderDamaged {
+                seat: Seat::Second,
+                amount: 2
+            }
+        )));
     }
 }
 
@@ -444,6 +507,7 @@ mod zone_moves {
 
     #[test]
     fn split_damage_without_followers_does_nothing() {
+        // フォロワーだけに割りふる形は、対象のフォロワーがいなければ何も起きない [rule:damage.distribute-zero]。
         let db = mech_db();
         let mut g = setup(&db, &[SPLIT5]);
         play(&mut g, &db, 0);
@@ -647,6 +711,33 @@ mod splits_and_transforms {
         let opp = g.player(Seat::Second);
         assert!(opp.board.is_empty());
         assert_eq!(opp.life, 19, "the 1 left after 1 + 2 goes to the leader");
+    }
+
+    /// 割りふりで取り分が0の対象にはダメージを与えない（【バリア】も残る） [rule:damage.distribute-zero]。
+    /// 実機：(card:10363210) の4ダメージがすべてフォロワーに割りふられると、リーダーの【バリア】は残った。
+    #[test]
+    fn a_split_with_zero_share_spares_the_target_and_its_barrier() {
+        let db = splits_and_transforms_db();
+        let mut g = start(&db, &[AFTERGLOW, 1, 2, 3]);
+        enemy_unit(&mut g, 60, 11, 1, 4);
+        enemy_unit(&mut g, 61, 11, 1, 4);
+        player_mut(&mut g, Seat::Second).board[1].keywords = Keywords::BARRIER;
+        player_mut(&mut g, Seat::Second).leader_barrier = true;
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("play afterglow");
+        let opp = g.player(Seat::Second);
+        assert_eq!(
+            opp.board.len(),
+            1,
+            "the second follower's share is 0, so it is untouched"
+        );
+        assert_eq!(opp.board[0].life, 4);
+        assert!(
+            opp.board[0].keywords.contains(Keywords::BARRIER),
+            "a 0 share leaves the barrier"
+        );
+        assert_eq!(opp.life, 20, "the remaining 0 is not dealt to the leader");
+        assert!(opp.leader_barrier, "0 damage leaves the leader's barrier");
     }
 
     #[test]

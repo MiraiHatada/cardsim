@@ -317,6 +317,7 @@ fn three_spaces_of_indentation_are_rejected() {
     assert_eq!(error.line, line);
 }
 
+// 値の行は、属する行のすぐ後に字下げして置く [kamo:values]。
 #[test]
 fn a_value_without_a_parent_row_is_rejected() {
     let (text, _) =
@@ -622,6 +623,7 @@ fn an_observed_record_reads_turns_without_moves_between_them() {
     parse_record(&no_mulligan).expect("a turn right after the opening in an observed record");
 }
 
+// 初手の値の行は席ごとに続けて置き、席の間で交互にしない [kamo:values]。
 #[test]
 fn the_opening_dealt_values_are_not_interleaved_between_the_seats() {
     let mut text = String::new();

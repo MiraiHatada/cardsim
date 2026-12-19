@@ -71,6 +71,68 @@ mod basic_rules {
         }));
     }
 
+    /// 潜伏・威圧と守護を同時に持つフォロワーは守護が無効なので、守護に縛られずリーダーや他のフォロワーを攻撃できる [rule:keyword.ward-priority]。
+    #[test]
+    fn stealth_or_intimidate_with_ward_disables_the_ward_restriction() {
+        let db = db();
+        for keyword in [Keywords::AMBUSH, Keywords::INTIMIDATE] {
+            let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+            let p2 = player_mut(&mut game, Seat::Second);
+            p2.board.clear();
+            p2.board.push(make_unit(
+                201,
+                2,
+                CardKind::Follower,
+                2,
+                2,
+                Keywords::NONE,
+                0,
+            ));
+            p2.board.push(make_unit(
+                202,
+                3,
+                CardKind::Follower,
+                3,
+                3,
+                Keywords::WARD | keyword,
+                0,
+            ));
+            let p1 = player_mut(&mut game, Seat::First);
+            p1.board.clear();
+            p1.board.push(make_unit(
+                101,
+                2,
+                CardKind::Follower,
+                2,
+                2,
+                Keywords::NONE,
+                0,
+            ));
+            let legal = game.legal_actions(&db);
+            assert!(
+                legal.contains(&Action::Attack {
+                    attacker: 0,
+                    target: Target::Leader
+                }),
+                "the leader is open with {keyword:?}"
+            );
+            assert!(
+                legal.contains(&Action::Attack {
+                    attacker: 0,
+                    target: Target::Follower(0)
+                }),
+                "the other follower is open with {keyword:?}"
+            );
+            assert!(
+                !legal.contains(&Action::Attack {
+                    attacker: 0,
+                    target: Target::Follower(1)
+                }),
+                "the ambush or intimidate follower is not attackable with {keyword:?}"
+            );
+        }
+    }
+
     // 必殺：必殺の1/1が4/4を攻撃すると破壊し、4/4が必殺の1/1を攻撃しても破壊される。
     #[test]
     fn bane_mutual_destruction() {

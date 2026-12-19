@@ -56,7 +56,7 @@ fn ghost_is_banished_by_battle_and_at_own_turn_end() {
 }
 
 /// 超進化した(card:10654110) に(card:90034350) で2回攻撃を付与する。
-/// 両方の印が残り、3回攻撃できる。
+/// 両方の印が残り、3回攻撃できる [rule:combat.attack-limit]。
 #[test]
 fn armes_keeps_both_attack_marks_after_super_evolve_and_double_attack() {
     let db = common::card_db();
@@ -153,6 +153,7 @@ fn armes_survives_bane_and_destruction_and_gains_triple_attack() {
     assert!(!u.out_of_attacks());
 }
 
+/// 守護を無視するフォロワーは、相手に守護がいてもほかのフォロワーやリーダーを攻撃できる [rule:keyword.ward-priority]。
 #[test]
 fn anserge_can_attack_through_ward() {
     let db = common::card_db();

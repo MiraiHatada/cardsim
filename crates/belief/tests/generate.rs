@@ -18,10 +18,10 @@ use common::{
     DISCARD_ALL_CLUES_SPELL, DISCARD_CHOICE_SPELL, DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER,
     DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL, DRAW_FOLLOWER_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL,
     DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET, FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN,
-    FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN, HAND_TO_DECK_SPELL, HEAVY, PICK_SPELL,
-    PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, RANDOM_DISCARD_SPELL,
-    RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL, ZONE_TRANSFORM_SPELL, choose_hand,
-    db, end_turn, fuse, hand_index, next_draw_is, play, world,
+    FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN, HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL,
+    HAND_TO_DECK_SPELL, HEAVY, PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER,
+    PROOF_FOLLOWER, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
+    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, next_draw_is, play, world,
 };
 
 /// 先攻の観測者が見る後攻のデッキの初期リスト（手札を含む）に合う事前分布。
@@ -874,7 +874,7 @@ fn a_hidden_hand_group_transform_does_not_take_a_public_plan() {
     }
 }
 
-// 同じ個体には別のターンにまた融合できるので、デッキに1枚の種類に2回融合してもよい [rule:fusion.definition]。
+// 同じ個体には別のターンにまた融合できるので、デッキに1枚の種類に2回融合してもよい [rule:fusion.in-hand-once]。
 #[test]
 fn fusing_the_same_card_on_two_turns_needs_one_individual() {
     let db = db();
@@ -1034,7 +1034,7 @@ fn a_candidate_fuses_the_public_kind() {
     }
 }
 
-// 1枚への【融合】は1ターンに1回なので、同じターンに同名へ2回融合すれば2つの個体に融合した [rule:fusion.revealed] [rule:fusion.definition]。
+// 1枚への【融合】は1ターンに1回なので、同じターンに同名へ2回融合すれば2つの個体に融合した [rule:fusion.revealed] [rule:fusion.in-hand-once]。
 #[test]
 fn two_fusions_in_a_turn_use_two_individuals_in_a_candidate() {
     let db = db();
@@ -2777,6 +2777,48 @@ fn a_second_hidden_option_in_the_same_sentence_reads_the_same_group() {
         );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
+    }
+}
+
+/// 手札で付与されたテキストは全候補で同じ。候補の公開の盤面は観測と一致する [rule:copy.steal-reveals]。
+#[test]
+fn hand_granted_texts_are_the_same_in_every_candidate() {
+    let db = db();
+    let hand = [HAND_OTHER_GRANT_SPELL, HAND_GRANT_SPELL, FAT, HEAVY];
+    let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, HAND_OTHER_GRANT_SPELL);
+    let index = hand_index(&game, Seat::Second, FAT);
+    choose_hand(&mut game, &db, index);
+    play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+    let index = hand_index(&game, Seat::Second, FAT);
+    choose_hand(&mut game, &db, index);
+    play(&mut game, &db, Seat::Second, FAT);
+    let expected = vec![
+        (CardId::new(HAND_OTHER_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    assert_eq!(
+        knowledge.board().players[Seat::Second.index()].board[0].granted,
+        expected
+    );
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        let (board, _) = PublicBoard::from_game(&candidate.game, Seat::First).expect("candidate");
+        assert_eq!(
+            board.players[Seat::Second.index()].board[0].granted,
+            expected,
+            "seed {seed}"
+        );
+        assert_eq!(
+            candidate.game.player(Seat::Second).board[0].granted,
+            expected,
+            "seed {seed}"
+        );
+        assert_eq!(&board, knowledge.board(), "seed {seed}");
     }
 }
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::common;
 use crate::common::card_db;
 
-// (card:10121130)：自分の兵士フォロワーが場に出るたびに1回復。
+// (card:10121130)：自分の兵士フォロワーが場に出るたびに1回復 [rule:play.tribe-enters]。
 #[test]
 fn lilala_heals_per_soldier() {
     let db = card_db();
@@ -20,7 +20,7 @@ fn lilala_heals_per_soldier() {
     assert_eq!(game.player(Seat::First).life, 13);
 }
 
-// (card:10121130) がいるとき、(card:10122310) の【モード】（1）で出る2枚の兵士で2回復する《カードQ&A:10121130》。
+// (card:10121130) がいるとき、(card:10122310) の【モード】（1）で出る2枚の兵士で2回復する《カードQ&A:10121130》 [rule:play.tribe-enters]。
 #[test]
 fn lilala_heals_for_the_two_soldiers_of_ironcrown_majesty() {
     let db = card_db();

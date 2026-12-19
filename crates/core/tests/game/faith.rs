@@ -379,3 +379,231 @@ mod linked {
         );
     }
 }
+
+mod ordering {
+    use crate::cards::ordering::*;
+    use cardsim_core::effect::{Event, FaithDef, FaithGain, Target};
+    use cardsim_core::state::Faith;
+    use cardsim_core::{
+        Ability, Action, Actor, CardDef, CardId, CardKind, Effect, EvolutionKind, EvolutionMethod,
+        Gained, Keywords, Seat, Watch,
+    };
+
+    fn evolve_watch() -> Watch {
+        Watch::on(Event::Evolved {
+            kind: EvolutionKind::Either,
+            method: EvolutionMethod::Either,
+        })
+        .by(Actor::Ally)
+        .kind(CardKind::Follower)
+    }
+
+    fn test_follower(id: u32, abilities: Vec<Ability>) -> CardDef {
+        CardDef {
+            id: CardId::new(id),
+            name: format!("faith order test {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities,
+            ..Default::default()
+        }
+    }
+
+    /// 同じ信仰が得た能力が同時に誘発すると、得た順に働く [rule:faith.granted-order]。
+    #[test]
+    fn one_faith_granted_abilities_work_in_grant_order() {
+        const SOURCE: u32 = 160;
+        const GIVE_DAMAGE: u32 = 161;
+        const GIVE_HEAL: u32 = 162;
+        let mut db = order_db(Effect::Seq(vec![]));
+        db.insert(CardDef {
+            faith: Some(FaithDef {
+                start: 0,
+                gain: FaithGain::AllyEvolved,
+            }),
+            ..test_follower(SOURCE, Vec::new())
+        });
+        db.insert(test_follower(
+            GIVE_DAMAGE,
+            vec![Ability::faith(
+                evolve_watch(),
+                Effect::Damage(Target::EnemyLeader, 5.into()),
+            )],
+        ));
+        db.insert(test_follower(
+            GIVE_HEAL,
+            vec![Ability::faith(
+                evolve_watch(),
+                Effect::Heal(Target::EnemyLeader, 1.into()),
+            )],
+        ));
+        for (order, expected) in [
+            ([GIVE_DAMAGE, GIVE_HEAL], 16),
+            ([GIVE_HEAL, GIVE_DAMAGE], 15),
+        ] {
+            let mut g = setup(&db);
+            let me = player_mut(&mut g, Seat::First);
+            me.turns_taken = 5;
+            me.ep = 2;
+            me.board = vec![unit(600, PLAIN)];
+            me.leader_area.faiths = vec![Faith {
+                source: CardId::new(SOURCE),
+                value: 0,
+                granted: order
+                    .iter()
+                    .map(|&card| Gained::Text(CardId::new(card), 0))
+                    .collect(),
+            }];
+            g.step(&db, Action::Evolve { unit: 0 }).expect("evolve");
+            assert_eq!(
+                g.player(Seat::Second).life,
+                expected,
+                "faith-granted abilities in grant order {order:?}"
+            );
+        }
+    }
+
+    /// リーダーエリアの古い信仰から順に処理する [rule:faith.order]。
+    /// 信仰ごとに信仰値を1増やしてから、その信仰が得た能力を処理する。
+    #[test]
+    fn faiths_raise_and_work_one_at_a_time_in_leader_area_order() {
+        const OLD_FAITH: u32 = 166;
+        const NEW_FAITH: u32 = 167;
+        const OLD_FAITH_ABILITY: u32 = 168;
+        const NEW_FAITH_ABILITY: u32 = 169;
+        const REWARD: u32 = 170;
+        let mut db = order_db(Effect::Seq(vec![]));
+        db.insert(CardDef {
+            faith: Some(FaithDef {
+                start: 0,
+                gain: FaithGain::AllyEvolved,
+            }),
+            ..test_follower(OLD_FAITH, Vec::new())
+        });
+        db.insert(CardDef {
+            faith: Some(FaithDef {
+                start: 0,
+                gain: FaithGain::AllyEvolved,
+            }),
+            ..test_follower(NEW_FAITH, Vec::new())
+        });
+        // 古い信仰の能力は新しい信仰から1を払おうとする。支払えなくても、能力が働いたことを1ダメージで確かめる。
+        let mut old_ability = test_follower(
+            OLD_FAITH_ABILITY,
+            vec![Ability::faith(
+                evolve_watch(),
+                Effect::Seq(vec![
+                    Effect::Damage(Target::EnemyLeader, 1.into()),
+                    Effect::PayFaith {
+                        cost: 1,
+                        then: Box::new(Effect::AddToHand(CardId::new(REWARD), 1.into())),
+                    },
+                ]),
+            )],
+        );
+        old_ability.faith_link = Some(CardId::new(NEW_FAITH));
+        db.insert(old_ability);
+        db.insert(test_follower(
+            NEW_FAITH_ABILITY,
+            vec![Ability::faith(
+                evolve_watch(),
+                Effect::Damage(Target::EnemyLeader, 5.into()),
+            )],
+        ));
+        db.insert(test_follower(REWARD, Vec::new()));
+
+        let mut g = setup(&db);
+        let me = player_mut(&mut g, Seat::First);
+        me.turns_taken = 5;
+        me.ep = 2;
+        me.board = vec![unit(600, PLAIN)];
+        me.leader_area.faiths = vec![
+            Faith {
+                source: CardId::new(OLD_FAITH),
+                value: 0,
+                granted: vec![Gained::Text(CardId::new(OLD_FAITH_ABILITY), 0)],
+            },
+            Faith {
+                source: CardId::new(NEW_FAITH),
+                value: 0,
+                granted: vec![Gained::Text(CardId::new(NEW_FAITH_ABILITY), 0)],
+            },
+        ];
+        g.step(&db, Action::Evolve { unit: 0 }).expect("evolve");
+
+        let me = g.player(Seat::First);
+        assert_eq!(
+            me.leader_area.faiths[0].value, 1,
+            "the old faith's +1 resolved"
+        );
+        assert_eq!(
+            me.leader_area.faiths[1].value, 1,
+            "the old faith's ability ran before the new faith's +1, so its pay saw 0 and spent nothing"
+        );
+        assert!(
+            !me.hand.iter().any(|h| h.card == CardId::new(REWARD)),
+            "the old faith's ability did not see the new faith's +1"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            14,
+            "both faiths' abilities ran: 1 damage from the old faith and 5 from the new"
+        );
+    }
+
+    /// アミュレットの破壊で信仰値が1増えた後に、破壊に反応する場の能力が働く [rule:faith.amulet-gain-before-watchers]。
+    #[test]
+    fn amulet_destroyed_faith_gain_comes_before_the_watcher() {
+        const SOURCE: u32 = 163;
+        const WATCHER: u32 = 164;
+        const REWARD: u32 = 165;
+        let mut db = order_db(Effect::Destroy(Target::AllyAmulets));
+        db.insert(CardDef {
+            faith: Some(FaithDef {
+                start: 0,
+                gain: FaithGain::AmuletDestroyed,
+            }),
+            ..test_follower(SOURCE, Vec::new())
+        });
+        db.insert(CardDef {
+            faith_link: Some(CardId::new(SOURCE)),
+            ..test_follower(
+                WATCHER,
+                vec![Ability::new(
+                    Watch::on(Event::Destroyed)
+                        .by(Actor::Ally)
+                        .kind(CardKind::Amulet),
+                    Effect::PayFaith {
+                        cost: 1,
+                        then: Box::new(Effect::AddToHand(CardId::new(REWARD), 1.into())),
+                    },
+                )],
+            )
+        });
+        db.insert(test_follower(REWARD, Vec::new()));
+        let mut g = setup(&db);
+        let me = player_mut(&mut g, Seat::First);
+        me.board = vec![
+            make_unit(600, WATCHER, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+            make_unit(601, 9, CardKind::Amulet, 0, 0, Keywords::NONE, 0),
+        ];
+        me.leader_area.faiths = vec![Faith {
+            source: CardId::new(SOURCE),
+            value: 0,
+            granted: Vec::new(),
+        }];
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("destroy the amulet");
+        let me = g.player(Seat::First);
+        assert_eq!(
+            me.leader_area.faiths[0].value, 0,
+            "the watcher could pay the +1 that the destruction gave first"
+        );
+        assert!(
+            me.hand.iter().any(|h| h.card == CardId::new(REWARD)),
+            "the watcher's pay-faith continuation worked"
+        );
+    }
+}

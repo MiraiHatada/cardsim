@@ -302,7 +302,7 @@ fn deck_cost(game: &Game, db: &CardDb, card: u32) -> u8 {
 }
 
 /// 実機：(card:10101110) で(card:10914120) をデッキに戻した。
-/// このプレイで働いた能力がコストを下げるため、(card:10102310) で引き直したカードのコストは8 [rule:in-hand.must-be-in-hand]。
+/// このプレイで働いた能力がコストを下げるため、(card:10102310) で引き直したカードのコストは8 [rule:in-hand.held-at-resolve]。
 /// ターン終了時は引き直した場合もデッキに残った場合もコストが9に戻る。
 #[test]
 fn hien_returned_to_the_deck_lowers_its_cost_and_restores_it_at_turn_end() {

@@ -590,7 +590,7 @@ fn lishena_evolve_summons_white_chapter() {
 
 /// 《文面:10572110》
 ///
-/// コピーが場に出て、手札のカードは残る。コストは手札での現在のコストで判定する。
+/// コピーが場に出て、手札のカードは残る。コストは手札での現在のコストで判定する [rule:hand-to-board.copy]。
 #[test]
 fn geographer_copies_a_hand_artifact_follower_to_the_board() {
     let db = card_db();

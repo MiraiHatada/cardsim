@@ -35,7 +35,7 @@ fn higa_no_chouritsu_grants_only_at_rally_10() {
     }
 }
 
-// プレイしたフォロワー・効果で場に出たフォロワーは【連携】の数に入り、アミュレットは入らない。
+// プレイしたフォロワー・効果で場に出たフォロワーは【連携】の数に入り、アミュレットは入らない [rule:rally.count]。
 // 場の上限で出られなかったフォロワーも入らない [rule:rally.overflow-not-counted]。
 #[test]
 fn rally_counter_tracks_played_and_summoned_followers_not_amulets_or_overflow() {
@@ -101,6 +101,7 @@ fn silent_draw_damages_one_or_all_at_rally_10() {
     }
 }
 
+/// フォロワー自身の【ファンファーレ】と【連携】の数には、そのフォロワー自身を含めない [rule:rally.not-self]。
 #[test]
 fn silent_gildaria_does_not_count_itself_super_evolves_at_rally_twenty_and_triggers_on_other_followers()
  {
@@ -169,9 +170,11 @@ fn harmony_gildaria_gains_crest_evolves_and_grants_rush_on_own_turn() {
         assert!(u.keywords.contains(Keywords::RUSH));
     }
     // 出た(card:90021120) 2体それぞれについてクレストが働き、相手のリーダーへ1点ずつ。
+    // プレイしたカード自身の能力で得たクレストは、そのカード自身のプレイには働かず、後に出たカードから働く [rule:play.held-at-play]。
     assert_eq!(game.player(Seat::Second).life, 18);
 }
 
+// 同じファンファーレの前半で場に出したフォロワーも、プレイした時点の数で判定する [rule:rally.snapshot-at-play]。
 #[test]
 fn bunny_and_baron_summons_copy_deals_4_at_rally_twenty_and_desperado_shot_hits_twice() {
     let db = card_db();

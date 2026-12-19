@@ -100,7 +100,7 @@ impl Game {
                         (id, share)
                     })
                     .collect();
-                // リーダーへ回る余り（0ならダメージではないので与えない） [rule:damage.distribute-leader-zero]。
+                // リーダーへ回る余り（0ならダメージではないので与えない） [rule:damage.distribute-zero]。
                 let to_leader = if last_takes_rest { 0 } else { left.max(0) };
                 if shares.iter().any(|&(_, share)| share > 0) || to_leader > 0 {
                     self.reveal_stealth(ctx);
@@ -212,7 +212,7 @@ impl Game {
             Effect::Banish(t) => {
                 for id in self.target_units(db, t, ctx) {
                     if let Some((seat, i)) = self.find_unit(id) {
-                        // 消滅も場を離れること [rule:leave.definition]。
+                        // 消滅も場を離れること [rule:leave.scope]。
                         // 場で消滅したときの能力はこの時点で処理待ちに積む [rule:leave.banished-trigger]。
                         self.banish_unit(db, seat, i);
                     }
@@ -261,7 +261,7 @@ impl Game {
             }
             Effect::DestroyRandomEnemyFollowers(v) => {
                 // 相手の場からフォロワーをランダムにX枚選んで破壊する（(card:10811110)）。
-                // Xは解決時の場で数え、0以下なら何もしない [rule:cond.marlon-x]。
+                // Xは解決時の場で数え、0以下なら何もしない [rule:cond.board-difference-at-resolve]。
                 let n = self.eval_value(db, v, ctx).clamp(0, i32::from(u8::MAX)) as u8;
                 if n == 0 {
                     return;

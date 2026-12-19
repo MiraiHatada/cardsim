@@ -1,4 +1,4 @@
-//! 手札で働く [rule:in-hand.must-be-in-hand] ほか。
+//! 手札で働く [rule:in-hand.held-at-resolve] ほか。
 
 mod hand_triggers {
     use crate::common::*;
@@ -99,6 +99,7 @@ mod zone_moves {
         );
     }
 
+    /// 自分のフォロワーの進化に反応する手札の能力は、EPで進化しても効果で進化しても働く [rule:in-hand.evolve]。
     #[test]
     fn in_hand_evolved_fires_for_ep_and_effect_evolutions() {
         let db = mech_db();
@@ -156,6 +157,7 @@ mod watchers {
 
     // ----- 手札で働く。相手フォロワーが超進化するたび ---------------------
 
+    /// 相手の超進化で手札のカードがキーワードを得る [rule:in-hand.enemy-super-evolve]。
     #[test]
     fn the_enemy_super_evolution_gives_the_keyword_in_the_hand() {
         let db = watchers_db();
@@ -571,7 +573,7 @@ mod returned_to_deck {
             .expect("the card is in the deck")
     }
 
-    /// 処理待ちの間に手札からデッキへ戻ったカードにも、コスト変更・攻撃力と体力の変更・キーワードとテキストの付与が届く [rule:in-hand.must-be-in-hand]。
+    /// 処理待ちの間に手札からデッキへ戻ったカードにも、コスト変更・攻撃力と体力の変更・キーワードとテキストの付与が届く [rule:in-hand.held-at-resolve]。
     /// 「ターン終了まで」のコストの変化は、デッキにある間にターンが終わっても消える。
     #[test]
     fn hand_effects_reach_a_card_returned_to_the_deck() {
@@ -739,7 +741,7 @@ mod played_before_crest {
         );
     }
 
-    /// スペルのプレイでも、手札の「カードをプレイしたとき」がクレストの「スペルをプレイしたとき」より先に働く [rule:in-hand.card-played]。
+    /// スペルのプレイでも、手札の「カードをプレイしたとき」がクレストの「スペルをプレイしたとき」より先に働く [rule:in-hand.card-played] [rule:in-hand.card-played-before-spell-played]。
     #[test]
     fn card_played_hand_triggers_work_before_a_crests_spell_played_trigger() {
         let db = test_db();

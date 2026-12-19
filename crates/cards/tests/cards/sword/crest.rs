@@ -28,7 +28,7 @@ fn kagemitsu_returns_from_its_crest() {
     assert_eq!(me.board[0].card, CardId::new(KAGEMITSU));
 }
 
-/// (card:10124130) の【ラストワード】で、すでに(card:10124132) を持つときは2つ目を持たない《カードQ&A:10124130》。
+/// (card:10124130) の【ラストワード】で、すでに(card:10124132) を持つときは2つ目を持たない《カードQ&A:10124130》 [rule:crest.no-duplicate]。
 #[test]
 fn kagemitsu_does_not_stack_a_second_crest() {
     let db = card_db();
@@ -87,7 +87,7 @@ fn unkei_super_evolve_gives_the_crest_that_adds_coins() {
 
 // (card:10622310)：強化でプレイするとクレストのカウントが4で始まる。
 // 以後の強化プレイのたびに(card:10621110) を出す。
-// クレストを与えたプレイ自身では出さない。
+// クレストを与えたプレイ自身では出さない [rule:play.held-at-play]。
 #[test]
 fn march_crest_summons_on_enhanced_plays() {
     let db = card_db();

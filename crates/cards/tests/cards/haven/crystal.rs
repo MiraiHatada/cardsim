@@ -19,6 +19,7 @@ fn crystal_forms_are_in_the_card_id_table() {
     assert_eq!((crystal.cost, crystal.countdown), (2, Some(4)));
 }
 
+// 残りPPが本体のコストに足りなければ、結晶の形で出す [rule:crystal.auto]。
 #[test]
 fn crystal_is_played_as_a_countdown_amulet_when_pp_is_short() {
     let db = common::card_db();
@@ -62,6 +63,7 @@ fn crystal_is_played_as_a_countdown_amulet_when_pp_is_short() {
     assert!(!g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
 }
 
+// 出したターンにも【アクト】できる [rule:amulet.act-same-turn]。破壊された結晶は、墓場を1増やす [rule:crystal.cost]。
 #[test]
 fn almiraj_crystal_engage_counts_down_and_its_last_words_put_out_the_follower() {
     let db = common::card_db();
@@ -83,6 +85,29 @@ fn almiraj_crystal_engage_counts_down_and_its_last_words_put_out_the_follower() 
     assert_eq!(me.board[0].card, CardId::new(ALMIRAJ));
     assert_eq!(me.destroyed_amulets, vec![CardId::new(ALMIRAJ_CRYSTAL)]);
     assert_eq!(me.cemetery, 1);
+}
+
+// 手札のコスト変更は本体にだけかかり、結晶のコストは変わらない。下がった本体を残りPPで払えれば、本体の形で出す [rule:crystal.cost]。
+#[test]
+fn a_hand_discount_lowers_the_body_but_not_the_crystal() {
+    let db = common::card_db();
+    let discounted = |pp: u8| {
+        let mut g = setup(&db, &[ANOINTER], pp);
+        common::player_mut(&mut g, Seat::First).hand[0]
+            .state
+            .cost_mod = -1;
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g
+    };
+    // 本体は4から3へ下がるので、残りPP3で本体を出す。
+    let g = discounted(3);
+    let me = g.player(Seat::First);
+    assert_eq!((me.pp, me.board[0].card), (0, CardId::new(ANOINTER)));
+    // 残りPP2では本体に足りず、結晶はコスト1のまま払う。
+    let g = discounted(2);
+    let me = g.player(Seat::First);
+    assert_eq!(me.board[0].card, CardId::new(ANOINTER_CRYSTAL));
+    assert_eq!(me.pp, 1, "the crystal still costs 1");
 }
 
 #[test]

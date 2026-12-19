@@ -5,26 +5,38 @@ use crate::common;
 use crate::common::QUICKBLADER;
 use cardsim_core::{Action, Evolution, Pick, Seat};
 
+// デッキに戻した枚数Xは、繰り返しの各回で数え直す [rule:hand-to-deck.count-twice]。
+// 2回ともXは同じ値になるので、Xの数え直しは盤面で見分けられない。確かめるのは、繰り返しが2回あること。
 #[test]
 fn shakudo_returns_all_hand_to_deck_and_draws_the_same_count() {
     let db = common::card_db();
 
-    let mut g = setup(&db, &[SHAKUDO, QUICKBLADER, QUICKBLADER, QUICKBLADER], 10);
+    let mut g = setup(
+        &db,
+        &[SHAKUDO, QUICKBLADER, QUICKBLADER, QUICKBLADER, QUICKBLADER],
+        10,
+    );
     // デッキに十分なカードを用意する。
     common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 20]);
     let deck_before = g.player(Seat::First).deck.len();
 
-    // (card:10554120) をプレイする。手札は4枚から3枚になる。
+    // (card:10554120) をプレイする。手札は5枚から4枚になる。
     g.step(&db, Action::Play { hand: 0 }).unwrap();
 
     // 「手札すべてをデッキに戻し、戻した枚数を引く」を2回行う。
-    // どちらも3枚戻して3枚引くので、手札は3枚、デッキの枚数も変わらない。
+    // どちらも4枚戻して4枚引くので、手札は4枚、デッキの枚数も変わらない。
     let me = g.player(Seat::First);
-    assert_eq!(me.hand.len(), 3);
+    assert_eq!(me.hand.len(), 4);
     assert_eq!(
         me.deck.len(),
         deck_before,
         "as many cards come back as went to the deck"
+    );
+    // 引いた4枚は同じコストなので、繰り返しのたびに相手のリーダーへ4ダメージ。
+    assert_eq!(
+        g.player(Seat::Second).life,
+        12,
+        "4 damage in each of the two repetitions"
     );
 }
 
@@ -73,7 +85,8 @@ fn soul_runaway_adds_a_ghost() {
     assert_eq!(hand_ids(&g, Seat::First), vec![GHOST]);
 }
 
-/// (card:10052310) は自分の場の超進化フォロワーを選べる。選んでも破壊されず、2枚引く《カードQ&A:10052310》。
+/// (card:10052310) は自分の場の超進化フォロワーを選べる。
+/// 選んだフォロワーは破壊されないが、カードは2枚引く [rule:evolve.super-indestructible-own] 《カードQ&A:10052310》。
 #[test]
 fn soul_predation_can_choose_a_super_evolved_follower_and_still_draws_two() {
     let db = common::card_db();

@@ -40,7 +40,7 @@ fn cat_and_whipper_bring_the_cores_and_the_cores_fuse() {
 
 /// 《文面:90072110》
 ///
-/// 融合した素材のコストの合計で変身先が決まる。
+/// 融合した素材のコストの合計で変身先が決まる [rule:fusion.material-cost]。
 #[test]
 fn attack_artifact_transforms_by_the_fused_cost_total() {
     let db = common::card_db();
@@ -73,7 +73,7 @@ fn attack_artifact_transforms_by_the_fused_cost_total() {
 
 /// 《文面:90073110》
 ///
-/// 1種類だけでは変身せず、`DESTROY_ARTIFACT_BETA` と `DESTROY_ARTIFACT_GAMMA` の2種類で `OMEGA` になる。融合は1ターンに1回。
+/// 1種類だけでは変身せず、`DESTROY_ARTIFACT_BETA` と `DESTROY_ARTIFACT_GAMMA` の2種類で `OMEGA` になる [rule:fusion.kinds]。融合は1ターンに1回。
 #[test]
 fn alpha_becomes_omega_after_beta_and_gamma_over_two_turns() {
     let db = common::card_db();
@@ -486,7 +486,7 @@ fn the_fusion_trigger_puts_one_clue_on_the_board() {
 
 /// 《文面:11074110》
 ///
-/// 選んだフォロワーと同名のフォロワーをすべて破壊し、融合していたなら相手の最大体力を半分にする。
+/// 選んだフォロワーと同名のフォロワーをすべて破壊し、融合していたなら相手の最大体力を半分にする [rule:choose.same-name-as-chosen]。
 #[test]
 fn rampage_destroys_the_same_name_and_halves_the_max_life_when_fused() {
     let db = card_db();

@@ -78,7 +78,7 @@ fn researcher_evolve_picks_an_immersive_subject() {
     );
 }
 
-/// (card:10432120) の【土の秘術_2】で2体が進化すると、手札のカードの奥義ゲージが+2される《カードQ&A:10432120》。
+/// (card:10432120) の【土の秘術_2】で2体が進化すると、手札のカードの奥義ゲージが+2される [rule:evolve.counts-all] [rule:ougi.in-hand-only] 《カードQ&A:10432120》。
 #[test]
 fn mireille_rizet_evolves_both_and_adds_two_to_the_gauge() {
     let db = common::card_db();
@@ -102,6 +102,55 @@ fn mireille_rizet_evolves_both_and_adds_two_to_the_gauge() {
         me.hand[0].state.evolutions_seen, 2,
         "two evolutions add +2 to the gauge"
     );
+}
+
+// (card:10431120) の【進化時】で得る「攻撃できない」はターン終了後も永続し、進化・超進化しても攻撃制限が優先される [rule:grant.cannot-attack-vs-super]。
+#[test]
+fn homeroom_cannot_attack_even_after_super_evolving_and_the_next_turn() {
+    let db = common::card_db();
+    for super_evolve in [false, true] {
+        let mut g = common::init_game(&db);
+        {
+            let me = common::player_mut(&mut g, Seat::First);
+            me.pp = 10;
+            me.max_pp = 10;
+            me.turns_taken = 7;
+            me.ep = 2;
+            me.sep = 2;
+            me.board = vec![common::make_unit(
+                9001,
+                HOMEROOM,
+                CardKind::Follower,
+                1,
+                1,
+                Keywords::NONE,
+                0,
+            )];
+        }
+        if super_evolve {
+            g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+        } else {
+            g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        }
+        let u = &g.player(Seat::First).board[0];
+        assert!(u.keywords.contains(Keywords::CANNOT_ATTACK));
+        assert!(
+            !g.legal_actions(&db)
+                .iter()
+                .any(|a| matches!(a, Action::Attack { attacker: 0, .. })),
+            "it cannot attack right after evolving"
+        );
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+        let u = &g.player(Seat::First).board[0];
+        assert!(u.keywords.contains(Keywords::CANNOT_ATTACK));
+        assert!(
+            !g.legal_actions(&db)
+                .iter()
+                .any(|a| matches!(a, Action::Attack { attacker: 0, .. })),
+            "the attack restriction stays after the turn ends"
+        );
+    }
 }
 
 // 《文面:10533110》

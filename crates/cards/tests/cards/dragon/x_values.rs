@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 
+// Xはダメージを与える前に1回だけ数える [rule:damage.x-board-count]。
 #[test]
 fn prominence_roar_deals_follower_count_to_each_follower_and_ignores_amulets() {
     let db = card_db();

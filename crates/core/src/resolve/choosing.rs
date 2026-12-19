@@ -759,7 +759,7 @@ impl Game {
         };
         let (card, source, enhance, super_evolving, trigger) = match activation {
             Activation::Fuse { card: target } => {
-                // 素材は墓場に行かずに手札を離れる [rule:fusion.definition]。消滅として数える。
+                // 素材は墓場に行かずに手札を離れる [rule:fusion.in-hand-once]。消滅として数える。
                 let materials: Vec<InstanceId> = slots
                     .iter()
                     .flat_map(|s| s.picked.iter().copied())

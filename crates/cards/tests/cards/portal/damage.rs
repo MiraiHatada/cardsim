@@ -46,6 +46,57 @@ fn jailer_hits_the_unchosen_aura_follower_on_its_own() {
     assert_eq!(opp.board[0].life, 3, "2 damage to the unchosen aura");
 }
 
+/// 「相手は能力でこれしか選べない」は選ぶ能力だけを縛り、ランダムな対象は縛らない [rule:choose.lock-not-random]。
+#[test]
+fn jailer_random_damage_ignores_the_choice_lock() {
+    let db = common::card_db();
+    let locked = |id| {
+        common::make_unit(
+            id,
+            LOID,
+            CardKind::Follower,
+            1,
+            10,
+            Keywords::WARD | Keywords::CHOICE_LOCK,
+            0,
+        )
+    };
+    let mut hit_locked = false;
+    let mut hit_unlocked = false;
+    for seed in 1..=24u64 {
+        let mut g = setup(&db, &Setup::new(&[JAILER], 6));
+        g.detach_with_seed(seed);
+        common::player_mut(&mut g, Seat::Second).board = vec![
+            locked(700),
+            locked(701),
+            unit(702, common::QUICKBLADER, 1, 3, 0),
+        ];
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+        let opp = g.player(Seat::Second);
+        assert_eq!(
+            opp.board[0].life, 4,
+            "seed {seed}: the chosen locked follower"
+        );
+        let remaining_locked_hit = opp.board[1].life == 8;
+        let unlocked_hit = opp.board[2].life == 1;
+        assert_ne!(
+            remaining_locked_hit, unlocked_hit,
+            "seed {seed}: exactly one of the two unchosen followers takes 2 damage"
+        );
+        hit_locked |= remaining_locked_hit;
+        hit_unlocked |= unlocked_hit;
+    }
+    assert!(
+        hit_locked,
+        "the other choice-locked follower can be chosen as a random target"
+    );
+    assert!(
+        hit_unlocked,
+        "the unlocked follower can be chosen even though a locked follower is still in the pool"
+    );
+}
+
 // (card:10472310)。
 #[test]
 fn stone_break_deals_six_random_damage() {
@@ -78,7 +129,7 @@ fn timid_pioneer_banishes_a_follower_with_life_at_most_three() {
     assert_eq!(p2.board.len(), 0);
 }
 
-// (card:10673110)。
+// (card:10673110) のダメージは、各カードの能力が働く時点の体力に従って割りふる [rule:damage.distribute-snapshot]。
 #[test]
 fn foolish_weapon_split_damage() {
     let db = card_db();
@@ -99,7 +150,7 @@ fn foolish_weapon_split_damage() {
     assert_eq!(p2.board[0].life, 3); // 10 - 7（9ダメージのうち2体目に7ダメージ）
 }
 
-// (card:10773310)。
+// (card:10773310)。効果で直接出たアーティファクトも種類に含める [rule:count.artifact-kinds-tokens]。
 #[test]
 fn teleport_slash_damages_by_artifact_kinds() {
     let db = card_db();
@@ -117,7 +168,7 @@ fn teleport_slash_damages_by_artifact_kinds() {
     assert_eq!(p2.life, 19); // 20 - 1
 }
 
-// (card:10774110)。
+// (card:10774110)。効果で直接出たアーティファクトも種類に含める [rule:count.artifact-kinds-tokens]。
 #[test]
 fn scarlet_damages_all_enemy_followers_by_artifact_kinds() {
     let db = card_db();
@@ -358,11 +409,80 @@ fn soul_solo_damage_works_even_when_the_chosen_card_survives() {
 
 /// 《文面:10852120》
 ///
-/// 相手のフォロワーと両方のリーダーが同じ段で減る。
-/// リーダーが同じ段で0になっても、フォロワーはダメージを受ける。
+/// 相手のフォロワーと両方のリーダーが同じ段でダメージを受ける [rule:damage.followers-and-all-leaders]。
+/// リーダーの体力が0になっても、その段のフォロワーへのダメージは入る。
+/// フォロワーの体力が0になったときも、破壊は両方のリーダーへのダメージより後に記録する。
 #[test]
 fn marsha_damages_the_enemy_followers_and_the_leaders_in_one_step() {
     let db = card_db();
+    let mut game = setup(
+        &db,
+        &Setup {
+            hand_id_base: 100,
+            ..Setup::new(&[MARSHA], 10)
+        },
+    );
+    common::player_mut(&mut game, Seat::First).life = 20;
+    common::player_mut(&mut game, Seat::Second).life = 5;
+    let follower = unit(200, common::QUICKBLADER, 1, 1, 0);
+    let follower_id = follower.id;
+    common::player_mut(&mut game, Seat::Second).board = vec![follower];
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("Marsha is playable");
+    let events: Vec<cardsim_core::ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+    let index = |predicate: &dyn Fn(&cardsim_core::ViewEvent) -> bool| {
+        events
+            .iter()
+            .position(predicate)
+            .expect("the event is recorded")
+    };
+    let own_leader = index(&|event| {
+        matches!(
+            *event,
+            cardsim_core::ViewEvent::LeaderDamaged {
+                seat: Seat::First,
+                amount: 1
+            }
+        )
+    });
+    let enemy_leader = index(&|event| {
+        matches!(
+            *event,
+            cardsim_core::ViewEvent::LeaderDamaged {
+                seat: Seat::Second,
+                amount: 1
+            }
+        )
+    });
+    let follower_hit = index(&|event| {
+        matches!(
+            *event,
+            cardsim_core::ViewEvent::UnitDamaged { unit, amount } if unit == follower_id && amount == 1
+        )
+    });
+    let destroyed = index(
+        &|event| matches!(*event, cardsim_core::ViewEvent::Destroyed { unit, .. } if unit == follower_id),
+    );
+    assert!(
+        own_leader < destroyed,
+        "the own leader takes damage before the follower is destroyed"
+    );
+    assert!(
+        enemy_leader < destroyed,
+        "the enemy leader takes damage before the follower is destroyed"
+    );
+    assert!(
+        follower_hit < destroyed,
+        "the follower takes its lethal damage before it is destroyed"
+    );
+    assert_eq!(game.player(Seat::First).life, 19, "the own leader took 1");
+    assert_eq!(game.player(Seat::Second).life, 4, "the enemy leader took 1");
+    assert!(
+        game.player(Seat::Second).board.is_empty(),
+        "the follower with lethal damage is destroyed"
+    );
+
     let mut game = setup(
         &db,
         &Setup {
@@ -377,6 +497,7 @@ fn marsha_damages_the_enemy_followers_and_the_leaders_in_one_step() {
         .expect("Marsha is playable");
 
     assert_eq!(game.phase, Phase::Over(Outcome::Win(Seat::First)));
+    assert_eq!(game.player(Seat::First).life, 19, "the own leader took 1");
     let enemy = &game.player(Seat::Second).board;
     assert_eq!(enemy.len(), 1);
     assert_eq!(

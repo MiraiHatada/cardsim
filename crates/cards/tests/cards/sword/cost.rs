@@ -21,6 +21,30 @@ fn burning_ties_copies_itself_once() {
     assert_eq!(game.player(Seat::Second).board[0].life, 10);
 }
 
+// マリガンの引き直しで配られたカードでは「これを引いたとき」は働かない。ターン開始時に引いた1枚だけが3コストになる [rule:draw.when-drawn-mulligan]。
+#[test]
+fn fighter_keeps_its_full_cost_after_a_mulligan_redraw() {
+    let db = card_db();
+    let deck = common::deck(FIGHTER, 40);
+    let mut game = cardsim_core::Game::new(&db, [deck.clone(), deck], 1).unwrap();
+    game.step(&db, Action::Mulligan { swap: 0b1111 }).unwrap();
+    game.step(&db, Action::Mulligan { swap: 0b1111 }).unwrap();
+    let def = db.get(CardId::new(FIGHTER));
+    let hand = &game.player(Seat::First).hand;
+    assert_eq!(hand.len(), 5);
+    let costs: Vec<u8> = hand.iter().map(|h| h.cost(def)).collect();
+    assert_eq!(
+        costs.iter().filter(|&&cost| cost == 6).count(),
+        4,
+        "the mulligan hand is not drawn: {costs:?}"
+    );
+    assert_eq!(
+        costs.iter().filter(|&&cost| cost == 3).count(),
+        1,
+        "only the turn-start draw is cheap: {costs:?}"
+    );
+}
+
 // (card:10223110)：【エンハンス_5】で安いロイヤル・フォロワーを引き、引いたカードのコストを0にする。
 #[test]
 fn rose_enhance_draws_at_cost_zero() {
@@ -34,6 +58,7 @@ fn rose_enhance_draws_at_cost_zero() {
     }
 }
 
+// ターン開始時のドローと効果によるドローで働く [rule:draw.when-drawn-draws]。
 #[test]
 fn fighter_costs_three_on_the_turn_it_is_drawn() {
     let db = card_db();
@@ -79,6 +104,7 @@ fn fighter_drawn_on_the_opponents_turn_is_back_to_full_cost_on_its_owners_turn()
     assert_eq!(costs(&game), vec![(FIGHTER, 6), (FIGHTER, 3)]);
 }
 
+// 効果で引いたときも働く [rule:draw.when-drawn-draws]。
 #[test]
 fn fighter_drawn_by_an_effect_is_cheap_and_playable_this_turn() {
     let db = card_db();

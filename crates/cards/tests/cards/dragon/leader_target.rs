@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 
+/// 1つ前の自分のターンに味方のフォロワーが相手のリーダーを攻撃したかは、攻撃を宣言した時点で数える [rule:combat.attacked-last-turn]。
 #[test]
 fn thief_has_storm_after_a_leader_attack_on_the_previous_own_turn() {
     let db = card_db();

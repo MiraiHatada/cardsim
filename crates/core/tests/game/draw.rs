@@ -34,6 +34,7 @@ mod primitives {
 
     use cardsim_core::{CardFilter, CardId, CardKind, Class, Effect, Seat};
 
+    // 条件付きドローは合うカードが無ければ何も起きず、デッキ切れにもならない [rule:draw.conditional-none]。
     #[test]
     fn filtered_draw_takes_only_matching_cards_and_never_decks_out() {
         let filter = CardFilter {
@@ -65,7 +66,7 @@ mod primitives {
         assert!(!g.is_over());
     }
 
-    // 条件に適合するカードの中からも一様に選ぶ [fact:deck.draw-random]。
+    // 条件に適合するカードの中からも一様に選ぶ [fact:deck.draw-random] [rule:random.equal-chance]。
     // 条件に適合する2種類を3枚と1枚置き、多数の seed で数えた割合を手で数えた値と比べる。
     #[test]
     fn a_filtered_draw_is_uniform_among_the_matching_cards() {

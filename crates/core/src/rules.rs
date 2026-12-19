@@ -94,7 +94,7 @@ impl Game {
             }
         }
 
-        // 【融合】：カードごとに1ターンに1回でき、PPを払わない。手札に素材が1枚以上あれば合法 [rule:fusion.definition]。
+        // 【融合】：カードごとに1ターンに1回でき、PPを払わない。手札に素材が1枚以上あれば合法 [rule:fusion.in-hand-once]。
         for (i, hand_card) in me.hand.iter().enumerate() {
             let Some(filter) = Self::fusion_filter(db, hand_card.card) else {
                 continue;
@@ -780,7 +780,6 @@ impl Game {
         };
 
         let mut damaged = Vec::new();
-        let mut knockback = false;
         let dealt = match def_id {
             None => self.damage_leader(opp, att.atk.max(0)),
             Some(def_id) => {
@@ -800,12 +799,6 @@ impl Game {
                 if def.keywords.contains(Keywords::BANE) {
                     self.destroy_unit(db, att.id);
                 }
-                // 交戦相手が死んだかは場から取り除く前に判定する。
-                let def_dies = self
-                    .find_unit(def.id)
-                    .is_some_and(|(s, i)| self.player(s).board[i].is_dead());
-                // ぶっとびは超進化した攻撃側だけが起こす [rule:evolve.super-knockout]。
-                knockback = def_dies && att.evolution == Evolution::SuperEvolved;
                 dealt
             }
         };
@@ -815,13 +808,25 @@ impl Game {
         }
         self.collect_deaths(db);
         // ぶっとびは破壊の後、【ラストワード】など処理待ちの能力より先に働く [rule:evolve.knockout-timing]。
-        if knockback {
+        if def_id.is_some_and(|def_id| self.knockback_happens(att_id, def_id)) {
             self.damage_leader(opp, 1);
         }
         self.check_leaders();
         // 交戦でダメージを受けたうえで破壊されなかった場合も数える [rule:damage.survived]。
         self.queue_survived_damage(db, &damaged);
         self.drain_queue(db);
+    }
+
+    /// 超進化した攻撃側が生き残り、攻撃対象が倒れたときにぶっとびが働く [rule:evolve.super-knockout] [rule:evolve.knockout-timing]。
+    pub(crate) fn knockback_happens(&self, attacker: InstanceId, target: InstanceId) -> bool {
+        let attacker_alive_and_super = self.find_unit(attacker).is_some_and(|(s, i)| {
+            let u = &self.player(s).board[i];
+            !u.is_dead() && u.evolution == Evolution::SuperEvolved
+        });
+        let target_dead = !self
+            .find_unit(target)
+            .is_some_and(|(s, i)| !self.player(s).board[i].is_dead());
+        attacker_alive_and_super && target_dead
     }
 
     /// リーダーが0以下になればゲームを終える。効果の段と戦闘のたびに呼ぶので、その後の段と処理待ちの能力はもう起きない [rule:zones.leader-zero]。

@@ -329,7 +329,7 @@ fn the_phase_view_names_the_acting_seat() {
     assert_eq!(board.phase.acting(), Some(Seat::Second));
 }
 
-/// 後攻の有効化と解除は相手のログに出さず、表示上の手も増やさない。
+/// 後攻の有効化と解除は相手のログに出さず、表示上の手も増やさない [rule:extra-pp.arm-hidden]。
 #[test]
 fn the_opponent_extra_pp_arm_and_disarm_leave_no_trace() {
     let cards = common::test_cards();
@@ -625,7 +625,7 @@ fn the_last_visible_row_shows_the_board_of_the_hidden_tail() {
     );
 }
 
-/// 有効化と消費の間に見える行動があっても、有効化は消費の直前に出る。
+/// 有効化と消費の間に見える行動があっても、有効化は消費の直前に出る [rule:extra-pp.arm-hidden]。
 #[test]
 fn the_revealed_extra_pp_arm_is_shown_right_before_the_spending_step() {
     let cards = common::test_cards();

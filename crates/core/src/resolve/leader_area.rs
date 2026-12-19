@@ -1,6 +1,6 @@
 //! リーダーエリア（[`crate::state::LeaderArea`]）のクレストと【信仰】。
 
-use super::{CardDb, CardId, Ctx, FaithGain, Game, InstanceId, Seat, ViewEvent, WatchEvent};
+use super::{CardDb, CardId, Ctx, Game, InstanceId, Seat, ViewEvent, WatchEvent};
 use crate::effect::Event;
 
 impl Game {
@@ -80,24 +80,25 @@ impl Game {
         self.player(ctx.controller).leader_area.faiths[i].value
     }
 
-    /// `seat` の【信仰】のうち、`gain` で上がるものすべてに+1 [rule:faith.increase]。
+    /// `seat` で元のカードが `source` の【信仰】の値を1増やす [rule:faith.increase] [rule:faith.order]。
     /// `QueueItem::FaithGain` の解決。
-    pub(super) fn gain_faith(&mut self, db: &CardDb, seat: Seat, gain: FaithGain) {
-        for i in 0..self.player(seat).leader_area.faiths.len() {
-            let f = &self.player(seat).leader_area.faiths[i];
-            if !faith_gains(db, f.source, gain) {
-                continue;
-            }
-            let faith = f.source;
-            let f = &mut self.player_mut(seat).leader_area.faiths[i];
-            f.value += 1;
-            let value = f.value;
-            self.record(|| ViewEvent::FaithChanged { seat, faith, value });
-        }
+    pub(super) fn gain_faith(&mut self, seat: Seat, source: CardId) {
+        let Some(i) = self
+            .player(seat)
+            .leader_area
+            .faiths
+            .iter()
+            .position(|f| f.source == source)
+        else {
+            return;
+        };
+        let f = &mut self.player_mut(seat).leader_area.faiths[i];
+        f.value += 1;
+        let value = f.value;
+        self.record(|| ViewEvent::FaithChanged {
+            seat,
+            faith: source,
+            value,
+        });
     }
-}
-
-/// `source` の【信仰】が `gain` で上がるか。
-fn faith_gains(db: &CardDb, source: CardId, gain: FaithGain) -> bool {
-    db.get(source).faith.is_some_and(|d| d.gain == gain)
 }

@@ -130,6 +130,38 @@ fn cutthroat_crest_uses_its_once_per_turn_when_the_played_follower_leaves() {
     );
 }
 
+// 自身の能力で既に進化したフォロワーをプレイしたときは、クレストは進化させないが「ターンごとに1回」を使う [rule:play.follower-played-evolved] 《FAQ:wu9rfk1hfppv》。
+#[test]
+fn a_self_evolved_follower_spends_the_crest_once_per_turn() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::new(&[CLUMSY_PUPPET, common::QUICKBLADER], 7));
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(CUTTHROAT_CREST, 2)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    {
+        let me = g.player(Seat::First);
+        assert!(
+            me.board.iter().all(|u| u.evolution == Evolution::Evolved),
+            "the puppet evolved itself"
+        );
+        assert!(
+            me.leader_area.crests[0].once_used,
+            "the crest spent its once-per-turn"
+        );
+    }
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    let next = me
+        .board
+        .iter()
+        .find(|u| u.card == CardId::new(common::QUICKBLADER))
+        .expect("the next follower");
+    assert_eq!(
+        next.evolution,
+        Evolution::None,
+        "the next follower is not evolved"
+    );
+}
+
 /// 《文面:10414120》
 ///
 /// 相手の場のフォロワーが1枚だけなら、その1枚に4ダメージが2回。クレストは【カウントダウン_4】。
@@ -149,7 +181,7 @@ fn yuel_socie_hits_twice_and_the_crest_counts_down() {
 
 /// 《文面:10174110》
 ///
-/// すでに持っていれば2つ目は持たない。《カードQ&A:10174110》。
+/// すでに持っていれば2つ目は持たない [rule:crest.regain-keeps-countdown]。《カードQ&A:10174110》。
 #[test]
 fn ace_gains_the_crest_only_once() {
     let db = common::card_db();
@@ -225,7 +257,7 @@ fn ace_crest_counts_down_and_leaves() {
 
 /// 《文面:10474112》
 ///
-/// 攻撃するフォロワーの【攻撃時】と同じく、リーダーへのダメージより前に働く。
+/// 攻撃するフォロワーの【攻撃時】と同じく、リーダーへのダメージより前に働き、攻撃のたびに働く [rule:crest.attacked-by-keyword]。
 #[test]
 fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
     let db = card_db();
@@ -237,7 +269,7 @@ fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
     end_turn(&mut g, &db); // 相手（Second）のターン
     {
         let mut u = unit(9002, common::QUICKBLADER, 6, 6, 1);
-        u.keywords = Keywords::STORM;
+        u.keywords = Keywords::STORM | Keywords::DOUBLE_ATTACK;
         u.entered_turn = 0;
         common::player_mut(&mut g, Seat::Second).board = vec![u];
     }
@@ -256,6 +288,22 @@ fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
         g.player(Seat::First).life,
         17,
         "attacks the leader with the lowered attack (3)"
+    );
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Leader,
+        },
+    );
+    let a = &g.player(Seat::Second).board[0];
+    assert_eq!(a.atk, 0, "the second attack is weakened again");
+    assert_eq!(a.temp_atk, -6);
+    assert_eq!(
+        g.player(Seat::First).life,
+        17,
+        "the second attack does 0 damage"
     );
 }
 
@@ -289,6 +337,59 @@ fn slow_evolved_grants_the_crest_and_is_banished() {
         before,
         "the banished card does not fill the cemetery"
     );
+}
+
+/// 選択肢が働いたかどうかはカードごとに記録し、本体からクレストに引き継がない [rule:random.unused-option-per-card]。
+/// クレストを得た時点ではどの選択肢も未使用。
+#[test]
+fn slow_crest_starts_with_no_option_worked_even_after_the_body_worked() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    common::player_mut(&mut g, Seat::First).board = vec![unit(9001, SLOW, 2, 2, 1)];
+    for expected in 1..=2u8 {
+        end_turn(&mut g, &db); // 相手のターン
+        end_turn(&mut g, &db); // 自分のターン開始（本体が1つ使う）
+        assert_eq!(
+            g.player(Seat::First).board[0].options_used.count_ones(),
+            u32::from(expected),
+            "the body works one new option per turn start"
+        );
+    }
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    end_turn(&mut g, &db);
+    let crest = g
+        .player(Seat::Second)
+        .leader_area
+        .crests
+        .first()
+        .expect("the evolved body gives the crest")
+        .clone();
+    assert_eq!(crest.card, CardId::new(SLOW_CREST));
+    assert_eq!(
+        crest.options_used.count_ones(),
+        1,
+        "the crest starts at zero and works one fresh option at the turn start, not inheriting the body's worked options"
+    );
+    for expected in 2..=3u8 {
+        end_turn(&mut g, &db); // 先攻のターン
+        end_turn(&mut g, &db); // 後攻のターン開始（クレストが1つ使う）
+        if expected < 3 {
+            let crest = &g.player(Seat::Second).leader_area.crests[0];
+            assert_eq!(
+                crest.options_used.count_ones(),
+                u32::from(expected),
+                "the crest works a new option each turn start"
+            );
+        } else {
+            assert!(
+                g.player(Seat::Second).leader_area.crests.is_empty(),
+                "the crest is gone at countdown zero"
+            );
+        }
+    }
 }
 
 /// 《文面:10574112》

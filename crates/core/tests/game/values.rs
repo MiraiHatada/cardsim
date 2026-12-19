@@ -145,8 +145,11 @@ mod primitives {
 mod counted_values {
     use crate::cards::counted_values::*;
 
+    use cardsim_core::effect::Target;
     use cardsim_core::state::Faith;
-    use cardsim_core::{Action, CardId, CardKind, Crest, Keywords, Pick, Seat};
+    use cardsim_core::{
+        Action, CardId, CardKind, Crest, Effect, Keywords, Pick, Seat, Trigger, Value,
+    };
 
     // ----- 手札の枚数を値にする -----------------------------------------
 
@@ -291,6 +294,93 @@ mod counted_values {
         );
         assert_eq!(g.player(Seat::Second).board[0].life, 3, "5 - 2");
         assert_eq!(g.player(Seat::Second).life, 18, "20 - 2");
+    }
+
+    // 破壊の段で実際に場から取り除いたカードだけを数える [rule:count.destroyed-by-ability]。
+    // 前の段でダメージを受けて破壊されたカードや、破壊されずに残ったカードは数えない。
+    #[test]
+    fn x_counts_only_what_the_destroy_step_removed() {
+        const DESTROY_THEN_COUNT: u32 = 51;
+        let mut db = counted_values_db();
+        db.insert(cardsim_core::CardDef {
+            id: cardsim_core::CardId::new(DESTROY_THEN_COUNT),
+            name: "destroy then count".to_string(),
+            kind: cardsim_core::CardKind::Follower,
+            cost: 1,
+            atk: 4,
+            life: 4,
+            abilities: vec![cardsim_core::Ability::new(
+                cardsim_core::Trigger::Fanfare,
+                cardsim_core::Effect::Seq(vec![
+                    cardsim_core::Effect::Damage(
+                        cardsim_core::effect::Target::EnemyFollowers,
+                        1.into(),
+                    ),
+                    cardsim_core::Effect::Destroy(cardsim_core::effect::Target::EnemyFollowers),
+                    cardsim_core::Effect::Damage(
+                        cardsim_core::effect::Target::EnemyLeader,
+                        cardsim_core::Value::DestroyedCount,
+                    ),
+                ]),
+            )],
+            ..Default::default()
+        });
+        let mut g = start(&db, &[DESTROY_THEN_COUNT, 1, 2, 3]);
+        let opp = player_mut(&mut g, Seat::Second);
+        opp.board = vec![
+            make_unit(60, 11, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+            make_unit(61, 11, CardKind::Follower, 1, 3, Keywords::NONE, 0),
+            make_unit(62, 11, CardKind::Follower, 1, 3, Keywords::NONE, 0),
+        ];
+        opp.board[2].keywords = Keywords::INDESTRUCTIBLE;
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        let opp = g.player(Seat::Second);
+        assert_eq!(
+            opp.board.len(),
+            1,
+            "the damage death and the indestructible follower stay out of the count"
+        );
+        assert_eq!(opp.board[0].id, test_id(62));
+        assert_eq!(opp.board[0].life, 2, "1 damage");
+        assert_eq!(opp.life, 19, "only the one destroyed follower counts");
+    }
+
+    /// 相手の場と自分の場の枚数の差は、その段を解決する時点で数え直す [rule:cond.board-difference-at-resolve]。
+    #[test]
+    fn the_board_difference_is_read_when_the_destroy_step_runs() {
+        const DIFFERENCE_AFTER_OWN_DESTROY: u32 = 52;
+        let mut db = counted_values_db();
+        db.insert(cardsim_core::CardDef {
+            id: CardId::new(DIFFERENCE_AFTER_OWN_DESTROY),
+            name: "difference after own destroy".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![cardsim_core::Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::Destroy(Target::AllyFollowers),
+                    Effect::DestroyRandomEnemyFollowers(Value::EnemyMinusAllyFollowerCount),
+                ]),
+            )],
+            ..Default::default()
+        });
+        let mut g = start(&db, &[DIFFERENCE_AFTER_OWN_DESTROY, 1, 2, 3]);
+        player_mut(&mut g, Seat::First).board = vec![
+            make_unit(50, 1, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+            make_unit(51, 1, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+        ];
+        player_mut(&mut g, Seat::Second).board = vec![
+            make_unit(60, 11, CardKind::Follower, 4, 4, Keywords::NONE, 0),
+            make_unit(61, 11, CardKind::Follower, 4, 4, Keywords::NONE, 0),
+            make_unit(62, 11, CardKind::Follower, 4, 4, Keywords::NONE, 0),
+            make_unit(63, 11, CardKind::Follower, 4, 4, Keywords::NONE, 0),
+        ];
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        assert_eq!(
+            g.player(Seat::Second).board.len(),
+            0,
+            "X is 4 - 0 after the own followers are destroyed"
+        );
     }
 
     // ----- 選んだカードの体力 ------------------------------------------

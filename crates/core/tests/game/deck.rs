@@ -59,7 +59,7 @@ fn mulligan_swap_preserves_hand_and_deck_size() {
     assert_eq!(game.player(Seat::Second).deck.len(), 36);
 }
 
-// 引き直しは、戻すカードを山札に入れる前に引くので、戻したカードは引き直しの候補に入らない。
+// 引き直しは、戻すカードを山札に入れる前に引くので、戻したカードは引き直しの候補に入らない [rule:deck.mulligan-redraw]。
 #[test]
 fn a_mulligan_redraw_does_not_draw_the_returned_cards() {
     let db = db();
@@ -82,32 +82,64 @@ fn a_mulligan_redraw_does_not_draw_the_returned_cards() {
 }
 
 // 山札から引くカードは、集まりの中から一様に選ばれる [fact:deck.draw-random]。
-// 同じカード3枚と別のカード1枚の山札で、多数の seed で数えた割合を手で数えた値と比べる。
+// 同じ種類のカード3枚と別の種類のカード1枚を、手札からデッキへ戻す操作だけで山札に並べる。
+// 戻す順を変えても、3枚ある種類を引く割合は3/4に近い [rule:deck.hidden-order]。
 #[test]
 fn a_draw_is_uniform_over_the_deck() {
+    use crate::cards::deck_changes::{ALL_TO_DECK, deck_db};
+
     const GAMES: usize = 800;
-    let db = db();
-    let mut same: u32 = 0;
-    for seed in 0..GAMES as u64 {
-        let mut game = build_game(&db, [deck(1, 40), deck(2, 40)], seed);
-        let cards: Vec<cardsim_core::ReserveCard> = [1, 1, 1, 2]
-            .iter()
-            .map(|&c| deck_card(&mut game, c))
-            .collect();
-        let me = player_mut(&mut game, Seat::First);
-        me.deck = cards.into();
-        me.hand.clear();
-        game.step(&db, Action::EndTurn).unwrap();
-        game.step(&db, Action::EndTurn).unwrap();
-        let drawn = game.player(Seat::First).hand[0].card;
-        if drawn == cardsim_core::CardId::new(1) {
-            same += 1;
+    let db = deck_db();
+    let arrangements: [&[&[u32]]; 3] = [
+        &[&[1, 1, 1], &[2]],
+        &[&[2], &[1, 1, 1]],
+        &[&[1], &[2], &[1, 1]],
+    ];
+    let mut ratios = Vec::new();
+    for arrangement in arrangements {
+        let mut same: u32 = 0;
+        for seed in 0..GAMES as u64 {
+            let mut game = build_game(&db, [deck(1, 40), deck(2, 40)], seed);
+            let me = player_mut(&mut game, Seat::First);
+            me.deck.clear();
+            me.hand.clear();
+            me.max_pp = 10;
+            me.pp = 10;
+            let mut next_id = 1000;
+            for batch in arrangement {
+                let mut hand = vec![make_hand_card(next_id, ALL_TO_DECK)];
+                next_id += 1;
+                for &card in *batch {
+                    hand.push(make_hand_card(next_id, card));
+                    next_id += 1;
+                }
+                player_mut(&mut game, Seat::First).hand = hand;
+                game.step(&db, Action::Play { hand: 0 }).unwrap();
+            }
+            assert_eq!(
+                game.player(Seat::First).deck.len(),
+                4,
+                "the four cards came back to the deck"
+            );
+            game.step(&db, Action::EndTurn).unwrap();
+            game.step(&db, Action::EndTurn).unwrap();
+            let drawn = game.player(Seat::First).hand[0].card;
+            if drawn == cardsim_core::CardId::new(1) {
+                same += 1;
+            }
         }
+        // 手で数えた割合は3/4。
+        let ratio = f64::from(same) / GAMES as f64;
+        assert!(
+            (0.70..=0.80).contains(&ratio),
+            "the same card was drawn {same} of {GAMES} times after returning {arrangement:?}"
+        );
+        ratios.push(ratio);
     }
-    // 手で数えた割合は3/4。
-    let ratio = f64::from(same) / GAMES as f64;
+    let min = ratios.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     assert!(
-        (0.70..=0.80).contains(&ratio),
-        "the same card was drawn {same} of {GAMES} times"
+        max - min <= 0.08,
+        "the return order does not change the draw ratio: {ratios:?}"
     );
 }

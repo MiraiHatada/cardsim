@@ -6,7 +6,8 @@ use crate::common::card_db;
 
 /// 《文面:10474120》
 ///
-/// 能力を失ったフォロワーは【ラストワード】もキーワードも失う [rule:silence.scope]。相手のリーダーは受けるダメージが1増える。
+/// 能力を失ったフォロワーは【ラストワード】もキーワードも失う [rule:silence.scope] [rule:silence.no-lastword] [rule:text.lost-with-abilities]。
+/// 相手のリーダーは受けるダメージが1増える。
 #[test]
 fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extra() {
     let db = common::card_db();
@@ -40,7 +41,7 @@ fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extr
     )
     .unwrap();
     assert_eq!(g.player(Seat::Second).life, life - 3);
-    // 攻撃力0の攻撃でも1ダメージを与える。
+    // 攻撃力0の攻撃でも1ダメージを与える [rule:damage.taken-plus-one-zero]。
     common::player_mut(&mut g, Seat::First)
         .board
         .push(unit(603, common::QUICKBLADER, 0, 2, 0));
@@ -55,7 +56,7 @@ fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extr
     assert_eq!(g.player(Seat::Second).life, life - 4);
 }
 
-/// (card:10474120) が相手リーダーに与えるダメージ増加は重複する《カードQ&A:10474120#1》。
+/// (card:10474120) が相手リーダーに与えるダメージ増加は重複する《カードQ&A:10474120#1》 [rule:damage.taken-plus-one-stacks]。
 #[test]
 fn beelzebub_damage_bonus_stacks() {
     let db = card_db();
@@ -88,7 +89,7 @@ fn beelzebub_damage_bonus_stacks() {
     assert_eq!(g.player(Seat::Second).life, life - 3);
 }
 
-/// 自分のリーダーが受けるダメージが1増えていると、(card:10152120) の【ファンファーレ】で4ダメージを受ける《カードQ&A:10474120#2》。
+/// 自分のリーダーが受けるダメージが1増えていると、(card:10152120) の【ファンファーレ】で4ダメージを受ける [rule:damage.taken-plus-one-all] 《カードQ&A:10474120#2》。
 #[test]
 fn beelzebub_bonus_raises_velly_self_damage_to_four() {
     let db = card_db();
@@ -99,7 +100,7 @@ fn beelzebub_bonus_raises_velly_self_damage_to_four() {
     assert_eq!(g.player(Seat::First).life, life - 4);
 }
 
-/// 自分のリーダーが受けるダメージが1増えていると、相手の超進化によるぶっとびで2ダメージを受ける《カードQ&A:10474120#3》。
+/// 自分のリーダーが受けるダメージが1増えていると、相手の超進化によるぶっとびで2ダメージを受ける [rule:damage.taken-plus-one-all] 《カードQ&A:10474120#3》。
 #[test]
 fn beelzebub_bonus_raises_the_super_evolution_knockout_to_two() {
     let db = card_db();

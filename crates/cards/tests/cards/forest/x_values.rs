@@ -95,7 +95,7 @@ fn dust_daze_weakens_by_its_own_attack() {
 
 // 《文面:10811110》
 //
-// Xは解決時の差。自分の場にいるフォロワーの数にはプレイしたこのカード自身も含む。
+// Xは解決時の差。自分の場にいるフォロワーの数にはプレイしたこのカード自身も含む [rule:cond.board-difference-at-resolve]。
 #[test]
 fn marlon_destroys_the_difference() {
     let db = card_db();
@@ -124,7 +124,7 @@ fn marlon_destroys_the_difference() {
 }
 
 // 相手の場に(card:90011110) が5枚いる状態で、空の自分の場に(card:10811110) を出す。
-// 自身も数えるので `X = 5 - 1 = 4` となり、相手のフォロワーは1枚残る《カードQ&A:10811110》。
+// 自身も数えるので `X = 5 - 1 = 4` となり、相手のフォロワーは1枚残る《カードQ&A:10811110》 [rule:cond.board-difference-at-resolve]。
 #[test]
 fn marlon_destroys_four_when_five_fairies_face_an_empty_board() {
     let db = card_db();
@@ -139,7 +139,7 @@ fn marlon_destroys_four_when_five_fairies_face_an_empty_board() {
     assert_eq!(opp.board[0].card, CardId::new(FAIRY));
 }
 
-// Xが0以下なら何も破壊しない。
+// Xが0以下なら何も破壊しない [rule:cond.board-difference-at-resolve]。
 #[test]
 fn marlon_does_nothing_when_the_difference_is_not_positive() {
     let db = card_db();

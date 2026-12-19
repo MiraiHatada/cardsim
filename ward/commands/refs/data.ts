@@ -584,6 +584,45 @@ export function inKatakanaRun(text: string, start: number, end: number): boolean
   );
 }
 
+/** テストが引用していない `rule:` の一覧。項目は削除のみとする。 */
+export const UNTESTED_RULES_FILE = "ward/rules/untested-rules.txt";
+
+/** 未テストの項目一覧を読む。ファイルが無ければ空の一覧を返す。 */
+export async function loadUntestedRules(root: string): Promise<readonly string[]> {
+  const path = join(root, UNTESTED_RULES_FILE);
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return [];
+    }
+    throw new Error(`cannot read ${path}: ${describeError(error)}`, { cause: error });
+  }
+  return parseUntestedRules(text);
+}
+
+/** 空行と `#` で始まる行を除き、各行から `rule:…` の名前を1件ずつ読む。 */
+export function parseUntestedRules(text: string): readonly string[] {
+  const names: string[] = [];
+  const lines = textLines(text);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = trimWhitespace(lines[index] ?? "");
+    if (line.length === 0 || line.startsWith("#")) {
+      continue;
+    }
+    const at = index + 1;
+    if (!/^rule:[a-z0-9.-]+$/u.test(line)) {
+      throw new Error(`${UNTESTED_RULES_FILE}:${at}: write one rule name per line`);
+    }
+    if (names.includes(line)) {
+      throw new Error(`${UNTESTED_RULES_FILE}:${at}: ${line} is written twice`);
+    }
+    names.push(line);
+  }
+  return names;
+}
+
 /**
  * 名前の部分として数えない語を、`(語, 理由)` の並びで読む。
  *

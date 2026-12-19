@@ -178,6 +178,7 @@ fn guild_draws_and_grants_rush() {
     assert!(me.board[0].keywords.contains(Keywords::RUSH));
 }
 
+/// 「場の（タイプ）でないフォロワーすべて」は、自分と相手の両方の場が対象 [rule:choose.non-type-all-both-sides]。
 #[test]
 fn dark_dimension_spares_assailants() {
     let db = card_db();
@@ -259,7 +260,7 @@ fn dark_dimension_turn_end_queues_the_opponents_self_destroy_before_the_last_wor
     assert_eq!(second.board[0].life, 2);
 }
 
-// (card:10703210) は自分のターン終了ごとに能力を1つずつ順に働かせ、3つ目で自身を破壊する。
+// (card:10703210) は自分のターン終了ごとに能力を1つずつ順に働かせ、3つ目で自身を破壊する [rule:amulet.sequential]。
 #[test]
 fn babelon_city_runs_its_options_in_order() {
     let db = card_db();
@@ -275,9 +276,34 @@ fn babelon_city_runs_its_options_in_order() {
 
     game.step(&db, Action::EndTurn).unwrap();
     assert!(game.player(Seat::Second).board.is_empty(), "(1) 2 damage");
+    assert_eq!(
+        game.player(Seat::First).life,
+        10,
+        "(2) has not healed yet on the first turn end"
+    );
+    assert_eq!(
+        game.player(Seat::Second).life,
+        enemy_life,
+        "(3) has not damaged the leader yet on the first turn end"
+    );
+    assert_eq!(
+        game.player(Seat::First).board.len(),
+        1,
+        "the city has not destroyed itself yet"
+    );
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(game.player(Seat::First).life, 12, "(2) heal 2");
+    assert_eq!(
+        game.player(Seat::Second).life,
+        enemy_life,
+        "(3) still has not damaged the leader"
+    );
+    assert_eq!(
+        game.player(Seat::First).board.len(),
+        1,
+        "the third turn end has not run yet"
+    );
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(

@@ -6,7 +6,7 @@ use cardsim_core::Target;
 use std::collections::BTreeSet;
 
 // (card:10534120) の【進化時】は、他のフォロワー1枚を対象に変身させる。
-// 自分の場と相手の場のフォロワーが候補で、進化したフォロワー自身は選べない [rule:transform.definition]。
+// 自分の場と相手の場のフォロワーが候補で、進化したフォロワー自身は選べない [rule:transform.state-not-kept]。
 #[test]
 fn ara_evolve_transforms_any_other_follower() {
     let db = common::card_db();
@@ -49,7 +49,7 @@ fn ara_evolve_transforms_any_other_follower() {
 }
 
 // (card:10534120) の【進化時】は、このターンにすでに攻撃した自分のフォロワーも選べる。
-// 変身したカードはこのターンに攻撃したかを引き継がない [rule:transform.definition]。
+// 変身したカードはこのターンに攻撃したかを引き継がない [rule:transform.state-not-kept]。
 // (card:90061130) は【疾走】なので、もう一度攻撃できる [rule:transform.rush-attack]。
 #[test]
 fn ara_can_transform_an_attacked_follower_which_attacks_again() {
@@ -119,7 +119,8 @@ fn magnificent_maika_transforms_into_deck_followers() {
     assert_eq!(me.deck.len(), deck, "the deck does not shrink");
 }
 
-/// (card:10533310) はフォロワーごとに変身先を抽選する。2体の変身先は同じカードにも別々のカードにもなる《カードQ&A:10533310》。
+/// (card:10533310) はフォロワーごとに変身先を抽選する [rule:transform.deck-copy-independent] 《カードQ&A:10533310》。
+/// 2体が同じカードに変身する場合も、別々のカードに変身する場合もある。
 #[test]
 fn magnificent_maika_draws_independently_for_each_follower() {
     let db = common::card_db();
@@ -180,7 +181,7 @@ fn magnificent_maika_does_nothing_without_deck_followers() {
     );
 }
 
-// 変身では「場に出たとき」の能力は働かない [rule:transform.no-enter-triggers] 《FAQ:0b04ud-9ak》。
+// 変身では「場に出たとき」の能力は働かない [rule:transform.no-enter] 《FAQ:0b04ud-9ak》。
 // (card:10534112) は、変身した(card:10534110) には働かない。
 #[test]
 fn transformed_rinkle_does_not_fire_the_rinkle_crest() {

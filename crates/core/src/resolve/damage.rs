@@ -52,7 +52,7 @@ impl Game {
                     continue;
                 }
                 // 場を離れる代わりに消滅する（墓場もラストワードも無く、何も破壊として数えない [rule:leave.ghost]）。
-                // 場を離れたことにはなるので「場を離れたとき」は働く [rule:leave.definition]。
+                // 場を離れたことにはなるので「場を離れたとき」は働く [rule:leave.scope]。
                 if self.player(seat).board[i]
                     .keywords
                     .contains(Keywords::BANISH_ON_LEAVE)

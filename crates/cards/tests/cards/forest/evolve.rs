@@ -217,7 +217,7 @@ fn aria_evolve_summons_fairies_then_hand_board_and_crest_work_in_order() {
 // 《文面:10612310》
 // 《文面:10614120》
 // 《文面:10613110》
-// 進化の後は、手札、信仰、場のカードの順 [rule:evolve.ally-evolved-order]。
+// 進化の後は、手札、信仰、場のカードの順 [rule:evolve.ally-evolved-order] [rule:in-hand.evolve]。
 #[test]
 fn hand_faith_and_board_work_in_that_order_after_an_evolve() {
     let db = card_db();
@@ -258,6 +258,7 @@ fn hand_faith_and_board_work_in_that_order_after_an_evolve() {
 }
 
 /// 超進化では、超進化した側の手札・信仰・場の能力を処理してから相手の手札の能力を処理する [rule:evolve.ally-evolved-order]。
+/// 手札の「自分のフォロワーが進化したとき」の能力は超進化でも働く [rule:in-hand.evolve]。
 #[test]
 fn opponent_hand_works_after_all_own_stages_of_a_super_evolve() {
     let db = card_db();

@@ -26,13 +26,14 @@ use cardsim_core::{
 /// 観測の配置の版。欄の意味か、カードIDの添え字の対応が変わったら上げる。
 ///
 /// `lost_last_words` は印刷された【ラストワード】の喪失、`lost_abilities` は印刷された能力すべての喪失を表す。
-/// 相手のユニットの付与と喪失は、場で受けた分だけを出す。手札で受けた分は見えない。
+/// 相手のユニットも手札と場で付与されたテキストをすべて数値化する [rule:copy.steal-reveals]。
+/// 能力の喪失は公開された分だけを相手の観測に出す。
 /// `option_0_used`…`option_7_used` は働いた選択肢（`Unit::options_used`・`Crest::options_used`）で、働いた能力の表示として両者に見える [rule:visible.random-option]。
 /// 場とリーダーエリアの公開の欄で、`InTurn` のクレストの働いた段も含む。
 /// その段はターンの中で働いた回数で決まり、働いた効果は場に見えるので、公開の盤面から数えられる。
-pub const ENCODING_VERSION: u32 = 51;
+pub const ENCODING_VERSION: u32 = 52;
 
-/// 場の枠を誰が見ているか。自分のユニットだけ、行動の可否と手札で受けた変化を出す。
+/// 場の枠を見る立場。行動の可否と非公開の能力喪失は自分のユニットだけに出す。
 #[derive(Clone, Copy)]
 struct SlotView {
     can_attack_leader: bool,
@@ -721,12 +722,7 @@ impl Encoder {
                 sink.push(name, bool_f32(u.options_used & (1u8 << i) != 0));
             }
             // ユニットに与えられたテキストと、それが働く時期。
-            let granted = if own {
-                &u.granted[..]
-            } else {
-                u.board_granted()
-            };
-            let (granted_count, granted_flags) = granted_texts(db, granted);
+            let (granted_count, granted_flags) = granted_texts(db, &u.granted);
             sink.push("granted_texts", granted_count);
             for (name, flag) in GRANTED_TEXT_NAMES.iter().zip(granted_flags) {
                 sink.push(name, bool_f32(flag));

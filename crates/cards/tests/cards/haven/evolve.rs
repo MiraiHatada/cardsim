@@ -117,6 +117,26 @@ fn rodeo_super_evolve_destroys_the_biggest_and_damages_all() {
     assert_eq!(opp.board[0].life, 2, "1 damage");
 }
 
+/// 攻撃力が最大のフォロワーは解決時の攻撃力で選ぶ [rule:random.highest-attack]。
+/// (card:10021110) の攻撃力を1から5に上げると、攻撃力2の(card:10041110) ではなく前者が破壊される。
+#[test]
+fn rodeo_super_evolve_uses_the_current_attack_not_the_printed_attack() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10164110], 7);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 5, 10), unit(701, 10041110, 2, 5)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(
+        opp.board[0].id,
+        test_id(701),
+        "the follower with printed attack 2 stays because its current attack is only 2"
+    );
+    assert_eq!(opp.board[0].life, 4, "1 damage");
+}
+
 /// 《文面:10261110》
 ///
 /// 超進化後のフォロワーだけが候補になる。

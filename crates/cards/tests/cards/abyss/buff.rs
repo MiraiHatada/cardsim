@@ -56,6 +56,33 @@ fn piyura_does_not_react_to_its_own_super_evolution() {
     );
 }
 
+// 自分の死者フォロワーが場に出るたび【疾走】を与える能力は、ファンファーレで出る死者タイプのトークン自身にも働く [rule:undead.born-with-type]。
+#[test]
+fn tamer_skeleton_gives_storm_to_the_undead_tokens_it_summons() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[TAMER_SKELETON], 7);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    let tokens: Vec<_> = me
+        .board
+        .iter()
+        .filter(|u| u.card != CardId::new(TAMER_SKELETON))
+        .collect();
+    assert_eq!(tokens.len(), 2);
+    assert!(
+        tokens
+            .iter()
+            .any(|u| u.card == CardId::new(PUTRID_ZOMBIE) && u.keywords.contains(Keywords::STORM)),
+        "the rotting zombie has storm"
+    );
+    assert!(
+        tokens
+            .iter()
+            .any(|u| u.card == CardId::new(SKELETON) && u.keywords.contains(Keywords::STORM)),
+        "the skeleton has storm"
+    );
+}
+
 /// 実機：(card:10753110) の【超進化時】で(card:10252110) を破壊する。
 /// 破壊されたフォロワーの能力は働かず、+2/+0は付かない [rule:resolve.left-field] [rule:resolve.queue-order]。
 #[test]

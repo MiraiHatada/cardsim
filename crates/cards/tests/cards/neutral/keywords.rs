@@ -3,7 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::QUICKBLADER;
-use cardsim_core::{Action, CardId, Keywords, Seat, Target};
+use cardsim_core::{Action, CardId, Evolution, Keywords, Pick, Seat, Target};
 
 #[test]
 fn catalina_takes_three_from_a_big_hit() {
@@ -30,7 +30,7 @@ fn catalina_takes_three_from_a_big_hit() {
 }
 
 /// 《文面:10302110》
-/// 手札で【必殺】を得て、プレイした後も持つ。
+/// 手札で【必殺】を得て、プレイした後も持つ [rule:in-hand.enemy-super-evolve]。
 #[test]
 fn grieving_stander_gains_bane_when_an_enemy_super_evolves() {
     let db = common::card_db();
@@ -54,6 +54,35 @@ fn grieving_stander_gains_bane_when_an_enemy_super_evolves() {
         "keeps bane after play"
     );
     assert!(me.board[0].keywords.contains(Keywords::WARD), "ward");
+}
+
+/// 相手が効果で超進化しても、手札の(card:10302110) は【必殺】を得る [rule:in-hand.enemy-super-evolve]。
+#[test]
+fn grieving_stander_gains_bane_when_an_enemy_super_evolves_by_effect() {
+    const GOLDEN_KNIGHT: u32 = 10423110;
+    let db = common::card_db();
+    let mut g = setup(&db, &[10302110], 2);
+    g.step(&db, Action::EndTurn).unwrap();
+    {
+        let opp = common::player_mut(&mut g, Seat::Second);
+        opp.hand = vec![common::make_hand_card(800, GOLDEN_KNIGHT)];
+        opp.max_pp = 6;
+        opp.pp = 6;
+    }
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    assert_eq!(
+        g.player(Seat::Second).board[0].evolution,
+        Evolution::SuperEvolved,
+        "effect super evolution"
+    );
+    assert!(
+        g.player(Seat::First).hand[0]
+            .state
+            .keywords
+            .contains(Keywords::BANE),
+        "the hand card sees the enemy's effect super evolution"
+    );
 }
 
 /// 《文面:10303110》

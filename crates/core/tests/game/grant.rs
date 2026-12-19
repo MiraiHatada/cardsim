@@ -256,7 +256,7 @@ mod splits_and_transforms {
     #[test]
     fn icaros_grants_rush_and_a_last_word_to_a_hand_card() {
         // (card:10272310)：手札にあるアーティファクトフォロワー1枚に【突進】と「破壊されたときデッキから1枚引く」能力を与える。
-        // 付与された【ラストワード】は場に出した後、破壊されたときに働く [rule:grant.hand-lastword]。
+        // 付与された【ラストワード】は場に出した後、破壊されたときに働く [rule:text.in-hand] [rule:grant.hand-lastword]。
         // 手札にある間【突進】を持ち、場に出ても持ったまま [rule:grant.hand-keyword]。
         let db = splits_and_transforms_db();
         // 手札の3枚目は、場に出ないスペル（カード8）にして、死の確認だけを起こす。
@@ -300,8 +300,8 @@ mod granted_text {
     use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDb, CardId, CardKind, Effect, Evolution, Keywords, Seat, TurnSide,
-        Watch,
+        Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Evolution, Game,
+        Keywords, Pick, Seat, Trigger, TurnSide, Watch,
     };
 
     /// 自分のターン終了時にトークンを1枚出す印刷された能力を持つフォロワー。
@@ -361,7 +361,8 @@ mod granted_text {
         );
     }
 
-    /// 超進化したフォロワーは、与えられた「持ち主のターンが終わるとき自身を破壊する」能力では破壊されない 《カードQ&A:10261120》。
+    /// 超進化したフォロワーは、与えられた「持ち主のターンが終わるとき自身を破壊する」能力では破壊されない
+    /// [rule:evolve.super-indestructible-own] [rule:evolve.super-rules-kept] 《カードQ&A:10261120》。
     #[test]
     fn granted_own_turn_end_does_not_destroy_a_super_evolved_follower() {
         let db = granted_text_db();
@@ -571,6 +572,256 @@ mod granted_text {
         assert!(
             g.player(Seat::First).board.is_empty(),
             "the second granted text destroyed the unit"
+        );
+    }
+
+    /// 付与された【ラストワード】は、カード自身の印刷された【ラストワード】の後に働く [rule:grant.lastword-after-own]。
+    #[test]
+    fn printed_last_word_works_before_the_granted_one() {
+        const PRINTED_LW: u32 = 891;
+        const GIVE_LW_HEAL: u32 = 892;
+        let mut db = granted_text_db();
+        db.insert(follower(
+            PRINTED_LW,
+            1,
+            vec![Ability::new(
+                cardsim_core::Trigger::last_words(),
+                Effect::Damage(Target::EnemyLeader, 5.into()),
+            )],
+        ));
+        db.insert(follower(
+            GIVE_LW_HEAL,
+            1,
+            vec![Ability::granted(
+                cardsim_core::Trigger::last_words(),
+                Effect::Heal(Target::EnemyLeader, 1.into()),
+            )],
+        ));
+        let mut g = setup(&db);
+        let mut u = make_unit(700, PRINTED_LW, CardKind::Follower, 1, 1, Keywords::NONE, 0);
+        u.granted.push((CardId::new(GIVE_LW_HEAL), 0));
+        player_mut(&mut g, Seat::First).board.push(u);
+        player_mut(&mut g, Seat::First)
+            .hand
+            .push(make_hand_card(410, WRATH));
+        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        assert_eq!(
+            g.player(Seat::Second).life,
+            16,
+            "printed 5 damage then the granted heal 1"
+        );
+    }
+
+    /// 付与された【ラストワード】が複数あるときは、与えた順に働く [rule:grant.lastword-order]。
+    #[test]
+    fn granted_last_words_work_in_the_order_they_were_given() {
+        const GIVE_LW_DAMAGE: u32 = 893;
+        const GIVE_LW_HEAL: u32 = 894;
+        let mut db = granted_text_db();
+        db.insert(follower(PLAIN, 1, Vec::new()));
+        db.insert(follower(
+            GIVE_LW_DAMAGE,
+            1,
+            vec![Ability::granted(
+                cardsim_core::Trigger::last_words(),
+                Effect::Damage(Target::EnemyLeader, 5.into()),
+            )],
+        ));
+        db.insert(follower(
+            GIVE_LW_HEAL,
+            1,
+            vec![Ability::granted(
+                cardsim_core::Trigger::last_words(),
+                Effect::Heal(Target::EnemyLeader, 1.into()),
+            )],
+        ));
+        for (order, expected) in [
+            ([GIVE_LW_DAMAGE, GIVE_LW_HEAL], 16),
+            ([GIVE_LW_HEAL, GIVE_LW_DAMAGE], 15),
+        ] {
+            let mut g = setup(&db);
+            let mut u = make_unit(700, PLAIN, CardKind::Follower, 1, 1, Keywords::NONE, 0);
+            for &card in &order {
+                u.granted.push((CardId::new(card), 0));
+            }
+            player_mut(&mut g, Seat::First).board.push(u);
+            player_mut(&mut g, Seat::First)
+                .hand
+                .push(make_hand_card(410, WRATH));
+            g.step(&db, Action::Play { hand: 0 }).expect("play");
+            assert_eq!(
+                g.player(Seat::Second).life,
+                expected,
+                "granted last words in the order {order:?}"
+            );
+        }
+    }
+
+    /// 手札で【ラストワード】を失っても、ほかの付与テキストは残り、場に出た後も働く [rule:grant.lose-lastword]。
+    #[test]
+    fn losing_last_words_in_the_hand_keeps_the_other_granted_text() {
+        const GRANT_BOTH: u32 = 896;
+        const LOSE_HAND_LAST_WORDS: u32 = 897;
+        let mut db = granted_text_db();
+        db.insert(follower(PLAIN, 1, Vec::new()));
+        db.insert(CardDef {
+            id: CardId::new(GRANT_BOTH),
+            name: "grant two texts".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![
+                Ability::new(
+                    Trigger::Spell,
+                    Effect::Seq(vec![
+                        Effect::GrantText(Target::Chosen(0), 1),
+                        Effect::GrantText(Target::Chosen(0), 2),
+                    ]),
+                )
+                .choose(ChoiceFilter::AllyHandFollower, 1),
+                Ability::granted(
+                    Trigger::last_words(),
+                    Effect::Damage(Target::EnemyLeader, 5.into()),
+                ),
+                Ability::granted(
+                    Watch::on(Event::TurnEnd(TurnSide::Own)),
+                    Effect::Destroy(Target::This),
+                ),
+            ],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(LOSE_HAND_LAST_WORDS),
+            name: "lose last words in hand".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::LoseLastWords(Target::Chosen(0)))
+                    .choose(ChoiceFilter::AllyHandFollower, 1),
+            ],
+            ..Default::default()
+        });
+        let mut g = setup(&db);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.pp = 10;
+            me.max_pp = 10;
+            me.hand = vec![
+                make_hand_card(900, GRANT_BOTH),
+                make_hand_card(901, LOSE_HAND_LAST_WORDS),
+                make_hand_card(902, PLAIN),
+            ];
+        }
+        let hand_of = |g: &Game, card: u32| {
+            g.player(Seat::First)
+                .hand
+                .iter()
+                .position(|h| h.card == CardId::new(card))
+                .expect("the card in hand")
+        };
+        g.step(&db, Action::Play { hand: 0 }).expect("grant both");
+        let target = hand_of(&g, PLAIN);
+        g.step(&db, Action::Choose(Pick::Hand(target)))
+            .expect("choose the follower");
+        assert_eq!(
+            g.player(Seat::First).hand[hand_of(&g, PLAIN)].granted(),
+            &[(CardId::new(GRANT_BOTH), 1), (CardId::new(GRANT_BOTH), 2)]
+        );
+        let hand = hand_of(&g, LOSE_HAND_LAST_WORDS);
+        g.step(&db, Action::Play { hand }).expect("lose last words");
+        let target = hand_of(&g, PLAIN);
+        g.step(&db, Action::Choose(Pick::Hand(target)))
+            .expect("choose the follower");
+        assert_eq!(
+            g.player(Seat::First).hand[hand_of(&g, PLAIN)].granted(),
+            &[(CardId::new(GRANT_BOTH), 2)],
+            "only the granted last words is lost"
+        );
+        let hand = hand_of(&g, PLAIN);
+        g.step(&db, Action::Play { hand })
+            .expect("play the follower");
+        assert_eq!(
+            g.player(Seat::First).board[0].granted,
+            vec![(CardId::new(GRANT_BOTH), 2)]
+        );
+        let enemy_life = g.player(Seat::Second).life;
+        end_turns(&mut g, &db, 1);
+        assert!(
+            g.player(Seat::First).board.is_empty(),
+            "the non-last-word text destroys the holder at its own turn end"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            enemy_life,
+            "the lost last word does not work"
+        );
+    }
+
+    /// 「能力すべてを失う」を受けた後に、新たに付与された能力やステータス強化は正常に働く [rule:silence.later-grants]。
+    #[test]
+    fn a_later_buff_keyword_and_last_word_work_after_the_loss() {
+        const SILENCE_BUFF_GRANT: u32 = 895;
+        let mut db = granted_text_db();
+        db.insert(CardDef {
+            id: CardId::new(SILENCE_BUFF_GRANT),
+            name: "silence then buff grant and last word".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![
+                Ability::new(
+                    Trigger::Spell,
+                    Effect::Seq(vec![
+                        Effect::LoseAbilities(Target::Chosen(0)),
+                        Effect::Buff(Target::Chosen(0), 2, 1),
+                        Effect::Grant(Target::Chosen(0), Keywords::RUSH.into()),
+                        Effect::GrantText(Target::Chosen(0), 1),
+                    ]),
+                )
+                .choose(ChoiceFilter::AllyFollower, 1),
+                Ability::granted(
+                    Trigger::last_words(),
+                    Effect::Damage(Target::EnemyLeader, 4.into()),
+                ),
+            ],
+            ..Default::default()
+        });
+        let mut g = setup(&db);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.pp = 10;
+            me.max_pp = 10;
+            me.board.push(make_unit(
+                600,
+                EVOLVED_LAST_WORDS,
+                CardKind::Follower,
+                2,
+                2,
+                Keywords::WARD,
+                0,
+            ));
+            me.hand = vec![
+                make_hand_card(900, SILENCE_BUFF_GRANT),
+                make_hand_card(901, WRATH),
+            ];
+        }
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("silence then grant");
+        g.step(&db, Action::Choose(Pick::Ally(0)))
+            .expect("choose the follower");
+        {
+            let u = &g.player(Seat::First).board[0];
+            assert!(u.lost_all_abilities(&db));
+            assert_eq!((u.atk, u.life), (4, 3), "the later +2/+1 works");
+            assert!(
+                u.keywords.contains(Keywords::RUSH) && !u.keywords.contains(Keywords::WARD),
+                "the keyword granted after the loss works and the old one stays lost"
+            );
+        }
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("destroy the follower");
+        assert_eq!(
+            g.player(Seat::Second).life,
+            16,
+            "the last word granted after the loss deals 4"
         );
     }
 }

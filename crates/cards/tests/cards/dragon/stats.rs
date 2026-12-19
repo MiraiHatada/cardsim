@@ -57,6 +57,7 @@ fn nightfall_dragon_fanfare_and_super_evolve() {
     assert_eq!(p1.board[0].life, 12); // 9 + 3
 }
 
+/// 両方の場の、現在の体力が最大のフォロワーすべてに5ダメージ [rule:damage.highest-life-followers]。
 #[test]
 fn thunder_rage_hits_all_tied_max_life_followers_across_both_boards() {
     let db = card_db();
@@ -93,6 +94,7 @@ fn thunder_rage_hits_all_tied_max_life_followers_across_both_boards() {
     assert_eq!(game.player(Seat::Second).life, 20);
 }
 
+/// 体力最大のリーダーすべてに3ダメージ（同点なら両方） [rule:damage.highest-life-leaders]。
 #[test]
 fn thunder_rage_overflow_damages_max_life_leaders() {
     let db = card_db();

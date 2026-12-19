@@ -402,6 +402,9 @@ pub(crate) const DISCARD_ALL_CLUES: u32 = 332;
 /// スペル。手札に証拠アミュレットがあれば、その中から1枚を乱数で捨て、相手リーダーに1ダメージ。
 pub(crate) const DISCARD_ONE_CLUE: u32 = 333;
 
+/// スペル。手札からランダムに1枚捨てた場合に、相手リーダーへ1ダメージ。
+pub(crate) const DISCARD_RANDOM_ANY: u32 = 336;
+
 fn clue_filter() -> CardFilter {
     CardFilter {
         kind: Some(CardKind::Amulet),
@@ -445,6 +448,13 @@ pub(crate) fn discard_db() -> CardDb {
         DISCARD_ONE_CLUE,
         Effect::DiscardRandomHandMatching {
             filter: clue_filter(),
+            then: Box::new(Effect::Damage(Target::EnemyLeader, 1.into())),
+        },
+    ));
+    db.insert(spell(
+        DISCARD_RANDOM_ANY,
+        Effect::DiscardRandomHandMatching {
+            filter: CardFilter::ANY,
             then: Box::new(Effect::Damage(Target::EnemyLeader, 1.into())),
         },
     ));

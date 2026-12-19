@@ -6,6 +6,8 @@ use crate::common::QUICKBLADER;
 use crate::common::test_id;
 use cardsim_core::{Action, CardId, Evolution, Keywords, Seat};
 
+/// 自分のフォロワーの【ファンファーレ】と【エンハンス】を止めるクレストは、フォロワーをプレイするときに判定する [rule:play.fanfare-enhance-suppressed]。
+/// 通常のコストを払い、デメリットのファンファーレも働かない。
 #[test]
 fn milteo_luzon_crest_suppresses_fanfare_and_enhance() {
     let db = common::card_db();
@@ -39,7 +41,7 @@ fn milteo_luzon_crest_suppresses_fanfare_and_enhance() {
 }
 
 /// (card:10554112) を持ち、残り4PPで(card:10152110) をプレイする。
-/// 【エンハンス_4】は働かず2PPを払う《カードQ&A:10554110》。
+/// 【エンハンス_4】は働かず2PPを払う《カードQ&A:10554110》 [rule:play.fanfare-enhance-suppressed]。
 #[test]
 fn milteo_luzon_crest_suppresses_mino_enhance_and_its_cost() {
     let db = common::card_db();
@@ -102,6 +104,7 @@ fn milteo_luzon_crest_handles_the_played_follower_leaving_the_board() {
 
 /// 《文面:10553312》
 /// 引いたカードも枚数に数える [rule:resolve.afterwards]。
+/// 同じコストのカードを数えるときは、手札でのコスト変更も反映する [rule:cond.hand-same-cost]。
 #[test]
 fn harsh_okubahana_crest_counts_the_drawn_card() {
     let db = common::card_db();
@@ -124,6 +127,60 @@ fn harsh_okubahana_crest_counts_the_drawn_card() {
             "{in_hand} in hand"
         );
     }
+}
+
+/// 同じコストのカードが4枚あるかは、手札でのコスト変更を反映して判定する [rule:cond.hand-same-cost]。
+#[test]
+fn harsh_okubahana_crest_uses_current_hand_costs() {
+    let db = common::card_db();
+    // 元のコスト2のカード2枚を1に下げ、元のコスト1のカード2枚と揃える。
+    // コスト1のカードを引くと、元のコストが1のカードは3枚、現在のコストが1のカードは5枚になる。
+    let mut g = setup(&db, &[QUICKBLADER, QUICKBLADER, 10001110, 10001110], 1);
+    for h in &mut common::player_mut(&mut g, Seat::First).hand[2..] {
+        h.state.cost_mod = -1;
+    }
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+    common::player_mut(&mut g, Seat::First)
+        .leader_area
+        .crests
+        .push(cardsim_core::Crest {
+            id: test_id(800),
+            card: CardId::new(HARSH_OKUBAHANA_CREST),
+            countdown: Some(2),
+            once_used: false,
+            options_used: 0,
+        });
+    g.step(&db, Action::EndTurn).unwrap();
+    let board = &g.player(Seat::First).board;
+    assert!(
+        board.iter().any(|u| u.card == CardId::new(SKELETON)),
+        "four cost-1 cards after the draw, counting the reduced cost-2 cards"
+    );
+}
+
+/// 手札が4枚以上あっても、同じコストが4枚そろっていなければ条件を満たさない [rule:cond.hand-same-cost]。
+#[test]
+fn harsh_okubahana_crest_needs_four_cards_of_the_same_cost() {
+    let db = common::card_db();
+    // コスト1が2枚とコスト2が2枚の手札に、コスト1を1枚引く。5枚あるが同じコストは3枚まで。
+    let mut g = setup(&db, &[QUICKBLADER, QUICKBLADER, 10001110, 10001110], 1);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+    common::player_mut(&mut g, Seat::First)
+        .leader_area
+        .crests
+        .push(cardsim_core::Crest {
+            id: test_id(800),
+            card: CardId::new(HARSH_OKUBAHANA_CREST),
+            countdown: Some(2),
+            once_used: false,
+            options_used: 0,
+        });
+    g.step(&db, Action::EndTurn).unwrap();
+    let board = &g.player(Seat::First).board;
+    assert!(
+        !board.iter().any(|u| u.card == CardId::new(SKELETON)),
+        "five cards in hand but only three share a cost"
+    );
 }
 
 /// 《文面:10153140》

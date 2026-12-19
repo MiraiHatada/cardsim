@@ -7,6 +7,7 @@ mod common;
 
 use cardsim_kamo::{parse_deck, parse_guess, parse_record, write_deck, write_guess, write_record};
 
+// 書き手の出力を読んで書き直すと一字一句同じになる [kamo:canonical]。
 #[test]
 fn the_reproducible_record_writes_the_same_text() {
     let record = parse_record(common::REPRODUCIBLE).expect("the example is readable");

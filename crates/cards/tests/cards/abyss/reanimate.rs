@@ -66,7 +66,7 @@ fn tamer_skeleton_grants_storm_to_the_reanimated_follower() {
     let mut g = setup(&db, &[CRIMSON_SOUL_USER], 4);
     common::player_mut(&mut g, Seat::First).board = vec![unit(600, TAMER_SKELETON, 3, 4)];
     // (card:10451110) は死者タイプを持たない。
-    // リアニメイトで出たフォロワーは死者タイプを得る [rule:reanimate.definition]。
+    // リアニメイトで出たフォロワーは死者タイプを得る [rule:reanimate.pick]。
     assert!(
         !db.get(CardId::new(ALMEIDA))
             .tribes
@@ -108,7 +108,7 @@ fn fediel_reanimates_two_and_evolves_both() {
 }
 
 /// 《文面:10151140》
-/// リアニメイトはこのバトルで破壊された元のコスト4以下のフォロワーから選ぶ [rule:reanimate.definition]。
+/// リアニメイトはこのバトルで破壊された元のコスト4以下のフォロワーから選ぶ [rule:reanimate.pick]。
 /// コスト7の(card:10154120) は出ない。
 #[test]
 fn juggling_ghost_reanimates_up_to_cost_four() {
@@ -126,7 +126,7 @@ fn juggling_ghost_reanimates_up_to_cost_four() {
     );
 }
 
-/// リアニメイトで出た(card:10153130) 自身が【死者】として【必殺】を持つ《カードQ&A:10153130》。
+/// リアニメイトで出た(card:10153130) 自身が【死者】として【必殺】を持つ《カードQ&A:10153130》 [rule:play.tribe-enters]。
 #[test]
 fn mukan_reanimated_by_juggling_ghost_gives_itself_bane() {
     let db = common::card_db();

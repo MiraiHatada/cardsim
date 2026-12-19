@@ -65,6 +65,7 @@ fn baby_carbuncle_returns_a_card_and_recovers_pp() {
 }
 
 // PP最大値9でエクストラPPを有効にし、3コストのカードをプレイする。残り7PPで超進化すると3PP回復する《カードQ&A:10112130》。
+// 回復は通常のPPの最大値で止まり、エクストラPPの枠は回復しない [rule:zones.pp-recover-cap]。
 #[test]
 fn baby_carbuncle_recovers_three_pp_with_extra_pp_armed() {
     let db = card_db();
@@ -89,6 +90,31 @@ fn baby_carbuncle_recovers_three_pp_with_extra_pp_armed() {
     let me = g.player(Seat::First);
     assert_eq!(me.pp, 9, "recovered 3 up to the max PP");
     assert_eq!(me.available_pp(), 10, "visible PP recovers by 3");
+
+    // 最大9・残り7から3回復する盤面でも、通常のPPは最大値で止まり、エクストラPPの枠は回復しない。
+    let mut g = setup_hand(&db, &[BABY_CARBUNCLE], 9);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.max_pp = 9;
+        me.pp = 9;
+        me.extra_pp = true;
+        me.extra_pp_armed = true;
+        me.board = vec![unit(600, QUICKBLADER, 1, 1)];
+    }
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    assert_eq!(g.player(Seat::First).pp, 7, "9 - the cost 2");
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(
+        me.pp, 9,
+        "the recovery stops at the max PP, not at max plus the extra PP slot"
+    );
+    assert_eq!(
+        me.available_pp(),
+        10,
+        "the extra PP slot is not recovered into"
+    );
 }
 
 // 《文面:10012120》

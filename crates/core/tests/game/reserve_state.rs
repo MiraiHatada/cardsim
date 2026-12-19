@@ -24,6 +24,8 @@ fn card(id: u32, card: u32) -> ReserveCard {
 
 /// 印刷の【ラストワード】1つと、ほかのトリガー1つを持つフォロワー。
 const LAST_WORDS: u32 = 100;
+/// 【ラストワード】と【ファンファーレ】の付与用の雛形を持つカード。
+const GRANT_SOURCE: u32 = 101;
 
 fn last_words_db() -> CardDb {
     let mut db = CardDb::new();
@@ -37,6 +39,19 @@ fn last_words_db() -> CardDb {
         abilities: vec![
             Ability::new(Trigger::last_words(), Effect::Seq(Vec::new())),
             Ability::new(Trigger::Fanfare, Effect::Seq(Vec::new())),
+        ],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(GRANT_SOURCE),
+        name: "reserve state test 101".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            Ability::granted(Trigger::last_words(), Effect::Seq(Vec::new())),
+            Ability::granted(Trigger::Fanfare, Effect::Seq(Vec::new())),
         ],
         ..Default::default()
     });
@@ -234,21 +249,27 @@ fn only_followers_take_a_stat_change() {
 fn losing_the_last_words_drops_the_printed_and_the_granted_ones() {
     let db = last_words_db();
     let mut c = card(1, LAST_WORDS);
-    c.apply_mutation(
-        &db,
-        ReserveZone::Hand,
-        &ReserveMutation::GrantText {
-            card: CardId::new(LAST_WORDS),
-            ability: 0,
-        },
-    );
-    assert_eq!(c.granted().len(), 1);
+    for ability in [0, 1] {
+        c.apply_mutation(
+            &db,
+            ReserveZone::Hand,
+            &ReserveMutation::GrantText {
+                card: CardId::new(GRANT_SOURCE),
+                ability,
+            },
+        );
+    }
+    assert_eq!(c.granted().len(), 2);
     assert_eq!(
         c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::LoseLastWords),
         MutationResult::Applied
     );
     assert!(c.lost_last_words());
-    assert!(c.granted().is_empty(), "the granted text is dropped too");
+    assert_eq!(
+        c.granted(),
+        &[(CardId::new(GRANT_SOURCE), 1)],
+        "only the granted last words is dropped"
+    );
     // 落とすのは【ラストワード】のビットだけ。
     assert!(!c.state.held.holds(0), "the printed last words is lost");
     assert!(c.state.held.holds(1), "the other ability stays");

@@ -206,7 +206,7 @@ fn segment_field(
 
 #[test]
 fn test_vocab_and_spec_consistency() {
-    assert_eq!(ENCODING_VERSION, 51);
+    assert_eq!(ENCODING_VERSION, 52);
     assert_eq!(CARD_FEATS, 248);
 
     let db = test_db();
@@ -927,9 +927,9 @@ mod unit_changes {
             .to_vec()
     }
 
-    /// 手札で与えられたテキストは、真の盤面で持っていても相手の数値化に出ない。持ち主には出る。
+    /// 手札で付与された【ラストワード】は、カードが場に出ると両プレイヤーの観測に出る [rule:copy.steal-reveals]。
     #[test]
-    fn a_text_given_in_the_hand_stays_hidden_on_the_board() {
+    fn a_last_word_given_in_the_hand_is_visible_on_the_board() {
         let db = db();
         let hand = [HAND_GRANT_SPELL, FAT, HEAVY];
         let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
@@ -941,7 +941,42 @@ mod unit_changes {
         assert!(my_field(&db, &game, Seat::Second, "granted_texts") > 0.0);
         end_turn(&mut game, &db);
 
-        assert_eq!(opp_field(&db, &game, Seat::First, "granted_texts"), 0.0);
+        assert!(opp_field(&db, &game, Seat::First, "granted_texts") > 0.0);
+        assert_eq!(
+            opp_field(&db, &game, Seat::First, "granted_event_destroyed"),
+            1.0
+        );
+        assert_eq!(
+            opp_field(&db, &game, Seat::First, "granted_event_turn_end"),
+            0.0
+        );
+        assert!(assert_candidate_observations_equal(&db, &game, Seat::First) > 0);
+    }
+
+    /// 手札で付与された【ラストワード】以外のテキストも、カードが場に出ると両プレイヤーの観測に出る [rule:copy.steal-reveals]。
+    #[test]
+    fn a_text_given_in_the_hand_that_is_not_last_words_is_visible_on_the_board() {
+        let db = db();
+        let hand = [HAND_OTHER_GRANT_SPELL, FAT, HEAVY];
+        let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+        end_turn(&mut game, &db);
+        second_plays(&mut game, &db, HAND_OTHER_GRANT_SPELL);
+        second_picks(&mut game, &db, FAT);
+        second_plays(&mut game, &db, FAT);
+        assert_eq!(game.player(Seat::Second).board[0].granted.len(), 1);
+        assert_eq!(game.player(Seat::Second).board[0].hand_granted, 1);
+        assert!(my_field(&db, &game, Seat::Second, "granted_texts") > 0.0);
+        end_turn(&mut game, &db);
+
+        assert!(opp_field(&db, &game, Seat::First, "granted_texts") > 0.0);
+        assert_eq!(
+            opp_field(&db, &game, Seat::First, "granted_event_turn_end"),
+            1.0
+        );
+        assert_eq!(
+            opp_field(&db, &game, Seat::First, "granted_event_destroyed"),
+            0.0
+        );
         assert!(assert_candidate_observations_equal(&db, &game, Seat::First) > 0);
     }
 
@@ -963,7 +998,7 @@ mod unit_changes {
         assert!(assert_candidate_observations_equal(&db, &game, Seat::First) > 0);
     }
 
-    /// 自身のコピーは手札で与えられたテキストも受け継ぐ。候補のコピーは、候補が元に選んだ手札の分と同じ。
+    /// 自身のコピーは手札で付与されたテキストも引き継ぐ。候補でもコピー元とコピーの付与テキストは一致する。
     #[test]
     fn a_candidate_copy_keeps_the_hand_state_chosen_for_its_source() {
         let db = db();
@@ -1079,7 +1114,8 @@ mod unit_changes {
         assert_eq!(made.player(Seat::First).board[0].fused_kinds, 2);
     }
 
-    /// 手札のカードのコピーは、元の個体が見えないので手札の分を持たない候補になり、近似として数える。
+    /// 手札のカードのコピーは、コピー元の個体が見えないので非公開の状態を近似する。
+    /// 公開された付与テキストは候補のコピーにもそのまま写す。
     #[test]
     fn a_copy_of_a_hand_card_is_an_approximation() {
         let db = db();
@@ -1093,9 +1129,10 @@ mod unit_changes {
         let unit = &game.player(Seat::Second).board[0];
         assert_eq!(unit.copy_source, cardsim_core::InstanceId::HAND_COPY);
         assert_eq!((unit.granted.len(), unit.hand_granted), (1, 1));
+        let truth = unit.granted.clone();
         end_turn(&mut game, &db);
 
-        assert_eq!(opp_field(&db, &game, Seat::First, "granted_texts"), 0.0);
+        assert!(opp_field(&db, &game, Seat::First, "granted_texts") > 0.0);
         assert!(assert_candidate_observations_equal(&db, &game, Seat::First) > 0);
         let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
         let prior = KnownList::new(open_decklist(&game, Seat::First).expect("a sealed game"));
@@ -1106,10 +1143,10 @@ mod unit_changes {
                 .iter()
                 .any(|a| a.kind == cardsim_belief::ApproxKind::HandCopyState)
         );
-        assert!(
-            candidate.game.player(Seat::Second).board[0]
-                .granted
-                .is_empty()
+        assert_eq!(
+            candidate.game.player(Seat::Second).board[0].granted,
+            truth,
+            "the public granted text stays on the copy"
         );
     }
 
@@ -1197,7 +1234,7 @@ mod unit_changes {
         assert_eq!((unit.granted.len(), unit.hand_granted), (2, 1));
         assert_eq!(unit.board_granted().len(), 1);
         end_turn(&mut game, &db);
-        assert!((opp_field(&db, &game, Seat::First, "granted_texts") - 1.0 / 3.0).abs() < 1e-6);
+        assert!((opp_field(&db, &game, Seat::First, "granted_texts") - 2.0 / 3.0).abs() < 1e-6);
         assert!(assert_candidate_observations_equal(&db, &game, Seat::First) > 0);
 
         play(&mut game, &db, Seat::First, BOARD_LOSE_WORDS_SPELL);
@@ -1439,7 +1476,7 @@ fn test_board_negative_atk_clamped_and_choosing_features() {
     assert_eq!(floats[global_seg.offset + choosing_hand_idx], 1.0);
     assert!((floats[global_seg.offset + choosing_rem_idx] - 1.0 / 3.0).abs() < 1e-6);
 
-    // 盤面の枠0の負の攻撃力は0.0に切り詰める。
+    // 盤面の枠0の負の攻撃力は0.0に切り詰める [rule:stats.negative-attack]。
     let my_board_seg = spec.segments.iter().find(|s| s.name == "my_board").unwrap();
     let atk_idx = my_board_seg.fields.iter().position(|f| f == "atk").unwrap();
     assert_eq!(floats[my_board_seg.offset + atk_idx], 0.0);

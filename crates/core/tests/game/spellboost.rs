@@ -3,7 +3,7 @@
 mod ordering {
     use crate::cards::ordering::*;
     use cardsim_core::effect::Target;
-    use cardsim_core::{CardId, Effect, Keywords, Seat};
+    use cardsim_core::{Ability, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger};
 
     // ----- スペルブースト -------------------------------------------------------
 
@@ -29,6 +29,152 @@ mod ordering {
         );
     }
 
+    // プレイによるブーストの【スペルブースト時】は、同じプレイの「スペルをプレイしたとき」より先に働く [rule:spellboost.before-spell-played]。
+    #[test]
+    fn a_spellboost_trigger_works_before_a_spell_played_watcher() {
+        const BOOST_HEAL: u32 = 130;
+        let mut db = order_db(Effect::Seq(vec![]));
+        db.insert(CardDef {
+            id: CardId::new(BOOST_HEAL),
+            name: "spellboost heal".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Trigger::spellboosted(),
+                Effect::Heal(Target::EnemyLeader, 1.into()),
+            )],
+            ..Default::default()
+        });
+        let mut g = setup(&db);
+        player_mut(&mut g, Seat::First)
+            .hand
+            .push(make_hand_card(700, BOOST_HEAL));
+        player_mut(&mut g, Seat::First).board = vec![unit(600, WATCHER)];
+        cast(&mut g, &db);
+        assert_eq!(
+            g.player(Seat::Second).life,
+            18,
+            "the spellboost heal at full life does nothing, then the watcher deals 2"
+        );
+    }
+
+    // 手札とデッキにまたがる【スペルブースト時】は、プレイした時点の手札の左から順に解決する [rule:spellboost.hand-and-deck-order]。
+    #[test]
+    fn spellboost_triggers_in_hand_and_deck_keep_the_hand_order() {
+        const LEFT_PING: u32 = 131;
+        const RIGHT_HEAL: u32 = 132;
+        let mut db = order_db(Effect::HandAllToDeck);
+        let follower = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("spellboost order {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(Trigger::spellboosted(), effect)],
+            ..Default::default()
+        };
+        db.insert(follower(
+            LEFT_PING,
+            Effect::Damage(Target::EnemyLeader, 5.into()),
+        ));
+        db.insert(follower(
+            RIGHT_HEAL,
+            Effect::Heal(Target::EnemyLeader, 1.into()),
+        ));
+        let mut g = setup(&db);
+        player_mut(&mut g, Seat::First).hand = vec![
+            make_hand_card(900, SPELL),
+            make_hand_card(901, LEFT_PING),
+            make_hand_card(902, RIGHT_HEAL),
+        ];
+        cast(&mut g, &db);
+        let deck: Vec<u32> = g
+            .player(Seat::First)
+            .deck
+            .iter()
+            .map(|card| card.card.raw())
+            .collect();
+        assert!(
+            deck.contains(&LEFT_PING) && deck.contains(&RIGHT_HEAL),
+            "the spell moved both hand cards into the deck"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            16,
+            "left damage 5 then right heal 1: 20 - 5 + 1"
+        );
+    }
+
+    // デッキに戻したカードが手札に残ったカードより左にあれば、戻したカードが先に解決する [rule:spellboost.hand-and-deck-order]。
+    #[test]
+    fn a_returned_card_left_of_a_kept_card_works_first() {
+        const LEFT_PING: u32 = 133;
+        const RIGHT_HEAL: u32 = 134;
+        const CHOOSE_TO_DECK: u32 = 135;
+        let mut db = order_db(Effect::Seq(Vec::new()));
+        let follower = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("spellboost order {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(Trigger::spellboosted(), effect)],
+            ..Default::default()
+        };
+        db.insert(follower(
+            LEFT_PING,
+            Effect::Damage(Target::EnemyLeader, 5.into()),
+        ));
+        db.insert(follower(
+            RIGHT_HEAL,
+            Effect::Heal(Target::EnemyLeader, 1.into()),
+        ));
+        db.insert(CardDef {
+            id: CardId::new(CHOOSE_TO_DECK),
+            name: "return one hand card to the deck".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![
+                Ability::new(Trigger::Spell, Effect::HandToDeck(0))
+                    .choose(cardsim_core::ChoiceFilter::AllyHandCard, 1),
+            ],
+            ..Default::default()
+        });
+        let mut g = setup(&db);
+        player_mut(&mut g, Seat::First).hand = vec![
+            make_hand_card(900, CHOOSE_TO_DECK),
+            make_hand_card(901, LEFT_PING),
+            make_hand_card(902, RIGHT_HEAL),
+        ];
+        g.step(&db, cardsim_core::Action::Play { hand: 0 })
+            .expect("spell plays");
+        g.step(
+            &db,
+            cardsim_core::Action::Choose(cardsim_core::Pick::Hand(0)),
+        )
+        .expect("choose the left card");
+        let me = g.player(Seat::First);
+        assert!(
+            me.deck
+                .iter()
+                .any(|card| card.card == CardId::new(LEFT_PING)),
+            "the left card went to the deck"
+        );
+        assert_eq!(me.hand.len(), 1);
+        assert_eq!(
+            me.hand[0].card,
+            CardId::new(RIGHT_HEAL),
+            "the right card stays"
+        );
+        assert_eq!(
+            g.player(Seat::Second).life,
+            16,
+            "left damage 5 from the deck, then right heal 1 from the hand: 20 - 5 + 1"
+        );
+    }
+
     /// 処理待ちの【スペルブースト時】は、解決する時点の回数を読む [rule:spellboost.x-at-resolve]。
     /// スペルのプレイで1回、能力で1回ずつ2回ブーストすると、3つの項目はどれも3回後の回数を読み、3回働く。積んだ時点の回数なら、3つ目だけが働く。
     #[test]
@@ -46,6 +192,134 @@ mod ordering {
             g.player(Seat::Second).life,
             11,
             "the three queued triggers all read three boosts and deal 3 each"
+        );
+    }
+
+    /// n回のスペルブーストでは手札の左から順に1回ずつブーストする処理をn周する [rule:spellboost.n-times-order]。
+    /// 各周で左のカードがフォロワーを出し、その後に右のカードが味方全体を強化する。
+    #[test]
+    fn n_spellboosts_work_in_rounds_from_left_to_right() {
+        const BOOSTER: u32 = 140;
+        const SUMMONER: u32 = 141;
+        const BUFFER: u32 = 142;
+        const TOKEN: u32 = 143;
+        let mut db = order_db(Effect::Seq(vec![]));
+        let follower = |id: u32, abilities: Vec<Ability>| CardDef {
+            id: CardId::new(id),
+            name: format!("spellboost round test {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities,
+            ..Default::default()
+        };
+        db.insert(follower(
+            BOOSTER,
+            vec![Ability::new(
+                Trigger::Fanfare,
+                Effect::Spellboost(Target::AllyHandCards, 2.into()),
+            )],
+        ));
+        db.insert(follower(
+            SUMMONER,
+            vec![Ability::new(
+                Trigger::spellboosted(),
+                Effect::Summon(CardId::new(TOKEN), 1.into()),
+            )],
+        ));
+        db.insert(follower(
+            BUFFER,
+            vec![Ability::new(
+                Trigger::spellboosted(),
+                Effect::Buff(Target::AllyFollowers, 1, 1),
+            )],
+        ));
+        db.insert(follower(TOKEN, Vec::new()));
+        let mut g = setup(&db);
+        let me = player_mut(&mut g, Seat::First);
+        me.board.clear();
+        me.hand = vec![
+            make_hand_card(900, BOOSTER),
+            make_hand_card(901, SUMMONER),
+            make_hand_card(902, BUFFER),
+        ];
+        me.max_pp = 10;
+        me.pp = 10;
+        cast(&mut g, &db);
+        let board = &g.player(Seat::First).board;
+        let tokens: Vec<_> = board
+            .iter()
+            .filter(|u| u.card == CardId::new(TOKEN))
+            .collect();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(
+            (tokens[0].atk, tokens[0].life),
+            (3, 3),
+            "the first token (1/1) was summoned before both buffs"
+        );
+        assert_eq!(
+            (tokens[1].atk, tokens[1].life),
+            (2, 2),
+            "the second token (1/1) was summoned only before its own round's buff"
+        );
+    }
+
+    /// デッキから直接場に出たカードは、手札で受けていたスペルブーストの回数を失う [rule:spellboost.deck-to-board-lost]。
+    #[test]
+    fn a_card_summoned_from_the_deck_does_not_read_its_spellboost_count() {
+        const SUMMON_FROM_DECK: u32 = 150;
+        const BOOSTED_ENTERED: u32 = 151;
+        let mut db = order_db(Effect::Seq(vec![]));
+        db.insert(CardDef {
+            id: CardId::new(SUMMON_FROM_DECK),
+            name: "summon a follower from the deck".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::SummonFromDeck {
+                    filter: cardsim_core::CardFilter::ANY,
+                    count: 1,
+                    distinct: false,
+                },
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(BOOSTED_ENTERED),
+            name: "entered: damaged if it kept spellboosts".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                cardsim_core::Watch::on(cardsim_core::effect::Event::Entered),
+                Effect::If(
+                    cardsim_core::Cond::SpellboostsAtLeast(1),
+                    Box::new(Effect::Damage(
+                        cardsim_core::effect::Target::EnemyLeader,
+                        2.into(),
+                    )),
+                ),
+            )],
+            ..Default::default()
+        });
+        let mut g = setup(&db);
+        let me = player_mut(&mut g, Seat::First);
+        me.hand = vec![make_hand_card(900, SUMMON_FROM_DECK)];
+        me.deck.clear();
+        let mut in_deck = deck_card(&mut g, BOOSTED_ENTERED);
+        in_deck.state.spellboosts = 2;
+        player_mut(&mut g, Seat::First).deck = vec![in_deck].into();
+        cast(&mut g, &db);
+        let me = g.player(Seat::First);
+        assert_eq!(me.board.len(), 1);
+        assert_eq!(me.board[0].card, CardId::new(BOOSTED_ENTERED));
+        assert_eq!(
+            g.player(Seat::Second).life,
+            20,
+            "the field card does not carry the spellboost count"
         );
     }
 }
