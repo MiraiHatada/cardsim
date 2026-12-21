@@ -10,8 +10,9 @@ fn revive_tuning_discard_and_add_destroyed() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    common::player_mut(&mut game, Seat::First).destroyed_followers =
-        vec![CardId::new(CLUMSY_PUPPET), CardId::new(INFERIOR_TOY)];
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(CLUMSY_PUPPET), CardId::new(INFERIOR_TOY)];
     give_hand(&mut game, REVIVE_TUNING);
     give_hand(&mut game, SHO); // 捨てるカード
 
@@ -29,8 +30,9 @@ fn zirk_adds_a_destroyed_artifact() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    common::player_mut(&mut game, Seat::First).destroyed_followers =
-        vec![CardId::new(ANALYZE_ARTIFACT)];
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(ANALYZE_ARTIFACT)];
     give_hand(&mut game, ZIRK);
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();

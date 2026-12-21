@@ -66,7 +66,10 @@ pub enum KnowledgeEvent {
         group: GroupRef,
         seat: Seat,
         zone: ReserveZone,
-        at: usize,
+        /// カードが入った位置の添え字。領域内の並びを復元するために使う。
+        /// 実機では相手の手札に加わったカードは左端に見えるが、プレイされたカードの元の位置は分からない [fact:hand.position]。
+        /// 相手の初期デッキの格納位置は `None`。
+        at: Option<usize>,
         source: KnowledgeSource,
         /// 入った個体。枚数は手札とデッキの増減として見える。
         cards: Reveal<Vec<InstanceId>>,
@@ -154,28 +157,41 @@ pub enum KnowledgeEvent {
         group: cardsim_core::GroupRef,
         n: u8,
         options: Vec<cardsim_core::Effect>,
+        /// 選択肢が働いたときの手番の席。公開の情報。
+        active: Option<Seat>,
     },
 }
 
-/// `HandOrigin` から、手札の個体で判定した値を落とす。
-fn public_origin(origin: &HandOrigin, knows: bool) -> HandOrigin {
-    match origin {
-        HandOrigin::OwnTurnEnd { .. } if !knows => HandOrigin::OwnTurnEnd {
-            settled: Vec::new(),
-        },
-        other => other.clone(),
-    }
-}
+/// 相手の非公開のまとまりに観測者が振る最初の番号。候補の復元で振る番号との衝突を避ける。
+const HIDDEN_GROUP_BASE: u32 = 1 << 31;
 
-/// 相手の隠れた変身の個体のIDを、公開された順の番号に置き換える。IDの数は相手がした変身の回数を表す。
+/// 相手の個体IDは観測者に初めて見えた順の名前に置き換える。
+/// 見えない個体に名前を振らず、秘密の変身の回数や初期デッキで振られたIDを漏らさない。
+/// 観測者自身の個体IDは変えない。
 #[derive(Default)]
 struct HiddenIds {
     published: UnordMap<InstanceId, InstanceId>,
+    owner: UnordMap<InstanceId, Seat>,
+    groups: UnordMap<GroupRef, GroupRef>,
 }
 
 impl HiddenIds {
+    fn record(&mut self, id: InstanceId, seat: Seat) {
+        self.owner.entry(id).or_insert(seat);
+    }
+
+    fn record_all(&mut self, ids: &[InstanceId], seat: Seat) {
+        for &id in ids {
+            self.record(id, seat);
+        }
+    }
+
+    fn owner_of(&self, id: InstanceId) -> Option<Seat> {
+        self.owner.get(&id).copied().or_else(|| id.hidden_owner())
+    }
+
     fn of(&mut self, id: InstanceId, seat: Seat) -> InstanceId {
-        if id.hidden_owner() != Some(seat.other()) {
+        if self.owner_of(id) != Some(seat.other()) {
             return id;
         }
         let next = InstanceId(InstanceId::hidden_base(seat.other()) + self.published.len() as u32);
@@ -190,23 +206,174 @@ impl HiddenIds {
             Reveal::Hidden => Reveal::Hidden,
         }
     }
+
+    fn reveal_pairs(
+        &mut self,
+        ids: &Latent<Vec<(InstanceId, InstanceId)>>,
+        seat: Seat,
+    ) -> Reveal<Vec<(InstanceId, InstanceId)>> {
+        match reveal(ids, seat) {
+            Reveal::Known(pairs) => Reveal::Known(
+                pairs
+                    .into_iter()
+                    .map(|(old, new)| (self.of(old, seat), self.of(new, seat)))
+                    .collect(),
+            ),
+            Reveal::Hidden => Reveal::Hidden,
+        }
+    }
+
+    fn reveal_snapshot(
+        &mut self,
+        snapshot: &Latent<Vec<(InstanceId, CardId)>>,
+        seat: Seat,
+    ) -> Reveal<Vec<(InstanceId, CardId)>> {
+        match reveal(snapshot, seat) {
+            Reveal::Known(list) => Reveal::Known(
+                list.into_iter()
+                    .map(|(id, card)| (self.of(id, seat), card))
+                    .collect(),
+            ),
+            Reveal::Hidden => Reveal::Hidden,
+        }
+    }
+
+    /// 相手の非公開のまとまりに、観測者に初めて見えた順で番号を振り直す。
+    /// 観測者に見えないまとまりを数えないので、秘密の出来事の回数は漏れない。
+    fn group(&mut self, group: GroupRef, seat: Seat) -> GroupRef {
+        if group.owner != Some(seat.other()) {
+            return group;
+        }
+        if let Some(&mapped) = self.groups.get(&group) {
+            return mapped;
+        }
+        let mapped = GroupRef::private(seat.other(), HIDDEN_GROUP_BASE + self.groups.len() as u32);
+        self.groups.insert(group, mapped);
+        mapped
+    }
+
+    fn selector(&mut self, selector: &Selector, observer: Seat) -> Selector {
+        match selector {
+            Selector::Group(group) => Selector::Group(self.group(*group, observer)),
+            Selector::Element { group, index } => Selector::Element {
+                group: self.group(*group, observer),
+                index: *index,
+            },
+            Selector::Choice {
+                seat,
+                zone,
+                filter,
+                exclude,
+            } => Selector::Choice {
+                seat: *seat,
+                zone: *zone,
+                filter: *filter,
+                exclude: exclude
+                    .iter()
+                    .map(|inner| self.selector(inner, observer))
+                    .collect(),
+            },
+            Selector::Zone { .. } | Selector::FuseTarget { .. } => selector.clone(),
+        }
+    }
+
+    fn selector_seat(selector: &Selector) -> Option<Seat> {
+        match selector {
+            Selector::Zone { seat, .. } | Selector::Choice { seat, .. } => Some(*seat),
+            Selector::Group(group) | Selector::Element { group, .. } => group.owner,
+            Selector::FuseTarget { seat, .. } => Some(*seat),
+        }
+    }
+
+    /// 出来事から個体の持ち主を記録する。
+    /// 観測者に見えない出来事も参照するのは、個体が後で公開されたときに振り直すべきIDを識別するため。
+    fn note(&mut self, event: &Event, private_owner: Option<Seat>) {
+        match event {
+            Event::Private { owner, event } => self.note(event, Some(*owner)),
+            Event::Enter {
+                seat,
+                source,
+                cards,
+                ..
+            } => {
+                self.record_all(&cards.truth, *seat);
+                if let EnterSource::CopyOf { from, of } = source
+                    && let Some(source_seat) = Self::selector_seat(from)
+                {
+                    self.record_all(&of.truth, source_seat);
+                }
+            }
+            Event::Leave { seat, cards, .. } => {
+                self.record_all(&cards.truth, *seat);
+            }
+            Event::Gathered { cards, .. } => {
+                if let Some(owner) = private_owner {
+                    self.record_all(&cards.truth, owner);
+                }
+            }
+            Event::Pick {
+                from, by, picked, ..
+            } => {
+                let seat = Self::selector_seat(from).unwrap_or(match by {
+                    Picker::Player(seat) | Picker::Random(seat) | Picker::Effect(seat) => *seat,
+                });
+                for &id in &picked.truth {
+                    self.record(id, seat);
+                }
+            }
+            Event::Rekey { from, .. } => {
+                if let Some(owner) = from.truth.hidden_owner() {
+                    self.record(from.truth, owner);
+                }
+            }
+            Event::Transform { at, from, ids, .. } => {
+                let fallback = Self::selector_seat(at).or(private_owner);
+                for (&old, &new) in from.truth.iter().zip(ids.truth.iter()) {
+                    let Some(owner) = self.owner_of(old).or(fallback) else {
+                        continue;
+                    };
+                    self.record(old, owner);
+                    self.record(new, owner);
+                }
+                for &new in &ids.truth {
+                    if !self.owner.contains_key(&new)
+                        && let Some(owner) = fallback
+                    {
+                        self.record(new, owner);
+                    }
+                }
+            }
+            Event::TransformKind { seat, ids, .. } => {
+                for &(old, new) in &ids.truth {
+                    self.record(old, *seat);
+                    self.record(new, *seat);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `trace` を `seat` の目で射影する。観測者が結果を知らない乱数の出来事は、あったこと自体が秘密を表す（引いた回数が選んだ枚数に表れる）ので落とす。
 /// 持ち主だけが知る出来事は、ほかの者には無かったことになる [rule:visible.hand-events]。
+/// 相手の初期デッキの個体IDと格納位置は伏せ、相手の個体には観測者に初めて見えた順に名前を振る。
 pub fn project(trace: &Trace, seat: Seat) -> Vec<KnowledgeEvent> {
     let mut hidden = HiddenIds::default();
-    trace
-        .events()
-        .filter_map(|e| match e {
-            Event::Random { value, .. } if !value.known_to.contains(seat) => None,
+    let mut out = Vec::new();
+    for event in trace.events() {
+        hidden.note(event, None);
+        match event {
+            Event::Random { value, .. } if !value.known_to.contains(seat) => {}
             // ターンの始まりは、値の行をまとめるために記録に要るだけで、観測者の知識ではない。
-            Event::TurnStart { .. } => None,
-            Event::Private { owner, .. } if *owner != seat => None,
-            Event::Private { event, .. } => Some(project_event(event, seat, &mut hidden)),
-            _ => Some(project_event(e, seat, &mut hidden)),
-        })
-        .collect()
+            Event::TurnStart { .. } => {}
+            Event::Private { owner, .. } if *owner != seat => {}
+            Event::Private { event, .. } => {
+                out.push(project_event(event, seat, &mut hidden));
+            }
+            _ => out.push(project_event(event, seat, &mut hidden)),
+        }
+    }
+    out
 }
 
 fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> KnowledgeEvent {
@@ -219,10 +386,19 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             source,
             cards,
         } => {
+            // 相手の初期デッキから観測者に渡すのは枚数だけ。
+            let opponent_initial_deck = *owner != seat
+                && *zone == ReserveZone::Deck
+                && matches!(source, EnterSource::Initial { .. });
+            let len = cards.truth.len();
             let source = match source {
                 // 種類は `card` の `known_to` の者だけが知る。
                 EnterSource::Initial { card } => KnowledgeSource::Initial {
-                    card: reveal(card, seat),
+                    card: if opponent_initial_deck {
+                        Reveal::Hidden
+                    } else {
+                        reveal(card, seat)
+                    },
                 },
                 // 非公開で加えたカードの種類は、個体を知る者だけが知る。
                 EnterSource::Generated { card } => KnowledgeSource::Generated {
@@ -236,20 +412,28 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
                     filter: filter.clone(),
                 },
                 EnterSource::CopyOf { from, of } => KnowledgeSource::CopyOf {
-                    from: from.clone(),
+                    from: hidden.selector(from, seat),
                     of: hidden.reveal(of, seat),
                 },
                 EnterSource::Moved { from } => KnowledgeSource::Moved { from: *from },
                 EnterSource::Returned { card } => KnowledgeSource::Returned { card: *card },
             };
             KnowledgeEvent::Enter {
-                group: *group,
+                group: hidden.group(*group, seat),
                 seat: *owner,
                 zone: *zone,
-                at: *at,
+                at: if opponent_initial_deck {
+                    None
+                } else {
+                    Some(*at)
+                },
                 source,
-                cards: hidden.reveal(cards, seat),
-                len: cards.truth.len(),
+                cards: if opponent_initial_deck {
+                    Reveal::Hidden
+                } else {
+                    hidden.reveal(cards, seat)
+                },
+                len,
             }
         }
         Event::Leave {
@@ -263,7 +447,7 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             seat: *owner,
             to: *to,
             from: *from,
-            played: *played,
+            played: played.clone(),
             cards: hidden.reveal(cards, seat),
             kinds: reveal(kinds, seat),
             len: cards.truth.len(),
@@ -282,7 +466,7 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             distinct: *distinct,
         },
         Event::Gathered { group, cards } => KnowledgeEvent::Gathered {
-            group: *group,
+            group: hidden.group(*group, seat),
             cards: hidden.reveal(cards, seat),
         },
         Event::Pick {
@@ -293,9 +477,9 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             picked,
             required,
         } => KnowledgeEvent::Pick {
-            from: from.clone(),
+            from: hidden.selector(from, seat),
             by: *by,
-            out: *out,
+            out: hidden.group(*out, seat),
             picked: hidden.reveal(picked, seat),
             count: if picked.known_to.contains(seat) {
                 Reveal::Known(*count)
@@ -309,14 +493,16 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             group,
             n,
             options,
+            active,
         } => KnowledgeEvent::HiddenOptions {
             owner: *owner,
-            group: *group,
+            group: hidden.group(*group, seat),
             n: *n,
             options: options.clone(),
+            active: *active,
         },
         Event::Mutate { at, op } => KnowledgeEvent::Mutate {
-            at: at.clone(),
+            at: hidden.selector(at, seat),
             op: match op {
                 // 素材の種類は融合したプレイヤーだけが知る [rule:fusion.revealed]。素材の枚数は手札の減り方として `Leave` に見える。
                 ReserveMutation::Fuse { turn, .. } => ReserveMutation::Fuse {
@@ -342,7 +528,7 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             seat: *owner,
             from: *from,
             into: *into,
-            ids: reveal(ids, seat),
+            ids: hidden.reveal_pairs(ids, seat),
         },
         Event::Transform {
             at,
@@ -351,10 +537,10 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             out,
             ids,
         } => KnowledgeEvent::Transform {
-            at: at.clone(),
+            at: hidden.selector(at, seat),
             from: hidden.reveal(from, seat),
             into: reveal(into, seat),
-            out: *out,
+            out: hidden.group(*out, seat),
             ids: hidden.reveal(ids, seat),
         },
         Event::HandGroupQueued {
@@ -365,10 +551,10 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             subject,
             public,
         } => KnowledgeEvent::HandGroupQueued {
-            group: *group,
+            group: hidden.group(*group, seat),
             controller: *controller,
-            origin: public_origin(origin, snapshot.known_to.contains(seat)),
-            snapshot: reveal(snapshot, seat),
+            origin: origin.as_seen_by(snapshot.known_to.contains(seat)),
+            snapshot: hidden.reveal_snapshot(snapshot, seat),
             subject: *subject,
             public: *public,
         },
@@ -378,9 +564,9 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             origin,
             public,
         } => KnowledgeEvent::HandGroupResolved {
-            group: *group,
+            group: hidden.group(*group, seat),
             controller: *controller,
-            origin: public_origin(origin, *controller == seat),
+            origin: origin.as_seen_by(*controller == seat),
             public: *public,
         },
         Event::Private { event, .. } => project_event(event, seat, hidden),
@@ -407,8 +593,6 @@ pub enum KnowledgeError {
     NoSetup,
     /// 処理待ちが空でない（能力を解決している途中）。
     Busy,
-    /// 相手が選択している。観測者の行動を受け付ける境界ではない。
-    OpponentChoosing,
 }
 
 impl core::fmt::Display for KnowledgeError {
@@ -416,12 +600,6 @@ impl core::fmt::Display for KnowledgeError {
         match self {
             KnowledgeError::NoSetup => write!(f, "the game is not sealed, so it has no trace"),
             KnowledgeError::Busy => write!(f, "the game is resolving an ability"),
-            KnowledgeError::OpponentChoosing => {
-                write!(
-                    f,
-                    "the opponent is choosing, not at the observer's boundary"
-                )
-            }
         }
     }
 }
@@ -446,8 +624,7 @@ impl PlayerKnowledge {
         if game.is_resolving() {
             return Err(KnowledgeError::Busy);
         }
-        let (board, own) =
-            PublicBoard::from_game(game, seat).ok_or(KnowledgeError::OpponentChoosing)?;
+        let (board, own) = PublicBoard::from_game(game, seat);
         let events = project(trace, seat);
         let mut own_deck_list: Vec<CardId> = events
             .iter()

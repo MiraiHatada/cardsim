@@ -131,7 +131,7 @@ fn ian_buffs_another_follower() {
     p1.pp = 3;
     p1.max_pp = 3;
     p1.hand = vec![common::make_hand_card(1, IAN)];
-    p1.board = vec![common::make_unit(
+    p1.board = vec![common::make_unit_with_tribes(
         10,
         KNIGHT,
         CardKind::Follower,
@@ -139,6 +139,7 @@ fn ian_buffs_another_follower() {
         1,
         Keywords::NONE,
         1,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -222,7 +223,7 @@ fn ernesta_fanfare_and_evolve_buff_other_followers() {
     p1.turns_taken = 5;
     p1.ep = 1;
     p1.hand = vec![common::make_hand_card(1, ERNESTA)];
-    p1.board = vec![common::make_unit(
+    p1.board = vec![common::make_unit_with_tribes(
         10,
         KNIGHT,
         CardKind::Follower,
@@ -230,6 +231,7 @@ fn ernesta_fanfare_and_evolve_buff_other_followers() {
         1,
         Keywords::NONE,
         1,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     // プレイ：【ファンファーレ】で(card:90021110) が2/2になる。

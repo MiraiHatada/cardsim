@@ -23,7 +23,7 @@ pub(crate) const AGNES: u32 = 722;
 /// 同じ対象へ続けて付与することを検査する。
 pub(crate) const HIMEKA_CREST: u32 = 723;
 
-/// (card:10334110)：進化したとき相手フォロワー1枚を消滅させ、超進化したときは相手の場の同じ名前のフォロワーをすべて消滅させる。
+/// (card:10334110)：進化したとき相手フォロワー1枚を消滅させ、超進化したときは相手の場の同名のフォロワーをすべて消滅させる。
 pub(crate) const VEHARIYA: u32 = 724;
 
 /// (card:10172130)：場に出たとき(card:90071110)を3枚手札に加え、手札にある人形フォロワーすべてを+1/+0する。
@@ -43,9 +43,6 @@ pub(crate) const BUFF_LEFTMOST_TWO: u32 = 728;
 
 /// スペル。相手のフォロワー1枚を選び、同名のものをすべて破壊する。
 pub(crate) const DESTROY_SAME_NAME: u32 = 729;
-
-/// カード2と同じ名前で、カードIDの違うフォロワー。同名の判定がカードIDでないことを見る。
-pub(crate) const SAME_NAME_TWIN: u32 = 730;
 
 pub(crate) fn target_ranges_db() -> CardDb {
     let mut db = db();
@@ -185,10 +182,6 @@ pub(crate) fn target_ranges_db() -> CardDb {
         Effect::Destroy(Target::EnemySameNameAsChosen),
         Some((ChoiceFilter::EnemyFollower, 1)),
     ));
-    // カード2と同じ名前で、カードIDの違うフォロワー。
-    let mut twin = follower(SAME_NAME_TWIN, 2, 2, 2, Vec::new());
-    twin.name = "follower cost 2, 2/2".to_string();
-    db.insert(twin);
     db
 }
 

@@ -127,13 +127,33 @@ pub(super) fn setup(db: &CardDb, hand: &[u32], pp: u8) -> Game {
 
 /// 前のターンから場にいるフォロワー。
 pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32, keywords: Keywords) -> Unit {
-    common::make_unit(id, card, CardKind::Follower, atk, life, keywords, 0)
+    unit_with_tribes(id, card, atk, life, keywords, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn unit_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    keywords: Keywords,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(id, card, CardKind::Follower, atk, life, keywords, 0, tribes)
 }
 
 /// カードデータどおりのユニットを前のターンから場にいる状態で作る。
 pub(super) fn board_card(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
+    common::make_unit_with_tribes(
+        id,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    )
 }
 
 /// 手札をカードIDの並びにする。インスタンスIDは `base` から順に振る。

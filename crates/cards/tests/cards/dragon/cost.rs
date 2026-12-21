@@ -29,13 +29,57 @@ fn marippe_checks_original_cost_and_plays_for_free() {
     let db = card_db();
     let mut game = common::init_game(&db);
     ready_to_super_evolve(&mut game, ENGINEER);
-    common::player_mut(&mut game, Seat::First).board[0].atk = 9;
+    common::player_mut(&mut game, Seat::First).board[0].atk_parts = cardsim_core::Timed::settled(9);
+    common::player_mut(&mut game, Seat::First).board[0].refresh_atk();
     set_hand(&mut game, Seat::First, &[MARIPPE]);
     common::player_mut(&mut game, Seat::First).pp = 0;
     game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     assert!(game.legal_actions(&db).contains(&Action::Play { hand: 0 }));
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).board.len(), 2);
+}
+
+// 超進化した元のコスト3のフォロワーが能力の解決前に場を離れても、(card:10441120) のコストは0になる [rule:resolve.subject-filter-at-event]。
+#[test]
+fn marippe_checks_original_cost_at_the_super_evolution_event() {
+    let db = common::db_with_self_leaving_evolver();
+    let mut game = common::init_game(&db);
+    ready_to_super_evolve(&mut game, common::SELF_LEAVING_EVOLVER);
+    set_hand(&mut game, Seat::First, &[MARIPPE]);
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    assert!(
+        game.player(Seat::First).board.is_empty(),
+        "the follower left the field before the hand ability resolved"
+    );
+    assert_eq!(
+        costs(&db, &game, Seat::First)
+            .into_iter()
+            .find(|&(card, _)| card == MARIPPE),
+        Some((MARIPPE, 0)),
+        "the hand ability checks the follower's original cost at the event"
+    );
+}
+
+// 元のコスト4のフォロワーは、コストを下げて出してから超進化させても(card:10441120) のコストを下げない。
+#[test]
+fn marippe_ignores_a_discounted_original_cost_four_follower() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    let p = common::player_mut(&mut game, Seat::First);
+    p.turns_taken = 8;
+    p.pp = 4;
+    p.max_pp = 4;
+    let mut discounted = common::make_hand_card(600, GOLIATH);
+    discounted.state.cost = cardsim_core::Timed::settled(-1);
+    p.hand = vec![common::make_hand_card(601, MARIPPE), discounted];
+    game.step(&db, Action::Play { hand: 1 }).unwrap();
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    assert_eq!(
+        costs(&db, &game, Seat::First)
+            .into_iter()
+            .find(|&(card, _)| card == MARIPPE),
+        Some((MARIPPE, 2))
+    );
 }
 
 // 永続の変更が一時的な0に重なると、ターンが終わっても残る。0になったあとに-2が重なると生のコストは-2（表示0）、ターン後は2 - 2 = 0。
@@ -54,6 +98,48 @@ fn marippe_temporary_cost_then_strike() {
     game.step(&db, Action::EndTurn).unwrap();
     let h = &game.player(Seat::First).hand[0];
     assert_eq!(h.raw_cost(db.get(h.card)), 0);
+}
+
+// (card:90044310) の（2）で上がったコストを(card:10441120) の能力で0にする。
+// 指定はそれまでの+1も消す [rule:stats.set-overrides]。+1も指定と同じターンの終わりで切れるので、最後の確認は+1が消えたかを見分けない。
+#[test]
+fn a_timed_cost_set_clears_the_opponent_turn_cost_rise() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    ready_to_super_evolve(&mut game, ENGINEER);
+    set_hand(&mut game, Seat::First, &[MARIPPE]);
+    set_hand(&mut game, Seat::Second, &[FROST_BREATH]);
+    {
+        let p = common::player_mut(&mut game, Seat::Second);
+        p.pp = 3;
+        p.max_pp = 3;
+    }
+    let cost = |game: &Game| {
+        let card = game
+            .player(Seat::First)
+            .hand
+            .iter()
+            .find(|h| h.card == CardId::new(MARIPPE))
+            .expect("Marippe is in the hand");
+        card.cost(db.get(card.card))
+    };
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
+    assert_eq!(cost(&game), 3, "+1 until the opponent turn ends");
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    assert_eq!(
+        cost(&game),
+        0,
+        "the timed set clears the opponent-turn cost rise"
+    );
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(
+        cost(&game),
+        2,
+        "back to the printed cost after the set expires"
+    );
 }
 
 // (card:10244120) はデッキのコストを半分にする。切り上げで、2回なら7 → 4 → 2。
@@ -248,5 +334,5 @@ fn negative_raw_cost_is_kept() {
     game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
     let h = &game.player(Seat::First).hand[0];
     assert_eq!(h.cost(db.get(h.card)), 0);
-    assert_eq!(h.state.cost_mod, -4, "raw cost -1");
+    assert_eq!(h.state.cost.permanent(), -4, "raw cost -1");
 }

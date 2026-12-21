@@ -141,7 +141,9 @@ pub(crate) fn ready_to_evolve(g: &mut Game) {
 pub(crate) fn enemy_lloyd(g: &mut Game, id: u32) {
     enemy_unit(g, id, LLOYD, 1, 6);
     let i = g.player(Seat::Second).board.len() - 1;
-    player_mut(g, Seat::Second).board[i].keywords = Keywords::WARD | Keywords::CHOICE_LOCK;
+    player_mut(g, Seat::Second).board[i].keyword_parts =
+        cardsim_core::Timed::settled(Keywords::WARD | Keywords::CHOICE_LOCK);
+    player_mut(g, Seat::Second).board[i].refresh_keywords();
 }
 
 /// 超進化後の(card:90074120)を相手の場に置く。

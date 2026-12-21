@@ -73,25 +73,25 @@ pub(crate) fn fusion_db() -> CardDb {
             1,
             vec![fusion(
                 materials(Some(CardKind::Amulet), Tribes::ARTIFACT),
-                Effect::TransformInHand(CardId::new(ATTACK)),
+                Effect::TransformThis(CardId::new(ATTACK)),
             )],
         )
     };
     let by_cost = Effect::Seq(vec![
         Effect::If(
             Cond::FusedCostAtLeast(3),
-            Box::new(Effect::TransformInHand(CardId::new(GAMMA))),
+            Box::new(Effect::TransformThis(CardId::new(GAMMA))),
         ),
         Effect::If(
             Cond::Not(Box::new(Cond::FusedCostAtLeast(3))),
             Box::new(Effect::If(
                 Cond::FusedCostAtLeast(2),
-                Box::new(Effect::TransformInHand(CardId::new(BETA))),
+                Box::new(Effect::TransformThis(CardId::new(BETA))),
             )),
         ),
         Effect::If(
             Cond::Not(Box::new(Cond::FusedCostAtLeast(2))),
-            Box::new(Effect::TransformInHand(CardId::new(ALPHA))),
+            Box::new(Effect::TransformThis(CardId::new(ALPHA))),
         ),
     ]);
     for def in [

@@ -190,6 +190,7 @@ mod tests {
     use core::hash::{Hash, Hasher};
 
     use super::*;
+    use crate::Timed;
     use crate::card::CardId;
     use crate::hash::Fnv1a64;
     use crate::state::InstanceId;
@@ -264,7 +265,7 @@ mod tests {
         assert_ne!(forward, swapped);
         // 同じカードでも、状態が違えば等しくない。
         let mut changed_state = forward.clone();
-        changed_state[0].state.cost_mod = 1;
+        changed_state[0].state.cost = Timed::settled(1);
         assert_ne!(forward, changed_state);
     }
 

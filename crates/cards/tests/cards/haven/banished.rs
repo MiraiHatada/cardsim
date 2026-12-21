@@ -23,7 +23,8 @@ fn false_idol_copies_the_enemy_follower_it_banishes() {
     let mut enemy = unit(700, QUICKBLADER, 3, 5);
     enemy.max_life = 7;
     enemy.life = 4;
-    enemy.keywords = Keywords::WARD;
+    enemy.keyword_parts = cardsim_core::Timed::settled(Keywords::WARD);
+    enemy.refresh_keywords();
     common::player_mut(&mut g, Seat::Second).board = vec![enemy];
 
     g.step(&db, Action::Evolve { unit: 0 }).unwrap();

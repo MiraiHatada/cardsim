@@ -37,7 +37,7 @@ fn hand_origin_actor(
         HandOrigin::AllyEvolved { .. }
         | HandOrigin::EnemySuperEvolved { .. }
         | HandOrigin::CardEnters { .. } => subject,
-        HandOrigin::CardPlayed => played_actor_before(events, at, seat),
+        HandOrigin::CardPlayed { .. } => played_actor_before(events, at, seat),
         _ => None,
     }
 }
@@ -139,23 +139,102 @@ impl core::fmt::Display for GenerateError {
 
 impl core::error::Error for GenerateError {}
 
-/// 知識と事前分布と seed から候補を作る。同じ入力なら同じ候補を返す。
+enum KnowledgeStorage<'a> {
+    Borrowed(&'a PlayerKnowledge),
+    Owned(PlayerKnowledge),
+}
+
+impl KnowledgeStorage<'_> {
+    fn as_ref(&self) -> &PlayerKnowledge {
+        match self {
+            KnowledgeStorage::Borrowed(knowledge) => knowledge,
+            KnowledgeStorage::Owned(knowledge) => knowledge,
+        }
+    }
+}
+
+/// 観測者の知識から候補を作る。初期化時の準備を複数の seed で使い回す。
+pub struct Generator<'a> {
+    db: &'a CardDb,
+    knowledge: KnowledgeStorage<'a>,
+    prepared: Prepared,
+    shared: Shared,
+}
+
+impl<'a> Generator<'a> {
+    /// 観測者の知識を借りて候補生成の準備をする。
+    pub fn new(db: &'a CardDb, knowledge: &'a PlayerKnowledge) -> Self {
+        Self::build(db, KnowledgeStorage::Borrowed(knowledge))
+    }
+
+    /// 観測者の知識を受け取り、所有したまま候補生成に使う。
+    pub fn new_owned(db: &'a CardDb, knowledge: PlayerKnowledge) -> Self {
+        Self::build(db, KnowledgeStorage::Owned(knowledge))
+    }
+
+    fn build(db: &'a CardDb, knowledge: KnowledgeStorage<'a>) -> Self {
+        let prepared = Prepared::new(db, knowledge.as_ref());
+        Self {
+            db,
+            knowledge,
+            prepared,
+            shared: Shared::default(),
+        }
+    }
+
+    /// 候補生成に使う観測者の知識。
+    pub fn knowledge(&self) -> &PlayerKnowledge {
+        self.knowledge.as_ref()
+    }
+
+    /// 事前分布と seed から候補を作る。同じ入力なら同じ候補を返す。
+    pub fn generate(&self, prior: &dyn DeckPrior, seed: u64) -> Result<Candidate, GenerateError> {
+        generate_inner(
+            self.db,
+            self.knowledge.as_ref(),
+            &self.prepared,
+            &self.shared,
+            prior,
+            seed,
+        )
+    }
+}
+
+/// 知識・事前分布・seed から候補を1つ作る。候補ごとに準備が必要。
 pub fn generate(
     db: &CardDb,
     knowledge: &PlayerKnowledge,
     prior: &dyn DeckPrior,
     seed: u64,
 ) -> Result<Candidate, GenerateError> {
+    Generator::new(db, knowledge).generate(prior, seed)
+}
+
+fn generate_inner(
+    db: &CardDb,
+    knowledge: &PlayerKnowledge,
+    prepared: &Prepared,
+    shared: &Shared,
+    prior: &dyn DeckPrior,
+    seed: u64,
+) -> Result<Candidate, GenerateError> {
     // 払ったPPと場に出たユニットの画面に出る値は、観測者が見た値。合わない試行は捨てて引き直す。
     // 捨てた試行は、返す候補の `Retried` に数を書く。
     let mut best: Option<(usize, Candidate)> = None;
-    let shared = Shared::default();
     for attempt in 0..ATTEMPTS {
         let mixed = seed ^ (attempt as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // 合わない値の数が今の最良に並んだ試行は、最良を入れ替えない。途中で止めても結果は変わらない。
         let limit = best.as_ref().map_or(usize::MAX, |(m, _)| *m);
-        let Some((mismatches, mut candidate)) =
-            Gen::new(db, knowledge, &shared, mixed, seed).run(prior, limit)?
+        let Some((mismatches, mut candidate)) = Gen::new(
+            db,
+            knowledge,
+            prepared,
+            shared,
+            mixed,
+            seed,
+            attempt % 2 == 0,
+        )
+        .run(prior, limit)?
         else {
             continue;
         };
@@ -188,45 +267,149 @@ pub fn generate(
 /// 試行の最大の回数（初回を含む）。単純さのために棄却で観測に合わせ、回数の分だけ時間を使う。
 const ATTEMPTS: usize = 48;
 
-/// 試行をまたいで変わらない値。使うときまで作らない。
+/// 個体の起源を割り当てるために、事前分布からデッキを引く回数の上限。
+const ORIGIN_DRAWS: usize = 8;
+/// 同じ `SoftMode` で試す回数の上限。
+const SOFT_MODE_DRAWS: usize = 3;
+
+/// 推測で初期の個体に結び付けた種類（`soft_pins`）の扱い。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SoftMode {
+    /// 後で名前が付く同じ種類の個体と同じ実体にしてよい。事前分布には多いほうの枚数を渡す。
+    Merged,
+    /// 後で名前が付く個体とは別の実体にする。事前分布には枚数の和を渡す。
+    Separate,
+    /// 推測を外す。
+    Off,
+}
+
+impl SoftMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Merged => Self::Separate,
+            Self::Separate | Self::Off => Self::Off,
+        }
+    }
+}
+
+/// 観測者の知識に名前が出る相手の個体。
+#[derive(Clone, Debug)]
+struct OriginEntry {
+    id: InstanceId,
+    /// 最初に名前が出た知識の出来事の番号。
+    first: usize,
+    /// 観測者が知っているカードの種類。分からなければ `None`。
+    kind: Option<CardId>,
+}
+
+/// 観測者に見えない相手の個体を作る出来事の枠。
+#[derive(Clone, Debug)]
+struct OriginSlot {
+    event: usize,
+    /// 作れるカードの種類。`None` なら制約なし。
+    allowed: Option<BTreeSet<CardId>>,
+    /// 作る枚数。正確な枚数が分からなければ上限。
+    capacity: usize,
+    /// 手札で働く能力による変身の枠か。マッチングではほかの枠や初期デッキを先に試す。
+    hand_group: bool,
+    /// 変身元の種類。`TransformKind` の枠で、候補のデッキから容量を決める。
+    source_kind: Option<CardId>,
+}
+
+impl OriginSlot {
+    fn accepts(&self, kind: Option<CardId>) -> bool {
+        match (&self.allowed, kind) {
+            (None, _) | (_, None) => true,
+            (Some(allowed), Some(kind)) => allowed.contains(&kind),
+        }
+    }
+}
+
+/// 試行と seed をまたいで使う値。必要になったときに求める。
 #[derive(Default)]
 struct Shared {
-    /// 手札で自身を変身させるカードと、その変身先。
-    self_transforms: core::cell::OnceCell<Vec<(CardId, CardId)>>,
-    /// 個体ごとに、最初に名指した知識の出来事の番号。
-    first_named: core::cell::OnceCell<UnordMap<InstanceId, usize>>,
-    /// 選んだ個体が手札から出る隠れた選択の番号。
-    pick_avoids_pinned: core::cell::OnceCell<UnordSet<usize>>,
-    /// 後で公開される個体の種類のうち、効果が作るものと変身で作るもの。
+    /// 非公開の付与先を推定するための対応表。
+    grant_plan: core::cell::OnceCell<GrantPlan>,
+    /// カードDBの効果で生成される種類と変身先の種類。
     created_and_transformed: core::cell::OnceCell<(BTreeSet<CardId>, BTreeSet<CardId>)>,
 }
 
-/// `plan_transforms` が積んだ、後で公開される変身の結果の由来。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlannedTransform {
-    /// 公開の変身（変身先が見える）の結果。
-    Public,
-    /// 見えずに変身した結果（手札で自身を変身させるカードの変身先を推測した）。
-    Hidden,
+/// `Leave` で公開された種類を個体に割り当てる処理。出来事の順に実行する。
+enum LeaveAction {
+    /// 公開された個体に種類を割り当てる。
+    Pin {
+        id: InstanceId,
+        kind: CardId,
+        /// デッキを出る出来事の番号。それまではデッキに残す。
+        keep: Option<usize>,
+        /// 初期デッキから引く期限。
+        needed: Option<usize>,
+    },
+    /// 種類だけが公開されたカードを初期デッキの個体に仮に割り当てる。
+    Virtual { at: usize, kinds: Vec<CardId> },
 }
 
-impl PlannedTransform {
-    /// `self` の変身が、`planned` の当て先を取ってよいか。見えずに変身した結果は、見えずに変身した結果のための当て先だけを取る。
-    /// 公開の変身はどちらも取れる。
-    fn can_use(self, planned: Self) -> bool {
-        self == Self::Public || planned == Self::Hidden
-    }
+/// カードDBと観測者の知識から作り、試行と seed をまたいで使う準備。
+struct Prepared {
+    observer: Seat,
+    /// 相手の初期デッキの個体ID。非公開の個体には仮のIDを振る。
+    pool: Vec<InstanceId>,
+    /// 観測者に見えない相手の初期手札の枚数。
+    hidden_initial_hand: usize,
+    /// 候補内で次に振る仮の個体ID。
+    next_synth: u32,
+    /// 相手だけが知る変身で次に振る個体ID。
+    next_hidden: u32,
+    /// 観測者の知識に名前が出る相手の個体。
+    origin_entries: Vec<OriginEntry>,
+    /// 個体が最初に公開される出来事の番号・引く期限・公開される前にいた領域。
+    needed_other_info: UnordMap<InstanceId, (usize, usize, ReserveZone)>,
+    /// 相手の手札・デッキに隠れて加わったコピーの出来事の番号と、コピー元の種類の候補。
+    /// 値が `None` なら種類は絞らない。
+    copy_enter_kinds: UnordMap<usize, Option<BTreeSet<CardId>>>,
+    /// 知識の出来事が、初期リストの宣言のほかに名指す個体。入れ替えの相手にしない。
+    named: UnordSet<InstanceId>,
+    /// マリガンで戻る位置に引く、隠れた引きの出来事の番号。公開される個体は引けない。
+    protected_draws: UnordSet<usize>,
+    /// マリガンで戻る手札の位置。そこに引くカードは、公開される個体にしない。
+    returned_positions: UnordSet<(Seat, usize)>,
+    /// 席ごとの、マリガンで手札を戻す最後の出来事の番号。これより前の引きだけが、戻る位置に当たりうる。
+    mulligan_end: [usize; 2],
+    /// 相手の非公開の引きの枠。1枚ごとに出来事の番号とフィルターを持つ。
+    slots: Vec<(usize, Option<cardsim_core::CardFilter>)>,
+    /// 種類を公開して領域を出た個体の種類と出来事の番号。
+    leave_kinds: UnordMap<InstanceId, CardId>,
+    leave_at: UnordMap<InstanceId, usize>,
+    /// 隠れた選択のうち、選んだ個体が手札から出る（変身するか、すぐ次に手札を離れる）もの。
+    /// 後で公開される個体を、ほかに選べる個体があるうちは選ばない。
+    pick_avoids_pinned: UnordSet<usize>,
+    /// `Leave` の種類の割り当てを出来事の順に並べる。
+    leave_actions: Vec<LeaveAction>,
+    has_virtual_leaves: bool,
+    /// `Pick` が初期デッキの個体を名指す出来事（出来事の番号, ID）。
+    picked_pool_ids: Vec<(usize, InstanceId)>,
+    /// 乱数を含まないときの `pinned`・`needed_pool`・`keep_in_deck`。
+    pinned_base: BTreeMap<InstanceId, CardId>,
+    needed_pool_base: Vec<(usize, InstanceId)>,
+    keep_in_deck_base: Vec<(usize, InstanceId)>,
+    /// 相手の隠れた個体を作る出来事の枠（手札の変身の枠を除く）。
+    origin_slots: Vec<OriginSlot>,
+    /// 手札で自身を変身させるカードと変身先の組。手札での変身を推定する必要がなければ空。
+    self_transforms: Vec<(CardId, CardId)>,
 }
 
 struct Gen<'a> {
     db: &'a CardDb,
     knowledge: &'a PlayerKnowledge,
     shared: &'a Shared,
+    prep: &'a Prepared,
     observer: Seat,
     opp: Seat,
     /// 候補を作るための乱数。対局の乱数とは別に持ち、候補を作っても対局の乱数は進めない。
     rng: Rng,
     seed: u64,
+    /// 手札への隠れた付与の当て先を、公開の付与に合わせて優先するか。試行ごとに交互に切り替え、優先しない試行では全体から選ぶ。
+    prefer_grant_targets: bool,
     /// 払ったPPか場に出た値が、プレイした個体の状態と合わなかった回数。
     mismatches: usize,
     replay: Replay<'a>,
@@ -234,8 +417,12 @@ struct Gen<'a> {
     approx: Vec<Approximation>,
     /// 相手の初期のデッキの個体のID（初期リストの並び）。
     pool: Vec<InstanceId>,
-    /// 見えずに作られた初期の手札の枚数。
-    hidden_initial_hand: usize,
+    /// 相手の初期デッキを復元するときに参照する `pool` の次の添え字。
+    initial_deck_cursor: usize,
+    /// 相手の隠れた個体を作る出来事の枠。
+    origin_slots: Vec<OriginSlot>,
+    /// 起源の割り当てで各出来事に振り分けた個体の並び。キーは出来事の番号。
+    origins: BTreeMap<usize, Vec<InstanceId>>,
     /// 公開された種類（初期の個体と、非公開で作られた個体）。
     pinned: BTreeMap<InstanceId, CardId>,
     /// 割り当てた、初期の個体のカードの種類。
@@ -248,18 +435,8 @@ struct Gen<'a> {
     copy_kinds: UnordMap<usize, CardId>,
     /// 直前のコピーの出来事の番号と、同じ効果でコピー元にした個体。
     last_copy: Option<(usize, Vec<InstanceId>)>,
-    /// 見えずに作られた初期の手札に当たる、公開される個体。
+    /// 後で公開される個体のうち、相手の初期手札に割り当てたもの。
     hand_pins: Vec<InstanceId>,
-    /// 公開されるまでに作られていなければならない、初期のリストにない個体。
-    needed_other: Vec<(usize, InstanceId)>,
-    /// マリガンで戻る位置に引く、隠れた引きの出来事の番号。公開される個体は引けない。
-    protected_draws: UnordSet<usize>,
-    /// 知識の出来事が、初期リストの宣言のほかに名指す個体。入れ替えの相手にしない。
-    named: UnordSet<InstanceId>,
-    /// マリガンで戻る手札の位置。そこに引くカードは、公開される個体にしない。
-    returned_positions: UnordSet<(Seat, usize)>,
-    /// 席ごとの、マリガンで手札を戻す最後の出来事の番号。これより前の引きだけが、戻る位置に当たりうる。
-    mulligan_end: [usize; 2],
     /// デッキから出るまでデッキに置いておく個体（出来事の番号, ID）。
     keep_in_deck: Vec<(usize, InstanceId)>,
     /// 見えずに手札・デッキから出る、公開の種類のカードに結び付けた個体（出来事の番号 → ID）。
@@ -273,27 +450,22 @@ struct Gen<'a> {
         Vec<InstanceId>,
         Picker,
     )>,
-    /// 隠れた選択のうち、選んだ個体が手札から出る（変身するか、すぐ次に手札を離れる）もの。
-    /// 後で公開される個体を、ほかに選べる個体があるうちは選ばない。
-    pick_avoids_pinned: UnordSet<usize>,
     /// 宣言したデッキに無く、変身でしか作れない種類。後で公開される個体が変身の結果でなければならない条件に使う。
     transform_only: BTreeSet<CardId>,
     /// 変身の元の手札の選択に要る条件（選択の番号、条件）。隠れた引きは、その番号までに、適合するカードを1枚手札に置く。
     required_hand: Vec<(usize, HandNeed)>,
-    /// 変身してできたと見た、後で公開される個体（公開の出来事の番号、ID、種類、由来）。
-    transformed: Vec<(usize, InstanceId, CardId, PlannedTransform)>,
-    /// 相手の持ち主だけが知る変身に次に振る個体のID。
-    next_hidden: u32,
-    /// 相手の持ち主だけが知る出来事のまとまりの次の番号。
-    next_private_group: u32,
-    /// 隠れて引く枚数（出来事の番号, 1枚）。
-    slots: Vec<(usize, Option<cardsim_core::CardFilter>)>,
+    /// 非公開のまとまりに次に振る番号（席ごと）。
+    next_private_group: [u32; 2],
     slot_cursor: usize,
     /// デッキのカードの種類（非公開で加えたカードの種類の候補）。
     deck_kinds: Vec<CardId>,
     next_synth: u32,
     hand_initial_kinds: Vec<CardId>,
     played: UnordMap<InstanceId, ReserveCard>,
+    /// プレイで手札から出たカードの、手札でのコストが変わっていたか（個体IDごと）。
+    played_cost_changed: UnordMap<InstanceId, bool>,
+    /// 相手の起点グループに、候補の値で埋めた起点（まとまりごと）。
+    filled_origins: UnordMap<cardsim_core::GroupRef, HandOrigin>,
     unit_private: Vec<(InstanceId, UnitPrivate)>,
     last_hand_banished: Vec<CardId>,
     banished: Vec<CardId>,
@@ -304,7 +476,7 @@ struct Gen<'a> {
 /// 手札で自身を変身させるカードと、その変身先。
 fn self_transforms(db: &CardDb) -> Vec<(CardId, CardId)> {
     fn walk(card: CardId, effect: &cardsim_core::Effect, out: &mut Vec<(CardId, CardId)>) {
-        if let cardsim_core::Effect::TransformInHand(into) = effect {
+        if let cardsim_core::Effect::TransformThis(into) = effect {
             out.push((card, *into));
         }
         for inner in effect.nested() {
@@ -323,7 +495,7 @@ fn self_transforms(db: &CardDb) -> Vec<(CardId, CardId)> {
 }
 /// 効果が手札で `into` に変身するか。
 fn transforms_into(effect: &cardsim_core::Effect, into: CardId) -> bool {
-    matches!(effect, cardsim_core::Effect::TransformInHand(target) if *target == into)
+    matches!(effect, cardsim_core::Effect::TransformThis(target) if *target == into)
         || effect
             .nested()
             .into_iter()
@@ -363,6 +535,32 @@ fn selector_group(selector: &Selector) -> Option<cardsim_core::GroupRef> {
         Selector::Group(group) => Some(*group),
         Selector::Element { group, .. } => Some(*group),
         _ => None,
+    }
+}
+
+/// 選択の対象になり得るカードの枚数の上限。
+fn selector_capacity(
+    selector: &Selector,
+    at: usize,
+    group_caps: &UnordMap<cardsim_core::GroupRef, usize>,
+    hand_before: &[[usize; 2]],
+    deck_before: &[[usize; 2]],
+    sizes_before: &[usize],
+) -> usize {
+    let zone_cap = |seat: Seat, zone: ReserveZone| match zone {
+        ReserveZone::Hand => hand_before.get(at).map_or(0, |h| h[seat.index()]),
+        ReserveZone::Deck => deck_before.get(at).map_or(0, |d| d[seat.index()]),
+    };
+    match selector {
+        Selector::Group(group) => group_caps
+            .get(group)
+            .copied()
+            .unwrap_or_else(|| sizes_before.get(at).copied().unwrap_or(0)),
+        Selector::Element { .. } => 1,
+        Selector::Zone { seat, zone, .. } | Selector::Choice { seat, zone, .. } => {
+            zone_cap(*seat, *zone)
+        }
+        Selector::FuseTarget { seat, .. } => zone_cap(*seat, ReserveZone::Hand),
     }
 }
 
@@ -410,21 +608,16 @@ impl HandNeed {
     }
 }
 
-/// 効果が作るカードの種類と、変身で作るカードの種類。`wanted` の種類だけを集める。
-fn created_and_transformed(
-    db: &CardDb,
-    wanted: &BTreeSet<CardId>,
-) -> (BTreeSet<CardId>, BTreeSet<CardId>) {
+/// カードDBから生成先と変身先の種類を集める。
+/// 試行で個体に割り当てた種類に絞らず、どの試行で最初に求めても同じ集合にする。
+fn created_and_transformed(db: &CardDb) -> (BTreeSet<CardId>, BTreeSet<CardId>) {
     fn walk(
         effect: &cardsim_core::Effect,
-        wanted: &BTreeSet<CardId>,
         created: &mut BTreeSet<CardId>,
         transformed: &mut BTreeSet<CardId>,
     ) {
         let add = |set: &mut BTreeSet<CardId>, kind: CardId| {
-            if wanted.contains(&kind) {
-                set.insert(kind);
-            }
+            set.insert(kind);
         };
         match effect {
             cardsim_core::Effect::Summon(card, _)
@@ -441,20 +634,20 @@ fn created_and_transformed(
                     add(created, card);
                 }
             }
-            cardsim_core::Effect::TransformInHand(into)
+            cardsim_core::Effect::TransformThis(into)
             | cardsim_core::Effect::Transform(_, into)
             | cardsim_core::Effect::TransformHandAndDeck { into, .. } => add(transformed, *into),
             _ => {}
         }
         for inner in effect.nested() {
-            walk(inner, wanted, created, transformed);
+            walk(inner, created, transformed);
         }
     }
     let mut created = BTreeSet::new();
     let mut transformed = BTreeSet::new();
     for def in db.iter() {
         for ability in &def.abilities {
-            walk(&ability.effect, wanted, &mut created, &mut transformed);
+            walk(&ability.effect, &mut created, &mut transformed);
         }
     }
     (created, transformed)
@@ -542,6 +735,62 @@ fn pick_avoidance(events: &[KnowledgeEvent]) -> UnordSet<usize> {
     avoid
 }
 
+/// 選択で与えるテキストと登場時に公開されたテキストの対応表。
+struct GrantPlan {
+    /// 手札で選んだ個体に与えるテキストの並び（選択のまとまりごと、出来事の順）。
+    picks: UnordMap<cardsim_core::GroupRef, Vec<(CardId, u8)>>,
+    /// 登場時に公開された手札での付与の並び（個体IDごと）。
+    played: UnordMap<InstanceId, Vec<(CardId, u8)>>,
+}
+
+/// 観測者の知識から非公開の選択に続く付与と登場時の公開の付与を集める。
+fn grant_plan(events: &[KnowledgeEvent], opp: Seat) -> GrantPlan {
+    let mut hand_groups: UnordSet<cardsim_core::GroupRef> = UnordSet::new();
+    for event in events {
+        if let KnowledgeEvent::Pick {
+            from,
+            out,
+            picked: Reveal::Hidden,
+            ..
+        } = event
+            && selector_zone(from) == Some((opp, ReserveZone::Hand))
+        {
+            hand_groups.insert(*out);
+        }
+    }
+    let mut picks: UnordMap<cardsim_core::GroupRef, Vec<(CardId, u8)>> = UnordMap::new();
+    for event in events {
+        if let KnowledgeEvent::Mutate {
+            at,
+            op: ReserveMutation::GrantText { card, ability },
+        } = event
+            && let Some(group) = selector_group(at)
+            && hand_groups.contains(&group)
+        {
+            picks.entry(group).or_default().push((*card, *ability));
+        }
+    }
+    let mut played: UnordMap<InstanceId, Vec<(CardId, u8)>> = UnordMap::new();
+    for event in events {
+        if let KnowledgeEvent::Leave {
+            seat,
+            to: LeaveTo::Played,
+            cards: Reveal::Known(ids),
+            played: Some(play),
+            ..
+        } = event
+            && *seat == opp
+            && let Some(entry) = &play.entry
+            && !entry.granted.is_empty()
+        {
+            for &id in ids {
+                played.insert(id, entry.granted.clone());
+            }
+        }
+    }
+    GrantPlan { picks, played }
+}
+
 /// 個体ごとに、最初に名指した知識の出来事の番号。
 fn first_named(events: &[KnowledgeEvent]) -> UnordMap<InstanceId, usize> {
     let mut first = UnordMap::new();
@@ -554,103 +803,6 @@ fn first_named(events: &[KnowledgeEvent]) -> UnordMap<InstanceId, usize> {
         }
     }
     first
-}
-
-/// 隠れた生成・コピーが `new_ids` で取る、後で公開される個体。生成がその個体を作るのに、変身の当て先に取られると、公開の時点で手札に無くなる。
-/// 生成の枠ごとに、変身の当て先にできない個体とできる個体のうち（公開、ID）の早い方を取る。貪欲なので、作れない並びが残る。
-/// 変身の枠は元が空なら個体を作らず、それを計画の時点で決められないので、割り当てとしては解いていない。
-fn reserved_for_generations(
-    events: &[KnowledgeEvent],
-    needed_other: &[(usize, InstanceId)],
-    pinned: &BTreeMap<InstanceId, CardId>,
-    first: &UnordMap<InstanceId, usize>,
-    sources: &[(CardId, CardId)],
-    opp: Seat,
-    initial_hand: usize,
-) -> UnordSet<InstanceId> {
-    let mut pool: Vec<(usize, InstanceId)> = Vec::new();
-    // 生成が作る個体（変身の当て先にできない個体）の数。生成の枠は、この分だけ先に埋まる。
-    let mut ineligible: Vec<(usize, InstanceId)> = Vec::new();
-    for (index, &(published, to)) in needed_other.iter().enumerate() {
-        if index < initial_hand {
-            // 初期の手札の個体は、初期の手札の出来事が作る。
-            continue;
-        }
-        let into = pinned[&to];
-        let by_public = events[..published].iter().enumerate().any(|(at, event)| {
-            matches!(event, KnowledgeEvent::Transform { into: Reveal::Known(kind), .. } if *kind == into)
-                && first.get(&to).is_none_or(|&named| named > at)
-        });
-        if by_public || sources.iter().any(|(_, target)| *target == into) {
-            // 公開の変身・手札で自身を変身させるカードが作る。生成の枠は使わない。
-            continue;
-        }
-        // 変身の当て先になれるのは、公開までの最後の隠れた生成・コピーより後に隠れた変身がある個体だけ（`plan_transforms` の条件と同じ）。
-        // そうでない個体は生成が作る。
-        let last_hidden = events[..published].iter().rposition(|event| {
-            matches!(
-                event,
-                KnowledgeEvent::Transform {
-                    into: Reveal::Hidden,
-                    ids: Reveal::Hidden,
-                    ..
-                }
-            )
-        });
-        let last_generated = events[..published].iter().rposition(|event| {
-            matches!(
-                event,
-                KnowledgeEvent::Enter {
-                    seat,
-                    zone: ReserveZone::Hand,
-                    source: KnowledgeSource::Generated { .. } | KnowledgeSource::CopyOf { .. },
-                    cards: Reveal::Hidden,
-                    ..
-                } if *seat == opp
-            )
-        });
-        if last_hidden.is_some_and(|at| last_generated.is_none_or(|generated| at > generated)) {
-            pool.push((published, to));
-        } else {
-            ineligible.push((published, to));
-        }
-    }
-    pool.sort();
-    ineligible.sort();
-    // 生成の `new_ids` は、その時点の `needed_other` の先頭（公開が生成より後）から取る。
-    // 生成より前の変身に当てられる個体も、生成の方が先に取れば生成の分として予約する。
-    // 変身の当て先にできない個体は、そのまま生成の枠を埋める。
-    let mut reserved = UnordSet::new();
-    for (at, event) in events.iter().enumerate() {
-        let len = match event {
-            KnowledgeEvent::Enter {
-                seat,
-                zone: ReserveZone::Hand,
-                source: KnowledgeSource::Generated { .. } | KnowledgeSource::CopyOf { .. },
-                cards: Reveal::Hidden,
-                len,
-                ..
-            } if *seat == opp => *len,
-            _ => continue,
-        };
-        for _ in 0..len {
-            let ineligible_next = ineligible.iter().position(|&(deadline, _)| deadline > at);
-            let pool_next = pool.iter().position(|&(deadline, _)| deadline > at);
-            match (ineligible_next, pool_next) {
-                (Some(i), Some(p)) if ineligible[i] < pool[p] => {
-                    ineligible.remove(i);
-                }
-                (_, Some(p)) => {
-                    reserved.insert(pool.remove(p).1);
-                }
-                (Some(i), None) => {
-                    ineligible.remove(i);
-                }
-                (None, None) => break,
-            }
-        }
-    }
-    reserved
 }
 
 /// 見えずに出る個体の候補から、後で公開される個体を、ほかに選べる個体があるうちは外す。
@@ -682,170 +834,176 @@ fn avoided_ids(
     pinned.contains_key(&id) || named.contains(&id) || needed_pool.iter().any(|&(_, n)| n == id)
 }
 
-impl<'a> Gen<'a> {
-    fn new(
-        db: &'a CardDb,
-        knowledge: &'a PlayerKnowledge,
-        shared: &'a Shared,
-        mixed: u64,
-        seed: u64,
-    ) -> Self {
-        let observer = knowledge.seat();
-        Self {
-            db,
-            knowledge,
-            shared,
-            observer,
-            opp: observer.other(),
-            rng: Rng::new(mixed ^ 0xA5A5_5A5A_1234_8765),
-            mismatches: 0,
-            seed,
-            replay: Replay::new(db, &[]),
-            completed: Vec::new(),
-            approx: Vec::new(),
-            pool: Vec::new(),
-            hidden_initial_hand: 0,
-            pinned: BTreeMap::new(),
-            kind_of: BTreeMap::new(),
-            needed_pool: Vec::new(),
-            needed_other: Vec::new(),
-            hand_pins: Vec::new(),
-            soft_pins: Vec::new(),
-            copy_kinds: UnordMap::new(),
-            last_copy: None,
-            keep_in_deck: Vec::new(),
-            returned_positions: UnordSet::new(),
-            protected_draws: UnordSet::new(),
-            named: UnordSet::new(),
-            mulligan_end: [0; 2],
-            virtual_leaves: BTreeMap::new(),
-            last_pick: None,
-            pick_avoids_pinned: UnordSet::new(),
-            transform_only: BTreeSet::new(),
-            required_hand: Vec::new(),
-            transformed: Vec::new(),
-            next_hidden: InstanceId::hidden_base(observer.other()),
-            next_private_group: 0,
-            slots: Vec::new(),
-            slot_cursor: 0,
-            deck_kinds: Vec::new(),
-            next_synth: 0,
-            hand_initial_kinds: Vec::new(),
-            played: UnordMap::new(),
-            unit_private: Vec::new(),
-            last_hand_banished: Vec::new(),
-            banished: Vec::new(),
-            gathered: UnordMap::new(),
-        }
-    }
+/// 割り当てた起源。
+#[derive(Clone, Copy, Debug)]
+enum MatchedOrigin {
+    Initial,
+    /// `pool` に推測で置いた個体と同じ個体として扱う。
+    SoftInitial(InstanceId),
+    Slot(usize),
+}
 
-    /// 試行を実行する。合わない値の数が `limit` に達したら、最良を入れ替えられないので止めて `None` を返す。
-    fn run(
-        mut self,
-        prior: &dyn DeckPrior,
-        limit: usize,
-    ) -> Result<Option<(usize, Candidate)>, GenerateError> {
-        self.analyze();
-        // 見えた初期の個体の種類を含む相手のデッキを引く。
-        // 見えずに作られた初期の手札には、公開の時点までに作られていなければならない個体が当たる。
-        let hand_pins: Vec<InstanceId> = self
-            .needed_other
-            .iter()
-            .map(|&(_, id)| id)
-            .take(self.hidden_initial_hand)
-            .collect();
-        let seen: CardCounts = count_cards(
-            self.pinned
-                .iter()
-                .filter(|(id, _)| self.pool.contains(id) || hand_pins.contains(id))
-                .map(|(_, &kind)| kind),
-        );
-        self.hand_pins = hand_pins;
-        let deck = match prior.sample(&seen, &mut self.rng) {
-            Some(deck) => deck,
-            None => {
-                // 推測で結び付けた種類（見えずに出たカード・コピー）を外して、もう一度引く。
-                let hand_pins = self.hand_pins.clone();
-                for id in &self.soft_pins {
-                    if !hand_pins.contains(id) {
-                        self.pinned.remove(id);
-                        self.needed_pool.retain(|&(_, n)| n != *id);
-                        self.keep_in_deck.retain(|&(_, n)| n != *id);
-                    }
+/// 二部グラフの右側で個体1枚を受け入れる枠。
+#[derive(Clone, Copy, Debug)]
+enum OriginRight {
+    Initial(CardId),
+    SoftInitial { id: InstanceId, kind: CardId },
+    Slot(usize),
+}
+
+/// 個体を出来事の枠か初期デッキの枠に割り当てる。
+/// `soft_units` は種類を推測した `pool` の個体。同じ種類の個体を割り当てて統合できる。
+/// 同じ割り当てに偏らないように辺の順を乱数で変える。
+fn match_origins(
+    entries: &[OriginEntry],
+    slots: &[OriginSlot],
+    deck_units: &[CardId],
+    soft_units: &[(InstanceId, CardId)],
+    rng: &mut Rng,
+    relax_slots: bool,
+    relax_initial: bool,
+) -> Option<Vec<MatchedOrigin>> {
+    let slot_units: usize = slots.iter().map(|slot| slot.capacity).sum();
+    let mut rights: Vec<OriginRight> =
+        Vec::with_capacity(deck_units.len() + soft_units.len() + slot_units);
+    for (index, slot) in slots.iter().enumerate() {
+        rights.extend(core::iter::repeat_n(
+            OriginRight::Slot(index),
+            slot.capacity,
+        ));
+    }
+    for &kind in deck_units {
+        rights.push(OriginRight::Initial(kind));
+    }
+    for &(id, kind) in soft_units {
+        rights.push(OriginRight::SoftInitial { id, kind });
+    }
+    let mut adjacency: Vec<Vec<usize>> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut row = Vec::new();
+        let mut hand_group_row = Vec::new();
+        for (right_index, right) in rights.iter().enumerate() {
+            let (hand_group, ok) = match right {
+                OriginRight::Initial(kind) => (
+                    false,
+                    relax_initial || entry.kind.is_none_or(|entry_kind| entry_kind == *kind),
+                ),
+                OriginRight::SoftInitial { kind, .. } => (
+                    false,
+                    entry.kind.is_none_or(|entry_kind| entry_kind == *kind),
+                ),
+                OriginRight::Slot(index) => {
+                    let slot = &slots[*index];
+                    (
+                        slot.hand_group,
+                        slot.event < entry.first && (relax_slots || slot.accepts(entry.kind)),
+                    )
                 }
-                let seen: CardCounts = count_cards(
-                    self.pinned
-                        .iter()
-                        .filter(|(id, _)| self.pool.contains(id) || hand_pins.contains(id))
-                        .map(|(_, &kind)| kind),
-                );
-                prior
-                    .sample(&seen, &mut self.rng)
-                    .ok_or(GenerateError::PriorExhausted)?
-            }
-        };
-        let total = self.pool.len() + self.hidden_initial_hand;
-        if deck.len() != total {
-            return Err(GenerateError::Invariant(
-                "the sampled deck does not match the number of initial individuals",
-            ));
-        }
-        self.assign(&deck);
-        self.deck_kinds = deck.clone();
-        self.plan_transform_only();
-        self.plan_required_hand();
-        let events = self.knowledge.events();
-        for (at, known) in events.iter().enumerate() {
-            let event = self.complete(at, known);
-            if self.replay.apply(&event).is_err() {
-                self.mismatches += 1;
-                self.approx.push(Approximation {
-                    kind: ApproxKind::ReplayFailed,
-                    at,
-                });
-            }
-            let fires = match &event {
-                Event::HandGroupResolved {
-                    group,
-                    controller,
-                    public,
-                    ..
-                } if *controller == self.opp => Some((*group, *public)),
-                _ => None,
             };
-            let hidden = match &event {
-                Event::HiddenOptions {
-                    owner,
-                    group,
-                    n,
-                    options,
-                } => Some((*owner, *group, *n, options.clone())),
-                _ => None,
-            };
-            self.completed.push(event);
-            if let Some((group, public)) = fires {
-                self.fire_hand_group(at, group, public);
+            if !ok {
+                continue;
             }
-            if let Some((owner, group, n, options)) = hidden {
-                self.fire_hidden_options(at, owner, group, n, &options);
-            }
-            if self.mismatches >= limit {
-                return Ok(None);
+            if hand_group {
+                hand_group_row.push(right_index);
+            } else {
+                row.push(right_index);
             }
         }
-        let mismatches = self.mismatches;
-        Ok(Some((mismatches, self.finish(deck)?)))
+        if row.is_empty() && hand_group_row.is_empty() {
+            return None;
+        }
+        rng.shuffle(&mut row);
+        rng.shuffle(&mut hand_group_row);
+        let mut edges = row;
+        edges.extend(hand_group_row);
+        adjacency.push(edges);
     }
+    fn augment(
+        left: usize,
+        adjacency: &[Vec<usize>],
+        owner: &mut [Option<usize>],
+        seen: &mut [bool],
+    ) -> bool {
+        for &right in &adjacency[left] {
+            if core::mem::replace(&mut seen[right], true) {
+                continue;
+            }
+            if owner[right].is_none_or(|other| augment(other, adjacency, owner, seen)) {
+                owner[right] = Some(left);
+                return true;
+            }
+        }
+        false
+    }
+    let mut owner: Vec<Option<usize>> = vec![None; rights.len()];
+    let mut seen = vec![false; rights.len()];
+    for left in 0..entries.len() {
+        seen.fill(false);
+        if !augment(left, &adjacency, &mut owner, &mut seen) {
+            return None;
+        }
+    }
+    let mut out: Vec<Option<MatchedOrigin>> = vec![None; entries.len()];
+    for (right_index, assigned) in owner.iter().enumerate() {
+        let Some(left) = *assigned else {
+            continue;
+        };
+        out[left] = Some(match rights[right_index] {
+            OriginRight::Initial(_) => MatchedOrigin::Initial,
+            OriginRight::SoftInitial { id, .. } => MatchedOrigin::SoftInitial(id),
+            OriginRight::Slot(index) => MatchedOrigin::Slot(index),
+        });
+    }
+    out.into_iter().collect()
+}
 
-    // ----- 前の準備 -------------------------------------------------------
+/// 割り当ての結果。
+struct SplitOrigins {
+    /// 初期デッキの空き枠に割り当てた個体。
+    initial: Vec<OriginEntry>,
+    /// 同じ個体として扱う組。`pool` に推測で置いた個体IDと後で名前が付く個体を対応付ける。
+    merged: Vec<(InstanceId, OriginEntry)>,
+    /// 出来事が作る個体の並び。キーは出来事の番号。
+    origins: BTreeMap<usize, Vec<InstanceId>>,
+}
 
-    /// 知識の出来事を前から調べて、初期の個体・公開される個体・隠れて引く枚数を集める。
-    fn analyze(&mut self) {
-        let events = self.knowledge.events();
-        let opp = self.opp;
+/// 割り当てを、初期デッキに入れる個体・推測した個体と統合する組・出来事が作る個体に分ける。
+fn split_matches(
+    entries: &[OriginEntry],
+    slots: &[OriginSlot],
+    matched: Vec<MatchedOrigin>,
+) -> SplitOrigins {
+    let mut initial = Vec::new();
+    let mut merged = Vec::new();
+    let mut origins: BTreeMap<usize, Vec<InstanceId>> = BTreeMap::new();
+    for (entry, origin) in entries.iter().zip(matched) {
+        match origin {
+            MatchedOrigin::Initial => initial.push(entry.clone()),
+            MatchedOrigin::SoftInitial(id) => merged.push((id, entry.clone())),
+            MatchedOrigin::Slot(index) => {
+                origins
+                    .entry(slots[index].event)
+                    .or_default()
+                    .push(entry.id);
+            }
+        }
+    }
+    SplitOrigins {
+        initial,
+        merged,
+        origins,
+    }
+}
+
+impl Prepared {
+    /// 知識の出来事を順に調べて、起源の割り当てと復元に必要な個体や枚数を集める。
+    fn new(db: &CardDb, knowledge: &PlayerKnowledge) -> Self {
+        let events = knowledge.events();
+        let observer = knowledge.seat();
+        let opp = observer.other();
         // 出来事が名指す個体のIDの最大。
         let mut max_id = 0u32;
-        let mut max_hidden = self.next_hidden;
+        let mut max_hidden = InstanceId::hidden_base(opp);
         let mut see = |id: InstanceId| match id.hidden_owner() {
             None => max_id = max_id.max(id.0 + 1),
             Some(owner) if owner == opp => max_hidden = max_hidden.max(id.0 + 1),
@@ -853,31 +1011,59 @@ impl<'a> Gen<'a> {
         };
         let mut defined: UnordMap<InstanceId, usize> = UnordMap::new();
         let mut hand_count = [0usize; 2];
+        let mut deck_count = [0usize; 2];
         let mut hand_before: Vec<[usize; 2]> = Vec::with_capacity(events.len());
+        let mut deck_before: Vec<[usize; 2]> = Vec::with_capacity(events.len());
+        let mut sizes_before: Vec<usize> = Vec::with_capacity(events.len());
+        let mut named_buf: Vec<InstanceId> = Vec::new();
+        let mut returned_positions: UnordSet<(Seat, usize)> = UnordSet::new();
+        let mut mulligan_end = [0usize; 2];
+        let mut slots: Vec<(usize, Option<cardsim_core::CardFilter>)> = Vec::new();
+        let mut hidden_initial_hand = 0usize;
+        let mut hidden_initial_deck = 0usize;
+        let mut pool: Vec<InstanceId> = Vec::new();
         for (at, event) in events.iter().enumerate() {
             hand_before.push(hand_count);
+            deck_before.push(deck_count);
+            sizes_before.push(hand_count[opp.index()] + deck_count[opp.index()]);
+            named_buf.clear();
+            named_ids(event, &mut named_buf);
+            for &id in &named_buf {
+                see(id);
+            }
             match event {
                 KnowledgeEvent::Leave {
-                    seat,
-                    from: ReserveZone::Hand,
-                    len,
-                    ..
-                } => hand_count[seat.index()] = hand_count[seat.index()].saturating_sub(*len),
+                    seat, from, len, ..
+                } => match from {
+                    ReserveZone::Hand => {
+                        hand_count[seat.index()] = hand_count[seat.index()].saturating_sub(*len);
+                    }
+                    ReserveZone::Deck => {
+                        deck_count[seat.index()] = deck_count[seat.index()].saturating_sub(*len);
+                    }
+                },
                 KnowledgeEvent::Enter {
                     seat,
-                    zone: ReserveZone::Hand,
+                    zone,
                     at: pos,
                     len,
                     ..
-                } => {
-                    if *pos < hand_count[seat.index()] {
-                        // 手札の埋まっている位置に入れる出来事（マリガン）：そこにあったカードはデッキに戻る。
-                        self.returned_positions.insert((*seat, *pos));
-                        self.mulligan_end[seat.index()] = at;
-                    } else {
-                        hand_count[seat.index()] += len;
-                    }
-                }
+                } => match zone {
+                    ReserveZone::Hand => match pos {
+                        Some(pos) if *pos < hand_count[seat.index()] => {
+                            // マリガンで埋まった位置にカードを入れると、元のカードはデッキに戻る。
+                            returned_positions.insert((*seat, *pos));
+                            mulligan_end[seat.index()] = at;
+                        }
+                        _ => hand_count[seat.index()] += len,
+                    },
+                    ReserveZone::Deck => match pos {
+                        Some(pos) => {
+                            deck_count[seat.index()] = deck_count[seat.index()].max(*pos + *len);
+                        }
+                        None => deck_count[seat.index()] += len,
+                    },
+                },
                 _ => {}
             }
             match event {
@@ -898,15 +1084,17 @@ impl<'a> Gen<'a> {
                             && *zone == ReserveZone::Deck
                             && matches!(source, KnowledgeSource::Initial { .. })
                         {
-                            self.pool.extend(ids.iter().copied());
+                            pool.extend(ids.iter().copied());
                         }
                     } else if *seat == opp {
                         match source {
                             KnowledgeSource::Drawn { filter } => {
-                                self.slots
-                                    .extend(core::iter::repeat_n((at, filter.clone()), *len));
+                                slots.extend(core::iter::repeat_n((at, filter.clone()), *len));
                             }
-                            KnowledgeSource::Initial { .. } => self.hidden_initial_hand += len,
+                            KnowledgeSource::Initial { .. } if *zone == ReserveZone::Hand => {
+                                hidden_initial_hand += len;
+                            }
+                            KnowledgeSource::Initial { .. } => hidden_initial_deck += len,
                             _ => {}
                         }
                     }
@@ -929,60 +1117,53 @@ impl<'a> Gen<'a> {
             }
         }
         // マリガンで戻る位置に引く隠れた引きは、公開される個体を引けない（draw の protect と同じ条件）。
+        let mut protected_draws: UnordSet<usize> = UnordSet::new();
         for (at, event) in events.iter().enumerate() {
             if let KnowledgeEvent::Enter {
                 seat,
-                at: pos,
+                at: Some(pos),
                 source: KnowledgeSource::Drawn { .. },
                 cards: Reveal::Hidden,
                 len,
                 ..
             } = event
                 && *seat == opp
-                && at < self.mulligan_end[seat.index()]
+                && at < mulligan_end[seat.index()]
                 && (0..*len).any(|i| {
-                    self.returned_positions.contains(&(*seat, *pos + i))
+                    returned_positions.contains(&(*seat, *pos + i))
                         && *pos + i >= hand_before[at][seat.index()]
                 })
             {
-                self.protected_draws.insert(at);
+                protected_draws.insert(at);
             }
         }
-        // 公開された個体の領域の手がかり：選んだ個体として名指しされた相手の個体は、その時点で手札にあった。
-        for (at, event) in events.iter().enumerate() {
-            let KnowledgeEvent::Pick {
-                picked: Reveal::Known(picked),
-                ..
-            } = event
-            else {
-                continue;
-            };
-            for &id in picked {
-                if self.pool.contains(&id) && !self.needed_pool.iter().any(|&(_, n)| n == id) {
-                    self.needed_pool.push((at, id));
-                }
-            }
-        }
-        for p in &self.knowledge.board().players {
+        for p in &knowledge.board().players {
             p.board.iter().for_each(|u| see(u.id));
             p.leader_area.crests.iter().for_each(|c| see(c.id));
         }
-        if let Some(pending) = &self.knowledge.board().pending
+        if let Some(pending) = &knowledge.board().pending
             && let cardsim_core::Activation::Play { card, .. } = &pending.activation
         {
             see(card.id);
         }
-        for c in self
-            .knowledge
+        for c in knowledge
             .own()
             .hand
             .iter()
-            .chain(self.knowledge.own().deck.iter())
+            .chain(knowledge.own().deck.iter())
         {
             see(c.id);
         }
-        self.next_synth = max_id;
-        self.next_hidden = max_hidden;
+        let mut next_synth = max_id;
+        let next_hidden = max_hidden;
+        // 相手の初期デッキの個体には候補内で使う仮のIDを振る。
+        // 後で見える個体を初期デッキに割り当てたら、空き枠の仮のIDを置き換える。
+        for _ in 0..hidden_initial_deck {
+            let id = InstanceId(next_synth);
+            next_synth += 1;
+            pool.push(id);
+        }
+        let mut named: UnordSet<InstanceId> = UnordSet::new();
         for event in events {
             if !matches!(
                 event,
@@ -991,12 +1172,29 @@ impl<'a> Gen<'a> {
                     ..
                 }
             ) {
-                named_ids(event, &mut self.named);
+                named_ids(event, &mut named);
             }
         }
+        let first_names = first_named(events);
+        let is_observer = |id: InstanceId| {
+            let own = knowledge.own();
+            own.hand.iter().chain(own.deck.iter()).any(|c| c.id == id)
+                || knowledge.board().players[observer.index()]
+                    .board
+                    .iter()
+                    .any(|u| u.id == id)
+        };
         // 公開された種類を集める。
         let mut leave_kinds: UnordMap<InstanceId, CardId> = UnordMap::new();
         let mut leave_at: UnordMap<InstanceId, usize> = UnordMap::new();
+        let mut pinned_base: BTreeMap<InstanceId, CardId> = BTreeMap::new();
+        let mut needed_pool_base: Vec<(usize, InstanceId)> = Vec::new();
+        let mut keep_in_deck_base: Vec<(usize, InstanceId)> = Vec::new();
+        let mut origin_entries: Vec<OriginEntry> = Vec::new();
+        let mut needed_other_info: UnordMap<InstanceId, (usize, usize, ReserveZone)> =
+            UnordMap::new();
+        let mut leave_actions: Vec<LeaveAction> = Vec::new();
+        let mut has_virtual_leaves = false;
         for (at, event) in events.iter().enumerate() {
             let KnowledgeEvent::Leave {
                 seat,
@@ -1014,36 +1212,1304 @@ impl<'a> Gen<'a> {
                     for (&id, &kind) in ids.iter().zip(kinds) {
                         leave_kinds.insert(id, kind);
                         leave_at.insert(id, at);
-                        let deadline = self.discount_deadline(at, kind, played.as_ref());
-                        self.pin(id, kind, at, deadline, *from, &defined);
+                        if *seat == opp {
+                            let deadline =
+                                discount_deadline(db, knowledge, opp, at, kind, played.as_ref());
+                            let in_pool = pool.contains(&id);
+                            if in_pool && *from == ReserveZone::Deck {
+                                // デッキから出る個体は、その時点までデッキにある。
+                                pinned_base.insert(id, kind);
+                                keep_in_deck_base.push((at, id));
+                                leave_actions.push(LeaveAction::Pin {
+                                    id,
+                                    kind,
+                                    keep: Some(at),
+                                    needed: None,
+                                });
+                            } else if in_pool {
+                                pinned_base.insert(id, kind);
+                                needed_pool_base.push((deadline, id));
+                                leave_actions.push(LeaveAction::Pin {
+                                    id,
+                                    kind,
+                                    keep: None,
+                                    needed: Some(deadline),
+                                });
+                            } else if defined.get(&id).is_none_or(|&d| d > at) && !is_observer(id) {
+                                pinned_base.insert(id, kind);
+                                origin_entries.push(OriginEntry {
+                                    id,
+                                    first: first_names.get(&id).copied().unwrap_or(at),
+                                    kind: Some(kind),
+                                });
+                                needed_other_info.entry(id).or_insert((at, deadline, *from));
+                                leave_actions.push(LeaveAction::Pin {
+                                    id,
+                                    kind,
+                                    keep: None,
+                                    needed: None,
+                                });
+                            }
+                        }
                     }
                 }
                 Reveal::Hidden => {
-                    // 見えずに場に出た相手のカード。相手の個体の1つに結び付ける。
+                    // 場に出たカードの種類だけが見える場合は、相手の個体を推測する。
                     if *seat == opp {
-                        self.virtual_pending(at, kinds);
+                        leave_actions.push(LeaveAction::Virtual {
+                            at,
+                            kinds: kinds.clone(),
+                        });
+                        has_virtual_leaves = true;
                     }
                 }
             }
         }
-        self.plan_transforms();
-        self.plan_public_kinds(&leave_kinds, &leave_at);
-        self.pick_avoids_pinned = self
-            .shared
-            .pick_avoids_pinned
-            .get_or_init(|| pick_avoidance(events))
-            .clone();
+        // 公開された個体の領域の手がかり：選んだ個体として名指しされた相手の個体は、その時点で手札にあった。
+        let mut picked_pool_ids: Vec<(usize, InstanceId)> = Vec::new();
+        for (at, event) in events.iter().enumerate() {
+            let KnowledgeEvent::Pick {
+                picked: Reveal::Known(picked),
+                ..
+            } = event
+            else {
+                continue;
+            };
+            for &id in picked {
+                if pool.contains(&id) {
+                    picked_pool_ids.push((at, id));
+                }
+            }
+        }
+        origin_entries.sort_by_key(|entry| (entry.first, entry.id));
+        origin_entries.dedup_by_key(|entry| entry.id);
+        let pick_avoids_pinned = pick_avoidance(events);
+        let mut id_kinds: UnordMap<InstanceId, CardId> = UnordMap::new();
+        for card in knowledge
+            .own()
+            .hand
+            .iter()
+            .chain(knowledge.own().deck.iter())
+        {
+            id_kinds.insert(card.id, card.card);
+        }
+        for event in events {
+            match event {
+                KnowledgeEvent::Leave {
+                    cards: Reveal::Known(ids),
+                    kinds: Reveal::Known(kinds),
+                    ..
+                } => {
+                    for (&id, &kind) in ids.iter().zip(kinds) {
+                        id_kinds.insert(id, kind);
+                    }
+                }
+                KnowledgeEvent::Enter {
+                    source:
+                        KnowledgeSource::Initial {
+                            card: Reveal::Known(kind),
+                        }
+                        | KnowledgeSource::Generated {
+                            card: Reveal::Known(kind),
+                        },
+                    cards: Reveal::Known(ids),
+                    ..
+                }
+                | KnowledgeEvent::Enter {
+                    source: KnowledgeSource::Returned { card: kind },
+                    cards: Reveal::Known(ids),
+                    ..
+                } => {
+                    for &id in ids {
+                        id_kinds.insert(id, *kind);
+                    }
+                }
+                KnowledgeEvent::TransformKind {
+                    from,
+                    into,
+                    ids: Reveal::Known(pairs),
+                    ..
+                } => {
+                    for &(old, new) in pairs {
+                        id_kinds.insert(old, *from);
+                        id_kinds.insert(new, *into);
+                    }
+                }
+                KnowledgeEvent::Transform {
+                    into: Reveal::Known(kind),
+                    ids: Reveal::Known(ids),
+                    ..
+                } => {
+                    for &id in ids {
+                        id_kinds.insert(id, *kind);
+                    }
+                }
+                KnowledgeEvent::HandGroupQueued {
+                    snapshot: Reveal::Known(list),
+                    ..
+                } => {
+                    for &(id, kind) in list {
+                        id_kinds.insert(id, kind);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut observer_kinds: BTreeSet<CardId> =
+            knowledge.own_deck_list().iter().copied().collect();
+        for card in knowledge
+            .own()
+            .hand
+            .iter()
+            .chain(knowledge.own().deck.iter())
+        {
+            observer_kinds.insert(card.card);
+        }
+        let observer_board = &knowledge.board().players[observer.index()];
+        for unit in &observer_board.board {
+            observer_kinds.insert(unit.card);
+        }
+        for crest in &observer_board.leader_area.crests {
+            observer_kinds.insert(crest.card);
+        }
+        for event in events {
+            match event {
+                KnowledgeEvent::Enter {
+                    seat,
+                    source,
+                    cards,
+                    ..
+                } if *seat == observer => {
+                    if let Reveal::Known(ids) = cards {
+                        for id in ids {
+                            if let Some(&kind) = id_kinds.get(id) {
+                                observer_kinds.insert(kind);
+                            }
+                        }
+                    }
+                    match source {
+                        KnowledgeSource::Initial {
+                            card: Reveal::Known(kind),
+                        }
+                        | KnowledgeSource::Generated {
+                            card: Reveal::Known(kind),
+                        }
+                        | KnowledgeSource::Returned { card: kind } => {
+                            observer_kinds.insert(*kind);
+                        }
+                        _ => {}
+                    }
+                }
+                KnowledgeEvent::Leave {
+                    seat,
+                    cards: Reveal::Known(ids),
+                    kinds: Reveal::Known(kinds),
+                    ..
+                } if *seat == observer => {
+                    observer_kinds.extend(kinds.iter().copied());
+                    for id in ids {
+                        if let Some(&kind) = id_kinds.get(id) {
+                            observer_kinds.insert(kind);
+                        }
+                    }
+                }
+                KnowledgeEvent::TransformKind {
+                    seat, from, into, ..
+                } if *seat == observer => {
+                    observer_kinds.insert(*from);
+                    observer_kinds.insert(*into);
+                }
+                KnowledgeEvent::HandGroupQueued {
+                    controller,
+                    snapshot: Reveal::Known(list),
+                    ..
+                } if *controller == observer => {
+                    observer_kinds.extend(list.iter().map(|&(_, kind)| kind));
+                }
+                _ => {}
+            }
+        }
+        let mut origin_slots: Vec<OriginSlot> = Vec::new();
+        let mut copy_enter_kinds: UnordMap<usize, Option<BTreeSet<CardId>>> = UnordMap::new();
+        let mut group_caps: UnordMap<cardsim_core::GroupRef, usize> = UnordMap::new();
+        for (at, event) in events.iter().enumerate() {
+            match event {
+                KnowledgeEvent::Enter { group, len, .. } => {
+                    *group_caps.entry(*group).or_default() += *len;
+                }
+                KnowledgeEvent::Pick {
+                    from,
+                    by,
+                    out,
+                    picked,
+                    count,
+                    ..
+                } => {
+                    let n = match picked {
+                        Reveal::Known(ids) => ids.len(),
+                        Reveal::Hidden => match count {
+                            Reveal::Known(n) => *n,
+                            Reveal::Hidden => match from {
+                                Selector::FuseTarget { .. } => 1,
+                                _ => match by {
+                                    Picker::Effect(_) => sizes_before[at],
+                                    Picker::Player(_) | Picker::Random(_) => 1,
+                                },
+                            },
+                        },
+                    };
+                    *group_caps.entry(*out).or_default() += n;
+                }
+                KnowledgeEvent::Gathered { group, cards } => {
+                    let n = match cards {
+                        Reveal::Known(ids) => ids.len(),
+                        Reveal::Hidden => sizes_before[at],
+                    };
+                    group_caps
+                        .entry(*group)
+                        .and_modify(|cap| *cap = (*cap).max(n))
+                        .or_insert(n);
+                }
+                KnowledgeEvent::Transform { out, ids, .. } => {
+                    let n = match ids {
+                        Reveal::Known(ids) => ids.len(),
+                        Reveal::Hidden => sizes_before[at],
+                    };
+                    group_caps
+                        .entry(*out)
+                        .and_modify(|cap| *cap = (*cap).max(n))
+                        .or_insert(n);
+                }
+                _ => {}
+            }
+        }
+        for (at, event) in events.iter().enumerate() {
+            match event {
+                KnowledgeEvent::Enter {
+                    seat,
+                    source,
+                    cards: Reveal::Hidden,
+                    len,
+                    ..
+                } if *seat == opp => match source {
+                    KnowledgeSource::Generated { card } => {
+                        if *len > 0 {
+                            let allowed = match card {
+                                Reveal::Known(kind) => Some(BTreeSet::from([*kind])),
+                                Reveal::Hidden => None,
+                            };
+                            origin_slots.push(OriginSlot {
+                                event: at,
+                                allowed,
+                                capacity: *len,
+                                hand_group: false,
+                                source_kind: None,
+                            });
+                        }
+                    }
+                    KnowledgeSource::CopyOf { from, of } => {
+                        if *len > 0 {
+                            let allowed = match of {
+                                Reveal::Known(ids) => {
+                                    let kinds: Option<BTreeSet<CardId>> =
+                                        ids.iter().map(|id| id_kinds.get(id).copied()).collect();
+                                    kinds.filter(|kinds| !kinds.is_empty())
+                                }
+                                Reveal::Hidden => selector_zone(from)
+                                    .filter(|&(seat, _)| seat == observer)
+                                    .and_then(|_| {
+                                        (!observer_kinds.is_empty()).then(|| observer_kinds.clone())
+                                    }),
+                            };
+                            copy_enter_kinds.insert(at, allowed.clone());
+                            origin_slots.push(OriginSlot {
+                                event: at,
+                                allowed,
+                                capacity: *len,
+                                hand_group: false,
+                                source_kind: None,
+                            });
+                        }
+                    }
+                    _ => {}
+                },
+                KnowledgeEvent::TransformKind {
+                    seat,
+                    from,
+                    into,
+                    ids: Reveal::Hidden,
+                    ..
+                } if *seat == opp => {
+                    let capacity = sizes_before[at];
+                    if capacity > 0 {
+                        origin_slots.push(OriginSlot {
+                            event: at,
+                            allowed: Some(BTreeSet::from([*into])),
+                            capacity,
+                            hand_group: false,
+                            source_kind: Some(*from),
+                        });
+                    }
+                }
+                KnowledgeEvent::Transform {
+                    at: selector,
+                    from,
+                    into,
+                    ids: Reveal::Hidden,
+                    ..
+                } => {
+                    let capacity = match from {
+                        Reveal::Known(ids) => ids.len(),
+                        Reveal::Hidden => selector_capacity(
+                            selector,
+                            at,
+                            &group_caps,
+                            &hand_before,
+                            &deck_before,
+                            &sizes_before,
+                        ),
+                    };
+                    if capacity > 0 {
+                        let allowed = match into {
+                            Reveal::Known(kind) => Some(BTreeSet::from([*kind])),
+                            Reveal::Hidden => None,
+                        };
+                        origin_slots.push(OriginSlot {
+                            event: at,
+                            allowed,
+                            capacity,
+                            hand_group: false,
+                            source_kind: None,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        // 個体の初出より前の公開された変身先にその種類がなければ、手札での変身元を調べる。
+        let needs_hand_transforms = origin_entries.iter().any(|entry| {
+            let Some(kind) = entry.kind else {
+                return false;
+            };
+            !events[..entry.first].iter().any(|event| {
+                matches!(
+                    event,
+                    KnowledgeEvent::Transform {
+                        into: Reveal::Known(into),
+                        ..
+                    } if *into == kind
+                )
+            })
+        });
+        let self_transforms = if needs_hand_transforms {
+            self_transforms(db)
+        } else {
+            Vec::new()
+        };
+        Self {
+            observer,
+            pool,
+            hidden_initial_hand,
+            next_synth,
+            next_hidden,
+            origin_entries,
+            needed_other_info,
+            copy_enter_kinds,
+            named,
+            protected_draws,
+            returned_positions,
+            mulligan_end,
+            slots,
+            leave_kinds,
+            leave_at,
+            pick_avoids_pinned,
+            leave_actions,
+            has_virtual_leaves,
+            picked_pool_ids,
+            pinned_base,
+            needed_pool_base,
+            keep_in_deck_base,
+            origin_slots,
+            self_transforms,
+        }
+    }
+}
+
+/// 相手が印刷されたコストより少ないPPでプレイした個体を引く期限。
+/// コストの差を埋めるまで手札の能力の起点を新しい順にたどる。
+fn discount_deadline(
+    db: &CardDb,
+    knowledge: &PlayerKnowledge,
+    opp: Seat,
+    at: usize,
+    kind: CardId,
+    played: Option<&cardsim_core::PublicPlay>,
+) -> usize {
+    let Some(played) = played else {
+        return at;
+    };
+    if played.played_as.is_some() || played.enhance > 0 {
+        return at;
+    }
+    let def = db.get(kind);
+    let mut missing = i32::from(def.cost) - i32::from(played.paid);
+    if missing <= 0 {
+        return at;
+    }
+    let events = &knowledge.events()[..at];
+    let mut deadline = at;
+    for (i, event) in events.iter().enumerate().rev() {
+        let KnowledgeEvent::HandGroupQueued {
+            controller,
+            origin,
+            subject,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if *controller != opp {
+            continue;
+        }
+        let actor = hand_origin_actor(origin, *subject, events, i, *controller);
+        let discount = def
+            .card_abilities()
+            .filter(|(_, ability)| {
+                origin.fires(
+                    db,
+                    InstanceId::NONE,
+                    opp,
+                    actor,
+                    Zone::HAND,
+                    ability.trigger,
+                )
+            })
+            .find_map(|(_, ability)| self_discount(&ability.effect));
+        if let Some(n) = discount {
+            deadline = i;
+            missing += n;
+            if missing <= 0 {
+                break;
+            }
+        }
+    }
+    deadline
+}
+
+impl<'a> Gen<'a> {
+    fn new(
+        db: &'a CardDb,
+        knowledge: &'a PlayerKnowledge,
+        prep: &'a Prepared,
+        shared: &'a Shared,
+        mixed: u64,
+        seed: u64,
+        prefer_grant_targets: bool,
+    ) -> Self {
+        let observer = prep.observer;
+        Self {
+            db,
+            knowledge,
+            shared,
+            prep,
+            observer,
+            opp: observer.other(),
+            rng: Rng::new(mixed ^ 0xA5A5_5A5A_1234_8765),
+            seed,
+            prefer_grant_targets,
+            mismatches: 0,
+            replay: Replay::new(db, &[]),
+            completed: Vec::new(),
+            approx: Vec::new(),
+            pool: Vec::new(),
+            initial_deck_cursor: 0,
+            origin_slots: Vec::new(),
+            origins: BTreeMap::new(),
+            pinned: BTreeMap::new(),
+            kind_of: BTreeMap::new(),
+            needed_pool: Vec::new(),
+            hand_pins: Vec::new(),
+            soft_pins: Vec::new(),
+            copy_kinds: UnordMap::new(),
+            last_copy: None,
+            keep_in_deck: Vec::new(),
+            virtual_leaves: BTreeMap::new(),
+            last_pick: None,
+            transform_only: BTreeSet::new(),
+            required_hand: Vec::new(),
+            next_private_group: [0; 2],
+            slot_cursor: 0,
+            deck_kinds: Vec::new(),
+            next_synth: prep.next_synth,
+            hand_initial_kinds: Vec::new(),
+            played: UnordMap::new(),
+            played_cost_changed: UnordMap::new(),
+            filled_origins: UnordMap::new(),
+            unit_private: Vec::new(),
+            last_hand_banished: Vec::new(),
+            banished: Vec::new(),
+            gathered: UnordMap::new(),
+        }
+    }
+
+    /// 試行を実行する。合わない値の数が `limit` に達したら、最良を入れ替えられないので止めて `None` を返す。
+    fn run(
+        mut self,
+        prior: &dyn DeckPrior,
+        limit: usize,
+    ) -> Result<Option<(usize, Candidate)>, GenerateError> {
+        self.analyze_attempt();
+        let deck = self.choose_origins(prior)?;
+        let total = self.pool.len() + self.prep.hidden_initial_hand;
+        if deck.len() != total {
+            return Err(GenerateError::Invariant(
+                "the sampled deck does not match the number of initial individuals",
+            ));
+        }
+        self.assign(&deck);
+        self.deck_kinds = deck.clone();
+        self.plan_transform_only();
+        self.plan_required_hand();
+        self.plan_initial_hands();
+        let events = self.knowledge.events();
+        {
+            for (at, known) in events.iter().enumerate() {
+                let event = self.complete(at, known);
+                if self.replay.apply(&event).is_err() {
+                    self.mismatches += 1;
+                    self.approx.push(Approximation {
+                        kind: ApproxKind::ReplayFailed,
+                        at,
+                    });
+                }
+                let fires = match &event {
+                    Event::HandGroupResolved {
+                        group,
+                        controller,
+                        public,
+                        ..
+                    } if *controller == self.opp => Some((*group, *public)),
+                    _ => None,
+                };
+                let hidden = match &event {
+                    Event::HiddenOptions {
+                        owner,
+                        group,
+                        n,
+                        options,
+                        active,
+                    } => Some((*owner, *group, *n, options.clone(), *active)),
+                    _ => None,
+                };
+                self.completed.push(event);
+                if let Some((group, public)) = fires {
+                    self.fire_hand_group(at, group, public);
+                }
+                if let Some((owner, group, n, options, active)) = hidden {
+                    self.fire_hidden_options(at, owner, group, n, &options, active);
+                }
+                if self.mismatches >= limit {
+                    return Ok(None);
+                }
+            }
+        }
+        let mismatches = self.mismatches;
+        Ok(Some((mismatches, self.finish(deck)?)))
+    }
+
+    // ----- 試行ごとの準備 -------------------------------------------------
+
+    /// 共通の準備に試行ごとの個体の割り当てを加える。
+    fn analyze_attempt(&mut self) {
+        let prep = self.prep;
+        self.pool = prep.pool.clone();
+        if prep.has_virtual_leaves {
+            for action in &prep.leave_actions {
+                match action {
+                    LeaveAction::Pin {
+                        id,
+                        kind,
+                        keep,
+                        needed,
+                    } => {
+                        self.pinned.insert(*id, *kind);
+                        if let Some(keep) = keep {
+                            self.keep_in_deck.push((*keep, *id));
+                        }
+                        if let Some(needed) = needed {
+                            self.needed_pool.push((*needed, *id));
+                        }
+                    }
+                    LeaveAction::Virtual { at, kinds } => self.virtual_pending(*at, kinds),
+                }
+            }
+        } else {
+            self.pinned = prep.pinned_base.clone();
+            self.needed_pool = prep.needed_pool_base.clone();
+            self.keep_in_deck = prep.keep_in_deck_base.clone();
+        }
+        for &(at, id) in &prep.picked_pool_ids {
+            if !self.needed_pool.iter().any(|&(_, n)| n == id) {
+                self.needed_pool.push((at, id));
+            }
+        }
+        let planned_hand_sources = self.plan_hand_transform_sources();
+        self.plan_public_kinds();
+        self.origin_slots = prep.origin_slots.clone();
+        let opp = self.opp;
+        let events = self.knowledge.events();
+        let mut hand_group_slots: BTreeMap<(usize, CardId), usize> = BTreeMap::new();
+        for (_source_id, into, deadline) in planned_hand_sources {
+            let Some(KnowledgeEvent::HandGroupQueued {
+                group, controller, ..
+            }) = events.get(deadline)
+            else {
+                continue;
+            };
+            if *controller != opp {
+                continue;
+            }
+            let Some(resolved) =
+                events
+                    .iter()
+                    .enumerate()
+                    .skip(deadline)
+                    .find_map(|(index, event)| match event {
+                        KnowledgeEvent::HandGroupResolved {
+                            group: resolved_group,
+                            controller,
+                            ..
+                        } if resolved_group == group && *controller == opp => Some(index),
+                        _ => None,
+                    })
+            else {
+                continue;
+            };
+            *hand_group_slots.entry((resolved, into)).or_default() += 1;
+        }
+        for ((event, kind), capacity) in hand_group_slots {
+            self.origin_slots.push(OriginSlot {
+                event,
+                allowed: Some(BTreeSet::from([kind])),
+                capacity,
+                hand_group: true,
+                source_kind: None,
+            });
+        }
         self.needed_pool.sort();
-        self.needed_other.sort();
+    }
+
+    /// 出来事の枠に入らない個体と、推測で種類を割り当てた初期個体について、事前分布に要求する枚数を種類ごとに数える。
+    fn forced_initial_counts(
+        &self,
+        soft: SoftMode,
+        left_soft: &UnordSet<InstanceId>,
+    ) -> CardCounts {
+        let mut seen = CardCounts::new();
+        for entry in &self.prep.origin_entries {
+            let has_slot = self.origin_slots.iter().any(|slot| {
+                slot.capacity > 0 && slot.event < entry.first && slot.accepts(entry.kind)
+            });
+            if !has_slot && let Some(kind) = entry.kind {
+                *seen.entry(kind).or_default() += 1;
+            }
+        }
+        if soft != SoftMode::Off {
+            let mut pinned = CardCounts::new();
+            let mut left = CardCounts::new();
+            for id in &self.pool {
+                if let Some(&kind) = self.pinned.get(id) {
+                    let counts = if left_soft.contains(id) {
+                        &mut left
+                    } else {
+                        &mut pinned
+                    };
+                    *counts.entry(kind).or_default() += 1;
+                }
+            }
+            // 先に領域を離れた個体は後で名前が付く個体と統合できないので、枚数を足す。
+            for (kind, count) in left {
+                *seen.entry(kind).or_default() += count;
+            }
+            for (kind, count) in pinned {
+                let required = seen.entry(kind).or_default();
+                *required = match soft {
+                    SoftMode::Merged => (*required).max(count),
+                    SoftMode::Separate | SoftMode::Off => *required + count,
+                };
+            }
+        }
+        seen
+    }
+
+    /// 観測者に個体が見えない `Leave` に推測で割り当てた初期個体。
+    fn soft_left_ids(&self) -> UnordSet<InstanceId> {
+        self.virtual_leaves
+            .values()
+            .flat_map(|ids| ids.iter().copied())
+            .collect()
+    }
+
+    /// 候補のデッキに合わせて `TransformKind` の枠の容量を更新する。
+    fn slots_for_deck(&self, deck: &[CardId]) -> Vec<OriginSlot> {
+        self.origin_slots
+            .iter()
+            .map(|slot| {
+                let mut slot = slot.clone();
+                if let Some(from) = slot.source_kind {
+                    slot.capacity = self.transform_kind_capacity(slot.event, from, deck);
+                }
+                slot
+            })
+            .collect()
+    }
+
+    /// 出来事 `at` の直前に相手の手札とデッキにある変身元 `from` の枚数を、候補の初期デッキと知識から見積もる。
+    fn transform_kind_capacity(&self, at: usize, from: CardId, deck: &[CardId]) -> usize {
+        let mut counts = count_cards(deck.iter().copied());
+        let events = self.knowledge.events();
+        for (index, event) in events[..at.min(events.len())].iter().enumerate() {
+            match event {
+                KnowledgeEvent::Enter {
+                    seat,
+                    zone,
+                    source,
+                    len,
+                    ..
+                } if *seat == self.opp && matches!(zone, ReserveZone::Hand | ReserveZone::Deck) => {
+                    match source {
+                        KnowledgeSource::Initial { .. }
+                        | KnowledgeSource::Drawn { .. }
+                        | KnowledgeSource::Moved { .. }
+                        | KnowledgeSource::Generated {
+                            card: Reveal::Hidden,
+                        } => {}
+                        KnowledgeSource::CopyOf { .. } => {
+                            let possible =
+                                self.prep
+                                    .copy_enter_kinds
+                                    .get(&index)
+                                    .is_none_or(|allowed| {
+                                        allowed.as_ref().is_none_or(|kinds| kinds.contains(&from))
+                                    });
+                            if possible {
+                                *counts.entry(from).or_default() += *len;
+                            }
+                        }
+                        KnowledgeSource::Generated {
+                            card: Reveal::Known(kind),
+                        } => {
+                            *counts.entry(*kind).or_default() += *len;
+                        }
+                        KnowledgeSource::Returned { card } => {
+                            *counts.entry(*card).or_default() += *len;
+                        }
+                    }
+                }
+                KnowledgeEvent::Leave {
+                    seat,
+                    from: zone,
+                    kinds,
+                    len,
+                    ..
+                } if *seat == self.opp && matches!(zone, ReserveZone::Hand | ReserveZone::Deck) => {
+                    if let Reveal::Known(kinds) = kinds {
+                        for &kind in kinds.iter().take(*len) {
+                            if let Some(n) = counts.get_mut(&kind) {
+                                *n = n.saturating_sub(1);
+                            }
+                        }
+                    }
+                }
+                KnowledgeEvent::TransformKind {
+                    seat,
+                    from: source,
+                    into,
+                    ..
+                } if *seat == self.opp => {
+                    let n = counts.remove(source).unwrap_or(0);
+                    if n > 0 {
+                        *counts.entry(*into).or_default() += n;
+                    }
+                }
+                _ => {}
+            }
+        }
+        counts.get(&from).copied().unwrap_or(0)
+    }
+
+    /// デッキを引き、個体を初期デッキと出来事の枠に割り当てる。
+    fn choose_origins(&mut self, prior: &dyn DeckPrior) -> Result<Vec<CardId>, GenerateError> {
+        let base_pool = self.pool.clone();
+        let base_pinned = self.pinned.clone();
+        let base_needed_pool = self.needed_pool.clone();
+        let base_keep_in_deck = self.keep_in_deck.clone();
+        let soft_ids = self.soft_pins.clone();
+        let left_soft = self.soft_left_ids();
+        // 統合した割り当ては期限や領域で成り立たないこともあるので、扱いを替えながら試す。
+        let mut mode = SoftMode::Merged;
+        let mut draws_in_mode = 0;
+        let mut last_deck: Option<Vec<CardId>> = None;
+        for _ in 0..ORIGIN_DRAWS {
+            if draws_in_mode == SOFT_MODE_DRAWS {
+                mode = mode.next();
+                draws_in_mode = 0;
+            }
+            draws_in_mode += 1;
+            self.pool = base_pool.clone();
+            self.pinned = base_pinned.clone();
+            self.needed_pool = base_needed_pool.clone();
+            self.keep_in_deck = base_keep_in_deck.clone();
+            self.hand_pins.clear();
+            if mode == SoftMode::Off {
+                for id in &soft_ids {
+                    self.pinned.remove(id);
+                    self.needed_pool.retain(|&(_, n)| n != *id);
+                    self.keep_in_deck.retain(|&(_, n)| n != *id);
+                }
+            }
+            let seen = self.forced_initial_counts(mode, &left_soft);
+            let sampled = prior.sample(&seen, &mut self.rng);
+            let Some(deck) = sampled else {
+                mode = mode.next();
+                draws_in_mode = 0;
+                continue;
+            };
+            last_deck = Some(deck.clone());
+            let mut counts = count_cards(deck.iter().copied());
+            let mut soft_units: Vec<(InstanceId, CardId)> = Vec::new();
+            let mut feasible = true;
+            if mode != SoftMode::Off {
+                for id in &self.pool {
+                    if let Some(&kind) = self.pinned.get(id) {
+                        match counts.get_mut(&kind) {
+                            Some(count) if *count > 0 => *count -= 1,
+                            _ => {
+                                feasible = false;
+                                break;
+                            }
+                        }
+                        if mode == SoftMode::Merged
+                            && soft_ids.contains(id)
+                            && !left_soft.contains(id)
+                        {
+                            soft_units.push((*id, kind));
+                        }
+                    }
+                }
+            }
+            if !feasible {
+                continue;
+            }
+            let mut deck_units: Vec<CardId> = Vec::new();
+            for (&kind, &count) in &counts {
+                deck_units.extend(core::iter::repeat_n(kind, count));
+            }
+            let slots = self.slots_for_deck(&deck);
+            let Some(matched) = match_origins(
+                &self.prep.origin_entries,
+                &slots,
+                &deck_units,
+                &soft_units,
+                &mut self.rng,
+                false,
+                false,
+            ) else {
+                continue;
+            };
+            let split = split_matches(&self.prep.origin_entries, &slots, matched);
+            if !self.origins_have_uniform_kinds(&split.origins) {
+                continue;
+            }
+            if !self.place_initial_entries(&split.initial, &split.merged) {
+                continue;
+            }
+            self.origins = split.origins;
+            return Ok(deck);
+        }
+        let Some(deck) = last_deck else {
+            return Err(GenerateError::PriorExhausted);
+        };
+        self.pool = base_pool.clone();
+        self.pinned = base_pinned;
+        self.needed_pool = base_needed_pool;
+        self.keep_in_deck = base_keep_in_deck;
+        self.hand_pins.clear();
+        if mode == SoftMode::Off {
+            for id in &soft_ids {
+                self.pinned.remove(id);
+                self.needed_pool.retain(|&(_, n)| n != *id);
+                self.keep_in_deck.retain(|&(_, n)| n != *id);
+            }
+        }
+        let mut counts = count_cards(deck.iter().copied());
+        let mut soft_units: Vec<(InstanceId, CardId)> = Vec::new();
+        if mode != SoftMode::Off {
+            for id in &self.pool {
+                if let Some(&kind) = self.pinned.get(id) {
+                    if let Some(count) = counts.get_mut(&kind) {
+                        *count = count.saturating_sub(1);
+                    }
+                    if mode == SoftMode::Merged && soft_ids.contains(id) && !left_soft.contains(id)
+                    {
+                        soft_units.push((*id, kind));
+                    }
+                }
+            }
+        }
+        let mut deck_units: Vec<CardId> = Vec::new();
+        for (&kind, &count) in &counts {
+            deck_units.extend(core::iter::repeat_n(kind, count));
+        }
+        let slots = self.slots_for_deck(&deck);
+        let matched = match_origins(
+            &self.prep.origin_entries,
+            &slots,
+            &deck_units,
+            &soft_units,
+            &mut self.rng,
+            true,
+            false,
+        );
+        if let Some(matched) = matched {
+            let split = split_matches(&self.prep.origin_entries, &slots, matched);
+            if self.place_initial_entries(&split.initial, &split.merged) {
+                self.note_origin_approximations(&split.origins);
+                self.origins = split.origins;
+                return Ok(deck);
+            }
+        }
+        Err(GenerateError::PriorExhausted)
+    }
+
+    /// 割り当てた個体の種類が枠の制約に適合しなければ、出来事に応じた近似を記録する。
+    fn note_origin_approximations(&mut self, origins: &BTreeMap<usize, Vec<InstanceId>>) {
+        let events = self.knowledge.events();
+        for (&at, ids) in origins {
+            let accepted = ids.iter().all(|id| {
+                self.pinned.get(id).is_none_or(|kind| {
+                    self.origin_slots.iter().any(|slot| {
+                        slot.event == at
+                            && slot.event < self.entry_first(*id)
+                            && slot.accepts(Some(*kind))
+                    })
+                })
+            });
+            if accepted {
+                continue;
+            }
+            let kind = match &events[at] {
+                KnowledgeEvent::Enter {
+                    source: KnowledgeSource::Generated { .. } | KnowledgeSource::CopyOf { .. },
+                    ..
+                } => ApproxKind::GeneratedKind,
+                _ => ApproxKind::Transform,
+            };
+            self.note(kind, at);
+        }
+    }
+
+    fn entry_first(&self, id: InstanceId) -> usize {
+        self.prep
+            .origin_entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map_or(usize::MAX, |entry| entry.first)
+    }
+
+    /// 同じ `Transform`・`Generated` の出来事に入れた個体の種類が揃っているか。
+    fn origins_have_uniform_kinds(&self, origins: &BTreeMap<usize, Vec<InstanceId>>) -> bool {
+        let events = self.knowledge.events();
+        for (&at, ids) in origins {
+            if ids.len() < 2 {
+                continue;
+            }
+            let single_kind = matches!(
+                &events[at],
+                KnowledgeEvent::Enter {
+                    source: KnowledgeSource::Generated { .. },
+                    ..
+                } | KnowledgeEvent::Transform { .. }
+            );
+            if !single_kind {
+                continue;
+            }
+            let mut kinds = ids.iter().filter_map(|id| self.pinned.get(id).copied());
+            if let Some(first) = kinds.next()
+                && kinds.any(|kind| kind != first)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 初期デッキに割り当てた個体を初期手札と `pool` に置く。期限までに引く手順がなければ失敗する。
+    /// `merged` の組は名前を後で公開される個体に揃え、両方の制約を引き継ぐ。
+    fn place_initial_entries(
+        &mut self,
+        initial: &[OriginEntry],
+        merged: &[(InstanceId, OriginEntry)],
+    ) -> bool {
+        let events = self.knowledge.events();
+        let mut drawn: Vec<(usize, bool)> = Vec::new();
+        let mut hidden_deck_leave = false;
+        for (at, event) in events.iter().enumerate() {
+            match event {
+                KnowledgeEvent::Enter {
+                    seat,
+                    zone: ReserveZone::Hand,
+                    source: KnowledgeSource::Drawn { filter },
+                    cards: Reveal::Hidden,
+                    len,
+                    ..
+                } if *seat == self.opp => {
+                    for _ in 0..*len {
+                        drawn.push((at, filter.is_none()));
+                    }
+                }
+                KnowledgeEvent::Leave {
+                    seat,
+                    from: ReserveZone::Deck,
+                    cards: Reveal::Hidden,
+                    ..
+                } if *seat == self.opp => hidden_deck_leave = true,
+                _ => {}
+            }
+        }
+        let mut from_deck: Vec<OriginEntry> = Vec::new();
+        let mut hand_candidates: Vec<OriginEntry> = Vec::new();
+        for entry in initial {
+            let from = self
+                .prep
+                .needed_other_info
+                .get(&entry.id)
+                .map(|&(_, _, from)| from)
+                .unwrap_or(ReserveZone::Hand);
+            if from == ReserveZone::Deck {
+                from_deck.push(entry.clone());
+            } else {
+                hand_candidates.push(entry.clone());
+            }
+        }
+        let info = self.prep.needed_other_info.clone();
+        let deadline_of = |entry: &OriginEntry| {
+            info.get(&entry.id)
+                .map(|&(_, deadline, _)| deadline)
+                .unwrap_or(entry.first)
+        };
+        hand_candidates.sort_by_key(|entry| (entry.first, entry.id));
+        let hand_take = hand_candidates.len().min(self.prep.hidden_initial_hand);
+        let mut hand_selected: Vec<InstanceId> = hand_candidates[..hand_take]
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        let mut pool_entries = from_deck;
+        pool_entries.extend(hand_candidates[hand_take..].iter().cloned());
+        let soft_count = self
+            .pool
+            .iter()
+            .filter(|id| self.pinned.contains_key(id))
+            .count();
+        let free_pool = self.pool.len().saturating_sub(soft_count);
+        if pool_entries.len() > free_pool {
+            return false;
+        }
+        // 同じ個体に統合する組ごとに、引く期限とデッキに残す期間をまとめる。
+        let mut merged_plans: Vec<(InstanceId, OriginEntry, Option<usize>, Option<usize>)> =
+            Vec::with_capacity(merged.len());
+        for (old_id, entry) in merged {
+            if !self.pool.contains(old_id) || !self.pinned.contains_key(old_id) {
+                return false;
+            }
+            let soft_deadline = self
+                .needed_pool
+                .iter()
+                .filter(|&&(_, id)| id == *old_id)
+                .map(|&(deadline, _)| deadline)
+                .min();
+            let soft_keep = self
+                .keep_in_deck
+                .iter()
+                .filter(|&&(_, id)| id == *old_id)
+                .map(|&(at, _)| at)
+                .max();
+            let (entry_keep, entry_deadline) = match self.prep.needed_other_info.get(&entry.id) {
+                Some(&(at, _, ReserveZone::Deck)) => (Some(at), None),
+                Some(&(_, deadline, _)) => (None, Some(deadline)),
+                None => (None, Some(entry.first)),
+            };
+            let deadline = match (soft_deadline, entry_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let keep = match (soft_keep, entry_keep) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
+            merged_plans.push((*old_id, entry.clone(), deadline, keep));
+        }
+        let schedule = |entries: &[OriginEntry]| -> bool {
+            let mut requirements: Vec<(usize, usize)> = entries
+                .iter()
+                .filter(|entry| {
+                    info.get(&entry.id)
+                        .is_none_or(|&(_, _, from)| from != ReserveZone::Deck)
+                })
+                .map(|entry| (deadline_of(entry), 0))
+                .collect();
+            for &(_, _, deadline, keep) in &merged_plans {
+                if let Some(deadline) = deadline {
+                    requirements.push((deadline, keep.unwrap_or(0)));
+                }
+            }
+            requirements.sort_unstable();
+            let mut slots = drawn.clone();
+            for (deadline, keep) in requirements {
+                let Some(position) = slots
+                    .iter()
+                    .position(|&(at, _)| at >= keep && at < deadline)
+                else {
+                    return false;
+                };
+                slots.remove(position);
+            }
+            true
+        };
+        if !schedule(&pool_entries) {
+            return false;
+        }
+        for &(old_id, ref entry, deadline, keep) in &merged_plans {
+            let Some(slot) = self.pool.iter().position(|&id| id == old_id) else {
+                return false;
+            };
+            let kind = self
+                .pinned
+                .remove(&old_id)
+                .or_else(|| self.pinned.get(&entry.id).copied());
+            if let Some(kind) = kind {
+                self.pinned.insert(entry.id, kind);
+            }
+            self.pool[slot] = entry.id;
+            self.needed_pool
+                .retain(|&(_, id)| id != old_id && id != entry.id);
+            if let Some(deadline) = deadline {
+                self.needed_pool.push((deadline, entry.id));
+            }
+            self.keep_in_deck
+                .retain(|&(_, id)| id != old_id && id != entry.id);
+            if let Some(keep) = keep {
+                self.keep_in_deck.push((keep, entry.id));
+            }
+            for id in &mut self.soft_pins {
+                if *id == old_id {
+                    *id = entry.id;
+                }
+            }
+        }
+        for entry in &pool_entries {
+            self.move_to_pool(entry.first, entry.id);
+        }
+        // 非公開のデッキ消滅の後で引いて公開される候補も残す。
+        // 初期手札に割り当てた個体のうち、期限までに引けるものを1枚だけデッキに移す。
+        if hidden_deck_leave {
+            let mut eligible: Vec<OriginEntry> = Vec::new();
+            for entry in &hand_candidates[..hand_take] {
+                let Some(&(_, deadline, from)) = info.get(&entry.id) else {
+                    continue;
+                };
+                if from != ReserveZone::Hand {
+                    continue;
+                }
+                if !drawn
+                    .iter()
+                    .any(|&(at, unfiltered)| unfiltered && at < deadline)
+                {
+                    continue;
+                }
+                if pool_entries.len() >= free_pool {
+                    break;
+                }
+                let mut trial = pool_entries.clone();
+                trial.push(entry.clone());
+                if schedule(&trial) {
+                    eligible.push(entry.clone());
+                }
+            }
+            if !eligible.is_empty() {
+                let chosen = eligible[self.rng.below(eligible.len())].clone();
+                hand_selected.retain(|&id| id != chosen.id);
+                pool_entries.push(chosen.clone());
+                self.move_to_pool(chosen.first, chosen.id);
+            }
+        }
+        self.hand_pins = hand_selected;
+        true
+    }
+
+    /// 初期手札に入る個体の並びを決める。割り当てのない枠には新しいIDを振る。
+    fn plan_initial_hands(&mut self) {
+        let events: Vec<(usize, usize)> = self
+            .knowledge
+            .events()
+            .iter()
+            .enumerate()
+            .filter_map(|(at, event)| match event {
+                KnowledgeEvent::Enter {
+                    seat,
+                    zone: ReserveZone::Hand,
+                    source: KnowledgeSource::Initial { .. },
+                    cards: Reveal::Hidden,
+                    len,
+                    ..
+                } if *seat == self.opp => Some((at, *len)),
+                _ => None,
+            })
+            .collect();
+        let mut next = 0usize;
+        let pins = self.hand_pins.clone();
+        for (at, len) in events {
+            let mut ids = Vec::with_capacity(len);
+            for _ in 0..len {
+                if let Some(&id) = pins.get(next) {
+                    next += 1;
+                    ids.push(id);
+                } else {
+                    ids.push(self.fresh_id());
+                }
+            }
+            self.origins.insert(at, ids);
+        }
+    }
+
+    /// 観測者に後で見える相手の個体 `id` を、`pool` の空いた枠に置く。
+    fn move_to_pool(&mut self, published: usize, id: InstanceId) {
+        let Some(slot) = self
+            .pool
+            .iter()
+            .position(|candidate| !self.pinned.contains_key(candidate))
+        else {
+            return;
+        };
+        self.pool[slot] = id;
+        if let Some(&(at, deadline, from)) = self.prep.needed_other_info.get(&id) {
+            if from == ReserveZone::Deck {
+                self.keep_in_deck.push((at, id));
+            } else {
+                self.needed_pool.push((deadline, id));
+            }
+        } else {
+            self.needed_pool.push((published, id));
+        }
     }
 
     /// 宣言したデッキに無く、ほかの効果が作らず、変身でしか作れない種類を集める。
     /// 後で公開された個体の種類がこれなら、その個体は隠れた変身の結果でなければならない。
     fn plan_transform_only(&mut self) {
         // 後で公開される個体の種類のうち、この試行のデッキに無いものだけを調べる。無ければ、効果の走査をしない（たいていの試行はここで戻る）。
-        let all: BTreeSet<CardId> = self.pinned.values().copied().collect();
-        let wanted: BTreeSet<CardId> = all
-            .iter()
+        let wanted: BTreeSet<CardId> = self
+            .pinned
+            .values()
             .copied()
             .filter(|kind| !self.deck_kinds.contains(kind))
             .collect();
@@ -1053,7 +2519,7 @@ impl<'a> Gen<'a> {
         let (created, transformed) = self
             .shared
             .created_and_transformed
-            .get_or_init(|| created_and_transformed(self.db, &all));
+            .get_or_init(|| created_and_transformed(self.db));
         for kind in wanted {
             if transformed.contains(&kind) && !created.contains(&kind) {
                 self.transform_only.insert(kind);
@@ -1084,9 +2550,24 @@ impl<'a> Gen<'a> {
     /// 置けなければ、その変身は空になり試行が棄却される。
     fn plan_required_hand(&mut self) {
         let mut required = Vec::new();
-        for &(published, _, kind, _) in &self.transformed {
-            if let Some((_, pick, filter)) = self.required_source(published, kind) {
-                required.push((pick, filter));
+        let events = self.knowledge.events();
+        for (&at, ids) in &self.origins {
+            if !matches!(
+                events.get(at),
+                Some(KnowledgeEvent::Transform {
+                    into: Reveal::Known(_),
+                    ..
+                })
+            ) {
+                continue;
+            }
+            for &id in ids {
+                let Some(&kind) = self.pinned.get(&id) else {
+                    continue;
+                };
+                if let Some((_, pick, filter)) = self.required_source(self.entry_first(id), kind) {
+                    required.push((pick, filter));
+                }
             }
         }
         required.sort_by_key(|(pick, _)| *pick);
@@ -1094,99 +2575,48 @@ impl<'a> Gen<'a> {
         self.required_hand = required;
     }
 
-    /// 登場の記録の無い公開された個体のうち、変身でできる種類のものを結び付ける。
-    /// 結び付けないと、初期の手札の個体に当たり、変身先のトークンを初期のデッキに数えてしまう。
-    ///
-    /// 公開の能力の変身の後に変身先が公開されたら、その変身の当て先の個体がそれになる。
-    /// それ以外で、手札のカードが自身で変身してできる種類は、そのカードを種類の決まっていない初期の個体に置き、能力が働くのに要る回数の起点までに引く。
-    /// 相手のデッキの種類を選ぶ変身（`TransformChosenToEnemyDeckCopy`）のように、変身先も個体も観測者に見えない変身も、後で公開された個体を当て先にする。
-    /// 変身先の種類は、後で公開された個体の種類から決める。
-    /// 変身は候補が働かせ直してこの個体を作る。読むのは観測者が見た公開の種類と起点だけ。
-    ///
-    /// 積む当て先は、公開の変身のためのものと、見えずに変身した結果のためのものがある。
-    /// 後者は、手札で自身を変身させるカードの変身先から推測したものと、見えずに変身した結果から推測したもので、公開の変身の当て先を先に使ってはならない。
-    fn plan_transforms(&mut self) {
-        if self.needed_other.is_empty() {
-            return;
-        }
-        self.needed_other.sort();
+    /// 後で公開される個体が手札での変身で生まれたと推測し、変身元のカードを起点までに引くよう割り当てる。
+    /// 割り当てた個体ID・変身先の種類・変身の起点の出来事番号の組を返す。
+    fn plan_hand_transform_sources(&mut self) -> Vec<(InstanceId, CardId, usize)> {
         let events = self.knowledge.events();
-        let shared = self.shared;
-        let first = shared.first_named.get_or_init(|| first_named(events));
-        let sources = shared
-            .self_transforms
-            .get_or_init(|| self_transforms(self.db));
-        let reserved = reserved_for_generations(
-            events,
-            &self.needed_other,
-            &self.pinned,
-            first,
-            sources,
-            self.opp,
-            self.hidden_initial_hand,
-        );
-        for (published, to) in core::mem::take(&mut self.needed_other) {
-            if reserved.contains(&to) {
-                self.needed_other.push((published, to));
+        let prep = self.prep;
+        let sources = &prep.self_transforms;
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let entries = prep.origin_entries.clone();
+        let mut planned = Vec::new();
+        for entry in entries {
+            let Some(kind) = entry.kind else {
+                continue;
+            };
+            if !sources.iter().any(|&(_, target)| target == kind) {
                 continue;
             }
-            let into = self.pinned[&to];
-            let by_public = events[..published].iter().enumerate().any(|(at, event)| {
-                matches!(event, KnowledgeEvent::Transform { into: Reveal::Known(kind), .. } if *kind == into)
-                    && first.get(&to).is_none_or(|&named| named > at)
+            let by_public = events[..entry.first].iter().any(|event| {
+                matches!(
+                    event,
+                    KnowledgeEvent::Transform {
+                        into: Reveal::Known(into),
+                        ..
+                    } if *into == kind
+                )
             });
             if by_public {
-                self.transformed
-                    .push((published, to, into, PlannedTransform::Public));
                 continue;
             }
             let able: Vec<CardId> = sources
                 .iter()
-                .filter(|(_, target)| *target == into)
-                .map(|(source, _)| *source)
+                .filter(|&&(_, target)| target == kind)
+                .map(|&(source, _)| source)
                 .collect();
             if able.is_empty() {
-                // 手札で自身を変身させるカードでは作れない種類。
-                // 変身先も個体も見えない変身が、公開までの最後の隠れた手札の追加（生成・コピー）より後にあるときだけ、その結果がこの個体だとみなす。
-                // 後ろに隠れた生成があれば、そちらの方が新しい説明になる。変身先の種類は、後で公開されたこの個体の種類から決める。
-                let last_hidden = events[..published].iter().rposition(|event| {
-                    matches!(
-                        event,
-                        KnowledgeEvent::Transform {
-                            into: Reveal::Hidden,
-                            ids: Reveal::Hidden,
-                            ..
-                        }
-                    )
-                });
-                let last_generated = events[..published].iter().rposition(|event| {
-                    matches!(
-                        event,
-                        KnowledgeEvent::Enter {
-                            seat,
-                            zone: ReserveZone::Hand,
-                            source: KnowledgeSource::Generated { .. }
-                                | KnowledgeSource::CopyOf { .. },
-                            cards: Reveal::Hidden,
-                            ..
-                        } if *seat == self.opp
-                    )
-                });
-                if last_hidden
-                    .is_some_and(|at| last_generated.is_none_or(|generated| at > generated))
-                {
-                    self.note(ApproxKind::Transform, published);
-                    self.transformed
-                        .push((published, to, into, PlannedTransform::Hidden));
-                } else {
-                    self.needed_other.push((published, to));
-                }
                 continue;
             }
-            self.note(ApproxKind::Transform, published);
             let source = able[self.rng.below(able.len())];
-            self.transformed
-                .push((published, to, into, PlannedTransform::Hidden));
+            let Some((start, fire)) = self.hand_transform_events(entry.first, source, kind) else {
+                continue;
+            };
             let free: Vec<InstanceId> = self
                 .pool
                 .iter()
@@ -1199,19 +2629,20 @@ impl<'a> Gen<'a> {
             let id = free[self.rng.below(free.len())];
             self.pinned.insert(id, source);
             self.soft_pins.push(id);
-            let deadline = self.firing_deadline(published, source, into);
-            self.needed_pool.push((deadline, id));
+            self.needed_pool.push((start, id));
+            self.note(ApproxKind::Transform, entry.first);
+            planned.push((id, kind, fire));
         }
+        planned
     }
 
     /// 個体は隠れていて種類だけが見える出来事を、種類の決まった個体に結び付ける。
     /// 相手が融合したカードは融合の時点の手札に [rule:fusion.revealed]、観測者がコピーした相手のカードはコピーの時点の相手の手札かデッキにある。
     /// 文面が名指しして手札に加えた個体が手札にあれば、初期の個体を当てない。
-    fn plan_public_kinds(
-        &mut self,
-        leave_kinds: &UnordMap<InstanceId, CardId>,
-        leave_at: &UnordMap<InstanceId, usize>,
-    ) {
+    fn plan_public_kinds(&mut self) {
+        let prep = self.prep;
+        let leave_kinds = &prep.leave_kinds;
+        let leave_at = &prep.leave_at;
         let events = self.knowledge.events();
         let mut left = leave_at.clone();
         for (&at, ids) in &self.virtual_leaves {
@@ -1361,35 +2792,22 @@ impl<'a> Gen<'a> {
         Some(id)
     }
 
-    /// 変身の時点 `at` で `into` になる個体のID。後で公開される個体を先に使う。
-    /// `origin` の変身が取ってよい当て先だけを使う（見えずに変身した結果は、見えずに変身した結果のための当て先だけ）。
-    fn transform_id(&mut self, at: usize, into: CardId, origin: PlannedTransform) -> InstanceId {
-        self.transformed
-            .iter()
-            .position(|&(published, _, kind, planned)| {
-                kind == into && published > at && origin.can_use(planned)
-            })
-            .map(|i| self.transformed.remove(i).1)
-            .unwrap_or_else(|| {
-                let id = InstanceId(self.next_hidden);
-                self.next_hidden += 1;
-                id
-            })
-    }
-    /// カード `source` が `into` に変身する能力が、公開の時点 `at` までに働くには、遅くともいつまでに引くか。
-    /// 能力が要る回数の起点を後ろから数える。
-    fn firing_deadline(&self, at: usize, source: CardId, into: CardId) -> usize {
+    /// 手札の `source` を `into` に変身させる能力について、最初に働く起点と変身する起点の番号を返す。
+    /// 最初の起点までに変身元を引く必要がある。
+    fn hand_transform_events(
+        &self,
+        at: usize,
+        source: CardId,
+        into: CardId,
+    ) -> Option<(usize, usize)> {
         let def = self.db.get(source);
-        let Some((_, ability)) = def
+        let (_, ability) = def
             .card_abilities()
-            .find(|(_, ability)| transforms_into(&ability.effect, into))
-        else {
-            return at;
-        };
-        let mut required = required_firings(&ability.effect);
+            .find(|(_, ability)| transforms_into(&ability.effect, into))?;
+        let required = required_firings(&ability.effect).max(1) as usize;
         let events = &self.knowledge.events()[..at];
-        let mut deadline = at;
-        for (i, event) in events.iter().enumerate().rev() {
+        let mut fires = Vec::new();
+        for (i, event) in events.iter().enumerate() {
             if let KnowledgeEvent::HandGroupQueued {
                 controller,
                 origin,
@@ -1406,76 +2824,13 @@ impl<'a> Gen<'a> {
                     ability.trigger,
                 )
             {
-                deadline = i;
-                required = required.saturating_sub(1);
-                if required == 0 {
-                    break;
-                }
+                fires.push(i);
             }
         }
-        deadline
-    }
-
-    /// プレイの時点 `at` で公開された個体を、遅くともいつまでに引くか。
-    ///
-    /// 印刷のコストより安く払ったカードは、手札で働く能力でコストが下がった。
-    /// カード `kind` の能力が働く起点を後ろから数え、差を埋める最初の起点までに引く。
-    /// 読むのは公開の払ったPPと起点だけで、合わない試行は引き直しに任せる。
-    fn discount_deadline(
-        &self,
-        at: usize,
-        kind: CardId,
-        played: Option<&cardsim_core::PublicPlay>,
-    ) -> usize {
-        let Some(played) = played else {
-            return at;
-        };
-        if played.played_as.is_some() || played.enhance > 0 {
-            return at;
+        if fires.len() < required {
+            return None;
         }
-        let def = self.db.get(kind);
-        let mut missing = i32::from(def.cost) - i32::from(played.paid);
-        if missing <= 0 {
-            return at;
-        }
-        let events = &self.knowledge.events()[..at];
-        let mut deadline = at;
-        for (i, event) in events.iter().enumerate().rev() {
-            let KnowledgeEvent::HandGroupQueued {
-                controller,
-                origin,
-                subject,
-                ..
-            } = event
-            else {
-                continue;
-            };
-            if *controller != self.opp {
-                continue;
-            }
-            let actor = hand_origin_actor(origin, *subject, events, i, *controller);
-            let discount = def
-                .card_abilities()
-                .filter(|(_, ability)| {
-                    origin.fires(
-                        self.db,
-                        InstanceId::NONE,
-                        self.opp,
-                        actor,
-                        Zone::HAND,
-                        ability.trigger,
-                    )
-                })
-                .find_map(|(_, ability)| self_discount(&ability.effect));
-            if let Some(n) = discount {
-                deadline = i;
-                missing += n;
-                if missing <= 0 {
-                    break;
-                }
-            }
-        }
-        deadline
+        Some((fires[0], fires[required - 1]))
     }
 
     /// 相手の起点グループの能力を、たどり直した手札で働かせ直す。
@@ -1495,11 +2850,10 @@ impl<'a> Gen<'a> {
                     op,
                 },
                 HandStep::Transform { index, id, into } => {
-                    let to = self.transform_id(at, into, PlannedTransform::Hidden);
-                    let out = cardsim_core::GroupRef(
-                        cardsim_core::GroupRef::PRIVATE | self.next_private_group,
-                    );
-                    self.next_private_group += 1;
+                    let to = self.take_transform_result(at, into);
+                    let next = self.next_private_group[self.opp.index()];
+                    self.next_private_group[self.opp.index()] += 1;
+                    let out = cardsim_core::GroupRef::private(self.opp, next);
                     Event::Transform {
                         at: Selector::Element { group, index },
                         from: self.lat(vec![id], false),
@@ -1530,6 +2884,7 @@ impl<'a> Gen<'a> {
         group: cardsim_core::GroupRef,
         n: u8,
         options: &[cardsim_core::Effect],
+        active: Option<Seat>,
     ) {
         // 観測者が持ち主なら、選んだ結果は知識に入っている。引き直さず、そのまま使う。
         if owner == self.observer {
@@ -1550,7 +2905,7 @@ impl<'a> Gen<'a> {
             picked.push(pool.remove(index));
         }
         picked.sort_unstable();
-        let changes = option_changes(options, &cardsim_core::effect::Target::Added);
+        let changes = option_changes(options, &cardsim_core::effect::Target::Added, owner, active);
         for index in picked {
             for op in &changes[index] {
                 // 記録の当て先は core と同じ、まとまりのすべての個体 [rule:referent.same-sentence]。
@@ -1569,38 +2924,23 @@ impl<'a> Gen<'a> {
             }
         }
     }
-    /// 公開された個体 `id` の種類を記録する。相手の個体なら、公開の時点までに引くものとして数える。
-    fn pin(
-        &mut self,
-        id: InstanceId,
-        kind: CardId,
-        at: usize,
-        deadline: usize,
-        from: ReserveZone,
-        defined: &UnordMap<InstanceId, usize>,
-    ) {
-        let in_pool = self.pool.contains(&id);
-        if in_pool && from == ReserveZone::Deck {
-            // デッキから出る個体は、その時点までデッキにある。
-            self.pinned.insert(id, kind);
-            self.keep_in_deck.push((at, id));
-        } else if in_pool {
-            self.pinned.insert(id, kind);
-            self.needed_pool.push((deadline, id));
-        } else if defined.get(&id).is_none_or(|&d| d > at) && !self.is_observer_id(id) {
-            self.pinned.insert(id, kind);
-            self.needed_other.push((at, id));
+    /// 手札で働く能力による変身後の個体IDを割り当て表から取る。該当する個体がなければ新しいIDを振る。
+    fn take_transform_result(&mut self, at: usize, into: CardId) -> InstanceId {
+        let position = self.origins.get(&at).and_then(|ids| {
+            ids.iter()
+                .position(|id| self.pinned.get(id).copied() == Some(into))
+        });
+        if let Some(position) = position {
+            let ids = self.origins.get_mut(&at).expect("the origin entry exists");
+            let id = ids.remove(position);
+            if ids.is_empty() {
+                self.origins.remove(&at);
+            }
+            self.note(ApproxKind::Transform, at);
+            id
+        } else {
+            self.fresh_id()
         }
-    }
-
-    /// 観測者の手札・デッキ・場にある個体か。
-    fn is_observer_id(&self, id: InstanceId) -> bool {
-        let own = self.knowledge.own();
-        own.hand.iter().chain(own.deck.iter()).any(|c| c.id == id)
-            || self.knowledge.board().players[self.observer.index()]
-                .board
-                .iter()
-                .any(|u| u.id == id)
     }
 
     /// 見えずに手札から場に出た、公開の種類のカードを、まだ種類の決まっていない初期の個体に結び付ける。
@@ -1675,6 +3015,49 @@ impl<'a> Gen<'a> {
         self.approx.push(Approximation { kind, at });
     }
 
+    /// 観測者に見えない起点の欄を、候補のその時点の状態で埋める。
+    /// 相手の側の `Drawn` と、コスト変更の有無を伏せた `CardPlayed` が対象。
+    fn fill_hand_origin(
+        &self,
+        origin: &HandOrigin,
+        controller: Seat,
+        subject: Option<InstanceId>,
+        at: usize,
+    ) -> HandOrigin {
+        if controller == self.observer {
+            return origin.clone();
+        }
+        match origin {
+            HandOrigin::Drawn { .. } => {
+                let Some(id) = self.replay.last_drawn[controller.index()] else {
+                    return origin.clone();
+                };
+                let Some((_, card)) = self.replay.reserves()[controller.index()].get(id) else {
+                    return origin.clone();
+                };
+                let def = self.db.get(card.card);
+                HandOrigin::Drawn {
+                    card: Some(card.card),
+                    cost: Some(card.cost(def)),
+                    keywords: def.marks() | card.state.keywords,
+                }
+            }
+            HandOrigin::CardPlayed { played } if played.cost_changed_follower.is_none() => {
+                let events = self.knowledge.events();
+                let Some(actor) = hand_origin_actor(origin, subject, events, at, controller) else {
+                    return origin.clone();
+                };
+                let Some(&changed) = self.played_cost_changed.get(&actor) else {
+                    return origin.clone();
+                };
+                let mut filled = *played;
+                filled.cost_changed_follower = Some(changed);
+                HandOrigin::CardPlayed { played: filled }
+            }
+            other => other.clone(),
+        }
+    }
+
     fn complete(&mut self, at: usize, known: &KnowledgeEvent) -> Event {
         match known {
             KnowledgeEvent::Enter {
@@ -1694,7 +3077,7 @@ impl<'a> Gen<'a> {
                 cards,
                 kinds,
                 len,
-            } => self.leave(at, *seat, *to, *from, *played, cards, kinds, *len),
+            } => self.leave(at, *seat, *to, *from, played.clone(), cards, kinds, *len),
             KnowledgeEvent::DrawMissed {
                 seat,
                 filter,
@@ -1782,10 +3165,12 @@ impl<'a> Gen<'a> {
                     Reveal::Known(list) => (list.clone(), true),
                     Reveal::Hidden => (self.replay.expected_snapshot(*controller, origin), false),
                 };
+                let filled = self.fill_hand_origin(origin, *controller, *subject, at);
+                self.filled_origins.insert(*group, filled.clone());
                 Event::HandGroupQueued {
                     group: *group,
                     controller: *controller,
-                    origin: origin.clone(),
+                    origin: filled,
                     snapshot: self.lat(list, known),
                     subject: *subject,
                     public: *public,
@@ -1796,12 +3181,19 @@ impl<'a> Gen<'a> {
                 controller,
                 origin,
                 public,
-            } => Event::HandGroupResolved {
-                group: *group,
-                controller: *controller,
-                origin: origin.clone(),
-                public: *public,
-            },
+            } => {
+                let filled = self
+                    .filled_origins
+                    .get(group)
+                    .cloned()
+                    .unwrap_or_else(|| self.fill_hand_origin(origin, *controller, None, at));
+                Event::HandGroupResolved {
+                    group: *group,
+                    controller: *controller,
+                    origin: filled,
+                    public: *public,
+                }
+            }
             KnowledgeEvent::Random {
                 class,
                 seat,
@@ -1826,35 +3218,45 @@ impl<'a> Gen<'a> {
                 group,
                 n,
                 options,
+                active,
             } => Event::HiddenOptions {
                 owner: *owner,
                 group: *group,
                 n: *n,
                 options: options.clone(),
+                active: *active,
             },
         }
     }
 
-    /// 手札の `seat` に入る `len` 枚のうち、まだ埋まっていない個体のID。公開される前に作られていなければならない個体を先に使う。
-    fn new_ids(&mut self, at: usize, len: usize) -> Vec<InstanceId> {
+    /// 出来事 `at` が作る個体IDを割り当て表から取る。足りない分には新しいIDを振る。
+    fn take_origin_ids(&mut self, at: usize, len: usize) -> Vec<InstanceId> {
+        let assigned = self.origins.remove(&at).unwrap_or_default();
         let mut ids = Vec::with_capacity(len);
-        for _ in 0..len {
-            if let Some(i) = self.needed_other.iter().position(|&(d, _)| d > at) {
-                ids.push(self.needed_other.remove(i).1);
+        for id in assigned {
+            if ids.len() < len {
+                ids.push(id);
             } else {
-                ids.push(self.fresh_id());
+                self.mismatches += 1;
             }
+        }
+        while ids.len() < len {
+            ids.push(self.fresh_id());
         }
         ids
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of the projected enter event are passed one by one"
+    )]
     fn enter(
         &mut self,
         at: usize,
         group: cardsim_core::GroupRef,
         seat: Seat,
         zone: ReserveZone,
-        pos: usize,
+        pos: Option<usize>,
         source: &KnowledgeSource,
         cards: &Reveal<Vec<InstanceId>>,
         len: usize,
@@ -1872,9 +3274,23 @@ impl<'a> Gen<'a> {
                                 self.kind_of.get(&ids[0]).copied().unwrap_or(CardId::new(0)),
                                 false,
                             )
+                        } else if zone == ReserveZone::Deck {
+                            // 相手の初期デッキは観測者に見えないので、候補の初期個体を順に使う。
+                            ids = Vec::with_capacity(len);
+                            for _ in 0..len {
+                                if let Some(&id) = self.pool.get(self.initial_deck_cursor) {
+                                    self.initial_deck_cursor += 1;
+                                    ids.push(id);
+                                }
+                            }
+                            let kind = ids
+                                .first()
+                                .and_then(|id| self.kind_of.get(id).copied())
+                                .unwrap_or(CardId::new(0));
+                            (kind, false)
                         } else {
                             // 見えずに作られた初期の手札。公開される個体なら、公開された種類。
-                            ids = self.new_ids(at, len);
+                            ids = self.take_origin_ids(at, len);
                             let kind = match ids.first().and_then(|id| self.pinned.get(id)) {
                                 Some(&kind) => kind,
                                 None => self.hand_initial_kinds.pop().unwrap_or(CardId::new(0)),
@@ -1893,7 +3309,7 @@ impl<'a> Gen<'a> {
                     Reveal::Known(kind) => *kind,
                     Reveal::Hidden => {
                         if !ids_known {
-                            ids = self.new_ids(at, len);
+                            ids = self.take_origin_ids(at, len);
                         }
                         let pinned = ids.first().and_then(|id| self.pinned.get(id)).copied();
                         match pinned {
@@ -1909,9 +3325,10 @@ impl<'a> Gen<'a> {
             }
             KnowledgeSource::Drawn { filter } => {
                 if !ids_known {
+                    let pos = pos.unwrap_or(0);
                     let protect = (0..len).any(|i| {
-                        at < self.mulligan_end[seat.index()]
-                            && self.returned_positions.contains(&(seat, pos + i))
+                        at < self.prep.mulligan_end[seat.index()]
+                            && self.prep.returned_positions.contains(&(seat, pos + i))
                             && pos + i >= self.replay.reserves()[seat.index()].hand.len()
                     });
                     ids = self.draw(at, seat, len, filter.as_ref(), protect);
@@ -1921,12 +3338,17 @@ impl<'a> Gen<'a> {
                 }
             }
             KnowledgeSource::CopyOf { from, of } => {
+                let wanted: Vec<Option<CardId>> = self
+                    .origins
+                    .get(&at)
+                    .map(|ids| ids.iter().map(|id| self.pinned.get(id).copied()).collect())
+                    .unwrap_or_default();
                 let of_ids = match of {
                     Reveal::Known(of) => of.clone(),
-                    Reveal::Hidden => self.copy_sources(at, from, len),
+                    Reveal::Hidden => self.copy_sources(at, from, len, &wanted),
                 };
                 if !ids_known {
-                    ids = self.new_ids(at, of_ids.len());
+                    ids = self.take_origin_ids(at, of_ids.len());
                 }
                 hidden_ids_source = Some(of_ids.len());
                 EnterSource::CopyOf {
@@ -1960,7 +3382,7 @@ impl<'a> Gen<'a> {
             group,
             seat,
             zone,
-            at: pos,
+            at: pos.unwrap_or(0),
             source: enter_source,
             cards: self.lat(ids, ids_known),
         }
@@ -2104,10 +3526,10 @@ impl<'a> Gen<'a> {
 
     /// 公開される個体（`needed_pool` の並び）ごとに、今の1枚より後の引きのうち、期限より前で、絞りに適合する引きの番号（`slots` の添字の昇順）を返す。
     fn reach_rows(&self) -> Vec<(InstanceId, Vec<usize>)> {
-        let from = (self.slot_cursor + 1).min(self.slots.len());
+        let from = (self.slot_cursor + 1).min(self.prep.slots.len());
         // マリガンで戻す位置への引きには、公開される個体を割り当てられない。
-        let open: Vec<usize> = (from..self.slots.len())
-            .filter(|&k| !self.protected_draws.contains(&self.slots[k].0))
+        let open: Vec<usize> = (from..self.prep.slots.len())
+            .filter(|&k| !self.prep.protected_draws.contains(&self.prep.slots[k].0))
             .collect();
         self.needed_pool
             .iter()
@@ -2127,7 +3549,7 @@ impl<'a> Gen<'a> {
                     .iter()
                     .copied()
                     .filter(|&k| {
-                        let (slot, filter) = &self.slots[k];
+                        let (slot, filter) = &self.prep.slots[k];
                         *slot < deadline
                             && match (&basis, filter) {
                                 (Some((def, cost)), Some(f)) => f.matches_at(def, *cost),
@@ -2160,8 +3582,8 @@ impl<'a> Gen<'a> {
             }
             false
         }
-        let mut owner = vec![None; self.slots.len()];
-        let mut seen = vec![false; self.slots.len()];
+        let mut owner = vec![None; self.prep.slots.len()];
+        let mut seen = vec![false; self.prep.slots.len()];
         (0..reach.len())
             .filter(|&i| Some(reach[i].0) != skip)
             .all(|i| {
@@ -2172,7 +3594,13 @@ impl<'a> Gen<'a> {
 
     /// コピー元の個体を `len` 枚、コピー元の集まりから一様に選ぶ。
     /// 観測者のコピーは、コピーの種類と同じ種類で、同じ効果でまだ選んでいない個体から選ぶ。
-    fn copy_sources(&mut self, at: usize, from: &Selector, len: usize) -> Vec<InstanceId> {
+    fn copy_sources(
+        &mut self,
+        at: usize,
+        from: &Selector,
+        len: usize,
+        wanted: &[Option<CardId>],
+    ) -> Vec<InstanceId> {
         let mut candidates = self.selector_ids(from);
         if let Some(&kind) = self.copy_kinds.get(&at) {
             let mut chosen = match self.last_copy.take() {
@@ -2200,9 +3628,33 @@ impl<'a> Gen<'a> {
             return Vec::new();
         }
         self.note(ApproxKind::CopySource, at);
-        (0..len.max(1))
-            .map(|_| candidates[self.rng.below(candidates.len())])
-            .collect()
+        let mut out = Vec::new();
+        for index in 0..len.max(1) {
+            let kind = wanted.get(index).copied().flatten();
+            let kind_of = |this: &Self, id: InstanceId| {
+                this.replay
+                    .reserves()
+                    .iter()
+                    .find_map(|reserve| reserve.get(id).map(|(_, card)| card.card))
+            };
+            let pool: Vec<InstanceId> = match kind {
+                Some(kind) => {
+                    let matching: Vec<InstanceId> = candidates
+                        .iter()
+                        .copied()
+                        .filter(|&id| kind_of(self, id) == Some(kind))
+                        .collect();
+                    if matching.is_empty() {
+                        candidates.clone()
+                    } else {
+                        matching
+                    }
+                }
+                None => candidates.clone(),
+            };
+            out.push(pool[self.rng.below(pool.len())]);
+        }
+        out
     }
 
     /// `selector` を今のたどり直しの状態で評価した個体のID。
@@ -2266,7 +3718,7 @@ impl<'a> Gen<'a> {
         }
         // 後で公開される個体は、見えずに出た個体には選ばない。
         let avoided =
-            |id: InstanceId| avoided_ids(&self.pinned, &self.named, &self.needed_pool, id);
+            |id: InstanceId| avoided_ids(&self.pinned, &self.prep.named, &self.needed_pool, id);
         let mut candidates = unrevealed_candidates(&candidates, len, avoided);
         // 観測者の個体は、今も観測者の手札・デッキにあるものを残し、もう無いものから選ぶ。
         if seat == self.observer {
@@ -2307,7 +3759,7 @@ impl<'a> Gen<'a> {
             cards.iter().map(|card| (card.id, card.card)).collect();
         // 後で公開される個体は、見えずに出た個体には選ばない。
         let avoided =
-            |id: InstanceId| avoided_ids(&self.pinned, &self.named, &self.needed_pool, id);
+            |id: InstanceId| avoided_ids(&self.pinned, &self.prep.named, &self.needed_pool, id);
         let mut candidates = unrevealed_candidates(&candidates, len, avoided);
         // 観測者の個体は、今も観測者の手札・デッキにあるものを残し、もう無いものから選ぶ。
         if seat == self.observer {
@@ -2441,9 +3893,9 @@ impl<'a> Gen<'a> {
                         None if play.enhance > 0 => play.enhance,
                         None => card.cost(def),
                     };
-                    let entry_ok = play
-                        .entry
-                        .is_none_or(|e| e == cardsim_core::EntryView::of(self.db, card));
+                    let entry_ok = play.entry.as_ref().is_none_or(|e| {
+                        *e == cardsim_core::EntryView::of_play(self.db, card, play.played_as)
+                    });
                     if paid != play.paid || !entry_ok {
                         self.mismatches += 1;
                     }
@@ -2453,6 +3905,15 @@ impl<'a> Gen<'a> {
         if matches!(to, LeaveTo::Played) {
             for &id in &ids {
                 if let Some((_, card)) = self.replay.reserves().iter().find_map(|r| r.get(id)) {
+                    let form = played
+                        .as_ref()
+                        .and_then(|play| play.played_as)
+                        .unwrap_or(card.card);
+                    let form_def = self.db.get(form);
+                    let own_def = self.db.get(card.card);
+                    let changed = form_def.kind == cardsim_core::CardKind::Follower
+                        && card.cost(own_def) != own_def.cost;
+                    self.played_cost_changed.insert(id, changed);
                     self.played.insert(id, card.clone());
                 }
             }
@@ -2498,7 +3959,7 @@ impl<'a> Gen<'a> {
                     (Reveal::Hidden, Picker::Effect(_)) => candidates.len(),
                 };
                 // 選んだ個体が手札から出る選択では、後で公開されると知識に載っている個体を、ほかに選べる個体があるうちは選ばない（選ぶと、その個体が公開の時点で手札に無くなる）。
-                if self.pick_avoids_pinned.contains(&at) && n < candidates.len() {
+                if self.prep.pick_avoids_pinned.contains(&at) && n < candidates.len() {
                     let unspoken: Vec<InstanceId> = candidates
                         .iter()
                         .copied()
@@ -2506,6 +3967,51 @@ impl<'a> Gen<'a> {
                         .collect();
                     if unspoken.len() >= n {
                         candidates = unspoken;
+                    }
+                }
+                // 優先する試行では、今回の付与を追加しても登場時の公開の並びと先頭から一致する個体を優先する。
+                // 優先しない試行では全体から選び、優先しないと届かない付与先にも届くようにする。
+                // 優先する個体だけでは必要な枚数に足りなければ全体から選ぶ。
+                if self.prefer_grant_targets {
+                    let grant_ops = self
+                        .shared
+                        .grant_plan
+                        .get_or_init(|| grant_plan(self.knowledge.events(), self.opp))
+                        .picks
+                        .get(&out)
+                        .cloned();
+                    if let Some(ops) = grant_ops
+                        && n > 0
+                        && n < candidates.len()
+                    {
+                        let plan = self
+                            .shared
+                            .grant_plan
+                            .get()
+                            .expect("the grant plan was initialized above");
+                        let reserves = self.replay.reserves();
+                        let preferred: Vec<InstanceId> = candidates
+                            .iter()
+                            .copied()
+                            .filter(|&id| {
+                                let Some(expected) = plan.played.get(&id) else {
+                                    return false;
+                                };
+                                let Some(card) =
+                                    reserves.iter().find_map(|r| r.get(id)).map(|(_, c)| c)
+                                else {
+                                    return false;
+                                };
+                                let current = card.granted();
+                                let end = current.len() + ops.len();
+                                expected.starts_with(current)
+                                    && expected.len() >= end
+                                    && expected[current.len()..end] == ops[..]
+                            })
+                            .collect();
+                        if preferred.len() >= n {
+                            candidates = preferred;
+                        }
                     }
                 }
                 self.note(ApproxKind::HiddenPick, at);
@@ -2545,16 +4051,43 @@ impl<'a> Gen<'a> {
         let (pairs, known) = match ids {
             Reveal::Known(pairs) => (pairs.clone(), true),
             Reveal::Hidden => {
-                let reserve = &self.replay.reserves()[seat.index()];
-                let old: Vec<InstanceId> = reserve
+                let hand: Vec<(InstanceId, CardId)> = self.replay.reserves()[seat.index()]
                     .hand
                     .iter()
-                    .chain(reserve.deck.iter())
-                    .filter(|c| c.card == from)
-                    .map(|c| c.id)
+                    .map(|c| (c.id, c.card))
                     .collect();
-                let new = self.new_ids(at, old.len());
-                (old.into_iter().zip(new).collect(), false)
+                let deck: Vec<(InstanceId, CardId)> = self.replay.reserves()[seat.index()]
+                    .deck
+                    .iter()
+                    .map(|c| (c.id, c.card))
+                    .collect();
+                let assigned = self.origins.remove(&at).unwrap_or_default();
+                let mut used: UnordSet<InstanceId> = UnordSet::new();
+                let mut pairs: Vec<(InstanceId, InstanceId)> = Vec::new();
+                for new_id in assigned {
+                    let want_hand = !matches!(
+                        self.prep.needed_other_info.get(&new_id),
+                        Some(&(_, _, ReserveZone::Deck))
+                    );
+                    let cards = if want_hand { &hand } else { &deck };
+                    let pick = cards
+                        .iter()
+                        .find(|&&(id, card)| !used.contains(&id) && card == from);
+                    match pick {
+                        Some(&(old, _)) => {
+                            used.insert(old);
+                            pairs.push((old, new_id));
+                        }
+                        None => self.mismatches += 1,
+                    }
+                }
+                for (id, card) in hand.iter().chain(deck.iter()) {
+                    if *card == from && !used.contains(id) {
+                        used.insert(*id);
+                        pairs.push((*id, self.fresh_id()));
+                    }
+                }
+                (pairs, false)
             }
         };
         Event::TransformKind {
@@ -2565,7 +4098,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// 手札の変身。枚数は公開されないので、当て先をたどり直した手札で評価する。
+    /// 手札・デッキで変身する枚数は公開されないので、たどり直した盤面で当て先を評価する。
     fn transform(
         &mut self,
         at: usize,
@@ -2585,26 +4118,17 @@ impl<'a> Gen<'a> {
             };
         }
         let old = self.selector_ids(selector);
-        let (kind, into_known, planned) = match into {
-            Reveal::Known(kind) => (*kind, true, None),
-            // 変身先が観測者に知られていない。後で公開される変身の結果が計画にあれば、その種類と個体を使う。
+        let assigned = self.origins.remove(&at).unwrap_or_default();
+        let (kind, into_known) = match into {
+            Reveal::Known(kind) => (*kind, true),
+            // 変身先が観測者に知られていない。割り当てた個体があれば、その種類を使う。
             Reveal::Hidden => {
-                let planned = if old.is_empty() {
-                    None
-                } else {
-                    self.take_planned_transform(at)
+                let kind = match assigned.first().and_then(|id| self.pinned.get(id).copied()) {
+                    Some(kind) => kind,
+                    None => self.deck_kinds[self.rng.below(self.deck_kinds.len())],
                 };
-                match planned {
-                    Some((id, kind)) => (kind, false, Some(id)),
-                    None => {
-                        self.note(ApproxKind::Transform, at);
-                        (
-                            self.deck_kinds[self.rng.below(self.deck_kinds.len())],
-                            false,
-                            None,
-                        )
-                    }
-                }
+                self.note(ApproxKind::Transform, at);
+                (kind, false)
             }
         };
         // 後で公開される個体の種類がこの変身でしか作れないのに、元の手札の選択が空なら、その世界は知識と矛盾する（変身の出来事だけが残り、結果の個体がどこにも無い）。
@@ -2612,20 +4136,17 @@ impl<'a> Gen<'a> {
         if into_known && old.is_empty() && self.transform_needs_a_card(at, kind) {
             self.mismatches += 1;
         }
-        let mut planned = planned;
-        let origin = if into_known {
-            PlannedTransform::Public
-        } else {
-            PlannedTransform::Hidden
-        };
-        let new: Vec<InstanceId> = old
-            .iter()
-            .map(|_| {
-                planned
-                    .take()
-                    .unwrap_or_else(|| self.transform_id(at, kind, origin))
-            })
-            .collect();
+        let mut new = Vec::with_capacity(old.len());
+        for id in assigned {
+            if new.len() < old.len() {
+                new.push(id);
+            } else {
+                self.mismatches += 1;
+            }
+        }
+        while new.len() < old.len() {
+            new.push(self.fresh_id());
+        }
         Event::Transform {
             at: selector.clone(),
             from: self.lat(old, false),
@@ -2638,11 +4159,11 @@ impl<'a> Gen<'a> {
     /// この変身の結果が、後で公開される個体で、その種類がこの変身でしか作れないとき、変身の元の手札の選択（フィルタつき）が空では知識と矛盾するか。
     /// 同じ種類の変身がこの後にもあれば、そちらが結果を作るかもしれないので、この変身を当てにしない。
     fn transform_needs_a_card(&self, at: usize, kind: CardId) -> bool {
-        self.transformed.iter().any(|&(published, _, planned, _)| {
-            planned == kind
-                && published > at
+        self.prep.origin_entries.iter().any(|entry| {
+            entry.kind == Some(kind)
+                && entry.first > at
                 && self
-                    .required_source(published, kind)
+                    .required_source(entry.first, kind)
                     .is_some_and(|(transform, _, _)| transform == at)
         })
     }
@@ -2707,18 +4228,6 @@ impl<'a> Gen<'a> {
         Some((transform, pick.0, pick.1))
     }
 
-    /// 変身の結果に当てる個体のうち、この時点より後に公開されるものを1つ取る。
-    /// 公開の変身のための当て先は取らない（後に来る公開の変身が使う）。
-    fn take_planned_transform(&mut self, at: usize) -> Option<(InstanceId, CardId)> {
-        let i = self
-            .transformed
-            .iter()
-            .position(|&(published, _, _, origin)| {
-                published > at && origin == PlannedTransform::Hidden
-            })?;
-        let (_, id, kind, _) = self.transformed.remove(i);
-        Some((id, kind))
-    }
     // ----- 仕上げ -----------------------------------------------------------
 
     fn finish(mut self, deck: Vec<CardId>) -> Result<Candidate, GenerateError> {
@@ -2809,7 +4318,7 @@ impl<'a> Gen<'a> {
             // 有効化は観測者に見えない。相手の手番が来たら、候補の側で有効化して使える [rule:extra-pp.arm-hidden]。
             extra_pp_armed: false,
             next_id,
-            next_hidden_id: self.next_hidden,
+            next_hidden_id: self.prep.next_hidden,
         };
         let game = self.knowledge.board().assemble(
             self.observer,
@@ -2847,7 +4356,7 @@ fn max_reserve_id(hand: &[ReserveCard], deck: &[ReserveCard]) -> u32 {
 fn private_of(db: &CardDb, card: &ReserveCard) -> UnitPrivate {
     let def = db.get(card.card);
     UnitPrivate {
-        fused_kinds: card.fused_kinds(db) as u8,
+        fused_kinds: card.fused_kinds() as u8,
         held: card.state.held & Held::of(def),
     }
 }
@@ -2946,7 +4455,7 @@ mod tests {
             ..Default::default()
         });
         let mut card = ReserveCard::new(InstanceId(1), id);
-        card.state.cost_mod = 0;
+        card.state.cost = cardsim_core::Timed::settled(0);
         card.state.deck_cost_add = -3;
         let filter = HandNeed::Filter(CardFilter {
             kind: Some(CardKind::Follower),
@@ -2966,7 +4475,7 @@ mod tests {
     /// 複数枚を選ぶ選択は、同じまとまりの `Pick` が続く。まとまりの最後の次の移動で出るなら、先の `Pick` も避ける。
     #[test]
     fn a_pick_that_leaves_after_another_pick_is_avoided() {
-        let group = cardsim_core::GroupRef(1);
+        let group = cardsim_core::GroupRef::public(1);
         let pick = || KnowledgeEvent::Pick {
             from: Selector::Choice {
                 seat: Seat::Second,
@@ -3000,10 +4509,10 @@ mod tests {
             pick(),
             pick(),
             KnowledgeEvent::Enter {
-                group: cardsim_core::GroupRef(2),
+                group: cardsim_core::GroupRef::public(2),
                 seat: Seat::Second,
                 zone: ReserveZone::Deck,
-                at: 0,
+                at: Some(0),
                 source: KnowledgeSource::Moved {
                     from: ReserveZone::Hand,
                 },
@@ -3033,25 +4542,13 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_transform_uses_only_a_hidden_plan() {
-        use PlannedTransform::{Hidden, Public};
-        assert!(!Hidden.can_use(Public));
-        assert!(Hidden.can_use(Hidden));
-        assert!(Public.can_use(Public));
-        assert!(Public.can_use(Hidden));
-    }
-
-    #[test]
     fn the_sources_of_a_hidden_transform_are_ordered_by_card_id() {
         let into = CardId::new(90);
         let mut db = CardDb::new();
         for id in [CardId::new(30), CardId::new(10), CardId::new(20)] {
             db.insert(CardDef {
                 id,
-                abilities: vec![Ability::new(
-                    Trigger::Fanfare,
-                    Effect::TransformInHand(into),
-                )],
+                abilities: vec![Ability::new(Trigger::Fanfare, Effect::TransformThis(into))],
                 ..Default::default()
             });
         }
@@ -3065,155 +4562,89 @@ mod tests {
         );
     }
 
-    /// 隠れた生成は、その後で公開される個体を `new_ids` で取る。変身の当て先に先に取らせない。
+    /// 枠の種類の制約に適合しない個体は割り当てられない。
     #[test]
-    fn a_hidden_generation_reserves_the_card_revealed_after_it() {
-        let generated = InstanceId(20);
-        let transformed = InstanceId(30);
-        let reveal = |cards: Vec<InstanceId>| KnowledgeEvent::Leave {
-            seat: Seat::Second,
-            to: LeaveTo::Played,
-            from: ReserveZone::Hand,
-            played: None,
-            cards: Reveal::Known(cards),
-            kinds: Reveal::Known(vec![CardId::new(22)]),
-            len: 1,
+    fn an_individual_does_not_enter_a_slot_of_another_kind() {
+        let entry = OriginEntry {
+            id: InstanceId(1),
+            first: 5,
+            kind: Some(CardId::new(10)),
         };
-        let events = vec![
-            KnowledgeEvent::Enter {
-                group: cardsim_core::GroupRef(0),
-                seat: Seat::Second,
-                zone: ReserveZone::Hand,
-                at: 0,
-                source: KnowledgeSource::Generated {
-                    card: Reveal::Hidden,
-                },
-                cards: Reveal::Hidden,
-                len: 1,
-            },
-            KnowledgeEvent::Transform {
-                at: Selector::Group(cardsim_core::GroupRef(1)),
-                from: Reveal::Hidden,
-                into: Reveal::Hidden,
-                out: cardsim_core::GroupRef(2),
-                ids: Reveal::Hidden,
-            },
-            reveal(vec![generated]),
-            reveal(vec![transformed]),
-        ];
-        let needed = vec![(2, generated), (3, transformed)];
-        let pinned = BTreeMap::from([(generated, CardId::new(22)), (transformed, CardId::new(22))]);
-        let first = first_named(&events);
-        let reserved =
-            reserved_for_generations(&events, &needed, &pinned, &first, &[], Seat::Second, 0);
-        assert!(reserved.contains(&generated), "{reserved:?}");
-        assert!(!reserved.contains(&transformed), "{reserved:?}");
+        let slots = [OriginSlot {
+            event: 1,
+            allowed: Some(BTreeSet::from([CardId::new(20)])),
+            capacity: 1,
+            hand_group: false,
+            source_kind: None,
+        }];
+        let deck = [CardId::new(30)];
+        let mut rng = Rng::new(1);
+        assert!(match_origins(&[entry], &slots, &deck, &[], &mut rng, false, false).is_none());
     }
 
-    /// 生成より前の変身は、生成が作る個体の当て先に数えない。生成の後の変身だけを割り当てる。
+    /// 種類が適合する枠でも、個体の初出より後の出来事には割り当てられない。
     #[test]
-    fn a_generation_between_transforms_reserves_a_card() {
-        let first = InstanceId(20);
-        let second = InstanceId(30);
-        let reveal = |id| KnowledgeEvent::Leave {
-            seat: Seat::Second,
-            to: LeaveTo::Played,
-            from: ReserveZone::Hand,
-            played: None,
-            cards: Reveal::Known(vec![id]),
-            kinds: Reveal::Known(vec![CardId::new(22)]),
-            len: 1,
+    fn an_individual_enters_a_slot_before_it_is_named() {
+        let entry = OriginEntry {
+            id: InstanceId(1),
+            first: 5,
+            kind: Some(CardId::new(10)),
         };
-        let events = vec![
-            KnowledgeEvent::Transform {
-                at: Selector::Group(cardsim_core::GroupRef(0)),
-                from: Reveal::Hidden,
-                into: Reveal::Hidden,
-                out: cardsim_core::GroupRef(9),
-                ids: Reveal::Hidden,
-            },
-            KnowledgeEvent::Enter {
-                group: cardsim_core::GroupRef(1),
-                seat: Seat::Second,
-                zone: ReserveZone::Hand,
-                at: 0,
-                source: KnowledgeSource::Generated {
-                    card: Reveal::Hidden,
-                },
-                cards: Reveal::Hidden,
-                len: 1,
-            },
-            KnowledgeEvent::Transform {
-                at: Selector::Group(cardsim_core::GroupRef(2)),
-                from: Reveal::Hidden,
-                into: Reveal::Hidden,
-                out: cardsim_core::GroupRef(9),
-                ids: Reveal::Hidden,
-            },
-            reveal(first),
-            reveal(second),
-        ];
-        let needed = vec![(3, first), (4, second)];
-        let pinned = BTreeMap::from([(first, CardId::new(22)), (second, CardId::new(22))]);
-        let named = first_named(&events);
-        let reserved =
-            reserved_for_generations(&events, &needed, &pinned, &named, &[], Seat::Second, 0);
-        assert_eq!(reserved.len(), 1);
-        assert!(reserved.contains(&first), "{reserved:?}");
-        assert!(!reserved.contains(&second), "{reserved:?}");
+        let slots = [OriginSlot {
+            event: 1,
+            allowed: Some(BTreeSet::from([CardId::new(10)])),
+            capacity: 1,
+            hand_group: false,
+            source_kind: None,
+        }];
+        let mut rng = Rng::new(1);
+        let matched = match_origins(
+            core::slice::from_ref(&entry),
+            &slots,
+            &[],
+            &[],
+            &mut rng,
+            false,
+            false,
+        )
+        .expect("the slot takes the individual");
+        assert!(matches!(matched[0], MatchedOrigin::Slot(0)));
+        let later_slots = [OriginSlot {
+            event: 6,
+            ..slots[0].clone()
+        }];
+        let mut rng = Rng::new(1);
+        assert!(
+            match_origins(
+                core::slice::from_ref(&entry),
+                &later_slots,
+                &[],
+                &[],
+                &mut rng,
+                false,
+                false,
+            )
+            .is_none(),
+            "the slot after the first naming does not take the individual"
+        );
     }
 
-    /// 生成のすぐ後に公開される個体（変身の当て先にできない個体）は、生成の枠を埋める。
-    /// その分は変身の当て先から予約しない。
+    /// 種類が同じなら、推測した初期個体と後で名前が付く個体を統合できる。
     #[test]
-    fn an_ineligible_reveal_fills_the_generation_slot() {
-        let generated = InstanceId(20);
-        let first = InstanceId(30);
-        let second = InstanceId(40);
-        let reveal = |id| KnowledgeEvent::Leave {
-            seat: Seat::Second,
-            to: LeaveTo::Played,
-            from: ReserveZone::Hand,
-            played: None,
-            cards: Reveal::Known(vec![id]),
-            kinds: Reveal::Known(vec![CardId::new(22)]),
-            len: 1,
+    fn a_named_individual_can_take_the_soft_initial_card_of_its_kind() {
+        let entry = OriginEntry {
+            id: InstanceId(1),
+            first: 5,
+            kind: Some(CardId::new(10)),
         };
-        let transform = |group| KnowledgeEvent::Transform {
-            at: Selector::Group(cardsim_core::GroupRef(group)),
-            from: Reveal::Hidden,
-            into: Reveal::Hidden,
-            out: cardsim_core::GroupRef(9),
-            ids: Reveal::Hidden,
-        };
-        let events = vec![
-            transform(0),
-            KnowledgeEvent::Enter {
-                group: cardsim_core::GroupRef(1),
-                seat: Seat::Second,
-                zone: ReserveZone::Hand,
-                at: 0,
-                source: KnowledgeSource::Generated {
-                    card: Reveal::Hidden,
-                },
-                cards: Reveal::Hidden,
-                len: 1,
-            },
-            reveal(generated),
-            transform(2),
-            reveal(first),
-            reveal(second),
-        ];
-        let needed = vec![(2, generated), (4, first), (5, second)];
-        let pinned = BTreeMap::from([
-            (generated, CardId::new(22)),
-            (first, CardId::new(22)),
-            (second, CardId::new(22)),
-        ]);
-        let named = first_named(&events);
-        let reserved =
-            reserved_for_generations(&events, &needed, &pinned, &named, &[], Seat::Second, 0);
-        assert!(reserved.is_empty(), "{reserved:?}");
+        let soft = [(InstanceId(7), CardId::new(10))];
+        let mut rng = Rng::new(1);
+        let matched = match_origins(&[entry], &[], &[], &soft, &mut rng, false, false)
+            .expect("the soft card takes the individual");
+        assert!(matches!(
+            matched[0],
+            MatchedOrigin::SoftInitial(InstanceId(7))
+        ));
     }
 
     /// 見えずに出る個体は、後で公開される個体を、ほかに選べる個体があるうちは選ばない。

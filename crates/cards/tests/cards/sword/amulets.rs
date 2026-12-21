@@ -30,7 +30,7 @@ fn crown_buffs_entering_followers_and_counts_down_on_own_turns() {
         me.board.iter().all(|u| u.card != CardId::new(CROWN)),
         "destroyed at 0"
     );
-    assert_eq!(me.destroyed_amulets, vec![CardId::new(CROWN)]);
+    assert_eq!(me.tally.destroyed_amulets, vec![CardId::new(CROWN)]);
     assert_eq!(me.cemetery, 1);
 }
 

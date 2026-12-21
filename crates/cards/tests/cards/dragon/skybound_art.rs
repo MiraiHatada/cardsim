@@ -95,7 +95,7 @@ fn meg_gauge_nine_vs_ten_and_ward_on_original_cost_two_follower() {
     p1.pp = 10;
     p1.max_pp = 10;
     let mut discounted_fish = common::make_hand_card(102, RIPE_FISH);
-    discounted_fish.state.cost_mod = -1; // 変更後のコスト1、元のコスト2
+    discounted_fish.state.cost = cardsim_core::Timed::settled(-1); // 変更後のコスト1、元のコスト2
     p1.hand = vec![
         common::make_hand_card(100, MEG),
         common::make_hand_card(101, QUICKBLADER),

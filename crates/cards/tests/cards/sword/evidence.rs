@@ -6,8 +6,18 @@ use crate::common::card_db;
 
 /// 場に置くアミュレット。印を持つカードは印1で置く。
 fn amulet(db: &CardDb, id: u32, card: u32) -> Unit {
-    let mut u = common::make_unit(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
-    if db.get(CardId::new(card)).sigil_kind().is_some() {
+    let def = db.get(CardId::new(card));
+    let mut u = common::make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+        def.tribes,
+    );
+    if def.sigil_kind().is_some() {
         u.sigils = 1;
     }
     u

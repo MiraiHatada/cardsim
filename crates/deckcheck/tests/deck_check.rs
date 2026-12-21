@@ -33,9 +33,9 @@ const SWORD: [u32; 13] = [
 const REPRINTED: u32 = 10131320;
 const REPRINT: u32 = 10831310;
 
-/// 名前が同じで定義が違う2枚。それぞれ定義のIDと印刷IDを1枚ずつ持つ。
-const SAME_NAME: [u32; 2] = [601, 602];
-const SAME_NAME_PRINTS: [u32; 2] = [611, 612];
+/// 定義の違う2枚。それぞれ定義のIDと印刷IDを1枚ずつ持つ。
+const SEPARATE_DEFINITIONS: [u32; 2] = [601, 602];
+const SEPARATE_DEFINITION_PRINTS: [u32; 2] = [611, 612];
 
 /// ルールのテストに使う自作のカードの `CardDb` とカードIDテーブル。
 /// 古い弾にだけあるカードを足した小さなカードIDテーブルを持つ。
@@ -81,13 +81,13 @@ fn rule_cards() -> RuleCards {
     }
 }
 
-/// 名前が同じで定義が違う2枚のカードと、その印刷。名前で束ねると4枚、定義で束ねると2枚ずつになる。
-fn cards_with_the_same_name() -> RuleCards {
+/// 定義の違う2枚のカードと、その印刷。定義ごとに1枚ずつになり、印刷IDと定義IDを合わせて4枚になる。
+fn cards_with_different_definitions() -> RuleCards {
     let mut db = CardDb::new();
-    for id in SAME_NAME {
+    for id in SEPARATE_DEFINITIONS {
         db.insert(CardDef {
             id: CardId::new(id),
-            name: "同名のカード".to_string(),
+            name: format!("definition {id}"),
             class: Class::Sword,
             kind: CardKind::Follower,
             cost: 1,
@@ -96,9 +96,9 @@ fn cards_with_the_same_name() -> RuleCards {
             ..Default::default()
         });
     }
-    let printings: Vec<TablePrinting> = SAME_NAME
+    let printings: Vec<TablePrinting> = SEPARATE_DEFINITIONS
         .iter()
-        .zip(SAME_NAME_PRINTS)
+        .zip(SEPARATE_DEFINITION_PRINTS)
         .flat_map(|(&card, printing)| {
             [card, printing].map(|id| TablePrinting {
                 id,
@@ -108,7 +108,7 @@ fn cards_with_the_same_name() -> RuleCards {
         })
         .collect();
     let table = CardIdTable::from_parts(
-        SAME_NAME.iter().map(|&id| TableCard {
+        SEPARATE_DEFINITIONS.iter().map(|&id| TableCard {
             def: db.get(CardId::new(id)).clone(),
             is_token: false,
         }),
@@ -305,13 +305,13 @@ fn a_reprint_counts_with_its_original_card() {
     );
 }
 
-/// 名前が同じでも定義が違えば別のカードとして数える。名前で束ねると、4枚がまとめて問題になる。
+/// 定義が違うカードは、印刷IDごとではなく定義ごとに別のカードとして数える。
 #[test]
-fn cards_with_the_same_name_are_counted_by_their_definitions() {
-    let cards = cards_with_the_same_name();
-    let entries = SAME_NAME
+fn cards_with_different_definitions_are_counted_separately() {
+    let cards = cards_with_different_definitions();
+    let entries = SEPARATE_DEFINITIONS
         .iter()
-        .zip(SAME_NAME_PRINTS)
+        .zip(SEPARATE_DEFINITION_PRINTS)
         .flat_map(|(&card, printing)| [(card, 1), (printing, 1)])
         .collect();
     assert_eq!(

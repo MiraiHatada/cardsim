@@ -27,7 +27,16 @@ mod primitives {
         });
         let mut g = setup(&db, 1);
         player_mut(&mut g, Seat::First).board = vec![
-            make_unit(600, 103, CardKind::Follower, 1, 1, Keywords::NONE, 0),
+            make_unit_with_tribes(
+                600,
+                103,
+                CardKind::Follower,
+                1,
+                1,
+                Keywords::NONE,
+                0,
+                cardsim_core::Tribes::PIXIE,
+            ),
             make_unit(601, 1, CardKind::Follower, 1, 1, Keywords::NONE, 0),
         ];
         cast(&mut g, &db);
@@ -88,7 +97,7 @@ mod target_ranges {
         let played = &me.board[0];
         assert_eq!((played.atk, played.life), (6, 6), "4/4 + 2 other cards");
         assert_eq!(
-            me.destroyed_amulets,
+            me.tally.destroyed_amulets,
             vec![CardId::new(9)],
             "the amulet is destroyed too"
         );
@@ -101,7 +110,9 @@ mod target_ranges {
         let db = target_ranges_db();
         let mut g = start(&db, &[DESTROYER, 1, 2, 3]);
         let hard = my_unit(&mut g, 50, 11, 4, 4);
-        player_mut(&mut g, Seat::First).board[0].keywords = Keywords::INDESTRUCTIBLE;
+        player_mut(&mut g, Seat::First).board[0].keyword_parts =
+            cardsim_core::Timed::settled(Keywords::INDESTRUCTIBLE);
+        player_mut(&mut g, Seat::First).board[0].refresh_keywords();
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         let me = g.player(Seat::First);
         assert_eq!(me.board.len(), 2, "the indestructible one stays");
@@ -197,37 +208,46 @@ mod target_ranges {
 
     // ----- 左からn枚 [rule:choose.leftmost-n] ---------------------------------
 
-    // 場は出た順に並び、古い＝左 [rule:order.board]。
+    /// 自分の場は出た順に左から並ぶ [rule:order.board]。
+    /// フォロワーを3枚出すと、先に出した2枚が「左から2枚」の対象になる。
     #[test]
     fn the_leftmost_two_followers_get_the_buff_in_board_order() {
         let db = target_ranges_db();
-        let mut g = start(&db, &[BUFF_LEFTMOST_TWO]);
-        my_unit(&mut g, 50, 2, 1, 1);
-        my_unit(&mut g, 51, 2, 1, 1);
-        my_unit(&mut g, 52, 2, 1, 1);
-        g.step(&db, Action::Play { hand: 0 }).expect("play");
+        let mut g = start(&db, &[1, 2, 3, BUFF_LEFTMOST_TWO]);
+        for _ in 0..3 {
+            g.step(&db, Action::Play { hand: 0 })
+                .expect("play follower");
+        }
+        g.step(&db, Action::Play { hand: 0 }).expect("play buff");
 
-        let atk: Vec<i32> = g.player(Seat::First).board.iter().map(|u| u.atk).collect();
-        assert_eq!(atk, vec![2, 2, 1], "only the two oldest");
+        let board: Vec<(u32, i32)> = g
+            .player(Seat::First)
+            .board
+            .iter()
+            .map(|u| (u.card.raw(), u.atk))
+            .collect();
+        assert_eq!(
+            board,
+            vec![(1, 2), (2, 3), (3, 3)],
+            "only the two oldest are buffed"
+        );
     }
 
-    // ----- 選んだフォロワーと同じ名前のものすべて [rule:choose.same-name-as-chosen] -----
+    // ----- 選んだフォロワーと同名のものすべて [rule:choose.same-name-as-chosen] -----
 
     #[test]
-    fn the_chosen_followers_name_finds_the_same_name_followers() {
+    fn the_chosen_follower_finds_the_same_card_followers() {
         let db = target_ranges_db();
         let mut g = start(&db, &[DESTROY_SAME_NAME]);
         enemy_unit(&mut g, 60, 2, 2, 2);
         enemy_unit(&mut g, 61, 3, 3, 3);
         enemy_unit(&mut g, 62, 2, 2, 2);
-        // 名前が同じでカードIDの違うフォロワー。IDで比べると、これが残る。
-        enemy_unit(&mut g, 63, SAME_NAME_TWIN, 2, 2);
 
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
 
         let opp = g.player(Seat::Second);
         assert_eq!(opp.board.len(), 1);
-        assert_eq!(opp.board[0].card, CardId::new(3), "the other name stays");
+        assert_eq!(opp.board[0].card, CardId::new(3), "the other card stays");
     }
 }

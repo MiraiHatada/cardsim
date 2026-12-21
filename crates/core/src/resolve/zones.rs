@@ -1,20 +1,23 @@
 //! カードを動かすことと作ること（場、手札、デッキ、墓場）。
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, Game, Held, InstanceId, Keywords,
-    MAX_BOARD, MAX_HAND, PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes,
-    Unit, ViewEvent, WatchEvent, deck_card_cost,
+    CardDb, CardFilter, CardId, Ctx, Evolution, Game, Held, InstanceId, MAX_BOARD, MAX_HAND,
+    PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes, Unit, WatchCommon,
+    WatchEvent, deck_card_cost,
 };
+use crate::Timed;
 
 use crate::effect::{Event, Zone};
+use crate::occurrence::{AddedSource, BoardLeave, Occurrence};
 use crate::state::BoardLoss;
-use crate::trace::{EnterSource, Latent, LeaveTo, SeatSet, Selector};
+use crate::trace::{Latent, LeaveTo, SeatSet, Selector};
 
 /// プレイしたカードが場に出るときに渡す、プレイの情報と手札のスナップショット。
 pub(super) struct PlayEntry {
+    /// プレイ確定時の照合データ。個体IDは場に出る前のもの。
+    pub common: WatchCommon,
     /// プレイした時点の手札のカード（プレイしたカードを除く）。
     pub hand: Vec<(InstanceId, CardId)>,
     /// 【モード】を選んでプレイした。
@@ -41,8 +44,20 @@ impl Game {
         extra: Tribes,
     ) {
         let mut unit = self.fresh_unit(db, card);
-        unit.extra_tribes = extra;
+        unit.tribes = unit.tribes.union(extra);
         self.place_unit(db, seat, unit);
+    }
+
+    /// 手札・デッキから場へ出たカードを、手札・デッキを離れた知識と一緒に置く。
+    pub(super) fn enter_board_from(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        card: &ReserveCard,
+        leave: BoardLeave,
+    ) -> WatchCommon {
+        let unit = self.fresh_unit(db, card);
+        self.arrive_with(db, seat, unit, None, Some(leave))
     }
 
     /// プレイしているカードの `enter_board`。
@@ -58,6 +73,7 @@ impl Game {
         entry: PlayEntry,
     ) -> InstanceId {
         let PlayEntry {
+            common,
             hand,
             modes_played,
             enhanced,
@@ -74,30 +90,29 @@ impl Game {
         let old = card.id;
         card.id = self.alloc_id();
         let id = card.id;
-        // プレイしたカードが場に出る。プレイは公開なので、手札の個体と場の個体の対応も両者が知る。
-        self.trace_rekey(old, id, SeatSet::ALL);
         let unit = self.fresh_unit(db, &card);
         let card_id = card.card;
-        self.arrive_unit(db, seat, unit);
-        self.queue_enters_trigger(db, seat, id, card_id);
+        let keywords = unit.keywords;
+        // プレイしたカードが場に出る。プレイは公開なので、手札の個体と場の個体の対応も両者が知る。
+        let entered = self.arrive_unit(db, seat, unit, Some((old, id)), None);
+        let entered_event = entered.event(Event::Entered);
+        self.queue_enters_trigger(db, entered_event);
         self.queue_sigil_merge(db, seat, id, card_id);
         // 「プレイしたとき」の段は、プレイした時点の情報で積む [rule:play.stage]。
-        let kind = db.get(card_id).kind;
         let same_cost_on_board = [Seat::First, Seat::Second]
             .into_iter()
             .flat_map(|s| self.player(s).board.iter())
             .any(|u| !u.is_dead() && u.id != id && db.get(u.card).cost == db.get(card_id).cost);
         let facts = PlayFacts {
             card: card_id,
-            kind,
             enhanced,
             loot,
-            cost_changed_follower,
+            cost_changed_follower: Some(cost_changed_follower),
             same_cost_on_board,
-            actor: id,
+            keywords,
         };
-        self.queue_play_stage(db, seat, facts, hand, modes_played, Some(id));
-        self.queue_enter_stage(db, seat, id, card_id);
+        self.queue_play_stage(db, common, facts, id, hand, modes_played, Some(id));
+        self.queue_enter_stage(db, entered_event);
         id
     }
 
@@ -108,58 +123,67 @@ impl Game {
 
     /// ユニットが `seat` の場に出たとき、場に出たフォロワーの数を記録し、カード自身の「これが場に出たとき」と登場の段を積む。
     pub(super) fn arrive(&mut self, db: &CardDb, seat: Seat, unit: Unit) {
+        self.arrive_with(db, seat, unit, None, None);
+    }
+
+    fn arrive_with(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        unit: Unit,
+        rekey: Option<(InstanceId, InstanceId)>,
+        leave: Option<BoardLeave>,
+    ) -> WatchCommon {
         let (id, card) = (unit.id, unit.card);
-        self.arrive_unit(db, seat, unit);
-        self.queue_enters_trigger(db, seat, id, card);
+        let entered = self.arrive_unit(db, seat, unit, rekey, leave);
+        let entered_event = entered.event(Event::Entered);
+        self.queue_enters_trigger(db, entered_event);
         self.queue_sigil_merge(db, seat, id, card);
-        self.queue_enter_stage(db, seat, id, card);
+        self.queue_enter_stage(db, entered_event);
+        entered
     }
 
     /// これが場に出たとき（`Event::Entered` × これ自身）の能力を積む。
-    fn queue_enters_trigger(&mut self, db: &CardDb, seat: Seat, id: InstanceId, card: CardId) {
-        let mut event = WatchEvent::with_actor(Event::Entered, seat, id);
-        event.card = Some(card);
-        event.kind = Some(db.get(card).kind);
-        event.tribes = db.get(card).tribes;
+    fn queue_enters_trigger(&mut self, db: &CardDb, event: WatchEvent) {
+        let seat = event.seat;
+        let id = event.actor().expect("an entered event has an actor");
+        let card = event.card.expect("an entered event has a card");
         self.queue_triggers(db, seat, id, card, &event, false);
     }
 
     /// ユニットを `seat` の場に出し、場に出たカードの履歴を更新する。
     /// 誘発した能力と印の合算は呼び出し側が積む。
-    fn arrive_unit(&mut self, db: &CardDb, seat: Seat, unit: Unit) {
-        let def = db.get(unit.card);
+    /// 照合の共通の欄は、`commit` した `Occurrence` から作って返す。
+    fn arrive_unit(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        unit: Unit,
+        rekey: Option<(InstanceId, InstanceId)>,
+        leave: Option<BoardLeave>,
+    ) -> WatchCommon {
         let (id, card) = (unit.id, unit.card);
-        {
-            let p = self.player_mut(seat);
-            p.board.push(unit);
-            if def.kind == CardKind::Follower {
-                // このバトルで場に出たフォロワーの数（【連携】）。
-                // 場の上限で出られなかったものは `summon` が `arrive` を通らないので数えない [rule:rally.overflow-not-counted]。
-                p.followers_entered = p.followers_entered.saturating_add(1);
-                // このバトル中に自分の場に出たカードXの枚数。場に出たものだけを数える。
-                // 場の上限で出られなかったものは `summon` が `arrive` を通さず、変身も通さない [rule:count.same-name-entered]。
-                // 名前を比べるのは特定のカードの条件を読むときだけなので、カードのidごとに数え、同じ名前の数は読む側で合算する。
-                match p.entered_by_card.iter_mut().find(|(c, _)| *c == card) {
-                    Some((_, n)) => *n = n.saturating_add(1),
-                    None => p.entered_by_card.push((card, 1)),
-                }
-                // このバトルで場に出たアーティファクトフォロワーの種類。名前で数え、同じ名前は1種類 [rule:count.artifact-kinds]。
-                // 場の上限で出られなかったものは `arrive` を通らないので数えない。
-                if def.tribes.matches(Tribes::ARTIFACT)
-                    && !p
-                        .artifacts_entered
-                        .iter()
-                        .any(|&c| db.get(c).name == def.name)
-                {
-                    p.artifacts_entered.push(def.id);
-                }
-            }
-        }
-        self.record(|| ViewEvent::Entered {
+        let kind = unit.kind;
+        let class = db.get(card).class;
+        let tribes = unit.tribes;
+        let keywords = unit.keywords;
+        let super_evolved = unit.evolution == crate::state::Evolution::SuperEvolved;
+        self.player_mut(seat).board.push(unit);
+        let occurrence = Occurrence::Entered {
             seat,
             unit: id,
             card,
-        });
+            kind,
+            class,
+            tribes,
+            keywords,
+            super_evolved,
+            rekey,
+            leave,
+        };
+        let common = WatchCommon::from_occurrence(&occurrence);
+        self.commit(occurrence);
+        common
     }
 
     /// 場に出た印アミュレットの合算を「これが場に出たとき」の位置に積む [rule:sigil.enter]。
@@ -201,12 +225,19 @@ impl Game {
             extra += u16::from(kept.sigils);
             let removed = self.player_mut(seat).board.remove(j);
             self.player_mut(seat).banished.push(removed.card);
-            self.record(|| ViewEvent::Banished {
+            let occurrence = Occurrence::Banished {
                 seat,
                 unit: removed.id,
                 card: removed.card,
-            });
-            gone.push(removed);
+                kind: removed.kind,
+                class: db.get(removed.card).class,
+                tribes: removed.tribes,
+                keywords: removed.keywords,
+                super_evolved: removed.evolution == crate::state::Evolution::SuperEvolved,
+            };
+            let event = WatchEvent::from_occurrence(Event::Banished, &occurrence);
+            self.commit(occurrence);
+            gone.push((removed, event));
         }
         if extra > 0
             && let Some(new_i) = self.player(seat).board.iter().position(|u| u.id == id)
@@ -215,40 +246,40 @@ impl Game {
             let before = u.sigils;
             u.sigils = (u16::from(before) + extra).min(u16::from(u8::MAX)) as u8;
             if u.sigils != before {
-                self.record(|| ViewEvent::SigilsChanged { unit: id });
+                self.commit(Occurrence::SigilsChanged { unit: id });
             }
         }
         // 消滅した個体は場の古い順に「場で消滅したとき」を処理待ちに積む [rule:resolve.queue-order]。
-        for removed in gone.into_iter().rev() {
-            self.queue_banished_from_field(db, seat, &removed);
+        for (removed, event) in gone.into_iter().rev() {
+            self.queue_banished_from_field(db, seat, &removed, event);
         }
     }
 
     /// 手札のカードから作る、このターンに出た場のユニット。
     pub(super) fn fresh_unit(&self, db: &CardDb, card: &ReserveCard) -> Unit {
         let def = db.get(card.card);
+        let atk = def.atk + card.atk_mod_total();
+        // 手札で付与されたキーワードは場に出ても残る（(card:10722310)） [rule:grant.hand-keyword]。
+        let keywords = def.marks() | card.state.keywords;
         Unit {
             id: card.id,
             card: card.card,
             kind: def.kind,
-            atk: def.atk + card.atk_mod_total(),
+            atk,
             life: def.life + card.life_mod_total(),
             max_life: def.life + card.life_mod_total(),
-            // 手札で与えられたキーワードも一緒に来る（(card:10722310)） [rule:grant.hand-keyword]。
-            keywords: def.marks() | card.state.keywords,
+            keywords,
+            atk_parts: Timed::settled(atk),
+            keyword_parts: Timed::settled(keywords),
             evolution: Evolution::None,
             entered_turn: self.turn,
             attacks: 0,
             destroyed: false,
-            temp_atk: 0,
-            temp_keywords: Keywords::NONE,
-            opp_turn_keywords: Keywords::NONE,
-            opp_turn_until: 0,
             countdown: def.countdown,
             // 印を持つアミュレットは1で場に出る [rule:sigil.enter]。
             sigils: u8::from(def.sigil_kind().is_some()),
             // 以前にこのカードへ融合していたか：手札で融合した種類の数を場のカードも持つ。
-            fused_kinds: card.fused_kinds(db) as u8,
+            fused_kinds: card.fused_kinds() as u8,
             engage_used: false,
             once_used: false,
             seq_step: 0,
@@ -261,7 +292,7 @@ impl Game {
             board_loss: BoardLoss::None,
             copy_source: InstanceId::NONE,
             fused_public: false,
-            extra_tribes: Tribes::NONE,
+            tribes: def.tribes,
         }
     }
 
@@ -279,22 +310,23 @@ impl Game {
         let nid = self.alloc_id();
         let unit = self.fresh_unit(db, &ReserveCard::new(nid, card));
         self.player_mut(seat).board[i] = unit;
-        self.record(|| ViewEvent::Transformed {
+        self.commit(Occurrence::Transformed {
             from: id,
             to: nid,
             card,
         });
     }
 
-    /// 「手札の…は…に変身する」：手札のカードが、手札の同じ位置で新しいカードになる。
-    /// `Effect::TransformInHand` と同じく、手札での変化は引き継がない [rule:transform.in-hand-new]。
+    /// 手札・デッキのカードを同じ位置で新しいカードに置き換える。
+    /// 処理待ちの手札の能力で、デッキへ戻った本人も変身する [rule:in-hand.held-at-resolve]。
+    /// 変身前の状態は引き継がない。手札で加えた変更の扱いは [rule:transform.in-hand-new] による。
     /// そのカードを指す「それ」はついていく（`Ctx::source`、`Ctx::remembered`）。
     /// 例は(card:10114120)・(card:10272110)・(card:10334120)。
     ///
     /// 変身した枚数は持ち主だけが知る [rule:visible.hand-events]。
     /// 当て先があれば、適合するカードが無くても出来事を1つ積み、枚数を出来事の数に出さない。
     /// 封をしていない盤面は記録を積まないだけで、同じ状態になる。
-    pub(super) fn transform_hand_cards(
+    pub(super) fn transform_reserve_cards(
         &mut self,
         ctx: &mut Ctx,
         at: Option<Selector>,
@@ -306,16 +338,20 @@ impl Game {
         let mut from = Vec::with_capacity(ids.len());
         let mut fresh = Vec::with_capacity(ids.len());
         for &id in ids {
-            if !self.player(owner).hand.iter().any(|h| h.id == id) {
+            let Some((seat, zone, index)) = self.reserve_position(id) else {
+                continue;
+            };
+            if seat != owner {
                 continue;
             }
-            let new = self.alloc_hidden_id(owner);
-            let p = self.player_mut(owner);
-            if let Some(h) = p.hand.iter_mut().find(|h| h.id == id) {
-                *h = ReserveCard::new(new, into.truth);
-                from.push(id);
-                fresh.push(new);
+            let new = self.alloc_hidden_id(seat);
+            let p = self.player_mut(seat);
+            match zone {
+                ReserveZone::Hand => p.hand[index] = ReserveCard::new(new, into.truth),
+                ReserveZone::Deck => p.deck[index] = ReserveCard::new(new, into.truth),
             }
+            from.push(id);
+            fresh.push(new);
         }
         // 当て先を書けないときは、変身した個体のまとまりを当て先にする。
         let at = at.or_else(|| {
@@ -325,8 +361,15 @@ impl Game {
             self.trace_gathered(&from, SeatSet::of(owner))
                 .map(Selector::Group)
         });
-        let group =
-            at.and_then(|at| self.trace_transform(at, &from, into, &fresh, SeatSet::of(owner)));
+        let group = at.and_then(|at| {
+            self.commit(Occurrence::Transform {
+                at,
+                from: &from,
+                into,
+                ids: &fresh,
+                known_to: SeatSet::of(owner),
+            })
+        });
         for (index, (&old, &new)) in from.iter().zip(&fresh).enumerate() {
             if ctx.source == Some(old) {
                 // 後の段の「これ」は新しいカードを指す。記録の当て先も付け替える。
@@ -350,19 +393,6 @@ impl Game {
             };
         }
     }
-    /// 場から手札へ戻す。場に出ていたカードは公開なので、新しい個体は誰もが知る。
-    fn hand_card_returned(&mut self, seat: Seat, id: InstanceId, card: CardId) {
-        let at = self.player(seat).hand.len();
-        self.trace_enter(
-            seat,
-            ReserveZone::Hand,
-            at,
-            EnterSource::Returned { card },
-            &[id],
-            SeatSet::ALL,
-        );
-    }
-
     // ----- トリガー -------------------------------------------------------
 
     /// `seat` の手札かデッキにあるカード `id`（無ければ None）。
@@ -399,7 +429,7 @@ impl Game {
         }
         if self.player(seat).hand.len() >= MAX_HAND {
             self.player_mut(seat).send_to_cemetery();
-            self.record(|| ViewEvent::SentToCemetery {
+            self.commit(Occurrence::SentToCemetery {
                 seat,
                 unit: unit.id,
                 card: unit.card,
@@ -410,11 +440,13 @@ impl Game {
         self.player_mut(seat)
             .hand
             .push(ReserveCard::new(nid, unit.card));
-        self.hand_card_returned(seat, nid, unit.card);
-        self.record(|| ViewEvent::ReturnedToHand {
+        let at = self.player(seat).hand.len();
+        self.commit(Occurrence::ReturnedToHand {
             seat,
             unit: unit.id,
             card: unit.card,
+            id: nid,
+            at,
         });
     }
 
@@ -448,20 +480,22 @@ impl Game {
             return false;
         };
         let mut card = self.player_mut(seat).hand.remove(i);
-        self.record(|| ViewEvent::HandReduced { seat, count: 1 });
+        self.commit(Occurrence::HandReduced { seat, count: 1 });
         // 手札から場へ出るので、新しいIDのユニットになる。
         card.id = self.alloc_id();
         let nid = card.id;
         // 場に出たカードの種類は公開。手札での個体は持ち主だけが知る。
-        self.trace_leave(
+        self.enter_board_from(
+            db,
             seat,
-            LeaveTo::Board(nid),
-            ReserveZone::Hand,
-            &[(id, card.card)],
-            SeatSet::of(seat),
-            SeatSet::ALL,
+            &card,
+            BoardLeave {
+                from: ReserveZone::Hand,
+                id,
+                known_to: SeatSet::of(seat),
+                kinds_known_to: SeatSet::ALL,
+            },
         );
-        self.enter_board(db, seat, &card);
         ctx.reassign(id, nid);
         true
     }
@@ -481,26 +515,24 @@ impl Game {
             // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             self.player_mut(seat).send_to_cemetery();
             ctx.overflow_cost += i32::from(db.get(card).cost);
-            self.record(|| ViewEvent::Burned {
+            self.commit(Occurrence::Burned {
                 seat,
-                card: Latent::new(card, known_to),
+                card,
+                known_to,
+                from_deck: None,
             });
             return;
         }
         let id = self.alloc_id();
         self.player_mut(seat).hand.push(ReserveCard::new(id, card));
         let at = self.player(seat).hand.len() - 1;
-        self.trace_enter(
+        self.commit(Occurrence::AddedToHand {
             seat,
-            ReserveZone::Hand,
+            id,
             at,
-            EnterSource::Generated { card },
-            &[id],
+            card,
             known_to,
-        );
-        self.record(|| ViewEvent::AddedToHand {
-            seat,
-            card: Latent::new(card, known_to),
+            source: AddedSource::Generated,
         });
         ctx.push_added(id, known_to);
     }
@@ -512,7 +544,7 @@ impl Game {
         &mut self,
         db: &CardDb,
         ctx: &mut Ctx,
-        from: Selector,
+        from: &Selector,
         original: ReserveCard,
     ) {
         let seat = ctx.controller;
@@ -522,9 +554,11 @@ impl Game {
             // あふれたコピーは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             self.player_mut(seat).send_to_cemetery();
             ctx.overflow_cost += i32::from(original.cost(db.get(original.card)));
-            self.record(|| ViewEvent::Burned {
+            self.commit(Occurrence::Burned {
                 seat,
-                card: Latent::new(original.card, SeatSet::of(seat)),
+                card: original.card,
+                known_to: SeatSet::of(seat),
+                from_deck: None,
             });
             return;
         }
@@ -534,24 +568,21 @@ impl Game {
             .push(ReserveCard { id, ..original });
         // コピーはコピーした側だけが知る（相手には見えない）。コピー元の個体を知るのは、自分のカードをコピーしたときだけ [rule:copy.source-hidden]。
         let at = self.player(seat).hand.len() - 1;
-        let source_known_to = match &from {
+        let source_known_to = match from {
             Selector::Zone { seat: owner, .. } if *owner == seat => SeatSet::of(seat),
             _ => SeatSet::NONE,
         };
-        self.trace_enter(
+        self.commit(Occurrence::AddedToHand {
             seat,
-            ReserveZone::Hand,
+            id,
             at,
-            EnterSource::CopyOf {
+            card: original.card,
+            known_to: SeatSet::of(seat),
+            source: AddedSource::CopyOf {
                 from,
-                of: Latent::new(vec![source], source_known_to),
+                source,
+                source_known_to,
             },
-            &[id],
-            SeatSet::of(seat),
-        );
-        self.record(|| ViewEvent::AddedToHand {
-            seat,
-            card: Latent::new(original.card, SeatSet::of(seat)),
         });
         ctx.push_added(id, SeatSet::of(seat));
     }
@@ -567,8 +598,8 @@ impl Game {
         let seat = ctx.controller;
         // 手札が埋まっていて燃えるときのための、デッキでのコスト。
         let cost = deck_card_cost(&card, db.get(card.card));
-        if let Some(id) = self.deck_to_hand(db, seat, card, filter) {
-            self.queue_drawn_triggers(db, seat, id);
+        if let Some((id, drawn)) = self.deck_to_hand(db, seat, card, filter) {
+            self.queue_drawn_triggers(db, drawn);
             ctx.push_added(id, SeatSet::of(seat));
         } else {
             ctx.overflow_cost += i32::from(cost);
@@ -588,19 +619,10 @@ impl Game {
         if !ids.is_empty() {
             // `at` は加えたブロックの先頭。山札は順の無い集まりなので並びを表さない。
             let at = self.player(seat).deck.len() - ids.len();
-            self.trace_enter(
+            self.commit(Occurrence::HandToDeck {
                 seat,
-                ReserveZone::Deck,
                 at,
-                EnterSource::Moved {
-                    from: ReserveZone::Hand,
-                },
-                &ids,
-                SeatSet::of(seat),
-            );
-            self.record(|| ViewEvent::HandReduced {
-                seat,
-                count: ids.len(),
+                ids: &ids,
             });
         }
     }
@@ -622,27 +644,33 @@ impl Game {
         let ids: Vec<(InstanceId, CardId)> = gone.iter().map(|h| (h.id, h.card)).collect();
         if !ids.is_empty() {
             // どの個体かも、どのカードかも `known_to` だけが知る（手札の消滅と同じ扱い）。
-            self.trace_leave(
+            self.commit(Occurrence::LeaveReserve {
                 seat,
-                LeaveTo::Cemetery,
-                ReserveZone::Hand,
-                &ids,
+                to: LeaveTo::Cemetery,
+                from: ReserveZone::Hand,
+                cards: &ids,
                 known_to,
-                known_to,
-            );
+                kinds_known_to: known_to,
+            });
         }
         for h in gone {
-            let cost = h.cost(db.get(h.card));
-            self.player_mut(seat).send_to_cemetery();
-            self.record(|| ViewEvent::Discarded {
+            let def = db.get(h.card);
+            let cost = h.cost(def);
+            let keywords = def.marks() | h.state.keywords;
+            let occurrence = Occurrence::Discarded {
                 seat,
-                card: Latent::new(h.card, known_to),
-            });
+                id: h.id,
+                card: h.card,
+                kind: def.kind,
+                class: def.class,
+                tribes: def.tribes,
+                keywords,
+                known_to,
+            };
+            self.player_mut(seat).send_to_cemetery();
+            let event = WatchEvent::from_occurrence(Event::Discarded, &occurrence);
+            self.commit(occurrence);
             ctx.discarded.push((h.card, cost));
-            let mut event = WatchEvent::with_actor(Event::Discarded, seat, h.id);
-            event.card = Some(h.card);
-            event.kind = Some(db.get(h.card).kind);
-            event.tribes = db.get(h.card).tribes;
             for (ai, ability) in db.get(h.card).card_abilities() {
                 if ability
                     .trigger
@@ -689,7 +717,8 @@ mod tests {
     #[should_panic(expected = "a played card enters a full board")]
     fn a_played_card_cannot_enter_a_full_board() {
         use crate::action::Action;
-        use crate::card::{CardDb, CardDef, CardId, CardKind, Class, Keywords};
+        use crate::card::{CardDb, CardDef, CardId, CardKind, Class, Keywords, Tribes};
+        use crate::effect::WatchCommon;
         use crate::state::{Game, MAX_BOARD, ReserveCard, Seat};
 
         let mut db = CardDb::new();
@@ -722,6 +751,17 @@ mod tests {
             Seat::First,
             hand,
             super::PlayEntry {
+                common: WatchCommon::from_stored(
+                    Seat::First,
+                    None,
+                    Some(CardId::new(1)),
+                    Some(CardKind::Follower),
+                    Some(Class::Neutral),
+                    Tribes::NONE,
+                    Keywords::NONE,
+                    None,
+                    false,
+                ),
                 hand: vec![],
                 modes_played: false,
                 enhanced: false,

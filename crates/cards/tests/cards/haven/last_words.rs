@@ -12,7 +12,7 @@ fn mieve_summons_the_highest_cost_destroyed_amulet() {
     let mut g = setup(&db, &[], 0);
     let me = common::player_mut(&mut g, Seat::First);
     me.board = vec![board_card(&db, 600, 10162130)];
-    me.destroyed_amulets = vec![
+    me.tally.destroyed_amulets = vec![
         CardId::new(GENTLE_CHURCH),
         CardId::new(RADIANT_DISAPPOINTMENT),
     ];
@@ -68,7 +68,12 @@ fn temple_last_words_heals_and_grants_leader_barrier() {
     let me = g.player(Seat::First);
     assert!(me.board.is_empty(), "destroyed at count 0");
     assert_eq!(me.life, 17, "heals 2");
-    assert!(me.leader_barrier, "the leader gains barrier");
+    assert!(
+        me.leader_marks
+            .current(cardsim_core::LeaderMarks::NONE)
+            .contains(cardsim_core::LeaderMarks::BARRIER),
+        "the leader gains barrier"
+    );
 }
 
 /// 《文面:10363210》

@@ -103,7 +103,7 @@ fn inherited_will_applies_the_chosen_option() {
             vec![unit(950, common::QUICKBLADER, 1, 5, Keywords::NONE)];
         let p = common::player_mut(&mut game, Seat::First);
         p.board = vec![unit(700, common::QUICKBLADER, 1, 1, Keywords::NONE)];
-        p.destroyed_followers = vec![CardId::new(common::QUICKBLADER)];
+        p.tally.destroyed_followers = vec![CardId::new(common::QUICKBLADER)];
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         game
     };
@@ -134,7 +134,7 @@ fn reanimate_weighs_each_destroyed_follower_once() {
         );
         let p = common::player_mut(&mut game, Seat::First);
         p.board.clear();
-        p.destroyed_followers = [a, a, a, a, b].map(CardId::new).to_vec();
+        p.tally.destroyed_followers = [a, a, a, a, b].map(CardId::new).to_vec();
         p.hand = vec![common::make_hand_card(950, 10803310)];
         p.pp = 2;
         p.max_pp = 2;

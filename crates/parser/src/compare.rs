@@ -212,8 +212,6 @@ fn cond_reads_chosen_facts(cond: &Cond) -> bool {
         Cond::DiscardedKind(_) => true,
         // リーダーの体力。
         Cond::OwnLeaderLifeAtMost(_) | Cond::OwnLifeAboveEnemy => true,
-        // 対象の手札のカードのコストと、対象のユニット（`Target::Entering`）の状態。
-        Cond::SubjectCostIn(_) | Cond::SubjectHasKeyword(_) | Cond::SubjectSuperEvolved => true,
         Cond::Not(inner) => cond_reads_chosen_facts(inner),
         // 手番・プレイ時の条件・履歴・デッキ・PP・コンボ・ゲージ・連携・主語の印刷された性質は、選択にしか働かない段が変えない。
         Cond::Enhanced(_)
@@ -223,7 +221,6 @@ fn cond_reads_chosen_facts(cond: &Cond) -> bool {
         | Cond::SuperEvolveTurn
         | Cond::ThisCostIs(_)
         | Cond::AttackingFollower
-        | Cond::SubjectOriginalCostIs(_)
         | Cond::AttackedLeaderLastTurn
         | Cond::RallyAtLeast(_)
         | Cond::OwnTurn
@@ -234,8 +231,6 @@ fn cond_reads_chosen_facts(cond: &Cond) -> bool {
         | Cond::FusedKindsAtLeast(_)
         | Cond::DeckHighlander
         | Cond::Chose(_)
-        | Cond::SubjectNamed(_)
-        | Cond::SubjectClass(_)
         | Cond::SpellboostsAtLeast(_)
         | Cond::EnteredThisBattleNamedAtLeast(..)
         | Cond::BothMaxPpAtLeast(_)
@@ -1059,8 +1054,8 @@ mod tests {
             Cond::HandCountAtLeast(2),
             Cond::HandTopOriginalCostsExceed(2),
             Cond::DiscardedKind(cardsim_core::CardKind::Spell),
-            Cond::SubjectCostIn(2),
-            Cond::SubjectHasKeyword(Keywords::WARD),
+            Cond::OwnAmuletsAtLeast(2),
+            Cond::OwnCardOriginalCostAtLeast(1),
         ] {
             let ability = ability_with_an_emptied_count(cond.clone());
             assert_eq!(
@@ -1079,10 +1074,10 @@ mod tests {
     fn the_order_of_a_condition_nest_does_not_matter() {
         let a = Effect::If(
             Cond::OwnTurn,
-            Box::new(Effect::If(Cond::SubjectCostIn(2), draw())),
+            Box::new(Effect::If(Cond::OwnAmuletsAtLeast(2), draw())),
         );
         let b = Effect::If(
-            Cond::SubjectCostIn(2),
+            Cond::OwnAmuletsAtLeast(2),
             Box::new(Effect::If(Cond::OwnTurn, draw())),
         );
         assert_eq!(normalize_effect(a), normalize_effect(b));
@@ -1093,10 +1088,10 @@ mod tests {
         // `else` のある形は、外側の条件が偽のときの結果が変わる。
         let with_else = Effect::If(
             Cond::OwnTurn,
-            Box::new(Effect::IfElse(Cond::SubjectCostIn(2), draw(), draw())),
+            Box::new(Effect::IfElse(Cond::OwnAmuletsAtLeast(2), draw(), draw())),
         );
         let swapped = Effect::IfElse(
-            Cond::SubjectCostIn(2),
+            Cond::OwnAmuletsAtLeast(2),
             Box::new(Effect::If(Cond::OwnTurn, draw())),
             draw(),
         );
@@ -1112,8 +1107,8 @@ mod tests {
             )
         };
         assert_ne!(
-            normalize_effect(between(Cond::OwnTurn, Cond::SubjectCostIn(2))),
-            normalize_effect(between(Cond::SubjectCostIn(2), Cond::OwnTurn))
+            normalize_effect(between(Cond::OwnTurn, Cond::OwnAmuletsAtLeast(2))),
+            normalize_effect(between(Cond::OwnAmuletsAtLeast(2), Cond::OwnTurn))
         );
     }
 }

@@ -292,7 +292,12 @@ mod amulet_engaged_evidence {
             .iter()
             .enumerate()
             .map(|(i, &card)| {
-                make_unit(
+                let tribes = match card {
+                    CLUE_AMULET => Tribes::CLUE,
+                    OTHER_AMULET => Tribes::OFFICER,
+                    _ => Tribes::NONE,
+                };
+                make_unit_with_tribes(
                     60 + i as u32,
                     card,
                     CardKind::Amulet,
@@ -300,6 +305,7 @@ mod amulet_engaged_evidence {
                     0,
                     Keywords::NONE,
                     1,
+                    tribes,
                 )
             })
             .collect();

@@ -12,7 +12,15 @@ fn remirami_super_evolve_evolves_a_golem() {
     let mut g = setup(&db, &Setup::main(vec![REMIRAMI], 10));
     {
         let me = common::player_mut(&mut g, Seat::First);
-        me.board = vec![unit(9001, GUARDIAN_GOLEM, 3, 3, Keywords::NONE, 1)];
+        me.board = vec![unit_with_tribes(
+            9001,
+            GUARDIAN_GOLEM,
+            3,
+            3,
+            Keywords::NONE,
+            1,
+            cardsim_core::Tribes::from_id(12),
+        )];
         me.turns_taken = 7;
         me.sep = 2;
     }

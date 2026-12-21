@@ -2,7 +2,7 @@
 
 mod basic_rules {
     use crate::common::*;
-    use cardsim_core::{Action, CardKind, Keywords, Seat, Target};
+    use cardsim_core::{Action, CardKind, Keywords, LeaderMarks, Seat, Target, Timed};
 
     // ドレイン：リーダーを攻撃したドレインのフォロワーは、与えたダメージだけ自分のリーダーを回復する。最大値20で止まる [rule:damage.heal-cap]。
     #[test]
@@ -127,7 +127,7 @@ mod basic_rules {
             Keywords::DRAIN,
             0,
         ));
-        player_mut(&mut game, Seat::Second).leader_barrier = true;
+        player_mut(&mut game, Seat::Second).leader_marks = Timed::settled(LeaderMarks::BARRIER);
 
         game.step(
             &db,
@@ -148,7 +148,11 @@ mod basic_rules {
             "the leader takes no damage"
         );
         assert!(
-            !game.player(Seat::Second).leader_barrier,
+            !game
+                .player(Seat::Second)
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
             "the barrier is spent"
         );
     }
@@ -168,7 +172,7 @@ mod basic_rules {
             Keywords::DRAIN,
             0,
         ));
-        player_mut(&mut game, Seat::Second).leader_barrier = true;
+        player_mut(&mut game, Seat::Second).leader_marks = Timed::settled(LeaderMarks::BARRIER);
         player_mut(&mut game, Seat::Second).leader_damage_taken_bonus = 1;
 
         game.step(
@@ -196,7 +200,6 @@ mod basic_rules {
         // ダメージを無効にする能力を持つリーダーへの攻撃も0ダメージ [rule:damage.drain-dealt]。
         let db = db();
         let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
-        let turn = game.turn;
         player_mut(&mut game, Seat::First).life = 15;
         player_mut(&mut game, Seat::First).board.push(make_unit(
             101,
@@ -207,7 +210,11 @@ mod basic_rules {
             Keywords::DRAIN,
             0,
         ));
-        player_mut(&mut game, Seat::Second).leader_shielded_until = turn;
+        player_mut(&mut game, Seat::Second).leader_marks.grant(
+            Seat::First,
+            LeaderMarks::DAMAGE_CAP_0,
+            LeaderMarks::NONE,
+        );
 
         game.step(
             &db,
@@ -314,14 +321,15 @@ mod basic_rules {
     fn a_leader_spends_barrier_then_uses_the_shield_then_applies_the_damage_bonus() {
         let db = db();
         let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
-        let turn = game.turn;
         player_mut(&mut game, Seat::First).board = vec![
             make_unit(101, 4, CardKind::Follower, 2, 1, Keywords::STORM, 0),
             make_unit(102, 4, CardKind::Follower, 2, 1, Keywords::STORM, 0),
         ];
         let second = player_mut(&mut game, Seat::Second);
-        second.leader_barrier = true;
-        second.leader_shielded_until = turn;
+        second.leader_marks = Timed::settled(LeaderMarks::BARRIER);
+        second
+            .leader_marks
+            .grant(Seat::First, LeaderMarks::DAMAGE_CAP_0, LeaderMarks::NONE);
         second.leader_damage_taken_bonus = 1;
 
         game.step(
@@ -334,9 +342,16 @@ mod basic_rules {
         .unwrap();
         let second = game.player(Seat::Second);
         assert_eq!(second.life, 20, "the barrier stops the first hit");
-        assert!(!second.leader_barrier, "the barrier is spent first");
+        assert!(
+            !second
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
+            "the barrier is spent first"
+        );
         assert_eq!(
-            second.leader_shielded_until, turn,
+            second.leader_marks.until(Seat::First),
+            LeaderMarks::DAMAGE_CAP_0,
             "the shield is not consumed with the barrier"
         );
 
@@ -498,7 +513,8 @@ mod zone_moves {
         let db = mech_db();
         let mut g = setup(&db, &[SPLIT5]);
         let mut shielded = unit(500, 1, 3);
-        shielded.keywords = Keywords::BARRIER;
+        shielded.keyword_parts = cardsim_core::Timed::settled(Keywords::BARRIER);
+        shielded.refresh_keywords();
         player_mut(&mut g, Seat::Second).board = vec![shielded, unit(501, 1, 5)];
         play(&mut g, &db, 0);
         // バリア持ちのフォロワーは取り分3をバリアで受け、2番目のフォロワーに届くのは2だけ。
@@ -602,7 +618,8 @@ mod splits_and_transforms {
     use cardsim_core::Target as AttackTarget;
     use cardsim_core::effect::Target as EffectTarget;
     use cardsim_core::{
-        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Seat, Trigger, ViewEvent,
+        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, LeaderMarks, Seat, Timed,
+        Trigger, ViewEvent,
     };
 
     // ----- 割りふりの余りをリーダーへ -----------------------------------
@@ -721,8 +738,10 @@ mod splits_and_transforms {
         let mut g = start(&db, &[AFTERGLOW, 1, 2, 3]);
         enemy_unit(&mut g, 60, 11, 1, 4);
         enemy_unit(&mut g, 61, 11, 1, 4);
-        player_mut(&mut g, Seat::Second).board[1].keywords = Keywords::BARRIER;
-        player_mut(&mut g, Seat::Second).leader_barrier = true;
+        player_mut(&mut g, Seat::Second).board[1].keyword_parts =
+            cardsim_core::Timed::settled(Keywords::BARRIER);
+        player_mut(&mut g, Seat::Second).board[1].refresh_keywords();
+        player_mut(&mut g, Seat::Second).leader_marks = Timed::settled(LeaderMarks::BARRIER);
         g.step(&db, Action::Play { hand: 0 })
             .expect("play afterglow");
         let opp = g.player(Seat::Second);
@@ -737,7 +756,12 @@ mod splits_and_transforms {
             "a 0 share leaves the barrier"
         );
         assert_eq!(opp.life, 20, "the remaining 0 is not dealt to the leader");
-        assert!(opp.leader_barrier, "0 damage leaves the leader's barrier");
+        assert!(
+            opp.leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
+            "0 damage leaves the leader's barrier"
+        );
     }
 
     #[test]
@@ -746,7 +770,9 @@ mod splits_and_transforms {
         let db = splits_and_transforms_db();
         let mut g = start(&db, &[AFTERGLOW, 1, 2, 3]);
         enemy_unit(&mut g, 60, 11, 1, 3);
-        player_mut(&mut g, Seat::Second).board[0].keywords = Keywords::BARRIER;
+        player_mut(&mut g, Seat::Second).board[0].keyword_parts =
+            cardsim_core::Timed::settled(Keywords::BARRIER);
+        player_mut(&mut g, Seat::Second).board[0].refresh_keywords();
         enemy_unit(&mut g, 61, 11, 1, 1);
         g.step(&db, Action::Play { hand: 0 })
             .expect("play afterglow");
@@ -813,7 +839,12 @@ mod splits_and_transforms {
         end_turns(&mut g, &db, 2); // 自分のターン開始でカウントが0になり、破壊される
         let me = g.player(Seat::First);
         assert_eq!(me.life, 17, "heals 2");
-        assert!(me.leader_barrier, "the own leader has barrier");
+        assert!(
+            me.leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
+            "the own leader has barrier"
+        );
         // 相手の【疾走】のフォロワーに攻撃させても、最初の1回は0ダメージ。
         enemy_unit(&mut g, 60, 4, 2, 1);
         end_turns(&mut g, &db, 1);
@@ -827,7 +858,12 @@ mod splits_and_transforms {
         .expect("attack the leader");
         let me = g.player(Seat::First);
         assert_eq!(me.life, 17, "the barrier turns the 2 damage into 0");
-        assert!(!me.leader_barrier, "lost after working once");
+        assert!(
+            !me.leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
+            "lost after working once"
+        );
         // 2回目は通る。
         end_turns(&mut g, &db, 2);
         g.step(

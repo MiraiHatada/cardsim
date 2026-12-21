@@ -143,3 +143,48 @@ fn a_draw_is_uniform_over_the_deck() {
         "the return order does not change the draw ratio: {ratios:?}"
     );
 }
+
+// デッキに残っていたカードも手札から戻したカードも、1枚ごとに引かれる確率は等しい [rule:deck.hidden-order] [fact:deck.draw-random]。
+#[test]
+fn a_draw_is_uniform_between_returned_and_remaining_cards() {
+    use crate::cards::deck_changes::{ALL_TO_DECK, deck_db};
+
+    const GAMES: usize = 800;
+    let db = deck_db();
+    let mut returned: u32 = 0;
+    for seed in 0..GAMES as u64 {
+        let mut game = build_game(&db, [deck(1, 40), deck(2, 40)], seed);
+        {
+            let me = player_mut(&mut game, Seat::First);
+            me.max_pp = 10;
+            me.pp = 10;
+        }
+        // デッキに残す4枚（2番）と手札から戻す4枚（1番）をカードIDで区別する。
+        set_deck(&mut game, Seat::First, &[2, 2, 2, 2]);
+        player_mut(&mut game, Seat::First).hand = vec![
+            make_hand_card(1000, ALL_TO_DECK),
+            make_hand_card(1001, 1),
+            make_hand_card(1002, 1),
+            make_hand_card(1003, 1),
+            make_hand_card(1004, 1),
+        ];
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            game.player(Seat::First).deck.len(),
+            8,
+            "four remaining cards and four returned cards"
+        );
+        game.step(&db, Action::EndTurn).unwrap();
+        game.step(&db, Action::EndTurn).unwrap();
+        let drawn = game.player(Seat::First).hand[0].card;
+        if drawn == cardsim_core::CardId::new(1) {
+            returned += 1;
+        }
+    }
+    // 戻したカードを引く確率は `4 / 8 = 1 / 2`。800回での割合の標準偏差（約1.77ポイント）の4倍を丸めて±7ポイントとする。
+    let ratio = f64::from(returned) / GAMES as f64;
+    assert!(
+        (0.43..=0.57).contains(&ratio),
+        "the returned cards were drawn {returned} of {GAMES} times"
+    );
+}

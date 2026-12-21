@@ -21,7 +21,7 @@ use cardsim_data::{CardCatalog, CardMeta};
 
 use crate::interaction::Zone;
 use crate::moments::shows_hand_card;
-use crate::session::Session;
+use crate::session::{Session, Step};
 
 /// どの席の手札を表で見せてよいか。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +299,49 @@ impl PhaseView {
     }
 }
 
+/// 手札を非公開にする席の選択開始と途中の `Choose` を、確定まで隠す。
+pub(crate) struct HiddenChoices {
+    /// 非表示にする手。添字はセッション内の位置。
+    pub hidden: Vec<bool>,
+    /// 確定の手に対応する宣言の手。値も添字もセッション内の位置。宣言を隠していなければ `None`。
+    pub declaration: Vec<Option<usize>>,
+}
+
+impl HiddenChoices {
+    pub(crate) fn of(steps: &[Step], visibility: Visibility) -> Self {
+        let mut hidden = vec![false; steps.len()];
+        let mut declaration = vec![None; steps.len()];
+        let mut pending: [Option<usize>; 2] = [None, None];
+        for index in 1..steps.len() {
+            let before = steps[index - 1].game.phase;
+            let after = steps[index].game.phase;
+            match (before, after, steps[index].action) {
+                (Phase::Main(seat), Phase::Choosing(choosing), Some(_))
+                    if seat == choosing && !visibility.hand_face_up[choosing.index()] =>
+                {
+                    hidden[index] = true;
+                    pending[choosing.index()] = Some(index);
+                }
+                (Phase::Choosing(seat), Phase::Choosing(choosing), Some(Action::Choose(_)))
+                    if seat == choosing && pending[seat.index()].is_some() =>
+                {
+                    hidden[index] = true;
+                }
+                (Phase::Choosing(seat), _, Some(Action::Choose(_)))
+                    if pending[seat.index()].is_some() =>
+                {
+                    declaration[index] = pending[seat.index()].take();
+                }
+                _ => {}
+            }
+        }
+        Self {
+            hidden,
+            declaration,
+        }
+    }
+}
+
 /// プレイヤーのカウンターとカード。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeatView {
@@ -356,15 +399,37 @@ pub struct PlayedCardView {
 
 /// 表示位置までに各席が手札からプレイしたカード（先攻・後攻の順）。
 /// プレイしたカードは公開されるので、見え方によらず全部を出す。
+/// 手札を非公開にする席の選択を伴うプレイは、確定の手の経過に `Played` があれば一覧に加える。
 pub(crate) fn played_cards(
     session: &Session,
     db: &CardDb,
     catalog: &CardCatalog,
+    visibility: Visibility,
 ) -> [Vec<PlayedCardView>; 2] {
     let mut plays: [Vec<PlayedCardView>; 2] = [Vec::new(), Vec::new()];
-    let steps = &session.steps()[..=session.current()];
-    for pair in steps.windows(2) {
+    let all_steps = session.steps();
+    let current = session.current();
+    let hidden = HiddenChoices::of(all_steps, visibility);
+    let steps = &all_steps[..=current];
+    for (index, pair) in steps.windows(2).enumerate() {
         let (before, after) = (&pair[0], &pair[1]);
+        let step_index = index + 1;
+        if hidden.hidden[step_index] {
+            continue;
+        }
+        if hidden.declaration[step_index].is_some() {
+            for moment in &after.moments {
+                if let ViewEvent::Played { seat, card } = moment.event {
+                    let declaration = hidden.declaration[step_index].expect("a declaration");
+                    let before_declaration = steps[declaration - 1].game.player(seat).turns_taken;
+                    plays[seat.index()].push(PlayedCardView {
+                        turn: before_declaration,
+                        card: ListedCardView::new(db, catalog, card),
+                    });
+                }
+            }
+            continue;
+        }
         let Some(Action::Play { hand }) = after.action else {
             continue;
         };
@@ -451,6 +516,14 @@ impl BoardView {
     /// 盤面のビューを作る。
     /// 数値とカードの種類は `db` から、名前・文面・画像のキーは `catalog` から読む。
     pub fn build(game: &Game, db: &CardDb, catalog: &CardCatalog, visibility: Visibility) -> Self {
+        let view;
+        let game = if matches!(game.phase, Phase::Choosing(seat) if !visibility.hand_face_up[seat.index()])
+        {
+            view = game.as_seen_by_opponent_during_choosing();
+            &view
+        } else {
+            game
+        };
         let active = game.deciding_seat();
         let seats = [Seat::First, Seat::Second]
             .map(|seat| seat_view(game, db, catalog, seat, active == Some(seat), visibility));

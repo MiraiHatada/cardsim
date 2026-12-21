@@ -389,10 +389,7 @@
 - キーワードの語と、並べる順は次のとおりです：`ward`・`storm`・`rush`・`bane`・`drain`・`ambush`・`intimidate`・`aura`・`barrier`・`double-attack`・`cannot-attack`・`indestructible`・`triple-attack`・`ignore-ward`・`banish-on-leave`・`damage-cap-3`・`choice-lock`。
 - `lost` は、失った印刷された能力の番号（カードの定義の能力の並びの番号に1を足したもの）を昇順に書きます。
 
-`opp-turn-cost` と `opp-turn-cost-until`、`fused` と `fused-turn` は組で決まります。
-
-- 変化の量だけ（`opp-turn-cost`）や融合したカードだけ（`fused`）を持ち、組の相手を持たない記録は、正規形ではありません。
-- 消えるターン番号だけ（`opp-turn-cost-until`）と、最後に融合したターンだけ（`fused-turn`）を持つ記録は読めます。
+`fused` がある場合は、最後に融合したターンを `fused-turn` に書きます。`fused-turn` だけの記録は読めますが、`fused` だけの記録は正規形ではありません。
 
 | キー | 意味 | 値の形 | 例 |
 | --- | --- | --- | --- |
@@ -401,11 +398,10 @@
 | `deck-atk` | デッキで受けた攻撃力の変化 | 符号つきの数 | `deck-atk:+1` |
 | `deck-life` | デッキで受けた体力の変化 | 符号つきの数 | `deck-life:+1` |
 | `cost` | 期限の無いコストの変化 | 符号つきの数 | `cost:-1` |
+| `cost-until-first` | 先攻のターン終了時に切れるコストの変化 | 符号つきの数 | `cost-until-first:-1` |
+| `cost-until-second` | 後攻のターン終了時に切れるコストの変化 | 符号つきの数 | `cost-until-second:+1` |
 | `deck-halve` | デッキでコストを半分にした回数 | 回数 | `deck-halve:1` |
 | `deck-cost` | 半分にした後に足すデッキでのコストの変化 | 符号つきの数 | `deck-cost:-2` |
-| `turn-cost` | ターン終了までのコストの変化 | 符号つきの数 | `turn-cost:-1` |
-| `opp-turn-cost` | 相手のターン終了までのコストの変化 | 符号つきの数 | `opp-turn-cost:+1` |
-| `opp-turn-cost-until` | `opp-turn-cost` が消えるターン | 通しのターン番号 | `opp-turn-cost-until:12` |
 | `lost` | 失った印刷された能力 | 能力の番号の並び（1から、昇順） | `lost:2` |
 | `evolves-seen` | 手札にある間に自分のフォロワーが進化した回数 | 回数 | `evolves-seen:3` |
 | `boost` | スペルブーストの回数 | 回数 | `boost:1` |
@@ -513,22 +509,42 @@
 行は空白1つで区切った語の並びで、語は `キー:値` か行の名前の語です。先頭は `board-text` です。続いて `turn:` と `phase:` を書きます。`phase:` の値は `mulligan`・`main`・`choosing` のどれかで、次の語にその局面の席（`first`・`second`）を書きます（`phase:main first`）。決着した盤面は `phase:over` で、次の語に結果（`first-wins`・`second-wins`・`draw`）を書きます。席ごとには、次のものを書きます。
 
 - `player` の行
-- 数の行（`life`・`max-life`・`max-pp`・`pp`・`ep`・`sep`・`deck-cost-halvings`・`cemetery`・`cards-sent-to-cemetery`・`turns-taken`・`leader-shielded-until`・`leader-damage-taken-bonus`・`followers-entered`・`battle-evolves`・`played-original-costs`・`combo`・`cards-created`）
-- 真偽の行
+- 値の行（`life`・`max-life`・`max-pp`・`pp`・`ep`・`sep`・`deck-cost-halvings`・`cemetery`・`cards-sent-to-cemetery`・`turns-taken`・`leader-marks`・`leader-marks-until-first`・`leader-marks-until-second`・`leader-damage-taken-bonus`・`followers-entered`・`battle-evolves`・`played-original-costs`・`combo`・`cards-created`）。値は数のほか、`leader-marks` の3つは印の並び、`played-original-costs` はコストの並び。
+- 真偽の行（deck-bottom だけは真偽ではなく、デッキの下のカードの語）
 - `hand`・`board`・`deck`・`leader-area` の区画
 - 一覧の行
 
 キーは、欄の名前の `_` を `-` にしたものです。
 
+`engaged-amulets-this-turn` は、このターンにアクトしたアミュレットのタイプの和です。アクトしていなければ `none`、タイプを持たないアミュレットだけをアクトしたなら `-` と書きます。和が空でなければ、公式のタイプID（ビット番号）を `/` で区切って並べます。
+
 場のユニットは `unit:<位置>` のあとに欄を書きます。
 
-- `keywords`・`granted`・`held` のように並びを持つ欄は `/` で区切り、空は `-` です。
+場のユニット、手札・デッキのカードの `state`、リーダーの印では、値の名前に `-until-first` または `-until-second` を付けて期限の席を表します。永続の欄に続けて、先攻・後攻それぞれのターン終了時に切れる分だけを書きます。期限のターン番号は書きません。古い語（`temp-atk`・`temp-keywords`・`opp-turn-keywords`・`opp-turn-until`・`turn-cost`・`opp-turn-cost`・`opp-turn-cost-until`・`leader-shielded-until`・`leader-barrier`）は書きません。
+
+| 語 | 意味 | 値の形 | 例 |
+| --- | --- | --- | --- |
+| `atk` | 永続の攻撃力（印刷の値と期限なしの変化） | 整数（負は `-`、正は符号なし） | `atk:1` |
+| `atk-until-first` | 先攻のターン終了時に切れる攻撃力の変化 | 符号つきの整数（空は `0`） | `atk-until-first:+1` |
+| `atk-until-second` | 後攻のターン終了時に切れる攻撃力の変化 | 符号つきの整数（空は `0`） | `atk-until-second:-2` |
+| `keywords` | 永続のキーワード（印刷の印と期限なしの付与） | キーワードの並び | `keywords:ward` |
+| `keywords-until-first` | 先攻のターン終了時に切れるキーワード | キーワードの並び（空は `-`） | `keywords-until-first:rush` |
+| `keywords-until-second` | 後攻のターン終了時に切れるキーワード | キーワードの並び（空は `-`） | `keywords-until-second:storm` |
+| `leader-marks` | 永続のリーダーの印 | `barrier`・`damage-cap-0` の並び（空は `-`） | `leader-marks:barrier` |
+| `leader-marks-until-first` | 先攻のターン終了時に切れるリーダーの印 | `barrier`・`damage-cap-0` の並び（空は `-`） | `leader-marks-until-first:damage-cap-0` |
+| `leader-marks-until-second` | 後攻のターン終了時に切れるリーダーの印 | `barrier`・`damage-cap-0` の並び（空は `-`） | `leader-marks-until-second:damage-cap-0` |
+
+例：`atk:1 atk-until-first:+1 atk-until-second:0 keywords:ward keywords-until-first:rush keywords-until-second:storm`。
+
+リーダーの印は `barrier`（【バリア】）、`damage-cap-0`（受ける1以上のダメージを0にする）の順に書きます。プレイヤーの行の `deck-bottom` には `reaper`（死神のカード）か `victory`（勝利のカード）を書きます [rule:zones.deck-out]。
+
+- `keywords`・`leader-marks`・`granted`・`held` のように並びを持つ欄は `/` で区切り、空は `-` です。
 - `held` は、まだ持っている印刷された能力の番号（1から、昇順）で、場に出たまま1つも失っていない（印がすべて立っている）ときは `all` です。
 - 値が無い `countdown`・`played-as` のような欄は `none` です。
 
 信仰の行の `granted` には、テキストと書き換えを付与された順に書きます。区切りは `/`、空は `-` です。テキストは `カードID.能力の番号`（番号は1から）、書き換えは `mode-count-plus.<n>`（選ぶ【モード】の数に `<n>` を足す）です（例：`granted:10624120.3/mode-count-plus.1`）。
 
-タイプは公式のタイプID（タイプのビットの番号）、コストのビットの集合はそのコストの数、キーワードは `state:{…}` と同じ語で書きます。
+場のユニットの `tribes` は、印刷されたタイプと付与されたタイプの和です。タイプは公式のタイプID（ビット番号）、コストの集合はコストの値、キーワードは `state:{…}` と同じ語で書きます。
 
 例（カードIDは架空の値）：
 
@@ -536,13 +552,13 @@
 board-text
 turn:3 phase:main first
 player first
-life:17 max-life:20 max-pp:5 pp:3 ep:1 sep:2 deck-cost-halvings:0 cemetery:2 cards-sent-to-cemetery:3 turns-taken:4 leader-shielded-until:6 leader-damage-taken-bonus:1 followers-entered:5 battle-evolves:2 played-original-costs:1/4 combo:3 cards-created:4
-extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true leader-barrier:true deck-out-wins:true follower-attacked-this-turn:true engaged-amulet-this-turn:true
+life:17 max-life:20 max-pp:5 pp:3 ep:1 sep:2 deck-cost-halvings:0 cemetery:2 cards-sent-to-cemetery:3 turns-taken:4 leader-marks:barrier leader-marks-until-first:- leader-marks-until-second:damage-cap-0 leader-damage-taken-bonus:1 followers-entered:5 battle-evolves:2 played-original-costs:1/4 combo:3 cards-created:4
+extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true
 hand first
 hand:1 card:11111110
 hand:2 card:11111120 state:{atk:+1}
 board first
-unit:1 card:11111130 kind:follower atk:2 life:1 max-life:3 keywords:ward evolution:evolved entered-turn:2 attacks:1 destroyed:false temp-atk:1 temp-keywords:rush opp-turn-keywords:storm opp-turn-until:4 countdown:2 sigils:0 fused-kinds:1 engage-used:true once-used:false seq-step:1 options-used:2 granted:11111110.1 held:1 hand-granted:1 board-loss:last-words copy-source:hand:first.1 fused-public:true extra-tribes:6
+unit:1 card:11111130 kind:follower atk:1 atk-until-first:+1 atk-until-second:0 life:1 max-life:3 keywords:ward keywords-until-first:rush keywords-until-second:storm evolution:evolved entered-turn:2 attacks:1 destroyed:false countdown:2 sigils:0 fused-kinds:1 engage-used:true once-used:false seq-step:1 options-used:2 granted:11111110.1 held:1 hand-granted:1 board-loss:last-words copy-source:hand:first.1 fused-public:true tribes:6
 deck first
 card:11111120 state:{cost:-1}
 card:11111130
@@ -555,10 +571,10 @@ artifacts-entered:11111130
 destroyed-followers:11111110/11111130
 destroyed-followers-this-turn:11111120
 destroyed-amulets:11111130
-engaged-amulets:8
+engaged-amulets-this-turn:8
 player second
-life:20 max-life:20 max-pp:0 pp:0 ep:2 sep:2 deck-cost-halvings:0 cemetery:0 cards-sent-to-cemetery:0 turns-taken:0 leader-shielded-until:0 leader-damage-taken-bonus:0 followers-entered:0 battle-evolves:0 played-original-costs:- combo:0 cards-created:0
-extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false leader-barrier:false deck-out-wins:false follower-attacked-this-turn:false engaged-amulet-this-turn:false
+life:20 max-life:20 max-pp:0 pp:0 ep:2 sep:2 deck-cost-halvings:0 cemetery:0 cards-sent-to-cemetery:0 turns-taken:0 leader-marks:- leader-marks-until-first:- leader-marks-until-second:- leader-damage-taken-bonus:0 followers-entered:0 battle-evolves:0 played-original-costs:- combo:0 cards-created:0
+extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false deck-bottom:reaper follower-attacked-this-turn:false
 hand second
 board second
 deck second
@@ -570,19 +586,25 @@ artifacts-entered:-
 destroyed-followers:-
 destroyed-followers-this-turn:-
 destroyed-amulets:-
-engaged-amulets:-
+engaged-amulets-this-turn:none
 ```
 
 選んでいる途中（`pending`）は、`pending` の行の後に次の行を書きます。
 
+- `before` の行（成立の直前の帳簿の写し）
 - `activation:play`・`activation:evolve`・`activation:engage`・`activation:fuse` の行
 - プレイするカードの行
 - 選択の枠の行
 
+`before` の行は `before`、席、`pp`・`extra-pp`・`extra-pp-armed`・`combo`・`ep`・`sep`・`evolved-this-turn`・`hand-len`（手札の枚数）をこの順に持ちます。行動するユニットがあるときは、続けて `target`（`unit:<席>.<位置>` の形）、`evolution`・`atk`・`atk-until-first`・`atk-until-second`・`life`・`max-life`・`engage-used` を書きます。攻撃力の3語は、場のユニットの行と同じく永続の分と期限の席ごとの分です。ユニットが無いときは `target:none` だけを書きます。
+
 枠は `slot:<番号>` のあとに `ability`（1から）・`filter`・`count`・`picked`・`picked-leader`・`modes` を書きます。`filter` が値を持つときは `life:`・`atk:`・`card:`・`tribes:`・`max-cost:`・`cost:`・`keywords:`・`kind:`・`class:`・`names:`・`modes:` を続けます。
+
+確定時に積む記録（プレイ・進化による手札の `Mutate`・選択の `Pick`・融合）は、盤面の状態ではないので書きません。
 
 ```text
 pending
+before first pp:3 extra-pp:false extra-pp-armed:true combo:3 ep:1 sep:2 evolved-this-turn:true hand-len:2 target:none
 activation:play enhance:0 played-as:11111120
 card:11111110 state:{boost:2}
 slot:1 ability:2 filter:enemy-follower-life-at-most life:3 count:1 picked:unit:first.1 picked-leader:false modes:1/2

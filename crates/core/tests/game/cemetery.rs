@@ -33,7 +33,7 @@ mod hand_overflow {
         assert_eq!(me.cemetery, 2);
         assert!(me.banished.is_empty(), "the overflow is not banished");
         assert!(
-            me.destroyed_followers.is_empty(),
+            me.tally.destroyed_followers.is_empty(),
             "the overflow is not a destroyed card"
         );
     }
@@ -55,7 +55,7 @@ mod hand_overflow {
         );
         assert!(me.banished.is_empty(), "the overflow is not banished");
         assert!(
-            me.destroyed_followers.is_empty(),
+            me.tally.destroyed_followers.is_empty(),
             "the overflow is not a reanimate candidate"
         );
     }
@@ -163,7 +163,7 @@ mod hand_overflow {
         let opp = g.player(Seat::Second);
         assert!(opp.board.is_empty());
         assert_eq!(opp.cemetery, 1, "the returned card goes to the cemetery");
-        assert!(opp.destroyed_followers.is_empty());
+        assert!(opp.tally.destroyed_followers.is_empty());
     }
 
     /// あふれたフォロワーは【リアニメイト】の候補にならない。破壊されたフォロワーだけが候補になる。
@@ -188,7 +188,7 @@ mod hand_overflow {
         // 引いてあふれたカードはフォロワーだが、破壊されたカードではない。
         cast(&mut g, &db);
         let me = g.player(Seat::First);
-        assert!(me.destroyed_followers.is_empty());
+        assert!(me.tally.destroyed_followers.is_empty());
         assert_eq!(
             me.cards_sent_to_cemetery, 2,
             "the overflowed follower and the spell"
@@ -207,7 +207,7 @@ mod hand_overflow {
 
         // 対照：破壊されたフォロワーがあれば、同じスペルで出る。
         let mut g = setup(&db, 3);
-        player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(1)];
+        player_mut(&mut g, Seat::First).tally.destroyed_followers = vec![CardId::new(1)];
         player_mut(&mut g, Seat::First).hand = vec![make_hand_card(900, REANIMATE)];
         g.step(&db, Action::Play { hand: 0 })
             .expect("play the reanimate spell");

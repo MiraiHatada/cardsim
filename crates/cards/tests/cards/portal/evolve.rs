@@ -174,7 +174,8 @@ fn akim_copy_keeps_the_evolution() {
         let mut g = setup(&db, &Setup::evolvable(&[AKIM], 5));
         let mut evolved = unit(700, common::QUICKBLADER, 1, 1, 0);
         evolved.evolution = Evolution::Evolved;
-        evolved.keywords = source_keywords;
+        evolved.keyword_parts = cardsim_core::Timed::settled(source_keywords);
+        evolved.refresh_keywords();
         common::player_mut(&mut g, Seat::Second).board = vec![evolved];
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         g.step(&db, Action::Evolve { unit: 0 }).unwrap();
@@ -261,7 +262,7 @@ fn kamishira_evolves_a_discounted_big_follower() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.board = vec![unit(9001, KAMISHIRA, 6, 6, 1)];
-        me.hand[0].state.cost_mod = -2;
+        me.hand[0].state.cost = cardsim_core::Timed::settled(-2);
     }
     play(&mut g, &db, ATTENDANT);
     let u = g
@@ -289,7 +290,7 @@ fn cut_open_recovers_ep_with_three_artifact_kinds() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.ep = 1;
-        me.artifacts_entered = vec![
+        me.tally.artifacts_entered = vec![
             CardId::new(MYSTIC_ARTIFACT),
             CardId::new(DESTROY_ARTIFACT_ALPHA),
             CardId::new(DESTROY_ARTIFACT_BETA),
@@ -307,7 +308,7 @@ fn cut_open_recovers_ep_with_three_artifact_kinds() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.ep = 1;
-        me.artifacts_entered = vec![
+        me.tally.artifacts_entered = vec![
             CardId::new(MYSTIC_ARTIFACT),
             CardId::new(DESTROY_ARTIFACT_ALPHA),
         ];
@@ -323,7 +324,7 @@ fn cut_open_recovers_ep_with_three_artifact_kinds() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.ep = 2;
-        me.artifacts_entered = vec![
+        me.tally.artifacts_entered = vec![
             CardId::new(MYSTIC_ARTIFACT),
             CardId::new(DESTROY_ARTIFACT_ALPHA),
             CardId::new(DESTROY_ARTIFACT_BETA),

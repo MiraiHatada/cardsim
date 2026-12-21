@@ -63,7 +63,15 @@ fn ravage_oni_boosts_the_hand_when_it_dies() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![BLAZE, FEELING], 10));
     let keywords = db.get(CardId::new(RAVAGE_ONI)).marks();
-    common::player_mut(&mut g, Seat::First).board = vec![unit(9001, RAVAGE_ONI, 3, 3, keywords, 0)];
+    common::player_mut(&mut g, Seat::First).board = vec![unit_with_tribes(
+        9001,
+        RAVAGE_ONI,
+        3,
+        3,
+        keywords,
+        0,
+        cardsim_core::Tribes::from_id(13),
+    )];
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit(9002, QUICKBLADER, 5, 12, Keywords::NONE, 0)];
 
@@ -100,7 +108,7 @@ fn anns_great_spirit_is_destroyed_at_the_opponent_turn_end() {
         "it is destroyed at the opponent turn end"
     );
     assert_eq!(
-        g.player(Seat::First).destroyed_followers,
+        g.player(Seat::First).tally.destroyed_followers,
         vec![CardId::new(ANN_GREAT_SPIRIT)],
         "the destroyed follower"
     );

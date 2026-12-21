@@ -429,7 +429,7 @@ fn a_hidden_arm_and_disarm_leave_no_gap_in_the_move_numbers() {
         .game()
         .legal_actions(cards.db())
         .into_iter()
-        .find(|action| !matches!(action, Action::ArmExtraPp | Action::Choose(_)))
+        .find(|action| matches!(action, Action::EndTurn))
         .expect("a visible action");
     assert!(session.apply(&cards, visible));
     let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), opponent, labels);

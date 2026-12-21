@@ -1235,7 +1235,7 @@ fn a_deck_out_at_the_turn_start_ends_with_the_turn_and_the_draw() {
             child.row,
             Row::Value(ValueRow::DeckOut {
                 seat: Seat::Second,
-                win: false
+                bottom: cardsim_core::DeckBottom::Reaper,
             })
         )),
         "the deck-out value is under the turn: {:?}",
@@ -1254,6 +1254,63 @@ fn a_deck_out_at_the_turn_start_ends_with_the_turn_and_the_draw() {
     assert_eq!(
         record.result.value.hash,
         Some(cardsim_kamo::board_hash(&game))
+    );
+}
+
+/// 山札切れの記録がデッキの下のカードと食い違えば、再生を止める。改変していない記録は最後まで再生できる。
+#[test]
+fn a_deck_out_value_of_another_kind_stops_the_replay() {
+    use cardsim_core::{Action, Phase};
+    let db = db();
+    // 後攻のデッキを小さくして、ターンを終えるだけで後攻が引ききる。
+    let decks = [vec![CardId::new(1); 12], vec![CardId::new(2); 6]];
+    let mut game = Game::new(&db, decks.clone(), 3).expect("valid decks");
+    let mut recorder = recorder(&game, decks);
+    for _ in 0..2 {
+        let action = Action::Mulligan { swap: 0 };
+        let before = game.clone();
+        game.step(&db, action).expect("legal");
+        recorder
+            .record(&before, action, &game)
+            .expect("the action is recorded");
+    }
+    while !matches!(game.phase, Phase::Over(_)) {
+        let action = Action::EndTurn;
+        let before = game.clone();
+        game.step(&db, action).expect("legal");
+        recorder
+            .record(&before, action, &game)
+            .expect("the action is recorded");
+    }
+    let record = recorder.finish(&game);
+    assert_eq!(
+        replay(&db, &record).expect("replay").stop(),
+        None,
+        "the untampered record replays to the end"
+    );
+    // 後攻が引ききるのは、最後の先攻のターン終了の後のドロー。
+    let end = record
+        .body
+        .iter()
+        .rposition(|line| matches!(line.row, Row::End(_)))
+        .expect("the turn end");
+    let step = step_of(&record, end);
+    let mut tampered = record.clone();
+    let mut flipped = false;
+    for line in &mut tampered.body {
+        for child in &mut line.children {
+            if let Row::Value(ValueRow::DeckOut { bottom, .. }) = &mut child.row {
+                *bottom = cardsim_core::DeckBottom::Victory;
+                flipped = true;
+            }
+        }
+    }
+    assert!(flipped, "the record has a deck-out value");
+    let replayed = replay(&db, &tampered).expect("replay");
+    assert_eq!(
+        replayed.stop(),
+        Some((step, cardsim_record::Stop::Value)),
+        "the recorded deck-out kind differs from the deck bottom"
     );
 }
 

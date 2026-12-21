@@ -18,13 +18,13 @@ mod zone_moves {
         let db = stat_up_and_copy_db();
         let mut g = setup(&db, &[326]);
         let mut h = make_hand_card(800, 11);
-        h.state.cost_mod = -2;
+        h.state.cost = cardsim_core::Timed::settled(-2);
         player_mut(&mut g, Seat::Second).hand = vec![h];
         play(&mut g, &db, 0);
         assert_eq!(g.player(Seat::Second).hand.len(), 1);
         let copy = &g.player(Seat::First).hand[0];
         assert_eq!(
-            (copy.card, copy.state.cost_mod),
+            (copy.card, copy.state.cost.permanent()),
             (CardId::new(11), -2),
             "a copy keeps its changes"
         );
@@ -69,7 +69,7 @@ mod zone_moves {
         card.state.life_mod = 1;
         card.state.deck_atk_mod = 1;
         card.state.deck_life_mod = 2;
-        card.state.cost_mod = -2;
+        card.state.cost = cardsim_core::Timed::settled(-2);
         card.state.deck_halvings = 1;
         card.state.deck_cost_add = -1;
         card.state.spellboosts = 2;
@@ -127,7 +127,7 @@ mod zone_moves {
         );
     }
 
-    /// 選んだカードを除いて1枚ずつ選び、同名の別の実体も選べる [rule:copy.enemy-deck-random]。
+    /// 選んだカードを除いて1枚ずつ選び、同じカードの別の実体も選べる [rule:copy.enemy-deck-random]。
     #[test]
     fn a_deck_copy_picks_cards_by_identity_not_by_name() {
         let db = stat_up_and_copy_db();
@@ -144,7 +144,7 @@ mod zone_moves {
         assert_eq!(
             hand.iter().map(|h| h.card).collect::<Vec<_>>(),
             vec![CardId::new(11), CardId::new(11)],
-            "both copies of the same name are made"
+            "both copies of the same card are made"
         );
         assert_ne!(hand[0].id, hand[1].id, "each copy has its own identity");
         let mut mods = hand.iter().map(|h| h.state.atk_mod).collect::<Vec<_>>();
@@ -152,6 +152,50 @@ mod zone_moves {
         assert_eq!(mods, vec![1, 2], "the two different cards were copied");
         assert_eq!(g.player(Seat::First).cards_created, 2);
         assert_eq!(g.player(Seat::Second).deck.len(), 2);
+    }
+
+    /// 候補8枚から5枚をコピーすると、選ばれる組は乱数の種によって変わり、どの候補も選ばれうる [rule:copy.enemy-deck-random]。
+    #[test]
+    fn a_deck_copy_draws_different_sets_and_can_pick_every_candidate() {
+        let db = stat_up_and_copy_db();
+        let mut chosen: Vec<Vec<u32>> = Vec::new();
+        for seed in 0..32 {
+            let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], seed);
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![make_hand_card(900, 327)];
+            me.max_pp = 10;
+            me.pp = 10;
+            let cards: Vec<_> = (1..=8).map(|card| deck_card(&mut g, card)).collect();
+            player_mut(&mut g, Seat::Second).deck = cards.into();
+            play(&mut g, &db, 0);
+            let mut copied: Vec<u32> = g
+                .player(Seat::First)
+                .hand
+                .iter()
+                .map(|h| h.card.raw())
+                .collect();
+            copied.sort_unstable();
+            assert_eq!(copied.len(), 5, "five cards are copied");
+            assert!(
+                copied.windows(2).all(|w| w[0] < w[1]),
+                "the five copied cards are distinct: {copied:?}"
+            );
+            if !chosen.contains(&copied) {
+                chosen.push(copied);
+            }
+        }
+        assert!(
+            chosen.len() > 1,
+            "the chosen set changes with the seed: {chosen:?}"
+        );
+        let mut seen: Vec<u32> = chosen.iter().flatten().copied().collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(
+            seen,
+            vec![1, 2, 3, 4, 5, 6, 7, 8],
+            "every candidate can be chosen"
+        );
     }
 
     #[test]

@@ -1,16 +1,30 @@
 //! 選ぶ段階：候補を集め、能力を働かせ始め、選んだものを記録する。
 
+use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::zones::PlayEntry;
 use super::{
-    Activation, CardDb, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, Game, GroupRef,
-    InstanceId, Keywords, Pending, Phase, Pick, PlayFacts, Player, ReferentGroups, ReserveCard,
-    ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, ViewEvent, activates,
+    Activation, CardDb, CardFilter, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, Game,
+    GroupRef, InstanceId, Keywords, Pending, Phase, Pick, PlayFacts, Player, ReferentGroups,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, WatchCommon, activates,
 };
 
 use crate::effect::EvolutionMethod;
-use crate::trace::{LeaveTo, Picker, SeatSet, Selector};
+use crate::enact::{Enactment, PendingDraft, PendingPick};
+use crate::occurrence::Occurrence;
+use crate::state::PickClose;
+use crate::trace::{Picker, SeatSet, Selector};
+
+/// 確定の瞬間に積んだ成立の記録と、照合へ渡す共通の欄。
+struct CommittedActivation {
+    slot_groups: Vec<Option<GroupRef>>,
+    fuse_group: Option<GroupRef>,
+    played: Option<WatchCommon>,
+    evolved: Option<WatchCommon>,
+    engaged: Option<WatchCommon>,
+}
 
 impl Game {
     /// `filter` の合法な選択。`picked`・`picked_leader`・`modes` と、能力を持つカード自身（進化・アクト・融合の元）を飛ばす。
@@ -28,6 +42,20 @@ impl Game {
             Activation::Fuse { card } => Some(*card),
             Activation::Play { .. } => None,
         });
+        self.candidates_excluding(db, seat, filter, picked, picked_leader, modes, source)
+    }
+
+    /// 能力の発生源 `source` を除く候補。確定の瞬間は `Pending` を外してあるので、元の起動の発生源を渡す。
+    pub(crate) fn candidates_excluding(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        filter: ChoiceFilter,
+        picked: &[InstanceId],
+        picked_leader: bool,
+        modes: &[u8],
+        source: Option<InstanceId>,
+    ) -> Vec<Pick> {
         let me = self.player(seat);
         let opp = self.player(seat.other());
         let fresh = |id: InstanceId| !picked.contains(&id) && Some(id) != source;
@@ -91,28 +119,21 @@ impl Game {
                 .map(|(i, _)| Pick::Ally(i))
                 .collect(),
             // 「自分の場のカードX 1枚」（(card:10632310)・(card:10932110)・(card:10933110)）。
-            // 名前で絞る。
-            ChoiceFilter::AllyFollowerNamed(card) => {
-                let name = &db.get(card).name;
-                me.board
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, u)| {
-                        u.is_follower()
-                            && !u.is_dead()
-                            && db.get(u.card).name == *name
-                            && fresh(u.id)
-                    })
-                    .map(|(i, _)| Pick::Ally(i))
-                    .collect()
-            }
+            // 同名（カードID）で絞る [fact:card-id.same-name]。
+            ChoiceFilter::AllyFollowerNamed(card) => me
+                .board
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| u.is_follower() && !u.is_dead() && u.card == card && fresh(u.id))
+                .map(|(i, _)| Pick::Ally(i))
+                .collect(),
             // 「自分の場の（タイプ）・フォロワー1枚」（(card:10032110) のゴーレム）。
             ChoiceFilter::AllyFollowerOfTribe(tribe) => me
                 .board
                 .iter()
                 .enumerate()
                 .filter(|(_, u)| {
-                    u.is_follower() && !u.is_dead() && u.tribes(db).matches(tribe) && fresh(u.id)
+                    u.is_follower() && !u.is_dead() && u.tribes.matches(tribe) && fresh(u.id)
                 })
                 .map(|(i, _)| Pick::Ally(i))
                 .collect(),
@@ -168,7 +189,7 @@ impl Game {
                 .hand
                 .iter()
                 .enumerate()
-                .filter(|(_, h)| f.matches(db, db.get(h.card)) && fresh(h.id))
+                .filter(|(_, h)| f.matches(db.get(h.card)) && fresh(h.id))
                 .map(|(i, _)| Pick::Hand(i))
                 .collect(),
             ChoiceFilter::AllyCard => me
@@ -388,6 +409,7 @@ impl Game {
         seat: Seat,
         activation: Activation,
         trigger: Trigger,
+        enactment: Enactment,
     ) {
         let (card, enhance, super_evolving) = match &activation {
             Activation::Play {
@@ -419,7 +441,7 @@ impl Game {
             } => {
                 ctx.gauge =
                     Some(self.player(seat).turns_taken + u32::from(card.state.evolutions_seen));
-                ctx.fused_kinds = card.fused_kinds(db);
+                ctx.fused_kinds = card.fused_kinds();
                 // Xはプレイしたカードのスペルブーストを数える。【結晶】のアミュレットの形は新しいカードなので0から。
                 ctx.this_spellboosts = match played_as {
                     Some(form) if db.get(*form).kind != CardKind::Spell => 0,
@@ -464,152 +486,45 @@ impl Game {
                     picked: Vec::new(),
                     picked_leader: false,
                     modes,
-                    group: None,
                 });
             }
         }
-        let fuse_group = match &activation {
-            Activation::Fuse { card: target } => self.trace_fuse_target(seat, card, *target),
-            _ => None,
-        };
+        let mut draft = Box::new(PendingDraft::new(enactment, slots.len()));
+        if let Activation::Fuse { card: target } = &activation {
+            let turn = self.turn;
+            let card = self
+                .player(seat)
+                .hand
+                .iter()
+                .find(|h| h.id == *target)
+                .expect("fusing card is in the hand")
+                .card;
+            draft.picks.push(PendingPick::FuseTarget {
+                card,
+                turn,
+                target: *target,
+            });
+        }
         self.pending = Some(Pending {
             activation,
             slots,
-            fuse_group,
+            draft,
         });
         self.advance_choosing(db, seat);
     }
 
-    /// 【融合】の対象を `Pick` として積む。種類は公開、個体は持ち主だけが知る [rule:fusion.revealed]。
-    fn trace_fuse_target(
-        &mut self,
-        seat: Seat,
-        card: CardId,
-        target: InstanceId,
-    ) -> Option<GroupRef> {
-        let turn = self.turn;
-        // 真の候補は合法手の判定と同じ。素材の条件は個体によらないので、同じ種類なら同じ結果になる。
-        let candidates: Vec<InstanceId> = if self.history.verifies() {
-            self.player(seat)
-                .hand
-                .iter()
-                .filter(|h| h.card == card && h.state.fused_turn != turn)
-                .map(|h| h.id)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.trace_pick(
-            Selector::FuseTarget { seat, card, turn },
-            Picker::Player(seat),
-            &[target],
-            SeatSet::of(seat),
-            None,
-            &candidates,
-            true,
-        )
-    }
-
     pub(crate) fn choose(&mut self, db: &CardDb, seat: Seat, pick: Pick) {
-        self.record_pick(db, seat, pick);
+        self.record_pick(seat, pick);
         self.advance_choosing(db, seat);
-    }
-
-    /// 枠 `index` で選んだ手札のカードを `Pick` として積む。
-    /// `from` は実際の候補と同じ集合になるよう、能力の発生源と、同じ枠で既に選んだ個体を除く。
-    fn trace_choice(
-        &mut self,
-        db: &CardDb,
-        seat: Seat,
-        index: usize,
-        id: InstanceId,
-        picked_before: &[InstanceId],
-    ) {
-        let pending = self.pending.as_ref().expect("choosing without a pending");
-        let slot = &pending.slots[index];
-        if !slot.filter.picks_reserve() {
-            return;
-        }
-        let from = Self::choice_selector(pending, index, seat);
-        // 真の候補（`Game::candidates` の手札の分）。検証のときにだけ作る。
-        let candidates: Vec<InstanceId> = if self.history.verifies() {
-            self.candidates(db, seat, slot.filter, picked_before, false, &[])
-                .into_iter()
-                .filter_map(|pick| match pick {
-                    Pick::Hand(i) => self.player(seat).hand.get(i).map(|h| h.id),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let required = matches!(
-            &pending.activation,
-            Activation::Play { card, played_as, .. }
-                if db.get(played_as.unwrap_or(card.card)).kind == CardKind::Spell
-        );
-        let group = self.trace_pick(
-            from,
-            Picker::Player(seat),
-            &[id],
-            SeatSet::of(seat),
-            slot.group,
-            &candidates,
-            required,
-        );
-        if let Some(pending) = self.pending.as_mut() {
-            pending.slots[index].group = group;
-        }
-    }
-
-    /// 枠 `index` の手札の候補の記録の当て先。
-    fn choice_selector(pending: &Pending, index: usize, seat: Seat) -> Selector {
-        let slot = &pending.slots[index];
-        let mut exclude: Vec<Selector> = Vec::new();
-        if let Some(group) = slot.group {
-            exclude.push(Selector::Group(group));
-        }
-        // 【融合】の素材からは、融合するカード自身を選べない。
-        if let Some(group) = pending.fuse_group {
-            exclude.push(Selector::Group(group));
-        }
-        Selector::Choice {
-            seat,
-            zone: ReserveZone::Hand,
-            filter: slot.filter,
-            exclude,
-        }
-    }
-
-    /// 手札の候補が無くて1枚も選ばずに閉じた枠を、空の `Pick` として積む。選んだかどうかは持ち主だけが知る [rule:choose.hand-hidden]。
-    /// 後の段の操作の当て先もこのまとまりになるので、出来事の数と番号が揃う。
-    fn trace_empty_choice(&mut self, seat: Seat, index: usize) {
-        let pending = self.pending.as_ref().expect("choosing without a pending");
-        let slot = &pending.slots[index];
-        if !slot.filter.picks_reserve() || slot.group.is_some() {
-            return;
-        }
-        let from = Self::choice_selector(pending, index, seat);
-        let group = self.trace_pick(
-            from,
-            Picker::Player(seat),
-            &[],
-            SeatSet::of(seat),
-            None,
-            &[],
-            false,
-        );
-        if let Some(pending) = self.pending.as_mut() {
-            pending.slots[index].group = group;
-        }
     }
 
     /// `pick` を最初の空いた枠に記録し、選ぶのを進めない。対局ではいつも [`Self::choose`] を通る。
     /// テストは `Game::legal_actions` に存在しない【融合】の順番をたどる（選ぶ順番は正規化してある）。
     ///
-    /// 隠れた領域のカードを選ぶ枠では、選んだ時点で `Pick` を積む。
-    /// `from` は実際の候補と同じ集合になるよう、能力の発生源と、同じ枠で既に選んだ個体を除く。
-    pub(super) fn record_pick(&mut self, db: &CardDb, seat: Seat, pick: Pick) {
+    /// 隠れた領域のカードの `Pick` は確定の瞬間まで `Pending` が持ち、番号はその瞬間に振る。
+    /// 選んでいる間は記録を書かない [rule:choose.pending-hidden]。
+    /// 融合の素材の選択も確定の瞬間まで記録しない [rule:fusion.target-while-choosing]。
+    pub(super) fn record_pick(&mut self, seat: Seat, pick: Pick) {
         let id = match pick {
             Pick::Enemy(i) => Some(self.player(seat.other()).board[i].id),
             Pick::Ally(i) => Some(self.player(seat).board[i].id),
@@ -625,20 +540,27 @@ impl Game {
             .position(|s| !s.is_full())
             .expect("choosing with no open slot");
         let pending = self.pending.as_mut().expect("choosing without a pending");
-        let slot = &mut pending.slots[index];
-        let picked_before = slot.picked.clone();
-        match (pick, id) {
-            (Pick::EnemyLeader, _) => slot.picked_leader = true,
-            (Pick::Mode(m), _) => slot.modes.push(m as u8),
-            // 【融合】：素材は足りた。枠は選んだものを取る。
-            (Pick::Done, _) => slot.count = slot.picked.len(),
-            (_, Some(id)) => slot.picked.push(id),
-            (_, None) => unreachable!("board and hand picks have an id"),
+        {
+            let slot = &mut pending.slots[index];
+            match (pick, id) {
+                (Pick::EnemyLeader, _) => slot.picked_leader = true,
+                (Pick::Mode(m), _) => slot.modes.push(m as u8),
+                // 【融合】：素材は足りた。枠は選んだものを取る。
+                (Pick::Done, _) => slot.count = slot.picked.len(),
+                (_, Some(id)) => slot.picked.push(id),
+                (_, None) => unreachable!("board and hand picks have an id"),
+            }
         }
         if let Some(id) = id
             && matches!(pick, Pick::Hand(_))
         {
-            self.trace_choice(db, seat, index, id, &picked_before);
+            pending
+                .draft
+                .picks
+                .push(PendingPick::Pick { slot: index, id });
+        }
+        if pending.slots[index].is_full() && pending.draft.closes[index].is_none() {
+            pending.draft.closes[index] = Some(PickClose::Filled);
         }
     }
 
@@ -650,14 +572,37 @@ impl Game {
                 p.slots.iter().position(|s| !s.is_full())
             };
             let Some(idx) = open else { break };
-            let slot = &self.pending.as_ref().unwrap().slots[idx];
-            if !self.slot_candidates(db, seat, slot).is_empty() {
+            let has_candidates = {
+                let slot = &self.pending.as_ref().unwrap().slots[idx];
+                !self.slot_candidates(db, seat, slot).is_empty()
+            };
+            if has_candidates {
                 self.phase = Phase::Choosing(seat);
                 return;
             }
             // 対象が足りない：選べるだけ選び、残りは不発 [rule:choose.not-enough]。
-            self.trace_empty_choice(seat, idx);
             let p = self.pending.as_mut().unwrap();
+            let s = &mut p.slots[idx];
+            let picked_any = !s.picked.is_empty() || s.picked_leader || !s.modes.is_empty();
+            let reason = if picked_any {
+                PickClose::Exhausted
+            } else {
+                PickClose::EmptyFromStart
+            };
+            if p.draft.closes[idx].is_none() {
+                p.draft.closes[idx] = Some(reason);
+            }
+            let emits_empty = s.filter.picks_reserve()
+                && !p
+                    .draft
+                    .picks
+                    .iter()
+                    .any(|pick| matches!(pick, PendingPick::Pick { slot, .. } if *slot == idx));
+            if emits_empty {
+                p.draft
+                    .picks
+                    .push(PendingPick::EmptyPick { slot: idx, reason });
+            }
             let s = &mut p.slots[idx];
             s.count = s.picked.len() + usize::from(s.picked_leader) + s.modes.len();
         }
@@ -665,14 +610,212 @@ impl Game {
         self.finish_activation(db, seat);
     }
 
+    /// 確定時に成立と入力を記録し、選択のまとまりに番号を振る。
+    /// 選んでいる間は記録を書かない [rule:choose.pending-hidden]。
+    /// 融合の素材は確定の瞬間に記録する [rule:fusion.target-while-choosing]。
+    fn commit_pending_activation(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        activation: &Activation,
+        slots: &[Slot],
+        draft: &PendingDraft,
+    ) -> CommittedActivation {
+        let (played, evolved, engaged) = match activation {
+            Activation::Play { .. } => {
+                let common = self
+                    .commit_enactment(db, &draft.enactment)
+                    .expect("a play commits an occurrence");
+                (Some(common), None, None)
+            }
+            Activation::Evolve { .. } => {
+                let hand_mutated = self.apply_reserve_mutation_zone(
+                    db,
+                    seat,
+                    ReserveZone::Hand,
+                    &CardFilter::ANY,
+                    &ReserveMutation::AddEvolutions(1),
+                );
+                let common = self.commit_evolved_enactment(db, &draft.enactment, &hand_mutated);
+                (None, Some(common), None)
+            }
+            Activation::Engage { .. } => {
+                let common = self
+                    .commit_enactment(db, &draft.enactment)
+                    .expect("an engage commits an occurrence");
+                (None, None, Some(common))
+            }
+            Activation::Fuse { .. } => (None, None, None),
+        };
+        let (slot_groups, fuse_group) =
+            self.commit_pending_picks(db, seat, activation, slots, &draft.picks);
+        CommittedActivation {
+            slot_groups,
+            fuse_group,
+            played,
+            evolved,
+            engaged,
+        }
+    }
+
+    /// 選択中に保持した `Pick` を、確定時に選んだ順で記録する。同じ枠の選択は同じまとまりに入れる。
+    /// 選んでいる間は記録を書かない [rule:choose.pending-hidden]。
+    /// 融合の素材の `Pick` も確定の瞬間まで記録しない [rule:fusion.target-while-choosing]。
+    fn commit_pending_picks(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        activation: &Activation,
+        slots: &[Slot],
+        picks: &[PendingPick],
+    ) -> (Vec<Option<GroupRef>>, Option<GroupRef>) {
+        let source = match activation {
+            Activation::Evolve { unit, .. } | Activation::Engage { unit } => Some(*unit),
+            Activation::Fuse { card } => Some(*card),
+            Activation::Play { .. } => None,
+        };
+        let mut slot_groups = vec![None; slots.len()];
+        let mut fuse_group = None;
+        let mut slot_seen: Vec<Vec<InstanceId>> = vec![Vec::new(); slots.len()];
+        let required = matches!(
+            activation,
+            Activation::Play { card, played_as, .. }
+                if db.get(played_as.unwrap_or(card.card)).kind == CardKind::Spell
+        );
+        for record in picks {
+            match record {
+                PendingPick::FuseTarget { card, turn, target } => {
+                    // 真の候補は合法手の判定と同じ。素材の条件は個体によらないので、同じ種類なら同じ結果になる。
+                    let candidates: Vec<InstanceId> = if self.history.verifies() {
+                        self.player(seat)
+                            .hand
+                            .iter()
+                            .filter(|h| h.card == *card && h.state.fused_turn != *turn)
+                            .map(|h| h.id)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    fuse_group = self.trace_pick(
+                        Selector::FuseTarget {
+                            seat,
+                            card: *card,
+                            turn: *turn,
+                        },
+                        Picker::Player(seat),
+                        &[*target],
+                        SeatSet::of(seat),
+                        None,
+                        &candidates,
+                        true,
+                    );
+                }
+                PendingPick::Pick { slot, id } => {
+                    let slot_spec = &slots[*slot];
+                    let mut exclude: Vec<Selector> = Vec::new();
+                    if let Some(group) = slot_groups[*slot] {
+                        exclude.push(Selector::Group(group));
+                    }
+                    // 【融合】の素材からは、融合するカード自身を選べない。
+                    if let Some(group) = fuse_group {
+                        exclude.push(Selector::Group(group));
+                    }
+                    let from = Selector::Choice {
+                        seat,
+                        zone: ReserveZone::Hand,
+                        filter: slot_spec.filter,
+                        exclude,
+                    };
+                    // 真の候補（`Game::candidates` の手札の分）。検証のときにだけ作る。
+                    let candidates: Vec<InstanceId> = if self.history.verifies() {
+                        self.candidates_excluding(
+                            db,
+                            seat,
+                            slot_spec.filter,
+                            &slot_seen[*slot],
+                            false,
+                            &[],
+                            source,
+                        )
+                        .into_iter()
+                        .filter_map(|pick| match pick {
+                            Pick::Hand(i) => self.player(seat).hand.get(i).map(|h| h.id),
+                            _ => None,
+                        })
+                        .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let group = self.trace_pick(
+                        from,
+                        Picker::Player(seat),
+                        &[*id],
+                        SeatSet::of(seat),
+                        slot_groups[*slot],
+                        &candidates,
+                        required,
+                    );
+                    slot_groups[*slot] = group;
+                    slot_seen[*slot].push(*id);
+                }
+                PendingPick::EmptyPick { slot, reason: _ } => {
+                    let slot_spec = &slots[*slot];
+                    let mut exclude: Vec<Selector> = Vec::new();
+                    if let Some(group) = slot_groups[*slot] {
+                        exclude.push(Selector::Group(group));
+                    }
+                    if let Some(group) = fuse_group {
+                        exclude.push(Selector::Group(group));
+                    }
+                    let from = Selector::Choice {
+                        seat,
+                        zone: ReserveZone::Hand,
+                        filter: slot_spec.filter,
+                        exclude,
+                    };
+                    slot_groups[*slot] = self.trace_pick(
+                        from,
+                        Picker::Player(seat),
+                        &[],
+                        SeatSet::of(seat),
+                        None,
+                        &[],
+                        false,
+                    );
+                }
+            }
+        }
+        (slot_groups, fuse_group)
+    }
+
     pub(super) fn finish_activation(&mut self, db: &CardDb, seat: Seat) {
         let Pending {
             activation,
             slots,
-            fuse_group,
+            mut draft,
         } = self.pending.take().expect("pending activation");
-        // 選んだ手札のカードのまとまり（枠ごと。`Pick` は選んだ時点で積んである）。後の段の操作はそのまとまりを当て先にする。
-        let slot_groups: Vec<Option<GroupRef>> = slots.iter().map(|slot| slot.group).collect();
+        if let Enactment::Fuse {
+            seat, materials, ..
+        } = &mut draft.enactment
+        {
+            let seat = *seat;
+            *materials = self
+                .player(seat)
+                .hand
+                .iter()
+                .filter(|h| slots.iter().any(|s| s.picked.contains(&h.id)))
+                .map(|h| (h.id, h.card))
+                .collect();
+        }
+        // 成立と入力の記録を確定の瞬間に積み、選んだ手札のカードのまとまり（枠ごと）を得る。
+        // 選んでいる間は何も書かない [rule:choose.pending-hidden] [rule:fusion.target-while-choosing]。
+        let CommittedActivation {
+            slot_groups,
+            fuse_group,
+            played: played_common,
+            evolved: evolved_common,
+            engaged: engaged_common,
+        } = self.commit_pending_activation(db, seat, &activation, &slots, &draft);
         // 同じ働かせ方の後の能力の「それ」：前の枠が選んだカード。
         // どの能力も解決する前に取り出しておく（【超進化時】が働く前に【進化時】が選んだフォロワーを消滅させることがある）。
         let slot_cards: Vec<(usize, Vec<CardId>)> = slots
@@ -757,13 +900,16 @@ impl Game {
             Activation::Play { card, .. } => card.id,
             _ => InstanceId::NONE,
         };
+        let mut fused_common = None;
         let (card, source, enhance, super_evolving, trigger) = match activation {
             Activation::Fuse { card: target } => {
                 // 素材は墓場に行かずに手札を離れる [rule:fusion.in-hand-once]。消滅として数える。
-                let materials: Vec<InstanceId> = slots
-                    .iter()
-                    .flat_map(|s| s.picked.iter().copied())
-                    .collect();
+                let materials: Vec<InstanceId> = match &draft.enactment {
+                    Enactment::Fuse { materials, .. } => {
+                        materials.iter().map(|(id, _)| *id).collect()
+                    }
+                    _ => unreachable!("a fuse activation carries a fuse enactment"),
+                };
                 let turn = self.turn;
                 let p = self.player_mut(seat);
                 let (gone, kept): (Vec<ReserveCard>, Vec<ReserveCard>) =
@@ -781,20 +927,12 @@ impl Game {
                     gone.iter().map(|h| (h.id, h.card)).collect();
 
                 // 素材の個体も種類も、融合したプレイヤーだけが知る。消滅に加わる順（手札の並び）で積む [rule:fusion.revealed]。
-                self.trace_leave(
+                let occurrence = Occurrence::FuseMaterials {
                     seat,
-                    LeaveTo::Banished,
-                    ReserveZone::Hand,
-                    &gone_cards,
-                    SeatSet::of(seat),
-                    SeatSet::of(seat),
-                );
-                if !gone_cards.is_empty() {
-                    self.record(|| ViewEvent::HandReduced {
-                        seat,
-                        count: gone_cards.len(),
-                    });
-                }
+                    cards: &gone_cards,
+                };
+                fused_common = Some(WatchCommon::from_occurrence(&occurrence));
+                self.commit(occurrence);
                 self.mutate_reserve(
                     db,
                     fuse_group.map(Selector::Group),
@@ -810,7 +948,7 @@ impl Game {
                     .iter()
                     .find(|h| h.id == target)
                     .expect("fusing card is in the hand");
-                fused_kinds = t.fused_kinds(db);
+                fused_kinds = t.fused_kinds();
                 (t.card, Some(target), 0, false, Trigger::Fused)
             }
             Activation::Play {
@@ -818,9 +956,9 @@ impl Game {
                 enhance,
                 played_as,
             } => {
-                rally = Some(self.player(seat).followers_entered);
+                rally = Some(self.player(seat).tally.followers_entered);
                 gauge = Some(self.player(seat).turns_taken + u32::from(card.state.evolutions_seen));
-                fused_kinds = card.fused_kinds(db);
+                fused_kinds = card.fused_kinds();
                 cemetery_card = Some(card.card);
                 let def = db.get(card.card);
                 this_cost = Some(card.cost(def));
@@ -845,6 +983,7 @@ impl Game {
                             seat,
                             card,
                             PlayEntry {
+                                common: played_common.expect("a play commits an occurrence"),
                                 hand: played_hand
                                     .take()
                                     .expect("a played card has a hand snapshot"),
@@ -893,17 +1032,17 @@ impl Game {
                 .any(|u| !u.is_dead() && db.get(u.card).cost == db.get(card).cost);
             let facts = PlayFacts {
                 card,
-                kind: CardKind::Spell,
                 enhanced: enhance > 0,
                 loot: loot_action,
-                cost_changed_follower,
+                cost_changed_follower: Some(cost_changed_follower),
                 same_cost_on_board,
-                actor: played_card_id,
+                keywords: db.get(card).marks(),
             };
             self.queue_play_stage(
                 db,
-                seat,
+                played_common.expect("a play commits an occurrence"),
                 facts,
+                played_card_id,
                 played_hand.take().expect("a spell has a hand snapshot"),
                 modes_played,
                 None,
@@ -936,15 +1075,17 @@ impl Game {
         };
         // 【アクト】・【進化時】・【超進化時】・「これに【融合】したとき」を実行する前に、その行動で誘発する能力を積む [rule:resolve.queue-order]。
         if matches!(trigger, Trigger::Engage(_)) {
-            self.queue_amulet_engaged(db, seat, card);
+            let common = engaged_common.expect("an engage activation commits an occurrence");
+            self.queue_amulet_engaged(db, common);
         }
         if trigger == Trigger::Fused {
-            self.queue_ally_fused(db, seat, fused_amulet, loot_action);
+            let common = fused_common.expect("a fused activation commits an occurrence");
+            self.queue_ally_fused(db, common, fused_amulet, loot_action);
         }
         if trigger == Trigger::Evolve {
-            let id = source.expect("evolve has a source");
             // 進化したカード自身の「これが進化したとき」と「…が+されたとき」は進化の段より先に積む [rule:evolve.ally-evolved-order]。
-            self.after_evolution(db, seat, id, card, super_evolving, EvolutionMethod::Points);
+            let common = evolved_common.expect("an evolve activation commits an occurrence");
+            self.after_evolution(db, common, EvolutionMethod::Points);
         }
         // 同じ発動の前の能力が加えたカード（`Target::AddedThisActivation`）。発動の外へは持ち越さない。
         let mut activation_added: Vec<InstanceId> = Vec::new();
@@ -1024,14 +1165,7 @@ impl Game {
         if trigger == Trigger::Spell {
             let card = cemetery_card.expect("a played spell has a card to put in the cemetery");
             self.player_mut(seat).send_to_cemetery();
-            self.record(|| ViewEvent::PutInCemetery { seat, card });
-        }
-        if matches!(trigger, Trigger::Engage(_)) {
-            // そのターンにアクトしたアミュレットの記録に残す。タイプごとに数える条件が読む [rule:amulet.act-this-turn]。
-            let tribes = db.get(card).tribes;
-            let p = self.player_mut(seat);
-            p.engaged_amulets_this_turn = p.engaged_amulets_this_turn.union(tribes);
-            p.engaged_amulet_this_turn = true;
+            self.commit(Occurrence::PutInCemetery { seat, card });
         }
         self.collect_deaths(db);
         self.drain_queue(db);
@@ -1073,6 +1207,8 @@ mod tests {
     const AMULET_D: u32 = 204;
     /// 「自分の手札2枚を捨てる」：【融合】ではない手札の選択。
     const DISCARD_TWO: u32 = 205;
+    /// 手札を2枚選ぶ枠と、自分のフォロワーを1枚選ぶ枠を持つフォロワー。
+    const TWO_SLOTS: u32 = 206;
 
     fn def(id: u32, kind: CardKind, cost: u8, abilities: Vec<Ability>) -> CardDef {
         CardDef {
@@ -1121,6 +1257,17 @@ mod tests {
                 vec![
                     Ability::new(Trigger::Spell, Effect::Seq(Vec::new()))
                         .choose(ChoiceFilter::AllyHandCard, 2),
+                ],
+            ),
+            def(
+                TWO_SLOTS,
+                CardKind::Follower,
+                0,
+                vec![
+                    Ability::new(Trigger::Fanfare, Effect::Seq(Vec::new()))
+                        .choose(ChoiceFilter::AllyHandCard, 2),
+                    Ability::new(Trigger::Fanfare, Effect::Seq(Vec::new()))
+                        .choose(ChoiceFilter::AllyFollower, 1),
                 ],
             ),
         ] {
@@ -1199,7 +1346,7 @@ mod tests {
         g.step(db, Action::Fuse { hand: fuser }).expect("fuse");
         let hand_before = hand_cards(&g);
         for &i in order {
-            g.record_pick(db, Seat::First, Pick::Hand(i));
+            g.record_pick(Seat::First, Pick::Hand(i));
             assert_eq!(
                 hand_cards(&g),
                 hand_before,
@@ -1399,6 +1546,87 @@ mod tests {
         let boards = boards_by_subset(&db, &hand, 0, &[1, 2, 3, 4]);
         let hashes: BTreeSet<u64> = boards.values().map(Game::state_hash).collect();
         assert_eq!(hashes.len(), 15, "15 material sets make 15 boards");
+    }
+
+    /// 枠を閉じた理由は、空の `Pick` を持つかどうかと別に持つ。
+    #[test]
+    fn a_close_reason_is_kept_apart_from_the_empty_pick() {
+        let db = fusion_db();
+        // 最初から候補が無い枠：空の `Pick` を1つ積み、理由は EmptyFromStart。
+        let mut g = game(&db, &[TWO_SLOTS, FILLER]);
+        g.step(&db, Action::Play { hand: 1 })
+            .expect("play follower");
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("play two slots");
+        assert!(matches!(g.phase, Phase::Choosing(Seat::First)));
+        {
+            let draft = &g.pending.as_ref().expect("pending").draft;
+            assert_eq!(draft.closes[0], Some(PickClose::EmptyFromStart));
+            assert_eq!(draft.closes[1], None);
+            assert!(matches!(
+                draft.picks.as_slice(),
+                [PendingPick::EmptyPick {
+                    slot: 0,
+                    reason: PickClose::EmptyFromStart
+                }]
+            ));
+        }
+        // 選び終えた枠：その場で記録して確かめる。
+        g.record_pick(Seat::First, Pick::Ally(0));
+        let draft = &g
+            .pending
+            .as_ref()
+            .expect("pending still has the second slot")
+            .draft;
+        assert_eq!(draft.closes[1], Some(PickClose::Filled));
+        assert!(
+            !draft
+                .picks
+                .iter()
+                .any(|pick| matches!(pick, PendingPick::EmptyPick { slot: 1, .. }))
+        );
+
+        // 選んだ後に候補が尽きた枠：選んだ `Pick` は積み、空の `Pick` は積まない。
+        let mut g = game(&db, &[TWO_SLOTS, FILLER, FILLER]);
+        g.step(&db, Action::Play { hand: 1 })
+            .expect("play follower");
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("play two slots");
+        g.step(&db, Action::Choose(Pick::Hand(0)))
+            .expect("choose the only hand card");
+        assert!(matches!(g.phase, Phase::Choosing(Seat::First)));
+        let draft = &g
+            .pending
+            .as_ref()
+            .expect("pending still has the second slot")
+            .draft;
+        assert_eq!(draft.closes[0], Some(PickClose::Exhausted));
+        assert!(
+            draft
+                .picks
+                .iter()
+                .any(|pick| matches!(pick, PendingPick::Pick { slot: 0, .. }))
+        );
+        assert!(
+            !draft
+                .picks
+                .iter()
+                .any(|pick| matches!(pick, PendingPick::EmptyPick { slot: 0, .. }))
+        );
+    }
+
+    /// 選択の途中に運ぶ記録は盤面の状態ではないので、等値とハッシュに入らない。
+    #[test]
+    fn the_pending_records_do_not_change_equality_or_hashing() {
+        let db = fusion_db();
+        let mut g = game(&db, &[FUSER, FOLLOWER_A, FOLLOWER_B]);
+        g.step(&db, Action::Fuse { hand: 0 }).expect("fuse");
+        let mut changed = g.clone();
+        let pending = changed.pending.as_mut().expect("a pending activation");
+        pending.draft.picks.clear();
+        pending.draft.closes[0] = None;
+        assert_eq!(g, changed);
+        assert_eq!(g.state_hash(), changed.state_hash());
     }
 
     /// 【融合】以外の手札の選択（捨てる2枚など）は正規化しない。

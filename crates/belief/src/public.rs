@@ -7,8 +7,9 @@
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    Activation, BoardLoss, CardId, CardKind, Deck, Evolution, Game, GameParts, Held, InstanceId,
-    Keywords, LeaderArea, Pending, Phase, Player, ReserveCard, Seat, Tribes, Unit,
+    Activation, BoardLoss, CardId, CardKind, Deck, DeckBottom, Evolution, Game, GameParts, Held,
+    InstanceId, Keywords, LeaderArea, LeaderMarks, Pending, Phase, Player, ReserveCard, Seat,
+    Tally, Timed, Tribes, Unit,
 };
 
 /// 場のユニットの、観測者に見える値。
@@ -17,18 +18,16 @@ pub struct PublicUnit {
     pub id: InstanceId,
     pub card: CardId,
     pub kind: CardKind,
-    pub atk: i32,
     pub life: i32,
     pub max_life: i32,
-    pub keywords: Keywords,
+    /// 攻撃力の正（永続の分と席ごとの箱）。
+    pub atk_parts: Timed<i32>,
+    /// キーワードの正（永続の分と席ごとの箱）。
+    pub keyword_parts: Timed<Keywords>,
     pub evolution: Evolution,
     pub entered_turn: u32,
     pub attacks: u8,
     pub destroyed: bool,
-    pub temp_atk: i32,
-    pub temp_keywords: Keywords,
-    pub opp_turn_keywords: Keywords,
-    pub opp_turn_until: u32,
     pub countdown: Option<u8>,
     pub sigils: u8,
     pub engage_used: bool,
@@ -43,7 +42,7 @@ pub struct PublicUnit {
     pub copy_source: InstanceId,
     /// 両プレイヤーに見える `fused_kinds`。
     pub public_fused_kinds: Option<u8>,
-    pub extra_tribes: Tribes,
+    pub tribes: Tribes,
 }
 
 /// ユニットの欄のうち、手札で受けた変化から決まり、相手には分からないもの。観測者のユニットでは観測者が知る。
@@ -72,18 +71,17 @@ impl PublicUnit {
             id,
             card,
             kind,
-            atk,
+            // 攻撃力とキーワードの写しは `assemble` で正から作り直す。
+            atk: _,
             life,
             max_life,
-            keywords,
+            keywords: _,
+            atk_parts,
+            keyword_parts,
             evolution,
             entered_turn,
             attacks,
             destroyed,
-            temp_atk,
-            temp_keywords,
-            opp_turn_keywords,
-            opp_turn_until,
             countdown,
             sigils,
             // 手札で融合した種類の数は画面に出ない。`fused_public` のときだけ写す。
@@ -99,24 +97,20 @@ impl PublicUnit {
             hand_granted,
             board_loss,
             copy_source,
-            extra_tribes,
+            tribes,
         } = unit;
         Self {
             id: *id,
             card: *card,
             kind: *kind,
-            atk: *atk,
             life: *life,
             max_life: *max_life,
-            keywords: *keywords,
+            atk_parts: *atk_parts,
+            keyword_parts: *keyword_parts,
             evolution: *evolution,
             entered_turn: *entered_turn,
             attacks: *attacks,
             destroyed: *destroyed,
-            temp_atk: *temp_atk,
-            temp_keywords: *temp_keywords,
-            opp_turn_keywords: *opp_turn_keywords,
-            opp_turn_until: *opp_turn_until,
             countdown: *countdown,
             sigils: *sigils,
             engage_used: *engage_used,
@@ -128,28 +122,26 @@ impl PublicUnit {
             board_loss: *board_loss,
             copy_source: *copy_source,
             public_fused_kinds: fused_public.then_some(*fused_kinds),
-            extra_tribes: *extra_tribes,
+            tribes: *tribes,
         }
     }
 
-    /// 隠れた欄を足して、ユニットに戻す。
+    /// 非公開の欄を補ってユニットに戻す。攻撃力とキーワードの写しは正から作り直す。
     fn assemble(&self, private: &UnitPrivate) -> Unit {
         Unit {
             id: self.id,
             card: self.card,
             kind: self.kind,
-            atk: self.atk,
+            atk: self.atk_parts.current(0),
             life: self.life,
             max_life: self.max_life,
-            keywords: self.keywords,
+            keywords: self.keyword_parts.current(Keywords::NONE),
+            atk_parts: self.atk_parts,
+            keyword_parts: self.keyword_parts,
             evolution: self.evolution,
             entered_turn: self.entered_turn,
             attacks: self.attacks,
             destroyed: self.destroyed,
-            temp_atk: self.temp_atk,
-            temp_keywords: self.temp_keywords,
-            opp_turn_keywords: self.opp_turn_keywords,
-            opp_turn_until: self.opp_turn_until,
             countdown: self.countdown,
             sigils: self.sigils,
             fused_kinds: self.public_fused_kinds.unwrap_or(private.fused_kinds),
@@ -163,7 +155,7 @@ impl PublicUnit {
             board_loss: self.board_loss,
             copy_source: self.copy_source,
             fused_public: self.public_fused_kinds.is_some(),
-            extra_tribes: self.extra_tribes,
+            tribes: self.tribes,
         }
     }
 }
@@ -191,26 +183,14 @@ pub struct PublicPlayer {
     pub extra_pp: bool,
     pub extra_pp_armed: bool,
     pub evolved_this_turn: bool,
-    pub attacked_leader_this_turn: bool,
-    pub attacked_leader_last_turn: bool,
-    pub leader_shielded_until: u32,
-    pub leader_barrier: bool,
+    /// リーダーの印は永続の分も期限つきの分も公開情報。
+    pub leader_marks: Timed<LeaderMarks>,
     pub leader_damage_taken_bonus: u8,
-    pub followers_entered: u16,
-    pub entered_by_card: Vec<(CardId, u16)>,
-    pub battle_evolves: u16,
-    pub played_original_costs: u16,
-    pub deck_out_wins: bool,
+    /// デッキの下のカードは公開情報 [rule:zones.deck-out]。
+    pub deck_bottom: DeckBottom,
     pub combo: u8,
-    pub artifacts_entered: Vec<CardId>,
-    pub destroyed_followers: Vec<CardId>,
-    pub destroyed_followers_this_turn: Vec<CardId>,
-    pub follower_attacked_this_turn: bool,
-    /// このターンに【アクト】したアミュレットのタイプの和（公開の行動）。
-    pub engaged_amulets_this_turn: Tribes,
-    /// このターンにアミュレットを1枚以上【アクト】したか（公開の行動）。
-    pub engaged_amulet_this_turn: bool,
-    pub destroyed_amulets: Vec<CardId>,
+    /// 履歴を読んだ値。すべて公開の事実。
+    pub tally: Tally,
     pub cards_created: u32,
 }
 
@@ -246,31 +226,16 @@ impl PublicPlayer {
             // 画面：後攻のエクストラPPの権利とスイッチ。相手のスイッチは `PublicBoard::from_game` が隠す [rule:extra-pp.arm-hidden]。
             extra_pp,
             extra_pp_armed,
-            // 出来事：進化・攻撃の宣言は公開の行動。
+            // 出来事：進化の宣言は公開の行動。
             evolved_this_turn,
-            attacked_leader_this_turn,
-            attacked_leader_last_turn,
-            // 画面：リーダーへの効果。
-            leader_shielded_until,
-            leader_barrier,
+            // 画面：リーダーへの効果とデッキの下のカード。
+            leader_marks,
             leader_damage_taken_bonus,
-            // 出来事：場に出たこと・破壊されたことの数え上げ。
-            followers_entered,
-            entered_by_card,
-            battle_evolves,
-            played_original_costs,
-            deck_out_wins,
-            artifacts_entered,
-            destroyed_followers,
-            destroyed_followers_this_turn,
-            destroyed_amulets,
+            deck_bottom,
+            // 出来事：場に出たこと・破壊されたこと・攻撃・アクトの数え上げ。すべて公開の事実。
+            tally,
             // 出来事：手札からのプレイの数。
             combo,
-            // 出来事：攻撃の宣言。
-            follower_attacked_this_turn,
-            // 出来事：アクトの宣言も公開の行動。
-            engaged_amulets_this_turn,
-            engaged_amulet_this_turn,
             // 出来事：効果が生んだカードの数。領域の枚数の合計から計算できる。
             cards_created,
         } = player;
@@ -293,24 +258,11 @@ impl PublicPlayer {
             extra_pp: *extra_pp,
             extra_pp_armed: *extra_pp_armed,
             evolved_this_turn: *evolved_this_turn,
-            attacked_leader_this_turn: *attacked_leader_this_turn,
-            attacked_leader_last_turn: *attacked_leader_last_turn,
-            leader_shielded_until: *leader_shielded_until,
-            leader_barrier: *leader_barrier,
+            leader_marks: *leader_marks,
             leader_damage_taken_bonus: *leader_damage_taken_bonus,
-            followers_entered: *followers_entered,
-            entered_by_card: entered_by_card.clone(),
-            battle_evolves: *battle_evolves,
-            played_original_costs: *played_original_costs,
-            deck_out_wins: *deck_out_wins,
+            deck_bottom: *deck_bottom,
+            tally: tally.clone(),
             combo: *combo,
-            artifacts_entered: artifacts_entered.clone(),
-            destroyed_followers: destroyed_followers.clone(),
-            destroyed_followers_this_turn: destroyed_followers_this_turn.clone(),
-            follower_attacked_this_turn: *follower_attacked_this_turn,
-            engaged_amulets_this_turn: *engaged_amulets_this_turn,
-            engaged_amulet_this_turn: *engaged_amulet_this_turn,
-            destroyed_amulets: destroyed_amulets.clone(),
             cards_created: *cards_created,
         }
     }
@@ -348,24 +300,11 @@ impl PublicPlayer {
             extra_pp: self.extra_pp,
             extra_pp_armed,
             evolved_this_turn: self.evolved_this_turn,
-            attacked_leader_this_turn: self.attacked_leader_this_turn,
-            attacked_leader_last_turn: self.attacked_leader_last_turn,
-            leader_shielded_until: self.leader_shielded_until,
-            leader_barrier: self.leader_barrier,
+            leader_marks: self.leader_marks,
             leader_damage_taken_bonus: self.leader_damage_taken_bonus,
-            followers_entered: self.followers_entered,
-            entered_by_card: self.entered_by_card.clone(),
-            battle_evolves: self.battle_evolves,
-            played_original_costs: self.played_original_costs,
-            deck_out_wins: self.deck_out_wins,
+            deck_bottom: self.deck_bottom,
+            tally: self.tally.clone(),
             combo: self.combo,
-            artifacts_entered: self.artifacts_entered.clone(),
-            destroyed_followers: self.destroyed_followers.clone(),
-            destroyed_followers_this_turn: self.destroyed_followers_this_turn.clone(),
-            follower_attacked_this_turn: self.follower_attacked_this_turn,
-            engaged_amulets_this_turn: self.engaged_amulets_this_turn,
-            engaged_amulet_this_turn: self.engaged_amulet_this_turn,
-            destroyed_amulets: self.destroyed_amulets.clone(),
             cards_created: self.cards_created,
         }
     }
@@ -453,11 +392,15 @@ impl PublicBoard {
     }
 
     /// `game` から `observer` に見える盤面と、観測者本人の隠れた値を取る。
-    /// 観測者以外が選んでいる間は取れない（相手がプレイしているカードの手札での状態が `pending` に入る）。
-    pub fn from_game(game: &Game, observer: Seat) -> Option<(Self, OwnZones)> {
-        if matches!(game.phase, Phase::Choosing(s) if s != observer) {
-            return None;
-        }
+    /// 相手が選んでいる間は、宣言直前の公開の値を使う。
+    pub fn from_game(game: &Game, observer: Seat) -> (Self, OwnZones) {
+        let view;
+        let game = if matches!(game.phase, Phase::Choosing(seat) if seat != observer) {
+            view = game.as_seen_by_opponent_during_choosing();
+            &view
+        } else {
+            game
+        };
         let Game {
             players,
             phase,
@@ -496,7 +439,7 @@ impl PublicBoard {
             // 観測者が選んでいるとき、プレイしているカードは観測者のもの。
             pending: pending.clone(),
         };
-        Some((board, zones))
+        (board, zones)
     }
 
     /// 公開の盤面と、両プレイヤーの隠れた値から `Game` を組み立てる。乱数の状態は `seed` から作る。

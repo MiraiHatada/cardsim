@@ -207,7 +207,7 @@ fn voralai_evolve_adds_abyss() {
         let p1 = common::player_mut(&mut game, Seat::First);
         p1.turns_taken = 8;
         p1.hand.clear();
-        p1.board = vec![common::make_unit(
+        p1.board = vec![common::make_unit_with_tribes(
             1,
             VORALAI,
             CardKind::Follower,
@@ -215,6 +215,7 @@ fn voralai_evolve_adds_abyss() {
             2,
             Keywords::BANE,
             0,
+            cardsim_core::Tribes::ENCROACHER,
         )];
         game.step(&db, action).unwrap();
         let hand = &game.player(Seat::First).hand;

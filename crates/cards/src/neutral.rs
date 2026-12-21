@@ -53,7 +53,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![
             Ability::new(
                 Watch::on(Event::CrestGained),
-                Seq(vec![ReplaceDeck(mazelbane_deck()), WinOnDeckOut]),
+                Seq(vec![
+                    ReplaceDeck(mazelbane_deck()),
+                    TransformDeckBottomToVictory,
+                ]),
             ),
             Ability::new(
                 Watch::on(Event::TurnEnd(TurnSide::Own)),

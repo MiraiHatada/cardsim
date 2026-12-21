@@ -225,7 +225,16 @@ pub(super) fn setup(db: &CardDb, hand: &[u32], pp: u8) -> Game {
 /// カードデータどおりの `Unit` を前のターンから場に置く。
 pub(super) fn unit(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
+    common::make_unit_with_tribes(
+        id,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    )
 }
 
 /// 盤面のターン数を最大PP以下に揃える。
@@ -240,12 +249,31 @@ pub(super) fn align_turns(game: &mut Game, turns: u32) {
 
 /// 前のターンから場にいる `atk`/`life` のフォロワー。
 pub(super) fn follower(id: u32, card: u32, atk: i32, life: i32) -> Unit {
-    common::make_unit(id, card, CardKind::Follower, atk, life, Keywords::NONE, 0)
+    follower_with_tribes(id, card, atk, life, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn follower_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Follower,
+        atk,
+        life,
+        Keywords::NONE,
+        0,
+        tribes,
+    )
 }
 
 /// 最大体力だけ `life` と異なるフォロワー。
 pub(super) fn damaged_unit(id: u32, atk: i32, life: i32, max_life: i32) -> Unit {
-    let mut u = follower(id, KNIGHT, atk, life);
+    let mut u = follower_with_tribes(id, KNIGHT, atk, life, cardsim_core::Tribes::OFFICER);
     u.max_life = max_life;
     u
 }

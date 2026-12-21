@@ -45,7 +45,9 @@ fn street_run_modes_and_condition() {
     // 3種類以上なら両方手札に加わる（選択なし）。
     {
         let mut game = setup(&db, &Setup::new(&[], 10));
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![
             CardId::new(ANALYZE_ARTIFACT),
             CardId::new(ANCIENT_ARTIFACT),
             CardId::new(MYSTIC_ARTIFACT),
@@ -61,7 +63,9 @@ fn street_run_modes_and_condition() {
     // 3種類未満なら1つ選んで加える
     {
         let mut game = setup(&db, &Setup::new(&[], 10));
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![];
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![];
         give_hand(&mut game, STREET_RUN);
 
         game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -151,9 +155,10 @@ fn slow_works_a_different_option_each_turn_then_stops() {
     let mut fired = Vec::new();
     for _ in 0..3 {
         // 「ターン終了まで」のコスト変更は前のターンの終了で切れているので、比較のために0に戻す。
-        common::player_mut(&mut g, Seat::First).hand[0]
-            .state
-            .temp_cost_mod = 0;
+        {
+            let state = &mut common::player_mut(&mut g, Seat::First).hand[0].state;
+            state.cost = cardsim_core::Timed::settled(state.cost.permanent());
+        }
         let before = slow_option_signature(&g);
         end_turn(&mut g, &db); // 相手のターン
         end_turn(&mut g, &db); // 自分のターン開始（選択肢が1つ働く）
@@ -177,9 +182,10 @@ fn slow_works_a_different_option_each_turn_then_stops() {
     assert_eq!(fired, vec![0, 1, 2], "each of the three options works once");
 
     // 3種類が働き終わった後は何も働かない。
-    common::player_mut(&mut g, Seat::First).hand[0]
-        .state
-        .temp_cost_mod = 0;
+    {
+        let state = &mut common::player_mut(&mut g, Seat::First).hand[0].state;
+        state.cost = cardsim_core::Timed::settled(state.cost.permanent());
+    }
     let before = slow_option_signature(&g);
     end_turn(&mut g, &db);
     end_turn(&mut g, &db);

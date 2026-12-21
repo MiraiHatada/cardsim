@@ -220,7 +220,27 @@ pub(crate) fn start(db: &CardDb, hand: &[u32]) -> Game {
 }
 
 pub(crate) fn my_unit(g: &mut Game, id: u32, card: u32, atk: i32, life: i32) -> InstanceId {
-    let unit = make_unit(id, card, CardKind::Follower, atk, life, Keywords::NONE, 0);
+    my_unit_with_tribes(g, id, card, atk, life, Tribes::NONE)
+}
+
+pub(crate) fn my_unit_with_tribes(
+    g: &mut Game,
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: Tribes,
+) -> InstanceId {
+    let unit = make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Follower,
+        atk,
+        life,
+        Keywords::NONE,
+        0,
+        tribes,
+    );
     let u = unit.id;
     player_mut(g, Seat::First).board.push(unit);
     u

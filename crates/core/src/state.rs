@@ -4,15 +4,21 @@ use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use core::ops::BitOr;
+
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, Tribes};
 use crate::deck::Deck;
 use crate::effect::{
-    AbilityHome, ChoiceFilter, Event, EvolutionKind, EvolutionMethod, Rewrite, Trigger, TurnSide,
-    WatchEvent, Zone,
+    AbilityHome, ChoiceFilter, Event, EvolutionKind, EvolutionMethod, PlayFacts, Rewrite, Trigger,
+    TurnSide, WatchEvent, Zone,
 };
+use crate::enact::{Enactment, PendingDraft};
 use crate::moments::MomentLog;
+use crate::occurrence::{EnterSpec, Occurrence};
 use crate::random::{GameRng, GivenValues, RandomValue};
-use crate::trace::{EnterSource, GroupRef, History, Latent, SeatSet};
+use crate::tally::Tally;
+use crate::timed::Timed;
+use crate::trace::{GroupRef, History, SeatSet};
 
 pub const START_LIFE: i32 = 20;
 pub const MAX_PP: u8 = 10;
@@ -233,8 +239,9 @@ pub struct ReserveState {
     /// `i16` にして控えの札の大きさを抑える。デッキ全体のバフは+1/+1。
     pub deck_atk_mod: i16,
     pub deck_life_mod: i16,
-    /// 手札にある間のコストの変化（「それのコストを…」）。[`ReserveCard::cost`] を参照。
-    pub cost_mod: i32,
+    /// 印刷のコストに加える永続の分と期限の席ごとの分 [rule:grant.expiry-seat]。
+    /// [`ReserveCard::cost`] を参照。
+    pub cost: Timed<i32>,
     /// このカードがデッキにある間に働いた、デッキ全体のコストを半分にする効果の回数。
     /// [`deck_card_cost`] を参照。
     pub deck_halvings: u8,
@@ -242,12 +249,6 @@ pub struct ReserveState {
     /// 半分にした回数の上に乗り、後から半分にする効果が働いたときは、半分にした後の値に合わせて計算し直す（`Effect::ModifyDeckCosts`）。
     /// デッキで何も受けなかったカードでは0。
     pub deck_cost_add: i8,
-    /// このターンが終わるまで続く、このカードのコストの変化：今のターンの終了時の処理の後に終わる [rule:stats.until-turn-end]。
-    pub temp_cost_mod: i32,
-    /// 相手のターンが終わるまで続く、このカードのコストの変化：相手のターンの後に終わる（(card:90044310)：+1は相手のターンの間も続き、それが終われば消える）。
-    /// `opp_turn_cost_until` はその終わりで消える通しのターン番号（0 = 無し）。持ち方はキーワードの `Unit::opp_turn_until` と同じ。
-    pub opp_turn_cost_mod: i32,
-    pub opp_turn_cost_until: u32,
     /// 印刷された能力のうち、このカードがまだ持っているもの。
     /// 手札で「【ラストワード】を失う」を受けたカードは、場に出たときにそのビットが0のまま出る（[`Held`]）。
     pub held: Held,
@@ -277,12 +278,9 @@ impl Default for ReserveState {
             life_mod: 0,
             deck_atk_mod: 0,
             deck_life_mod: 0,
-            cost_mod: 0,
+            cost: Timed::new(),
             deck_halvings: 0,
             deck_cost_add: 0,
-            temp_cost_mod: 0,
-            opp_turn_cost_mod: 0,
-            opp_turn_cost_until: 0,
             held: Held::ALL,
             evolutions_seen: 0,
             spellboosts: 0,
@@ -301,7 +299,7 @@ pub enum ReserveZone {
     Deck,
 }
 
-/// 控えの札の可変状態への演算。期限は通しのターン番号で受け取る。
+/// 手札・デッキのカードの状態を変える操作。期限つきの変更は期限の席を持つ。
 /// 記録に積むので、材料の並びは所有する。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReserveMutation {
@@ -312,15 +310,18 @@ pub enum ReserveMutation {
     },
     /// 手札・デッキでの増減を含めた攻撃力と体力の入れ替え。
     SwapStats,
-    /// 永続コストの設定。ターン終了までの変化も終わらせる [rule:stats.until-turn-end]。
+    /// コストの永続の指定。期限つきの変更も消す [rule:stats.set-overrides]。
     SetCost(u8),
     AddCost(i8),
-    SetCostUntilEndOfTurn(u8),
-    AddCostUntilEndOfTurn(i8),
-    /// 相手のターン終了まで続く加算。`until` はその終わりで消える通しのターン番号 [rule:cost.opponent-hand-until-their-end]。
-    AddCostUntilOpponentTurnEnd {
+    /// `seat` のターン終了までのコスト指定。それまでの期限つきの変更は両方の席から消す [rule:stats.set-overrides]。
+    SetCostUntil {
+        n: u8,
+        seat: Seat,
+    },
+    /// `seat` のターン終了までのコスト加算 [rule:grant.expiry-seat]。
+    AddCostUntil {
         n: i8,
-        until: u32,
+        seat: Seat,
     },
     /// デッキ全体のコストを半分にする効果の1回 [rule:cost.halve-deck]。
     HalveDeckCost,
@@ -340,9 +341,9 @@ pub enum ReserveMutation {
         materials: Vec<CardId>,
         turn: u32,
     },
-    /// ターン終了時の一時コストの失効。`turn` は終わるターン。
+    /// ターンを終えた `seat` のコスト変更の箱を空にする。
     Expire {
-        turn: u32,
+        seat: Seat,
     },
 }
 
@@ -391,9 +392,9 @@ impl ReserveCard {
         self.state.lost_last_words()
     }
 
-    /// 「これに【融合】した種類」：`fused` の中の名前の種類。
-    pub fn fused_kinds(&self, db: &CardDb) -> usize {
-        self.state.fused_kinds(db)
+    /// 「これに【融合】した種類」：`fused` の中の同名のカードの種類。
+    pub fn fused_kinds(&self) -> usize {
+        self.state.fused_kinds()
     }
 
     /// 攻撃力の変化の合計：手札での変化とデッキにある間の変化。
@@ -428,16 +429,12 @@ impl ReserveState {
         self.held != Held::ALL
     }
 
-    /// 「これに【融合】した種類」：`fused` の中の名前の種類。
-    fn fused_kinds(&self, db: &CardDb) -> usize {
-        let mut names: Vec<&str> = self
-            .fused
-            .iter()
-            .map(|&c| db.get(c).name.as_str())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        names.len()
+    /// 「これに【融合】した種類」：`fused` の中の同名のカードの種類。
+    fn fused_kinds(&self) -> usize {
+        let mut cards = self.fused.clone();
+        cards.sort_unstable();
+        cards.dedup();
+        cards.len()
     }
 
     /// 攻撃力の変化の合計：手札での変化とデッキにある間の変化。
@@ -452,7 +449,7 @@ impl ReserveState {
 
     /// 現時点のコスト。負になってよい [rule:cost.negative]。
     fn raw_cost(&self, def: &CardDef) -> i32 {
-        i32::from(def.cost) + self.cost_mod + self.temp_cost_mod + self.opp_turn_cost_mod
+        self.cost.current(i32::from(def.cost))
     }
 
     /// プレイするときに払うコスト（0より下にならない）。
@@ -479,11 +476,12 @@ impl ReserveState {
         self.deck_life_mod = clamp(i32::from(self.deck_life_mod) + life);
     }
 
-    /// デッキのカードを手札の表現へ移す：デッキでのコストを `cost_mod` に移し、半分にした回数とデッキ内の補正を解除する。
-    /// ほかの変化はそのまま（デッキでのステータスの変化は `deck_atk_mod`・`deck_life_mod` に残る）。
+    /// 手札に移すときは、デッキでの半減と補正によるコスト差を永続の分に移す。
+    /// 期限つきのコスト変更やデッキで受けたステータスの変化は保つ。
     fn enter_hand_from_deck(&mut self, def: &CardDef) {
         let in_deck = self.deck_cost(def);
-        self.cost_mod += i32::from(in_deck) - self.raw_cost(def).clamp(0, i32::from(u8::MAX));
+        let shown = self.raw_cost(def).clamp(0, i32::from(u8::MAX));
+        self.cost.add(i32::from(in_deck) - shown);
         self.deck_halvings = 0;
         self.deck_cost_add = 0;
     }
@@ -566,28 +564,20 @@ impl ReserveState {
                 Applied
             }
             ReserveMutation::SetCost(n) => {
-                self.cost_mod = i32::from(n) - i32::from(def.cost);
-                self.temp_cost_mod = 0;
-                self.opp_turn_cost_mod = 0;
-                self.opp_turn_cost_until = 0;
+                self.cost.set(i32::from(def.cost), i32::from(n));
                 Applied
             }
             ReserveMutation::AddCost(n) => {
-                self.cost_mod += i32::from(n);
+                self.cost.add(i32::from(n));
                 Applied
             }
-            ReserveMutation::SetCostUntilEndOfTurn(n) => {
-                self.temp_cost_mod = i32::from(n) - (i32::from(def.cost) + self.cost_mod);
+            ReserveMutation::SetCostUntil { n, seat } => {
+                self.cost.set_until(i32::from(def.cost), seat, i32::from(n));
                 Applied
             }
-            ReserveMutation::AddCostUntilEndOfTurn(n) => {
+            ReserveMutation::AddCostUntil { n, seat } => {
                 // 同じ効果を何度も受けると、その分だけ重なる [rule:cost.temp-minus-stacks]。
-                self.temp_cost_mod += i32::from(n);
-                Applied
-            }
-            ReserveMutation::AddCostUntilOpponentTurnEnd { n, until } => {
-                self.opp_turn_cost_mod += i32::from(n);
-                self.opp_turn_cost_until = self.opp_turn_cost_until.max(until);
+                self.cost.grant(seat, i32::from(n), i32::from(def.cost));
                 Applied
             }
             ReserveMutation::HalveDeckCost => {
@@ -656,12 +646,8 @@ impl ReserveState {
                 self.fused_turn = turn;
                 Applied
             }
-            ReserveMutation::Expire { turn } => {
-                self.temp_cost_mod = 0;
-                if self.opp_turn_cost_until == turn {
-                    self.opp_turn_cost_mod = 0;
-                    self.opp_turn_cost_until = 0;
-                }
+            ReserveMutation::Expire { seat } => {
+                self.cost.end_turn(seat);
                 Applied
             }
         }
@@ -695,11 +681,17 @@ pub struct Unit {
     pub id: InstanceId,
     pub card: CardId,
     pub kind: CardKind,
-    /// 攻撃力。符号付きで保持し、ダメージ計算と表示のときだけ0未満を0にする [rule:stats.negative-attack]。
+    /// 現在の攻撃力。`atk_parts` から作る写し。
+    /// 負の値も保持し、ダメージ計算と表示では0未満を0にする [rule:stats.negative-attack]。
     pub atk: i32,
     pub life: i32,
     pub max_life: i32,
+    /// 現在のキーワード。`keyword_parts` から作る写し。
     pub keywords: Keywords,
+    /// 攻撃力の正。永続の分には印刷の値と手札での変化も含む [rule:stats.until-turn-end]。
+    pub atk_parts: Timed<i32>,
+    /// キーワードの正。永続の分には印刷の印と手札での付与も含む [rule:grant.until-end-keeps-own] [rule:grant.until-opponent-turn-end]。
+    pub keyword_parts: Timed<Keywords>,
     pub evolution: Evolution,
     /// このユニットが場に出た通しのターン番号。
     pub entered_turn: u32,
@@ -707,13 +699,6 @@ pub struct Unit {
     pub attacks: u8,
     /// 破壊の効果・必殺が付ける印。次の破壊の判定で取り除く。
     pub destroyed: bool,
-    /// 「ターン終了まで」：今のターンの終了時の処理の後に切れる攻撃力の上乗せとキーワード [rule:stats.until-turn-end]。
-    pub temp_atk: i32,
-    pub temp_keywords: Keywords,
-    /// 「相手のターン終了まで」：ターン `opp_turn_until` が終わった後に切れるキーワード。
-    /// 次の相手のターンの間だけ働き、そのターンの終了時の処理がすべて終わると切れる [rule:grant.until-opponent-turn-end]。
-    pub opp_turn_keywords: Keywords,
-    pub opp_turn_until: u32,
     /// 【カウントダウン】の残り（None = カウントダウンが無い）。
     pub countdown: Option<u8>,
     /// 場の印の数。印を持つアミュレット（`CardDef::sigil_kind` が返るカード）だけが1以上を持つ。
@@ -753,11 +738,75 @@ pub struct Unit {
     pub copy_source: InstanceId,
     /// `fused_kinds` が両プレイヤーに見える [rule:copy.steal-reveals]。
     pub fused_public: bool,
-    /// ユニットがカードの分に加えて持つタイプ（【リアニメイト】が死者を足す）。
-    pub extra_tribes: Tribes,
+    /// 印刷されたタイプと【リアニメイト】で得る死者など、付与されたタイプの和。
+    pub tribes: Tribes,
 }
 
 impl Unit {
+    /// 攻撃力の写しを正から作り直す。
+    pub fn refresh_atk(&mut self) {
+        self.atk = self.atk_parts.current(0);
+    }
+
+    /// キーワードの写しを正から作り直す。
+    pub fn refresh_keywords(&mut self) {
+        self.keywords = self.keyword_parts.current(Keywords::NONE);
+    }
+
+    /// 攻撃力とキーワードの写しが正と一致するか。
+    pub fn copies_match_timed_parts(&self) -> bool {
+        self.atk == self.atk_parts.current(0)
+            && self.keywords == self.keyword_parts.current(Keywords::NONE)
+    }
+
+    /// 攻撃力の永続の分に加算する。
+    pub fn add_atk(&mut self, value: i32) {
+        self.atk_parts.add(value);
+        self.refresh_atk();
+    }
+
+    /// `seat` の箱に攻撃力の変化を加算する。
+    pub(crate) fn grant_atk_until(&mut self, seat: Seat, value: i32) {
+        self.atk_parts.grant(seat, value, 0);
+        self.refresh_atk();
+    }
+
+    /// 攻撃力を `n` にする（永続の指定）。
+    pub fn set_atk(&mut self, n: i32) {
+        self.atk_parts.set(0, n);
+        self.refresh_atk();
+    }
+
+    /// `seat` の箱にある攻撃力の変化を消す。
+    pub(crate) fn end_atk_turn(&mut self, seat: Seat) {
+        self.atk_parts.end_turn(seat);
+        self.refresh_atk();
+    }
+
+    /// キーワードを期限なしで付与し、同じ印を両方の箱から外す。
+    pub fn add_keywords(&mut self, marks: Keywords) {
+        self.keyword_parts.add(marks);
+        self.refresh_keywords();
+    }
+
+    /// まだ持っていない印を `seat` の箱に付与する。
+    pub(crate) fn grant_keywords_until(&mut self, seat: Seat, marks: Keywords) {
+        self.keyword_parts.grant(seat, marks, Keywords::NONE);
+        self.refresh_keywords();
+    }
+
+    /// 指定した印を永続の分と両方の箱から外す。攻撃力は変えない。
+    pub fn strip_keywords(&mut self, mask: Keywords) {
+        self.keyword_parts.strip(mask);
+        self.refresh_keywords();
+    }
+
+    /// `seat` の箱にあるキーワードを消す。
+    pub(crate) fn end_keywords_turn(&mut self, seat: Seat) {
+        self.keyword_parts.end_turn(seat);
+        self.refresh_keywords();
+    }
+
     pub fn is_follower(&self) -> bool {
         self.kind == CardKind::Follower
     }
@@ -776,11 +825,6 @@ impl Unit {
             1
         };
         self.attacks >= allowed
-    }
-
-    /// ユニットのタイプ：カードのものと、リアニメイトに与えられた死者など。
-    pub fn tribes(&self, db: &CardDb) -> Tribes {
-        db.get(self.card).tribes.union(self.extra_tribes)
     }
 
     /// 場の印を持つ（印アミュレット）。種類は `CardDef::sigil_kind`。
@@ -1006,6 +1050,55 @@ impl LeaderArea {
     }
 }
 
+/// リーダーの印を持つビット集合。ユニットの [`Keywords`] とは別にし、数値化や `.kamo` でユニットのキーワードの並びに影響させない。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LeaderMarks(u8);
+
+impl LeaderMarks {
+    /// 定義されている印の数。
+    pub const COUNT: usize = 2;
+    /// ビット順の一覧。
+    pub const ALL: [Self; Self::COUNT] = [Self::BARRIER, Self::DAMAGE_CAP_0];
+    /// 空集合。
+    pub const NONE: Self = Self(0);
+    /// 【バリア】。ダメージを一度だけ0にし、働くと失われる [rule:damage.leader-barrier]。
+    pub const BARRIER: Self = Self(1 << 0);
+    /// 受ける1以上のダメージを0にする [rule:damage.leader-zero-shield]。
+    pub const DAMAGE_CAP_0: Self = Self(1 << 1);
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+}
+
+impl BitOr for LeaderMarks {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        self.union(rhs)
+    }
+}
+
+/// デッキの下のカード。カードIDテーブルには載らないシステムのカード [rule:zones.deck-out]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DeckBottom {
+    /// 死神のカード。デッキが0枚で引くと負ける。
+    #[default]
+    Reaper,
+    /// 勝利のカード。デッキが0枚で引くと勝つ。
+    Victory,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Player {
     pub life: i32,
@@ -1044,55 +1137,19 @@ pub struct Player {
     /// このターンのエクストラPPのスイッチが入っている [rule:extra-pp.arm]。
     pub extra_pp_armed: bool,
     pub evolved_this_turn: bool,
-    /// このプレイヤーのフォロワーが、このターン／このプレイヤーの前のターンに相手のリーダーを攻撃した（「直前の自分のターンに…リーダーを攻撃していた」）。
-    pub attacked_leader_this_turn: bool,
-    pub attacked_leader_last_turn: bool,
-    /// 相手のターンが終わるまで、自分のリーダーが1以上のダメージを無効にする：`Game::turn <= leader_shielded_until` の間働く（0 = 無し）。
-    pub leader_shielded_until: u32,
-    /// 自分のリーダーが【バリア】を持つ（(card:10362210)）：このリーダーへの次のダメージを0にし、そのときバリアを失う [rule:damage.leader-barrier]。
-    /// ほかに終わらせるものが無いので、働くまでターンをまたいで残る。
-    pub leader_barrier: bool,
+    /// 履歴を読んだ値。
+    pub tally: Tally,
+    /// リーダーの印。永続の分と期限の席ごとの箱を持つ [rule:grant.expiry-seat]。
+    /// 【バリア】は一度働くと失われ、期限つきの印は期限の席のターン終了時に失われる [rule:damage.leader-barrier] [rule:damage.leader-zero-shield]。
+    pub leader_marks: Timed<LeaderMarks>,
     /// このプレイヤーのリーダーへのダメージを+1する効果を重ねた分（(card:10474120)）。
     pub leader_damage_taken_bonus: u8,
-    /// 【連携】の数。このバトル中にこのプレイヤーの場に出たフォロワーを数える。
-    pub followers_entered: u16,
-    /// このバトル中に自分の場に出たカードXの枚数（(card:10931110)）。
-    /// バトル中にこのプレイヤーの場に出たフォロワーをカード定義ごとに、初めて出た順で数える。
-    /// 同じ名前で別の定義のカードは別の項目になり、同じ名前の数を読む側が合算する。
-    /// 出られなかったフォロワー（場が埋まっていた）と変身は数えない [rule:count.same-name-entered]。
-    /// カード定義ごとの数で持つのは、場に出たカードの履歴を全部持たずに済むため。
-    pub entered_by_card: Vec<(CardId, u16)>,
-    /// フォロワーのバトル通算の進化回数。効果による進化も超進化も数える [rule:ougi.battle-evolve-count]。
-    pub battle_evolves: u16,
-    /// バトル中に出したカードの印刷コストの集合。ビットnがコストn（15以上はビット15）。
-    pub played_original_costs: u16,
-    /// 勝利のカードを持つ。デッキが0枚で引くと、負けずに勝つ [rule:zones.deck-out]。
-    pub deck_out_wins: bool,
+    /// デッキが0枚のときに引くカード [rule:zones.deck-out]。
+    pub deck_bottom: DeckBottom,
     /// 【コンボ】：このプレイヤーがこのターンに手札からプレイしたカードと、【コンボ】を+1する効果。
     /// 効果で場に出したカードと融合の素材は数えない。
     /// 両方のプレイヤーの数は、どのターンの開始でも0に戻る [rule:combo.count] [rule:enter.fanfare-play-only]。
     pub combo: u8,
-    /// このバトル中に自分の場に出たアーティファクトフォロワー：名前ごとに1枚、初めて出た順（効果で出したトークンも数える） [rule:count.artifact-kinds-tokens]。
-    pub artifacts_entered: Vec<CardId>,
-    /// このバトルの間に破壊された自分のフォロワー、破壊された順（トークンも数える。消滅したカードと捨てたカードは数えない [rule:count.destroyed-tokens] [rule:count.destroyed-scope]）。
-    /// 破壊されたフォロワーを使う効果が読む。
-    /// `Effect::Reanimate`・`Effect::SummonDestroyedFollowers`・`Effect::AddDestroyedCopies`・`Effect::AddDestroyedHighestCostToDeck` が対象。
-    pub destroyed_followers: Vec<CardId>,
-    /// このターンの間に破壊された自分のフォロワー、破壊された順。どちらのプレイヤーのターンの開始でも空にする。
-    /// このターンに破壊された自分の（タイプ）フォロワーの元の攻撃力と体力の合計（(card:90034120) 《FAQ:s99nerwk4》）に使う。
-    /// 元の値は破壊されたカードの印刷された値なので、カードそのものだけを残す。
-    pub destroyed_followers_this_turn: Vec<CardId>,
-    /// 自分のフォロワーがこのターンの間に攻撃したか。このプレイヤーのフォロワーが攻撃を宣言したときに立てる。
-    /// その後にフォロワーが場を離れても下げない [rule:combat.rest]。このプレイヤーのターンの開始で下げる。
-    pub follower_attacked_this_turn: bool,
-    /// このターンに自分が【アクト】したアミュレットのタイプの和（公開の情報）。アクトしたアミュレットがもう場に無くても残す。
-    /// タイプごとにこのターンのアクトを数える条件が読む（`Cond::ActedAmuletThisTurn`） [rule:amulet.act-this-turn]。ターンの開始で空にする。
-    pub engaged_amulets_this_turn: Tribes,
-    /// このターンに自分がアミュレットを1枚以上【アクト】したか。
-    /// タイプを持たないアミュレットをアクトしても `engaged_amulets_this_turn` は `Tribes::NONE` のままなので、絞らない条件（`Tribes::NONE`）はこの欄で判定する [rule:amulet.act-this-turn]。
-    pub engaged_amulet_this_turn: bool,
-    /// このバトルの間に破壊された自分のアミュレット、破壊された順。破壊されたアミュレットを場に出す効果（`Effect::SummonDestroyedAmulets`）が読む。
-    pub destroyed_amulets: Vec<CardId>,
     /// 効果でこのプレイヤーの側に生まれたカード（場に出したもの、手札に加えたもの、コピー）。
     /// 場の上限ですぐ消滅したものや、手札の上限で墓場へ行ったものも数える。クレストはカードではないので数えない。変身は置き換えなので数えない。
     /// カードの勘定の検査が、すべてのカードの出どころを数えられるようにする。
@@ -1177,8 +1234,6 @@ pub struct Slot {
     pub picked_leader: bool,
     /// `ChoiceFilter::Mode` の枠で選んだ選択肢（そこでは `picked` は空のまま）。
     pub modes: Vec<u8>,
-    /// この枠の選択を記録したまとまり（`Pick` ごとに足していく）。封をしていなければ None。
-    pub group: Option<GroupRef>,
 }
 
 impl PartialEq for Slot {
@@ -1293,24 +1348,40 @@ pub(crate) enum QueueItem {
 /// 同じ状態から同じ項目を作れるよう、クロージャは持たない。記録にも積むので公開する。
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HandOrigin {
-    /// 自分のアミュレットの【アクト】 [rule:in-hand.act]。`card` はアクトしたアミュレット。
-    AllyAmuletEngaged { card: CardId },
+    /// 自分のアミュレットの【アクト】 [rule:in-hand.act]。`card` と `tribes` はアクトしたアミュレットのもの。
+    AllyAmuletEngaged { card: CardId, tribes: Tribes },
     /// 自分のフォロワーの進化。`kind` は進化か超進化かを表し、`method` は進化の方法を表す [rule:in-hand.evolve] [rule:in-hand.super-evolve]。
+    /// 同名の判定は `card` のカードID、元のコストは `card` の定義から読む。
+    /// タイプとキーワードは進化時点の値を使う [rule:resolve.subject-filter-at-event]。
     AllyEvolved {
         kind: EvolutionKind,
         method: EvolutionMethod,
+        card: CardId,
+        tribes: Tribes,
+        keywords: Keywords,
     },
     /// 相手のフォロワーの超進化 [rule:in-hand.enemy-super-evolve]。
+    /// 同名の判定は `card` のカードID、元のコストは `card` の定義から読む。
+    /// タイプとキーワードは超進化時点の値を使う [rule:resolve.subject-filter-at-event]。
     EnemySuperEvolved {
         kind: EvolutionKind,
         method: EvolutionMethod,
+        card: CardId,
+        tribes: Tribes,
+        keywords: Keywords,
     },
-    /// フォロワーが場に出た。名前と元のコストは `entered` の定義から読む [rule:in-hand.named-enters]。
-    CardEnters { entered: CardId },
+    /// フォロワーが場に出た。同名の判定は `entered` のカードID、元のコストは `entered` の定義から読む [rule:in-hand.named-enters]。
+    /// タイプ・キーワード・超進化の状態は出来事の時点のものを使う [rule:resolve.subject-filter-at-event]。
+    CardEnters {
+        entered: CardId,
+        tribes: Tribes,
+        keywords: Keywords,
+        super_evolved: bool,
+    },
     /// 自分のフォロワーが場からいなくなった [rule:leave.ally-left-each]。
     AllyFollowerLeft,
     /// 自分のカードをプレイした [rule:in-hand.card-played]。
-    CardPlayed,
+    CardPlayed { played: PlayFacts },
     /// 自分の【土の秘術】を使った [rule:in-hand.sigil-spent]。
     EarthRite,
     /// 自分のターン終了時 [rule:in-hand.turn-end]。
@@ -1319,15 +1390,53 @@ pub enum HandOrigin {
         settled: Vec<((InstanceId, usize), Vec<bool>)>,
     },
     /// これを引いたとき [rule:resolve.queue-order]。
-    Drawn,
+    /// `card`・`cost`・`keywords` は引いたプレイヤーにだけ見える。
+    Drawn {
+        card: Option<CardId>,
+        cost: Option<u8>,
+        keywords: Keywords,
+    },
     /// 【スペルブースト時】。手札でもデッキでも働く [rule:resolve.queue-order]。
     Spellboosted,
 }
 
 impl HandOrigin {
+    /// 観測者に見える手札の起点を返す。
+    /// `knows` が偽なら、持ち主だけが知る欄を伏せる。
+    #[must_use]
+    pub fn as_seen_by(&self, knows: bool) -> Self {
+        if knows {
+            return self.clone();
+        }
+        match self {
+            // 開始グループの `snapshot` は `SeatSet::of(controller)` を `known_to` に持つ（`HandGroupQueued`）。
+            // 手札のカードの個体と、その能力の条件の結果は持ち主だけが知る [rule:visible.counts] [rule:turn-end.settled]。
+            HandOrigin::OwnTurnEnd { .. } => HandOrigin::OwnTurnEnd {
+                settled: Vec::new(),
+            },
+            HandOrigin::Drawn { .. } => HandOrigin::Drawn {
+                // 引いたカードの個体と種類は、`Enter` の `cards` を `known_to = owner` で伏せる（`Occurrence::Drawn`） [rule:visible.counts]。
+                card: None,
+                // 手札でのコストは、そのカードの値なので持ち主だけが知る [rule:visible.counts]。
+                cost: None,
+                // 手札で持つキーワードは、そのカードの値なので持ち主だけが知る [rule:visible.counts]。
+                keywords: Keywords::NONE,
+            },
+            HandOrigin::CardPlayed { played } => HandOrigin::CardPlayed {
+                played: PlayFacts {
+                    // 手札で受けたコスト変更の有無は、`Leave` の `PublicPlay` に載せない。
+                    // 手札の中で起きたことは持ち主だけが知る [rule:visible.hand-events]。
+                    cost_changed_follower: None,
+                    ..*played
+                },
+            },
+            other => other.clone(),
+        }
+    }
+
     /// この起点で手札の個体 `source` の能力が働くか。`controller` はその持ち主。
     /// `actor` は出来事の本人で、`Watch::actor` の照合に使う。
-    /// 【スペルブースト時】は `source_zone`（`source` の現在の領域）で照合する [rule:spellboost.gone]。
+    /// 【スペルブースト時】は `source_zone`（`source` の現在の領域）で照合する [rule:in-hand.held-at-resolve]。
     /// ほかの手札の誘発はデッキへ戻った後も働くので、手札として照合する [rule:in-hand.held-at-resolve]。
     pub fn fires(
         &self,
@@ -1343,7 +1452,7 @@ impl HandOrigin {
             HandOrigin::AllyEvolved { .. }
                 | HandOrigin::EnemySuperEvolved { .. }
                 | HandOrigin::CardEnters { .. }
-                | HandOrigin::CardPlayed
+                | HandOrigin::CardPlayed { .. }
         );
         // 本人が必要なのに復元できなければ、能力は働かない。デバッグビルドでは復元漏れを検出する。
         debug_assert!(!needs_actor || actor.is_some(), "{self:?} needs an actor");
@@ -1351,69 +1460,132 @@ impl HandOrigin {
             return false;
         }
         let event = match *self {
-            HandOrigin::AllyAmuletEngaged { card } => {
-                let mut event = WatchEvent::without_actor(Event::Engaged, controller);
-                event.card = Some(card);
-                event.kind = Some(db.get(card).kind);
-                event.tribes = db.get(card).tribes;
-                event
+            HandOrigin::AllyAmuletEngaged { card, tribes } => {
+                let def = db.get(card);
+                WatchEvent::from_stored(
+                    Event::Engaged,
+                    controller,
+                    None,
+                    Some(card),
+                    Some(def.kind),
+                    Some(def.class),
+                    tribes,
+                    def.marks(),
+                    None,
+                    false,
+                )
             }
-            HandOrigin::AllyEvolved { kind, method } => {
+            HandOrigin::AllyEvolved {
+                kind,
+                method,
+                card,
+                tribes,
+                keywords,
+            } => {
                 debug_assert!(
                     kind != EvolutionKind::Either && method != EvolutionMethod::Either,
                     "a hand evolution event uses the actual kind and method"
                 );
-                let mut event = WatchEvent::with_actor(
+                WatchEvent::from_stored(
                     Event::Evolved { kind, method },
                     controller,
-                    actor.expect("an evolved event has an actor"),
-                );
-                event.kind = Some(CardKind::Follower);
-                event
+                    Some(actor.expect("an evolved event has an actor")),
+                    Some(card),
+                    Some(CardKind::Follower),
+                    Some(db.get(card).class),
+                    tribes,
+                    keywords,
+                    None,
+                    kind == EvolutionKind::SuperEvolved,
+                )
             }
-            HandOrigin::EnemySuperEvolved { kind, method } => {
+            HandOrigin::EnemySuperEvolved {
+                kind,
+                method,
+                card,
+                tribes,
+                keywords,
+            } => {
                 debug_assert!(
                     kind != EvolutionKind::Either && method != EvolutionMethod::Either,
                     "a hand evolution event uses the actual kind and method"
                 );
-                let mut event = WatchEvent::with_actor(
+                WatchEvent::from_stored(
                     Event::Evolved { kind, method },
                     controller.other(),
-                    actor.expect("an evolved event has an actor"),
-                );
-                event.kind = Some(CardKind::Follower);
-                event
+                    Some(actor.expect("an evolved event has an actor")),
+                    Some(card),
+                    Some(CardKind::Follower),
+                    Some(db.get(card).class),
+                    tribes,
+                    keywords,
+                    None,
+                    kind == EvolutionKind::SuperEvolved,
+                )
             }
-            HandOrigin::CardEnters { entered } => {
-                let mut event = WatchEvent::with_actor(
+            HandOrigin::CardEnters {
+                entered,
+                tribes,
+                keywords,
+                super_evolved,
+            } => {
+                let def = db.get(entered);
+                WatchEvent::from_stored(
                     Event::Entered,
                     controller,
-                    actor.expect("an entered event has an actor"),
-                );
-                event.card = Some(entered);
-                event.kind = Some(db.get(entered).kind);
-                event.tribes = db.get(entered).tribes;
-                event
+                    Some(actor.expect("an entered event has an actor")),
+                    Some(entered),
+                    Some(def.kind),
+                    Some(def.class),
+                    tribes,
+                    keywords,
+                    None,
+                    super_evolved,
+                )
             }
             HandOrigin::AllyFollowerLeft => {
                 let mut event = WatchEvent::without_actor(Event::Left, controller);
                 event.kind = Some(CardKind::Follower);
                 event
             }
-            HandOrigin::CardPlayed => {
+            HandOrigin::CardPlayed { played } => {
                 let actor = actor.expect("a played event has an actor");
-                let mut event = WatchEvent::with_actor(Event::Played, controller, actor);
-                event.subject = Some(actor);
-                event
+                played.event(db, controller, actor)
             }
             HandOrigin::EarthRite => WatchEvent::without_actor(Event::EarthRite, controller),
             HandOrigin::OwnTurnEnd { .. } => {
-                let mut event =
-                    WatchEvent::without_actor(Event::TurnEnd(TurnSide::Own), controller);
+                let mut event = WatchEvent::from_stored(
+                    Event::TurnEnd(TurnSide::Own),
+                    controller,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Tribes::NONE,
+                    Keywords::NONE,
+                    None,
+                    false,
+                );
                 event.turn = Some(controller);
                 event
             }
-            HandOrigin::Drawn => WatchEvent::with_actor(Event::Drawn, controller, source),
+            HandOrigin::Drawn {
+                card,
+                cost,
+                keywords,
+            } => {
+                let mut event = WatchEvent::with_actor(Event::Drawn, controller, source);
+                event.cost = cost;
+                event.keywords = keywords;
+                if let Some(card) = card {
+                    let def = db.get(card);
+                    event.card = Some(card);
+                    event.kind = Some(def.kind);
+                    event.class = Some(def.class);
+                    event.tribes = def.tribes;
+                }
+                event
+            }
             HandOrigin::Spellboosted => {
                 WatchEvent::with_actor(Event::Spellboosted, controller, source)
             }
@@ -1449,9 +1621,7 @@ pub(crate) struct HandGroup {
     pub origin: HandOrigin,
     /// 積んだ時点のカード（左から）。定義はこのときの `CardId` に束縛する。
     pub snapshot: Vec<(InstanceId, CardId)>,
-    /// トリガーを起こしたフォロワー（`Cond::SubjectOriginalCostIs`）。
-    pub subject: Option<InstanceId>,
-    /// 出来事の本人。`Watch::actor` の照合に使う。
+    /// 出来事を起こした個体ID。`Watch::actor` の照合に使い、能力の対象としても渡す。
     pub actor: Option<InstanceId>,
     /// 記録に積んだときのまとまり。封をしていなければ None。
     pub group: Option<GroupRef>,
@@ -1461,13 +1631,27 @@ pub(crate) struct HandGroup {
 pub struct Pending {
     pub activation: Activation,
     pub slots: Vec<Slot>,
-    /// 【融合】の対象を記録したまとまり。封をしていなければ None。
-    pub fuse_group: Option<GroupRef>,
+    /// 成立と、確定の瞬間まで運ぶ記録。記録は盤面の状態ではないので等値とハッシュに入れない。
+    pub draft: Box<PendingDraft>,
+}
+
+impl Pending {
+    /// 成立の直前の帳簿。
+    pub fn before(&self) -> &crate::enact::Ledger {
+        self.draft.enactment.before()
+    }
+
+    /// 成立。
+    pub fn enactment(&self) -> &Enactment {
+        &self.draft.enactment
+    }
 }
 
 impl PartialEq for Pending {
     fn eq(&self, other: &Self) -> bool {
-        self.activation == other.activation && self.slots == other.slots
+        self.activation == other.activation
+            && self.slots == other.slots
+            && self.draft.enactment == other.draft.enactment
     }
 }
 
@@ -1477,7 +1661,19 @@ impl core::hash::Hash for Pending {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         self.activation.hash(state);
         self.slots.hash(state);
+        self.draft.enactment.hash(state);
     }
+}
+
+/// 選択の枠を閉じた理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PickClose {
+    /// 選ぶ数を満たした。
+    Filled,
+    /// 候補が尽きた。
+    Exhausted,
+    /// 最初から候補が無かった。
+    EmptyFromStart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1606,24 +1802,11 @@ impl Player {
             extra_pp,
             extra_pp_armed: false,
             evolved_this_turn: false,
-            attacked_leader_this_turn: false,
-            attacked_leader_last_turn: false,
-            followers_entered: 0,
-            entered_by_card: Vec::new(),
-            battle_evolves: 0,
-            played_original_costs: 0,
-            deck_out_wins: false,
-            leader_shielded_until: 0,
-            leader_barrier: false,
+            tally: Tally::default(),
+            leader_marks: Timed::new(),
             leader_damage_taken_bonus: 0,
+            deck_bottom: DeckBottom::Reaper,
             combo: 0,
-            artifacts_entered: Vec::new(),
-            destroyed_followers: Vec::new(),
-            destroyed_followers_this_turn: Vec::new(),
-            follower_attacked_this_turn: false,
-            engaged_amulets_this_turn: Tribes::NONE,
-            engaged_amulet_this_turn: false,
-            destroyed_amulets: Vec::new(),
             cards_created: 0,
         }
     }
@@ -1654,7 +1837,7 @@ fn numbered_deck(cards: Vec<CardId>, next_id: &mut u32) -> Deck {
 /// リーダーエリアに置かれる信仰の数でもある [rule:crest.leader-area-limit]。
 ///
 /// 再録は `base_card_id` で同じカード定義に寄り、その紐づけも同じカードを指すので、同名の信仰は1つになる [rule:faith.placed]。
-/// 同名で別の定義になる信仰のカードはデータに無いので、名前は見ない。
+/// 同名の判定には名前の文字列でなくカードIDを使う [fact:card-id.same-name]。
 fn faith_sources(db: &CardDb, cards: impl IntoIterator<Item = CardId>) -> Vec<CardId> {
     let mut cards: Vec<CardId> = cards.into_iter().collect();
     // 山札は順の無い集まりなので、走査の順で結果が変わらないように並べる。
@@ -1667,7 +1850,7 @@ fn faith_sources(db: &CardDb, cards: impl IntoIterator<Item = CardId>) -> Vec<Ca
         if def.faith.is_none() {
             continue;
         }
-        // キーは名前ではなく、能力が読む信仰の持ち主（`CardDef::faith_source`）。
+        // キーは名前ではなく、能力が読む信仰の持ち主（`CardDef::faith_source`） [fact:card-id.same-name]。
         if let Some(source) = def.faith_source()
             && !sources.contains(&source)
         {
@@ -1762,16 +1945,17 @@ impl Game {
                 .map(|h| (h.id, h.card))
                 .collect();
             for (at, &(id, card)) in cards.iter().enumerate() {
-                game.trace_enter(
+                game.commit(Occurrence::EnterReserve {
                     seat,
-                    ReserveZone::Deck,
+                    zone: ReserveZone::Deck,
                     at,
-                    EnterSource::Initial {
-                        card: Latent::new(card, SeatSet::of(seat)),
+                    source: EnterSpec::Initial {
+                        card,
+                        card_known_to: SeatSet::of(seat),
                     },
-                    &[id],
-                    SeatSet::ALL,
-                );
+                    ids: &[id],
+                    known_to: SeatSet::ALL,
+                });
             }
         }
         for seat in [Seat::First, Seat::Second] {
@@ -1793,14 +1977,14 @@ impl Game {
                     .expect("deck size checked above");
                 let id = card.id;
                 game.player_mut(seat).hand.push(card);
-                game.trace_enter(
+                game.commit(Occurrence::EnterReserve {
                     seat,
-                    ReserveZone::Hand,
+                    zone: ReserveZone::Hand,
                     at,
-                    EnterSource::Drawn { filter: None },
-                    &[id],
-                    SeatSet::of(seat),
-                );
+                    source: EnterSpec::Drawn { filter: None },
+                    ids: &[id],
+                    known_to: SeatSet::of(seat),
+                });
             }
         }
         Ok(game)
@@ -1844,28 +2028,30 @@ impl Game {
                 .collect();
             // 手札の初期リストは持ち主だけが知る。デッキの初期リストの個体は両者が知り、種類は持ち主だけが知る。
             for (at, &(id, card)) in hand.iter().enumerate() {
-                self.trace_enter(
+                self.commit(Occurrence::EnterReserve {
                     seat,
-                    ReserveZone::Hand,
+                    zone: ReserveZone::Hand,
                     at,
-                    EnterSource::Initial {
-                        card: Latent::new(card, SeatSet::of(seat)),
+                    source: EnterSpec::Initial {
+                        card,
+                        card_known_to: SeatSet::of(seat),
                     },
-                    &[id],
-                    SeatSet::of(seat),
-                );
+                    ids: &[id],
+                    known_to: SeatSet::of(seat),
+                });
             }
             for (at, &(id, card)) in deck.iter().enumerate() {
-                self.trace_enter(
+                self.commit(Occurrence::EnterReserve {
                     seat,
-                    ReserveZone::Deck,
+                    zone: ReserveZone::Deck,
                     at,
-                    EnterSource::Initial {
-                        card: Latent::new(card, SeatSet::of(seat)),
+                    source: EnterSpec::Initial {
+                        card,
+                        card_known_to: SeatSet::of(seat),
                     },
-                    &[id],
-                    SeatSet::ALL,
-                );
+                    ids: &[id],
+                    known_to: SeatSet::ALL,
+                });
             }
         }
         Ok(())
@@ -1908,6 +2094,15 @@ impl Game {
     /// 席ごとの、持ち主だけが知る変身に次に振る個体のID。
     pub fn next_hidden_id(&self, seat: Seat) -> u32 {
         self.next_hidden_id[seat.index()]
+    }
+
+    /// 攻撃力かキーワードの写しが正と食い違う、場の最初の個体のID。
+    pub fn check_timed_parts(&self) -> Option<InstanceId> {
+        self.players
+            .iter()
+            .flat_map(|p| p.board.iter())
+            .find(|u| !u.copies_match_timed_parts())
+            .map(|u| u.id)
     }
 
     /// 両プレイヤーの手札・デッキ・場・クレストを通して、個体のIDが重複しないかを確かめる。

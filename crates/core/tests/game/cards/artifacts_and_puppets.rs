@@ -152,7 +152,26 @@ pub(crate) fn setup(db: &CardDb, hand: &[u32]) -> Game {
 }
 
 pub(crate) fn unit(id: u32, card: u32, atk: i32, life: i32) -> cardsim_core::Unit {
-    make_unit(id, card, CardKind::Follower, atk, life, Keywords::NONE, 0)
+    unit_with_tribes(id, card, atk, life, Tribes::NONE)
+}
+
+pub(crate) fn unit_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: Tribes,
+) -> cardsim_core::Unit {
+    make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Follower,
+        atk,
+        life,
+        Keywords::NONE,
+        0,
+        tribes,
+    )
 }
 
 pub(crate) fn attack_follower(g: &mut Game, db: &CardDb) {

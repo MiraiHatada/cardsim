@@ -90,7 +90,7 @@ pub enum CheckKind {
     /// 起点グループの個体が、仮説のたどり直した状態から決まる個体と違う。
     HandGroup,
     /// 持ち主だけが知る出来事が仮説の手札で能力を働かせた結果と違う [rule:visible.hand-events]。
-    /// または、手札の変身の個体が当て先を評価した個体と違う。
+    /// または、手札・デッキで変身した個体が、仮説で当て先を評価した結果と一致しない。
     HandAbility,
     /// 結果を隠す選択肢の段の変化が、選択肢から選べるどの組とも、当て先を含めて一致しない [rule:visible.random-option-hidden]。
     HiddenOption,
@@ -113,7 +113,7 @@ pub enum UncheckedKind {
     GeneratedKind,
     /// コピー元の個体。
     CopySource,
-    /// 手札の変身で選ばれた個体と、変身した先。
+    /// 手札・デッキで変身する個体と変身先。
     Transform,
     /// 融合の素材の種類。
     FuseMaterials,
@@ -151,6 +151,8 @@ struct PendingOptions {
     /// その時点で持ち主の手札かデッキにある個体。`mutate_reserve` が変化を当てるのはこの中の個体だけ。
     targetable: Vec<InstanceId>,
     steps: Vec<HiddenStep>,
+    /// 選択肢が働いたときの手番の席。期限の席の判定に使う。
+    active: Option<Seat>,
     /// 変化として扱えない `Private` があったか。
     unexpected: bool,
 }
@@ -326,6 +328,7 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
             group,
             n,
             options,
+            active,
         } = event
             && *owner != knowledge.seat()
         {
@@ -348,6 +351,7 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
                 added,
                 targetable,
                 steps: Vec::new(),
+                active: *active,
                 unexpected: false,
             });
         }
@@ -365,7 +369,7 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
                 at,
             });
         }
-        // 手札の変身の個体は、当て先を仮説の状態で評価した個体。
+        // 手札・デッキで変身する個体は、仮説の状態で当て先を評価して求める。
         if let Event::Transform {
             at: selector, from, ..
         } = event
@@ -426,7 +430,15 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
     let end = events.len();
     let board = knowledge.board();
     let own = knowledge.own();
-    let reserve = &replay.reserves()[knowledge.seat().index()];
+    // 観測者が選んでいる間は、確定した記録から復元した手札に仮の成立を適用してから比べる。
+    // 候補の生成では仮の `Game` を参照するので、適用し直さない。
+    let mut forward = replay.reserves().clone();
+    if let Some(pending) = &board.pending {
+        pending
+            .enactment()
+            .apply_to_hand(&mut forward[knowledge.seat().index()].hand);
+    }
+    let reserve = &forward[knowledge.seat().index()];
     // 手札だけを比べる。候補の `Game` のデッキは本人の知識から作り、仮説のデッキは隠れて消滅したカードの分だけずれることがある。
     // 本人は自分の手札の状態（コスト・攻撃力と体力・キーワード）も知っているので、`ReserveCard` の等しさで比べる。
     let hand_matches = own.hand.len() == reserve.hand.len()
@@ -442,7 +454,7 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
         });
     }
     for seat in [Seat::First, Seat::Second] {
-        let reserve = &replay.reserves()[seat.index()];
+        let reserve = &forward[seat.index()];
         if reserve.hand.len() != board.players[seat.index()].hand_len {
             report.failures.push(Finding {
                 kind: CheckKind::HandSize,
@@ -711,7 +723,12 @@ fn hidden_option_matches(pending: &PendingOptions) -> bool {
             return false;
         }
     }
-    let changes = option_changes(&pending.options, &EffectTarget::Added);
+    let changes = option_changes(
+        &pending.options,
+        &EffectTarget::Added,
+        pending.owner,
+        pending.active,
+    );
     let observed: Vec<ReserveMutation> = pending.steps.iter().map(|step| step.op.clone()).collect();
     let picked = usize::from(pending.n).min(changes.len());
     any_option_choice(&changes, picked, &observed)
@@ -784,8 +801,10 @@ fn check_play(
             at,
         });
     }
-    if let Some(entry) = played.entry
-        && entry != EntryView::of(db, card)
+    if played
+        .entry
+        .as_ref()
+        .is_some_and(|entry| *entry != EntryView::of_play(db, card, played.played_as))
     {
         report.failures.push(Finding {
             kind: CheckKind::EntryValues,
@@ -809,7 +828,8 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                     } => add(UncheckedKind::CopySource, at),
                     _ => {}
                 }
-                // 初期の個体のIDは公開なので、IDが隠れているのは非公開で作った個体。
+                // 相手の初期デッキの個体IDは見えない。種類と枚数はデッキリストの多重集合で確かめる。
+                // ここで未検査として数えるのは、非公開で作った個体のIDのみ。
                 if matches!(
                     source,
                     KnowledgeSource::Generated { .. } | KnowledgeSource::CopyOf { .. }

@@ -116,6 +116,6 @@ mod effect_steps {
         g.step(&db, Action::Engage { unit: 0 }).expect("engage");
         let me = g.player(Seat::First);
         assert!(me.board.is_empty(), "destroyed at count 0");
-        assert_eq!(me.destroyed_amulets, vec![CardId::new(TEMPLE)]);
+        assert_eq!(me.tally.destroyed_amulets, vec![CardId::new(TEMPLE)]);
     }
 }

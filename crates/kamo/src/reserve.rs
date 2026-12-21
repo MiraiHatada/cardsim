@@ -9,23 +9,22 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use cardsim_core::{CardId, Held, Keywords, ReserveState};
+use cardsim_core::{CardId, Held, Keywords, ReserveState, Seat, Timed};
 
 use crate::error::{ErrorKind, ReadError};
 use crate::syntax::{Token, is_name, number_text, ordinal_u8};
 
 /// 欄のキー [kamo:values]。並びが正規の順。
-const KEYS: [&str; 17] = [
+const KEYS: [&str; 16] = [
     "atk",
     "life",
     "deck-atk",
     "deck-life",
     "cost",
+    "cost-until-first",
+    "cost-until-second",
     "deck-halve",
     "deck-cost",
-    "turn-cost",
-    "opp-turn-cost",
-    "opp-turn-cost-until",
     "lost",
     "evolves-seen",
     "boost",
@@ -94,6 +93,7 @@ pub(crate) fn parse_word(token: Token<'_>) -> Result<Box<ReserveState>, ReadErro
 pub(crate) fn parse(token: Token<'_>, block: &str) -> Result<Box<ReserveState>, ReadError> {
     let error = |kind| ReadError::new(token.line, token.column, kind);
     let mut state = ReserveState::default();
+    let mut cost = (0i32, 0i32, 0i32);
     let mut last = None;
     for part in block.split(',') {
         let Some((key, value)) = part.split_once(':') else {
@@ -120,34 +120,23 @@ pub(crate) fn parse(token: Token<'_>, block: &str) -> Result<Box<ReserveState>, 
                 state.deck_life_mod =
                     signed(value, token, i16::MIN.into(), i16::MAX.into())? as i16;
             }
-            4 => {
-                state.cost_mod = signed(value, token, i32::MIN.into(), i32::MAX.into())? as i32;
-            }
-            5 => state.deck_halvings = count(value, token, u8::MAX.into())? as u8,
-            6 => state.deck_cost_add = signed(value, token, i8::MIN.into(), i8::MAX.into())? as i8,
-            7 => {
-                state.temp_cost_mod =
-                    signed(value, token, i32::MIN.into(), i32::MAX.into())? as i32;
-            }
-            8 => {
-                state.opp_turn_cost_mod =
-                    signed(value, token, i32::MIN.into(), i32::MAX.into())? as i32;
-            }
-            9 => state.opp_turn_cost_until = count(value, token, u32::MAX.into())? as u32,
-            10 => state.held = lost(value, token)?,
-            11 => state.evolutions_seen = count(value, token, u8::MAX.into())? as u8,
-            12 => state.spellboosts = count(value, token, u8::MAX.into())? as u8,
-            13 => state.fused = card_list(value, token)?,
-            14 => state.granted = Some(Box::new(granted(value, token)?)),
-            15 => state.keywords = keywords(value, token)?,
-            16 => state.fused_turn = count(value, token, u32::MAX.into())? as u32,
+            4 => cost.0 = signed(value, token, i32::MIN.into(), i32::MAX.into())? as i32,
+            5 => cost.1 = signed(value, token, i32::MIN.into(), i32::MAX.into())? as i32,
+            6 => cost.2 = signed(value, token, i32::MIN.into(), i32::MAX.into())? as i32,
+            7 => state.deck_halvings = count(value, token, u8::MAX.into())? as u8,
+            8 => state.deck_cost_add = signed(value, token, i8::MIN.into(), i8::MAX.into())? as i8,
+            9 => state.held = lost(value, token)?,
+            10 => state.evolutions_seen = count(value, token, u8::MAX.into())? as u8,
+            11 => state.spellboosts = count(value, token, u8::MAX.into())? as u8,
+            12 => state.fused = card_list(value, token)?,
+            13 => state.granted = Some(Box::new(granted(value, token)?)),
+            14 => state.keywords = keywords(value, token)?,
+            15 => state.fused_turn = count(value, token, u32::MAX.into())? as u32,
             _ => unreachable!("the key table has the fields"),
         }
     }
-    // 変化量や融合したカードがあれば、対応するターン番号も持つ。
-    if state.opp_turn_cost_mod != 0 && state.opp_turn_cost_until == 0 {
-        return Err(error(ErrorKind::NotCanonical));
-    }
+    // 欄の値をそのまま置く。読み込みで足し合わせると、範囲の内の欄どうしでも和があふれる。
+    state.cost = Timed::from_parts(cost.0, [cost.1, cost.2]);
     if !state.fused.is_empty() && state.fused_turn == 0 {
         return Err(error(ErrorKind::NotCanonical));
     }
@@ -163,12 +152,9 @@ pub(crate) fn write(state: &ReserveState) -> Option<String> {
         life_mod,
         deck_atk_mod,
         deck_life_mod,
-        cost_mod,
+        cost,
         deck_halvings,
         deck_cost_add,
-        temp_cost_mod,
-        opp_turn_cost_mod,
-        opp_turn_cost_until,
         held,
         evolutions_seen,
         spellboosts,
@@ -198,8 +184,26 @@ pub(crate) fn write(state: &ReserveState) -> Option<String> {
             &signed_word(i64::from(*deck_life_mod)),
         );
     }
-    if *cost_mod != 0 {
-        push(&mut fields, "cost", &signed_word(i64::from(*cost_mod)));
+    if cost.permanent() != 0 {
+        push(
+            &mut fields,
+            "cost",
+            &signed_word(i64::from(cost.permanent())),
+        );
+    }
+    if cost.until(Seat::First) != 0 {
+        push(
+            &mut fields,
+            "cost-until-first",
+            &signed_word(i64::from(cost.until(Seat::First))),
+        );
+    }
+    if cost.until(Seat::Second) != 0 {
+        push(
+            &mut fields,
+            "cost-until-second",
+            &signed_word(i64::from(cost.until(Seat::Second))),
+        );
     }
     if *deck_halvings != 0 {
         push(&mut fields, "deck-halve", &deck_halvings.to_string());
@@ -209,27 +213,6 @@ pub(crate) fn write(state: &ReserveState) -> Option<String> {
             &mut fields,
             "deck-cost",
             &signed_word(i64::from(*deck_cost_add)),
-        );
-    }
-    if *temp_cost_mod != 0 {
-        push(
-            &mut fields,
-            "turn-cost",
-            &signed_word(i64::from(*temp_cost_mod)),
-        );
-    }
-    if *opp_turn_cost_mod != 0 {
-        push(
-            &mut fields,
-            "opp-turn-cost",
-            &signed_word(i64::from(*opp_turn_cost_mod)),
-        );
-    }
-    if *opp_turn_cost_until != 0 {
-        push(
-            &mut fields,
-            "opp-turn-cost-until",
-            &opp_turn_cost_until.to_string(),
         );
     }
     if *held != Held::ALL {

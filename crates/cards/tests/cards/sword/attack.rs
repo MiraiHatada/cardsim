@@ -214,7 +214,7 @@ fn attacks_left_follow_double_attack_changes() {
     .unwrap();
     assert!(!can_attack(&game));
     let u = &mut common::player_mut(&mut game, Seat::First).board[0];
-    u.keywords = u.keywords | Keywords::DOUBLE_ATTACK;
+    u.add_keywords(Keywords::DOUBLE_ATTACK);
     assert!(can_attack(&game), "gained after the first attack");
 
     let mut game = attack_game(&db, GENO, &[9]);
@@ -228,7 +228,7 @@ fn attacks_left_follow_double_attack_changes() {
     .unwrap();
     assert!(can_attack(&game));
     let u = &mut common::player_mut(&mut game, Seat::First).board[0];
-    u.keywords = u.keywords.without(Keywords::DOUBLE_ATTACK);
+    u.strip_keywords(Keywords::DOUBLE_ATTACK);
     assert!(!can_attack(&game), "lost after the first attack");
 }
 
@@ -238,12 +238,18 @@ fn immovable_officer_cannot_attack_summons_steel_knight_and_super_evolves() {
     let db = card_db();
     let mut game = common::init_game(&db);
     let officer = card_unit(&db, 11, IMMOVABLE_OFFICER);
-    let ally = follower(10, KNIGHT, 1, 1);
+    let ally = follower_with_tribes(10, KNIGHT, 1, 1, cardsim_core::Tribes::OFFICER);
     let p1 = common::player_mut(&mut game, Seat::First);
     p1.turns_taken = 7;
     p1.sep = 2;
     p1.board = vec![officer, ally];
-    common::player_mut(&mut game, Seat::Second).board = vec![follower(20, KNIGHT, 1, 1)];
+    common::player_mut(&mut game, Seat::Second).board = vec![follower_with_tribes(
+        20,
+        KNIGHT,
+        1,
+        1,
+        cardsim_core::Tribes::OFFICER,
+    )];
 
     // 0番の将校には攻撃の行動が無く、1番の(card:90021110) は攻撃できる。
     let legal = game.legal_actions(&db);
@@ -290,15 +296,23 @@ fn shirley_evolve_locks_target_through_opponent_turn_then_expires() {
     p1.turns_taken = 5;
     p1.ep = 2;
     p1.board = vec![shirley];
-    common::player_mut(&mut game, Seat::Second).board = vec![follower(20, KNIGHT, 2, 2)];
+    common::player_mut(&mut game, Seat::Second).board = vec![follower_with_tribes(
+        20,
+        KNIGHT,
+        2,
+        2,
+        cardsim_core::Tribes::OFFICER,
+    )];
 
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
 
     let target = &game.player(Seat::Second).board[0];
     assert!(target.keywords.contains(Keywords::CANNOT_ATTACK));
-    assert_eq!(target.opp_turn_keywords, Keywords::CANNOT_ATTACK);
-    assert_eq!(target.opp_turn_until, game.turn + 1);
+    assert_eq!(
+        target.keyword_parts.until(Seat::Second),
+        Keywords::CANNOT_ATTACK
+    );
 
     // 後攻のターンに渡しても、対象はまだ攻撃できない。
     game.step(&db, Action::EndTurn).unwrap();
@@ -319,8 +333,7 @@ fn shirley_evolve_locks_target_through_opponent_turn_then_expires() {
     game.step(&db, Action::EndTurn).unwrap();
     let target = &game.player(Seat::Second).board[0];
     assert!(!target.keywords.contains(Keywords::CANNOT_ATTACK));
-    assert_eq!(target.opp_turn_keywords, Keywords::NONE);
-    assert_eq!(target.opp_turn_until, 0);
+    assert_eq!(target.keyword_parts.until(Seat::Second), Keywords::NONE);
 
     // 後攻の次のターンに戻ると、対象はまた攻撃できる。
     game.step(&db, Action::EndTurn).unwrap();
@@ -353,8 +366,7 @@ fn yurius_heals_and_locks_entering_followers_through_the_turn() {
     for u in opp_board {
         assert_eq!(u.card, CardId::new(KNIGHT));
         assert!(u.keywords.contains(Keywords::CANNOT_ATTACK));
-        assert_eq!(u.opp_turn_keywords, Keywords::CANNOT_ATTACK);
-        assert_eq!(u.opp_turn_until, game.turn + 1);
+        assert_eq!(u.keyword_parts.until(Seat::Second), Keywords::CANNOT_ATTACK);
     }
 
     // 後攻のターンに渡すと、どちらの(card:90021110) も攻撃できない。
@@ -368,7 +380,7 @@ fn yurius_heals_and_locks_entering_followers_through_the_turn() {
     );
 
     // 後攻が自分のターンに(card:10021110)（【疾走】）をプレイする。
-    // 先攻の(card:10224120) が相手のターンに働き、このターンの終わりまで攻撃できない付与を与える（opp_turn_until == game.turn の状態）。
+    // 先攻の(card:10224120) が攻撃を禁じる。期限は後攻のこのターンの終わり [rule:grant.expiry-seat]。
     let hand_idx = game
         .player(Seat::Second)
         .hand
@@ -382,7 +394,10 @@ fn yurius_heals_and_locks_entering_followers_through_the_turn() {
     let quick = &game.player(Seat::Second).board[2];
     assert!(quick.keywords.contains(Keywords::STORM));
     assert!(quick.keywords.contains(Keywords::CANNOT_ATTACK));
-    assert_eq!(quick.opp_turn_until, game.turn);
+    assert_eq!(
+        quick.keyword_parts.until(Seat::Second),
+        Keywords::CANNOT_ATTACK
+    );
     assert!(
         !game
             .legal_actions(&db)
@@ -395,8 +410,62 @@ fn yurius_heals_and_locks_entering_followers_through_the_turn() {
     game.step(&db, Action::EndTurn).unwrap();
     for u in &game.player(Seat::Second).board {
         assert!(!u.keywords.contains(Keywords::CANNOT_ATTACK));
-        assert_eq!(u.opp_turn_keywords, Keywords::NONE);
-        assert_eq!(u.opp_turn_until, 0);
+        assert_eq!(u.keyword_parts.until(Seat::Second), Keywords::NONE);
+    }
+}
+
+/// 自分のターンに相手の場に(card:90021110) が2体出る。
+/// 出たカードごとに自分の(card:10224120) の能力が相手の(card:10022210) の+1/+1より先に働く [rule:resolve.side-order]。
+#[test]
+fn yurius_enter_watcher_runs_before_the_opponents_crown_watcher() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    let p1 = common::player_mut(&mut game, Seat::First);
+    p1.life = 15;
+    p1.pp = 10;
+    p1.max_pp = 10;
+    p1.hand = vec![common::make_hand_card(100, YURIUS)];
+    let mut crown = card_unit(&db, 900, CROWN);
+    crown.countdown = Some(4);
+    let p2 = common::player_mut(&mut game, Seat::Second);
+    p2.hand.clear();
+    p2.board = vec![crown];
+
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("play Yurius");
+    let fired: Vec<(Seat, u32)> = moments
+        .iter()
+        .filter_map(|moment| match moment.event {
+            cardsim_core::ViewEvent::AbilityFired { seat, card, .. }
+                if card.raw() == YURIUS || card.raw() == CROWN =>
+            {
+                Some((seat, card.raw()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fired,
+        vec![
+            (Seat::First, YURIUS),
+            (Seat::Second, CROWN),
+            (Seat::First, YURIUS),
+            (Seat::Second, CROWN),
+        ],
+        "each Knight runs the turn player's watcher before the owner's watcher"
+    );
+    assert_eq!(game.player(Seat::First).life, 17, "healed 1 per Knight");
+    assert_eq!(game.player(Seat::Second).life, 18, "damaged 1 per Knight");
+    let opp = game.player(Seat::Second);
+    assert_eq!(opp.board.len(), 3, "the crown and two Knights");
+    for knight in &opp.board[1..] {
+        assert_eq!(knight.card, CardId::new(KNIGHT));
+        assert_eq!(
+            (knight.atk, knight.life),
+            (2, 2),
+            "the Crown buffed each Knight"
+        );
     }
 }
 

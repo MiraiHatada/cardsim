@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use cardsim_core::state::{MAX_BOARD, MAX_HAND, OPENING_HAND};
-use cardsim_core::{CardId, Class, Held, Keywords, ReserveState, Seat};
+use cardsim_core::{CardId, Class, DeckBottom, Held, Keywords, ReserveState, Seat, Timed};
 use cardsim_kamo::{
     Annotated, Annotations, AttackRow, AttackTarget, BodyLine, CardEntry, CardEvent, CardValue,
     ChoosePick, ChooseRow, DealtCards, DealtRow, DeckBody, DeckFile, DeckSection, DeckSource,
@@ -161,24 +161,20 @@ impl Rng {
         if self.bool() {
             state.deck_life_mod = self.nonzero() as i16;
         }
-        if self.bool() {
-            state.cost_mod = self.nonzero();
+        {
+            let mut cost = Timed::settled(if self.bool() { self.nonzero() } else { 0 });
+            for seat in [Seat::First, Seat::Second] {
+                if self.bool() {
+                    cost.grant(seat, self.nonzero(), 0);
+                }
+            }
+            state.cost = cost;
         }
         if self.bool() {
             state.deck_halvings = self.u8();
         }
         if self.bool() {
             state.deck_cost_add = self.nonzero() as i8;
-        }
-        if self.bool() {
-            state.temp_cost_mod = self.nonzero();
-        }
-        if self.bool() {
-            // 組で決まる欄。消えるターン番号を伴う変化と、その番号だけの場合。
-            if self.bool() {
-                state.opp_turn_cost_mod = self.nonzero();
-            }
-            state.opp_turn_cost_until = 1 + self.below(20) as u32;
         }
         if self.bool() {
             // 失った能力。何も失っていない状態から、ビットをいくつか落とす。
@@ -422,7 +418,11 @@ fn value_row(rng: &mut Rng) -> ValueRow {
         },
         2 => ValueRow::DeckOut {
             seat: rng.seat(),
-            win: rng.bool(),
+            bottom: if rng.bool() {
+                DeckBottom::Victory
+            } else {
+                DeckBottom::Reaper
+            },
         },
         3 => ValueRow::Card(rng.card()),
         4 => ValueRow::Hand {

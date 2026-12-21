@@ -224,14 +224,12 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
-                    .kind(CardKind::Follower),
-                If(
-                    Cond::SubjectNamed(BAT),
-                    Box::new(Seq(vec![
-                        Grant(Entering, Keywords::STORM.into()),
-                        Damage(OwnLeader, 1.into()),
-                    ])),
-                ),
+                    .kind(CardKind::Follower)
+                    .card(BAT),
+                Seq(vec![
+                    Grant(Entering, Keywords::STORM.into()),
+                    Damage(OwnLeader, 1.into()),
+                ]),
             ),
         ],
     );
@@ -1504,11 +1502,9 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
-                    .kind(CardKind::Follower),
-                If(
-                    Cond::SubjectClass(Class::Abyss),
-                    Box::new(Grant(Entering, Keywords::RUSH.into())),
-                ),
+                    .kind(CardKind::Follower)
+                    .class(Class::Abyss),
+                Grant(Entering, Keywords::RUSH.into()),
             ),
             Ability::new(
                 SuperEvolve,
@@ -1586,11 +1582,9 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
-                    .kind(CardKind::Follower),
-                If(
-                    Cond::SubjectNamed(BAT),
-                    Box::new(Grant(Entering, Keywords::RUSH.into())),
-                ),
+                    .kind(CardKind::Follower)
+                    .card(BAT),
+                Grant(Entering, Keywords::RUSH.into()),
             ),
         ],
     );

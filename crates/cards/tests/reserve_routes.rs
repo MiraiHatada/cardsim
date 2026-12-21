@@ -94,11 +94,6 @@ const ALLOWED_CONDS: &[&str] = &[
     // 【融合】（融合した素材は公開） [rule:fusion.revealed]。
     "FusedCostAtLeast",
     "FusedKindsAtLeast",
-    // 公開の場のフォロワーと、その名前・タイプ・キーワード（「選ばれた」「出た」フォロワー）。
-    "SubjectNamed",
-    "SubjectClass",
-    "SubjectHasKeyword",
-    "SubjectOriginalCostIs",
     // プレイしたカードの【コンボ】。
     "ComboAtLeast",
     // 選んだこと・選んだカードの種類（選んだカードは公開）。
@@ -331,7 +326,7 @@ fn reserve_values(effect: &Effect) -> Option<Vec<&Value>> {
     let values: Vec<&Value> = match effect {
         Effect::Draw(value) => vec![value],
         Effect::AddToHand(_, value) => vec![value],
-        Effect::TransformInHand(_)
+        Effect::TransformThis(_)
         | Effect::HalveDeckCosts
         | Effect::ModifyDeckCosts { .. }
         | Effect::AddGaugeToHand(_)

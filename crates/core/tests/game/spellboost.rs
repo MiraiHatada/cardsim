@@ -360,7 +360,8 @@ mod spellboost_cards {
         let deck_card = &g.player(Seat::First).deck[0];
         assert_eq!(deck_card.card, CardId::new(3));
         assert_eq!(
-            deck_card.state.cost_mod, 0,
+            deck_card.state.cost.permanent(),
+            0,
             "the deck card is not a hand card"
         );
         assert_eq!(
@@ -396,6 +397,10 @@ mod spellboost_cards {
         assert_eq!(deck.len(), 1);
         assert_eq!(deck[0].card, CardId::new(2));
         assert_eq!(deck[0].id, test_id(601), "the identity stays in the deck");
-        assert_eq!(deck[0].state.cost_mod, -1, "cheapened while in the deck");
+        assert_eq!(
+            deck[0].state.cost.permanent(),
+            -1,
+            "cheapened while in the deck"
+        );
     }
 }

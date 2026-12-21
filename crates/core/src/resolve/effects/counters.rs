@@ -2,9 +2,9 @@
 
 use alloc::vec::Vec;
 
-use super::super::{
-    CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation, ViewEvent,
-};
+use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation};
+use crate::effect::{Event, WatchEvent};
+use crate::occurrence::Occurrence;
 use crate::state::Gained;
 
 impl Game {
@@ -55,8 +55,8 @@ impl Game {
                     .map(|c| (c.id, c.card))
                     .collect();
                 for (id, card) in crests {
-                    if self.add_crest_countdown(seat, id, card, n) {
-                        self.queue_destroyed_trigger(db, seat, id, card);
+                    if let Some(event) = self.add_crest_countdown(db, seat, id, card, n) {
+                        self.queue_destroyed_trigger(db, event);
                     }
                 }
             }
@@ -84,9 +84,10 @@ impl Game {
                     .find(|c| c.card == *card)
                     .map(|c| c.id);
                 if let Some(id) = found
-                    && self.add_crest_countdown(seat, id, *card, i32::from(*n))
+                    && let Some(event) =
+                        self.add_crest_countdown(db, seat, id, *card, i32::from(*n))
                 {
-                    self.queue_destroyed_trigger(db, seat, id, *card);
+                    self.queue_destroyed_trigger(db, event);
                 }
             }
             Effect::SplitFaith => {
@@ -106,7 +107,7 @@ impl Game {
             Effect::AddCemetery(n) => {
                 let seat = ctx.controller;
                 self.player_mut(seat).cemetery += u32::from(*n);
-                self.record(|| ViewEvent::CemeteryChanged {
+                self.commit(Occurrence::CemeteryChanged {
                     seat,
                     amount: i32::from(*n),
                 });
@@ -116,11 +117,19 @@ impl Game {
                 let p = self.player_mut(seat);
                 if let Some(i) = p.leader_area.crests.iter().position(|c| c.card == *card) {
                     let crest = p.leader_area.crests.remove(i);
-                    self.record(|| ViewEvent::CrestLost {
+                    let def = db.get(crest.card);
+                    let occurrence = Occurrence::CrestLost {
                         seat,
+                        id: crest.id,
                         card: crest.card,
-                    });
-                    self.queue_destroyed_trigger(db, seat, crest.id, crest.card);
+                        kind: def.kind,
+                        class: def.class,
+                        tribes: def.tribes,
+                        keywords: def.marks(),
+                    };
+                    let event = WatchEvent::from_occurrence(Event::Destroyed, &occurrence);
+                    self.commit(occurrence);
+                    self.queue_destroyed_trigger(db, event);
                 }
             }
             Effect::Spellboost(t, v) => {

@@ -1,8 +1,8 @@
 //! 進化・ステータスの変化・手札のコストを扱う。
 
 use super::{
-    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, EvolveKind, Game, InstanceId,
-    ReserveMutation, ReserveZone, Seat, ViewEvent, WatchEvent,
+    CardDb, CardFilter, CardKind, Ctx, Evolution, EvolveKind, Game, InstanceId, ReserveMutation,
+    ReserveZone, Seat, WatchCommon,
 };
 use crate::effect::{Event, EvolutionKind, EvolutionMethod};
 
@@ -15,41 +15,33 @@ impl Game {
         if !u.is_follower() || u.evolution != Evolution::None {
             return;
         }
-        let card = u.card;
         let super_evolve = kind.is_super();
-        self.apply_evolution(db, id, super_evolve);
-        self.after_evolution(db, seat, id, card, super_evolve, EvolutionMethod::Effect);
+        if let Some(common) = self.apply_evolution(db, id, super_evolve, false) {
+            self.after_evolution(db, common, EvolutionMethod::Effect);
+        }
     }
 
     /// 進化した後の段。効果による進化と、進化の行動の両方が通る。進化の能力が先に働く [rule:evolve.ally-evolved-order]。
     pub(super) fn after_evolution(
         &mut self,
         db: &CardDb,
-        seat: Seat,
-        id: InstanceId,
-        card: CardId,
-        super_evolve: bool,
+        common: WatchCommon,
         by: EvolutionMethod,
     ) {
-        let mut event = WatchEvent::with_actor(
-            Event::Evolved {
-                kind: if super_evolve {
-                    EvolutionKind::SuperEvolved
-                } else {
-                    EvolutionKind::Evolved
-                },
-                method: by,
-            },
-            seat,
-            id,
-        );
-        event.card = Some(card);
-        event.kind = Some(CardKind::Follower);
-        event.tribes = db.get(card).tribes;
+        let seat = common.seat;
+        let id = common.actor().expect("an evolved event has an actor");
+        let card = common.card.expect("an evolved event has a card");
+        let super_evolve = common.super_evolved;
+        let kind = if super_evolve {
+            EvolutionKind::SuperEvolved
+        } else {
+            EvolutionKind::Evolved
+        };
+        let event = common.event(Event::Evolved { kind, method: by });
         self.queue_triggers(db, seat, id, card, &event, super_evolve);
-        self.queue_stat_raised(db, id);
+        self.queue_stat_raised(db, common);
         // 手札で働く能力 → 信仰 → クレストと場のカードの順に積む [rule:evolve.ally-evolved-order] [rule:resolve.same-trigger-order]。
-        self.queue_evolution_stage(db, seat, id, super_evolve, by);
+        self.queue_evolution_stage(db, by, common);
     }
 
     /// 場のユニットへの+攻撃力／+体力。
@@ -61,44 +53,57 @@ impl Game {
     pub(super) fn buff(&mut self, db: &CardDb, id: InstanceId, atk: i32, life: i32) {
         if let Some((seat, i)) = self.find_unit(id) {
             let u = &mut self.player_mut(seat).board[i];
-            u.atk += atk;
+            u.add_atk(atk);
             u.life += life;
             u.max_life += life;
+            // 能力を積んでからステータス変更を記録する。照合と `commit` には同じ `Occurrence` を使う。
+            let occurrence = self
+                .stats_changed_occurrence(db, id)
+                .expect("the buffed unit is on the board");
+            let common = WatchCommon::from_occurrence(&occurrence);
             if atk > 0 || life > 0 {
-                self.queue_stat_raised(db, id);
+                self.queue_stat_raised(db, common);
             }
-            self.record(|| ViewEvent::StatsChanged { unit: id });
+            self.commit(occurrence);
             // 相手のフォロワーの体力に-Xを加えたとき（(card:10314110)）。下げられた側の相手のクレスト・場のカードが働く。
             // 体力だけ（攻撃力の-Xでは働かない）。ダメージによる体力の減少は含まない（別の出来事） [rule:stat-down.life-only]。
             if life < 0 {
-                self.queue_enemy_life_lowered(db, id);
+                self.queue_enemy_life_lowered(db, common);
             }
         }
     }
 
     /// 「それは攻撃力/体力がnになる」（(card:10113110)、(card:10364110)）。
-    /// 値をその値にする。+/-の変化ではないので「+された」「-された」のトリガーは働かない [rule:stat-up.plus]。
+    /// 攻撃力の指定はそれまでの期限つきの変更も消す [rule:stats.set-overrides]。
+    /// 増減ではないので「+された」「-された」の誘発は働かない [rule:stat-up.plus] [rule:stat-down.set-not-minus]。
     /// 体力は今の体力と最大値の両方をnにする [rule:stats.set-life]。
     /// 書き込むのは場のユニットだけ。手札・デッキのカードには書き込まない（スペル・アミュレットはそもそも攻撃力・体力を持たない）。
-    pub(super) fn set_stats(&mut self, id: InstanceId, atk: Option<i32>, life: Option<i32>) {
+    pub(super) fn set_stats(
+        &mut self,
+        db: &CardDb,
+        id: InstanceId,
+        atk: Option<i32>,
+        life: Option<i32>,
+    ) {
         let Some((seat, i)) = self.find_unit(id) else {
             return;
         };
         let u = &mut self.player_mut(seat).board[i];
         if let Some(atk) = atk {
-            u.atk = atk;
+            u.set_atk(atk);
         }
         if let Some(life) = life {
             u.max_life = life;
             u.life = life;
         }
-        self.record(|| ViewEvent::StatsChanged { unit: id });
+        self.commit_stats_changed(db, id);
     }
 
     /// 手札・デッキのカードのコストを変える操作を、1つの `Mutate` として積む。
     /// デッキにあるカード（この能力の前の段がデッキに戻したもの）も探すので、「デッキに戻したカードでもコストが下がる」が働く [rule:resolve.queue-order]。
     /// 内部のコストは負でもよい。表示と支払いでは0に丸めるが、後の加算は負の値から始まる [rule:cost.negative]。
-    /// 後の変化が勝つ。`SetCost` は「ターン終了まで」の変化も終わらせ、`AddCost` はその上に重なる [rule:stats.until-turn-end]。
+    /// `SetCost` は期限つきの変更も消す。後から働く `AddCost` は指定した値に加算する [rule:stats.set-overrides]。
+    /// ターン終了時の処理がすべて終わってから期限が切れる [rule:stats.until-turn-end]。
     ///
     /// `ids` は `target_units` が選んだ個体。
     /// カードは両方のプレイヤーの手札とデッキにある（相手の手札全体のコストを+1する効果(card:90044310) は相手のカードを変える）。

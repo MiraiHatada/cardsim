@@ -17,11 +17,11 @@ fn thief_has_storm_after_a_leader_attack_on_the_previous_own_turn() {
         },
     )
     .unwrap();
-    assert!(game.player(Seat::First).attacked_leader_this_turn);
+    assert!(game.player(Seat::First).tally.attacked_leader_this_turn);
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
-    assert!(game.player(Seat::First).attacked_leader_last_turn);
-    assert!(!game.player(Seat::First).attacked_leader_this_turn);
+    assert!(game.player(Seat::First).tally.attacked_leader_last_turn);
+    assert!(!game.player(Seat::First).tally.attacked_leader_this_turn);
     set_hand_and_pp(&mut game, Seat::First, &[THIEF], 1);
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let u = game.player(Seat::First).board.last().unwrap();
@@ -30,7 +30,7 @@ fn thief_has_storm_after_a_leader_attack_on_the_previous_own_turn() {
     // リーダーを攻撃しないまま自分のターンを1回終えると、次の自分のターンの開始で attacked_leader_last_turn は偽になる。
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
-    assert!(!game.player(Seat::First).attacked_leader_last_turn);
+    assert!(!game.player(Seat::First).tally.attacked_leader_last_turn);
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn raider_gains_attack_after_a_leader_attack_last_turn() {
         let mut game = common::init_game(&db);
         let p1 = common::player_mut(&mut game, Seat::First);
         p1.board = vec![unit(&db, 1, RAIDER)];
-        p1.attacked_leader_last_turn = last;
+        p1.tally.attacked_leader_last_turn = last;
         let life = game.player(Seat::Second).life;
         game.step(
             &db,
@@ -64,7 +64,9 @@ fn ruffian_hits_twice_after_a_leader_attack_last_turn() {
     let db = card_db();
     for (last, total) in [(true, 8), (false, 4)] {
         let mut game = common::init_game(&db);
-        common::player_mut(&mut game, Seat::First).attacked_leader_last_turn = last;
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .attacked_leader_last_turn = last;
         common::player_mut(&mut game, Seat::Second).board =
             vec![unit(&db, 900, QUICKBLADER), unit(&db, 901, QUICKBLADER)];
         for u in &mut common::player_mut(&mut game, Seat::Second).board {
@@ -122,7 +124,10 @@ fn zoe_at_ten_shields_the_leader_until_the_opponents_turn_ends() {
     assert_eq!(g.player(Seat::First).life, 1);
     g.step(&db, Action::EndTurn).unwrap();
     assert!(
-        g.turn > g.player(Seat::First).leader_shielded_until,
+        !g.player(Seat::First)
+            .leader_marks
+            .current(cardsim_core::LeaderMarks::NONE)
+            .contains(cardsim_core::LeaderMarks::DAMAGE_CAP_0),
         "expired"
     );
 }

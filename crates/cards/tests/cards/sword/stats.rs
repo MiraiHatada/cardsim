@@ -15,7 +15,7 @@ fn cat_navy_destroys_only_life_one_enemies() {
     p1.pp = 8;
     p1.max_pp = 8;
     p1.hand = vec![common::make_hand_card(100, CAT_NAVY)];
-    p1.board = vec![common::make_unit(
+    p1.board = vec![common::make_unit_with_tribes(
         10,
         KNIGHT,
         CardKind::Follower,
@@ -23,18 +23,37 @@ fn cat_navy_destroys_only_life_one_enemies() {
         1,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     // 今の体力が1のフォロワーを破壊する。
     // ダメージで最大体力3から1になったものも含む [rule:cond.life-current]。
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 3, 1, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            3,
+            1,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
         {
-            let mut damaged = follower(21, KNIGHT, 4, 1);
+            let mut damaged = follower_with_tribes(21, KNIGHT, 4, 1, cardsim_core::Tribes::OFFICER);
             damaged.max_life = 3;
             damaged
         },
-        common::make_unit(22, KNIGHT, CardKind::Follower, 2, 2, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            22,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            2,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -65,8 +84,26 @@ fn relive_relife_kills_max_atk_enemy_and_enhance_summons_three_abominations() {
     p1.max_pp = 4;
     p1.hand = vec![common::make_hand_card(100, RELIVE_RELIFE)];
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 3, 5, Keywords::NONE, 0),
-        common::make_unit(21, KNIGHT, CardKind::Follower, 8, 9, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            3,
+            5,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            21,
+            KNIGHT,
+            CardKind::Follower,
+            8,
+            9,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -82,8 +119,26 @@ fn relive_relife_kills_max_atk_enemy_and_enhance_summons_three_abominations() {
     p1.max_pp = 6;
     p1.hand = vec![common::make_hand_card(100, RELIVE_RELIFE)];
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 2, 4, Keywords::NONE, 0),
-        common::make_unit(21, KNIGHT, CardKind::Follower, 6, 10, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            4,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            21,
+            KNIGHT,
+            CardKind::Follower,
+            6,
+            10,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();

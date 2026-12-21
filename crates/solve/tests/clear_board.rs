@@ -57,16 +57,16 @@ fn attacks_that_kill_every_enemy_follower_are_the_shortest_plan() {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 1, 1, Keywords::NONE, 4),
-            (FAIRY, 1, 1, Keywords::NONE, 4),
+            (FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
         &[
-            (FAIRY, 1, 1, Keywords::NONE, 0),
-            (FAIRY, 1, 1, Keywords::NONE, 0),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
         ],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
@@ -95,11 +95,22 @@ fn a_board_that_cannot_be_cleared_has_no_plan() {
     let db = db();
     let mut game = base_game(&db, 42);
     game.turn = 5;
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
-        &[(WHITE_FOX, 1, 3, Keywords::NONE, 0)],
+        &[(
+            WHITE_FOX,
+            1,
+            3,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
     // (card:90011110) の攻撃1回では体力3のフォロワーを倒せず、ほかに手が無い。
@@ -126,14 +137,28 @@ fn a_last_words_follower_that_appears_must_also_fall() {
         &mut game,
         Seat::First,
         &[
-            (STEEL_KNIGHT, 2, 2, Keywords::NONE, 4),
-            (FAIRY, 1, 1, Keywords::NONE, 4),
+            (
+                STEEL_KNIGHT,
+                2,
+                2,
+                Keywords::NONE,
+                4,
+                cardsim_core::Tribes::OFFICER,
+            ),
+            (FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(COACHWOMAN, 1, 2, Keywords::NONE, 0)],
+        &[(
+            COACHWOMAN,
+            1,
+            2,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
     let Answer::Found(plan) = solution.answer else {
@@ -155,12 +180,26 @@ fn a_last_words_follower_that_cannot_fall_leaves_the_board_uncleared() {
     set_board(
         &mut game,
         Seat::First,
-        &[(STEEL_KNIGHT, 2, 2, Keywords::NONE, 4)],
+        &[(
+            STEEL_KNIGHT,
+            2,
+            2,
+            Keywords::NONE,
+            4,
+            cardsim_core::Tribes::OFFICER,
+        )],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(COACHWOMAN, 1, 2, Keywords::NONE, 0)],
+        &[(
+            COACHWOMAN,
+            1,
+            2,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
     assert!(
@@ -185,7 +224,7 @@ fn a_banished_follower_leaves_the_board_clear() {
     set_board(
         &mut game,
         Seat::Second,
-        &[(DEACON, 4, 6, Keywords::WARD, 0)],
+        &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
     let Answer::Found(plan) = solution.answer else {
@@ -212,7 +251,7 @@ fn a_returned_follower_leaves_the_board_clear() {
     set_board(
         &mut game,
         Seat::Second,
-        &[(DEACON, 4, 6, Keywords::WARD, 0)],
+        &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
     let Answer::Found(plan) = solution.answer else {
@@ -231,11 +270,22 @@ fn a_win_counts_as_a_clear_board() {
     // 相手の場に2/2が残っていて倒し切れないが、リーダーへの攻撃で勝てる。
     let mut game = base_game(&db, 47);
     game.turn = 5;
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
-        &[(STEEL_KNIGHT, 2, 2, Keywords::NONE, 0)],
+        &[(
+            STEEL_KNIGHT,
+            2,
+            2,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        )],
     );
     set_life(&mut game, Seat::Second, 1);
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
@@ -287,13 +337,13 @@ fn a_transformed_follower_is_still_on_the_board() {
     set_board(
         &mut game,
         Seat::First,
-        &[(TITANIA, 2, 2, Keywords::NONE, 4)],
+        &[(TITANIA, 2, 2, Keywords::NONE, 4, cardsim_core::Tribes::NONE)],
     );
     // (card:10763110) の4/6は2/2の攻撃では倒せない。攻撃より先に進化して変身させる。
     set_board(
         &mut game,
         Seat::Second,
-        &[(DEACON, 4, 6, Keywords::WARD, 0)],
+        &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
     );
     let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
     let Answer::Found(plan) = solution.answer else {
@@ -352,13 +402,17 @@ fn an_end_of_turn_clear_after_the_turn_is_not_counted() {
     let mut game = base_game(&db, 52);
     game.turn = 5;
     set_life(&mut game, Seat::First, 1);
-    set_board(&mut game, Seat::First, &[(OLUON, 7, 7, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(OLUON, 7, 7, Keywords::NONE, 4, cardsim_core::Tribes::NONE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
         &[
-            (FAIRY, 1, 1, Keywords::NONE, 0),
-            (FAIRY, 1, 1, Keywords::NONE, 0),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_crest(&mut game, Seat::Second, ELMOTT_CREST);

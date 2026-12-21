@@ -52,7 +52,9 @@ mod effect_steps {
     use crate::cards::effect_steps::*;
     use cardsim_core::effect::Event;
     use cardsim_core::effect::Target;
-    use cardsim_core::{Ability, Action, CardId, CardKind, Effect, Keywords, Pick, Seat, Watch};
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, Effect, Keywords, Pick, Seat, Trigger, Watch,
+    };
 
     // ----- 攻撃力・体力をnにする ---------------------------------------
 
@@ -104,6 +106,51 @@ mod effect_steps {
         assert_eq!(
             opp.board[1].life, 6,
             "not a raise, so the +9/+9 does not work"
+        );
+    }
+
+    /// 期限つきの強化を上書きして指定した攻撃力はターン終了後も残る [rule:stats.set-overrides]。
+    #[test]
+    fn setting_the_attack_clears_the_until_turn_end_part() {
+        const TEMP_ATK_ENEMY: u32 = 760;
+        let mut db = effect_steps_db();
+        db.insert(CardDef {
+            id: CardId::new(TEMP_ATK_ENEMY),
+            name: "enemy followers gain +1/+0 until turn end".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::BuffUntilEndOfTurn(Target::EnemyFollowers, 1),
+            )],
+            ..Default::default()
+        });
+        let mut g = start(&db, &[TEMP_ATK_ENEMY]);
+        my_unit(&mut g, 50, HIMEKA, 0, 4);
+        enemy_unit(&mut g, 60, 11, 2, 4);
+        let me = player_mut(&mut g, Seat::First);
+        me.turns_taken = 7;
+        me.sep = 2;
+        g.turn = 7;
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("play the temporary attack buff");
+        assert_eq!(
+            g.player(Seat::Second).board[0].atk,
+            3,
+            "2 + 1 until turn end"
+        );
+        g.step(&db, Action::SuperEvolve { unit: 0 })
+            .expect("super evolve Himeka");
+        assert_eq!(
+            g.player(Seat::Second).board[0].atk,
+            4,
+            "Himeka sets the attack to 4"
+        );
+        g.step(&db, Action::EndTurn).expect("end the turn");
+        assert_eq!(
+            g.player(Seat::Second).board[0].atk,
+            4,
+            "the set attack stays 4 after the turn ends"
         );
     }
 }

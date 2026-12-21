@@ -2,11 +2,16 @@
 
 mod common;
 
-use cardsim_core::{CardId, Held, Keywords, ReserveState};
+use cardsim_core::{CardId, Held, Keywords, ReserveState, Seat, Timed};
 use cardsim_kamo::{ErrorKind, RecordKind, Row, ValueRow, parse_record, write_record};
 
 fn error(text: &str) -> cardsim_kamo::ReadError {
     parse_record(text).expect_err("the record is rejected")
+}
+
+/// 永続の分と先攻・後攻のターン終了時に切れる分を指定してコストの [`Timed`] を作る。
+fn timed_cost(permanent: i32, first: i32, second: i32) -> Timed<i32> {
+    Timed::from_parts(permanent, [first, second])
 }
 
 /// 本体の行から、値の行を取り出す。
@@ -135,7 +140,21 @@ fn state_fields() -> Vec<(&'static str, ReserveState)> {
         (
             "{cost:-1}",
             ReserveState {
-                cost_mod: -1,
+                cost: Timed::settled(-1),
+                ..Default::default()
+            },
+        ),
+        (
+            "{cost-until-first:-1}",
+            ReserveState {
+                cost: timed_cost(0, -1, 0),
+                ..Default::default()
+            },
+        ),
+        (
+            "{cost-until-second:+1}",
+            ReserveState {
+                cost: timed_cost(0, 0, 1),
                 ..Default::default()
             },
         ),
@@ -150,21 +169,6 @@ fn state_fields() -> Vec<(&'static str, ReserveState)> {
             "{deck-cost:-2}",
             ReserveState {
                 deck_cost_add: -2,
-                ..Default::default()
-            },
-        ),
-        (
-            "{turn-cost:-1}",
-            ReserveState {
-                temp_cost_mod: -1,
-                ..Default::default()
-            },
-        ),
-        (
-            "{opp-turn-cost:+1,opp-turn-cost-until:12}",
-            ReserveState {
-                opp_turn_cost_mod: 1,
-                opp_turn_cost_until: 12,
                 ..Default::default()
             },
         ),
@@ -234,11 +238,26 @@ fn every_state_field_reads_and_writes() {
     }
 }
 
+/// コストの3つの欄は、和が `i32` を超える値でもそのまま読めて、そのまま書き戻せる。
+#[test]
+fn cost_fields_at_the_bounds_read_back_as_written() {
+    let written = "{cost:-2147483648,cost-until-first:-1,cost-until-second:+1}";
+    let (text, _) = with_state(written);
+    let record = parse_record(&text).expect("each field is in range");
+    let ValueRow::Deck { state, .. } = deck_value(&record) else {
+        unreachable!("a random deck value");
+    };
+    let cost = state.expect("the state is read").cost;
+    assert_eq!(cost.permanent(), i32::MIN);
+    assert_eq!(cost.until(Seat::First), -1);
+    assert_eq!(cost.until(Seat::Second), 1);
+    assert_eq!(write_record(&record), text);
+}
 #[test]
 fn a_state_with_every_field_reads_and_writes() {
     let (text, _) = with_state(
-        "{atk:+1,life:-2,deck-atk:+3,deck-life:-4,cost:-1,deck-halve:2,deck-cost:-2,\
-         turn-cost:-1,opp-turn-cost:+1,opp-turn-cost-until:12,lost:2,evolves-seen:3,boost:1,\
+        "{atk:+1,life:-2,deck-atk:+3,deck-life:-4,cost:-1,cost-until-first:-1,\
+         cost-until-second:+1,deck-halve:2,deck-cost:-2,lost:2,evolves-seen:3,boost:1,\
          fused:10111110/10111120,granted:10272310.1,kw:ward/rush,fused-turn:7}",
     );
     let record = parse_record(&text).expect("the record is readable");
@@ -285,9 +304,9 @@ fn a_one_sided_pair_stops_the_writer() {
     let Row::Value(ValueRow::Dealt { state, .. }) = &mut opening.children[0].row else {
         panic!("the first opening value is dealt");
     };
-    // 相手のターン終了までのコストの変化は、消えるターン番号と組で決まる。
+    // 融合したカードがあれば最後に融合したターンも必要。
     *state = Some(Box::new(ReserveState {
-        opp_turn_cost_mod: 1,
+        fused: vec![CardId::new(10111110)],
         ..Default::default()
     }));
     let _ = write_record(&record);
@@ -508,8 +527,6 @@ fn a_state_that_is_not_canonical_is_rejected() {
         "{kw:rush/ward}",
         // 失った能力の番号の順。
         "{lost:2/1}",
-        // 組で決まる欄の片方だけ（相手のターン終了までのコストの変化）。
-        "{opp-turn-cost:+1}",
         // 組で決まる欄の片方だけ（融合したカードとそのターン）。
         "{fused:10111110}",
     ] {
@@ -522,6 +539,10 @@ fn a_state_with_a_wrong_shape_is_lexical() {
     for written in [
         // 知らないキー。
         "{foo:1}",
+        // 古いコストの語。
+        "{turn-cost:-1}",
+        "{opp-turn-cost:+1}",
+        "{opp-turn-cost-until:12}",
         // `+` の無い正の数。
         "{cost:1}",
         // 回数に符号を付けた。

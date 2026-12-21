@@ -195,8 +195,8 @@ mod counted_values {
         let db = counted_values_db();
         let mut g = start(&db, &[1, 2, 3, 4]);
         my_unit(&mut g, 50, EMIL, 2, 2);
-        my_unit(&mut g, 51, GOLEM, 1, 1);
-        my_unit(&mut g, 52, GOLEM, 1, 1);
+        my_unit_with_tribes(&mut g, 51, GOLEM, 1, 1, GOLEM_TRIBE);
+        my_unit_with_tribes(&mut g, 52, GOLEM, 1, 1, GOLEM_TRIBE);
         let id = g.alloc_id();
         let enemy = make_unit_with_id(id, 11, CardKind::Follower, 5, 5, Keywords::NONE, 0);
         player_mut(&mut g, Seat::Second).board.push(enemy);
@@ -332,7 +332,8 @@ mod counted_values {
             make_unit(61, 11, CardKind::Follower, 1, 3, Keywords::NONE, 0),
             make_unit(62, 11, CardKind::Follower, 1, 3, Keywords::NONE, 0),
         ];
-        opp.board[2].keywords = Keywords::INDESTRUCTIBLE;
+        opp.board[2].keyword_parts = cardsim_core::Timed::settled(Keywords::INDESTRUCTIBLE);
+        opp.board[2].refresh_keywords();
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         let opp = g.player(Seat::Second);
         assert_eq!(
@@ -410,13 +411,13 @@ mod counted_values {
     fn x_and_y_sum_the_printed_stats_of_the_shikigami_destroyed_this_turn() {
         let db = counted_values_db();
         let mut g = start(&db, &[DESTROY_SHIKIGAMI, 1, 2, 3]);
-        my_unit(&mut g, 50, SHIKIGAMI_A, 4, 5);
-        my_unit(&mut g, 51, SHIKIGAMI_B, 3, 3);
+        my_unit_with_tribes(&mut g, 50, SHIKIGAMI_A, 4, 5, SHIKIGAMI);
+        my_unit_with_tribes(&mut g, 51, SHIKIGAMI_B, 3, 3, SHIKIGAMI);
         my_unit(&mut g, 52, 1, 1, 1); // 式神でないフォロワーは数えない
         g.step(&db, Action::Play { hand: 0 }).expect("play them");
         let me = player_mut(&mut g, Seat::First);
         assert_eq!(
-            me.destroyed_followers_this_turn,
+            me.tally.destroyed_followers_this_turn,
             vec![CardId::new(SHIKIGAMI_A), CardId::new(SHIKIGAMI_B)]
         );
         me.hand = vec![make_hand_card(200, NOBLE)];
@@ -432,11 +433,12 @@ mod counted_values {
     fn the_record_of_this_turns_destroyed_followers_goes_away_with_the_turn() {
         let db = counted_values_db();
         let mut g = start(&db, &[DESTROY_SHIKIGAMI, 1, 2, 3]);
-        my_unit(&mut g, 50, SHIKIGAMI_A, 4, 5);
+        my_unit_with_tribes(&mut g, 50, SHIKIGAMI_A, 4, 5, SHIKIGAMI);
         g.step(&db, Action::Play { hand: 0 }).expect("destroy it");
         end_turns(&mut g, &db, 2);
         assert!(
             g.player(Seat::First)
+                .tally
                 .destroyed_followers_this_turn
                 .is_empty(),
             "gone when the turn changes"

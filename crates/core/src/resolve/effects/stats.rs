@@ -1,9 +1,11 @@
 //! ステータス・キーワード・進化・リーダーを変える効果。
 
-use super::super::{CardDb, Ctx, Effect, Game, Keywords, ReserveMutation, ViewEvent};
+use super::super::{CardDb, Ctx, Effect, Game, ReserveMutation};
 use crate::card::CardKind;
 use crate::effect::{Gift, GrantReceiver, GrantShape, Until};
+use crate::occurrence::Occurrence;
 use crate::state::Gained;
+use crate::state::LeaderMarks;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -45,7 +47,7 @@ impl Game {
                     life.as_ref().map(|v| self.eval_value(db, v, ctx)),
                 );
                 for id in self.target_units(db, target, ctx) {
-                    self.set_stats(id, atk, life);
+                    self.set_stats(db, id, atk, life);
                 }
                 // 体力を0以下にしたら、状態の変化としてその場で死亡させる（体力0の破壊と同じ段階） [rule:resolve.die-at-once]。
                 if life.is_some_and(|life| life <= 0) {
@@ -58,8 +60,7 @@ impl Game {
                     rewrites, until, ..
                 },
             ) => {
-                let expires_at = until.expires_at(self.turn, self.active() == Some(ctx.controller));
-                let turn_end = expires_at.unwrap_or(self.turn);
+                let expiry = until.expiry_seat(self.active(), ctx.controller);
                 let receiver = to.grant_receiver();
                 let shape = effect.grant_shape(receiver);
                 debug_assert!(shape.is_some(), "unsupported grant: {effect:?}");
@@ -83,15 +84,24 @@ impl Game {
                     GrantReceiver::Leader => {
                         let leaders = self.target_leaders(to, ctx);
                         match shape {
-                            GrantShape::LeaderBarrier => {
-                                for seat in leaders {
-                                    self.player_mut(seat).leader_barrier = true;
-                                }
-                            }
-                            GrantShape::LeaderShield => {
+                            GrantShape::LeaderBarrier | GrantShape::LeaderShield => {
+                                let marks = if shape == GrantShape::LeaderBarrier {
+                                    LeaderMarks::BARRIER
+                                } else {
+                                    LeaderMarks::DAMAGE_CAP_0
+                                };
                                 for seat in leaders {
                                     let p = self.player_mut(seat);
-                                    p.leader_shielded_until = p.leader_shielded_until.max(turn_end);
+                                    match expiry {
+                                        Some(expiry_seat) => {
+                                            p.leader_marks.grant(
+                                                expiry_seat,
+                                                marks,
+                                                LeaderMarks::NONE,
+                                            );
+                                        }
+                                        None => p.leader_marks.add(marks),
+                                    }
                                 }
                             }
                             GrantShape::LeaderDamageTakenPlus(n) => {
@@ -134,30 +144,21 @@ impl Game {
                                 }
                                 {
                                     let Some(u) = self.unit_mut(id) else { continue };
-                                    match *until {
-                                        Until::Permanent => {
-                                            u.keywords = u.keywords | marks;
-                                            // 期限なしで付与した印は期限つきの管理から外す [rule:grant.until-end-keeps-own] [rule:grant.until-opponent-turn-end-own]。
-                                            u.temp_keywords = u.temp_keywords.without(marks);
-                                            u.opp_turn_keywords =
-                                                u.opp_turn_keywords.without(marks);
+                                    match (*until, expiry) {
+                                        (Until::Permanent, _) => u.add_keywords(marks),
+                                        (_, Some(seat)) => {
+                                            u.grant_keywords_until(seat, marks);
                                         }
-                                        Until::EndOfTurn => {
-                                            // 付与時に持っていなかった印だけが期限切れで消える [rule:grant.until-end-keeps-own]。
-                                            let added = marks.without(u.keywords);
-                                            u.keywords = u.keywords | added;
-                                            u.temp_keywords = u.temp_keywords | added;
-                                        }
-                                        Until::OpponentTurnEnd => {
-                                            // 付与時に持っていなかった印だけが期限切れで消える [rule:grant.until-opponent-turn-end-own]。
-                                            let added = marks.without(u.keywords);
-                                            u.keywords = u.keywords | added;
-                                            u.opp_turn_keywords = u.opp_turn_keywords | added;
-                                            u.opp_turn_until = u.opp_turn_until.max(turn_end);
+                                        (_, None) => {
+                                            debug_assert!(
+                                                false,
+                                                "a timed keyword grant has no expiry seat"
+                                            );
+                                            continue;
                                         }
                                     }
                                 }
-                                self.record(|| ViewEvent::KeywordsChanged { unit: id });
+                                self.commit(Occurrence::KeywordsChanged { unit: id });
                             }
                         }
                         // 手札・デッキのカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
@@ -181,7 +182,7 @@ impl Game {
                 p.max_life = *n;
                 p.life = p.life.min(*n);
                 let life = p.life;
-                self.record(|| ViewEvent::LeaderLifeSet {
+                self.commit(Occurrence::LeaderLifeSet {
                     seat: ctx.controller,
                     life,
                 });
@@ -193,7 +194,7 @@ impl Game {
                 p.max_life = *n;
                 p.life = p.life.min(*n);
                 let life = p.life;
-                self.record(|| ViewEvent::LeaderLifeSet {
+                self.commit(Occurrence::LeaderLifeSet {
                     seat: ctx.controller.other(),
                     life,
                 });
@@ -234,34 +235,42 @@ impl Game {
                 for id in self.target_units(db, t, ctx) {
                     if let Some(u) = self.unit_mut(id) {
                         // ステータスの変化は残る [rule:silence.keeps-buffs]。
-                        u.keywords = Keywords::NONE;
-                        u.temp_keywords = Keywords::NONE;
-                        u.opp_turn_keywords = Keywords::NONE;
+                        let held = u.keywords;
+                        u.strip_keywords(held);
                         u.lose_all_abilities();
-                        self.record(|| ViewEvent::KeywordsChanged { unit: id });
+                        self.commit(Occurrence::KeywordsChanged { unit: id });
                     }
                 }
             }
             Effect::Lose(t, kw) => {
                 for id in self.target_units(db, t, ctx) {
                     if let Some(u) = self.unit_mut(id) {
-                        u.keywords = u.keywords.without(*kw);
-                        self.record(|| ViewEvent::KeywordsChanged { unit: id });
+                        u.strip_keywords(*kw);
+                        self.commit(Occurrence::KeywordsChanged { unit: id });
                     }
                 }
             }
             Effect::BuffUntilEndOfTurn(t, atk) => {
+                let Some(seat) = Until::EndOfTurn.expiry_seat(self.active(), ctx.controller) else {
+                    debug_assert!(false, "an until-turn-end buff has no expiry seat");
+                    return;
+                };
                 for id in self.target_units(db, t, ctx) {
                     let on_board = if let Some(u) = self.unit_mut(id) {
-                        u.atk += atk;
-                        u.temp_atk += atk;
-                        self.record(|| ViewEvent::StatsChanged { unit: id });
+                        u.grant_atk_until(seat, *atk);
                         true
                     } else {
                         false
                     };
-                    if on_board && *atk > 0 {
-                        self.queue_stat_raised(db, id);
+                    let common = if on_board {
+                        self.commit_stats_changed(db, id)
+                    } else {
+                        None
+                    };
+                    if *atk > 0
+                        && let Some(common) = common
+                    {
+                        self.queue_stat_raised(db, common);
                     }
                     // 攻撃力だけの-Xなので「体力が場で-されたとき」（(card:10314110)）は働かない。
                 }
@@ -278,7 +287,7 @@ impl Game {
                 p.max_life = (p.max_life - i32::from(*n)).max(0);
                 p.life = p.life.min(p.max_life);
                 let life = p.life;
-                self.record(|| ViewEvent::LeaderLifeSet {
+                self.commit(Occurrence::LeaderLifeSet {
                     seat: ctx.controller.other(),
                     life,
                 });
@@ -289,7 +298,7 @@ impl Game {
                 p.max_life = (p.max_life + 1) / 2;
                 p.life = p.life.min(p.max_life);
                 let life = p.life;
-                self.record(|| ViewEvent::LeaderLifeSet {
+                self.commit(Occurrence::LeaderLifeSet {
                     seat: ctx.controller.other(),
                     life,
                 });

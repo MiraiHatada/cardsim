@@ -39,8 +39,7 @@ fn environment_four() -> (CardDb, CardIdTable, Vec<(PathBuf, Vec<CardId>)>) {
 /// `viewer` の相手の手札が、観測者に見えない状態を持つか。
 fn opponent_hand_has_hidden_state(game: &Game, viewer: Seat) -> bool {
     game.player(viewer.other()).hand.iter().any(|h| {
-        h.state.cost_mod != 0
-            || h.state.temp_cost_mod != 0
+        h.state.cost != cardsim_core::Timed::new()
             || h.state.spellboosts > 0
             || h.state.evolutions_seen > 0
     })

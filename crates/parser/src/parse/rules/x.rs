@@ -254,7 +254,7 @@ fn take_enemy_minus_ally_followers(cur: &mut Cur<'_>) -> bool {
 }
 
 /// `rule_define_x` の「自分の場の元のコストn以上のフォロワーの枚数である」：n。
-/// 「元のコスト」はコスト変更を参照しない（`Cond::SubjectOriginalCostIs` と同じ）。
+/// 「元のコスト」はコスト変更を参照しない。
 fn take_x_original_cost_followers(cur: &mut Cur<'_>) -> Option<u8> {
     let mut probe = *cur;
     let n = take_num_before(&mut probe, "自分の場の元のコスト", "以上の")?;

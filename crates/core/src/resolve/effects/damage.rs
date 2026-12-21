@@ -3,11 +3,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::{
-    CardDb, Ctx, Effect, Game, InstanceId, RandomValue, ReserveZone, Seat, Target, ViewEvent,
-};
-use crate::effect::RandomDamagePool;
-use crate::trace::{LeaveTo, SeatSet};
+use super::super::{CardDb, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Target};
+use crate::effect::{Event, RandomDamagePool, WatchEvent};
+use crate::occurrence::Occurrence;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -134,7 +132,7 @@ impl Game {
                         u.life = (u.life + amount.max(0)).min(u.max_life);
                         healed += u.life - before;
                         if u.life != before {
-                            self.record(|| ViewEvent::StatsChanged { unit: id });
+                            self.commit_stats_changed(db, id);
                         }
                     }
                 }
@@ -152,7 +150,7 @@ impl Game {
                         u.life = u.max_life.max(u.life);
                         healed += u.life - before;
                         if u.life != before {
-                            self.record(|| ViewEvent::StatsChanged { unit: id });
+                            self.commit_stats_changed(db, id);
                         }
                     }
                 }
@@ -171,11 +169,19 @@ impl Game {
                         .position(|c| c.id == source)
                 {
                     let crest = self.player_mut(ctx.controller).leader_area.crests.remove(i);
-                    self.record(|| ViewEvent::CrestLost {
+                    let def = db.get(crest.card);
+                    let occurrence = Occurrence::CrestLost {
                         seat: ctx.controller,
+                        id: crest.id,
                         card: crest.card,
-                    });
-                    self.queue_destroyed_trigger(db, ctx.controller, crest.id, crest.card);
+                        kind: def.kind,
+                        class: def.class,
+                        tribes: def.tribes,
+                        keywords: def.marks(),
+                    };
+                    let event = WatchEvent::from_occurrence(Event::Destroyed, &occurrence);
+                    self.commit(occurrence);
+                    self.queue_destroyed_trigger(db, event);
                     return;
                 }
                 // この効果で破壊した枚数（(card:10163110)）は、この段で場から取り除かれた枚数。
@@ -202,9 +208,15 @@ impl Game {
                 for seat in [Seat::First, Seat::Second] {
                     while !self.player(seat).leader_area.crests.is_empty() {
                         let crest = self.player_mut(seat).leader_area.crests.remove(0);
-                        self.record(|| ViewEvent::CrestLost {
+                        let def = db.get(crest.card);
+                        self.commit(Occurrence::CrestLost {
                             seat,
+                            id: crest.id,
                             card: crest.card,
+                            kind: def.kind,
+                            class: def.class,
+                            tribes: def.tribes,
+                            keywords: def.marks(),
                         });
                     }
                 }
@@ -249,15 +261,11 @@ impl Game {
                 let gone = self.player_mut(seat).hand.remove(i);
                 self.player_mut(seat).banished.push(gone.card);
                 // 消えたカードは持ち主だけが知る。相手には消滅したことだけが見える [rule:leave.banish-hand-hidden]。
-                self.trace_leave(
+                self.commit(Occurrence::BanishedFromHand {
                     seat,
-                    LeaveTo::Banished,
-                    ReserveZone::Hand,
-                    &[(gone.id, gone.card)],
-                    SeatSet::of(seat),
-                    SeatSet::of(seat),
-                );
-                self.record(|| ViewEvent::BanishedFromHand { seat, count: 1 });
+                    id: gone.id,
+                    card: gone.card,
+                });
             }
             Effect::DestroyRandomEnemyFollowers(v) => {
                 // 相手の場からフォロワーをランダムにX枚選んで破壊する（(card:10811110)）。

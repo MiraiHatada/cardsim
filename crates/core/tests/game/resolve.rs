@@ -280,7 +280,7 @@ mod hand_groups {
                     .by(Actor::Ally)
                     .at(Zone::HAND)
                     .kind(CardKind::Follower),
-                    Effect::TransformInHand(CardId::new(921)),
+                    Effect::TransformThis(CardId::new(921)),
                 ),
                 Ability::new(
                     Watch::on(Event::Evolved {
@@ -377,7 +377,7 @@ mod hand_groups {
         );
     }
 
-    /// 【スペルブースト時】は、積んだ後に手札を離れて場に出たカードでは働かない [rule:spellboost.gone]。
+    /// 【スペルブースト時】は、積んだ後に手札を離れて場に出たカードでは働かない [rule:in-hand.held-at-resolve]。
     #[test]
     fn a_spellboosted_ability_does_not_work_after_the_card_leaves_the_hand() {
         let mut db = db();

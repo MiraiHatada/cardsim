@@ -194,7 +194,12 @@ fn primal_absorption_banishes_and_takes_the_same_name() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     assert!(game.player(Seat::Second).board.is_empty());
-    assert!(game.player(Seat::Second).destroyed_followers.is_empty());
+    assert!(
+        game.player(Seat::Second)
+            .tally
+            .destroyed_followers
+            .is_empty()
+    );
     assert_eq!(game.player(Seat::First).hand[0].card, card);
 }
 

@@ -1,3 +1,4 @@
+use cardsim_core::Timed;
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class, Effect, Evolution,
     Game, Held, InstanceId, Keywords, Outcome, Phase, ReserveCard, Seat, Target, Trigger, Unit,
@@ -176,12 +177,12 @@ fn test_mcts_chooses_lethal_attack() {
         life: 4,
         max_life: 4,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(4),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 1,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -195,9 +196,7 @@ fn test_mcts_chooses_lethal_attack() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     });
     game.players[Seat::Second.index()].board.push(Unit {
         id: test_id(200),
@@ -207,12 +206,12 @@ fn test_mcts_chooses_lethal_attack() {
         life: 2,
         max_life: 2,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(2),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 1,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -226,9 +225,7 @@ fn test_mcts_chooses_lethal_attack() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     });
 
     let lethal = Action::Attack {

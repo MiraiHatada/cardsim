@@ -434,7 +434,6 @@ fn cond_with_at_most(cond: &Cond, n: u8) -> Option<Cond> {
 fn cond_with_exact(cond: &Cond, n: u8) -> Option<Cond> {
     Some(match cond {
         Cond::ThisCostIs(_) => Cond::ThisCostIs(n),
-        Cond::SubjectOriginalCostIs(_) => Cond::SubjectOriginalCostIs(n),
         _ => return None,
     })
 }

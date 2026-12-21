@@ -511,7 +511,16 @@ fn play_sigil_spell(db: &CardDb, game: &mut Game) -> Vec<Moment> {
 fn adding_sigils_to_an_amulet_is_a_sigil_moment() {
     let db = sigil_db();
     let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 9);
-    let mut amulet = make_unit(700, 40, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let mut amulet = make_unit_with_tribes(
+        700,
+        40,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+        Tribes::EARTH_SIGIL,
+    );
     amulet.sigils = 1;
     let id = amulet.id;
     player_mut(&mut game, Seat::First).board.push(amulet);

@@ -77,7 +77,9 @@ impl Game {
                 .living_followers(ctx.controller)
                 .filter(|u| Some(u.id) != ctx.source)
                 .count() as i32,
-            Value::ArtifactKinds => self.player(ctx.controller).artifacts_entered.len() as i32,
+            Value::ArtifactKinds => {
+                self.player(ctx.controller).tally.artifacts_entered.len() as i32
+            }
             Value::FusedCost => ctx.fused_cost,
             Value::FusedKinds => ctx.fused_kinds as i32,
             Value::AllyWardFollowerCount => self
@@ -102,7 +104,7 @@ impl Game {
                 .sum(),
             // このバトル中に場に出た、このカード以外のカードXの枚数 [rule:count.same-name-entered]。
             Value::EnteredThisBattleNamed(card) => {
-                self.entered_this_battle(db, ctx.controller, *card, ctx.source)
+                self.entered_this_battle(ctx.controller, *card, ctx.source)
             }
             Value::FaithSplit(i) => ctx.faith_split.get(usize::from(*i)).copied().unwrap_or(0),
             // 自分の場のフォロワーの数を、相手の場のフォロワーの数から引いた値（(card:10811110)）。
@@ -149,7 +151,7 @@ impl Game {
                 .count() as i32,
             Value::AllyFollowerCountOfTribe(tribe) => self
                 .living_followers(ctx.controller)
-                .filter(|u| u.tribes(db).matches(*tribe))
+                .filter(|u| u.tribes.matches(*tribe))
                 .count() as i32,
             // 自分の場にある他のカードの数：フォロワーとアミュレット（能力を持つカード自身は除く）。
             Value::OtherAllyCardCount => self
@@ -277,10 +279,6 @@ impl Game {
                         u.life < u.max_life
                     })
             }
-            Cond::SubjectOriginalCostIs(n) => ctx
-                .subject
-                .and_then(|id| self.find_unit(id))
-                .is_some_and(|(s, i)| db.get(self.player(s).board[i].card).cost == *n),
             Cond::HandTopOriginalCostsExceed(n) => {
                 let top = |seat: Seat| -> u32 {
                     let mut costs: Vec<u8> = self
@@ -298,8 +296,10 @@ impl Game {
                 };
                 top(ctx.controller) > top(ctx.controller.other())
             }
-            Cond::AttackedLeaderLastTurn => me.attacked_leader_last_turn,
-            Cond::RallyAtLeast(n) => ctx.rally.unwrap_or(me.followers_entered) >= u16::from(*n),
+            Cond::AttackedLeaderLastTurn => me.tally.attacked_leader_last_turn,
+            Cond::RallyAtLeast(n) => {
+                ctx.rally.unwrap_or(me.tally.followers_entered) >= u16::from(*n)
+            }
             Cond::OwnTurn => self.active() == Some(ctx.controller),
             Cond::GaugeAtLeast(n) => ctx.gauge.is_some_and(|g| g >= u32::from(*n)),
             Cond::ComboAtLeast(n) => me.combo >= *n,
@@ -308,15 +308,11 @@ impl Game {
                 .any(|u| db.get(u.card).cost >= *n),
             Cond::FusedCostAtLeast(n) => ctx.fused_cost >= i32::from(*n),
             Cond::FusedKindsAtLeast(n) => ctx.fused_kinds >= usize::from(*n),
-            Cond::ArtifactKindsAtLeast(n) => me.artifacts_entered.len() >= usize::from(*n),
+            Cond::ArtifactKindsAtLeast(n) => me.tally.artifacts_entered.len() >= usize::from(*n),
             Cond::DeckHighlander | Cond::DeckHighlanderAtPlay => {
-                let mut names: Vec<&str> = me
-                    .deck
-                    .iter()
-                    .map(|h| db.get(h.card).name.as_str())
-                    .collect();
-                names.sort_unstable();
-                names.windows(2).all(|w| w[0] != w[1])
+                let mut cards: Vec<CardId> = me.deck.iter().map(|h| h.card).collect();
+                cards.sort_unstable();
+                cards.windows(2).all(|w| w[0] != w[1])
             }
             Cond::OwnAmuletsAtLeast(n) => {
                 me.board
@@ -344,29 +340,6 @@ impl Game {
                 .chosen_ally_kinds
                 .get(*slot)
                 .is_some_and(|kinds| kinds.contains(kind)),
-            Cond::SubjectCostIn(mask) => ctx.subject.is_some_and(|id| {
-                me.hand.iter().any(|h| {
-                    h.id == id && {
-                        let cost = h.cost(db.get(h.card));
-                        cost < 16 && mask & (1 << cost) != 0
-                    }
-                })
-            }),
-            Cond::SubjectSuperEvolved => ctx
-                .subject
-                .and_then(|id| self.find_unit(id))
-                .is_some_and(|(s, i)| self.player(s).board[i].evolution == Evolution::SuperEvolved),
-            Cond::SubjectNamed(card) => {
-                ctx.subject
-                    .and_then(|id| self.find_unit(id))
-                    .is_some_and(|(s, i)| {
-                        db.get(self.player(s).board[i].card).name == db.get(*card).name
-                    })
-            }
-            Cond::SubjectClass(class) => ctx
-                .subject
-                .and_then(|id| self.find_unit(id))
-                .is_some_and(|(s, i)| db.get(self.player(s).board[i].card).class == *class),
             Cond::HandSameCostAtLeast(n) => {
                 let mut counts = [0usize; 256];
                 for h in &me.hand {
@@ -382,23 +355,22 @@ impl Game {
             Cond::SpellboostsAtLeast(n) => ctx.this_spellboosts >= *n,
             // このバトル中に場に出た、このカード以外のカードXの枚数がn以上なら（(card:10931110)） [rule:count.same-name-entered]。
             Cond::EnteredThisBattleNamedAtLeast(card, n) => {
-                self.entered_this_battle(db, ctx.controller, *card, ctx.source) >= i32::from(*n)
+                self.entered_this_battle(ctx.controller, *card, ctx.source) >= i32::from(*n)
             }
             // 「自分の場にカードXがあるなら」。フォロワーとアミュレットのどちらでもよい。
-            Cond::BattleEvolvesAtLeast(n) => me.battle_evolves >= *n,
-            Cond::PlayedOriginalCostsInclude(costs) => me.played_original_costs & costs == *costs,
+            Cond::BattleEvolvesAtLeast(n) => me.tally.battle_evolves >= *n,
+            Cond::PlayedOriginalCostsInclude(costs) => {
+                me.tally.played_original_costs & costs == *costs
+            }
             Cond::OtherCardOfOriginalCostOnBoard(cost) => [Seat::First, Seat::Second]
                 .into_iter()
                 .flat_map(|s| self.player(s).board.iter())
                 .any(|u| !u.is_dead() && Some(u.id) != ctx.source && db.get(u.card).cost == *cost),
-            Cond::OwnNamedOnBoard(card) => me
-                .board
-                .iter()
-                .any(|u| !u.is_dead() && db.get(u.card).name == db.get(*card).name),
+            Cond::OwnNamedOnBoard(card) => me.board.iter().any(|u| !u.is_dead() && u.card == *card),
             Cond::BothMaxPpAtLeast(n) => {
                 me.max_pp >= *n && self.player(ctx.controller.other()).max_pp >= *n
             }
-            Cond::NoAllyFollowerAttackedThisTurn => !me.follower_attacked_this_turn,
+            Cond::NoAllyFollowerAttackedThisTurn => !me.tally.follower_attacked_this_turn,
             Cond::ThisLifeAtMost(n) => ctx
                 .source
                 .and_then(|id| self.find_unit(id))
@@ -418,13 +390,10 @@ impl Game {
                     let u = &self.player(s).board[i];
                     u.atk > u.life
                 }),
-            Cond::ActedAmuletThisTurn(tribe) => {
-                me.engaged_amulet_this_turn && me.engaged_amulets_this_turn.matches(*tribe)
-            }
-            Cond::SubjectHasKeyword(kw) => ctx
-                .subject
-                .and_then(|id| self.find_unit(id))
-                .is_some_and(|(s, i)| self.player(s).board[i].keywords.contains(*kw)),
+            Cond::ActedAmuletThisTurn(tribe) => me
+                .tally
+                .engaged_amulets_this_turn
+                .is_some_and(|sum| sum.matches(*tribe)),
             Cond::HandCountAtLeast(n) => me.hand.len() >= usize::from(*n),
             // 「これが超進化後なら」（(card:10153110)）：ふつうの進化では成り立たない。
             // 【ラストワード】では、`Cond::ThisEvolved` と同じく死んだときの姿を読む。
@@ -451,6 +420,7 @@ impl Game {
         stat: impl Fn(&crate::card::CardDef) -> i32,
     ) -> i32 {
         self.player(seat)
+            .tally
             .destroyed_followers_this_turn
             .iter()
             .filter_map(|&c| {
@@ -460,28 +430,27 @@ impl Game {
             .sum()
     }
 
-    /// `card` と同じ名前で、このバトル中に自分の場に出たカードXの枚数（(card:10931110)） [rule:count.same-name-entered]。
-    /// `entered_by_card` はカード定義ごとの数なので、同じ名前の定義の項目をすべて合算する。
+    /// このバトル中に自分の場に出た、`card` と同名のフォロワーの枚数 [rule:count.same-name-entered]。
+    /// `entered_by_card` から `card` の項目を読む [fact:card-id.same-name]。
     /// `source` が同名でまだ場にいるなら1を引く（このカード自身は数えない）。
     /// 場の上限で出られなかったものと変身は `arrive` を通らないので数に入っていない。
     pub(super) fn entered_this_battle(
         &self,
-        db: &CardDb,
         seat: Seat,
         card: CardId,
         source: Option<InstanceId>,
     ) -> i32 {
-        let name = &db.get(card).name;
         let entered: i32 = self
             .player(seat)
+            .tally
             .entered_by_card
             .iter()
-            .filter(|(c, _)| db.get(*c).name == *name)
+            .filter(|(c, _)| *c == card)
             .map(|&(_, n)| i32::from(n))
             .sum();
         let itself = source
             .and_then(|id| self.find_unit(id))
-            .is_some_and(|(s, i)| db.get(self.player(s).board[i].card).name == *name);
+            .is_some_and(|(s, i)| self.player(s).board[i].card == card);
         entered - i32::from(itself)
     }
 
@@ -502,17 +471,17 @@ mod tests {
     use crate::state::Held;
     use alloc::string::ToString;
     use alloc::vec;
-    const SAME_NAME_A: u32 = 1;
-    const SAME_NAME_B: u32 = 2;
-    const OTHER_NAME: u32 = 3;
+    const CARD_A: u32 = 1;
+    const CARD_B: u32 = 2;
+    const OTHER_CARD: u32 = 3;
 
-    /// 同じ名前のフォロワー2種と、別の名前のフォロワー1種。
+    /// カードIDの違うフォロワー3種。
     fn db() -> CardDb {
         let mut db = CardDb::new();
         for (id, name) in [
-            (SAME_NAME_A, "same name"),
-            (SAME_NAME_B, "same name"),
-            (OTHER_NAME, "other name"),
+            (CARD_A, "card a"),
+            (CARD_B, "card b"),
+            (OTHER_CARD, "other card"),
         ] {
             db.insert(CardDef {
                 id: CardId::new(id),
@@ -528,7 +497,7 @@ mod tests {
     }
 
     fn game(db: &CardDb) -> Game {
-        let deck = vec![CardId::new(SAME_NAME_A); 10];
+        let deck = vec![CardId::new(CARD_A); 10];
         Game::new(db, [deck.clone(), deck], 1).expect("a valid deck")
     }
 
@@ -541,14 +510,12 @@ mod tests {
             life: 1,
             max_life: 1,
             keywords: Keywords::NONE,
+            atk_parts: crate::Timed::settled(1),
+            keyword_parts: crate::Timed::settled(Keywords::NONE),
             evolution: Evolution::None,
             entered_turn: 0,
             attacks: 0,
             destroyed: false,
-            temp_atk: 0,
-            temp_keywords: Keywords::NONE,
-            opp_turn_keywords: Keywords::NONE,
-            opp_turn_until: 0,
             countdown: None,
             sigils: 0,
             fused_kinds: 0,
@@ -562,42 +529,38 @@ mod tests {
             fused_public: false,
             copy_source: InstanceId::NONE,
             board_loss: crate::BoardLoss::None,
-            extra_tribes: Tribes::NONE,
+            tribes: Tribes::NONE,
         }
     }
 
     #[test]
-    fn entered_this_battle_counts_every_entry_with_the_same_name() {
+    fn entered_this_battle_counts_only_entries_of_the_same_card_id() {
         let db = db();
         let mut game = game(&db);
-        game.players[Seat::First.index()].entered_by_card =
-            vec![(CardId::new(SAME_NAME_A), 2), (CardId::new(SAME_NAME_B), 3)];
+        game.players[Seat::First.index()].tally.entered_by_card = vec![
+            (CardId::new(CARD_A), 2),
+            (CardId::new(CARD_B), 3),
+            (CardId::new(OTHER_CARD), 7),
+        ];
         assert_eq!(
-            game.entered_this_battle(&db, Seat::First, CardId::new(SAME_NAME_A), None),
-            5
-        );
-
-        game.players[Seat::First.index()].entered_by_card =
-            vec![(CardId::new(SAME_NAME_A), 2), (CardId::new(OTHER_NAME), 7)];
-        assert_eq!(
-            game.entered_this_battle(&db, Seat::First, CardId::new(SAME_NAME_A), None),
+            game.entered_this_battle(Seat::First, CardId::new(CARD_A), None),
             2
         );
     }
 
     #[test]
-    fn entered_this_battle_does_not_count_the_source_of_the_same_name() {
+    fn entered_this_battle_does_not_count_the_source_of_the_same_card_id() {
         let db = db();
         let mut game = game(&db);
-        game.players[Seat::First.index()].entered_by_card =
-            vec![(CardId::new(SAME_NAME_A), 2), (CardId::new(SAME_NAME_B), 3)];
+        game.players[Seat::First.index()].tally.entered_by_card =
+            vec![(CardId::new(CARD_A), 2), (CardId::new(CARD_B), 3)];
         let source = InstanceId(1 << 31);
         game.players[Seat::First.index()]
             .board
-            .push(board_unit(source, CardId::new(SAME_NAME_A)));
+            .push(board_unit(source, CardId::new(CARD_A)));
         assert_eq!(
-            game.entered_this_battle(&db, Seat::First, CardId::new(SAME_NAME_A), Some(source)),
-            4
+            game.entered_this_battle(Seat::First, CardId::new(CARD_A), Some(source)),
+            1
         );
     }
 }

@@ -117,7 +117,7 @@ fn marlon_destroys_the_difference() {
         "only one is destroyed"
     );
     assert_eq!(
-        g.player(Seat::Second).destroyed_followers,
+        g.player(Seat::Second).tally.destroyed_followers,
         vec![CardId::new(QUICKBLADER)]
     );
     assert_eq!(g.player(Seat::Second).cemetery, 1);
@@ -130,7 +130,15 @@ fn marlon_destroys_four_when_five_fairies_face_an_empty_board() {
     let db = card_db();
     let mut g = setup_with(&db, &[MARLON], QUICKBLADER, 42);
     for i in 0..5 {
-        add_follower(&mut g, Seat::Second, 700 + i, FAIRY, 1, 1);
+        add_follower_with_tribes(
+            &mut g,
+            Seat::Second,
+            700 + i,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
     }
     assert!(g.player(Seat::First).board.is_empty());
     play(&mut g, &db, MARLON);

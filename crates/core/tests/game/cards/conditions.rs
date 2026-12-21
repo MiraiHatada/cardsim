@@ -153,11 +153,9 @@ pub(crate) fn conditions_db() -> CardDb {
         vec![Ability::new(
             Watch::on(Event::Entered)
                 .by(Actor::OtherAlly)
-                .kind(CardKind::Follower),
-            Effect::If(
-                Cond::SubjectHasKeyword(Keywords::WARD),
-                Box::new(Effect::Buff(Target::Entering, 1, 2)),
-            ),
+                .kind(CardKind::Follower)
+                .keyword(Keywords::WARD),
+            Effect::Buff(Target::Entering, 1, 2),
         )],
     ));
     db.insert(spell(NOTHING, 1, Vec::new()));

@@ -2,9 +2,10 @@
 
 use super::super::{
     CardDb, CardFilter, Ctx, Effect, Game, HandOrigin, MAX_PP, ReserveMutation, ReserveZone, Seat,
-    SigilKind, ViewEvent, step_count,
+    SigilKind, step_count,
 };
 use crate::effect::Until;
+use crate::occurrence::Occurrence;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -37,7 +38,7 @@ impl Game {
                 if f.value >= u32::from(*cost) {
                     f.value -= u32::from(*cost);
                     let (seat, faith, value) = (ctx.controller, f.source, f.value);
-                    self.record(|| ViewEvent::FaithChanged { seat, faith, value });
+                    self.commit(Occurrence::FaithChanged { seat, faith, value });
                     self.exec(db, then, ctx);
                 }
             }
@@ -50,25 +51,26 @@ impl Game {
                 self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCost(*n));
             }
             Effect::ModifyCostUntilEndOfTurn(t, n) => {
+                let seat = Until::EndOfTurn
+                    .expiry_seat(self.active(), ctx.controller)
+                    .expect("an until-turn-end change has an expiry seat");
                 let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntilEndOfTurn(*n));
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntil { n: *n, seat });
             }
             Effect::ModifyCostUntilOpponentTurnEnd(t, n) => {
                 // 「相手のターン終了まで」 [rule:grant.until-opponent-turn-end]。
-                let until = Until::OpponentTurnEnd
-                    .expires_at(self.turn, self.active() == Some(ctx.controller))
-                    .unwrap_or(self.turn);
+                let seat = Until::OpponentTurnEnd
+                    .expiry_seat(self.active(), ctx.controller)
+                    .expect("an opponent-turn-end change has an expiry seat");
                 let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(
-                    db,
-                    ctx,
-                    &ids,
-                    ReserveMutation::AddCostUntilOpponentTurnEnd { n: *n, until },
-                );
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntil { n: *n, seat });
             }
             Effect::SetCostUntilEndOfTurn(t, n) => {
+                let seat = Until::EndOfTurn
+                    .expiry_seat(self.active(), ctx.controller)
+                    .expect("an until-turn-end change has an expiry seat");
                 let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCostUntilEndOfTurn(*n));
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCostUntil { n: *n, seat });
             }
             Effect::HalveDeckCosts => {
                 // この時点でデッキにあるカードに働く。後からデッキに入れたカードは半分にならない [rule:cost.halve-deck]。
@@ -103,7 +105,7 @@ impl Game {
                 let p = self.player_mut(seat);
                 if p.cemetery >= u32::from(*cost) {
                     p.cemetery -= u32::from(*cost);
-                    self.record(|| ViewEvent::CemeteryChanged {
+                    self.commit(Occurrence::CemeteryChanged {
                         seat,
                         amount: -i32::from(*cost),
                     });
@@ -119,7 +121,7 @@ impl Game {
                 };
                 // 手札で働く「自分が【土の秘術】を使ったとき」の能力。
                 // 実際に消費したので1回と数え、処理待ちに積む [rule:in-hand.sigil-spent] [rule:earth-rite.ally-spent]。
-                self.queue_hand_triggers(db, seat, None, None, HandOrigin::EarthRite);
+                self.queue_hand_triggers(db, seat, None, HandOrigin::EarthRite);
                 // 0になったら破壊 [rule:earth-sigil.untargetable]。破壊は中身より先に起きる [rule:earth-rite.zero-destroy-timing]。
                 if self.player(seat).board[i].sigils == 0 {
                     self.break_sigil_amulet(db, seat, i);
@@ -186,7 +188,7 @@ impl Game {
             let u = &mut self.player_mut(seat).board[i];
             u.sigils -= count;
             let unit = u.id;
-            self.record(|| ViewEvent::SigilsChanged { unit });
+            self.commit(Occurrence::SigilsChanged { unit });
         }
         Some(i)
     }

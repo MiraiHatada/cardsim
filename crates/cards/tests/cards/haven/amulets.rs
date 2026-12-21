@@ -45,7 +45,12 @@ fn tycho_and_true_drain_on_amulet_engaged() {
     me.board = vec![
         unit(600, TYCHO, 0, 4),
         unit(601, TRUE, 2, 1),
-        amulet(602, SUNLIGHT_EARRING, None),
+        amulet_with_tribes(
+            602,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
     ];
     g.step(&db, Action::Engage { unit: 2 }).unwrap();
     g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
@@ -63,7 +68,12 @@ fn tycho_and_true_drain_on_amulet_engaged() {
 fn airship_in_hand_cost_reduction_on_amulet_engaged() {
     let db = common::card_db();
     let mut g = setup(&db, &[AIRSHIP, QUICKBLADER], 0);
-    common::player_mut(&mut g, Seat::First).board = vec![amulet(600, SUNLIGHT_EARRING, None)];
+    common::player_mut(&mut g, Seat::First).board = vec![amulet_with_tribes(
+        600,
+        SUNLIGHT_EARRING,
+        None,
+        cardsim_core::Tribes::from_id(20),
+    )];
     let airship_def = db.get(CardId::new(AIRSHIP));
     assert_eq!(g.player(Seat::First).hand[0].cost(airship_def), 4);
 
@@ -106,11 +116,16 @@ fn sublime_scripture_pp_recovery_and_last_words_summon() {
 
     // ケースC: カウントダウンで破壊されたとき、破壊されたアミュレットの記録からアミュレットが出る。
     let mut g = setup(&db, &[], 0);
-    let mut scripture = amulet(600, SUBLIME_SCRIPTURE, None);
+    let mut scripture = amulet_with_tribes(
+        600,
+        SUBLIME_SCRIPTURE,
+        None,
+        cardsim_core::Tribes::ENCROACHER,
+    );
     scripture.countdown = Some(1);
     let me = common::player_mut(&mut g, Seat::First);
     me.board = vec![scripture];
-    me.destroyed_amulets = vec![CardId::new(DEFILED_HOLY_WATER)];
+    me.tally.destroyed_amulets = vec![CardId::new(DEFILED_HOLY_WATER)];
 
     g.step(&db, Action::EndTurn).unwrap();
     g.step(&db, Action::EndTurn).unwrap();
@@ -131,9 +146,24 @@ fn holy_planner_damage_with_three_amulets() {
     // アミュレット3枚: 対象を選んで5ダメージ。
     let mut g = setup(&db, &[HOLY_PLANNER], 2);
     common::player_mut(&mut g, Seat::First).board = vec![
-        amulet(600, SUNLIGHT_EARRING, None),
-        amulet(601, SUNLIGHT_EARRING, None),
-        amulet(602, SUNLIGHT_EARRING, None),
+        amulet_with_tribes(
+            600,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
+        amulet_with_tribes(
+            601,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
+        amulet_with_tribes(
+            602,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
     ];
     common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 6)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -143,8 +173,18 @@ fn holy_planner_damage_with_three_amulets() {
     // アミュレット2枚: 選択肢なしで何も起きない。
     let mut g = setup(&db, &[HOLY_PLANNER], 2);
     common::player_mut(&mut g, Seat::First).board = vec![
-        amulet(600, SUNLIGHT_EARRING, None),
-        amulet(601, SUNLIGHT_EARRING, None),
+        amulet_with_tribes(
+            600,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
+        amulet_with_tribes(
+            601,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
     ];
     common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 6)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -162,9 +202,24 @@ fn ormelio_in_turn_sequence_on_amulet_destroyed() {
     me.life = 10;
     me.board = vec![
         unit(600, ORMELIO, 3, 5),
-        amulet(601, SUNLIGHT_EARRING, None),
-        amulet(602, SUNLIGHT_EARRING, None),
-        amulet(603, SUNLIGHT_EARRING, None),
+        amulet_with_tribes(
+            601,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
+        amulet_with_tribes(
+            602,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
+        amulet_with_tribes(
+            603,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
     ];
     common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 10)];
 
@@ -376,7 +431,11 @@ fn lurking_mainyu_gains_attack_when_an_amulet_engages() {
     g.step(&db, Action::Engage { unit: 1 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 1, "engage destroys the amulet");
-    assert_eq!(me.board[0].temp_atk, 1, "this gains +1/+0 until turn end");
+    assert_eq!(
+        me.board[0].atk_parts.until(Seat::First),
+        1,
+        "this gains +1/+0 until turn end"
+    );
 }
 
 /// 《文面:10161210》
@@ -576,8 +635,18 @@ fn ormelio_returns_to_the_first_option_after_the_third() {
     ormelio.seq_step = 2;
     common::player_mut(&mut g, Seat::First).board = vec![
         ormelio,
-        amulet(601, SUNLIGHT_EARRING, None),
-        amulet(602, SUNLIGHT_EARRING, None),
+        amulet_with_tribes(
+            601,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
+        amulet_with_tribes(
+            602,
+            SUNLIGHT_EARRING,
+            None,
+            cardsim_core::Tribes::from_id(20),
+        ),
     ];
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit(700, QUICKBLADER, 1, 10), unit(701, QUICKBLADER, 1, 10)];

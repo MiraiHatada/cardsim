@@ -34,7 +34,7 @@ pub(crate) const DRAW_FOLLOWER_SPELL: u32 = 14;
 pub(crate) const ENHANCED: u32 = 21;
 /// コスト1の3/3のフォロワー。
 pub(crate) const FAT: u32 = 22;
-/// 自分のデッキの名前が重複するカードを1枚ずつ残して消滅させる1コストのスペル。
+/// 自分のデッキで重複するカードを、カードIDごとに1枚残して消滅させる1コストのスペル。
 pub(crate) const DEDUPE_SPELL: u32 = 15;
 /// コスト4のフォロワー。
 pub(crate) const HEAVY: u32 = 20;
@@ -56,6 +56,12 @@ pub(crate) const LAST_WORDS_FOLLOWER: u32 = 40;
 pub(crate) const HAND_GRANT_SPELL: u32 = 41;
 /// コスト0のスペル：手札から選んだフォロワーに【ラストワード】以外のテキストを付与する。
 pub(crate) const HAND_OTHER_GRANT_SPELL: u32 = 88;
+/// コスト0のスペル：相手のフォロワー1体を選んで破壊する。
+pub(crate) const DESTROY_SPELL: u32 = 89;
+/// コスト4のフォロワー。PPが足りないとき、結晶の形のアミュレットとして出る。
+pub(crate) const CRYSTAL_FOLLOWER: u32 = 90;
+/// `CRYSTAL_FOLLOWER` の結晶の形。コスト1のアミュレット。
+pub(crate) const CRYSTAL_AMULET: u32 = 91;
 /// コスト0のスペル：選んだ味方のユニットに、与える `AbilityHome::Granted` のテキストを書き込む。
 pub(crate) const BOARD_GRANT_SPELL: u32 = 42;
 /// コスト0のスペル：選んだ敵のユニットに `Effect::LoseLastWords`。
@@ -153,6 +159,8 @@ pub(crate) const PROOF_CHEAP_FOLLOWER: u32 = 75;
 pub(crate) const BIG: u32 = 76;
 /// コスト0のスペル：手札のカードを1枚選び、捨てる（選んだ個体と種類は両者に見える）。
 pub(crate) const DISCARD_CHOICE_SPELL: u32 = 77;
+/// コスト0のスペル：手札のフォロワーを1枚選び、場に出す（選んだ個体は持ち主だけが知る）。
+pub(crate) const PUT_HAND_SPELL: u32 = 93;
 
 /// 【必殺】か【守護】からランダム1つを、手札に加えたカードに与える [rule:visible.random-option-hidden]。
 fn hidden_keyword(reveal: OptionReveal) -> Effect {
@@ -420,6 +428,14 @@ pub(crate) fn db() -> CardDb {
             ),
         ],
     ));
+    db.insert(spell(
+        DESTROY_SPELL,
+        0,
+        vec![
+            Ability::new(Trigger::Spell, Effect::Destroy(EffectTarget::Chosen(0)))
+                .choose(ChoiceFilter::EnemyFollower, 1),
+        ],
+    ));
     for (id, effect, filter) in [
         (
             BOARD_LOSE_WORDS_SPELL,
@@ -450,7 +466,7 @@ pub(crate) fn db() -> CardDb {
             1,
             vec![Ability::new(
                 Trigger::spellboosted(),
-                Effect::TransformInHand(CardId::new(GROWN_TOKEN)),
+                Effect::TransformThis(CardId::new(GROWN_TOKEN)),
             )],
         )
     });
@@ -579,7 +595,7 @@ pub(crate) fn db() -> CardDb {
         abilities: vec![
             Ability::new(
                 Trigger::Fused,
-                Effect::TransformInHand(CardId::new(FUSED_TOKEN)),
+                Effect::TransformThis(CardId::new(FUSED_TOKEN)),
             )
             .choose(
                 ChoiceFilter::FusionMaterial(FusionFilter::Kind {
@@ -813,6 +829,14 @@ pub(crate) fn db() -> CardDb {
             .choose(ChoiceFilter::AllyHandFollower, 1),
         ],
     ));
+    db.insert(spell(
+        PUT_HAND_SPELL,
+        0,
+        vec![
+            Ability::new(Trigger::Spell, Effect::PutFromHand(0))
+                .choose(ChoiceFilter::AllyHandFollower, 1),
+        ],
+    ));
     db.insert(CardDef {
         id: CardId::new(ADDED_TOKEN),
         name: "belief test added token".to_string(),
@@ -857,6 +881,23 @@ pub(crate) fn db() -> CardDb {
         cost: 4,
         atk: 1,
         life: 1,
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(CRYSTAL_AMULET),
+        name: "belief test crystal amulet".to_string(),
+        kind: CardKind::Amulet,
+        cost: 1,
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(CRYSTAL_FOLLOWER),
+        name: "belief test crystal follower".to_string(),
+        kind: CardKind::Follower,
+        cost: 4,
+        atk: 2,
+        life: 2,
+        alt_forms: vec![CardId::new(CRYSTAL_AMULET)],
         ..Default::default()
     });
     db

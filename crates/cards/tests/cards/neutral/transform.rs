@@ -58,7 +58,7 @@ fn goddess_copies_keep_cost_changes() {
         .enumerate()
         .map(|(i, &c)| common::make_hand_card(100 + i as u32, c))
         .collect();
-    p1.hand[0].state.cost_mod = -2;
+    p1.hand[0].state.cost = cardsim_core::Timed::settled(-2);
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     // コストを下げた(card:10002210) を左に残し、3枚の(card:10021110) を捨てる。
     for i in 1..4 {
@@ -67,6 +67,6 @@ fn goddess_copies_keep_cost_changes() {
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 2);
     assert_eq!(hand[1].card, CardId::new(GUILD));
-    assert_eq!(hand[1].state.cost_mod, -2);
+    assert_eq!(hand[1].state.cost.permanent(), -2);
     assert_ne!(hand[1].id, hand[0].id);
 }

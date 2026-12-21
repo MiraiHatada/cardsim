@@ -446,7 +446,13 @@ pub(crate) fn add_unit(
 }
 
 pub(crate) fn add_amulet(g: &mut Game, seat: Seat, id: u32, card: u32, countdown: u8) {
-    let mut unit = make_unit(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let tribes = if card == EVIDENCE_AMULET {
+        Tribes::CLUE
+    } else {
+        Tribes::NONE
+    };
+    let mut unit =
+        make_unit_with_tribes(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0, tribes);
     unit.countdown = Some(countdown);
     player_mut(g, seat).board.push(unit);
 }

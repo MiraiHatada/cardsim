@@ -128,10 +128,10 @@ mod artifacts_and_puppets {
 
     use cardsim_core::{Action, CardId, Seat};
 
-    // このバトルで場に出たアーティファクトフォロワーの種類は名前で数える [rule:count.artifact-kinds]。
+    // このバトルで場に出たアーティファクトフォロワーの種類は同名で数える [fact:card-id.same-name] [rule:count.artifact-kinds]。
     // 効果で直接出たトークンも数えるが、場の上限で出られなかったものは数えない [rule:count.artifact-kinds-tokens]。
     #[test]
-    fn this_enters_fires_for_summons_and_counts_artifact_kinds_by_name() {
+    fn this_enters_fires_for_summons_and_counts_artifact_kinds() {
         let db = portal_db();
         let mut g = setup(&db, &[SUMMON_ANALYZE, SUMMON_ANALYZE]);
         let deck = g.player(Seat::First).deck.len();
@@ -139,7 +139,11 @@ mod artifacts_and_puppets {
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         let me = g.player(Seat::First);
         assert_eq!(me.deck.len(), deck - 2, "each summoned artifact drew");
-        assert_eq!(me.artifacts_entered.len(), 1, "same name counts once");
+        assert_eq!(
+            me.tally.artifacts_entered.len(),
+            1,
+            "the same card counts once"
+        );
 
         // 場が埋まっていると、アーティファクトは消滅し、何も引かない。
         let mut g = setup(&db, &[SUMMON_ANALYZE]);
@@ -147,7 +151,7 @@ mod artifacts_and_puppets {
         let deck = g.player(Seat::First).deck.len();
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(g.player(Seat::First).deck.len(), deck);
-        assert!(g.player(Seat::First).artifacts_entered.is_empty());
+        assert!(g.player(Seat::First).tally.artifacts_entered.is_empty());
     }
 
     // 破壊されたフォロワーとアミュレットは別々に記録し、破壊されたカードを種類ごとに数える [rule:count.destroyed-two-kinds]。
@@ -155,7 +159,7 @@ mod artifacts_and_puppets {
     fn destroyed_followers_are_recorded_and_copied_by_kind() {
         let db = portal_db();
         let mut g = setup(&db, &[REVIVE]);
-        player_mut(&mut g, Seat::First).destroyed_followers = vec![
+        player_mut(&mut g, Seat::First).tally.destroyed_followers = vec![
             CardId::new(PUPPET),
             CardId::new(PUPPET),
             CardId::new(ANCIENT),
@@ -172,7 +176,7 @@ mod artifacts_and_puppets {
 
         // 破壊されたカードが1種類だけなら、1枚だけ手札に加わる。
         let mut g = setup(&db, &[REVIVE]);
-        player_mut(&mut g, Seat::First).destroyed_followers =
+        player_mut(&mut g, Seat::First).tally.destroyed_followers =
             vec![CardId::new(PUPPET), CardId::new(PUPPET)];
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(g.player(Seat::First).hand.len(), 1);
@@ -193,7 +197,7 @@ mod deck_cards {
         let db = deck_cards_db();
         // 場に出ないスペル（`CardId(8)`）を、死の確認を起こすためだけに使う。
         let mut g = start(&db, &[8, 8, 8, 8], &[FOLLOWER_1]);
-        player_mut(&mut g, Seat::First).destroyed_amulets = vec![
+        player_mut(&mut g, Seat::First).tally.destroyed_amulets = vec![
             CardId::new(AMULET_TWO),
             CardId::new(AMULET_THREE),
             CardId::new(AMULET_FIVE_A),

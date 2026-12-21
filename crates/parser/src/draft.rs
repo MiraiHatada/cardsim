@@ -674,7 +674,7 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
             target_expr(target, level + 1),
             card_id(*card)
         ),
-        TransformInHand(card) => format!("TransformInHand({})", card_id(*card)),
+        TransformThis(card) => format!("TransformThis({})", card_id(*card)),
         LowerEnemyLeaderMaxLife(n) => format!("LowerEnemyLeaderMaxLife({n})"),
         HalveEnemyLeaderMaxLife => "HalveEnemyLeaderMaxLife".to_string(),
         SetOwnLeaderMaxLife(life) => format!("SetOwnLeaderMaxLife({life})"),
@@ -889,7 +889,7 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
         TransformChosenToEnemyDeckCopy(slot) => format!("TransformChosenToEnemyDeckCopy({slot})"),
         ActivateOwnFanfare => "ActivateOwnFanfare".to_string(),
         ReplaceDeck(cards) => format!("ReplaceDeck({cards:?})"),
-        WinOnDeckOut => "WinOnDeckOut".to_string(),
+        TransformDeckBottomToVictory => "TransformDeckBottomToVictory".to_string(),
         DiscardHandExcept(card) => format!("DiscardHandExcept(CardId({card}))"),
     }
 }
@@ -1035,7 +1035,7 @@ fn cond_expr(cond: &Cond, level: usize) -> String {
         ThisCostIs(n) => format!("Cond::ThisCostIs({n})"),
         AttackingFollower => "Cond::AttackingFollower".to_string(),
         EngagedDamaged => "Cond::EngagedDamaged".to_string(),
-        SubjectOriginalCostIs(n) => format!("Cond::SubjectOriginalCostIs({n})"),
+
         HandTopOriginalCostsExceed(n) => format!("Cond::HandTopOriginalCostsExceed({n})"),
         AttackedLeaderLastTurn => "Cond::AttackedLeaderLastTurn".to_string(),
         RallyAtLeast(n) => format!("Cond::RallyAtLeast({n})"),
@@ -1054,10 +1054,6 @@ fn cond_expr(cond: &Cond, level: usize) -> String {
         Chose(slot) => format!("Cond::Chose({slot})"),
         ChoseAlly(slot, kind) => format!("Cond::ChoseAlly({slot}, CardKind::{kind:?})"),
         DeckHighlanderAtPlay => "Cond::DeckHighlanderAtPlay".to_string(),
-        SubjectCostIn(bits) => format!("Cond::SubjectCostIn({})", cost_bits(*bits)),
-        SubjectSuperEvolved => "Cond::SubjectSuperEvolved".to_string(),
-        SubjectNamed(card) => format!("Cond::SubjectNamed({})", card_id(*card)),
-        SubjectClass(class) => format!("Cond::SubjectClass({})", class_expr(*class)),
         HandSameCostAtLeast(n) => format!("Cond::HandSameCostAtLeast({n})"),
         OwnLifeAboveEnemy => "Cond::OwnLifeAboveEnemy".to_string(),
         OwnLastWordsCard => "Cond::OwnLastWordsCard".to_string(),
@@ -1075,9 +1071,6 @@ fn cond_expr(cond: &Cond, level: usize) -> String {
         ThisAtkGreaterThanLife => "Cond::ThisAtkGreaterThanLife".to_string(),
         ActedAmuletThisTurn(tribe) => {
             format!("Cond::ActedAmuletThisTurn({})", tribes_expr(*tribe))
-        }
-        SubjectHasKeyword(keywords) => {
-            format!("Cond::SubjectHasKeyword({})", keywords_arg(*keywords))
         }
         HandCountAtLeast(n) => format!("Cond::HandCountAtLeast({n})"),
         // これが超進化している。
@@ -1399,8 +1392,20 @@ fn watch_expr(watch: Watch) -> String {
     if let Some(card) = filter.card {
         out.push_str(&format!(".card({})", card_id(card)));
     }
+    if let Some(class) = filter.class {
+        out.push_str(&format!(".class({})", class_expr(class)));
+    }
     if let Some(cost) = filter.min_original_cost {
         out.push_str(&format!(".min_original_cost({cost})"));
+    }
+    if let Some(cost) = filter.original_cost {
+        out.push_str(&format!(".original_cost({cost})"));
+    }
+    if let Some(bits) = filter.cost_in {
+        out.push_str(&format!(".cost_in({})", cost_bits(bits)));
+    }
+    if filter.super_evolved {
+        out.push_str(".super_evolved()");
     }
     if filter.cost_changed {
         out.push_str(".cost_changed()");
@@ -1540,7 +1545,7 @@ fn class_expr(class: Class) -> String {
     }
 }
 
-/// `Cond::SubjectCostIn`：コストをビットの集合で表す。スクリプトが書く2進の形。
+/// 見張りが照合するコストのビット集合を、スクリプトに書く2進表記にする。
 fn cost_bits(bits: u16) -> String {
     if bits == 0 {
         return "0".to_string();

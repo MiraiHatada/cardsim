@@ -33,6 +33,12 @@ pub(super) const HEALING_SISTER: u32 = 10061110;
 /// (card:90061110)。
 pub(super) const HOLY_FALCON: u32 = 90061110;
 
+/// (card:10061120)。
+pub(super) const PURE_WHITE_FOX: u32 = 10061120;
+
+/// (card:10564122)。
+pub(super) const KUKISHIRO_CREST: u32 = 10564122;
+
 /// (card:10062110)。
 pub(super) const PRIEST_OF_THE_IRON_FIST: u32 = 10062110;
 
@@ -231,7 +237,17 @@ pub(super) fn unit_with_keywords(
 
 /// カウントダウンを指定して場に置くアミュレット。
 pub(super) fn amulet(id: u32, card: u32, countdown: Option<u8>) -> Unit {
-    let mut u = common::make_unit(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    amulet_with_tribes(id, card, countdown, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn amulet_with_tribes(
+    id: u32,
+    card: u32,
+    countdown: Option<u8>,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    let mut u =
+        common::make_unit_with_tribes(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0, tribes);
     u.countdown = countdown;
     u
 }
@@ -250,7 +266,16 @@ pub(super) fn crest(card: u32, countdown: Option<u8>) -> Crest {
 /// データの数値とキーワードで場に置くカード。
 pub(super) fn board_card(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
+    common::make_unit_with_tribes(
+        id,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    )
 }
 
 /// 席の場のカードIDの並び。

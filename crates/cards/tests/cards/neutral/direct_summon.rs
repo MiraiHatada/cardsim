@@ -12,6 +12,7 @@ const LAPIS: u32 = 10163130;
 const ZERAEL: u32 = 10904110;
 const AZVOLT: u32 = 10903210;
 const QUIET_CHURCH: u32 = 10161210;
+const FORESIGHT: u32 = 10031310;
 
 /// 《文面:10404110》
 /// 進化回数はプレイヤーごとのバトル通算で数える。手札の各カードの奥義ゲージとは別 [rule:ougi.battle-evolve-count]。
@@ -21,7 +22,9 @@ fn sandalphon_direct_summons_at_six_evolutions_and_returns_to_hand_with_the_cres
     for (evolves, summoned) in [(5, false), (6, true)] {
         let mut game = setup(&db, &[], 5);
         common::set_deck(&mut game, Seat::Second, &[SANDALPHON, 10021110, 10021110]);
-        common::player_mut(&mut game, Seat::Second).battle_evolves = evolves;
+        common::player_mut(&mut game, Seat::Second)
+            .tally
+            .battle_evolves = evolves;
         game.step(&db, Action::EndTurn).unwrap();
         let p = game.player(Seat::Second);
         assert_eq!(
@@ -71,7 +74,7 @@ fn sandalphon_direct_summons_after_six_real_evolutions_while_in_the_deck() {
             game.step(&db, Action::Evolve { unit: 0 }).unwrap();
         }
         let p = game.player(Seat::First);
-        assert_eq!(p.battle_evolves, (i + 1) as u16);
+        assert_eq!(p.tally.battle_evolves, (i + 1) as u16);
         assert_eq!(
             p.hand[0].state.evolutions_seen,
             (i + 1) as u8,
@@ -104,6 +107,88 @@ fn sandalphon_direct_summons_after_six_real_evolutions_while_in_the_deck() {
     assert!(hand_ids(&game, Seat::First).contains(&SANDALPHON));
 }
 
+/// 進化回数はプレイヤーごとに数えるため、相手の進化は【直接召喚】の条件に含めない [rule:ougi.battle-evolve-count]。
+#[test]
+fn sandalphon_counts_only_its_owners_evolutions() {
+    let db = card_db();
+    let mut game = setup(&db, &[], 5);
+    let has_sandalphon_crest = |game: &Game, seat: Seat| {
+        game.player(seat)
+            .leader_area
+            .crests
+            .iter()
+            .any(|c| c.card.raw() == SANDALPHON_CREST)
+    };
+
+    // 先攻の1回目の進化では後攻の進化回数は増えない。
+    common::player_mut(&mut game, Seat::First).ep = 1;
+    common::player_mut(&mut game, Seat::First).board =
+        vec![unit(700, common::QUICKBLADER, 1, 1, Keywords::NONE)];
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(game.player(Seat::First).tally.battle_evolves, 1);
+    assert_eq!(game.player(Seat::Second).tally.battle_evolves, 0);
+
+    // 後攻の1回目の進化では先攻の進化回数は増えない。
+    game.step(&db, Action::EndTurn).unwrap();
+    common::player_mut(&mut game, Seat::Second).ep = 1;
+    common::player_mut(&mut game, Seat::Second).board =
+        vec![unit(900, common::QUICKBLADER, 1, 1, Keywords::NONE)];
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(game.player(Seat::First).tally.battle_evolves, 1);
+    assert_eq!(game.player(Seat::Second).tally.battle_evolves, 1);
+
+    // 先攻の2〜5回目の進化でも先攻の進化回数だけが増える。
+    for i in 2..=5u16 {
+        common::set_deck(&mut game, Seat::First, &[SANDALPHON, common::QUICKBLADER]);
+        game.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(game.player(Seat::First).tally.battle_evolves, i - 1);
+        assert!(
+            !has_sandalphon_crest(&game, Seat::First),
+            "no direct summon at {} own evolutions",
+            i - 1
+        );
+        common::player_mut(&mut game, Seat::First).ep = 1;
+        common::player_mut(&mut game, Seat::First).board = vec![unit(
+            700 + u32::from(i),
+            common::QUICKBLADER,
+            1,
+            1,
+            Keywords::NONE,
+        )];
+        game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        assert_eq!(game.player(Seat::First).tally.battle_evolves, i);
+        assert_eq!(game.player(Seat::Second).tally.battle_evolves, 1);
+        game.step(&db, Action::EndTurn).unwrap();
+    }
+
+    // 両者で6回進化しても先攻は5回なので、先攻のターン開始時に【直接召喚】されない。
+    common::set_deck(&mut game, Seat::First, &[SANDALPHON, common::QUICKBLADER]);
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(game.player(Seat::First).tally.battle_evolves, 5);
+    assert_eq!(game.player(Seat::Second).tally.battle_evolves, 1);
+    assert!(
+        !has_sandalphon_crest(&game, Seat::First),
+        "an enemy evolution does not count toward the direct summon"
+    );
+
+    // 先攻が6回目の進化をした後、先攻の次のターン開始時に【直接召喚】される。
+    common::player_mut(&mut game, Seat::First).ep = 1;
+    common::player_mut(&mut game, Seat::First).board =
+        vec![unit(800, common::QUICKBLADER, 1, 1, Keywords::NONE)];
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(game.player(Seat::First).tally.battle_evolves, 6);
+    assert_eq!(game.player(Seat::Second).tally.battle_evolves, 1);
+    game.step(&db, Action::EndTurn).unwrap();
+    common::player_mut(&mut game, Seat::First).hand.clear();
+    common::set_deck(&mut game, Seat::First, &[SANDALPHON, common::QUICKBLADER]);
+    game.step(&db, Action::EndTurn).unwrap();
+    assert!(
+        has_sandalphon_crest(&game, Seat::First),
+        "the sixth own evolution direct-summons Sandalphon"
+    );
+    assert!(hand_ids(&game, Seat::First).contains(&SANDALPHON));
+}
+
 /// 《カードQ&A:10404110》コストが変わった個体でも、手札に戻ると新しいカードなのでコスト6。
 #[test]
 fn sandalphon_returns_as_a_new_card_without_its_deck_cost_change() {
@@ -111,7 +196,7 @@ fn sandalphon_returns_as_a_new_card_without_its_deck_cost_change() {
     let mut game = setup(&db, &[], 5);
     common::set_deck(&mut game, Seat::Second, &[10021110, SANDALPHON, 10021110]);
     let p = common::player_mut(&mut game, Seat::Second);
-    p.battle_evolves = 6;
+    p.tally.battle_evolves = 6;
     for c in p.deck.iter_mut().filter(|c| c.card.raw() == SANDALPHON) {
         c.state.deck_cost_add = -3;
     }
@@ -133,7 +218,7 @@ fn sandalphon_stays_in_the_deck_when_the_board_is_full() {
     let mut game = setup(&db, &[], 5);
     common::set_deck(&mut game, Seat::Second, &[10021110, 10021110, SANDALPHON]);
     let p = common::player_mut(&mut game, Seat::Second);
-    p.battle_evolves = 6;
+    p.tally.battle_evolves = 6;
     p.board = (0..5).map(|i| board_card(&db, 700 + i, 10021110)).collect();
     game.step(&db, Action::EndTurn).unwrap();
     let p = game.player(Seat::Second);
@@ -148,7 +233,7 @@ fn a_direct_summon_stays_in_the_deck_when_the_board_is_full() {
     let mut game = setup(&db, &[], 5);
     common::set_deck(&mut game, Seat::First, &[ZERAEL, 10021110]);
     let p = common::player_mut(&mut game, Seat::First);
-    p.played_original_costs = 0b1_1111_1110;
+    p.tally.played_original_costs = 0b1_1111_1110;
     p.board = (0..5).map(|i| board_card(&db, 700 + i, 10021110)).collect();
     game.step(&db, Action::EndTurn).unwrap();
     let me = game.player(Seat::First);
@@ -169,7 +254,7 @@ fn lapis_crest_game(db: &CardDb, board: u32) -> Game {
     let mut game = setup(db, &[], 5);
     common::set_deck(&mut game, Seat::First, &[10021110, SANDALPHON, 10021110]);
     let p = common::player_mut(&mut game, Seat::First);
-    p.battle_evolves = 6;
+    p.tally.battle_evolves = 6;
     p.board = (0..board)
         .map(|i| board_card(db, 700 + i, common::QUICKBLADER))
         .collect();
@@ -247,7 +332,7 @@ fn sandalphon_summons_before_the_last_words_of_a_broken_amulet_and_returns_after
         &[10021110, 10021110, 10021110, 10021110, SANDALPHON],
     );
     let p = common::player_mut(&mut game, Seat::Second);
-    p.battle_evolves = 6;
+    p.tally.battle_evolves = 6;
     let mut church = board_card(&db, 700, QUIET_CHURCH);
     church.countdown = Some(1);
     p.board = vec![church];
@@ -264,7 +349,9 @@ fn zerael_direct_summons_at_turn_end_when_costs_one_to_eight_were_played() {
     for (costs, summoned) in [(0b0_1111_1110_u16, false), (0b1_1111_1110, true)] {
         let mut game = setup(&db, &[], 5);
         common::set_deck(&mut game, Seat::First, &[ZERAEL, 10021110]);
-        common::player_mut(&mut game, Seat::First).played_original_costs = costs;
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .played_original_costs = costs;
         game.step(&db, Action::EndTurn).unwrap();
         assert_eq!(
             game.player(Seat::First)
@@ -284,7 +371,7 @@ fn playing_a_card_records_its_original_cost() {
     let def_cost = db.get(CardId::new(common::QUICKBLADER)).cost;
     play(&db, &mut game, common::QUICKBLADER, 5);
     assert_eq!(
-        game.player(Seat::First).played_original_costs,
+        game.player(Seat::First).tally.played_original_costs,
         1 << def_cost
     );
 }
@@ -297,8 +384,8 @@ fn azvolt_breaks_then_zerael_enters_then_the_last_words_buff_both() {
     let mut game = setup(&db, &[], 5);
     common::set_deck(&mut game, Seat::First, &[ZERAEL, 10021110, 10021110]);
     let p = common::player_mut(&mut game, Seat::First);
-    p.played_original_costs = 0b1_1111_1110;
-    p.destroyed_followers = vec![
+    p.tally.played_original_costs = 0b1_1111_1110;
+    p.tally.destroyed_followers = vec![
         CardId::new(common::QUICKBLADER),
         CardId::new(common::QUICKBLADER),
     ];
@@ -324,8 +411,9 @@ fn rinne_adds_the_highest_cost_destroyed_follower_to_the_deck_and_draws() {
     let db = card_db();
     let mut game = setup(&db, &[], 5);
     common::set_deck(&mut game, Seat::First, &[]);
-    common::player_mut(&mut game, Seat::First).destroyed_followers =
-        vec![CardId::new(common::QUICKBLADER), CardId::new(ZERAEL)];
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(common::QUICKBLADER), CardId::new(ZERAEL)];
     play(&db, &mut game, 10901310, 5);
     assert_eq!(hand_ids(&game, Seat::First), vec![ZERAEL]);
     assert_ne!(game.phase, Phase::Over(cardsim_core::Outcome::Draw));
@@ -336,7 +424,9 @@ fn rinne_adds_the_highest_cost_destroyed_follower_to_the_deck_and_draws() {
 fn aika_adds_a_destroyed_follower_to_the_hand() {
     let db = card_db();
     let mut game = setup(&db, &[], 5);
-    common::player_mut(&mut game, Seat::First).destroyed_followers = vec![CardId::new(ZERAEL)];
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(ZERAEL)];
     play(&db, &mut game, 10803110, 5);
     assert_eq!(hand_ids(&game, Seat::First), vec![ZERAEL]);
 }
@@ -352,11 +442,11 @@ fn aika_adds_a_new_printed_card_and_burns_it_when_the_hand_is_full() {
     let mut game = setup(&db, &[10803110], 5);
     {
         let p = common::player_mut(&mut game, Seat::First);
-        p.destroyed_followers = vec![CardId::new(ZERAEL)];
+        p.tally.destroyed_followers = vec![CardId::new(ZERAEL)];
         let mut modified = common::make_hand_card(800, ZERAEL);
         modified.state.atk_mod = 3;
         modified.state.life_mod = 2;
-        modified.state.cost_mod = -2;
+        modified.state.cost = cardsim_core::Timed::settled(-2);
         p.hand.push(modified);
     }
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -375,7 +465,7 @@ fn aika_adds_a_new_printed_card_and_burns_it_when_the_hand_is_full() {
     let mut game = setup(&db, &[], 5);
     {
         let p = common::player_mut(&mut game, Seat::First);
-        p.destroyed_followers = vec![CardId::new(ZERAEL)];
+        p.tally.destroyed_followers = vec![CardId::new(ZERAEL)];
         p.board = vec![board_card(&db, 700, 10803110)];
         while p.hand.len() < MAX_HAND {
             p.hand.push(common::make_hand_card(
@@ -396,7 +486,7 @@ fn aika_adds_a_new_printed_card_and_burns_it_when_the_hand_is_full() {
 #[test]
 fn tatsuhitsu_counts_cost_one_cards_on_both_boards() {
     let db = card_db();
-    for (enemy, atk) in [(None, 1), (Some(common::QUICKBLADER), 2)] {
+    for (enemy, atk) in [None, Some(common::QUICKBLADER)].into_iter().zip([1, 2]) {
         let mut game = setup(&db, &[], 5);
         if let Some(card) = enemy {
             common::player_mut(&mut game, Seat::Second).board = vec![board_card(&db, 900, card)];
@@ -495,7 +585,12 @@ fn heilem_marks_the_engaged_follower_for_banishment_on_its_own_turn_end() {
     assert_eq!(game.player(Seat::Second).board.len(), 1);
     game.step(&db, Action::EndTurn).unwrap();
     assert!(game.player(Seat::Second).board.is_empty());
-    assert!(game.player(Seat::Second).destroyed_followers.is_empty());
+    assert!(
+        game.player(Seat::Second)
+            .tally
+            .destroyed_followers
+            .is_empty()
+    );
 }
 
 /// 《文面:10704112》
@@ -620,12 +715,81 @@ fn mazelbane_crest_replaces_the_deck_and_wins_on_deck_out() {
     let mut game = setup(&db, &[], 5);
     let p = common::player_mut(&mut game, Seat::First);
     p.deck.clear();
-    p.deck_out_wins = true;
+    p.deck_bottom = cardsim_core::DeckBottom::Victory;
     hold_crest(&mut game, Seat::First, 800, 10304112, None);
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(
         game.phase,
         Phase::Over(cardsim_core::Outcome::Win(Seat::First))
+    );
+}
+
+/// デッキを引ききった後にもう一度ドローする。
+fn draw_until_deck_out(db: &CardDb, game: &mut Game) {
+    let mut drawn = 0;
+    while !game.player(Seat::First).deck.is_empty() {
+        let before = game.player(Seat::First).deck.len();
+        play(db, game, FORESIGHT, 10);
+        assert_eq!(game.player(Seat::First).deck.len(), before - 1);
+        assert!(
+            !game.is_over(),
+            "the deck still has a card after {drawn} draws"
+        );
+        drawn += 1;
+    }
+    assert!(drawn > 0);
+    play(db, game, FORESIGHT, 10);
+}
+
+/// (card:10304112) でデッキの下を勝利のカードに変身させる。
+/// その後に(card:10104120) で【アポカリプスデッキ】に置き換えても、勝利のカードは残る [rule:zones.deck-bottom-kept] [rule:zones.deck-out]。
+#[test]
+fn the_deck_bottom_stays_victory_when_the_deck_is_replaced_after_it() {
+    let db = card_db();
+    let mut game = setup(&db, &[], 5);
+    common::player_mut(&mut game, Seat::First).board = vec![board_card(&db, 700, 10304110)];
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(
+        game.player(Seat::First).deck_bottom,
+        cardsim_core::DeckBottom::Victory
+    );
+    play(&db, &mut game, 10104120, 10);
+    let me = game.player(Seat::First);
+    assert_eq!(me.deck.len(), 10, "the apocalypse deck");
+    assert_eq!(
+        me.deck_bottom,
+        cardsim_core::DeckBottom::Victory,
+        "replacing the deck keeps the deck bottom"
+    );
+    draw_until_deck_out(&db, &mut game);
+    assert_eq!(
+        game.phase,
+        Phase::Over(cardsim_core::Outcome::Win(Seat::First)),
+        "drawing past the replaced deck draws the victory card"
+    );
+}
+
+/// デッキの置き換えが先でも、後から変身させればデッキの下は勝利のカードになる [rule:zones.deck-bottom-kept] [rule:zones.deck-out]。
+#[test]
+fn the_deck_bottom_is_transformed_after_the_deck_is_replaced_first() {
+    let db = card_db();
+    let mut game = setup(&db, &[10104120], 10);
+    play(&db, &mut game, 10104120, 10);
+    assert_eq!(
+        game.player(Seat::First).deck_bottom,
+        cardsim_core::DeckBottom::Reaper
+    );
+    common::player_mut(&mut game, Seat::First).board = vec![board_card(&db, 700, 10304110)];
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(
+        game.player(Seat::First).deck_bottom,
+        cardsim_core::DeckBottom::Victory
+    );
+    draw_until_deck_out(&db, &mut game);
+    assert_eq!(
+        game.phase,
+        Phase::Over(cardsim_core::Outcome::Win(Seat::First)),
+        "drawing past the deck draws the victory card"
     );
 }
 
@@ -635,7 +799,9 @@ fn sandalphon_summons_after_the_crest_abilities() {
     let db = card_db();
     let mut game = setup(&db, &[], 5);
     common::set_deck(&mut game, Seat::Second, &[10021110, 10021110, SANDALPHON]);
-    common::player_mut(&mut game, Seat::Second).battle_evolves = 6;
+    common::player_mut(&mut game, Seat::Second)
+        .tally
+        .battle_evolves = 6;
     hold_crest(&mut game, Seat::Second, 800, 10214112, None);
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(
@@ -654,7 +820,7 @@ fn an_accelerated_card_records_the_cost_of_the_played_form() {
     let mut game = setup(&db, &[warden], form_cost);
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(
-        game.player(Seat::First).played_original_costs,
+        game.player(Seat::First).tally.played_original_costs,
         1 << form_cost
     );
 }
@@ -765,13 +931,19 @@ fn mazelbane_adds_the_proof_and_its_crest_sets_the_win_on_deck_out() {
     let mut game = setup(&db, &[], 5);
     play(&db, &mut game, 10304110, 5);
     assert_eq!(hand_ids(&game, Seat::First), vec![90004320]);
-    assert!(!game.player(Seat::First).deck_out_wins);
+    assert_eq!(
+        game.player(Seat::First).deck_bottom,
+        cardsim_core::DeckBottom::Reaper
+    );
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
     common::player_mut(&mut game, Seat::First).ep = 2;
     common::player_mut(&mut game, Seat::First).turns_taken = 10;
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
-    assert!(game.player(Seat::First).deck_out_wins);
+    assert_eq!(
+        game.player(Seat::First).deck_bottom,
+        cardsim_core::DeckBottom::Victory
+    );
 }
 
 /// 《文面:10503210》
@@ -881,7 +1053,7 @@ fn aika_adds_a_destroyed_follower_on_evolve_too() {
     let db = card_db();
     let mut game = setup(&db, &[], 5);
     let p = common::player_mut(&mut game, Seat::First);
-    p.destroyed_followers = vec![CardId::new(ZERAEL)];
+    p.tally.destroyed_followers = vec![CardId::new(ZERAEL)];
     p.board = vec![board_card(&db, 700, 10803110)];
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     assert_eq!(hand_ids(&game, Seat::First), vec![ZERAEL]);

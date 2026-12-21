@@ -5,6 +5,7 @@
 //! 残りの3つは `fuzz::check_*` の関数で、どれも `check_state` から呼ばれる。
 //! テストは関数を直接呼ぶ。
 
+use cardsim_core::Timed;
 use cardsim_core::{
     Action, CardDb, CardDef, CardId, CardKind, Crest, Faith, Game, InstanceId, Seat,
 };
@@ -74,14 +75,12 @@ fn unit(id: InstanceId, card: CardId) -> cardsim_core::Unit {
         life: 1,
         max_life: 1,
         keywords: cardsim_core::Keywords::NONE,
+        atk_parts: Timed::settled(1),
+        keyword_parts: Timed::settled(cardsim_core::Keywords::NONE),
         evolution: cardsim_core::Evolution::None,
         entered_turn: 0,
         attacks: 0,
         destroyed: false,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
-        opp_turn_keywords: cardsim_core::Keywords::NONE,
-        opp_turn_until: 0,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -95,7 +94,7 @@ fn unit(id: InstanceId, card: CardId) -> cardsim_core::Unit {
         board_loss: cardsim_core::BoardLoss::None,
         copy_source: InstanceId::NONE,
         fused_public: false,
-        extra_tribes: cardsim_core::Tribes::NONE,
+        tribes: cardsim_core::Tribes::NONE,
     }
 }
 
@@ -150,6 +149,27 @@ fn a_hand_and_deck_that_share_an_id_fail_the_invariant() {
         .expect_err("the same id in hand and deck");
     assert_eq!(error.id, hand.id);
     assert_eq!((error.first, error.zone), ("hand", "deck"));
+}
+
+/// 写しが正と食い違うユニットのIDを返す。
+#[test]
+fn a_stale_timed_copy_fails_the_invariant() {
+    let db = db();
+    let mut g = game(&db);
+    assert_eq!(g.check_timed_parts(), None, "the opening position agrees");
+    let id = g.alloc_id();
+    let mut unit = unit(id, CardId::new(FOLLOWER));
+    g.players[Seat::First.index()].board.push(unit.clone());
+    assert_eq!(g.check_timed_parts(), None, "the fresh unit agrees");
+
+    // 攻撃力の写しだけを書き換える。
+    unit.atk = 5;
+    g.players[Seat::First.index()].board[0] = unit;
+    assert_eq!(g.check_timed_parts(), Some(id));
+
+    // 正から作り直せば食い違いは無くなる。
+    g.players[Seat::First.index()].board[0].refresh_atk();
+    assert_eq!(g.check_timed_parts(), None);
 }
 
 /// 手札とクレストで同じIDを持つと落ちる。クレストも検査の対象であることの確認。

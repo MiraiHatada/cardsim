@@ -11,7 +11,7 @@ fn golden_sword_can_pick_leader_or_follower() {
 
     // 1. 相手の場に【守護】のフォロワーがいても、相手のリーダーを選べる。
     let mut game = hand_game(&db, &[GOLDEN_SWORD], 1);
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -19,6 +19,7 @@ fn golden_sword_can_pick_leader_or_follower() {
         2,
         Keywords::WARD,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -40,7 +41,7 @@ fn golden_sword_can_pick_leader_or_follower() {
 
     // 2. 相手のフォロワーを選ぶ。
     let mut game = hand_game(&db, &[GOLDEN_SWORD], 1);
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -48,6 +49,7 @@ fn golden_sword_can_pick_leader_or_follower() {
         2,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -61,8 +63,26 @@ fn stealth_and_aura_followers_are_not_offered_but_the_leader_is() {
     let db = card_db();
     let mut game = hand_game(&db, &[GOLDEN_SWORD], 1);
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 2, 2, Keywords::AMBUSH, 0),
-        common::make_unit(21, KNIGHT, CardKind::Follower, 2, 2, Keywords::AURA, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            2,
+            Keywords::AMBUSH,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            21,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            2,
+            Keywords::AURA,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     // 相手のリーダーは候補になるので、(card:90021310) はプレイできる。
@@ -104,7 +124,7 @@ fn tentacle_bite_damages_leader_or_follower() {
     p1.pp = 7;
     p1.max_pp = 7;
     p1.hand = vec![common::make_hand_card(100, TENTACLE_BITE)];
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -112,6 +132,7 @@ fn tentacle_bite_damages_leader_or_follower() {
         5,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();

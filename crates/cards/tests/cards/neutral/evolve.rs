@@ -130,11 +130,25 @@ fn olivier_draws_heals_and_super_evolves_another() {
 fn bond_angel_reina_evolves_every_unevolved_follower() {
     let db = common::card_db();
     let mut g = setup(&db, &[], 0);
-    let mut evolved = unit(602, KNIGHT, 2, 2, Keywords::NONE);
+    let mut evolved = unit_with_tribes(
+        602,
+        KNIGHT,
+        2,
+        2,
+        Keywords::NONE,
+        cardsim_core::Tribes::OFFICER,
+    );
     evolved.evolution = Evolution::Evolved;
     common::player_mut(&mut g, Seat::First).board = vec![
         board_card(&db, 600, 10203110),
-        unit(601, KNIGHT, 1, 1, Keywords::NONE),
+        unit_with_tribes(
+            601,
+            KNIGHT,
+            1,
+            1,
+            Keywords::NONE,
+            cardsim_core::Tribes::OFFICER,
+        ),
         evolved,
     ];
     g.step(&db, Action::Evolve { unit: 0 }).unwrap();

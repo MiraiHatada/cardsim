@@ -372,7 +372,15 @@ fn life_sowing_aberration_draws_and_puts_forest_followers_until_the_board_is_ful
     let db = card_db();
     let mut game = setup_game(&db);
     for i in 0..3 {
-        add_follower(&mut game, Seat::First, 101 + i, FAIRY, 1, 1);
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            101 + i,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
     }
     common::set_deck(
         &mut game,

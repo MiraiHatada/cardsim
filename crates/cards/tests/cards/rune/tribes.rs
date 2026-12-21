@@ -77,7 +77,9 @@ fn wonderwitch_emil_counts_the_golem_it_summons() {
 fn kijin_gains_the_destroyed_shikigami_stats() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![KIJIN], 10, 10));
-    common::player_mut(&mut g, Seat::First).destroyed_followers_this_turn = vec![
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers_this_turn = vec![
         CardId::new(TENKOU),
         CardId::new(RAVAGE_ONI),
         CardId::new(RAVAGE_ONI),

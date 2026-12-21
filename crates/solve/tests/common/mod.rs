@@ -5,9 +5,10 @@
 
 //! 手で書いた局面の作り方。カードはカードIDテーブルとスクリプトだけを読む。
 
+use cardsim_core::Timed;
 use cardsim_core::{
-    Action, BoardLoss, CardDb, CardId, CardKind, Crest, Evolution, Game, Held, InstanceId,
-    Keywords, Phase, Player, ReserveCard, Seat, Unit,
+    Action, BoardLoss, CardDb, CardId, CardKind, Crest, DeckBottom, Evolution, Game, Held,
+    InstanceId, Keywords, Phase, Player, ReserveCard, Seat, Unit,
 };
 use cardsim_solve::Question;
 
@@ -89,14 +90,13 @@ fn reset_player(player: &mut Player) {
     player.extra_pp = false;
     player.extra_pp_armed = false;
     player.evolved_this_turn = false;
-    player.attacked_leader_this_turn = false;
-    player.attacked_leader_last_turn = false;
-    player.leader_shielded_until = 0;
-    player.leader_barrier = false;
+    player.tally.attacked_leader_this_turn = false;
+    player.tally.attacked_leader_last_turn = false;
+    player.leader_marks = Timed::new();
     player.leader_damage_taken_bonus = 0;
     player.combo = 0;
-    player.deck_out_wins = false;
-    player.follower_attacked_this_turn = false;
+    player.deck_bottom = DeckBottom::Reaper;
+    player.tally.follower_attacked_this_turn = false;
 }
 
 /// 手札を置く。IDは `Game::alloc_id` で振る。
@@ -117,11 +117,15 @@ pub(crate) fn set_deck(game: &mut Game, seat: Seat, cards: &[u32]) {
     game.players[seat.index()].deck = deck;
 }
 
-/// 場を置く。`(カード, 攻撃力, 体力, キーワード, 出たターン)`。
-pub(crate) fn set_board(game: &mut Game, seat: Seat, units: &[(u32, i32, i32, Keywords, u32)]) {
+/// 場を置く。`(カード, 攻撃力, 体力, キーワード, 出たターン, タイプ)`。
+pub(crate) fn set_board(
+    game: &mut Game,
+    seat: Seat,
+    units: &[(u32, i32, i32, Keywords, u32, cardsim_core::Tribes)],
+) {
     let board = units
         .iter()
-        .map(|&(card, atk, life, keywords, entered_turn)| Unit {
+        .map(|&(card, atk, life, keywords, entered_turn, tribes)| Unit {
             id: game.alloc_id(),
             card: CardId::new(card),
             kind: CardKind::Follower,
@@ -129,12 +133,12 @@ pub(crate) fn set_board(game: &mut Game, seat: Seat, units: &[(u32, i32, i32, Ke
             life,
             max_life: life,
             keywords,
+            atk_parts: Timed::settled(atk),
+            keyword_parts: Timed::settled(keywords),
             evolution: Evolution::None,
             entered_turn,
             destroyed: false,
             attacks: 0,
-            temp_atk: 0,
-            temp_keywords: Keywords::NONE,
             countdown: None,
             sigils: 0,
             fused_kinds: 0,
@@ -148,9 +152,7 @@ pub(crate) fn set_board(game: &mut Game, seat: Seat, units: &[(u32, i32, i32, Ke
             fused_public: false,
             copy_source: InstanceId::NONE,
             board_loss: BoardLoss::None,
-            extra_tribes: cardsim_core::Tribes::NONE,
-            opp_turn_keywords: Keywords::NONE,
-            opp_turn_until: 0,
+            tribes,
         })
         .collect();
     game.players[seat.index()].board = board;
@@ -171,12 +173,12 @@ pub(crate) fn set_amulet(game: &mut Game, seat: Seat, card: u32, entered_turn: u
         life: 0,
         max_life: 0,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(0),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -190,9 +192,7 @@ pub(crate) fn set_amulet(game: &mut Game, seat: Seat, card: u32, entered_turn: u
         fused_public: false,
         copy_source: InstanceId::NONE,
         board_loss: BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     }];
 }
 
@@ -223,17 +223,32 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
 
     let mut game = base_game(db, 21);
     game.turn = 5;
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_life(&mut game, Seat::Second, 1);
     out.push(("one attack", game));
 
     let mut game = base_game(db, 22);
     game.turn = 5;
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
-        &[(WHITE_FOX, 1, 1, Keywords::WARD, 0)],
+        &[(
+            WHITE_FOX,
+            1,
+            1,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_hand(&mut game, Seat::First, &[DRAGONEWT_CRUSH]);
     set_life(&mut game, Seat::Second, 1);
@@ -249,13 +264,24 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
     let mut game = base_game(db, 24);
     game.turn = 5;
     set_hand(&mut game, Seat::First, &[FAIRY, ARROW]);
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
         &[
-            (WHITE_FOX, 1, 1, Keywords::WARD, 0),
-            (FAIRY, 1, 1, Keywords::NONE, 0),
+            (
+                WHITE_FOX,
+                1,
+                1,
+                Keywords::WARD,
+                0,
+                cardsim_core::Tribes::NONE,
+            ),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_life(&mut game, Seat::Second, 1);
@@ -280,14 +306,21 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 3, 4, Keywords::NONE, 4),
-            (FAIRY, 3, 4, Keywords::NONE, 4),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(BATTLE_MERCHANT, 3, 2, Keywords::WARD, 0)],
+        &[(
+            BATTLE_MERCHANT,
+            3,
+            2,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_deck(
         &mut game,
@@ -303,14 +336,21 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 3, 4, Keywords::NONE, 4),
-            (FAIRY, 3, 4, Keywords::NONE, 4),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(RESOLUTE_DRAGONEWT, 2, 3, Keywords::WARD, 0)],
+        &[(
+            RESOLUTE_DRAGONEWT,
+            2,
+            3,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_deck(
         &mut game,

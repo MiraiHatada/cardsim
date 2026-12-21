@@ -108,7 +108,7 @@ mod branching {
         // 次のドローに「山札が尽きた」値を与える。消えていなければ、このドローがそれを使おうとして指し手が失敗する。
         game.give_values(vec![RandomValue::DeckOut {
             seat: Seat::First,
-            win: true,
+            bottom: cardsim_core::DeckBottom::Victory,
         }]);
         game.renew_random(3);
         game.step(&db, Action::Play { hand: 0 })

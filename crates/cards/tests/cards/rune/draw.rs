@@ -17,8 +17,15 @@ fn normal_erosion_needs_a_celestial_hand() {
     };
     assert!(!playable(&g), "cannot play without a celestial hand");
 
-    common::player_mut(&mut g, Seat::First).board =
-        vec![unit(9001, CELESTIAL_HAND, 1, 1, Keywords::NONE, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![unit_with_tribes(
+        9001,
+        CELESTIAL_HAND,
+        1,
+        1,
+        Keywords::NONE,
+        1,
+        cardsim_core::Tribes::ENCROACHER,
+    )];
     assert!(playable(&g));
     let deck = g.player(Seat::First).deck.len();
     step(&mut g, &db, Action::Play { hand: 0 });
@@ -27,7 +34,7 @@ fn normal_erosion_needs_a_celestial_hand() {
     let me = g.player(Seat::First);
     assert!(me.board.is_empty(), "the chosen hand is destroyed");
     assert_eq!(
-        me.destroyed_followers,
+        me.tally.destroyed_followers,
         vec![CardId::new(CELESTIAL_HAND)],
         "the destroyed follower"
     );

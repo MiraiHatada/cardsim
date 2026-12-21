@@ -88,7 +88,11 @@ mod deck_changes {
 
         end_turns(&mut g, &db, 2);
         let h = &g.player(Seat::First).hand[0];
-        assert_eq!(h.state.temp_cost_mod, 0, "ended with the turn");
+        assert_eq!(
+            h.state.cost,
+            cardsim_core::Timed::settled(0),
+            "ended with the turn"
+        );
         assert_eq!(h.cost(db.get(h.card)), 7);
     }
 }
@@ -359,7 +363,7 @@ mod chosen {
         g.players[0].max_pp = 1;
         g.players[0].pp = 1;
         let mut chosen = make_hand_card(901, 301);
-        chosen.state.cost_mod = -3;
+        chosen.state.cost = cardsim_core::Timed::settled(-3);
         g.players[0].hand = vec![make_hand_card(900, 300), chosen];
         g.players[1].board = vec![make_unit(
             500,
@@ -410,7 +414,7 @@ mod enhance {
         me.max_pp = 5;
         me.pp = 5;
         let mut card = make_hand_card(900, 60);
-        card.state.cost_mod = -2; // 手札でのコストは1だが、【エンハンス】では5を払う。
+        card.state.cost = cardsim_core::Timed::settled(-2); // 手札でのコストは1だが、【エンハンス】では5を払う。
         me.hand = vec![card];
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(g.player(Seat::First).pp, 0, "paid 5, not the discounted 1");

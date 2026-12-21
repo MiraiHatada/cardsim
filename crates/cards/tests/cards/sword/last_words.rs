@@ -184,7 +184,13 @@ fn usurpation_supplicant_adds_necklace_then_sword() {
     p1.pp = 3;
     p1.max_pp = 3;
     p1.hand = vec![common::make_hand_card(100, USURPATION_SUPPLICANT)];
-    common::player_mut(&mut game, Seat::Second).board = vec![follower(20, KNIGHT, 3, 3)];
+    common::player_mut(&mut game, Seat::Second).board = vec![follower_with_tribes(
+        20,
+        KNIGHT,
+        3,
+        3,
+        cardsim_core::Tribes::OFFICER,
+    )];
 
     // 【ファンファーレ】で(card:90021340) を手札に加える。
     game.step(&db, Action::Play { hand: 0 }).unwrap();

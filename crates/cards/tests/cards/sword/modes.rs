@@ -78,7 +78,18 @@ fn halved_days_runs_all_modes_with_two_board_cards() {
         let p1 = common::player_mut(&mut game, Seat::First);
         p1.life = 10;
         p1.board = (0..board)
-            .map(|i| common::make_unit(10 + i, KNIGHT, CardKind::Follower, 1, 1, Keywords::NONE, 0))
+            .map(|i| {
+                common::make_unit_with_tribes(
+                    10 + i,
+                    KNIGHT,
+                    CardKind::Follower,
+                    1,
+                    1,
+                    Keywords::NONE,
+                    0,
+                    cardsim_core::Tribes::OFFICER,
+                )
+            })
             .collect();
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(
@@ -125,7 +136,7 @@ fn usurpation_hideout_adds_loot_in_either_mode() {
 
     assert!(game.player(Seat::First).board.is_empty());
     assert_eq!(
-        game.player(Seat::First).destroyed_amulets,
+        game.player(Seat::First).tally.destroyed_amulets,
         vec![CardId::new(USURPATION_HIDEOUT)]
     );
     assert_eq!(game.player(Seat::First).cemetery, 1);

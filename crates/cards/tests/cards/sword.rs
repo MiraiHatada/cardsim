@@ -160,12 +160,40 @@ const REZEAL_CREST: u32 = 11004112;
 /// 前のターンから場にいるカード。種類・スタッツ・キーワードは `db` の定義どおり。
 pub(super) fn card_unit(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
+    common::make_unit_with_tribes(
+        id,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    )
 }
 
 /// キーワードを持たない、前のターンから場にいるフォロワー。
 pub(super) fn follower(id: u32, card: u32, atk: i32, life: i32) -> Unit {
-    common::make_unit(id, card, CardKind::Follower, atk, life, Keywords::NONE, 0)
+    follower_with_tribes(id, card, atk, life, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn follower_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Follower,
+        atk,
+        life,
+        Keywords::NONE,
+        0,
+        tribes,
+    )
 }
 
 /// 席の手札を `cards` にしてPPを `pp` にする。

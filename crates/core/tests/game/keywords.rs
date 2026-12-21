@@ -172,11 +172,11 @@ mod basic_rules {
             assert!(game.player(Seat::First).board.is_empty());
             assert!(game.player(Seat::Second).board.is_empty());
             assert_eq!(
-                game.player(Seat::First).destroyed_followers,
+                game.player(Seat::First).tally.destroyed_followers,
                 vec![CardId::new(6)]
             );
             assert_eq!(
-                game.player(Seat::Second).destroyed_followers,
+                game.player(Seat::Second).tally.destroyed_followers,
                 vec![CardId::new(11)]
             );
             assert_eq!(game.player(Seat::First).cemetery, 1);
@@ -217,11 +217,11 @@ mod basic_rules {
             assert!(game.player(Seat::First).board.is_empty());
             assert!(game.player(Seat::Second).board.is_empty());
             assert_eq!(
-                game.player(Seat::First).destroyed_followers,
+                game.player(Seat::First).tally.destroyed_followers,
                 vec![CardId::new(11)]
             );
             assert_eq!(
-                game.player(Seat::Second).destroyed_followers,
+                game.player(Seat::Second).tally.destroyed_followers,
                 vec![CardId::new(6)]
             );
             assert_eq!(game.player(Seat::First).cemetery, 1);
@@ -232,7 +232,8 @@ mod basic_rules {
         {
             let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
             let mut zero_bane = make_unit(101, 6, CardKind::Follower, 0, 1, Keywords::BANE, 0);
-            zero_bane.atk = 0;
+            zero_bane.atk_parts = cardsim_core::Timed::settled(0);
+            zero_bane.refresh_atk();
             player_mut(&mut game, Seat::First).board.push(zero_bane);
             player_mut(&mut game, Seat::Second).board.push(make_unit(
                 201,
@@ -336,7 +337,8 @@ mod rulings {
         let db = faq_db();
         let mut g = setup(&db, &[]);
         let mut u = unit(10, STEALTH_PING, 1, 1);
-        u.keywords = Keywords::AMBUSH;
+        u.keyword_parts = cardsim_core::Timed::settled(Keywords::AMBUSH);
+        u.refresh_keywords();
         player_mut(&mut g, Seat::First).board.push(u);
         g.step(&db, Action::EndTurn).unwrap();
         assert_eq!(g.player(Seat::Second).life, 19);

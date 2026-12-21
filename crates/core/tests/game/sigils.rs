@@ -126,7 +126,7 @@ fn consuming_the_last_evidence_destroys_it() {
     let me = g.player(Seat::First);
     assert!(clue(&g, Seat::First).is_none(), "evidence 0 is destroyed");
     assert_eq!(
-        me.destroyed_amulets,
+        me.tally.destroyed_amulets,
         vec![CardId::new(CLUE_AMULET)],
         "the destroyed evidence"
     );
@@ -205,7 +205,7 @@ fn destroying_evidence_does_not_work_the_banished_trigger() {
     let me = g.player(Seat::First);
     assert!(clue(&g, Seat::First).is_none());
     assert_eq!(
-        me.destroyed_amulets,
+        me.tally.destroyed_amulets,
         vec![CardId::new(CLUE_AMULET)],
         "the destroyed evidence"
     );
@@ -261,7 +261,7 @@ fn destroying_all_amulets_keeps_earth_sigils_and_destroys_evidence() {
     assert_eq!(me.board.len(), 1);
     assert_eq!(me.board[0].card, CardId::new(SIGIL_AMULET));
     assert_eq!(
-        me.destroyed_amulets,
+        me.tally.destroyed_amulets,
         vec![CardId::new(CLUE_AMULET)],
         "only the evidence"
     );

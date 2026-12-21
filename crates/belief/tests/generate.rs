@@ -1,8 +1,9 @@
 //! 知識だけから候補を作ること。
 
 use cardsim_belief::{
-    ApproxKind, CheckKind, CountRanges, GenerateError, Hypothesis, KnowledgeEvent, KnownList,
-    PlayerKnowledge, PublicBoard, Reveal, check, generate, open_decklist,
+    ApproxKind, Candidate, CheckKind, CountRanges, GenerateError, Generator, Hypothesis,
+    KnowledgeEvent, KnownList, PlayerKnowledge, PublicBoard, Reveal, check, generate,
+    open_decklist,
 };
 use cardsim_core::{
     Action, CardDb, CardFilter, CardId, ChoiceFilter, Event, Game, InstanceId, Keywords, Latent,
@@ -14,13 +15,14 @@ use common::{
     ACTIVATION_OPTION_SPELL, ADD_FUSE_SPELL, ADD_TOKEN_SPELL, ADD_TWO_SPELL, ADDED_TOKEN,
     BANISH_HAND_SPELL, BIG, BLANK_SPELL, BOOST_SPELL, CHEAP, CHEAP_DRAW_SPELL,
     CHOOSE_BUFF_FOLLOWER, CHOOSE_BUFF_SPELL, CHOOSE_TRANSFORM_FOLLOWER, CLUE_AMULET,
-    COPY_DECK_SPELL, COPY_HAND_SPELL, COSTLY, CROSS_ZONE_SPELL, DECK_DOWN_SPELL, DECK_UP_SPELL,
-    DISCARD_ALL_CLUES_SPELL, DISCARD_CHOICE_SPELL, DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER,
-    DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL, DRAW_FOLLOWER_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL,
-    DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET, FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN,
-    FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN, HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL,
-    HAND_TO_DECK_SPELL, HEAVY, PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER,
-    PROOF_FOLLOWER, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
+    COPY_DECK_SPELL, COPY_HAND_SPELL, COSTLY, CROSS_ZONE_SPELL, CRYSTAL_AMULET, CRYSTAL_FOLLOWER,
+    DECK_DOWN_SPELL, DECK_UP_SPELL, DESTROY_SPELL, DISCARD_ALL_CLUES_SPELL, DISCARD_CHOICE_SPELL,
+    DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL,
+    DRAW_FOLLOWER_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL, DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET,
+    FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN, FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN,
+    HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL, HAND_TO_DECK_SPELL, HEAVY, KIND_TRANSFORM_SPELL,
+    PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, PUT_HAND_SPELL,
+    RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
     ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, next_draw_is, play, world,
 };
 
@@ -91,6 +93,101 @@ fn games_that_differ_only_in_secrets_give_the_same_candidates() {
     }
 }
 
+/// 候補の盤面・仮説・近似が一致することを確かめる。
+fn assert_same_candidate(label: &str, seed: u64, reused: &Candidate, fresh: &Candidate) {
+    assert_eq!(reused.game, fresh.game, "{label}: seed {seed}: game");
+    assert_eq!(
+        reused.game.state_hash_with_internals(),
+        fresh.game.state_hash_with_internals(),
+        "{label}: seed {seed}: game internals"
+    );
+    assert_eq!(
+        reused.hypothesis.opponent_deck, fresh.hypothesis.opponent_deck,
+        "{label}: seed {seed}: opponent deck"
+    );
+    let events = |candidate: &Candidate| {
+        candidate
+            .hypothesis
+            .completed
+            .events()
+            .map(|event| format!("{event:?}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        events(reused),
+        events(fresh),
+        "{label}: seed {seed}: completed events"
+    );
+    assert_eq!(
+        reused.approximations, fresh.approximations,
+        "{label}: seed {seed}: approximations"
+    );
+}
+
+/// seed ごとに新しい `Generator` を使った結果と使い回した結果を比べる。
+/// 一巡した後、同じ `Generator` に同じ seed を逆順で渡してもう一度比べる。
+fn assert_reused_generator_matches_fresh(db: &CardDb, game: &Game, observer: Seat, label: &str) {
+    let knowledge = PlayerKnowledge::observe(game, observer).expect("knowledge");
+    let truth = Hypothesis::from_truth(game, observer).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck);
+    let seeds = [0u64, 1, 7, 23];
+    let fresh: Vec<Candidate> = seeds
+        .iter()
+        .map(|&seed| {
+            Generator::new(db, &knowledge)
+                .generate(&prior, seed)
+                .expect("fresh candidate")
+        })
+        .collect();
+    let generator = Generator::new(db, &knowledge);
+    let forward: Vec<Candidate> = seeds
+        .iter()
+        .map(|&seed| generator.generate(&prior, seed).expect("reused candidate"))
+        .collect();
+    for ((&seed, reused), fresh) in seeds.iter().zip(&forward).zip(&fresh) {
+        assert_same_candidate(label, seed, reused, fresh);
+    }
+    let reversed: Vec<u64> = seeds.iter().rev().copied().collect();
+    let backward: Vec<Candidate> = reversed
+        .iter()
+        .map(|&seed| generator.generate(&prior, seed).expect("reused candidate"))
+        .collect();
+    for ((&seed, reused), fresh) in reversed.iter().zip(&backward).zip(fresh.iter().rev()) {
+        assert_same_candidate(label, seed, reused, fresh);
+    }
+}
+
+#[test]
+fn a_reused_generator_matches_fresh_calls_when_a_hand_transform_is_planned() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[GROWING_SPELL, BOOST_SPELL, 1],
+        &[2, 3, 4, 5, 6, 1],
+        3,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, BOOST_SPELL);
+    play(&mut game, &db, Seat::Second, GROWN_TOKEN);
+    assert_reused_generator_matches_fresh(&db, &game, Seat::First, "hand transform");
+}
+
+#[test]
+fn a_reused_generator_matches_fresh_calls_without_a_hand_transform() {
+    let db = db();
+    let game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[PICK_SPELL, 1, 2],
+        &[3, 4, 5, 6, 1, 2],
+        3,
+    );
+    assert_reused_generator_matches_fresh(&db, &game, Seat::First, "no hand transform");
+}
+
 #[test]
 fn a_candidate_keeps_the_public_board_the_sizes_and_the_observer_hand() {
     let db = db();
@@ -108,7 +205,7 @@ fn a_candidate_keeps_the_public_board_the_sizes_and_the_observer_hand() {
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
     let candidate = generate(&db, &knowledge, &prior, 9).expect("candidate");
-    let (board, own) = PublicBoard::from_game(&candidate.game, Seat::First).expect("candidate");
+    let (board, own) = PublicBoard::from_game(&candidate.game, Seat::First);
     assert_eq!(&board, knowledge.board());
     assert_eq!(&own, knowledge.own());
     assert!(!candidate.game.is_sealed());
@@ -874,6 +971,110 @@ fn a_hidden_hand_group_transform_does_not_take_a_public_plan() {
     }
 }
 
+// 処理待ちの【スペルブースト時】によるデッキ内の変身を記録からたどり直し、相手の知識から作った候補を検査する [rule:in-hand.held-at-resolve]。
+#[test]
+fn a_hidden_deck_transform_replays_and_passes_the_checker() {
+    use cardsim_belief::replay_truth;
+    use cardsim_core::{
+        Ability, CardDef, CardKind as CoreKind, Effect as CoreEffect, Trigger, Value,
+    };
+    const RETURN_AND_BOOST: u32 = 300;
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(RETURN_AND_BOOST),
+        name: "belief test return and boost".to_string(),
+        kind: CoreKind::Spell,
+        cost: 0,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            CoreEffect::Seq(vec![
+                CoreEffect::HandAllToDeck,
+                CoreEffect::Spellboost(
+                    cardsim_core::effect::Target::AllyHandCards,
+                    Value::Const(1),
+                ),
+            ]),
+        )],
+        ..Default::default()
+    });
+    let mut game = world(
+        &db,
+        &[1],
+        &[1; 6],
+        &[RETURN_AND_BOOST, GROWING_SPELL],
+        &[1; 6],
+        3,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, RETURN_AND_BOOST);
+    assert!(
+        game.player(Seat::Second)
+            .deck
+            .iter()
+            .any(|c| c.card == CardId::new(GROWN_TOKEN)),
+        "the queued spellboost transforms the returned card in the deck"
+    );
+    let trace = game.trace().expect("sealed");
+    let reserves = replay_truth(&db, trace).expect("the deck transform replays");
+    assert!(
+        reserves[Seat::Second.index()]
+            .deck
+            .iter()
+            .any(|c| c.card == CardId::new(GROWN_TOKEN))
+    );
+    assert!(
+        reserves[Seat::Second.index()]
+            .deck
+            .iter()
+            .all(|c| c.card != CardId::new(GROWING_SPELL))
+    );
+
+    let owner = PlayerKnowledge::observe(&game, Seat::Second).expect("owner knowledge");
+    assert!(owner.events().iter().any(|event| matches!(
+        event,
+        KnowledgeEvent::Transform {
+            into: Reveal::Known(into),
+            ..
+        } if *into == CardId::new(GROWN_TOKEN)
+    )));
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("opponent knowledge");
+    assert!(
+        !knowledge
+            .events()
+            .iter()
+            .any(|event| matches!(event, KnowledgeEvent::Transform { .. })),
+        "the deck transform is hidden from the opponent"
+    );
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    // 候補の世界でも、相手の手札にそのカードを置いた候補では、デッキの中で変身している。
+    // 変身後のカードはデッキのリストに無いトークンなので、候補のデッキにあれば作り直しが変身を当てた。
+    let mut transformed = 0;
+    for seed in 0..60 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
+        assert!(
+            !kinds.contains(&ApproxKind::ReplayFailed),
+            "seed {seed}: {kinds:?}"
+        );
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+        if candidate
+            .game
+            .player(Seat::Second)
+            .deck
+            .iter()
+            .any(|c| c.card == CardId::new(GROWN_TOKEN))
+        {
+            transformed += 1;
+        }
+    }
+    assert!(
+        transformed > 0,
+        "some candidate puts the card in the hand and transforms it in the deck"
+    );
+}
+
 // 同じ個体には別のターンにまた融合できるので、デッキに1枚の種類に2回融合してもよい [rule:fusion.in-hand-once]。
 #[test]
 fn fusing_the_same_card_on_two_turns_needs_one_individual() {
@@ -1155,7 +1356,7 @@ fn another_card_discounted_in_the_same_group_is_not_counted() {
         .player(Seat::Second)
         .hand
         .iter()
-        .position(|c| c.card == CardId::new(DISCOUNT_FOLLOWER) && c.state.cost_mod == -2)
+        .position(|c| c.card == CardId::new(DISCOUNT_FOLLOWER) && c.state.cost.permanent() == -2)
         .expect("the card drawn first is discounted twice");
     game.step(&db, cardsim_core::Action::Play { hand: first })
         .expect("play");
@@ -1201,7 +1402,7 @@ fn a_retried_candidate_is_the_same_for_the_same_input() {
         .player(Seat::Second)
         .hand
         .iter()
-        .position(|c| c.card == CardId::new(DISCOUNT_FOLLOWER) && c.state.cost_mod == -2)
+        .position(|c| c.card == CardId::new(DISCOUNT_FOLLOWER) && c.state.cost.permanent() == -2)
         .expect("the card drawn first is discounted twice");
     game.step(&db, cardsim_core::Action::Play { hand: first })
         .expect("play");
@@ -1256,7 +1457,7 @@ fn a_candidate_fires_hand_abilities_on_its_own_hand() {
             if card.card == CardId::new(DISCOUNT_FOLLOWER) {
                 drew += 1;
                 // スペルのプレイと `BOOST_SPELL` の効果の2回ぶん下がる。
-                assert_eq!(card.state.cost_mod, -2, "seed {seed}");
+                assert_eq!(card.state.cost.permanent(), -2, "seed {seed}");
             }
         }
     }
@@ -2807,7 +3008,7 @@ fn hand_granted_texts_are_the_same_in_every_candidate() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for seed in 0..40u64 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
-        let (board, _) = PublicBoard::from_game(&candidate.game, Seat::First).expect("candidate");
+        let (board, _) = PublicBoard::from_game(&candidate.game, Seat::First);
         assert_eq!(
             board.players[Seat::Second.index()].board[0].granted,
             expected,
@@ -2819,6 +3020,344 @@ fn hand_granted_texts_are_the_same_in_every_candidate() {
             "seed {seed}"
         );
         assert_eq!(&board, knowledge.board(), "seed {seed}");
+    }
+}
+
+/// 登場時に公開された2回分の付与を、手札に残った別のフォロワーに割り振らない。
+#[test]
+fn a_hand_grant_stays_on_the_follower_that_enters_the_board() {
+    let db = db();
+    let hand = [HAND_GRANT_SPELL, HAND_GRANT_SPELL, FAT, HEAVY];
+    let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    for _ in 0..2 {
+        play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+        let index = hand_index(&game, Seat::Second, FAT);
+        choose_hand(&mut game, &db, index);
+    }
+    play(&mut game, &db, Seat::Second, FAT);
+    let expected = vec![
+        (CardId::new(HAND_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        for card in &candidate.game.player(Seat::Second).hand {
+            assert!(
+                card.granted().is_empty(),
+                "seed {seed}: {:?}",
+                card.granted()
+            );
+        }
+        let board = &candidate.game.player(Seat::Second).board;
+        assert_eq!(board.len(), 1);
+        assert_eq!(board[0].card, CardId::new(FAT));
+        assert_eq!(board[0].granted, expected, "seed {seed}");
+        assert_eq!(board[0].hand_granted, 2, "seed {seed}");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+    }
+}
+
+/// 手札での付与先が登場時の公開の付与と食い違う試行は引き直す。
+/// 同じ付与を受けて場に出る個体が複数いるため、先読みだけでは付与先が決まらない。
+#[test]
+fn a_hand_grant_that_does_not_match_the_public_entry_is_retried() {
+    let db = db();
+    let hand = [
+        HAND_GRANT_SPELL,
+        HAND_GRANT_SPELL,
+        HAND_GRANT_SPELL,
+        HAND_OTHER_GRANT_SPELL,
+        FAT,
+        HEAVY,
+        1,
+    ];
+    let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    for (spell, follower) in [
+        (HAND_GRANT_SPELL, FAT),
+        (HAND_GRANT_SPELL, HEAVY),
+        (HAND_OTHER_GRANT_SPELL, HEAVY),
+        (HAND_GRANT_SPELL, FAT),
+    ] {
+        play(&mut game, &db, Seat::Second, spell);
+        let index = hand_index(&game, Seat::Second, follower);
+        choose_hand(&mut game, &db, index);
+    }
+    play(&mut game, &db, Seat::Second, FAT);
+    play(&mut game, &db, Seat::Second, HEAVY);
+    assert_eq!(
+        game.player(Seat::Second).board[1].granted,
+        [
+            (CardId::new(HAND_GRANT_SPELL), 1),
+            (CardId::new(HAND_OTHER_GRANT_SPELL), 1),
+        ]
+    );
+    let fat_granted = vec![
+        (CardId::new(HAND_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    let heavy_granted = vec![
+        (CardId::new(HAND_GRANT_SPELL), 1),
+        (CardId::new(HAND_OTHER_GRANT_SPELL), 1),
+    ];
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        let board = &candidate.game.player(Seat::Second).board;
+        assert_eq!(board.len(), 2);
+        assert_eq!(board[0].card, CardId::new(FAT));
+        assert_eq!(board[0].granted, fat_granted, "seed {seed}");
+        assert_eq!(board[1].card, CardId::new(HEAVY));
+        assert_eq!(board[1].granted, heavy_granted, "seed {seed}");
+        for card in &candidate.game.player(Seat::Second).hand {
+            assert!(
+                card.granted().is_empty(),
+                "seed {seed}: {:?}",
+                card.granted()
+            );
+        }
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+    }
+}
+
+/// 付与先が後で捨てられた場合も、引き直しでは全体から選んで、公開の付与と合う付与先に届く。
+#[test]
+fn a_hand_grant_to_a_discarded_follower_is_reached_on_retry() {
+    let db = db();
+    let hand = [
+        HAND_GRANT_SPELL,
+        DISCARD_CHOICE_SPELL,
+        HAND_GRANT_SPELL,
+        FAT,
+        HEAVY,
+    ];
+    let mut game = world(
+        &db,
+        &[1, 2, 3],
+        &[1; 6],
+        &hand,
+        &[BLANK_SPELL, BLANK_SPELL, BLANK_SPELL],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+    let index = hand_index(&game, Seat::Second, HEAVY);
+    choose_hand(&mut game, &db, index);
+    play(&mut game, &db, Seat::Second, DISCARD_CHOICE_SPELL);
+    let index = hand_index(&game, Seat::Second, HEAVY);
+    choose_hand(&mut game, &db, index);
+    play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+    let index = hand_index(&game, Seat::Second, FAT);
+    choose_hand(&mut game, &db, index);
+    play(&mut game, &db, Seat::Second, FAT);
+    let expected = vec![(CardId::new(HAND_GRANT_SPELL), 1)];
+    assert_eq!(game.player(Seat::Second).board[0].granted, expected);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        let board = &candidate.game.player(Seat::Second).board;
+        assert_eq!(board.len(), 1);
+        assert_eq!(board[0].card, CardId::new(FAT));
+        assert_eq!(board[0].granted, expected, "seed {seed}");
+        assert_eq!(board[0].hand_granted, 1, "seed {seed}");
+        for card in &candidate.game.player(Seat::Second).hand {
+            assert!(
+                card.granted().is_empty(),
+                "seed {seed}: {:?}",
+                card.granted()
+            );
+        }
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+    }
+}
+
+/// 結晶の形で場に出たときは手札の付与を公開の登場時の値に含めず、候補も引き直さない。
+#[test]
+fn a_crystal_play_does_not_publish_the_hand_granted_texts() {
+    let db = db();
+    let hand = [HAND_GRANT_SPELL, CRYSTAL_FOLLOWER];
+    let mut game = world(
+        &db,
+        &[1, 2, 3],
+        &[1; 6],
+        &hand,
+        &[BLANK_SPELL, BLANK_SPELL, BLANK_SPELL],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+    let index = hand_index(&game, Seat::Second, CRYSTAL_FOLLOWER);
+    choose_hand(&mut game, &db, index);
+    // 残りPPを結晶のコスト1にして、本体ではなく結晶の形で出す。
+    game.players[Seat::Second.index()].pp = 1;
+    play(&mut game, &db, Seat::Second, CRYSTAL_FOLLOWER);
+    let board = &game.player(Seat::Second).board;
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].card, CardId::new(CRYSTAL_AMULET));
+    assert!(board[0].granted.is_empty());
+    assert_eq!(board[0].hand_granted, 0);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let played = knowledge
+        .events()
+        .iter()
+        .find_map(|event| match event {
+            KnowledgeEvent::Leave {
+                seat: Seat::Second,
+                to: LeaveTo::Played,
+                played: Some(play),
+                ..
+            } if play.entry.is_some() => Some(play),
+            _ => None,
+        })
+        .expect("the crystal play");
+    assert_eq!(played.played_as, Some(CardId::new(CRYSTAL_AMULET)));
+    assert!(
+        played
+            .entry
+            .as_ref()
+            .expect("an amulet entry")
+            .granted
+            .is_empty()
+    );
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "{report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        assert!(
+            !candidate
+                .approximations
+                .iter()
+                .any(|a| a.kind == ApproxKind::Retried),
+            "seed {seed}: {:?}",
+            candidate.approximations
+        );
+        let board = &candidate.game.player(Seat::Second).board;
+        assert_eq!(board.len(), 1);
+        assert_eq!(board[0].card, CardId::new(CRYSTAL_AMULET));
+        assert!(board[0].granted.is_empty(), "seed {seed}");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+    }
+}
+
+/// 付与先の候補が多くても、公開の付与から付与先を絞って引き直さずに当てる。
+#[test]
+fn a_hand_grant_prefers_the_follower_that_will_enter_the_board() {
+    let db = db();
+    let hand = [HAND_GRANT_SPELL, HAND_GRANT_SPELL, FAT, 1, 2, 3, 4, 5];
+    let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    for _ in 0..2 {
+        play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+        let index = hand_index(&game, Seat::Second, FAT);
+        choose_hand(&mut game, &db, index);
+    }
+    play(&mut game, &db, Seat::Second, FAT);
+    let expected = vec![
+        (CardId::new(HAND_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        assert!(
+            !candidate
+                .approximations
+                .iter()
+                .any(|a| a.kind == ApproxKind::Retried),
+            "seed {seed}: {:?}",
+            candidate.approximations
+        );
+        let board = &candidate.game.player(Seat::Second).board;
+        assert_eq!(board.len(), 1);
+        assert_eq!(board[0].card, CardId::new(FAT));
+        assert_eq!(board[0].granted, expected, "seed {seed}");
+        for card in &candidate.game.player(Seat::Second).hand {
+            assert!(
+                card.granted().is_empty(),
+                "seed {seed}: {:?}",
+                card.granted()
+            );
+        }
+    }
+}
+
+/// フォロワーが破壊された後も、登場時に公開された付与と一致する候補を生成する。
+#[test]
+fn a_hand_grant_is_checked_after_the_follower_leaves_the_board() {
+    let db = db();
+    let hand = [HAND_GRANT_SPELL, HAND_GRANT_SPELL, FAT, HEAVY];
+    let mut game = world(&db, &[DESTROY_SPELL], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    for _ in 0..2 {
+        play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+        let index = hand_index(&game, Seat::Second, FAT);
+        choose_hand(&mut game, &db, index);
+    }
+    play(&mut game, &db, Seat::Second, FAT);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::First, DESTROY_SPELL);
+    game.step(&db, Action::Choose(Pick::Enemy(0)))
+        .expect("choose the follower to destroy");
+    assert!(game.player(Seat::Second).board.is_empty());
+    let expected = vec![
+        (CardId::new(HAND_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        assert!(
+            !candidate
+                .approximations
+                .iter()
+                .any(|a| a.kind == ApproxKind::Retried),
+            "seed {seed}: {:?}",
+            candidate.approximations
+        );
+        assert!(candidate.game.player(Seat::Second).board.is_empty());
+        for card in &candidate.game.player(Seat::Second).hand {
+            assert!(
+                card.granted().is_empty(),
+                "seed {seed}: {:?}",
+                card.granted()
+            );
+        }
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+        let played = candidate
+            .hypothesis
+            .completed
+            .events()
+            .find_map(|event| match event {
+                Event::Leave {
+                    to: LeaveTo::Played,
+                    played: Some(play),
+                    ..
+                } if play.entry.as_ref().is_some_and(|e| !e.granted.is_empty()) => {
+                    play.entry.as_ref()
+                }
+                _ => None,
+            })
+            .expect("the follower's play entry");
+        assert_eq!(played.granted, expected, "seed {seed}");
     }
 }
 
@@ -2893,5 +3432,305 @@ fn a_hidden_option_whose_added_card_returned_to_deck_changes_it() {
         assert!(matches!(token.atk_mod_total(), 1 | 2), "gseed {gseed}");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
+    }
+}
+
+/// 後で公開される同種カードの枚数が変身した枚数を上回っても、すべての個体を復元できる。
+#[test]
+fn a_kind_transform_with_more_visible_cards_than_it_changed_generates_a_valid_candidate() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[KIND_TRANSFORM_SPELL, 2],
+        &[3, 3, 3, 3],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
+    play(&mut game, &db, Seat::Second, 3);
+    play(&mut game, &db, Seat::Second, 3);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "truth: {report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 1..=2 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+    }
+}
+
+/// 変身後に公開されたカードは、初期デッキにない種類でも復元できる。
+#[test]
+fn a_kind_transform_can_create_visible_cards_missing_from_the_deck_list() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[KIND_TRANSFORM_SPELL, 2, 2],
+        &[2, 1, 1, 1],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
+    play(&mut game, &db, Seat::Second, 3);
+    play(&mut game, &db, Seat::Second, 3);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "truth: {report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 1..=2 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+    }
+}
+
+/// 観測者が相手の手札からコピーしたカードを、後で相手がプレイする。
+/// 相手のデッキにその種類は1枚しかないので、コピー元と後で公開されるカードは同じ個体。
+#[test]
+fn a_copy_of_a_hand_card_is_the_card_played_later() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[COPY_HAND_SPELL],
+        &[BLANK_SPELL, BLANK_SPELL],
+        &[],
+        &[2, 3, 3],
+        1,
+    );
+    next_draw_is(&mut game, Seat::Second, 2);
+    end_turn(&mut game, &db);
+    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
+    end_turn(&mut game, &db);
+    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+        seat: Seat::Second,
+        position: 0,
+        card: CardId::new(2),
+    }]);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    next_draw_is(&mut game, Seat::Second, 3);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, 2);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+    }
+}
+
+/// 相手の初期の手札にしか無いカードをコピーし、後で相手がそのカードをプレイする。
+/// デッキ内の個体に結び付けた推測をそのまま使えなくても、候補を作れる。
+#[test]
+fn a_copied_only_hand_card_played_later_still_gives_a_candidate() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[COPY_HAND_SPELL],
+        &[1; 5],
+        &[BLANK_SPELL],
+        &[1, 1, 1, 1, 1],
+        1,
+    );
+    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+        seat: Seat::Second,
+        position: 0,
+        card: CardId::new(BLANK_SPELL),
+    }]);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    next_draw_is(&mut game, Seat::Second, 1);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, BLANK_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+    }
+}
+
+/// 変身先と同じ種類のカードが変身前からあり、後でプレイされても、指定外の種類は変身させない。
+#[test]
+fn a_kind_transform_does_not_change_a_card_of_another_kind() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[KIND_TRANSFORM_SPELL, 3],
+        &[1, 1, 1, 1],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
+    play(&mut game, &db, Seat::Second, 3);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "truth: {report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+        let mut replay = cardsim_belief::Replay::new(&db, &[]);
+        for event in candidate.hypothesis.completed.events() {
+            if let Event::TransformKind { from, ids, .. } = event {
+                for &(old, _) in &ids.truth {
+                    let kind = replay
+                        .reserves()
+                        .iter()
+                        .find_map(|r| r.get(old))
+                        .map(|(_, card)| card.card);
+                    assert_eq!(
+                        kind,
+                        Some(*from),
+                        "seed {seed}: the kind transform changed another kind"
+                    );
+                }
+            }
+            replay.apply(event).expect("the candidate replays");
+        }
+    }
+}
+
+/// 手札から場に出たカードと、後でプレイした同じ種類のカードは別の個体として扱う。
+#[test]
+fn a_soft_card_that_left_the_hand_is_not_merged_with_a_later_card() {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], &[PUT_HAND_SPELL, 2, 2], &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, PUT_HAND_SPELL);
+    choose_hand(&mut game, &db, 0);
+    play(&mut game, &db, Seat::Second, 2);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "truth: {report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+        // 個体を統合すると後のプレイを再生できず、候補を作り直すことになる。
+        assert!(
+            !candidate
+                .approximations
+                .iter()
+                .any(|a| a.kind == ApproxKind::Retried),
+            "seed {seed}: the merged candidate was retried: {:?}",
+            candidate.approximations
+        );
+    }
+}
+
+/// 相手が観測者のデッキからコピーしたカードを、一括変身で別の種類に変える。
+/// コピーで加わったカードも変身の枠の容量に数える。
+#[test]
+fn a_copy_before_a_kind_transform_gives_the_transform_its_capacity() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[2, 1, 1, 1, 1],
+        &[KIND_TRANSFORM_SPELL, COPY_DECK_SPELL, 1],
+        &[1, 1, 1, 1],
+        1,
+    );
+    end_turn(&mut game, &db);
+    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+        seat: Seat::First,
+        card: CardId::new(2),
+        state: None,
+    }]);
+    play(&mut game, &db, Seat::Second, COPY_DECK_SPELL);
+    play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
+    play(&mut game, &db, Seat::Second, 3);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "truth: {report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
+    }
+}
+
+/// 非公開の変身の後で加わった別の種類のコピーをプレイする。
+/// コピーの個体を先の変身の結果に割り当ててはならない。
+#[test]
+fn a_kind_transform_does_not_take_the_later_copied_card() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 5],
+        &[KIND_TRANSFORM_SPELL, COPY_DECK_SPELL],
+        &[2, 1, 1, 1],
+        1,
+    );
+    next_draw_is(&mut game, Seat::Second, 2);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
+    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+        seat: Seat::First,
+        card: CardId::new(1),
+        state: None,
+    }]);
+    play(&mut game, &db, Seat::Second, COPY_DECK_SPELL);
+    play(&mut game, &db, Seat::Second, 1);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let report = check(&db, &knowledge, &truth);
+    assert!(report.passed(), "truth: {report:?}");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..20u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(
+            report.passed(),
+            "seed {seed}: {report:?} approx {:?}",
+            candidate.approximations
+        );
     }
 }

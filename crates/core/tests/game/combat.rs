@@ -137,11 +137,11 @@ mod basic_rules {
         assert!(game.player(Seat::First).board.is_empty());
         assert!(game.player(Seat::Second).board.is_empty());
         assert_eq!(
-            game.player(Seat::First).destroyed_followers,
+            game.player(Seat::First).tally.destroyed_followers,
             vec![CardId::new(2)]
         );
         assert_eq!(
-            game.player(Seat::Second).destroyed_followers,
+            game.player(Seat::Second).tally.destroyed_followers,
             vec![CardId::new(2)]
         );
         assert_eq!(game.player(Seat::First).cemetery, 1);
@@ -329,9 +329,8 @@ mod ordering {
         );
     }
 
-    /// リーダーへの攻撃で、攻撃した本人の【攻撃時】→自分のクレストの見張り→相手のクレストの見張りの順。
-    /// 攻撃したフォロワーの【攻撃時】は自分の見張りより先に働く [rule:crest.attack-order]。
-    /// 見張り同士の順は今の振る舞いを固める。実機の根拠は無い。
+    /// リーダーへの攻撃では、攻撃したフォロワーの【攻撃時】が見張りより先に働く [rule:resolve.subject-first] [rule:crest.attack-order]。
+    /// クレストの見張りは攻撃側、守る側の順。攻撃側は常にターンプレイヤー [rule:resolve.side-order]。
     #[test]
     fn a_leader_attack_runs_strike_then_the_own_crest_then_the_opponent_crest() {
         let db = order_db();
@@ -388,7 +387,7 @@ mod artifacts_and_puppets {
         );
         assert_eq!(g.player(Seat::Second).board[0].life, 5);
         assert_eq!(
-            g.player(Seat::First).destroyed_followers,
+            g.player(Seat::First).tally.destroyed_followers,
             vec![CardId::new(2)]
         );
 
@@ -592,7 +591,8 @@ mod zero_attack {
     use crate::common::*;
     use cardsim_core::effect::Target as EffectTarget;
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Seat, Target, Trigger,
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, LeaderMarks, Seat,
+        Target, Timed, Trigger,
     };
 
     const ZERO_ATTACKER: u32 = 930;
@@ -648,7 +648,7 @@ mod zero_attack {
             Keywords::NONE,
             0,
         )];
-        player_mut(&mut g, Seat::Second).leader_barrier = true;
+        player_mut(&mut g, Seat::Second).leader_marks = Timed::settled(LeaderMarks::BARRIER);
         g.step(
             &db,
             Action::Attack {
@@ -659,7 +659,10 @@ mod zero_attack {
         .unwrap();
         assert_eq!(g.player(Seat::Second).life, 20, "0 damage to the leader");
         assert!(
-            !g.player(Seat::Second).leader_barrier,
+            !g.player(Seat::Second)
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
             "0 damage removes the leader's barrier"
         );
         assert_eq!(g.player(Seat::First).life, 12, "the strike ability worked");
@@ -759,6 +762,6 @@ mod attacked_last_turn {
         assert_eq!(g.player(Seat::Second).life, 20, "no combat damage");
         g.step(&db, Action::EndTurn).unwrap();
         g.step(&db, Action::EndTurn).unwrap();
-        assert!(g.player(Seat::First).attacked_leader_last_turn);
+        assert!(g.player(Seat::First).tally.attacked_leader_last_turn);
     }
 }

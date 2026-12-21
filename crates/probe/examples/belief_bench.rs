@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 
 use cardsim_belief::{
-    CheckReport, CountRanges, DeckPrior, GenerateError, Hypothesis, KnownList, PlayerKnowledge,
-    check, generate,
+    CheckReport, CountRanges, DeckPrior, GenerateError, Generator, Hypothesis, KnownList,
+    PlayerKnowledge, check,
 };
 use cardsim_core::{CardDb, CardId, Class, Game, Phase, ReserveCard, Rng, Seat};
 use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig};
@@ -316,11 +316,12 @@ fn generated(
 ) {
     let prior = prior_for(db, &sample.game, sample.observer, subject, seed);
     let start = Instant::now();
-    let first = generate(db, knowledge, prior.as_ref(), seed);
+    let generator = Generator::new(db, knowledge);
+    let first = generator.generate(prior.as_ref(), seed);
     let one = start.elapsed();
     let start = Instant::now();
     for k in 1..4 {
-        let _ = std::hint::black_box(generate(db, knowledge, prior.as_ref(), seed + k));
+        let _ = std::hint::black_box(generator.generate(prior.as_ref(), seed + k));
     }
     let four = one + start.elapsed();
     stats.times_one.push(one);

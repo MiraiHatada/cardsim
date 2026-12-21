@@ -129,7 +129,15 @@ fn firing_pin_jailer_last_words_heal() {
     let mut game = setup(&db, &Setup::new(&[], 10));
 
     common::player_mut(&mut game, Seat::First).life = 15;
-    add_follower(&mut game, Seat::First, 1, FIRING_PIN_JAILER, 3, 3);
+    add_follower_with_tribes(
+        &mut game,
+        Seat::First,
+        1,
+        FIRING_PIN_JAILER,
+        3,
+        3,
+        cardsim_core::Tribes::ARTIFACT,
+    );
     add_follower(&mut game, Seat::Second, 2, 10041110, 5, 5);
 
     // 攻撃して(card:90074150) を破壊する。【ラストワード】でリーダーを2回復。
@@ -235,7 +243,14 @@ fn the_last_words_of_a_follower_dying_with_the_leader_do_not_work() {
     );
     common::player_mut(&mut game, Seat::First).life = 20;
     common::player_mut(&mut game, Seat::Second).life = 1;
-    common::player_mut(&mut game, Seat::Second).board = vec![unit(200, DOLL_SLAUGHTER, 1, 1, 0)];
+    common::player_mut(&mut game, Seat::Second).board = vec![unit_with_tribes(
+        200,
+        DOLL_SLAUGHTER,
+        1,
+        1,
+        0,
+        cardsim_core::Tribes::PUPPETRY,
+    )];
     game.step(&db, Action::Play { hand: 0 })
         .expect("Marsha is playable");
 

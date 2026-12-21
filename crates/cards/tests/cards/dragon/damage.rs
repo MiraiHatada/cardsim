@@ -1518,8 +1518,7 @@ fn extreme_manifestation_crest_adds_a_fang_after_attacking_belen_angel_real() {
     assert_eq!(fangs, 1, "the crest adds a fang for the survived damage");
 }
 
-/// ダメージを受けて残ったフォロワー自身の能力が、クレストの見張りより先に働く。
-/// 今の振る舞いを固める。実機の根拠は無い。
+/// ダメージを受けて残ったフォロワー自身の能力はクレストの見張りより先に働く [rule:resolve.subject-first]。
 /// 「ダメージを受けて破壊されなかったとき」の定義は [rule:damage.survived]。
 #[test]
 fn survived_damage_runs_own_ability_before_the_crest_watcher() {
@@ -1559,7 +1558,7 @@ fn survived_damage_runs_own_ability_before_the_crest_watcher() {
 }
 
 /// 2体が同時にダメージを受けて残った場合、1体目の能力と見張りを処理してから2体目の能力と見張りを処理する。
-/// 今の振る舞いを固める。実機の根拠は無い。
+/// 各フォロワー自身の能力を、そのフォロワーが受けたダメージを見張る段より先に積む [rule:resolve.subject-first]。
 /// 「ダメージを受けて破壊されなかったとき」の定義は [rule:damage.survived]。
 #[test]
 fn two_surviving_followers_run_each_own_ability_before_its_crest_watcher() {

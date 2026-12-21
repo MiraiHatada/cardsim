@@ -142,16 +142,16 @@ impl Default for Weights {
 }
 
 /// このターンを越えてユニットが保つ攻撃力。
-/// ターン終了までの強化は数えない（盤面は先のターンのために評価する）。
+/// 先のターンに残る強さを評価するため、どちらの席の箱も数えない。
 fn lasting_atk(u: &Unit) -> i32 {
-    (u.atk - u.temp_atk).max(0)
+    u.atk_parts.permanent().max(0)
 }
 
 fn unit_value(u: &Unit, w: &Weights) -> f32 {
     let mut val =
         w.atk * (lasting_atk(u) as f32) + w.unit_life * (u.life.max(0) as f32) + w.unit_base;
-    // ターン終了で切れるキーワードも数えない。
-    let keywords = u.keywords.without(u.temp_keywords);
+    // 攻撃力と同じく、キーワードも永続の分だけを評価する。
+    let keywords = u.keyword_parts.permanent();
     if keywords.contains(Keywords::WARD) {
         val += w.ward;
     }

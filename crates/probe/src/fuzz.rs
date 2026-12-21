@@ -109,20 +109,19 @@ pub fn weight_pool(pool: &[CardId], favored: &BTreeSet<CardId>, weight: usize) -
     weighted
 }
 
-/// `pool` から作る40枚のデッキ。同じ名前のカードは3枚まで（交換スタイルは名前を共有する）。
-pub fn random_deck(db: &CardDb, pool: &[CardId], rng: &mut Rng) -> Vec<CardId> {
-    let names: std::collections::HashSet<&str> =
-        pool.iter().map(|&id| db.get(id).name.as_str()).collect();
+/// `pool` から作る40枚のデッキ。同じカードIDのカードは3枚まで [rule:deck.size]。
+pub fn random_deck(_db: &CardDb, pool: &[CardId], rng: &mut Rng) -> Vec<CardId> {
+    let distinct: std::collections::HashSet<CardId> = pool.iter().copied().collect();
     assert!(
-        names.len() * MAX_COPIES >= DECK_SIZE,
-        "card pool too small for a deck ({} names)",
-        names.len()
+        distinct.len() * MAX_COPIES >= DECK_SIZE,
+        "card pool too small for a deck ({} cards)",
+        distinct.len()
     );
-    let mut copies: HashMap<&str, usize> = HashMap::new();
+    let mut copies: HashMap<CardId, usize> = HashMap::new();
     let mut deck = Vec::with_capacity(DECK_SIZE);
     while deck.len() < DECK_SIZE {
         let id = pool[rng.below(pool.len())];
-        let n = copies.entry(db.get(id).name.as_str()).or_default();
+        let n = copies.entry(id).or_default();
         if *n < MAX_COPIES {
             *n += 1;
             deck.push(id);
@@ -177,6 +176,51 @@ impl std::fmt::Display for Failure {
             "seed {} step {}: {} (last actions: {:?})",
             self.seed, self.step, self.message, self.recent
         )
+    }
+}
+
+/// 選択を伴う行動の経過をまとめ、確定後に検査する。終局の手は `finish` で検査する。
+#[derive(Default)]
+pub struct MomentBoundary {
+    pending: Option<(Game, Vec<Moment>)>,
+}
+
+impl MomentBoundary {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 検査を待つ区切りがあるか。
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// 手の前後の盤面とその手の経過を受け取る。選択が続くか終局したなら検査を保留し、それ以外ではここで検査する。
+    pub fn push(
+        &mut self,
+        step_before: Game,
+        after: &Game,
+        moments: Vec<Moment>,
+    ) -> Result<(), String> {
+        let (before, mut collected) = self
+            .pending
+            .take()
+            .unwrap_or_else(|| (step_before, Vec::new()));
+        collected.extend(moments);
+        if matches!(after.phase, Phase::Choosing(_)) || after.is_over() {
+            self.pending = Some((before, collected));
+            Ok(())
+        } else {
+            check_moments(&before, after, &collected)
+        }
+    }
+
+    /// ループの後に残った区切りを検査する。
+    pub fn finish(&mut self, after: &Game) -> Result<(), String> {
+        match self.pending.take() {
+            Some((before, moments)) => check_moments(&before, after, &moments),
+            None => Ok(()),
+        }
     }
 }
 
@@ -295,6 +339,10 @@ fn play_checked(
     let mut checked = 0;
     check_trace(db, &game, deck_sizes, setup.seed).map_err(|m| fail(&actions, m))?;
     checked += 1;
+    // 経過は1手ごとではなく、選択が確定する区切りで前後を比べる。
+    let mut boundary = MomentBoundary::new();
+    // 選択中は各手の公開情報を宣言直前の盤面と比べる。
+    let mut choosing_before: Option<Game> = None;
     while !game.is_over() {
         if actions.len() >= opts.max_steps {
             return Err(fail(&actions, "game does not end".into()));
@@ -310,17 +358,118 @@ fn play_checked(
             return Err(fail(&actions, format!("agent picked unlisted {a:?}")));
         }
         actions.push(a);
-        let before = game.clone();
+        let step_before = game.clone();
         let moments = game
             .step_recording(db, a)
             .map_err(|e| fail(&actions, format!("{a:?} rejected: {e:?}")))?;
-        check_moments(&before, &game, &moments).map_err(|m| fail(&actions, m))?;
+        boundary
+            .push(step_before.clone(), &game, moments)
+            .map_err(|m| fail(&actions, m))?;
+        if matches!(game.phase, Phase::Choosing(_)) {
+            let before = choosing_before.get_or_insert_with(|| step_before.clone());
+            check_choosing_opponent_view(before, &game).map_err(|m| fail(&actions, m))?;
+        } else {
+            choosing_before = None;
+        }
         check_state(db, &game, deck_sizes).map_err(|m| fail(&actions, m))?;
         check_trace(db, &game, deck_sizes, setup.seed + actions.len() as u64)
             .map_err(|m| fail(&actions, m))?;
         checked += 1;
     }
+    boundary.finish(&game).map_err(|m| fail(&actions, m))?;
     Ok((game, actions, checked))
+}
+
+/// 相手に見える値が選択中も宣言直前の値と一致するかを確かめる。
+/// 比較先には `Ledger` を適用せず、宣言直前の盤面を直接参照する。
+fn check_choosing_opponent_view(before: &Game, now: &Game) -> Result<(), String> {
+    let Phase::Choosing(chooser) = now.phase else {
+        return Ok(());
+    };
+    let seen = now.as_seen_by_opponent_during_choosing();
+    for seat in [Seat::First, Seat::Second] {
+        let view = seen.player(seat);
+        let original = before.player(seat);
+        let mismatched = if view.pp != original.pp {
+            Some(format!("pp {} != {}", view.pp, original.pp))
+        } else if view.extra_pp != original.extra_pp {
+            Some(format!(
+                "extra_pp {} != {}",
+                view.extra_pp, original.extra_pp
+            ))
+        } else if view.extra_pp_armed != original.extra_pp_armed {
+            Some(format!(
+                "extra_pp_armed {} != {}",
+                view.extra_pp_armed, original.extra_pp_armed
+            ))
+        } else if view.ep != original.ep {
+            Some(format!("ep {} != {}", view.ep, original.ep))
+        } else if view.sep != original.sep {
+            Some(format!("sep {} != {}", view.sep, original.sep))
+        } else if view.combo != original.combo {
+            Some(format!("combo {} != {}", view.combo, original.combo))
+        } else if view.hand.len() != original.hand.len() {
+            Some(format!(
+                "hand length {} != {}",
+                view.hand.len(),
+                original.hand.len()
+            ))
+        } else if view.board != original.board {
+            Some(format!("board {:?} != {:?}", view.board, original.board))
+        } else if view.life != original.life {
+            Some(format!("life {} != {}", view.life, original.life))
+        } else if view.max_life != original.max_life {
+            Some(format!(
+                "max_life {} != {}",
+                view.max_life, original.max_life
+            ))
+        } else if view.leader_area != original.leader_area {
+            Some(format!(
+                "leader area {:?} != {:?}",
+                view.leader_area, original.leader_area
+            ))
+        } else if view.max_pp != original.max_pp {
+            Some(format!("max_pp {} != {}", view.max_pp, original.max_pp))
+        } else if view.cemetery != original.cemetery {
+            Some(format!(
+                "cemetery {} != {}",
+                view.cemetery, original.cemetery
+            ))
+        } else if view.tally != original.tally {
+            Some(format!("tally {:?} != {:?}", view.tally, original.tally))
+        } else if view.evolved_this_turn != original.evolved_this_turn {
+            Some(format!(
+                "evolved_this_turn {} != {}",
+                view.evolved_this_turn, original.evolved_this_turn
+            ))
+        } else if (
+            view.leader_marks,
+            view.leader_damage_taken_bonus,
+            view.deck_bottom,
+        ) != (
+            original.leader_marks,
+            original.leader_damage_taken_bonus,
+            original.deck_bottom,
+        ) {
+            Some(format!(
+                "leader effects ({:?}, {}, {:?}) != ({:?}, {}, {:?})",
+                view.leader_marks,
+                view.leader_damage_taken_bonus,
+                view.deck_bottom,
+                original.leader_marks,
+                original.leader_damage_taken_bonus,
+                original.deck_bottom
+            ))
+        } else {
+            None
+        };
+        if let Some(detail) = mismatched {
+            return Err(format!(
+                "{seat:?}: the opponent view while {chooser:?} is choosing differs from before the declaration: {detail}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 隠れた領域の記録の不変条件。
@@ -330,7 +479,13 @@ fn check_trace(db: &CardDb, game: &Game, deck_sizes: [usize; 2], salt: u64) -> R
         return Ok(());
     };
 
-    let reserves = cardsim_belief::replay_truth(db, trace).map_err(|e| format!("replay: {e}"))?;
+    let mut reserves =
+        cardsim_belief::replay_truth(db, trace).map_err(|e| format!("replay: {e}"))?;
+    if let (Phase::Choosing(seat), Some(pending)) = (game.phase, &game.pending) {
+        pending
+            .enactment()
+            .apply_to_hand(&mut reserves[seat.index()].hand);
+    }
     for seat in [Seat::First, Seat::Second] {
         let actual = game.player(seat);
         let replayed = &reserves[seat.index()];
@@ -384,8 +539,8 @@ fn check_assembly(
             Err(e) if actor == Some(seat) => {
                 return Err(format!("{seat:?}: observe at its own decision point: {e}"));
             }
-            // 相手が選んでいる間は観測者の境界ではない。
-            Err(KnowledgeError::OpponentChoosing | KnowledgeError::Busy) => continue,
+            // 能力を解決している途中は観測の境界ではない。
+            Err(KnowledgeError::Busy) => continue,
             Err(e) => return Err(format!("{seat:?}: observe: {e}")),
         };
         // 真の仮説は、検査で1つも落ちない。落ちたら検査器の誤り。
@@ -401,8 +556,7 @@ fn check_assembly(
         let prior = cardsim_belief::KnownList::new(truth.opponent_deck.clone());
         match cardsim_belief::generate(db, &knowledge, &prior, u64::from(game.turn)) {
             Ok(candidate) => {
-                let (board, own) = cardsim_belief::PublicBoard::from_game(&candidate.game, seat)
-                    .ok_or_else(|| format!("{seat:?}: the candidate is not at the observer"))?;
+                let (board, own) = cardsim_belief::PublicBoard::from_game(&candidate.game, seat);
                 if &board != knowledge.board() || &own != knowledge.own() {
                     return Err(format!(
                         "{seat:?}: the candidate differs from the knowledge in the public board"
@@ -432,11 +586,17 @@ fn check_assembly(
             // 真のリストを事前分布にしたとき、事前分布は見えたカードを含められる。
             Err(e) => return Err(format!("{seat:?}: generate: {e}")),
         }
-        let hidden = OpponentHidden::from_truth(game, seat);
+        // 相手が選択中なら、宣言直前の公開情報を重ねた盤面を組み立ての比較先にする。
+        // プレイしたカードの元の位置は観測者には分からないので、そのカードは手札に戻さない [fact:hand.position]。
+        let mut truth = if matches!(game.phase, Phase::Choosing(s) if s != seat) {
+            game.as_seen_by_opponent_during_choosing()
+        } else {
+            game.clone()
+        };
+        let hidden = OpponentHidden::from_truth(&truth, seat);
         let mut assembled = knowledge
             .board()
             .assemble(seat, knowledge.own(), &hidden, 0);
-        let mut truth = game.clone();
         let own = &mut truth.players[seat.index()];
         own.banished.sort_unstable();
         truth.detach_with_seed(0);
@@ -1066,11 +1226,11 @@ fn check_state(db: &CardDb, game: &Game, deck_sizes: [usize; 2]) -> Result<(), S
         }
         // カード定義ごとに数えた、バトル中に場に出たカードの記録。
         // 合計は場に出たフォロワーの数と等しい（(card:10931110) など） [rule:count.same-name-entered]。
-        let recorded: u16 = p.entered_by_card.iter().map(|&(_, n)| n).sum();
-        if recorded != p.followers_entered {
+        let recorded: u16 = p.tally.entered_by_card.iter().map(|&(_, n)| n).sum();
+        if recorded != p.tally.followers_entered {
             return Err(format!(
                 "{seat:?}: entered_by_card sums to {recorded}, followers_entered {}",
-                p.followers_entered
+                p.tally.followers_entered
             ));
         }
     }
@@ -1084,6 +1244,11 @@ fn check_state(db: &CardDb, game: &Game, deck_sizes: [usize; 2]) -> Result<(), S
     }
     check_not_resolving(game.is_over(), game.is_resolving())?;
     game.check_instance_ids().map_err(|e| e.to_string())?;
+    if let Some(id) = game.check_timed_parts() {
+        return Err(format!(
+            "unit {id:?}: the attack or keywords copy differs from its timed parts"
+        ));
+    }
     check_leader_area(game)?;
     check_turn_counts(game)?;
     check_reserve_stats(db, game)?;

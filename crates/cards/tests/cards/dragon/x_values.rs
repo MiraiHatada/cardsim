@@ -15,8 +15,26 @@ fn prominence_roar_deals_follower_count_to_each_follower_and_ignores_amulets() {
     p1.max_pp = 10;
     p1.hand = vec![common::make_hand_card(100, PROMINENCE_ROAR)];
     p1.board = vec![
-        common::make_unit(10, KNIGHT, CardKind::Follower, 1, 1, Keywords::NONE, 0),
-        common::make_unit(11, KNIGHT, CardKind::Follower, 2, 7, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            10,
+            KNIGHT,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            11,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            7,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
         common::make_unit(
             12,
             DISDAIN_NATION,
@@ -28,9 +46,36 @@ fn prominence_roar_deals_follower_count_to_each_follower_and_ignores_amulets() {
         ),
     ];
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 1, 1, Keywords::NONE, 0),
-        common::make_unit(21, KNIGHT, CardKind::Follower, 2, 6, Keywords::NONE, 0),
-        common::make_unit(22, KNIGHT, CardKind::Follower, 3, 8, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            21,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            6,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            22,
+            KNIGHT,
+            CardKind::Follower,
+            3,
+            8,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -54,7 +99,7 @@ fn prominence_roar_deals_follower_count_to_each_follower_and_ignores_amulets() {
     p1.max_pp = 10;
     p1.hand = vec![common::make_hand_card(100, PROMINENCE_ROAR)];
     p1.board.clear();
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -62,6 +107,7 @@ fn prominence_roar_deals_follower_count_to_each_follower_and_ignores_amulets() {
         4,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -83,7 +129,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
     p1.max_pp = 10;
     p1.hand = vec![common::make_hand_card(100, NAMI_DANSAI)];
     p1.deck = deck.into();
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -91,6 +137,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
         6,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -108,7 +155,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
     p1.max_pp = 10;
     p1.hand = vec![common::make_hand_card(100, NAMI_DANSAI)];
     p1.deck = deck.into();
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -116,6 +163,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
         6,
         Keywords::BARRIER,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -138,7 +186,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
         .map(|i| common::make_hand_card(100 + i, NAMI_DANSAI))
         .collect();
     p1.deck = deck.into();
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -146,6 +194,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
         6,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();

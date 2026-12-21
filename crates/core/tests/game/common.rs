@@ -207,6 +207,22 @@ pub(crate) fn make_unit(
     make_unit_with_id(test_id(id), card, kind, atk, life, keywords, entered_turn)
 }
 
+/// タイプを明示して場の `Unit` を作る。
+pub(crate) fn make_unit_with_tribes(
+    id: u32,
+    card: u32,
+    kind: CardKind,
+    atk: i32,
+    life: i32,
+    keywords: Keywords,
+    entered_turn: u32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    let mut unit = make_unit(id, card, kind, atk, life, keywords, entered_turn);
+    unit.tribes = tribes;
+    unit
+}
+
 /// `Game::alloc_id` が振ったIDの場の `Unit`。
 pub(crate) fn make_unit_with_id(
     id: InstanceId,
@@ -225,12 +241,12 @@ pub(crate) fn make_unit_with_id(
         life,
         max_life: life,
         keywords,
+        atk_parts: cardsim_core::Timed::settled(atk),
+        keyword_parts: cardsim_core::Timed::settled(keywords),
         evolution: Evolution::None,
         entered_turn,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -244,8 +260,6 @@ pub(crate) fn make_unit_with_id(
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     }
 }

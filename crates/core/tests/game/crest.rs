@@ -326,12 +326,14 @@ mod countdown_stage {
             "the last word drew 2 and the turn-start rule drew 1"
         );
         assert_eq!(
-            me.hand[0].state.temp_cost_mod, 1,
+            me.hand[0].state.cost.until(Seat::First),
+            1,
             "the crest raised the cost of the card in hand"
         );
         for card in &me.hand[1..] {
             assert_eq!(
-                card.state.temp_cost_mod, 0,
+                card.state.cost.until(Seat::First),
+                0,
                 "the cards drawn by the last word were not raised"
             );
         }
@@ -549,5 +551,47 @@ mod ordering {
                 "crests on spell played in grant order {order:?}"
             );
         }
+    }
+
+    /// 相手のフォロワーが場に出たとき、相手の側でもクレストの見張りが働く。
+    /// 登場の段の相手の側も、手札・信仰の後にクレスト → 場のカードの順に見る [rule:resolve.same-trigger-order] [rule:resolve.side-order]。
+    #[test]
+    fn an_opponent_crest_watches_a_follower_entering() {
+        const ENEMY_ENTER_CREST: u32 = 483;
+        const PLAIN_FOLLOWER: u32 = 484;
+        let mut db = faq_db();
+        db.insert(CardDef {
+            id: CardId::new(ENEMY_ENTER_CREST),
+            name: "enemy enter crest".to_string(),
+            kind: CardKind::Crest,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Entered)
+                    .by(Actor::Enemy)
+                    .kind(CardKind::Follower),
+                Effect::Damage(Target::EnemyLeader, 1.into()),
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(PLAIN_FOLLOWER),
+            name: "plain follower".to_string(),
+            kind: CardKind::Follower,
+            cost: 0,
+            atk: 1,
+            life: 1,
+            ..Default::default()
+        });
+        let mut g = setup(&db, &[PLAIN_FOLLOWER]);
+        player_mut(&mut g, Seat::Second)
+            .leader_area
+            .crests
+            .push(crest_of(70, ENEMY_ENTER_CREST));
+        let life = g.player(Seat::First).life;
+        play(&mut g, &db, 0);
+        assert_eq!(
+            g.player(Seat::First).life,
+            life - 1,
+            "the opponent's crest hits the leader whose follower entered"
+        );
     }
 }

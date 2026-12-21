@@ -24,7 +24,9 @@ mod primitives {
             let op = g.player(Seat::Second);
             assert!(op.board.is_empty());
             assert_eq!(
-                op.destroyed_followers.contains(&CardId::new(LW_FOLLOWER)),
+                op.tally
+                    .destroyed_followers
+                    .contains(&CardId::new(LW_FOLLOWER)),
                 last_words,
                 "only the destroyed follower is recorded"
             );
@@ -46,7 +48,7 @@ mod primitives {
         let me = g.player(Seat::First);
         assert!(me.hand.is_empty(), "the follower was discarded");
         assert!(
-            me.destroyed_followers.is_empty(),
+            me.tally.destroyed_followers.is_empty(),
             "a discarded card is not recorded as destroyed"
         );
     }
@@ -84,7 +86,7 @@ mod primitives {
         cast(&mut g, &db);
         let me = g.player(Seat::First);
         assert_eq!(
-            me.destroyed_followers,
+            me.tally.destroyed_followers,
             vec![CardId::new(TOKEN)],
             "the destroyed token is recorded"
         );
@@ -538,7 +540,8 @@ mod banished {
         let mut g = start(&db, &[]);
         add_unit(&mut g, Seat::First, 50, BANISH_COPIER, 1, 3);
         let mut enemy = make_unit(70, 11, CardKind::Follower, 5, 5, Keywords::WARD, 0);
-        enemy.atk = 5;
+        enemy.atk_parts = cardsim_core::Timed::settled(5);
+        enemy.refresh_atk();
         enemy.life = 2;
         enemy.max_life = 5;
         player_mut(&mut g, Seat::Second).board = vec![enemy];
@@ -624,7 +627,7 @@ mod banished {
         let db = watchers_db();
         let mut g = start(&db, &[BANISH_CHEAPEST, 3, 2]);
         // 3コストのカードを2つ下げて1コストにする。印刷のコストなら2コストのカードが最小。
-        player_mut(&mut g, Seat::First).hand[1].state.cost_mod = -2;
+        player_mut(&mut g, Seat::First).hand[1].state.cost = cardsim_core::Timed::settled(-2);
 
         g.step(&db, Action::Play { hand: 0 }).unwrap();
 
@@ -694,19 +697,20 @@ mod ordering {
         db
     }
 
-    /// 場で消滅したカード自身の能力の後、持ち主の見張り、相手の見張りの順に働く。
-    /// 今の振る舞いを固める。実機の根拠は無い。
-    /// 各能力は場での消滅で誘発する [rule:leave.banished-trigger] [rule:leave.banished-watchers] [rule:leave.banished-watchers-enemy]。
+    /// 場で消滅したカード自身の能力が見張りより先に働く [rule:leave.banished-trigger] [rule:resolve.subject-first]。
+    /// 見張りはターンプレイヤーの側、消滅したカードの持ち主の側の順 [rule:leave.banished-watchers] [rule:leave.banished-watchers-enemy] [rule:resolve.side-order]。
+    /// ターンプレイヤーの見張りは消滅直前の個体をコピーする [rule:copy.banished]。
     #[test]
-    fn a_banished_follower_runs_its_own_ability_then_the_owner_then_the_opponent_watcher() {
+    fn a_banished_follower_runs_its_own_ability_then_each_side_from_the_turn_player() {
         let db = banish_order_db();
-        let mut g = start(&db, &[BANISH_OWN_FOLLOWER]);
-        add_unit(&mut g, Seat::First, 50, BANISH_DRAWER, 1, 3);
-        add_unit(&mut g, Seat::First, 51, BANISHED_SELF, 1, 3);
-        add_unit(&mut g, Seat::Second, 60, BANISH_COPIER, 1, 3);
+        let mut g = start(&db, &[BANISH_ENEMY_CARD]);
+        add_unit(&mut g, Seat::First, 50, BANISH_COPIER, 1, 3);
+        add_unit(&mut g, Seat::Second, 60, BANISH_DRAWER, 1, 3);
+        add_unit(&mut g, Seat::Second, 61, BANISHED_SELF, 3, 4);
         g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let hand_before = g.player(Seat::Second).hand.len();
         let moments = g
-            .step_recording(&db, Action::Choose(Pick::Ally(1)))
+            .step_recording(&db, Action::Choose(Pick::Enemy(1)))
             .expect("the follower is banished");
         let fired: Vec<u32> = moments
             .iter()
@@ -717,14 +721,144 @@ mod ordering {
             .collect();
         assert_eq!(
             fired,
-            vec![BANISHED_SELF, BANISH_DRAWER, BANISH_COPIER],
-            "the banished card, the owner's watcher, then the opponent's watcher"
+            vec![BANISHED_SELF, BANISH_COPIER, BANISH_DRAWER],
+            "the banished card, the turn player's watcher, then the owner's watcher"
         );
-        assert_eq!(g.player(Seat::First).hand.len(), 1, "the owner drew 1");
         assert_eq!(
-            g.player(Seat::Second).board.len(),
-            2,
-            "the opponent made a copy"
+            g.player(Seat::Second).hand.len(),
+            hand_before + 1,
+            "the owner's watcher drew 1"
+        );
+        let me = g.player(Seat::First);
+        assert_eq!(me.board.len(), 2, "the opponent made a copy");
+        let copy = &me.board[1];
+        assert_eq!(copy.card, CardId::new(BANISHED_SELF));
+        assert_eq!(
+            (copy.atk, copy.life),
+            (3, 4),
+            "the copy has the banished individual's stats"
+        );
+    }
+}
+
+mod destruction_order {
+    use crate::cards::rulings::*;
+    use cardsim_core::effect::Event;
+    use cardsim_core::{
+        Ability, Action, Actor, CardDef, CardId, CardKind, Effect, Seat, Trigger, ViewEvent, Watch,
+        Zone,
+    };
+
+    const WATCH_CREST: u32 = 600;
+    const TURN_PLAYER_DEAD: u32 = 601;
+    const OTHER_DEAD: u32 = 602;
+    const HAND_LEFT_WATCH: u32 = 603;
+
+    /// 両方の場で1体ずつ同時に破壊されると、ターンプレイヤーの場からカードごとに処理する [rule:lastword.destroyed-order]。
+    /// 各カードでは自身の【ラストワード】→ ターンプレイヤーの側の見張り → 相手の側の見張り →「場を離れたとき」の順 [rule:lastword.destroyed-order] [rule:resolve.side-order]。
+    /// 同時に破壊されたフォロワーの見張りは働かない。
+    #[test]
+    fn both_sides_destroyed_run_each_card_through_last_words_watchers_and_leaving() {
+        let mut db = faq_db();
+        let follower = |id: u32, abilities: Vec<Ability>| CardDef {
+            id: CardId::new(id),
+            name: format!("nested test {id}"),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities,
+            ..Default::default()
+        };
+        db.insert(CardDef {
+            id: CardId::new(WATCH_CREST),
+            name: "nested destroy crest".to_string(),
+            kind: CardKind::Crest,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Destroyed)
+                    .by(Actor::Either)
+                    .kind(CardKind::Follower),
+                Effect::Seq(Vec::new()),
+            )],
+            ..Default::default()
+        });
+        db.insert(follower(
+            TURN_PLAYER_DEAD,
+            vec![Ability::new(Trigger::last_words(), Effect::Seq(Vec::new()))],
+        ));
+        db.insert(follower(
+            OTHER_DEAD,
+            vec![
+                Ability::new(Trigger::last_words(), Effect::Seq(Vec::new())),
+                Ability::new(
+                    Watch::on(Event::Destroyed)
+                        .by(Actor::Either)
+                        .kind(CardKind::Follower),
+                    Effect::Seq(Vec::new()),
+                ),
+            ],
+        ));
+        db.insert(CardDef {
+            id: CardId::new(HAND_LEFT_WATCH),
+            name: "nested hand left watch".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Left)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND)
+                    .kind(CardKind::Follower),
+                Effect::Seq(Vec::new()),
+            )],
+            ..Default::default()
+        });
+        let mut g = setup(&db, &[WIPE_FOLLOWERS, HAND_LEFT_WATCH]);
+        player_mut(&mut g, Seat::Second).hand = vec![make_hand_card(950, HAND_LEFT_WATCH)];
+        player_mut(&mut g, Seat::First).leader_area.crests = vec![crest_of(60, WATCH_CREST)];
+        player_mut(&mut g, Seat::Second).leader_area.crests = vec![crest_of(61, WATCH_CREST)];
+        player_mut(&mut g, Seat::First).board = vec![unit(10, TURN_PLAYER_DEAD, 1, 1)];
+        player_mut(&mut g, Seat::Second).board = vec![unit(20, OTHER_DEAD, 1, 1)];
+        let moments = g
+            .step_recording(&db, Action::Play { hand: 0 })
+            .expect("the spell destroys both followers");
+        let fired: Vec<(Seat, u32)> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::AbilityFired { seat, card, .. }
+                    if matches!(
+                        card.raw(),
+                        WATCH_CREST | TURN_PLAYER_DEAD | OTHER_DEAD | HAND_LEFT_WATCH
+                    ) =>
+                {
+                    Some((seat, card.raw()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            vec![
+                (Seat::First, TURN_PLAYER_DEAD),
+                (Seat::First, WATCH_CREST),
+                (Seat::Second, WATCH_CREST),
+                (Seat::First, HAND_LEFT_WATCH),
+                (Seat::Second, OTHER_DEAD),
+                (Seat::First, WATCH_CREST),
+                (Seat::Second, WATCH_CREST),
+                (Seat::Second, HAND_LEFT_WATCH),
+            ],
+            "each destroyed card runs last words, both sides' watchers, then leaving"
+        );
+        assert_eq!(
+            moments
+                .iter()
+                .filter(|moment| matches!(
+                    moment.event,
+                    ViewEvent::AbilityFired { card, .. } if card.raw() == OTHER_DEAD
+                ))
+                .count(),
+            1,
+            "the other destroyed follower is not picked as a watcher"
         );
     }
 }

@@ -21,11 +21,8 @@ fn nested_reaches_every_transform_in_the_scripts() {
         for ability in &def.abilities {
             let printed = format!("{:?}", ability.effect);
             assert_eq!(
-                count(&ability.effect, &|e| matches!(
-                    e,
-                    Effect::TransformInHand(_)
-                )),
-                printed.matches("TransformInHand(").count(),
+                count(&ability.effect, &|e| matches!(e, Effect::TransformThis(_))),
+                printed.matches("TransformThis(").count(),
                 "card {}",
                 def.id.raw()
             );
@@ -37,9 +34,7 @@ fn nested_reaches_every_transform_in_the_scripts() {
                 "card {}",
                 def.id.raw()
             );
-            reached += count(&ability.effect, &|e| {
-                matches!(e, Effect::TransformInHand(_))
-            });
+            reached += count(&ability.effect, &|e| matches!(e, Effect::TransformThis(_)));
         }
     }
     assert!(reached > 0, "the scripts transform cards in hand");

@@ -82,6 +82,7 @@ const MANARIA_APPRENTICE_WILLIAM: u32 = 10132130; // (card:10132130)
 const SNOWAWAKE: u32 = 10132320; // (card:10132320)
 const HOMEWORK: u32 = 10133310; // (card:10133310)
 const GROWN_DESU: u32 = 90033310; // (card:90033310)
+const OVER_DIMENSION: u32 = 10134310; // (card:10134310)
 const ONI_CALL: u32 = 10133320; // (card:10133320)
 const QUON: u32 = 10134110; // (card:10134110)
 const KATASHIRO: u32 = 90031130; // (card:90031130)
@@ -313,7 +314,27 @@ pub(super) fn unit(
     keywords: Keywords,
     entered_turn: u32,
 ) -> Unit {
-    common::make_unit(
+    unit_with_tribes(
+        id,
+        card,
+        atk,
+        life,
+        keywords,
+        entered_turn,
+        cardsim_core::Tribes::NONE,
+    )
+}
+
+pub(super) fn unit_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    keywords: Keywords,
+    entered_turn: u32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(
         id,
         card,
         CardKind::Follower,
@@ -321,18 +342,28 @@ pub(super) fn unit(
         life,
         keywords,
         entered_turn,
+        tribes,
     )
 }
 
 /// カードデータどおりのフォロワー。前のターンから場にいる。
 pub(super) fn unit_from_db(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    unit(id, card, def.atk, def.life, def.marks(), 0)
+    unit_with_tribes(id, card, def.atk, def.life, def.marks(), 0, def.tribes)
 }
 
 /// 印 `sigils` 個の(card:10031210)。
 pub(super) fn earth_sigil_amulet(id: u32, sigils: u8) -> Unit {
-    let mut u = common::make_unit(id, CAULDRON, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let mut u = common::make_unit_with_tribes(
+        id,
+        CAULDRON,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::EARTH_SIGIL,
+    );
     u.sigils = sigils;
     u
 }
@@ -375,7 +406,7 @@ pub(super) fn return_blaze_to_deck(db: &CardDb) -> Game {
     common::player_mut(&mut g, Seat::First).deck.clear();
     let blaze = hand_card_mut(&mut g, BLAZE);
     blaze.state.spellboosts = 4;
-    blaze.state.cost_mod = -4; // 4回ぶんのコスト-1
+    blaze.state.cost = cardsim_core::Timed::settled(-4); // 4回ぶんのコスト-1
 
     step(&mut g, db, Action::Play { hand: 0 });
     step(&mut g, db, Action::Choose(Pick::Hand(0)));

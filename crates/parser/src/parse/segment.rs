@@ -208,7 +208,7 @@ pub(super) fn parse_segment(
 
     // 文として書かれたトリガー（「自分のターン終了時、…」）。
     if trigger.is_none()
-        && let Some(t) = take_trigger_sentence(&mut cur, in_hand, ctx, &mut conds)
+        && let Some(t) = take_trigger_sentence(&mut cur, in_hand, ctx)
     {
         trigger = Some(t);
     }
@@ -343,11 +343,11 @@ pub(super) fn parse_segment(
         };
     }
     effect = wrap_conditions(conds, effect, &mut choices);
-    // 手札にある間に働く能力（【スペルブースト時】・【融合】したとき・「手札で働く。」）を持つカードの「これは『…』に変身する」：カード自身が手札で新しいカードになる（`Effect::TransformInHand`）。
+    // 手札にある間に働く能力（【スペルブースト時】・【融合】したとき・「手札で働く。」）を持つカードの「これは『…』に変身する」：カード自身が手札で新しいカードになる（`Effect::TransformThis`）。
     // 場のユニットではない。
     if in_hand || matches!(trigger, Some(t) if t == Trigger::spellboosted() || t == Trigger::Fused)
     {
-        effect = transform_in_hand(effect);
+        effect = transform_this(effect);
     }
     let Some(trigger) = trigger
         .or_else(|| (ctx.kind == CardKind::Spell && enhance.is_none()).then_some(Trigger::Spell))
@@ -363,12 +363,12 @@ pub(super) fn parse_segment(
     Ok(SegmentParse::Ability { ability, last })
 }
 
-/// 「これは『…』に変身する」 → `TransformInHand`（手札にある間のカード自身）。
+/// 「これは『…』に変身する」 → `TransformThis`（手札にある間のカード自身）。
 /// 手札で働く能力に使う。場では同じ文が `Effect::Transform(This, …)`。
-fn transform_in_hand(effect: Effect) -> Effect {
-    let effect = crate::morph::map_children(effect, &mut transform_in_hand);
+fn transform_this(effect: Effect) -> Effect {
+    let effect = crate::morph::map_children(effect, &mut transform_this);
     match effect {
-        Effect::Transform(Target::This, id) => Effect::TransformInHand(id),
+        Effect::Transform(Target::This, id) => Effect::TransformThis(id),
         other => other,
     }
 }
@@ -653,8 +653,7 @@ fn starts_trigger_sentence(text: &str, ctx: &Ctx) -> bool {
         return false;
     }
     let mut cur = Cur::new(text);
-    let mut conds = Vec::new();
-    take_trigger_sentence(&mut cur, false, ctx, &mut conds).is_some()
+    take_trigger_sentence(&mut cur, false, ctx).is_some()
 }
 
 /// 条件をターン終了を押した時点で決めるトリガー（`Effect::settled_conds` を見る能力）[rule:turn-end.settled]。
@@ -994,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transform_of_a_hand_card_uses_transform_in_hand() {
+    fn a_transform_of_a_hand_card_uses_transform_this() {
         // 【スペルブースト時】は手札にある間働くので、「これは…に変身する」はカード自身が新しいカードになる。
         let names = Names {
             cards: HashMap::from([("試験用の変身先".to_string(), CardId::new(5550001))]),
@@ -1008,7 +1007,7 @@ mod tests {
             abilities[0].effect,
             Effect::If(
                 Cond::SpellboostsAtLeast(7),
-                Box::new(Effect::TransformInHand(CardId::new(5550001))),
+                Box::new(Effect::TransformThis(CardId::new(5550001))),
             )
         );
     }

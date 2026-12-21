@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
+use cardsim_core::Timed;
 use cardsim_core::{
     Ability, Action, Activation, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class, Crest,
-    Effect, Evolution, Game, Held, InstanceId, Keywords, Outcome, Pending, Phase, Pick,
-    ReserveCard, Rng, Seat, Slot, Target, Tribes, Trigger, Unit, effect::Target as EffectTarget,
+    Effect, Enactment, Evolution, Game, Held, InstanceId, Keywords, Ledger, Outcome, Pending,
+    PendingDraft, Phase, Pick, ReserveCard, Rng, Seat, Slot, Target, Tribes, Trigger, Unit,
+    effect::Target as EffectTarget,
 };
 use cardsim_eumenides::{
     LeafKind, LeafKinds, PlanConfig, PlanKey, board_key, enumerate_plans, replay,
@@ -129,14 +131,12 @@ fn unit(id: u32, card: u32, atk: i32, life: i32, entered_turn: u32) -> Unit {
         life,
         max_life: life,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(atk),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn,
         attacks: 0,
         destroyed: false,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -150,7 +150,7 @@ fn unit(id: u32, card: u32, atk: i32, life: i32, entered_turn: u32) -> Unit {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: Tribes::NONE,
+        tribes: Tribes::NONE,
     }
 }
 
@@ -496,6 +496,7 @@ fn board_with_every_reference(db: &CardDb) -> Game {
     game.players[first].board[1].copy_source = source;
     let copied_from_hand = game.players[first].hand[0].id;
     let enemy = game.players[second].board[0].id;
+    let before = Ledger::capture(&game, Seat::First, Some(source));
     game.pending = Some(Pending {
         activation: Activation::Evolve {
             unit: source,
@@ -508,9 +509,17 @@ fn board_with_every_reference(db: &CardDb) -> Game {
             picked: vec![copied_from_hand, enemy],
             picked_leader: false,
             modes: Vec::new(),
-            group: None,
         }],
-        fuse_group: None,
+        draft: Box::new(PendingDraft::new(
+            Enactment::Evolve {
+                before,
+                seat: Seat::First,
+                unit: source,
+                super_evolve: false,
+                manual: true,
+            },
+            1,
+        )),
     });
     game
 }
@@ -554,6 +563,29 @@ fn shift_instance_ids(game: &mut Game, delta: u32) {
             for picked in &mut slot.picked {
                 *picked = shifted(*picked, delta);
             }
+        }
+        match &mut pending.draft.enactment {
+            Enactment::Play { id, .. } => *id = shifted(*id, delta),
+            Enactment::Evolve { unit, .. }
+            | Enactment::Engage { unit, .. }
+            | Enactment::Fuse { target: unit, .. } => *unit = shifted(*unit, delta),
+            Enactment::Attack {
+                attacker, target, ..
+            } => {
+                *attacker = shifted(*attacker, delta);
+                if let cardsim_core::AttackTarget::Unit(id) = target {
+                    *id = shifted(*id, delta);
+                }
+            }
+            Enactment::ArmExtraPp { .. } | Enactment::EndTurn { .. } => {}
+        }
+        if let Enactment::Fuse { materials, .. } = &mut pending.draft.enactment {
+            for (id, _) in materials {
+                *id = shifted(*id, delta);
+            }
+        }
+        if let Some(unit) = &mut pending.draft.enactment.before_mut().unit {
+            unit.id = shifted(unit.id, delta);
         }
     }
 }

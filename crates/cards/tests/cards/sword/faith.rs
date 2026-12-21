@@ -143,7 +143,13 @@ fn idometa_evolve_shows_the_faith_paid_down_by_five() {
     let db = card_db();
     let mut g = faith_game(&db, &[]);
     common::player_mut(&mut g, Seat::First).leader_area.faiths[0].value = 7;
-    common::player_mut(&mut g, Seat::First).board = vec![follower(600, IDOMETA, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![follower_with_tribes(
+        600,
+        IDOMETA,
+        1,
+        1,
+        cardsim_core::Tribes::ENCROACHER,
+    )];
     let moments = g
         .step_recording(&db, Action::Evolve { unit: 0 })
         .expect("the follower evolves");
@@ -169,7 +175,13 @@ fn idometa_evolve_pays_five_and_the_faith_buffs_on_enhanced_plays_stacking() {
     // 信仰値が足りない：何も働かず、信仰値はそのまま。
     let mut g = faith_game(&db, &[]);
     common::player_mut(&mut g, Seat::First).leader_area.faiths[0].value = 4;
-    common::player_mut(&mut g, Seat::First).board = vec![follower(600, IDOMETA, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![follower_with_tribes(
+        600,
+        IDOMETA,
+        1,
+        1,
+        cardsim_core::Tribes::ENCROACHER,
+    )];
     g.step(&db, Action::Evolve { unit: 0 }).unwrap();
     let f = &g.player(Seat::First).leader_area.faiths[0];
     assert_eq!((f.value, f.granted.len()), (4, 0));
@@ -179,8 +191,8 @@ fn idometa_evolve_pays_five_and_the_faith_buffs_on_enhanced_plays_stacking() {
     let me = common::player_mut(&mut g, Seat::First);
     me.leader_area.faiths[0].value = 10;
     me.board = vec![
-        follower(600, IDOMETA, 1, 1),
-        follower(601, IDOMETA, 1, 1),
+        follower_with_tribes(600, IDOMETA, 1, 1, cardsim_core::Tribes::ENCROACHER),
+        follower_with_tribes(601, IDOMETA, 1, 1, cardsim_core::Tribes::ENCROACHER),
         follower(602, QUICKBLADER, 1, 1),
     ];
     g.step(&db, Action::Evolve { unit: 0 }).unwrap();

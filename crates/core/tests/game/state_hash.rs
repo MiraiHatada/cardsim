@@ -14,6 +14,7 @@ mod counted_values {
         let base = g.state_hash();
         let mut a = g.clone();
         player_mut(&mut a, Seat::First)
+            .tally
             .destroyed_followers_this_turn
             .push(CardId::new(SHIKIGAMI_A));
         assert_ne!(
@@ -22,7 +23,9 @@ mod counted_values {
             "this turn's record of destroyed followers"
         );
         let mut b = g.clone();
-        player_mut(&mut b, Seat::Second).follower_attacked_this_turn = true;
+        player_mut(&mut b, Seat::Second)
+            .tally
+            .follower_attacked_this_turn = true;
         assert_ne!(
             b.state_hash(),
             base,
@@ -46,7 +49,8 @@ mod effect_steps {
         let mut a = g.clone();
         player_mut(&mut a, Seat::Second).hand[0]
             .state
-            .opp_turn_cost_mod = 1;
+            .cost
+            .grant(Seat::First, 1, 0);
         assert_ne!(
             a.state_hash(),
             base,
@@ -55,15 +59,21 @@ mod effect_steps {
         let mut b = g.clone();
         player_mut(&mut b, Seat::Second).hand[0]
             .state
-            .opp_turn_cost_until = 3;
-        assert_ne!(b.state_hash(), base, "the turn it ends on");
+            .cost
+            .grant(Seat::Second, 1, 0);
+        assert_ne!(b.state_hash(), base, "the expiry seat");
+        assert_ne!(
+            a.state_hash(),
+            b.state_hash(),
+            "the same cost change with a different expiry seat"
+        );
     }
 }
 
 mod splits_and_transforms {
     use crate::cards::splits_and_transforms::*;
 
-    use cardsim_core::{Action, Pick, Seat};
+    use cardsim_core::{Action, LeaderMarks, Pick, Seat};
 
     // ----- 足した状態が盤面のハッシュに入る -------------------------------------
 
@@ -73,8 +83,27 @@ mod splits_and_transforms {
         let g = start(&db, &[1, 2, 3, 4]);
         let base = g.state_hash();
         let mut a = g.clone();
-        player_mut(&mut a, Seat::First).leader_barrier = true;
+        player_mut(&mut a, Seat::First)
+            .leader_marks
+            .add(LeaderMarks::BARRIER);
         assert_ne!(a.state_hash(), base, "the leader's barrier");
+        let mut first_box = g.clone();
+        player_mut(&mut first_box, Seat::First).leader_marks.grant(
+            Seat::First,
+            LeaderMarks::DAMAGE_CAP_0,
+            LeaderMarks::NONE,
+        );
+        let mut second_box = g.clone();
+        player_mut(&mut second_box, Seat::First).leader_marks.grant(
+            Seat::Second,
+            LeaderMarks::DAMAGE_CAP_0,
+            LeaderMarks::NONE,
+        );
+        assert_ne!(
+            first_box.state_hash(),
+            second_box.state_hash(),
+            "the same leader mark in a different expiry seat"
+        );
         let mut b = g.clone();
         player_mut(&mut b, Seat::First).deck[0].state.deck_cost_add = -3;
         assert_ne!(b.state_hash(), base, "the deck cost change");

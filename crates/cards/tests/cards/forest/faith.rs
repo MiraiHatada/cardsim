@@ -140,8 +140,10 @@ fn an_evolve_raises_the_faith_between_the_hand_and_the_faith_ability() {
 fn sasanido_on_the_board_does_not_work_the_faith_ability() {
     let db = card_db();
     let mut g = setup_with(&db, &[QUICKBLADER], QUICKBLADER, 42);
-    common::player_mut(&mut g, Seat::First).board =
-        vec![unit(9001, SASANID, 1, 1), unit(9002, QUICKBLADER, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![
+        unit_with_tribes(9001, SASANID, 1, 1, cardsim_core::Tribes::ENCROACHER),
+        unit(9002, QUICKBLADER, 1, 1),
+    ];
     step(&mut g, &db, Action::Evolve { unit: 1 });
     assert_eq!(
         g.player(Seat::Second).life,

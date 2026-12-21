@@ -83,7 +83,7 @@ fn manamaru_evolves_at_turn_end_and_damages() {
 fn verdant_fairy_evolves_at_turn_end() {
     let db = card_db();
     let mut game = setup_game(&db);
-    add_unit(
+    add_unit_with_tribes(
         &mut game,
         Seat::First,
         101,
@@ -93,6 +93,7 @@ fn verdant_fairy_evolves_at_turn_end() {
         1,
         Keywords::WARD,
         Evolution::None,
+        cardsim_core::Tribes::PIXIE,
     );
 
     game.step(&db, Action::EndTurn).unwrap();

@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use cardsim_core::effect::Target;
 use cardsim_core::{
     CardDb, CardId, Cond, Effect, GrantReceiver, GrantShape, HandOrigin, HandPublic, InstanceId,
-    ReserveCard, ReserveMutation, ReserveZone, UnordMap, Zone,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, UnordMap, Until, Zone,
 };
 
 use crate::{QueuedHandGroup, Reserve};
@@ -40,7 +40,7 @@ pub fn hand_effect_is_replayable(effect: &Effect) -> bool {
         | Effect::SetCostUntilEndOfTurn(Target::This, _)
         | Effect::Buff(Target::This, _, _)
         | Effect::SwapStats(Target::This)
-        | Effect::TransformInHand(_) => true,
+        | Effect::TransformThis(_) => true,
         Effect::Grant(Target::This, _) => matches!(
             effect.grant_shape(GrantReceiver::Reserve),
             Some(GrantShape::ReserveKeywords(_))
@@ -52,10 +52,7 @@ pub fn hand_effect_is_replayable(effect: &Effect) -> bool {
 fn cond_is_public(cond: &Cond) -> bool {
     match cond {
         Cond::Not(inner) => cond_is_public(inner),
-        Cond::OwnLeaderLifeAtMost(_)
-        | Cond::ComboAtLeast(_)
-        | Cond::SubjectOriginalCostIs(_)
-        | Cond::SpellboostsAtLeast(_) => true,
+        Cond::OwnLeaderLifeAtMost(_) | Cond::ComboAtLeast(_) | Cond::SpellboostsAtLeast(_) => true,
         _ => false,
     }
 }
@@ -65,29 +62,34 @@ fn cond_holds(cond: &Cond, public: HandPublic, spellboosts: u8) -> bool {
         Cond::Not(inner) => !cond_holds(inner, public, spellboosts),
         Cond::OwnLeaderLifeAtMost(n) => public.leader_life <= *n,
         Cond::ComboAtLeast(n) => public.combo >= *n,
-        Cond::SubjectOriginalCostIs(n) => public.subject_cost == Some(*n),
         Cond::SpellboostsAtLeast(n) => spellboosts >= *n,
         _ => false,
     }
 }
 
 /// 条件を満たす効果の操作。効果が操作を持たなければ空。
-fn fired(effect: &Effect, public: HandPublic, spellboosts: u8) -> Vec<Fired> {
+fn fired(effect: &Effect, public: HandPublic, spellboosts: u8, controller: Seat) -> Vec<Fired> {
     match effect {
         Effect::If(cond, inner) if cond_holds(cond, public, spellboosts) => {
-            fired(inner, public, spellboosts)
+            fired(inner, public, spellboosts, controller)
         }
         Effect::Seq(steps) => steps
             .iter()
-            .flat_map(|step| fired(step, public, spellboosts))
+            .flat_map(|step| fired(step, public, spellboosts, controller))
             .collect(),
         Effect::ModifyCost(Target::This, n) => vec![Fired::Op(ReserveMutation::AddCost(*n))],
         Effect::SetCost(Target::This, n) => vec![Fired::Op(ReserveMutation::SetCost(*n))],
         Effect::ModifyCostUntilEndOfTurn(Target::This, n) => {
-            vec![Fired::Op(ReserveMutation::AddCostUntilEndOfTurn(*n))]
+            let seat = Until::EndOfTurn
+                .expiry_seat(public.active, controller)
+                .expect("an until-turn-end change has an expiry seat");
+            vec![Fired::Op(ReserveMutation::AddCostUntil { n: *n, seat })]
         }
         Effect::SetCostUntilEndOfTurn(Target::This, n) => {
-            vec![Fired::Op(ReserveMutation::SetCostUntilEndOfTurn(*n))]
+            let seat = Until::EndOfTurn
+                .expiry_seat(public.active, controller)
+                .expect("an until-turn-end change has an expiry seat");
+            vec![Fired::Op(ReserveMutation::SetCostUntil { n: *n, seat })]
         }
         Effect::Buff(Target::This, atk, life) => vec![Fired::Op(ReserveMutation::Buff {
             atk: *atk,
@@ -103,7 +105,7 @@ fn fired(effect: &Effect, public: HandPublic, spellboosts: u8) -> Vec<Fired> {
             };
             vec![Fired::Op(ReserveMutation::GrantKeywords(keywords))]
         }
-        Effect::TransformInHand(into) => vec![Fired::Transform(*into)],
+        Effect::TransformThis(into) => vec![Fired::Transform(*into)],
         _ => Vec::new(),
     }
 }
@@ -115,12 +117,18 @@ enum Fired {
 
 /// 選択肢の効果が、手札の `target` の個体に与える変化。隠れた選択の引き直しと検査で使う [rule:visible.random-option-hidden]。
 /// 候補が決められない形（ほかの当て先・評価しない条件・知らない効果）は `None`。
-fn option_mutations(effect: &Effect, target: &Target) -> Option<Vec<ReserveMutation>> {
+/// `owner` は選択肢の持ち主の席、`active` は選択肢が働いたときの手番の席。
+fn option_mutations(
+    effect: &Effect,
+    target: &Target,
+    owner: Seat,
+    active: Option<Seat>,
+) -> Option<Vec<ReserveMutation>> {
     match effect {
         Effect::Seq(steps) => {
             let mut out = Vec::new();
             for step in steps {
-                out.extend(option_mutations(step, target)?);
+                out.extend(option_mutations(step, target, owner, active)?);
             }
             Some(out)
         }
@@ -140,10 +148,16 @@ fn option_mutations(effect: &Effect, target: &Target) -> Option<Vec<ReserveMutat
         Effect::ModifyCost(t, n) if t == target => Some(vec![ReserveMutation::AddCost(*n)]),
         Effect::SetCost(t, n) if t == target => Some(vec![ReserveMutation::SetCost(*n)]),
         Effect::ModifyCostUntilEndOfTurn(t, n) if t == target => {
-            Some(vec![ReserveMutation::AddCostUntilEndOfTurn(*n)])
+            let seat = Until::EndOfTurn
+                .expiry_seat(active, owner)
+                .expect("an until-turn-end change has an expiry seat");
+            Some(vec![ReserveMutation::AddCostUntil { n: *n, seat }])
         }
         Effect::SetCostUntilEndOfTurn(t, n) if t == target => {
-            Some(vec![ReserveMutation::SetCostUntilEndOfTurn(*n)])
+            let seat = Until::EndOfTurn
+                .expiry_seat(active, owner)
+                .expect("an until-turn-end change has an expiry seat");
+            Some(vec![ReserveMutation::SetCostUntil { n: *n, seat }])
         }
         Effect::LoseLastWords(t) if t == target => Some(vec![ReserveMutation::LoseLastWords]),
         _ => None,
@@ -153,16 +167,22 @@ fn option_mutations(effect: &Effect, target: &Target) -> Option<Vec<ReserveMutat
 /// 結果を隠す選択肢の効果を、候補が引き直せるか [rule:visible.random-option-hidden]。
 /// 当て先は `Target::Added` だけ。`crates/cards/tests/reserve_routes.rs` が、スクリプトの `Owner` の選択肢がすべてこれを満たすことを確かめる。
 pub fn option_effect_is_replayable(effect: &Effect) -> bool {
-    option_mutations(effect, &Target::Added).is_some_and(|changes| !changes.is_empty())
+    option_mutations(effect, &Target::Added, Seat::First, Some(Seat::First))
+        .is_some_and(|changes| !changes.is_empty())
 }
 
 /// 結果を隠す選択肢が `target` のカードに与える変化。`options` と同じ並び。
 /// 候補の引き直しと検査の突き合わせは、この関数の返す変化だけを使う [rule:visible.random-option-hidden]。
 /// 引き直せない形は、静的な検査がカードのスクリプトで落とす。ここでは変化が無いものとする。
-pub(crate) fn option_changes(options: &[Effect], target: &Target) -> Vec<Vec<ReserveMutation>> {
+pub(crate) fn option_changes(
+    options: &[Effect],
+    target: &Target,
+    owner: Seat,
+    active: Option<Seat>,
+) -> Vec<Vec<ReserveMutation>> {
     options
         .iter()
-        .map(|option| option_mutations(option, target).unwrap_or_default())
+        .map(|option| option_mutations(option, target, owner, active).unwrap_or_default())
         .collect()
 }
 
@@ -216,8 +236,7 @@ fn steps_inner(
                 continue;
             }
             // 能力を解決できるかの判定は `Game::resolve_queued` と同じ。
-            // 手札で働く能力（【スペルブースト時】を含む）は、手札かデッキにあれば働く。
-            let in_hand = matches!(state, Some((ReserveZone::Hand, _)));
+            // 手札で働く能力は、変身を含め、本人が手札かデッキにあれば働く [rule:in-hand.held-at-resolve]。
             let in_reach = matches!(state, Some((ReserveZone::Hand | ReserveZone::Deck, _)));
             if !in_reach {
                 continue;
@@ -226,7 +245,7 @@ fn steps_inner(
                 Some((_, c)) if ability.trigger.is_spellboosted() => c.state.spellboosts,
                 _ => 0,
             };
-            for step in fired(&ability.effect, public, spellboosts) {
+            for step in fired(&ability.effect, public, spellboosts, queued.controller) {
                 match step {
                     Fired::Op(op) => {
                         // 同じ能力の後の段は、前の段が変えた後の状態に当てる（`Seq` の順序）。
@@ -237,12 +256,10 @@ fn steps_inner(
                         }
                         out.push(HandStep::Mutate { index, op });
                     }
-                    // 手札にあるときだけ変身する。デッキにある個体や手札を離れた個体には何も起きない。
-                    Fired::Transform(into) if in_hand => {
+                    Fired::Transform(into) => {
                         changed.insert(id, None);
                         out.push(HandStep::Transform { index, id, into });
                     }
-                    Fired::Transform(_) => {}
                 }
             }
         }
@@ -262,6 +279,19 @@ mod tests {
         Trigger, Value, Watch,
     };
 
+    /// 隠れた選択肢の「ターン終了まで」のコストの変化は、持ち主ではなく、働いた時の手番の席で切れる [rule:grant.expiry-seat]。
+    #[test]
+    fn a_hidden_option_until_turn_end_cost_expires_on_the_active_seat() {
+        let options = [Effect::ModifyCostUntilEndOfTurn(Target::Added, -1)];
+        let changes = option_changes(&options, &Target::Added, Seat::First, Some(Seat::Second));
+        assert_eq!(
+            changes,
+            vec![vec![ReserveMutation::AddCostUntil {
+                n: -1,
+                seat: Seat::Second
+            }]]
+        );
+    }
     /// 結果を隠す選択肢の形を縛る判定 [rule:visible.random-option-hidden]。
     /// 引き直す計算（`option_mutations`）と同じ `match` が、当て先と効果の種類を決める。
     #[test]
@@ -372,7 +402,7 @@ mod tests {
             (
                 played.state.atk_mod,
                 played.state.life_mod,
-                played.state.cost_mod
+                played.state.cost.permanent()
             ),
             (0, 1, -1),
             "core: swap 2/1 to 1/2, +1/+0 makes 2/2, then cost -1"
@@ -385,11 +415,14 @@ mod tests {
         let public = HandPublic {
             leader_life: 20,
             combo: 0,
-            subject_cost: None,
+            active: Some(Seat::First),
         };
         let queued = QueuedHandGroup {
             controller: Seat::First,
-            origin: HandOrigin::AllyAmuletEngaged { card: clue },
+            origin: HandOrigin::AllyAmuletEngaged {
+                card: clue,
+                tribes: db.get(clue).tribes,
+            },
             snapshot: vec![(id, hand)],
             actor: None,
             public,
@@ -404,7 +437,7 @@ mod tests {
             (
                 replayed.state.atk_mod,
                 replayed.state.life_mod,
-                replayed.state.cost_mod
+                replayed.state.cost.permanent()
             ),
             (0, 1, -1),
             "the replay applies the steps in order"
@@ -443,7 +476,7 @@ mod tests {
         let public = HandPublic {
             leader_life: 20,
             combo: 0,
-            subject_cost: None,
+            active: Some(Seat::First),
         };
         let queued = QueuedHandGroup {
             controller: Seat::First,

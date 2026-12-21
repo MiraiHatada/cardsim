@@ -28,6 +28,38 @@ fn rinkle_crest_lowers_the_enemy_max_life() {
     );
 }
 
+// (card:10534112) は出来事の時点の名前で照合する [rule:resolve.subject-filter-at-event]。
+// 名指しのカードが場に出て解決前に場を離れても、相手のリーダーの最大体力は2下がる。
+// 別のカードが場に出ても働かない。
+#[test]
+fn rinkle_crest_checks_the_entering_name_at_the_event() {
+    let db = common::db_with_spell(Effect::Seq(vec![
+        Effect::Summon(CardId::new(RINKLE), 1.into()),
+        Effect::ReturnToHand(EffectTarget::Summoned),
+    ]));
+    let mut g = setup(&db, &Setup::new(vec![common::TEST_SPELL], 1));
+    push_crest(&mut g, Seat::First, RINKLE_CREST, None);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert!(
+        g.player(Seat::First).board.is_empty(),
+        "the named follower left before the crest resolved"
+    );
+    assert_eq!(g.player(Seat::Second).max_life, 18);
+
+    let db = common::db_with_spell(Effect::Seq(vec![
+        Effect::Summon(CardId::new(QUICKBLADER), 1.into()),
+        Effect::ReturnToHand(EffectTarget::Summoned),
+    ]));
+    let mut g = setup(&db, &Setup::new(vec![common::TEST_SPELL], 1));
+    push_crest(&mut g, Seat::First, RINKLE_CREST, None);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert!(
+        g.player(Seat::First).board.is_empty(),
+        "another follower left before the crest resolved"
+    );
+    assert_eq!(g.player(Seat::Second).max_life, 20);
+}
+
 // 最大値は0で止まり、0になったらその時点で決着する [rule:stats.leader-max-life-zero]。
 #[test]
 fn rinkle_crest_ends_the_game_at_zero_max_life() {
@@ -82,8 +114,15 @@ fn immersive_subject_is_buffed_with_five_others() {
     );
 
     // 場を1つ空けるため、相手の5/5と交戦させて1体失う（(card:10931110) は【突進】を持つ）。
-    common::player_mut(&mut g, Seat::Second).board =
-        vec![unit(7001, GUARDIAN_GOLEM, 5, 5, Keywords::NONE, 0)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit_with_tribes(
+        7001,
+        GUARDIAN_GOLEM,
+        5,
+        5,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::from_id(12),
+    )];
     step(
         &mut g,
         &db,
@@ -145,8 +184,15 @@ fn immersive_subject_does_not_count_one_that_could_not_enter() {
     assert_eq!(g.player(Seat::First).board.len(), 5);
 
     // 1体を交戦で失って枠を空け、次のターンに手札の(card:10931110) を出す。
-    common::player_mut(&mut g, Seat::Second).board =
-        vec![unit(7001, GUARDIAN_GOLEM, 5, 5, Keywords::NONE, 0)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit_with_tribes(
+        7001,
+        GUARDIAN_GOLEM,
+        5,
+        5,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::from_id(12),
+    )];
     step(
         &mut g,
         &db,
@@ -218,7 +264,10 @@ fn snowawake_sets_life_to_one_and_forbids_attacking() {
         goliath.keywords.contains(Keywords::CANNOT_ATTACK),
         "it cannot attack followers or the leader"
     );
-    assert_eq!(goliath.opp_turn_keywords, Keywords::CANNOT_ATTACK);
+    assert_eq!(
+        goliath.keyword_parts.until(Seat::Second),
+        Keywords::CANNOT_ATTACK
+    );
 
     common::player_mut(&mut g, Seat::Second).turns_taken = 10;
     step(&mut g, &db, Action::EndTurn); // 相手のターン

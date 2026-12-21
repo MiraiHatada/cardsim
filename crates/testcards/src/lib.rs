@@ -5,7 +5,7 @@
 //! 数値は調整で動かない。
 //! スクリプトの全体を回す検査は、本物のカードが受け持つ。
 //!
-//! 名前は日本語にする。
+//! 新しく足すカードの名前は英語にする。
 //! 記録やビューに名前が漏れると、文字列の検査で分かる。
 //! どの名前も別の名前の部分文字列にならない。
 
@@ -13,7 +13,8 @@ use cardsim_cards::{CardIdTable, TableCard, TablePrinting};
 use cardsim_core::effect::{Event, FaithDef, FaithGain, Target};
 use cardsim_core::{
     Ability, Actor, AttackTargetKind, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class,
-    Effect, Keywords, OptionReveal, Tribes, Trigger, Value, Watch,
+    Effect, EvolutionKind, EvolutionMethod, Keywords, OptionReveal, Tribes, Trigger, Value, Watch,
+    Zone,
 };
 use cardsim_data::{CardCatalog, CardMeta, CardText};
 
@@ -44,6 +45,30 @@ pub const ATTACK_WATCH_CREST: CardId = CardId::new(904);
 pub const ATTACK_WATCH_FOLLOWER: CardId = CardId::new(905);
 /// 自分が【エンハンス】でカードをプレイしたとき、そのカードを+1/+1するクレスト。
 pub const ENHANCED_PLAY_CREST: CardId = CardId::new(906);
+/// 自分の他のフォロワーが破壊されたとき、自身を+1/+1するフォロワー。
+pub const ALLY_DESTROYED_WATCH: CardId = CardId::new(907);
+/// 自分がフォロワーをプレイしたとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_FOLLOWER_WATCHER: CardId = CardId::new(501);
+/// 自分がフォロワーを【エンハンス】でプレイしたとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_ENHANCED_WATCHER: CardId = CardId::new(502);
+/// 場に出たときに自身を手札に戻すフォロワー。
+pub const SELF_RETURNING_FOLLOWER: CardId = CardId::new(503);
+/// 安いスペルとしてもプレイできるフォロワー。
+pub const ALT_FORM_BASE: CardId = CardId::new(504);
+/// `ALT_FORM_BASE` の、元の形よりコストが低いスペル。
+pub const ALT_FORM_SPELL: CardId = CardId::new(505);
+/// 自分が `ALT_FORM_SPELL` をプレイしたとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_FORM_WATCHER: CardId = CardId::new(506);
+/// 自分のタイプIDが1のフォロワーが進化したとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_TRIBE_EVOLUTION_WATCHER: CardId = CardId::new(507);
+/// 自分の元のコスト3のフォロワーが進化したとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_COST_EVOLUTION_WATCHER: CardId = CardId::new(508);
+/// 相手の元のコスト2のフォロワーが超進化したとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_ENEMY_EVOLUTION_WATCHER: CardId = CardId::new(509);
+/// 自分のタイプIDが1のフォロワーが進化したとき、場で自身を+1/+1するフォロワー。
+pub const FIELD_TRIBE_EVOLUTION_WATCHER: CardId = CardId::new(510);
+/// 相手のタイプIDが1のフォロワーが超進化したとき、手札で自身を+1/+1するフォロワー。
+pub const HAND_ENEMY_TRIBE_EVOLUTION_WATCHER: CardId = CardId::new(511);
 
 /// ロイヤルのフォロワー：カードID・名前・コスト・攻撃力・体力。
 const SWORD_FOLLOWERS: [(u32, &str, u8, i32, i32); 7] = [
@@ -262,6 +287,213 @@ pub fn db() -> CardDb {
         abilities: vec![Ability::new(
             Watch::on(Event::Played).by(Actor::Ally).enhanced(),
             Effect::Buff(Target::Entering, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: ALLY_DESTROYED_WATCH,
+        name: "試験の弔い手".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 1,
+        life: 3,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Destroyed)
+                .by(Actor::OtherAlly)
+                .kind(CardKind::Follower),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_FOLLOWER_WATCHER,
+        name: "hand follower watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_ENHANCED_WATCHER,
+        name: "hand enhanced watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower)
+                .enhanced(),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: SELF_RETURNING_FOLLOWER,
+        name: "self returning follower".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Entered),
+            Effect::ReturnToHand(Target::This),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: ALT_FORM_BASE,
+        name: "alternate form base".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 3,
+        atk: 2,
+        life: 2,
+        alt_forms: vec![ALT_FORM_SPELL],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: ALT_FORM_SPELL,
+        name: "alternate form spell".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(Trigger::Spell, Effect::Seq(vec![]))],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_FORM_WATCHER,
+        name: "hand form watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Played)
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Spell)
+                .card(ALT_FORM_SPELL),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_TRIBE_EVOLUTION_WATCHER,
+        name: "hand tribe evolution watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .at(Zone::HAND)
+            .kind(CardKind::Follower)
+            .tribe(Tribes::from_id(1)),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_COST_EVOLUTION_WATCHER,
+        name: "hand cost evolution watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .at(Zone::HAND)
+            .kind(CardKind::Follower)
+            .original_cost(3),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_ENEMY_EVOLUTION_WATCHER,
+        name: "hand enemy evolution watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::SuperEvolved,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Enemy)
+            .at(Zone::HAND)
+            .kind(CardKind::Follower)
+            .original_cost(2),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: FIELD_TRIBE_EVOLUTION_WATCHER,
+        name: "field tribe evolution watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .kind(CardKind::Follower)
+            .tribe(Tribes::from_id(1)),
+            Effect::Buff(Target::This, 1, 1),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: HAND_ENEMY_TRIBE_EVOLUTION_WATCHER,
+        name: "hand enemy tribe evolution watch".to_string(),
+        class: Class::Neutral,
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::SuperEvolved,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Enemy)
+            .at(Zone::HAND)
+            .kind(CardKind::Follower)
+            .tribe(Tribes::from_id(1)),
+            Effect::Buff(Target::This, 1, 1),
         )],
         ..Default::default()
     });

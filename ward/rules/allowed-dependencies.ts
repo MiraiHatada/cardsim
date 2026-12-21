@@ -49,6 +49,11 @@ export const ALLOWED_DEPENDENCIES: readonly AllowedDependency[] = [
     reason: "the type analysis used by the oxlint type-aware rules",
   },
   {
+    name: "playwright-core",
+    reason: "the loop page screenshots, driven through the installed Edge",
+    directories: ["zaako"],
+  },
+  {
     name: "react",
     reason: "draws the loop page",
     directories: ["zaako"],

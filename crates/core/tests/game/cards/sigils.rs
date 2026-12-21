@@ -211,7 +211,12 @@ pub(crate) fn sigil_db() -> CardDb {
 }
 
 pub(crate) fn amulet(id: u32, card: u32, sigils: u8) -> cardsim_core::Unit {
-    let mut u = make_unit(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let tribes = match card {
+        SIGIL_AMULET => Tribes::EARTH_SIGIL,
+        CLUE_AMULET => Tribes::CLUE,
+        _ => Tribes::NONE,
+    };
+    let mut u = make_unit_with_tribes(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0, tribes);
     u.sigils = sigils;
     u
 }

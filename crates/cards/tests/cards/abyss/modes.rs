@@ -334,7 +334,9 @@ fn sham_nakua_stacks_and_faith_gains_one_per_mode_play() {
     // 1つを選ぶ3択が3つになるので、聞かずにすべてが働く。
     // （1）の相手、（2）で戻る(card:10021110) を置く。
     common::player_mut(&mut game, Seat::Second).board = vec![unit(901, 10021110, 1, 2)];
-    common::player_mut(&mut game, Seat::First).destroyed_followers = vec![CardId::new(10021110)];
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(10021110)];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert!(matches!(game.phase, Phase::Main(_)), "no mode is asked");
     assert!(game.player(Seat::Second).board.is_empty(), "mode 1 dealt 3");

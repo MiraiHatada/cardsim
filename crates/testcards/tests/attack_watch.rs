@@ -1,15 +1,23 @@
 //! 攻撃を見張るクレストと場のフォロワーの解決順 [rule:resolve.same-trigger-order]。
 
+use cardsim_core::Timed;
 use cardsim_core::{
     Action, BoardLoss, CardId, Crest, Evolution, Game, Held, InstanceId, Keywords, Phase, Seat,
-    Target, Unit,
+    Target, Tribes, Unit,
 };
 
 fn test_id(n: u32) -> InstanceId {
     InstanceId((1 << 31) + n)
 }
 
-fn unit(id: u32, card: CardId, kind: cardsim_core::CardKind, atk: i32, life: i32) -> Unit {
+fn unit(
+    id: u32,
+    card: CardId,
+    kind: cardsim_core::CardKind,
+    atk: i32,
+    life: i32,
+    tribes: Tribes,
+) -> Unit {
     Unit {
         id: test_id(id),
         card,
@@ -18,12 +26,12 @@ fn unit(id: u32, card: CardId, kind: cardsim_core::CardKind, atk: i32, life: i32
         life,
         max_life: life,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(atk),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 0,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -37,9 +45,7 @@ fn unit(id: u32, card: CardId, kind: cardsim_core::CardKind, atk: i32, life: i32
         fused_public: false,
         copy_source: InstanceId::NONE,
         board_loss: BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes,
     }
 }
 
@@ -66,6 +72,7 @@ fn a_field_follower_attack_watcher_works_after_the_crest_watcher() {
             cardsim_core::CardKind::Follower,
             1,
             1,
+            Tribes::from_id(1),
         ),
         unit(
             2,
@@ -73,6 +80,7 @@ fn a_field_follower_attack_watcher_works_after_the_crest_watcher() {
             cardsim_core::CardKind::Follower,
             1,
             3,
+            Tribes::NONE,
         ),
     ];
     me.leader_area.crests = vec![Crest {

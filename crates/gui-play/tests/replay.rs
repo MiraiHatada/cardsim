@@ -98,8 +98,9 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
                 })
                 .expect("the display step has a move number")
         };
-        let step3 = display_step(&timeline, 3);
-        let step2 = display_step(&timeline, 2);
+        // 3手目は手札からの選択を宣言した手なので、確定した4手目の行を使う。
+        let confirmed = display_step(&timeline, 4);
+        let earlier = display_step(&timeline, 2);
         let visible: Vec<usize> = (0..timeline.total)
             .filter_map(|display| timeline.session_step(display))
             .collect();
@@ -162,18 +163,21 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         assert_ne!(window.find(ids::PLAY_LAST).disabled(), Some(true));
 
         // 一覧の行はその手を示し、画面の手の行に印が付く。
-        window.click(ids::play_step(step3), cx);
-        assert_eq!(current(cx), 3);
+        window.click(ids::play_step(confirmed), cx);
+        assert_eq!(current(cx), 4);
         window.render_frame(cx);
-        assert_eq!(window.find(ids::play_step(step3)).selected(), Some(true));
-        assert_eq!(window.find(ids::play_step(step2)).selected(), Some(false));
+        assert_eq!(
+            window.find(ids::play_step(confirmed)).selected(),
+            Some(true)
+        );
+        assert_eq!(window.find(ids::play_step(earlier)).selected(), Some(false));
         assert_eq!(
             window.find(ids::PLAY_POSITION).value(),
-            Some(position_text(move_at(step3), last_move).as_str())
+            Some(position_text(move_at(confirmed), last_move).as_str())
         );
 
         // 表示上の手を順に進めてから開始時まで戻す。隠した手は飛ばす。
-        for &raw in visible.iter().skip(step3 + 1) {
+        for &raw in visible.iter().skip(confirmed + 1) {
             window.press("right", cx);
             assert_eq!(current(cx), raw);
         }

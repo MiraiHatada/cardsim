@@ -13,7 +13,8 @@ fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extr
     let db = common::card_db();
     let mut g = setup(&db, &Setup::new(&[BEELZEBUB], 9));
     let mut warden = unit(701, common::QUICKBLADER, 1, 20, 0);
-    warden.keywords = Keywords::WARD | Keywords::STORM;
+    warden.keyword_parts = cardsim_core::Timed::settled(Keywords::WARD | Keywords::STORM);
+    warden.refresh_keywords();
     common::player_mut(&mut g, Seat::Second).board = vec![unit(700, ISAAC, 2, 2, 0), warden];
     let opp_hand = g.player(Seat::Second).hand.len();
     g.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -131,7 +132,16 @@ fn a_waiting_ability_resolves_after_its_unit_loses_all_abilities() {
     const JULIUS: u32 = 10224120;
     let db = common::card_db();
     let mut g = setup(&db, &Setup::new(&[BEELZEBUB], 9));
-    let julius = common::make_unit(700, JULIUS, CardKind::Follower, 5, 10, Keywords::NONE, 0);
+    let julius = common::make_unit_with_tribes(
+        700,
+        JULIUS,
+        CardKind::Follower,
+        5,
+        10,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::LEVIN,
+    );
     common::player_mut(&mut g, Seat::Second).board = vec![julius];
     common::player_mut(&mut g, Seat::Second).life = 15;
     let my_life = g.player(Seat::First).life;

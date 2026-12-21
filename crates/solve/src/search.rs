@@ -2,10 +2,9 @@
 
 use alloc::vec::Vec;
 
-use cardsim_core::effect::Event;
 use cardsim_core::{
-    Action, ActionError, Actor, CardDb, Cond, Effect, EvolutionKind, EvolutionMethod, Game,
-    Outcome, Phase, RandomClass, RandomRequest, RandomValue, Seat, Trigger, UnordMap, Watch, Zone,
+    Action, ActionError, CardDb, Cond, Effect, EvolutionKind, EvolutionMethod, Game, Outcome,
+    Phase, RandomClass, RandomRequest, RandomValue, Seat, UnordMap,
 };
 
 use crate::plan::{Branch, BranchValue, Next, Node, NodeId, Plan};
@@ -391,7 +390,7 @@ impl<'a> Search<'a> {
     /// 中身の見えないカードの乱数か。
     ///
     /// 相手プレイヤーの公開でない乱数は、こちらが値を知り得ないので、候補の種類によらず見えない。
-    /// 山札切れの値だけは除く（勝つか負けるかは公開の `deck_out_wins` で決まる）。
+    /// 山札切れの値だけは除く（勝つか負けるかは公開の `deck_bottom` で決まる）。
     /// 候補の種類でも調べる（自分の側の乱数でも、相手のカードを候補にすれば見えない）。
     fn is_hidden(&self, request: &RandomRequest) -> bool {
         let by_request = request.class != RandomClass::Public
@@ -437,9 +436,9 @@ impl<'a> Search<'a> {
     ///
     /// 乱数を挟まずに読む能力を一般的に見分ける仕組みは、手札や山札の中身が分からない立場を解くときに決める。
     fn reads_the_unseen_hand(&self, game: &Game, action: Action) -> bool {
-        let (unit, super_evolve) = match action {
-            Action::Evolve { unit } => (unit, false),
-            Action::SuperEvolve { unit } => (unit, true),
+        let (unit, kind) = match action {
+            Action::Evolve { unit } => (unit, EvolutionKind::Evolved),
+            Action::SuperEvolve { unit } => (unit, EvolutionKind::SuperEvolved),
             _ => return false,
         };
         let Some(follower) = game.players[self.seat.index()].board.get(unit) else {
@@ -447,25 +446,18 @@ impl<'a> Search<'a> {
         };
         // 印刷された能力と、与えられたテキストの両方を見る。
         follower.abilities(self.db).any(|(card, index, trigger)| {
-            let evolves = match trigger {
-                Trigger::Evolve => true,
-                Trigger::SuperEvolve => super_evolve,
-                _ => {
-                    trigger
-                        == Trigger::On(
-                            Watch::on(Event::Evolved {
-                                kind: EvolutionKind::Either,
-                                method: EvolutionMethod::Either,
-                            })
-                            .by(Actor::This)
-                            .at(Zone::FIELD),
-                        )
-                }
-            };
-            evolves
-                && effect_reads_the_unseen_hand(
-                    &self.db.get(card).abilities[usize::from(index)].effect,
-                )
+            trigger.fires_on_evolution(
+                self.db,
+                follower.id,
+                self.seat,
+                follower.card,
+                follower.tribes,
+                follower.keywords,
+                kind,
+                EvolutionMethod::Points,
+            ) && effect_reads_the_unseen_hand(
+                &self.db.get(card).abilities[usize::from(index)].effect,
+            )
         })
     }
 }
@@ -514,7 +506,6 @@ fn condition_reads_the_unseen_hand(cond: &Cond) -> bool {
         | Cond::ThisCostIs(_)
         | Cond::AttackingFollower
         | Cond::EngagedDamaged
-        | Cond::SubjectOriginalCostIs(_)
         | Cond::AttackedLeaderLastTurn
         | Cond::RallyAtLeast(_)
         | Cond::OwnTurn
@@ -530,10 +521,6 @@ fn condition_reads_the_unseen_hand(cond: &Cond) -> bool {
         | Cond::OwnCardsOfOriginalCostAtLeast { .. }
         | Cond::Chose(_)
         | Cond::ChoseAlly(..)
-        | Cond::SubjectCostIn(_)
-        | Cond::SubjectSuperEvolved
-        | Cond::SubjectNamed(_)
-        | Cond::SubjectClass(_)
         | Cond::HandSameCostAtLeast(_)
         | Cond::OwnLifeAboveEnemy
         | Cond::OwnLastWordsCard
@@ -546,7 +533,6 @@ fn condition_reads_the_unseen_hand(cond: &Cond) -> bool {
         | Cond::ThisAtkLessThanLife
         | Cond::ThisAtkGreaterThanLife
         | Cond::ActedAmuletThisTurn(_)
-        | Cond::SubjectHasKeyword(_)
         | Cond::HandCountAtLeast(_)
         | Cond::ThisSuperEvolved
         | Cond::BattleEvolvesAtLeast(_)

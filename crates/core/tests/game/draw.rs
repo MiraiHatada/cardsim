@@ -176,3 +176,62 @@ mod deck_cards {
         );
     }
 }
+
+mod drawn_subject {
+    use crate::common::*;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, Cond, Effect, Seat, Trigger, Watch, Zone,
+    };
+
+    const DRAWN: u32 = 901;
+    const DRAW_SPELL: u32 = 902;
+
+    /// 効果で引いたカードの「これを引いたとき」に `Ctx::subject` が渡ることを確かめる [rule:draw.when-drawn-draws]。
+    /// `Ctx::subject` の有無で判定する `Cond::AttackingFollower` を利用する。
+    #[test]
+    fn a_drawn_trigger_receives_the_drawn_card_as_its_subject() {
+        let mut db = db();
+        db.insert(CardDef {
+            id: CardId::new(DRAWN),
+            name: "drawn subject follower".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Drawn).at(Zone::HAND),
+                Effect::If(
+                    Cond::AttackingFollower,
+                    Box::new(Effect::Buff(Target::This, 1, 0)),
+                ),
+            )],
+            ..Default::default()
+        });
+        db.insert(CardDef {
+            id: CardId::new(DRAW_SPELL),
+            name: "draw one".to_string(),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, Effect::Draw(1.into()))],
+            ..Default::default()
+        });
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        player_mut(&mut game, Seat::First).hand = vec![make_hand_card(500, DRAW_SPELL)];
+        player_mut(&mut game, Seat::First).max_pp = 10;
+        player_mut(&mut game, Seat::First).pp = 10;
+        set_deck(&mut game, Seat::First, &[DRAWN]);
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("play draw spell");
+        let drawn = game
+            .player(Seat::First)
+            .hand
+            .iter()
+            .find(|h| h.card == CardId::new(DRAWN))
+            .expect("the follower is drawn");
+        assert_eq!(
+            drawn.state.atk_mod, 1,
+            "the drawn trigger receives the drawn card as its subject"
+        );
+    }
+}

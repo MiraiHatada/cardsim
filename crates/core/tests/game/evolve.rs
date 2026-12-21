@@ -337,7 +337,7 @@ mod basic_rules {
 
             assert!(game.player(Seat::Second).board.is_empty());
             assert_eq!(
-                game.player(Seat::Second).destroyed_followers,
+                game.player(Seat::Second).tally.destroyed_followers,
                 vec![CardId::new(11)]
             );
             assert_eq!(game.player(Seat::Second).cemetery, 1);
@@ -737,7 +737,7 @@ mod basic_rules {
             me.sep = 2;
             me.pp = 10;
             me.max_pp = 10;
-            me.board[0].extra_tribes = Tribes::DEPARTED;
+            me.board[0].tribes = me.board[0].tribes.union(Tribes::DEPARTED);
             me.hand = vec![
                 make_hand_card(900, BUFF_ALLY),
                 make_hand_card(901, LOSE_ABILITIES),
@@ -755,7 +755,7 @@ mod basic_rules {
                 "2/2 +3/+3 super evolution +2/+1 buff are kept"
             );
             assert!(
-                u.extra_tribes.matches(Tribes::DEPARTED),
+                u.tribes.matches(Tribes::DEPARTED),
                 "the added tribe is kept"
             );
             assert_eq!(u.evolution, Evolution::SuperEvolved);
@@ -867,7 +867,8 @@ mod rulings {
         let mut g = setup(&db, &[]);
         let mut att = unit(10, 11, 4, 4);
         att.evolution = Evolution::SuperEvolved;
-        att.keywords = Keywords::BARRIER;
+        att.keyword_parts = cardsim_core::Timed::settled(Keywords::BARRIER);
+        att.refresh_keywords();
         player_mut(&mut g, Seat::First).board.push(att);
         player_mut(&mut g, Seat::Second)
             .board

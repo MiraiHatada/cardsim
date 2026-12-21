@@ -978,11 +978,9 @@ pub(crate) fn register(r: &mut impl Registry) {
                 })
                 .by(Actor::Ally)
                 .at(Zone::HAND)
-                .kind(CardKind::Follower),
-                If(
-                    Cond::SubjectOriginalCostIs(3),
-                    Box::new(SetCostUntilEndOfTurn(This, 0)),
-                ),
+                .kind(CardKind::Follower)
+                .original_cost(3),
+                SetCostUntilEndOfTurn(This, 0),
             ),
             Ability::new(
                 Watch::on(Event::TurnEnd(TurnSide::Own)),
@@ -1210,11 +1208,9 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
-                    .kind(CardKind::Follower),
-                If(
-                    Cond::SubjectOriginalCostIs(2),
-                    Box::new(Grant(This, Keywords::WARD.into())),
-                ),
+                    .kind(CardKind::Follower)
+                    .original_cost(2),
+                Grant(This, Keywords::WARD.into()),
             ),
         ],
     );

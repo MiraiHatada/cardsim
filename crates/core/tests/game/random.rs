@@ -331,7 +331,7 @@ mod values {
         // 同じカードIDで状態の違う2枚と、別のカード1枚を山札に置く。
         let plain = deck_card(&mut game, 1);
         let mut changed = deck_card(&mut game, 1);
-        changed.state.cost_mod = 3;
+        changed.state.cost = cardsim_core::Timed::settled(3);
         let other = deck_card(&mut game, 2);
         let plain_id = plain.id;
         player_mut(&mut game, Seat::First).deck = vec![plain, changed, other].into();
@@ -363,7 +363,7 @@ mod values {
         let hand = &game.player(Seat::First).hand;
         assert!(
             hand.iter()
-                .any(|card| card.id == plain_id && card.state.cost_mod == 0),
+                .any(|card| card.id == plain_id && card.state.cost.permanent() == 0),
             "the value with no state draws the plain card"
         );
         assert!(
@@ -443,7 +443,7 @@ mod values {
         let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 5);
         set_deck(&mut game, Seat::First, &[1]);
         let mut buffed = make_hand_card(902, 1);
-        buffed.state.cost_mod = 1;
+        buffed.state.cost = cardsim_core::Timed::settled(1);
         let me = player_mut(&mut game, Seat::First);
         me.hand = vec![make_hand_card(900, 241), make_hand_card(901, SPELL), buffed];
         me.max_pp = 5;
@@ -457,7 +457,7 @@ mod values {
 
         // 戻した1枚の状態の値で引く。スペルをプレイしたので、手札にあったカードはスペルブーストを1回受けた状態で戻る。
         let returned = state(|state| {
-            state.cost_mod = 1;
+            state.cost = cardsim_core::Timed::settled(1);
             state.spellboosts = 1;
         });
         let start = random_values(&game).len();
@@ -473,7 +473,7 @@ mod values {
             matches!(
                 &values[0],
                 RandomValue::DeckCard { state: Some(state), .. }
-                    if state.cost_mod == 1 && state.spellboosts == 1
+                    if state.cost.permanent() == 1 && state.spellboosts == 1
             ),
             "{values:?}"
         );
@@ -481,7 +481,7 @@ mod values {
         assert_eq!(hand.len(), 1);
         assert_eq!(hand[0].card, CardId::new(1));
         assert_eq!(
-            (hand[0].state.cost_mod, hand[0].state.spellboosts),
+            (hand[0].state.cost.permanent(), hand[0].state.spellboosts),
             (1, 1),
             "the returned card keeps its state"
         );
@@ -493,7 +493,7 @@ mod values {
         let mut game = castable(&db, &[1, 1], 2);
         let plain = deck_card(&mut game, 1);
         let mut changed = deck_card(&mut game, 1);
-        changed.state.cost_mod = 3;
+        changed.state.cost = cardsim_core::Timed::settled(3);
         let (plain_id, changed_id) = (plain.id, changed.id);
         player_mut(&mut game, Seat::First).deck = vec![plain, changed].into();
         let mut first = game.clone();
@@ -508,7 +508,7 @@ mod values {
         second.give_values(vec![RandomValue::DeckCard {
             seat: Seat::First,
             card: CardId::new(1),
-            state: state(|state| state.cost_mod = 3),
+            state: state(|state| state.cost = cardsim_core::Timed::settled(3)),
         }]);
         second.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(second.player(Seat::First).hand[0].id, changed_id);
@@ -552,7 +552,7 @@ mod values {
             RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(1),
-                state: state(|state| state.cost_mod = 9),
+                state: state(|state| state.cost = cardsim_core::Timed::settled(9)),
             },
             // 種類の違う値。
             RandomValue::HandCard {
@@ -987,7 +987,7 @@ mod values {
     fn a_card_kind_pick_emits_the_card() {
         let db = spell_db(Effect::Reanimate(2), None);
         let mut game = castable(&db, &[1, 2, 3], 10);
-        player_mut(&mut game, Seat::First).destroyed_followers =
+        player_mut(&mut game, Seat::First).tally.destroyed_followers =
             vec![CardId::new(1), CardId::new(2)];
         let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 10);
         assert_eq!(values.len(), 1);
@@ -1283,6 +1283,7 @@ mod values {
                     group,
                     n,
                     options,
+                    ..
                 } => Some((*who, *group, *n, options.len())),
                 _ => None,
             })
@@ -1423,7 +1424,7 @@ mod values {
             values,
             vec![RandomValue::DeckOut {
                 seat: Seat::First,
-                win: false
+                bottom: cardsim_core::DeckBottom::Reaper
             }]
         );
         assert_eq!(
@@ -1433,20 +1434,51 @@ mod values {
 
         // 勝利のカードを持つデッキ切れは勝ち。
         let mut game = castable(&db, &[1, 2, 3], 14);
-        player_mut(&mut game, Seat::First).deck_out_wins = true;
+        player_mut(&mut game, Seat::First).deck_bottom = cardsim_core::DeckBottom::Victory;
         player_mut(&mut game, Seat::First).deck.clear();
         let (values, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 14);
         assert_eq!(
             values,
             vec![RandomValue::DeckOut {
                 seat: Seat::First,
-                win: true
+                bottom: cardsim_core::DeckBottom::Victory
             }]
         );
         assert_eq!(
             game.phase,
             cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::First))
         );
+    }
+
+    #[test]
+    fn a_deck_out_value_of_another_kind_is_refused() {
+        let db = spell_db(Effect::Draw(1.into()), None);
+        for (bottom, given) in [
+            (
+                cardsim_core::DeckBottom::Reaper,
+                cardsim_core::DeckBottom::Victory,
+            ),
+            (
+                cardsim_core::DeckBottom::Victory,
+                cardsim_core::DeckBottom::Reaper,
+            ),
+        ] {
+            let mut game = castable(&db, &[1, 2, 3], 15);
+            let me = player_mut(&mut game, Seat::First);
+            me.deck.clear();
+            me.deck_bottom = bottom;
+            let before = game.state_hash();
+            game.give_values(vec![RandomValue::DeckOut {
+                seat: Seat::First,
+                bottom: given,
+            }]);
+            assert_eq!(
+                game.step(&db, Action::Play { hand: 0 }),
+                Err(cardsim_core::ActionError::RandomValue),
+                "the recorded deck-out kind does not match the deck bottom"
+            );
+            assert_eq!(game.state_hash(), before);
+        }
     }
 
     #[test]
@@ -1508,16 +1540,17 @@ mod values {
         use crate::common::*;
 
         use cardsim_core::{
-            Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, RandomValue, Seat, Trigger,
+            Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, RandomValue,
+            ReserveMutation, ReserveZone, Seat, Timed, Trigger,
         };
 
-        /// 同じ名前で別のIDのフォロワー2枚と、スペル。
+        /// カードIDの違うフォロワー2枚と、スペル。
         fn db() -> CardDb {
             let mut db = crate::common::db();
             for (id, cost) in [(230, 1), (231, 2)] {
                 db.insert(CardDef {
                     id: CardId::new(id),
-                    name: "dupe test follower".to_string(),
+                    name: format!("dupe test follower {id}"),
                     kind: CardKind::Follower,
                     cost,
                     atk: 1,
@@ -1547,16 +1580,21 @@ mod values {
             game
         }
 
-        /// 同じ状態でもカードIDが違えば、残すカードの乱数値を記録する。
+        /// カードIDが違えば、別のカードとしてどちらも残り、乱数を引かない。
         #[test]
-        fn a_different_card_with_the_same_state_emits_a_value() {
+        fn different_cards_are_both_kept_without_a_value() {
             let db = db();
             let mut game = game(1);
-            let before = game.state_hash();
             let start = game.trace().unwrap().len();
             game.step(&db, Action::Play { hand: 0 }).unwrap();
-            assert_ne!(game.state_hash(), before);
-            assert_eq!(game.player(Seat::First).deck.len(), 1);
+            let mut kept: Vec<u32> = game
+                .player(Seat::First)
+                .deck
+                .iter()
+                .map(|card| card.card.raw())
+                .collect();
+            kept.sort_unstable();
+            assert_eq!(kept, vec![230, 231], "both cards are kept");
             let values: Vec<RandomValue> = game
                 .trace()
                 .unwrap()
@@ -1567,24 +1605,7 @@ mod values {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(values.len(), 1, "one value for the different cards");
-            let kept = game.player(Seat::First).deck[0].card;
-            assert!(
-                kept == CardId::new(230) || kept == CardId::new(231),
-                "one of the two cards is kept: {kept:?}"
-            );
-            assert!(
-                matches!(
-                    &values[0],
-                    RandomValue::DeckCard {
-                        card,
-                        state: None,
-                        ..
-                    } if *card == kept
-                ),
-                "the value names the kept card: {:?}",
-                values[0]
-            );
+            assert!(values.is_empty(), "no value when no group has two cards");
         }
 
         /// カードIDも状態も同じなら、乱数値を記録せず個体IDが最小のカードを残す。
@@ -1619,31 +1640,34 @@ mod values {
             );
         }
 
-        /// 同名でカードIDの違う2枚のうち、どちらが残るかは乱数の種によって変わる。
+        /// 同じカードIDで状態の違う2枚のうち、どちらが残るかは乱数の種によって変わる。
         #[test]
-        fn different_seeds_can_keep_either_card() {
+        fn different_seeds_can_keep_either_state_of_the_same_card() {
             let db = db();
             let mut kept = [false; 2];
             for seed in 0..40 {
                 let mut game = game(seed);
+                set_deck(&mut game, Seat::First, &[230, 230]);
+                player_mut(&mut game, Seat::First).deck[1].state.cost =
+                    cardsim_core::Timed::settled(2);
                 game.step(&db, Action::Play { hand: 0 }).unwrap();
-                let card = game.player(Seat::First).deck[0].card;
-                match card.raw() {
-                    230 => kept[0] = true,
-                    231 => kept[1] = true,
-                    other => panic!("unexpected card {other}"),
+                match game.player(Seat::First).deck[0].state.cost.permanent() {
+                    0 => kept[0] = true,
+                    2 => kept[1] = true,
+                    other => panic!("unexpected cost change {other}"),
                 }
             }
-            assert_eq!(kept, [true, true], "both cards can be kept");
+            assert_eq!(kept, [true, true], "both states can be kept");
         }
 
         #[test]
         fn a_different_state_emits_one_value_and_can_be_given() {
             let db = db();
             let mut game = game(2);
+            set_deck(&mut game, Seat::First, &[230, 230]);
             let plain_id = player_mut(&mut game, Seat::First).deck[0].id;
             let changed_id = player_mut(&mut game, Seat::First).deck[1].id;
-            player_mut(&mut game, Seat::First).deck[1].state.cost_mod = 2;
+            player_mut(&mut game, Seat::First).deck[1].state.cost = cardsim_core::Timed::settled(2);
             // 乱数で選んだ値を積む。
             let start = game.trace().unwrap().len();
             let mut actual = game.clone();
@@ -1662,9 +1686,9 @@ mod values {
                 matches!(
                     &value,
                     RandomValue::DeckCard { card, state, .. }
-                        if (*card == CardId::new(230) && state.is_none())
-                            || (*card == CardId::new(231)
-                                && state.as_ref().is_some_and(|state| state.cost_mod == 2))
+                        if *card == CardId::new(230)
+                            && (state.is_none()
+                                || state.as_ref().is_some_and(|state| state.cost.permanent() == 2))
                 ),
                 "the value names the card and its state: {value:?}"
             );
@@ -1684,8 +1708,8 @@ mod values {
             let mut keep_changed = game.clone();
             keep_changed.give_values(vec![RandomValue::DeckCard {
                 seat: Seat::First,
-                card: CardId::new(231),
-                state: state(|state| state.cost_mod = 2),
+                card: CardId::new(230),
+                state: state(|state| state.cost = cardsim_core::Timed::settled(2)),
             }]);
             keep_changed.step(&db, Action::Play { hand: 0 }).unwrap();
             assert_eq!(
@@ -1693,7 +1717,120 @@ mod values {
                 changed_id,
                 "the changed card is kept"
             );
-            assert_eq!(keep_changed.player(Seat::First).deck[0].state.cost_mod, 2);
+            assert_eq!(
+                keep_changed.player(Seat::First).deck[0]
+                    .state
+                    .cost
+                    .permanent(),
+                2
+            );
+        }
+
+        /// 期限の席だけが違う2枚は別の状態なので、重複を1枚にするときに乱数で選ぶ。
+        #[test]
+        fn cards_that_differ_only_in_the_expiry_seat_are_different() {
+            let db = db();
+            let mut game = game(5);
+            set_deck(&mut game, Seat::First, &[230, 230]);
+            let mut first = Timed::settled(0);
+            first.grant(Seat::First, -1, 0);
+            let mut second = Timed::settled(0);
+            second.grant(Seat::Second, -1, 0);
+            let me = player_mut(&mut game, Seat::First);
+            me.deck[0].state.cost = first;
+            me.deck[1].state.cost = second;
+            let start = game.trace().unwrap().len();
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_eq!(game.player(Seat::First).deck.len(), 1, "one per name");
+            let values: Vec<RandomValue> = game
+                .trace()
+                .unwrap()
+                .events()
+                .skip(start)
+                .filter_map(|event| match event {
+                    cardsim_core::Event::Random { value, .. } => Some(value.truth.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(values.len(), 1, "the different states draw a value");
+        }
+
+        /// 加算と指定のどちらでコストが変わっても、`Timed` が等しければ乱数は引かない。
+        #[test]
+        fn cards_with_the_same_timed_cost_from_different_causes_are_the_same() {
+            let db = db();
+            let mut game = game(6);
+            set_deck(&mut game, Seat::First, &[230, 230]);
+            let me = player_mut(&mut game, Seat::First);
+            me.deck[0].apply_mutation(
+                &db,
+                ReserveZone::Deck,
+                &ReserveMutation::SetCostUntil {
+                    n: 0,
+                    seat: Seat::First,
+                },
+            );
+            me.deck[1].apply_mutation(
+                &db,
+                ReserveZone::Deck,
+                &ReserveMutation::AddCostUntil {
+                    n: -1,
+                    seat: Seat::First,
+                },
+            );
+            assert_eq!(me.deck[0].state, me.deck[1].state);
+            let plain_id = me.deck[0].id.min(me.deck[1].id);
+            let start = game.trace().unwrap().len();
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_eq!(game.player(Seat::First).deck.len(), 1, "one per name");
+            assert_eq!(game.player(Seat::First).deck[0].id, plain_id);
+            let values = game
+                .trace()
+                .unwrap()
+                .events()
+                .skip(start)
+                .filter(|event| matches!(event, cardsim_core::Event::Random { .. }))
+                .count();
+            assert_eq!(values, 0, "the same states draw no value");
+        }
+
+        /// 期限切れで2枚の状態が等しくなれば乱数は引かない。
+        #[test]
+        fn cards_that_become_equal_after_expiry_are_the_same() {
+            let db = db();
+            let mut game = game(7);
+            set_deck(&mut game, Seat::First, &[230, 230]);
+            let me = player_mut(&mut game, Seat::First);
+            let mut first = Timed::settled(0);
+            first.grant(Seat::First, -1, 0);
+            let mut second = Timed::settled(0);
+            second.grant(Seat::Second, -1, 0);
+            me.deck[0].state.cost = first;
+            me.deck[1].state.cost = second;
+            me.deck[0].apply_mutation(
+                &db,
+                ReserveZone::Deck,
+                &ReserveMutation::Expire { seat: Seat::First },
+            );
+            me.deck[1].apply_mutation(
+                &db,
+                ReserveZone::Deck,
+                &ReserveMutation::Expire { seat: Seat::Second },
+            );
+            assert_eq!(me.deck[0].state, me.deck[1].state);
+            let plain_id = me.deck[0].id.min(me.deck[1].id);
+            let start = game.trace().unwrap().len();
+            game.step(&db, Action::Play { hand: 0 }).unwrap();
+            assert_eq!(game.player(Seat::First).deck.len(), 1, "one per name");
+            assert_eq!(game.player(Seat::First).deck[0].id, plain_id);
+            let values = game
+                .trace()
+                .unwrap()
+                .events()
+                .skip(start)
+                .filter(|event| matches!(event, cardsim_core::Event::Random { .. }))
+                .count();
+            assert_eq!(values, 0, "the equal states draw no value");
         }
 
         #[test]
@@ -1702,7 +1839,7 @@ mod values {
             let mut game = game(3);
             // 同じカードID・同じ状態の2枚と、状態の違う1枚。中身が同じ2枚は個体IDで決める。
             set_deck(&mut game, Seat::First, &[230, 230, 230]);
-            player_mut(&mut game, Seat::First).deck[2].state.cost_mod = 2;
+            player_mut(&mut game, Seat::First).deck[2].state.cost = cardsim_core::Timed::settled(2);
             let ids: Vec<_> = player_mut(&mut game, Seat::First)
                 .deck
                 .iter()

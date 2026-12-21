@@ -80,7 +80,7 @@ fn fighter_costs_three_on_the_turn_it_is_drawn() {
     game.step(&db, Action::EndTurn).unwrap();
     let h = game.player(Seat::First).hand.last().unwrap();
     assert_eq!(h.cost(def), 6);
-    assert_eq!(h.state.temp_cost_mod, 0);
+    assert_eq!(h.state.cost.until(Seat::First), 0);
 }
 
 // 相手のターンに引いても3になり、その相手のターンの終わりに戻る [rule:draw.when-drawn-by-opponent] [rule:stats.until-turn-end]。
@@ -191,8 +191,26 @@ fn surging_first_mate_fanfare_evolve_and_super_evolve_adds_zero_cost_cards() {
     p1.sep = 2;
     p1.hand = vec![common::make_hand_card(100, SURGING_FIRST_MATE)];
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 2, 3, Keywords::NONE, 0),
-        common::make_unit(21, KNIGHT, CardKind::Follower, 2, 4, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            3,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            21,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            4,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     // 【ファンファーレ】で選んだ相手のフォロワーに3ダメージを与え、(card:90021210) を出す。

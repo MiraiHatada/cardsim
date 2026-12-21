@@ -1373,7 +1373,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![fusion(
             artifact(Some(CardKind::Amulet)),
-            TransformInHand(ATTACK_ARTIFACT),
+            TransformThis(ATTACK_ARTIFACT),
         )],
     )
     .rewrite(Rewrite::Unplayable);
@@ -1384,7 +1384,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![fusion(
             artifact(Some(CardKind::Amulet)),
-            TransformInHand(CASTLE_ARTIFACT),
+            TransformThis(CASTLE_ARTIFACT),
         )],
     )
     .rewrite(Rewrite::Unplayable);
@@ -1418,7 +1418,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 )),
                 If(
                     Cond::FusedKindsAtLeast(2),
-                    Box::new(TransformInHand(EXCEED_ARTIFACT)),
+                    Box::new(TransformThis(EXCEED_ARTIFACT)),
                 ),
             ),
             Ability::new(
@@ -2326,11 +2326,11 @@ const FUSION_CARD: CardFilter = CardFilter {
 fn transform_by_fused_cost() -> Effect {
     IfElse(
         Cond::FusedCostAtLeast(3),
-        Box::new(TransformInHand(DESTROY_ARTIFACT_GAMMA)),
+        Box::new(TransformThis(DESTROY_ARTIFACT_GAMMA)),
         Box::new(IfElse(
             Cond::FusedCostAtLeast(2),
-            Box::new(TransformInHand(DESTROY_ARTIFACT_BETA)),
-            Box::new(TransformInHand(DESTROY_ARTIFACT_ALPHA)),
+            Box::new(TransformThis(DESTROY_ARTIFACT_BETA)),
+            Box::new(TransformThis(DESTROY_ARTIFACT_ALPHA)),
         )),
     )
 }

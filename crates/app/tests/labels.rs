@@ -96,7 +96,7 @@ fn the_turn_number_counts_the_turns_of_each_seat() {
             "{seat:?} has no heading for its second turn"
         );
     }
-    let plays = cards.plays(&session);
+    let plays = cards.plays(&session, visibility);
     for seat in [Seat::First, Seat::Second] {
         let turns: Vec<u32> = plays[seat.index()].iter().map(|play| play.turn).collect();
         assert_eq!(turns, vec![2], "{seat:?} has no play in its second turn");

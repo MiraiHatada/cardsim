@@ -30,14 +30,20 @@ fn silver_frost_breath_both_modes() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     g.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
     assert_eq!(
-        g.player(Seat::Second).hand[0].state.opp_turn_cost_mod,
+        g.player(Seat::Second).hand[0]
+            .state
+            .cost
+            .until(Seat::Second),
         1,
         "opponent hand costs +1"
     );
     g.step(&db, Action::EndTurn).unwrap();
     g.step(&db, Action::EndTurn).unwrap();
     assert_eq!(
-        g.player(Seat::Second).hand[0].state.opp_turn_cost_mod,
+        g.player(Seat::Second).hand[0]
+            .state
+            .cost
+            .until(Seat::Second),
         0,
         "until the opponent turn ends"
     );
@@ -88,8 +94,17 @@ fn dragonewt_pathfinder_destroys_max_atk_enemy_for_both_modes() {
 
         // 攻撃力が最大のフォロワーが1枚だけ（6。オーラと潜伏つき）なら、必ずその1枚を破壊する。
         common::player_mut(&mut game, Seat::Second).board = vec![
-            common::make_unit(20, KNIGHT, CardKind::Follower, 2, 4, Keywords::NONE, 0),
-            common::make_unit(
+            common::make_unit_with_tribes(
+                20,
+                KNIGHT,
+                CardKind::Follower,
+                2,
+                4,
+                Keywords::NONE,
+                0,
+                cardsim_core::Tribes::OFFICER,
+            ),
+            common::make_unit_with_tribes(
                 21,
                 KNIGHT,
                 CardKind::Follower,
@@ -97,8 +112,18 @@ fn dragonewt_pathfinder_destroys_max_atk_enemy_for_both_modes() {
                 5,
                 Keywords::AURA | Keywords::AMBUSH,
                 0,
+                cardsim_core::Tribes::OFFICER,
             ),
-            common::make_unit(22, KNIGHT, CardKind::Follower, 4, 4, Keywords::NONE, 0),
+            common::make_unit_with_tribes(
+                22,
+                KNIGHT,
+                CardKind::Follower,
+                4,
+                4,
+                Keywords::NONE,
+                0,
+                cardsim_core::Tribes::OFFICER,
+            ),
         ];
 
         game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -142,7 +167,7 @@ fn dragonewt_pathfinder_evolves_before_it_destroys() {
     p1.pp = 5;
     p1.max_pp = 5;
     p1.hand = vec![common::make_hand_card(100, DRAGONEWT_PATHFINDER)];
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         21,
         KNIGHT,
         CardKind::Follower,
@@ -150,6 +175,7 @@ fn dragonewt_pathfinder_evolves_before_it_destroys() {
         5,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();

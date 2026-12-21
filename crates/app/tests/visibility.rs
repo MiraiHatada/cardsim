@@ -1,7 +1,9 @@
 //! 盤面・ログ・探索候補の公開範囲と【信仰】の表示。
 
-use cardsim_app::{Cards, DeckFile, GameSetup, PlayerRecord, Session, TimelineEntry, Visibility};
-use cardsim_core::{Action, CardId, Game, Phase, Seat};
+use cardsim_app::{
+    Cards, DeckFile, GameSetup, PhaseView, PlayerRecord, Session, TimelineEntry, Visibility,
+};
+use cardsim_core::{Action, CardId, Game, Phase, Rng, Seat};
 use cardsim_eumenides::GreedyAgent;
 
 mod common;
@@ -146,6 +148,152 @@ fn the_log_of_face_down_hands_names_only_played_cards() {
         .iter()
         .any(|candidate| hand.iter().any(|card| candidate.description.contains(card)));
     assert!(named, "face up, a play candidate names its card");
+}
+
+/// 後攻のCPUがプレイの対象を選んでいる間、人にはカード名も選択も見えず、盤面も宣言直前の値を表示する。
+/// プレイが確定すると行動ログとプレイ一覧に出る [rule:choose.pending-hidden]。
+#[test]
+fn a_cpu_choosing_play_hides_the_card_and_restores_the_public_values() {
+    let cards = common::test_cards();
+    let (sword, dragon) = (common::test_sword(), common::test_dragon());
+    let label = cardsim_app::Labels::JA;
+    let human = Visibility::for_seats([true, false], false);
+    let (mut session, action, card_name) = (0..200u64)
+        .find_map(|seed| {
+            let setup = GameSetup::new(
+                seed,
+                [sword.deck_list().expand(), dragon.deck_list().expand()],
+                [player(&sword, "human"), player(&dragon, "greedy")],
+            );
+            let mut session = Session::start(&cards, setup).ok()?;
+            let mut rng = Rng::new(seed ^ 0x5eed);
+            let ready = common::drive_to(&mut session, &cards, &mut rng, |game| {
+                matches!(game.phase, Phase::Main(Seat::Second))
+                    && !game.player(Seat::First).board.is_empty()
+                    && game.legal_actions(cards.db()).iter().any(|action| {
+                        matches!(action, Action::Play { hand } if game
+                            .player(Seat::Second)
+                            .hand
+                            .get(*hand)
+                            .is_some_and(|card| card.card == cardsim_testcards::PICK_ENEMY_SPELL))
+                    })
+            });
+            if !ready {
+                return None;
+            }
+            let action = session
+                .game()
+                .legal_actions(cards.db())
+                .into_iter()
+                .find(|action| {
+                    matches!(action, Action::Play { hand } if session
+                        .game()
+                        .player(Seat::Second)
+                        .hand
+                        .get(*hand)
+                        .is_some_and(|card| card.card == cardsim_testcards::PICK_ENEMY_SPELL))
+                })?;
+            let name = cards
+                .catalog()
+                .get(cardsim_testcards::PICK_ENEMY_SPELL)
+                .expect("the test card has a name")
+                .def
+                .name
+                .clone();
+            let mut probe = session.clone();
+            if !probe.apply(&cards, action)
+                || !matches!(probe.game().phase, Phase::Choosing(Seat::Second))
+            {
+                return None;
+            }
+            Some((session, action, name))
+        })
+        .expect("a session where the second player chooses a target");
+
+    let before_board = cards.board(&session, human);
+    let before_timeline = cards.timeline(&session, human, label);
+    let before_plays = cards.plays(&session, human);
+    let second = session.game().player(Seat::Second);
+    let (pp, hand_len, combo) = (second.pp, second.hand.len(), second.combo);
+    assert!(matches!(session.game().phase, Phase::Main(Seat::Second)));
+
+    assert!(session.apply(&cards, action));
+    assert!(matches!(
+        session.game().phase,
+        Phase::Choosing(Seat::Second)
+    ));
+
+    let board = cards.board(&session, human);
+    assert!(
+        !format!("{board:?}").contains(&card_name),
+        "the hand of the choosing seat does not name the card"
+    );
+    assert_eq!(
+        board.phase,
+        PhaseView::Main { seat: Seat::Second },
+        "the choosing seat is shown as the main phase"
+    );
+    assert_eq!(board.seat(Seat::Second).pp, pp);
+    assert_eq!(board.seat(Seat::Second).hand_len, hand_len);
+    assert_eq!(board.seat(Seat::Second).hand.len(), hand_len);
+    assert!(
+        board
+            .seat(Seat::Second)
+            .hand
+            .iter()
+            .all(|card| cardsim_app::HandView::Hidden == *card),
+        "the choosing hand is face down"
+    );
+    assert_eq!(board.seat(Seat::Second).combo, combo);
+    assert_eq!(
+        board.seat(Seat::Second).board.len(),
+        before_board.seat(Seat::Second).board.len()
+    );
+
+    let timeline = cards.timeline(&session, human, label);
+    assert_eq!(timeline.entries, before_timeline.entries);
+    assert_eq!(timeline.total, before_timeline.total);
+    assert_eq!(timeline.current, before_timeline.current);
+    assert_eq!(timeline.moves, before_timeline.moves);
+    let plays = cards.plays(&session, human);
+    assert_eq!(
+        plays, before_plays,
+        "the chosen card is not in the play list yet"
+    );
+
+    let mut confirmed = false;
+    for _ in 0..4 {
+        let Some(choose) = session
+            .game()
+            .legal_actions(cards.db())
+            .into_iter()
+            .find(|action| matches!(action, Action::Choose(_)))
+        else {
+            break;
+        };
+        assert!(session.apply(&cards, choose));
+        if !matches!(session.game().phase, Phase::Choosing(_)) {
+            confirmed = true;
+            break;
+        }
+    }
+    assert!(confirmed, "the choice is confirmed");
+    let timeline = cards.timeline(&session, human, label);
+    assert_eq!(timeline.moves, before_timeline.moves + 1);
+    assert!(
+        timeline.entries.iter().any(|entry| matches!(
+            entry,
+            TimelineEntry::Step { description, .. } if description.contains(&card_name)
+        )),
+        "the confirmed row names the card: {:?}",
+        timeline.entries
+    );
+    let plays = cards.plays(&session, human);
+    let played = plays[Seat::Second.index()]
+        .last()
+        .expect("the confirmed play is listed");
+    assert_eq!(played.card.id, cardsim_testcards::PICK_ENEMY_SPELL);
+    assert_eq!(played.card.name, card_name);
 }
 
 /// 【信仰】は名前と値を持って盤面にあり、両方の席のビューに出る。

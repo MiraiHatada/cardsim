@@ -26,7 +26,7 @@ fn gearda_second_attack_until_end_of_turn() {
     game.step(&db, Action::EndTurn).unwrap();
     let g = &game.player(Seat::First).board[0];
     assert!(!g.keywords.contains(Keywords::DOUBLE_ATTACK), "expired");
-    assert_eq!(g.temp_keywords, Keywords::NONE);
+    assert_eq!(g.keyword_parts.until(Seat::First), Keywords::NONE);
 }
 
 // 《文面:10442310》
@@ -39,7 +39,7 @@ fn lovemax_bomber_damages_and_grants_cannot_attack() {
     p1.pp = 10;
     p1.max_pp = 10;
     p1.hand = vec![common::make_hand_card(100, LOVEMAX_BOMBER)];
-    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
         20,
         KNIGHT,
         CardKind::Follower,
@@ -47,6 +47,7 @@ fn lovemax_bomber_damages_and_grants_cannot_attack() {
         5,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::OFFICER,
     )];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -88,7 +89,7 @@ fn lovemax_granting_cannot_attack_to_galleon_does_not_add_a_deadline() {
     let galleon = &game.player(Seat::Second).board[0];
     assert!(galleon.keywords.contains(Keywords::CANNOT_ATTACK));
     assert_eq!(
-        galleon.opp_turn_keywords,
+        galleon.keyword_parts.until(Seat::Second),
         Keywords::NONE,
         "the already-held keyword is not tracked by the deadline"
     );
@@ -100,7 +101,7 @@ fn lovemax_granting_cannot_attack_to_galleon_does_not_add_a_deadline() {
         galleon.keywords.contains(Keywords::CANNOT_ATTACK),
         "the printed keyword remains after the deadline"
     );
-    assert_eq!(galleon.opp_turn_keywords, Keywords::NONE);
+    assert_eq!(galleon.keyword_parts.until(Seat::Second), Keywords::NONE);
 }
 
 /// 期限つきのキーワードを期限なしで付与し直すと、ターン終了時の解除対象から外れる [rule:grant.until-end-keeps-own] [rule:grant.until-opponent-turn-end-own]。
@@ -115,13 +116,18 @@ fn permanent_double_attack_removes_the_temporary_deadline_from_gearda() {
     attack(&db, &mut game, 0, Target::Follower(0));
     let gearda = &game.player(Seat::First).board[0];
     assert!(gearda.keywords.contains(Keywords::DOUBLE_ATTACK));
-    assert!(gearda.temp_keywords.contains(Keywords::DOUBLE_ATTACK));
+    assert!(
+        gearda
+            .keyword_parts
+            .until(Seat::First)
+            .contains(Keywords::DOUBLE_ATTACK)
+    );
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
     let gearda = &game.player(Seat::First).board[0];
     assert_eq!(
-        gearda.temp_keywords,
+        gearda.keyword_parts.until(Seat::First),
         Keywords::NONE,
         "the deadline no longer manages double attack"
     );
@@ -149,8 +155,13 @@ fn permanent_ambush_removes_the_opponent_turn_deadline() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let agent = &game.player(Seat::First).board[1];
     assert!(agent.keywords.contains(Keywords::AMBUSH));
-    assert!(agent.opp_turn_keywords.contains(Keywords::AMBUSH));
-    assert_eq!(agent.temp_keywords, Keywords::NONE);
+    assert!(
+        agent
+            .keyword_parts
+            .until(Seat::Second)
+            .contains(Keywords::AMBUSH)
+    );
+    assert_eq!(agent.keyword_parts.until(Seat::First), Keywords::NONE);
 
     game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     assert_eq!(game.phase, Phase::Choosing(Seat::First));
@@ -158,12 +169,12 @@ fn permanent_ambush_removes_the_opponent_turn_deadline() {
     let agent = &game.player(Seat::First).board[1];
     assert!(agent.keywords.contains(Keywords::AMBUSH));
     assert_eq!(
-        agent.opp_turn_keywords,
+        agent.keyword_parts.until(Seat::Second),
         Keywords::NONE,
         "the deadline no longer manages ambush"
     );
     assert_eq!(
-        agent.temp_keywords,
+        agent.keyword_parts.until(Seat::First),
         Keywords::NONE,
         "the permanent grant does not add a turn-end deadline"
     );
@@ -175,7 +186,7 @@ fn permanent_ambush_removes_the_opponent_turn_deadline() {
         agent.keywords.contains(Keywords::AMBUSH),
         "the permanent ambush survives the opponent's turn end"
     );
-    assert_eq!(agent.opp_turn_keywords, Keywords::NONE);
+    assert_eq!(agent.keyword_parts.until(Seat::Second), Keywords::NONE);
 }
 
 // (card:10441110) の【守護】は相手のフォロワーの攻撃先を自身に限る。

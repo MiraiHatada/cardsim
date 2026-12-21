@@ -240,7 +240,7 @@ fn decadent_tear_banishes_without_a_destruction_record() {
     game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     let opp = game.player(Seat::Second);
     assert!(opp.board.is_empty());
-    assert!(opp.destroyed_followers.is_empty());
+    assert!(opp.tally.destroyed_followers.is_empty());
 }
 
 /// 《文面:90004310》

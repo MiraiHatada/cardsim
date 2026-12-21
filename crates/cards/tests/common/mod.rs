@@ -12,7 +12,7 @@ use cardsim_core::effect;
 use cardsim_core::{
     Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Effect, Event, Evolution, Game,
     Held, InstanceId, Keywords, Moment, Phase, Player, RandomClass, RandomValue, ReserveCard, Seat,
-    Unit, ViewEvent, Watch,
+    Trigger, Unit, ViewEvent, Watch,
 };
 
 /// (card:10021110)。【疾走】を持つ1/1のロイヤル・フォロワー。
@@ -45,6 +45,47 @@ pub(crate) fn card_db() -> CardDb {
 
 /// 場に出たときに自身を手札に戻すテスト用フォロワーのカードID。
 pub(crate) const LEAVING_FOLLOWER: u32 = 999_999;
+/// 進化したときに自身を手札に戻すテスト用フォロワーのカードID。
+pub(crate) const SELF_LEAVING_EVOLVER: u32 = 999_998;
+/// テスト用の0コストスペルのカードID。
+pub(crate) const TEST_SPELL: u32 = 999_997;
+
+/// `card_db` に `effect` を持つ0コストのテスト用スペルを加えたデータ。
+pub(crate) fn db_with_spell(effect: Effect) -> CardDb {
+    let mut db = card_db();
+    db.insert(CardDef {
+        id: CardId::new(TEST_SPELL),
+        name: "test spell".to_string(),
+        kind: CardKind::Spell,
+        cost: 0,
+        abilities: vec![Ability::new(Trigger::Spell, effect)],
+        ..Default::default()
+    });
+    db
+}
+
+/// `card_db` に `SELF_LEAVING_EVOLVER` を加えたデータ。
+/// 進化したフォロワーが手札の能力の解決前に場を離れる盤面を作るために使う。
+pub(crate) fn db_with_self_leaving_evolver() -> CardDb {
+    let mut db = card_db();
+    db.insert(CardDef {
+        id: CardId::new(SELF_LEAVING_EVOLVER),
+        name: "self-leaving test evolver".to_string(),
+        kind: CardKind::Follower,
+        cost: 3,
+        atk: 2,
+        life: 2,
+        abilities: vec![Ability::new(
+            Watch::on(effect::Event::Evolved {
+                kind: cardsim_core::EvolutionKind::Either,
+                method: cardsim_core::EvolutionMethod::Either,
+            }),
+            Effect::ReturnToHand(cardsim_core::effect::Target::This),
+        )],
+        ..Default::default()
+    });
+    db
+}
 
 /// `card_db` に `LEAVING_FOLLOWER` を加えたデータ。
 /// プレイしたフォロワーが場を離れた後の解決を実際のカードのスクリプトで確かめるために使う。
@@ -137,6 +178,29 @@ pub(crate) fn make_unit(
     keywords: Keywords,
     entered_turn: u32,
 ) -> Unit {
+    make_unit_with_tribes(
+        id,
+        card,
+        kind,
+        atk,
+        life,
+        keywords,
+        entered_turn,
+        cardsim_core::Tribes::NONE,
+    )
+}
+
+/// タイプを明示して場の `Unit` を作る。IDはテストの番号を `test_id` に通す。
+pub(crate) fn make_unit_with_tribes(
+    id: u32,
+    card: u32,
+    kind: CardKind,
+    atk: i32,
+    life: i32,
+    keywords: Keywords,
+    entered_turn: u32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
     Unit {
         id: test_id(id),
         card: CardId::new(card),
@@ -145,12 +209,12 @@ pub(crate) fn make_unit(
         life,
         max_life: life,
         keywords,
+        atk_parts: cardsim_core::Timed::settled(atk),
+        keyword_parts: cardsim_core::Timed::settled(keywords),
         evolution: Evolution::None,
         entered_turn,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -164,9 +228,7 @@ pub(crate) fn make_unit(
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes,
     }
 }
 

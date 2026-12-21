@@ -575,8 +575,9 @@ impl Cards {
     }
 
     /// 表示位置までに各席が手札からプレイしたカード（先攻・後攻の順）。
-    pub fn plays(&self, session: &Session) -> [Vec<PlayedCardView>; 2] {
-        played_cards(session, &self.db, &self.catalog)
+    /// 手札を非公開にする席の選択を伴うプレイは、確定した手で一覧に加える。
+    pub fn plays(&self, session: &Session, visibility: Visibility) -> [Vec<PlayedCardView>; 2] {
+        played_cards(session, &self.db, &self.catalog, visibility)
     }
 
     /// 表示位置までに各席の墓場へ行ったカード（先攻・後攻の順）。

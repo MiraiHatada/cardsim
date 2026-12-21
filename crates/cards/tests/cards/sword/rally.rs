@@ -12,9 +12,9 @@ fn higa_no_chouritsu_grants_only_at_rally_10() {
         let mut game = common::init_game(&db);
         let p1 = common::player_mut(&mut game, Seat::First);
         p1.pp = 1;
-        p1.followers_entered = rally;
+        p1.tally.followers_entered = rally;
         p1.hand = vec![common::make_hand_card(100, HIGA_NO_CHOURITSU)];
-        common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
+        common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit_with_tribes(
             20,
             KNIGHT,
             CardKind::Follower,
@@ -22,6 +22,7 @@ fn higa_no_chouritsu_grants_only_at_rally_10() {
             5,
             Keywords::NONE,
             0,
+            cardsim_core::Tribes::OFFICER,
         )];
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
@@ -50,25 +51,25 @@ fn rally_counter_tracks_played_and_summoned_followers_not_amulets_or_overflow() 
         common::make_hand_card(102, REINFORCEMENTS),
         common::make_hand_card(103, REINFORCEMENTS),
     ];
-    assert_eq!(game.player(Seat::First).followers_entered, 0);
+    assert_eq!(game.player(Seat::First).tally.followers_entered, 0);
 
     // プレイしたフォロワーは1増える。
     game.step(&db, Action::Play { hand: 0 }).unwrap();
-    assert_eq!(game.player(Seat::First).followers_entered, 1);
+    assert_eq!(game.player(Seat::First).tally.followers_entered, 1);
 
     // アミュレットでは増えない。
     game.step(&db, Action::Play { hand: 0 }).unwrap();
-    assert_eq!(game.player(Seat::First).followers_entered, 1);
+    assert_eq!(game.player(Seat::First).tally.followers_entered, 1);
 
     // (card:10522310) の【エンハンス_4】は(card:90021110) を最大4体出す。場には3体まで入り（2 + 3 = 5）、4体目はあふれる。
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).board.len(), 5);
-    assert_eq!(game.player(Seat::First).followers_entered, 4);
+    assert_eq!(game.player(Seat::First).tally.followers_entered, 4);
 
     // 場が満杯なので、もう1枚の(card:10522310) は(card:90021110) を出さない。
     common::player_mut(&mut game, Seat::First).pp = 10;
     game.step(&db, Action::Play { hand: 0 }).unwrap();
-    assert_eq!(game.player(Seat::First).followers_entered, 4);
+    assert_eq!(game.player(Seat::First).tally.followers_entered, 4);
 }
 
 #[test]
@@ -78,7 +79,7 @@ fn silent_draw_damages_one_or_all_at_rally_10() {
         let mut game = common::init_game(&db);
         let p1 = common::player_mut(&mut game, Seat::First);
         p1.pp = 3;
-        p1.followers_entered = rally;
+        p1.tally.followers_entered = rally;
         p1.board = vec![
             follower(1, QUICKBLADER, 1, 2),
             follower(2, QUICKBLADER, 1, 2),
@@ -111,11 +112,11 @@ fn silent_gildaria_does_not_count_itself_super_evolves_at_rally_twenty_and_trigg
     let mut game = common::init_game(&db);
     let p1 = common::player_mut(&mut game, Seat::First);
     p1.pp = 6;
-    p1.followers_entered = 19;
+    p1.tally.followers_entered = 19;
     p1.hand = vec![common::make_hand_card(100, SILENT_GILDARIA)];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = game.player(Seat::First);
-    assert_eq!(me.followers_entered, 20);
+    assert_eq!(me.tally.followers_entered, 20);
     assert_eq!(me.board.len(), 1);
     assert_eq!(me.board[0].evolution, Evolution::None);
 
@@ -123,7 +124,7 @@ fn silent_gildaria_does_not_count_itself_super_evolves_at_rally_twenty_and_trigg
     let mut game = common::init_game(&db);
     let p1 = common::player_mut(&mut game, Seat::First);
     p1.pp = 7;
-    p1.followers_entered = 20;
+    p1.tally.followers_entered = 20;
     p1.hand = vec![
         common::make_hand_card(100, SILENT_GILDARIA),
         common::make_hand_card(101, QUICKBLADER),
@@ -132,7 +133,7 @@ fn silent_gildaria_does_not_count_itself_super_evolves_at_rally_twenty_and_trigg
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = game.player(Seat::First);
-    assert_eq!(me.followers_entered, 23);
+    assert_eq!(me.tally.followers_entered, 23);
     assert_eq!(me.board.len(), 3);
     assert_eq!(me.board[0].evolution, Evolution::SuperEvolved);
     assert_eq!(me.board[0].atk, 7);
@@ -154,12 +155,12 @@ fn harmony_gildaria_gains_crest_evolves_and_grants_rush_on_own_turn() {
     let mut game = common::init_game(&db);
     let p1 = common::player_mut(&mut game, Seat::First);
     p1.pp = 4;
-    p1.followers_entered = 20;
+    p1.tally.followers_entered = 20;
     p1.hand = vec![common::make_hand_card(100, HARMONY_GILDARIA)];
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = game.player(Seat::First);
-    assert_eq!(me.followers_entered, 23);
+    assert_eq!(me.tally.followers_entered, 23);
     assert_eq!(me.leader_area.crests.len(), 1);
     assert_eq!(me.leader_area.crests[0].card, CardId::new(GILDARIA_CREST));
     assert_eq!(me.leader_area.crests[0].countdown, Some(1));
@@ -183,10 +184,10 @@ fn bunny_and_baron_summons_copy_deals_4_at_rally_twenty_and_desperado_shot_hits_
     let mut game = common::init_game(&db);
     let p1 = common::player_mut(&mut game, Seat::First);
     p1.pp = 5;
-    p1.followers_entered = 19;
+    p1.tally.followers_entered = 19;
     p1.hand = vec![common::make_hand_card(100, BUNNY_BARON)];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
-    assert_eq!(game.player(Seat::First).followers_entered, 21);
+    assert_eq!(game.player(Seat::First).tally.followers_entered, 21);
     assert_eq!(game.player(Seat::First).board.len(), 2);
     assert_eq!(game.player(Seat::Second).life, 20);
 
@@ -196,7 +197,7 @@ fn bunny_and_baron_summons_copy_deals_4_at_rally_twenty_and_desperado_shot_hits_
     p1.turns_taken = 5;
     p1.pp = 6;
     p1.ep = 2;
-    p1.followers_entered = 20;
+    p1.tally.followers_entered = 20;
     p1.hand = vec![common::make_hand_card(100, BUNNY_BARON)];
     common::player_mut(&mut game, Seat::Second).board = vec![
         follower(200, QUICKBLADER, 1, 4),
@@ -205,7 +206,7 @@ fn bunny_and_baron_summons_copy_deals_4_at_rally_twenty_and_desperado_shot_hits_
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = game.player(Seat::First);
-    assert_eq!(me.followers_entered, 22);
+    assert_eq!(me.tally.followers_entered, 22);
     assert_eq!(me.board.len(), 2);
     assert_eq!(me.board[0].card, CardId::new(BUNNY_BARON));
     assert_eq!(me.board[1].card, CardId::new(BUNNY_BARON));

@@ -137,7 +137,7 @@ fn harsh_okubahana_crest_uses_current_hand_costs() {
     // コスト1のカードを引くと、元のコストが1のカードは3枚、現在のコストが1のカードは5枚になる。
     let mut g = setup(&db, &[QUICKBLADER, QUICKBLADER, 10001110, 10001110], 1);
     for h in &mut common::player_mut(&mut g, Seat::First).hand[2..] {
-        h.state.cost_mod = -1;
+        h.state.cost = cardsim_core::Timed::settled(-1);
     }
     common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
     common::player_mut(&mut g, Seat::First)
@@ -213,7 +213,7 @@ fn karon_crest_reanimates_at_turn_start() {
     let db = common::card_db();
     let mut g = setup(&db, &[], 0);
     let me = common::player_mut(&mut g, Seat::First);
-    me.destroyed_followers = vec![CardId::new(ALMEIDA)];
+    me.tally.destroyed_followers = vec![CardId::new(ALMEIDA)];
     me.leader_area.crests = vec![cardsim_core::Crest {
         id: test_id(800),
         card: CardId::new(KARON_CREST),
@@ -236,7 +236,7 @@ fn karon_crest_reanimates_on_the_turn_its_countdown_reaches_zero() {
     let db = common::card_db();
     let mut g = setup(&db, &[], 0);
     let me = common::player_mut(&mut g, Seat::First);
-    me.destroyed_followers = vec![CardId::new(ALMEIDA)];
+    me.tally.destroyed_followers = vec![CardId::new(ALMEIDA)];
     me.leader_area.crests = vec![cardsim_core::Crest {
         id: test_id(800),
         card: CardId::new(KARON_CREST),

@@ -45,12 +45,12 @@ fn card_pool(db: &CardDb, class: Class) -> Vec<CardId> {
     pool
 }
 
-fn random_deck(db: &CardDb, pool: &[CardId], rng: &mut Rng) -> Vec<CardId> {
-    let mut copies: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+fn random_deck(pool: &[CardId], rng: &mut Rng) -> Vec<CardId> {
+    let mut copies: std::collections::HashMap<CardId, usize> = std::collections::HashMap::new();
     let mut deck = Vec::with_capacity(DECK_SIZE);
     while deck.len() < DECK_SIZE {
         let id = pool[rng.below(pool.len())];
-        let count = copies.entry(db.get(id).name.as_str()).or_default();
+        let count = copies.entry(id).or_default();
         if *count < MAX_COPIES {
             *count += 1;
             deck.push(id);
@@ -267,7 +267,7 @@ fn check_seed(cards: &Cards, db: &CardDb, seed: u64) -> (usize, [bool; 3]) {
     let mut frozen_checked = [false; 3];
     let mut rng = Rng::new(seed ^ 0xF022_F022);
     let classes = [0, 1].map(|_| CLASSES[rng.below(CLASSES.len())]);
-    let decks = classes.map(|class| random_deck(db, &card_pool(db, class), &mut rng));
+    let decks = classes.map(|class| random_deck(&card_pool(db, class), &mut rng));
     let policies = [0, 1].map(|_| rng.below(2) == 1);
     let mut agents = [
         agent(policies[0], seed * 2),

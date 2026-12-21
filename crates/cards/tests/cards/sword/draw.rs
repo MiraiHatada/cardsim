@@ -115,7 +115,7 @@ fn silver_knight_commander_emilia_draws_only_sword_followers() {
     let mut g = evolvable_game(&db, &[], 0);
     common::player_mut(&mut g, Seat::First).board = vec![
         card_unit(&db, 600, EMILIA),
-        follower(601, KNIGHT, 1, 1),
+        follower_with_tribes(601, KNIGHT, 1, 1, cardsim_core::Tribes::OFFICER),
         follower(602, NEUTRAL_FOLLOWER, 2, 2),
     ];
     g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
@@ -159,8 +159,10 @@ fn holiday_princess_prim_adds_nonya_and_buffs_on_super_evolve() {
     assert!(me.board[0].keywords.contains(Keywords::AMBUSH), "Stealth");
 
     let mut g = evolvable_game(&db, &[], 0);
-    common::player_mut(&mut g, Seat::First).board =
-        vec![card_unit(&db, 600, PRIM), follower(601, KNIGHT, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![
+        card_unit(&db, 600, PRIM),
+        follower_with_tribes(601, KNIGHT, 1, 1, cardsim_core::Tribes::OFFICER),
+    ];
     g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!((me.board[1].atk, me.board[1].life), (2, 2), "+1/+1");

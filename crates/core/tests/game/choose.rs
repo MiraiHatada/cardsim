@@ -124,7 +124,9 @@ mod choice_filters {
         let id = g.alloc_id();
         let unit = make_unit_with_id(id, 11, CardKind::Follower, 1, 1, Keywords::NONE, 0);
         player_mut(&mut g, Seat::Second).board.push(unit);
-        player_mut(&mut g, Seat::Second).board[2].keywords = Keywords::AURA; // Enemy(2): 【オーラ】は選べない
+        player_mut(&mut g, Seat::Second).board[2].keyword_parts =
+            cardsim_core::Timed::settled(Keywords::AURA); // Enemy(2): 【オーラ】は選べない
+        player_mut(&mut g, Seat::Second).board[2].refresh_keywords();
         g.step(&db, Action::Play { hand: 0 }).expect("play odin");
         assert_eq!(
             picks(&g, &db),
@@ -259,7 +261,9 @@ mod choice_filters {
         let db = choice_filters_db();
         let mut g = start(&db, &[DIVINE_GUARD, 1, 2, 3]);
         my_unit(&mut g, 50, 3, 3, 3); // Ally(0): 【守護】
-        player_mut(&mut g, Seat::First).board[0].keywords = Keywords::WARD;
+        player_mut(&mut g, Seat::First).board[0].keyword_parts =
+            cardsim_core::Timed::settled(Keywords::WARD);
+        player_mut(&mut g, Seat::First).board[0].refresh_keywords();
         my_unit(&mut g, 51, 11, 2, 2); // Ally(1): 守護なし
         enemy_unit(&mut g, 60, 11, 2, 6);
         g.step(&db, Action::Play { hand: 0 }).expect("play");
@@ -398,8 +402,9 @@ mod choice_lock {
         let mut g = start(&db, &[REVERSE_CHANGE, 1, 2, 3]);
         my_unit(&mut g, 50, 3, 2, 3);
         enemy_unit(&mut g, 60, LLOYD, 1, 6);
-        player_mut(&mut g, Seat::Second).board[0].keywords =
-            Keywords::WARD | Keywords::CHOICE_LOCK | Keywords::AMBUSH;
+        player_mut(&mut g, Seat::Second).board[0].keyword_parts =
+            cardsim_core::Timed::settled(Keywords::WARD | Keywords::CHOICE_LOCK | Keywords::AMBUSH);
+        player_mut(&mut g, Seat::Second).board[0].refresh_keywords();
         g.step(&db, Action::Play { hand: 0 })
             .expect("play reverse change");
         assert_eq!(

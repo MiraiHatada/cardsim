@@ -146,7 +146,9 @@ fn silent_siege_gives_rushing_knights_that_keep_rush_on_the_board() {
     let db = card_db();
     for (rally, knights) in [(9u16, 1usize), (10, 2)] {
         let mut g = hand_game(&db, &[SILENT_SIEGE], 10);
-        common::player_mut(&mut g, Seat::First).followers_entered = rally;
+        common::player_mut(&mut g, Seat::First)
+            .tally
+            .followers_entered = rally;
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         let hand = &g.player(Seat::First).hand;
         assert_eq!(hand.len(), knights, "rally {rally}");

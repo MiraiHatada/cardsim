@@ -7,22 +7,19 @@ use std::fmt::Write as _;
 use cardsim_core::card::{CardDb, CardId, CardKind, Class, Keywords, SigilKind, Tribes};
 use cardsim_core::effect::{CardFilter, ChoiceFilter, FusionFilter, Value};
 
-use cardsim_core::EvolutionKind;
-use cardsim_core::RandomValue;
-use cardsim_core::action::{Action, Target};
 use cardsim_core::moments::{AttackTarget, Moment, ViewEvent};
 use cardsim_core::state::{
-    Crest, Evolution, Game, HandOrigin, InstanceId, Pick, Player, ReserveMutation, ReserveState,
+    Crest, Evolution, Game, HandOrigin, InstanceId, Player, ReserveMutation, ReserveState,
     ReserveZone, Seat, Unit,
 };
 use cardsim_core::trace::{
     EnterSource, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker, PublicPlay, RandomClass,
     SeatSet, Selector, Trace,
 };
+use cardsim_core::{EvolutionKind, EvolutionMethod, RandomValue};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
-    Truth,
     Observer(Seat),
 }
 
@@ -181,37 +178,6 @@ fn tribe_name(tribes: Tribes) -> String {
         }
     }
     "other".to_string()
-}
-
-pub fn action_text(action: Action) -> String {
-    match action {
-        Action::Mulligan { swap } => format!("Mulligan(swap={swap})"),
-        Action::Play { hand } => format!("Play(hand={hand})"),
-        Action::Attack { attacker, target } => match target {
-            Target::Leader => format!("Attack(attacker={attacker}, target=Leader)"),
-            Target::Follower(index) => {
-                format!("Attack(attacker={attacker}, target=Follower({index}))")
-            }
-        },
-        Action::Evolve { unit } => format!("Evolve(unit={unit})"),
-        Action::SuperEvolve { unit } => format!("SuperEvolve(unit={unit})"),
-        Action::ArmExtraPp => "ArmExtraPp".to_string(),
-        Action::Choose(pick) => format!("Choose({})", pick_text(pick)),
-        Action::EndTurn => "EndTurn".to_string(),
-        Action::Engage { unit } => format!("Engage(unit={unit})"),
-        Action::Fuse { hand } => format!("Fuse(hand={hand})"),
-    }
-}
-
-fn pick_text(pick: Pick) -> String {
-    match pick {
-        Pick::Enemy(index) => format!("Enemy({index})"),
-        Pick::EnemyLeader => "EnemyLeader".to_string(),
-        Pick::Ally(index) => format!("Ally({index})"),
-        Pick::Hand(index) => format!("Hand({index})"),
-        Pick::Mode(index) => format!("Mode({index})"),
-        Pick::Done => "Done".to_string(),
-    }
 }
 
 fn zone_name(zone: ReserveZone) -> &'static str {
@@ -413,7 +379,6 @@ fn reveal<T>(
     f: impl FnOnce(&mut Numbers, &T) -> String,
 ) -> String {
     match view {
-        ViewMode::Truth => format!("{}@{}", f(numbers, &latent.truth), seats(latent.known_to)),
         ViewMode::Observer(observer) if latent.known_to.contains(observer) => {
             f(numbers, &latent.truth)
         }
@@ -423,7 +388,6 @@ fn reveal<T>(
 
 fn reveal_ids(latent: &Latent<Vec<InstanceId>>, view: ViewMode, numbers: &mut Numbers) -> String {
     match view {
-        ViewMode::Truth => format!("{}@{}", numbers.ids(&latent.truth), seats(latent.known_to)),
         ViewMode::Observer(observer) if latent.known_to.contains(observer) => {
             numbers.ids(&latent.truth)
         }
@@ -432,12 +396,18 @@ fn reveal_ids(latent: &Latent<Vec<InstanceId>>, view: ViewMode, numbers: &mut Nu
 }
 
 fn render_public_play(play: &PublicPlay, _numbers: &mut Numbers) -> String {
-    let entry = match play.entry {
+    let entry = match &play.entry {
         Some(entry) => format!(
-            "entry(atk={},life={},kw={})",
+            "entry(atk={},life={},kw={},granted=[{}])",
             entry.atk,
             entry.life,
-            keyword_flags(entry.keywords)
+            keyword_flags(entry.keywords),
+            entry
+                .granted
+                .iter()
+                .map(|(card, ability)| format!("{card}:{ability}"))
+                .collect::<Vec<_>>()
+                .join(",")
         ),
         None => "entry=none".to_string(),
     };
@@ -465,7 +435,7 @@ fn render_enter_source(
             ViewMode::Observer(observer) if !cards.known_to.contains(observer) => {
                 "Generated(<hidden>)".to_string()
             }
-            _ => format!("Generated({card})"),
+            ViewMode::Observer(_) => format!("Generated({card})"),
         },
         EnterSource::Drawn { filter } => match filter {
             Some(filter) => format!("Drawn({})", render_card_filter(filter, numbers)),
@@ -488,21 +458,67 @@ fn render_hand_origin(
     numbers: &mut Numbers,
 ) -> String {
     let knows = match view {
-        ViewMode::Truth => true,
         ViewMode::Observer(observer) => controller == observer,
     };
     match origin {
-        HandOrigin::AllyAmuletEngaged { card } => format!("AllyAmuletEngaged({card})"),
-        HandOrigin::AllyEvolved { kind, .. } => {
+        HandOrigin::AllyAmuletEngaged { card, .. } => format!("AllyAmuletEngaged({card})"),
+        HandOrigin::AllyEvolved {
+            kind,
+            method,
+            card,
+            tribes,
+            keywords,
+            ..
+        } => {
             format!(
-                "AllyEvolved(super={})",
-                *kind == EvolutionKind::SuperEvolved
+                "AllyEvolved(super={},method={},card={card},tribes={tribes:?},keywords={})",
+                *kind == EvolutionKind::SuperEvolved,
+                evolution_method_name(*method),
+                keyword_flags(*keywords)
             )
         }
-        HandOrigin::EnemySuperEvolved { .. } => "EnemySuperEvolved".to_string(),
-        HandOrigin::CardEnters { entered } => format!("CardEnters({entered})"),
+        HandOrigin::EnemySuperEvolved {
+            method,
+            card,
+            tribes,
+            keywords,
+            ..
+        } => {
+            format!(
+                "EnemySuperEvolved(method={},card={card},tribes={tribes:?},keywords={})",
+                evolution_method_name(*method),
+                keyword_flags(*keywords)
+            )
+        }
+        HandOrigin::CardEnters {
+            entered,
+            tribes,
+            keywords,
+            super_evolved,
+        } => {
+            format!(
+                "CardEnters({entered},tribes={tribes:?},keywords={},super={super_evolved})",
+                keyword_flags(*keywords)
+            )
+        }
         HandOrigin::AllyFollowerLeft => "AllyFollowerLeft".to_string(),
-        HandOrigin::CardPlayed => "CardPlayed".to_string(),
+        HandOrigin::CardPlayed { played } => {
+            let cost_changed = if knows {
+                played
+                    .cost_changed_follower
+                    .map_or_else(|| "<hidden>".to_string(), |value| value.to_string())
+            } else {
+                "<hidden>".to_string()
+            };
+            format!(
+                "CardPlayed(card={},enhanced={},loot={},cost_changed_follower={cost_changed},same_cost_on_board={},keywords={})",
+                played.card,
+                played.enhanced,
+                played.loot,
+                played.same_cost_on_board,
+                keyword_flags(played.keywords)
+            )
+        }
         HandOrigin::EarthRite => "EarthRite".to_string(),
         HandOrigin::OwnTurnEnd { settled } => {
             let settled_text = if knows {
@@ -525,29 +541,44 @@ fn render_hand_origin(
             };
             format!("OwnTurnEnd(settled=[{settled_text}])")
         }
-        HandOrigin::Drawn => "Drawn".to_string(),
+        HandOrigin::Drawn {
+            card,
+            cost,
+            keywords,
+        } => {
+            if knows {
+                format!(
+                    "Drawn(card={},cost={},keywords={})",
+                    card.map_or_else(|| "none".to_string(), |c| c.to_string()),
+                    cost.map_or_else(|| "none".to_string(), |c| c.to_string()),
+                    keyword_flags(*keywords)
+                )
+            } else {
+                "Drawn".to_string()
+            }
+        }
         HandOrigin::Spellboosted => "Spellboosted".to_string(),
     }
 }
 
 fn render_hand_public(public: HandPublic) -> String {
     format!(
-        "HandPublic(life={},combo={},subject_cost={})",
+        "HandPublic(life={},combo={},active={})",
         public.leader_life,
         public.combo,
-        cost_opt(public.subject_cost)
+        public.active.map_or("none", seat_name)
     )
 }
 
 fn render_reserve_state(state: &ReserveState, _numbers: &mut Numbers) -> String {
     let fused = state.fused.len();
     format!(
-        "State(atk={},life={},cost={},temp_cost={},opp_cost={},kw={},evolutions={},spellboosts={},fused={})",
+        "State(atk={},life={},cost={},cost_first={},cost_second={},kw={},evolutions={},spellboosts={},fused={})",
         state.atk_mod,
         state.life_mod,
-        state.cost_mod,
-        state.temp_cost_mod,
-        state.opp_turn_cost_mod,
+        state.cost.permanent(),
+        state.cost.until(Seat::First),
+        state.cost.until(Seat::Second),
         keyword_flags(state.keywords),
         state.evolutions_seen,
         state.spellboosts,
@@ -567,8 +598,8 @@ fn render_random_value(value: &RandomValue, _view: ViewMode, numbers: &mut Numbe
                 seat_name(*seat)
             )
         }
-        RandomValue::DeckOut { seat, win } => {
-            format!("DeckOut(seat={},win={win})", seat_name(*seat))
+        RandomValue::DeckOut { seat, bottom } => {
+            format!("DeckOut(seat={},bottom={bottom:?})", seat_name(*seat))
         }
         RandomValue::Card(card) => format!("Card({card})"),
         RandomValue::HandCard {
@@ -603,14 +634,11 @@ fn render_reserve_mutation(
         ReserveMutation::SwapStats => "SwapStats".to_string(),
         ReserveMutation::SetCost(cost) => format!("SetCost({cost})"),
         ReserveMutation::AddCost(delta) => format!("AddCost({delta})"),
-        ReserveMutation::SetCostUntilEndOfTurn(cost) => {
-            format!("SetCostUntilEndOfTurn({cost})")
+        ReserveMutation::SetCostUntil { n, seat } => {
+            format!("SetCostUntil(n={n},seat={})", seat_name(*seat))
         }
-        ReserveMutation::AddCostUntilEndOfTurn(delta) => {
-            format!("AddCostUntilEndOfTurn({delta})")
-        }
-        ReserveMutation::AddCostUntilOpponentTurnEnd { n, until } => {
-            format!("AddCostUntilOpponentTurnEnd(n={n},until={until})")
+        ReserveMutation::AddCostUntil { n, seat } => {
+            format!("AddCostUntil(n={n},seat={})", seat_name(*seat))
         }
         ReserveMutation::HalveDeckCost => "HalveDeckCost".to_string(),
         ReserveMutation::AddDeckCost(delta) => format!("AddDeckCost({delta})"),
@@ -625,10 +653,9 @@ fn render_reserve_mutation(
         ReserveMutation::AddEvolutions(n) => format!("AddEvolutions({n})"),
         ReserveMutation::AddSpellboosts(n) => format!("AddSpellboosts({n})"),
         ReserveMutation::Fuse { turn, .. } => match view {
-            ViewMode::Truth => format!("Fuse(materials=[hidden],turn={turn})"),
             ViewMode::Observer(_) => format!("Fuse(materials=<hidden>,turn={turn})"),
         },
-        ReserveMutation::Expire { turn } => format!("Expire(turn={turn})"),
+        ReserveMutation::Expire { seat } => format!("Expire(seat={})", seat_name(*seat)),
     }
 }
 
@@ -643,7 +670,6 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
             cards,
         } => {
             let cards_text = match view {
-                ViewMode::Truth => format!("[{}]", reveal_ids(cards, view, numbers)),
                 ViewMode::Observer(observer) if cards.known_to.contains(observer) => {
                     format!("[{}]", numbers.ids(&cards.truth))
                 }
@@ -666,7 +692,6 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
             kinds,
         } => {
             let cards_text = match view {
-                ViewMode::Truth => format!("[{}]", reveal_ids(cards, view, numbers)),
                 ViewMode::Observer(observer) if cards.known_to.contains(observer) => {
                     format!("[{}]", numbers.ids(&cards.truth))
                 }
@@ -678,9 +703,9 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
                 LeaveTo::Cemetery => "Cemetery".to_string(),
                 LeaveTo::Banished => "Banished".to_string(),
             };
-            let played_text = played.map_or_else(
+            let played_text = played.as_ref().map_or_else(
                 || "played=none".to_string(),
-                |play| format!("played={}", render_public_play(&play, numbers)),
+                |play| format!("played={}", render_public_play(play, numbers)),
             );
             let kinds_text = reveal(kinds, view, numbers, |_, kinds| {
                 kinds
@@ -713,7 +738,7 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
                 ViewMode::Observer(observer) if !picked.known_to.contains(observer) => {
                     "<hidden>".to_string()
                 }
-                _ => count.to_string(),
+                ViewMode::Observer(_) => count.to_string(),
             };
             let by_text = match by {
                 Picker::Player(seat) => format!("Player({})", seat_name(*seat)),
@@ -761,16 +786,12 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
                 ViewMode::Observer(observer) if !ids.known_to.contains(observer) => {
                     "<hidden>".to_string()
                 }
-                _ => ids
+                ViewMode::Observer(_) => ids
                     .truth
                     .iter()
                     .map(|&(old, new)| format!("{}->{}", numbers.id(old), numbers.id(new)))
                     .collect::<Vec<_>>()
                     .join(","),
-            };
-            let pairs = match view {
-                ViewMode::Truth => format!("{pairs}@{}", seats(ids.known_to)),
-                ViewMode::Observer(_) => pairs,
             };
             format!(
                 "TransformKind(seat={},from={from},into={into},ids=[{pairs}])",
@@ -821,11 +842,13 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
             group,
             n,
             options,
+            active,
         } => format!(
-            "HiddenOptions(owner={},group={},n={n},options={})",
+            "HiddenOptions(owner={},group={},n={n},options={},active={})",
             seat_name(*owner),
             numbers.group(*group),
-            options.len()
+            options.len(),
+            active.map_or("none", seat_name)
         ),
         Event::DrawMissed {
             seat,
@@ -1000,14 +1023,6 @@ fn render_view_event(event: &ViewEvent, view: ViewMode, numbers: &mut Numbers) -
     }
 }
 
-pub fn render_moment_truth(moment: &Moment, numbers: &mut Numbers) -> String {
-    format!(
-        "{} known_to={}",
-        render_view_event(&moment.event, ViewMode::Truth, numbers),
-        seats(moment.known_to)
-    )
-}
-
 fn render_units(units: &[Unit], numbers: &mut Numbers) -> String {
     units
         .iter()
@@ -1063,6 +1078,13 @@ fn render_own_hand(player: &Player, db: &CardDb) -> String {
 }
 
 pub fn board_block(observer: Seat, game: &Game, db: &CardDb, numbers: &mut Numbers) -> String {
+    let view;
+    let game = if matches!(game.phase, cardsim_core::Phase::Choosing(seat) if seat != observer) {
+        view = game.as_seen_by_opponent_during_choosing();
+        &view
+    } else {
+        game
+    };
     let mut out = String::new();
     out.push_str("board:\n");
     for seat in [Seat::First, Seat::Second] {
@@ -1109,4 +1131,12 @@ pub fn observer_block(
         }
     }
     out
+}
+
+fn evolution_method_name(method: EvolutionMethod) -> &'static str {
+    match method {
+        EvolutionMethod::Points => "Points",
+        EvolutionMethod::Effect => "Effect",
+        EvolutionMethod::Either => "Either",
+    }
 }

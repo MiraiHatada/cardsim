@@ -82,7 +82,14 @@ fn lamia_super_evolve_buffs_only_artifact_followers() {
     let mut g = setup(&db, &Setup::evolvable(&[LAMIA], 8));
     common::player_mut(&mut g, Seat::First).board = vec![
         unit(600, common::QUICKBLADER, 1, 1, 0),
-        unit(601, ANALYZE_ARTIFACT, 1, 1, 0),
+        unit_with_tribes(
+            601,
+            ANALYZE_ARTIFACT,
+            1,
+            1,
+            0,
+            cardsim_core::Tribes::ARTIFACT,
+        ),
     ];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     g.step(&db, Action::SuperEvolve { unit: 2 }).unwrap();

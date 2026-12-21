@@ -105,7 +105,7 @@ fn grave_nurse_does_not_heal_when_a_card_overflows_the_board() {
             unit(603, QUICKBLADER, 1, 1),
             unit(604, QUICKBLADER, 1, 1),
         ];
-        me.destroyed_followers = vec![CardId::new(ALMEIDA)];
+        me.tally.destroyed_followers = vec![CardId::new(ALMEIDA)];
         me.life = 10;
     }
     g.step(&db, Action::Play { hand: 0 }).unwrap();

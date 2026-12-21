@@ -25,7 +25,15 @@ fn branch_boss_draws_and_buffs_on_evolve() {
         p1.turns_taken = 5;
         p1.ep = 1;
         // 他の味方フォロワーとして(card:90011110) を置く。
-        add_follower(&mut game, Seat::First, 101, FAIRY, 1, 1);
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            101,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
 
         give_hand(&mut game, Seat::First, BRANCH_BOSS);
         game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -95,7 +103,15 @@ fn curious_rat_buffs_itself_with_two_other_original_cost_one_cards() {
     // 他のコスト1のカードが1枚だけなら能力は働かない。
     {
         let mut game = setup_game(&db);
-        add_follower(&mut game, Seat::First, 101, FAIRY, 1, 1);
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            101,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
         give_hand(&mut game, Seat::First, CURIOUS_RAT);
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         let rat = game.player(Seat::First).board.last().expect("the rat");
@@ -106,8 +122,24 @@ fn curious_rat_buffs_itself_with_two_other_original_cost_one_cards() {
     // 他のコスト1のカードが2枚なら+2/+1する。
     {
         let mut game = setup_game(&db);
-        add_follower(&mut game, Seat::First, 101, FAIRY, 1, 1);
-        add_follower(&mut game, Seat::First, 102, FAIRY, 1, 1);
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            101,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            102,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
         give_hand(&mut game, Seat::First, CURIOUS_RAT);
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         let rat = game.player(Seat::First).board.last().expect("the rat");

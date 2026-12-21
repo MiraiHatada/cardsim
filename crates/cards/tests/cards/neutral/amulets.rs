@@ -63,7 +63,7 @@ fn the_evidence_act_draws_then_destroys_the_amulet_at_zero() {
     assert_eq!(me.hand.len(), hand + 1, "the draw comes first");
     assert!(me.board.is_empty(), "evidence 1 - 1 = 0 destroys it");
     assert_eq!(
-        me.destroyed_amulets,
+        me.tally.destroyed_amulets,
         vec![CardId::new(NACREHEIM)],
         "the destroyed amulet"
     );
@@ -187,11 +187,25 @@ fn dark_dimension_spares_assailants() {
     common::player_mut(&mut game, Seat::First).board = vec![
         common::make_unit(1, DARK_DIMENSION, CardKind::Amulet, 0, 0, Keywords::NONE, 0),
         unit(2, QUICKBLADER, 1, 3, Keywords::NONE),
-        unit(3, ASSAILANT, 1, 1, Keywords::NONE),
+        unit_with_tribes(
+            3,
+            ASSAILANT,
+            1,
+            1,
+            Keywords::NONE,
+            cardsim_core::Tribes::ENCROACHER,
+        ),
     ];
     common::player_mut(&mut game, Seat::Second).board = vec![
         unit(900, QUICKBLADER, 1, 2, Keywords::NONE),
-        unit(901, ASSAILANT, 1, 1, Keywords::NONE),
+        unit_with_tribes(
+            901,
+            ASSAILANT,
+            1,
+            1,
+            Keywords::NONE,
+            cardsim_core::Tribes::ENCROACHER,
+        ),
     ];
     game.step(&db, Action::EndTurn).unwrap();
 

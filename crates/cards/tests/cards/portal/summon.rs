@@ -47,7 +47,9 @@ fn dope_dancer_artifact_kinds() {
     // 3種類以上なら2枚召喚（計3体）。
     {
         let mut game = setup(&db, &Setup::new(&[], 10));
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![
             CardId::new(ANALYZE_ARTIFACT),
             CardId::new(ANCIENT_ARTIFACT),
             CardId::new(MYSTIC_ARTIFACT),
@@ -61,7 +63,9 @@ fn dope_dancer_artifact_kinds() {
     // 3種類未満なら1枚召喚（計2体）。
     {
         let mut game = setup(&db, &Setup::new(&[], 10));
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![];
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![];
         give_hand(&mut game, DOPE_DANCER);
 
         game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -102,7 +106,9 @@ fn bold_painter_artifact_kinds() {
     // 3種類以上: 相手を破壊し、2体召喚。
     {
         let mut game = setup(&db, &Setup::new(&[], 10));
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![
             CardId::new(ANALYZE_ARTIFACT),
             CardId::new(ANCIENT_ARTIFACT),
             CardId::new(MYSTIC_ARTIFACT),
@@ -120,7 +126,9 @@ fn bold_painter_artifact_kinds() {
     // 3種類未満: 相手を破壊するだけ。
     {
         let mut game = setup(&db, &Setup::new(&[], 10));
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![];
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![];
         add_follower(&mut game, Seat::Second, 2, 10041110, 1, 5);
         give_hand(&mut game, BOLD_PAINTER);
 
@@ -161,7 +169,9 @@ fn miu_damages_on_artifact_entry_and_gains_storm_on_super_evolve() {
         let mut game = setup(&db, &Setup::new(&[], 10));
         set_turn(&mut game, 7);
         common::player_mut(&mut game, Seat::First).sep = 1;
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![
             CardId::new(ANALYZE_ARTIFACT),
             CardId::new(ANCIENT_ARTIFACT),
             CardId::new(MYSTIC_ARTIFACT),
@@ -178,7 +188,9 @@ fn miu_damages_on_artifact_entry_and_gains_storm_on_super_evolve() {
         let mut game = setup(&db, &Setup::new(&[], 10));
         set_turn(&mut game, 7);
         common::player_mut(&mut game, Seat::First).sep = 1;
-        common::player_mut(&mut game, Seat::First).artifacts_entered = vec![];
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .artifacts_entered = vec![];
         add_follower(&mut game, Seat::First, 1, MIU, 3, 5);
 
         game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
@@ -286,7 +298,15 @@ fn puppet_destroyed_at_opponent_turn_end() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    add_follower(&mut game, Seat::First, 1, PUPPET, 1, 1);
+    add_follower_with_tribes(
+        &mut game,
+        Seat::First,
+        1,
+        PUPPET,
+        1,
+        1,
+        cardsim_core::Tribes::PUPPETRY,
+    );
 
     // 自分のターン終了では残る
     game.step(&db, Action::EndTurn).unwrap();
@@ -303,7 +323,15 @@ fn improved_puppet_destroyed_at_opponent_turn_end() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    add_follower(&mut game, Seat::First, 1, IMPROVED_PUPPET, 3, 3);
+    add_follower_with_tribes(
+        &mut game,
+        Seat::First,
+        1,
+        IMPROVED_PUPPET,
+        3,
+        3,
+        cardsim_core::Tribes::PUPPETRY,
+    );
 
     // 相手のターン終了で破壊される
     game.step(&db, Action::EndTurn).unwrap();

@@ -15,8 +15,8 @@ use std::time::Instant;
 use clap::Parser;
 
 use cardsim_belief::{KnownList, PlayerKnowledge, generate, open_decklist};
-use cardsim_core::{Game, Phase, Seat};
-use cardsim_eumenides::{AzAgent, AzConfig, AzNet};
+use cardsim_core::{Activation, Game, Phase, Seat};
+use cardsim_eumenides::{Agent, AzAgent, AzConfig, AzNet, RandomAgent};
 use cardsim_files::{DataDirs, load_deck};
 
 #[derive(Parser)]
@@ -69,10 +69,15 @@ fn main() {
         .unwrap()
         .deck_list()
         .expand();
+    let fusion_deck = load_deck(Path::new("fixtures/decks/env10/r1/portal_fusion.damo"))
+        .unwrap()
+        .deck_list()
+        .expand();
     let bytes = std::fs::read(net_path).unwrap();
     let net = Arc::new(AzNet::from_bytes(&bytes, &db).unwrap());
 
     let mut positions: Vec<Game> = Vec::new();
+    let mut choosing_positions: [Vec<Game>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut decisions = 0u64;
     let mut checksum = 0u64;
     let t0 = Instant::now();
@@ -87,6 +92,7 @@ fn main() {
             let seat = game.deciding_seat().expect("the game is not over");
             if matches!(game.phase, Phase::Main(_) | Phase::Choosing(_)) {
                 positions.push(game.clone());
+                record_choosing(&game, &mut choosing_positions);
                 decisions += 1;
             }
             let (act, _) = agents[seat.index()].search_and_act(&db, &game);
@@ -105,6 +111,36 @@ fn main() {
         el / games as f64,
         el * 1e3 / decisions as f64
     );
+    if choosing_positions.iter().any(Vec::is_empty) {
+        for seed in 0..64u64 {
+            if choosing_positions.iter().all(|group| !group.is_empty()) {
+                break;
+            }
+            let mut game = Game::new(&db, [a.clone(), fusion_deck.clone()], 5000 + seed).unwrap();
+            let mut agents = [
+                RandomAgent::new(seed * 2 + 1),
+                RandomAgent::new(seed * 2 + 2),
+            ];
+            for _ in 0..500 {
+                if game.is_over() {
+                    break;
+                }
+                if matches!(game.phase, Phase::Choosing(_)) {
+                    record_choosing(&game, &mut choosing_positions);
+                    if choosing_positions.iter().all(|group| !group.is_empty()) {
+                        break;
+                    }
+                }
+                let Some(seat) = game.deciding_seat() else {
+                    break;
+                };
+                let action = agents[seat.index()].act(&db, &game);
+                if game.step(&db, action).is_err() {
+                    break;
+                }
+            }
+        }
+    }
 
     // 集めた局面を使った、処理ごとの計測。
     let n = positions.len();
@@ -166,4 +202,82 @@ fn main() {
         let a = acts[acts.len() / 2];
         black_box(g.step(&db, a).ok());
     });
+
+    // 選んでいる途中の盤面。選択の種類ごとに、複製・複製の直後の最初の step・両席の数値化を測る。
+    for (label, group) in [
+        ("play", &choosing_positions[0]),
+        ("evolve", &choosing_positions[1]),
+        ("fuse-multi", &choosing_positions[2]),
+    ] {
+        let n = group.len();
+        if n == 0 {
+            println!("{label:>18} choosing: no positions");
+            continue;
+        }
+        let reps = 20;
+        let time_group = |name: &str, f: &mut dyn FnMut(&Game)| {
+            let t = Instant::now();
+            for _ in 0..reps {
+                for p in group {
+                    f(p);
+                }
+            }
+            let ns = t.elapsed().as_nanos() as f64 / (reps * n) as f64;
+            println!("{:>18} {name}: {ns:8.0} ns", format!("{label} choose"));
+        };
+        time_group("clone", &mut |p| {
+            black_box(p.clone());
+        });
+        time_group("first step", &mut |p| {
+            let mut g = p.clone();
+            let acts = g.legal_actions(&db);
+            let a = acts[0];
+            black_box(g.step(&db, a).ok());
+        });
+        let mut own_floats = vec![0.0f32; spec.float_len];
+        let mut own_cards = vec![0i32; spec.card_slots];
+        time_group("encode chooser", &mut |p| {
+            let seat = match p.phase {
+                Phase::Main(seat) | Phase::Choosing(seat) => seat,
+                _ => Seat::First,
+            };
+            net.encoder
+                .encode_into(&db, p, seat, &mut own_floats, &mut own_cards);
+            black_box(&own_floats);
+        });
+        let mut opp_floats = vec![0.0f32; spec.float_len];
+        let mut opp_cards = vec![0i32; spec.card_slots];
+        time_group("encode opponent", &mut |p| {
+            let seat = match p.phase {
+                Phase::Main(seat) | Phase::Choosing(seat) => seat,
+                _ => Seat::First,
+            };
+            net.encoder
+                .encode_into(&db, p, seat.other(), &mut opp_floats, &mut opp_cards);
+            black_box(&opp_floats);
+        });
+        println!("{:>18} positions: {n}", format!("{label} choose"));
+    }
+}
+
+/// 選んでいる途中の盤面を選択の種類ごとに分けてためる。
+fn record_choosing(game: &Game, out: &mut [Vec<Game>; 3]) {
+    let Some(pending) = &game.pending else {
+        return;
+    };
+    let index = match &pending.activation {
+        Activation::Play { .. } => 0,
+        Activation::Evolve { .. } => 1,
+        Activation::Fuse { .. } => {
+            if pending.slots.iter().any(|slot| !slot.picked.is_empty()) {
+                2
+            } else {
+                return;
+            }
+        }
+        Activation::Engage { .. } => return,
+    };
+    if out[index].len() < 32 {
+        out[index].push(game.clone());
+    }
 }

@@ -6,6 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::card::{CardDb, CardId, CardKind, Class, Keywords, SigilKind, Tribes};
+use crate::occurrence::Occurrence;
 use crate::state::{InstanceId, Seat};
 
 /// 出来事に反応するための誘発条件。
@@ -80,8 +81,32 @@ impl Watch {
     }
 
     #[must_use]
+    pub const fn class(mut self, class: Class) -> Self {
+        self.filter.class = Some(class);
+        self
+    }
+
+    #[must_use]
     pub const fn min_original_cost(mut self, cost: u8) -> Self {
         self.filter.min_original_cost = Some(cost);
+        self
+    }
+
+    #[must_use]
+    pub const fn original_cost(mut self, cost: u8) -> Self {
+        self.filter.original_cost = Some(cost);
+        self
+    }
+
+    #[must_use]
+    pub const fn cost_in(mut self, mask: u16) -> Self {
+        self.filter.cost_in = Some(mask);
+        self
+    }
+
+    #[must_use]
+    pub const fn super_evolved(mut self) -> Self {
+        self.filter.super_evolved = true;
         self
     }
 
@@ -277,7 +302,11 @@ pub struct SubjectFilter {
     pub tribe: Tribes,
     pub keyword: Keywords,
     pub card: Option<CardId>,
+    pub class: Option<Class>,
     pub min_original_cost: Option<u8>,
+    pub original_cost: Option<u8>,
+    pub cost_in: Option<u16>,
+    pub super_evolved: bool,
     pub cost_changed: bool,
     pub enhanced: bool,
     pub loot: bool,
@@ -290,12 +319,59 @@ impl SubjectFilter {
         tribe: Tribes::NONE,
         keyword: Keywords::NONE,
         card: None,
+        class: None,
         min_original_cost: None,
+        original_cost: None,
+        cost_in: None,
+        super_evolved: false,
         cost_changed: false,
         enhanced: false,
         loot: false,
         amulet_material: false,
     };
+}
+
+/// プレイ時の公開情報。場と手札の見張りに渡す出来事はこの値から作る [rule:play.stage] [rule:in-hand.card-played]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PlayFacts {
+    /// プレイした形のカードID。
+    pub card: CardId,
+    /// 【エンハンス】でプレイした。
+    pub enhanced: bool,
+    /// 財宝カードをプレイした。
+    pub loot: bool,
+    /// コストが変わったフォロワーをプレイした。
+    /// `None` は、観測者の記録で相手に伏せた値（プレイする直前の手札のコストで決まり、払ったPPからは分からない）。
+    pub cost_changed_follower: Option<bool>,
+    /// 場に同じ元のコストの別のカードがあった。
+    pub same_cost_on_board: bool,
+    /// プレイ時にそのカードが持つキーワード。付与されたものも含む。
+    pub keywords: Keywords,
+}
+
+impl PlayFacts {
+    pub(crate) fn event(&self, db: &CardDb, seat: Seat, actor: InstanceId) -> WatchEvent {
+        let def = db.get(self.card);
+        let mut event = WatchEvent::from_stored(
+            Event::Played,
+            seat,
+            Some(actor),
+            Some(self.card),
+            Some(def.kind),
+            Some(def.class),
+            def.tribes,
+            Keywords::NONE,
+            None,
+            false,
+        );
+        event.subject = Some(actor);
+        event.keywords = self.keywords;
+        event.cost_changed = self.cost_changed_follower == Some(true);
+        event.enhanced = self.enhanced;
+        event.loot = self.loot;
+        event.same_cost_on_board = self.same_cost_on_board;
+        event
+    }
 }
 
 /// 誘発した時点で判定する条件。
@@ -308,7 +384,7 @@ pub enum AtTrigger {
 }
 
 /// 誘発条件との照合に使う出来事の情報。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WatchEvent {
     pub(crate) event: Event,
     pub(crate) seat: Seat,
@@ -317,14 +393,381 @@ pub(crate) struct WatchEvent {
     pub(crate) subject: Option<InstanceId>,
     pub(crate) card: Option<CardId>,
     pub(crate) kind: Option<CardKind>,
+    pub(crate) class: Option<Class>,
     pub(crate) tribes: Tribes,
     pub(crate) keywords: Keywords,
+    pub(crate) cost: Option<u8>,
+    pub(crate) super_evolved: bool,
     pub(crate) cost_changed: bool,
     pub(crate) enhanced: bool,
     pub(crate) loot: bool,
     pub(crate) same_cost_on_board: bool,
     pub(crate) amulet_material: bool,
     pub(crate) turn: Option<Seat>,
+}
+
+/// 照合の共通の欄。`Occurrence` か、出来事の時点で保持した値から作る。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WatchCommon {
+    pub(crate) seat: Seat,
+    actor: Option<InstanceId>,
+    pub(crate) card: Option<CardId>,
+    pub(crate) kind: Option<CardKind>,
+    pub(crate) class: Option<Class>,
+    pub(crate) tribes: Tribes,
+    pub(crate) keywords: Keywords,
+    pub(crate) cost: Option<u8>,
+    pub(crate) super_evolved: bool,
+}
+
+impl WatchCommon {
+    /// 出来事の本人。
+    pub(crate) fn actor(&self) -> Option<InstanceId> {
+        self.actor
+    }
+
+    /// `Occurrence` が持つ事実から照合の共通データを作る。
+    pub(crate) fn from_occurrence(occurrence: &Occurrence<'_>) -> Self {
+        let (seat, actor, card, kind, class, tribes, keywords, cost, super_evolved) =
+            match occurrence {
+                Occurrence::Played {
+                    seat,
+                    id,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    played,
+                    ..
+                } => (
+                    *seat,
+                    Some(*id),
+                    Some(played.played_as.unwrap_or(*card)),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    Keywords::NONE,
+                    None,
+                    false,
+                ),
+                Occurrence::Evolved {
+                    seat,
+                    unit,
+                    super_evolve,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    ..
+                } => (
+                    *seat,
+                    Some(*unit),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    *super_evolve,
+                ),
+                Occurrence::Entered {
+                    seat,
+                    unit,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    super_evolved,
+                    ..
+                } => (
+                    *seat,
+                    Some(*unit),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    *super_evolved,
+                ),
+                Occurrence::Attacked {
+                    seat,
+                    attacker,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    super_evolved,
+                    ..
+                } => (
+                    *seat,
+                    Some(*attacker),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    *super_evolved,
+                ),
+                Occurrence::StatsChanged {
+                    seat,
+                    unit,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    super_evolved,
+                } => (
+                    *seat,
+                    Some(*unit),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    *super_evolved,
+                ),
+                Occurrence::Destroyed {
+                    seat,
+                    unit,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    super_evolved,
+                    ..
+                }
+                | Occurrence::Banished {
+                    seat,
+                    unit,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    super_evolved,
+                } => (
+                    *seat,
+                    Some(*unit),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    *super_evolved,
+                ),
+                Occurrence::Drawn {
+                    seat,
+                    id,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    cost,
+                    keywords,
+                    ..
+                } => (
+                    *seat,
+                    Some(*id),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    Some(*cost),
+                    false,
+                ),
+                Occurrence::Discarded {
+                    seat,
+                    id,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                    ..
+                } => (
+                    *seat,
+                    Some(*id),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    false,
+                ),
+                Occurrence::Engaged {
+                    seat,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                } => (
+                    *seat,
+                    None,
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    false,
+                ),
+                Occurrence::CrestGained {
+                    seat,
+                    id,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                }
+                | Occurrence::CrestLost {
+                    seat,
+                    id,
+                    card,
+                    kind,
+                    class,
+                    tribes,
+                    keywords,
+                } => (
+                    *seat,
+                    Some(*id),
+                    Some(*card),
+                    Some(*kind),
+                    Some(*class),
+                    *tribes,
+                    *keywords,
+                    None,
+                    false,
+                ),
+                Occurrence::LeaderHealed { seat, .. } => (
+                    *seat,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Tribes::NONE,
+                    Keywords::NONE,
+                    None,
+                    false,
+                ),
+                Occurrence::FuseMaterials { seat, .. } | Occurrence::TurnEnded { seat } => (
+                    *seat,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Tribes::NONE,
+                    Keywords::NONE,
+                    None,
+                    false,
+                ),
+                _ => unreachable!("this occurrence has no watch event"),
+            };
+        Self {
+            seat,
+            actor,
+            card,
+            kind,
+            class,
+            tribes,
+            keywords,
+            cost,
+            super_evolved,
+        }
+    }
+
+    /// `commit` を伴わない照合では、保存済みの値を使う。
+    #[expect(clippy::too_many_arguments, reason = "照合の共通の欄を1か所で写す")]
+    pub(crate) fn from_stored(
+        seat: Seat,
+        actor: Option<InstanceId>,
+        card: Option<CardId>,
+        kind: Option<CardKind>,
+        class: Option<Class>,
+        tribes: Tribes,
+        keywords: Keywords,
+        cost: Option<u8>,
+        super_evolved: bool,
+    ) -> Self {
+        Self {
+            seat,
+            actor,
+            card,
+            kind,
+            class,
+            tribes,
+            keywords,
+            cost,
+            super_evolved,
+        }
+    }
+
+    /// 共通の欄を `WatchEvent` に写す。`event` は呼び出し側が決める。
+    pub(crate) fn event(self, event: Event) -> WatchEvent {
+        let mut out = if event.has_actor() {
+            let actor = self.actor.expect("an event with an actor has one");
+            WatchEvent::with_actor(event, self.seat, actor)
+        } else {
+            debug_assert!(self.actor.is_none(), "an event without an actor has none");
+            WatchEvent::without_actor(event, self.seat)
+        };
+        out.card = self.card;
+        out.kind = self.kind;
+        out.class = self.class;
+        out.tribes = self.tribes;
+        out.keywords = self.keywords;
+        out.cost = self.cost;
+        out.super_evolved = self.super_evolved;
+        out
+    }
+}
+
+impl WatchEvent {
+    /// `Occurrence` が持つ事実から `WatchEvent` を作る。
+    /// 見張る側によって変わる値と、確定後に決まる値は呼び出し側で補う。
+    pub(crate) fn from_occurrence(event: Event, occurrence: &Occurrence<'_>) -> Self {
+        WatchCommon::from_occurrence(occurrence).event(event)
+    }
+
+    /// `commit` を伴わない照合に使う `WatchEvent` を保存済みの値から作る。
+    #[expect(clippy::too_many_arguments, reason = "照合の共通の欄を1か所で写す")]
+    pub(crate) fn from_stored(
+        event: Event,
+        seat: Seat,
+        actor: Option<InstanceId>,
+        card: Option<CardId>,
+        kind: Option<CardKind>,
+        class: Option<Class>,
+        tribes: Tribes,
+        keywords: Keywords,
+        cost: Option<u8>,
+        super_evolved: bool,
+    ) -> Self {
+        WatchCommon::from_stored(
+            seat,
+            actor,
+            card,
+            kind,
+            class,
+            tribes,
+            keywords,
+            cost,
+            super_evolved,
+        )
+        .event(event)
+    }
 }
 
 impl WatchEvent {
@@ -336,8 +779,11 @@ impl WatchEvent {
             subject: None,
             card: None,
             kind: None,
+            class: None,
             tribes: Tribes::NONE,
             keywords: Keywords::NONE,
+            cost: None,
+            super_evolved: false,
             cost_changed: false,
             enhanced: false,
             loot: false,
@@ -366,8 +812,29 @@ impl WatchEvent {
         base
     }
 
-    /// テストで観測した出来事の本人。
-    #[cfg(test)]
+    /// カードIDとカード定義の値を書き込む。
+    pub(crate) fn set_card(&mut self, db: &CardDb, card: CardId) {
+        let def = db.get(card);
+        self.card = Some(card);
+        self.kind = Some(def.kind);
+        self.class = Some(def.class);
+        self.tribes = def.tribes;
+        self.keywords = def.marks();
+    }
+
+    /// 出来事が起きた時点のユニットのタイプ・キーワード・超進化の状態を書き込む。
+    pub(crate) fn set_unit_state(
+        &mut self,
+        tribes: Tribes,
+        keywords: Keywords,
+        super_evolved: bool,
+    ) {
+        self.tribes = tribes;
+        self.keywords = keywords;
+        self.super_evolved = super_evolved;
+    }
+
+    /// 出来事の本人。
     pub(crate) fn actor(&self) -> Option<InstanceId> {
         self.actor
     }
@@ -530,6 +997,52 @@ impl Trigger {
         matches!(self, Trigger::On(w) if w.zone == Zone::HAND && w.actor != Actor::This)
     }
 
+    /// 場のフォロワー `source`（カード `card`）自身の進化を、種類 `kind` と方法 `method` で照合する。
+    /// 【進化時】・【超進化時】はEP・SEPを使った進化でのみ働く [rule:evolve.on-evolve-triggers]。
+    pub fn fires_on_evolution(
+        self,
+        db: &CardDb,
+        source: InstanceId,
+        controller: Seat,
+        card: CardId,
+        tribes: Tribes,
+        keywords: Keywords,
+        kind: EvolutionKind,
+        method: EvolutionMethod,
+    ) -> bool {
+        match self {
+            Trigger::Evolve => method == EvolutionMethod::Points,
+            Trigger::SuperEvolve => {
+                method == EvolutionMethod::Points && kind == EvolutionKind::SuperEvolved
+            }
+            Trigger::On(watch) => {
+                let event = WatchEvent::from_stored(
+                    Event::Evolved { kind, method },
+                    controller,
+                    Some(source),
+                    Some(card),
+                    Some(CardKind::Follower),
+                    Some(db.get(card).class),
+                    tribes,
+                    keywords,
+                    None,
+                    kind == EvolutionKind::SuperEvolved,
+                );
+                watch
+                    .fires(
+                        db,
+                        source,
+                        controller,
+                        AbilityHome::Card,
+                        Zone::FIELD,
+                        &event,
+                    )
+                    .is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// 誘発条件が出来事に適合すれば、能力に渡す対象を返す。
     pub(crate) fn fires(
         &self,
@@ -634,11 +1147,16 @@ fn filter_matches(filter: SubjectFilter, db: &CardDb, event: &WatchEvent) -> boo
     if !event.keywords.contains(filter.keyword) {
         return false;
     }
+    if let Some(class) = filter.class
+        && event.class != Some(class)
+    {
+        return false;
+    }
     if let Some(named) = filter.card {
         let Some(card) = event.card else {
             return false;
         };
-        if db.get(named).name != db.get(card).name {
+        if named != card {
             return false;
         }
     }
@@ -649,6 +1167,25 @@ fn filter_matches(filter: SubjectFilter, db: &CardDb, event: &WatchEvent) -> boo
         if db.get(card).cost < min {
             return false;
         }
+    }
+    if let Some(exact) = filter.original_cost {
+        let Some(card) = event.card else {
+            return false;
+        };
+        if db.get(card).cost != exact {
+            return false;
+        }
+    }
+    if let Some(mask) = filter.cost_in {
+        let Some(cost) = event.cost else {
+            return false;
+        };
+        if cost >= 16 || mask & (1 << cost) == 0 {
+            return false;
+        }
+    }
+    if filter.super_evolved && !event.super_evolved {
+        return false;
     }
     if filter.cost_changed && !event.cost_changed {
         return false;
@@ -701,7 +1238,7 @@ pub enum Value {
     ArtifactKinds,
     /// 今解決している融合で、これに融合したカードのコストを合計した値（手札でのコスト）。
     FusedCost,
-    /// Xは、これに融合したカードの名前の種類数：ここまでにこのカードに融合した名前の種類。
+    /// Xはこれに融合したカードの種類数。同名の素材はまとめて1種類と数える [fact:card-id.same-name]。
     FusedKinds,
     /// Xは、自分の場の【守護】持ちのフォロワーの数。
     AllyWardFollowerCount,
@@ -812,8 +1349,6 @@ pub enum Cond {
     AttackingFollower,
     /// 攻撃先のフォロワーの体力が減っている：交戦相手の現在体力が最大値より低い。
     EngagedDamaged,
-    /// 「元のコストnのフォロワーが〜したとき」：能力を働かせたユニット（`Target::Entering` か超進化したフォロワー）の元のコストがn。
-    SubjectOriginalCostIs(u8),
     /// 自分の手札の元のコストが大きい順にn枚の合計が、相手の手札の元のコストが大きい順にn枚の合計より大きい（n枚未満ならある分すべて） [rule:cost.top-three-sum]。
     HandTopOriginalCostsExceed(u8),
     /// 前の自分のターンに、自分のフォロワーが相手リーダーへ攻撃していたとき：持ち主の前のターンに、相手プレイヤーのリーダーへの攻撃を宣言した [rule:combat.attacked-last-turn]。
@@ -836,7 +1371,8 @@ pub enum Cond {
     FusedCostAtLeast(u8),
     /// `Value::FusedKinds >= n`（これに融合していたなら1）。
     FusedKindsAtLeast(u8),
-    /// 自分のデッキに同名のカードが無いなら：今のデッキに同じ名前のカードが2枚無い（1枚なら成り立つ、0枚でも成り立つ） [rule:cond.highlander-one] [rule:cond.highlander-zero]。
+    /// 自分のデッキに同じカードIDのカードが2枚以上無い [fact:card-id.same-name]。
+    /// デッキが1枚でも0枚でも成り立つ [rule:cond.highlander-one] [rule:cond.highlander-zero]。
     DeckHighlander,
     /// 自分の場にあるアミュレットの数がn以上なら。
     OwnAmuletsAtLeast(u8),
@@ -855,14 +1391,6 @@ pub enum Cond {
     /// 選択の枠nが、選んだときに持ち主の場にあったその種類のカードを選んだ。
     /// 選んだカードが後の段で場を離れても答えは変わらない。
     ChoseAlly(usize, CardKind),
-    /// コストが1・3・5のカードを引いたとき：対象の手札のカードの今のコストがビットの集合に入る（ビットnがコストn）。
-    SubjectCostIn(u16),
-    /// 対象のユニット（`Target::Entering`）が超進化している。
-    SubjectSuperEvolved,
-    /// 「自分のカードXが場に出たとき」。対象がカードXと同じ名前。
-    SubjectNamed(CardId),
-    /// 「自分の（クラス）・フォロワーが…」：対象のクラス。
-    SubjectClass(Class),
     /// 自分の手札に同じコストのカードがn枚以上あるなら（今のコスト） [rule:cond.hand-same-cost]。
     HandSameCostAtLeast(u8),
     /// 自分のリーダーの体力が、相手プレイヤーのリーダーの残り体力より大きいとき（同点は満たさない [rule:cond.leader-life-greater]）。
@@ -875,7 +1403,7 @@ pub enum Cond {
     /// `Value::EnteredThisBattleNamed` と同じ数え方。
     EnteredThisBattleNamedAtLeast(CardId, u8),
     /// 「自分の場にカードXがあるなら」（(card:90023110)、(card:90014320)、(card:10364112)）。
-    /// カードXと同じ名前の場の生きているユニット。
+    /// カードXと同名の場の生きているユニット [fact:card-id.same-name]。
     /// フォロワーもアミュレットも。
     OwnNamedOnBoard(CardId),
     /// 自分と相手プレイヤーのPP最大値がnのとき（(card:10304120)）：両方のプレイヤーのPPの最大値がn以上。
@@ -895,14 +1423,12 @@ pub enum Cond {
     /// このターンに自分がアクトした（タイプの）アミュレットがあるなら：持ち主がこのターンに【アクト】したアミュレットのうち、タイプに適合するものがある（`Tribes::NONE` はどのアミュレットでも）。
     /// アクトしたアミュレットがもう場に無くても成り立つ [rule:amulet.act-this-turn]。
     ActedAmuletThisTurn(Tribes),
-    /// 「出た・選ばれたフォロワーが【…】を持つ」（(card:10264122)）：対象のユニット（`Target::Entering`）がそのキーワードを持つ（付与されたものも）。
-    SubjectHasKeyword(Keywords),
     /// 「自分の手札の枚数がn以上なら」（(card:10174112)）：手札のすべてのカード（解決中のカード自身は手札に無い）。
     HandCountAtLeast(u8),
     /// 「これが超進化後なら」（(card:10153110)）：解決中のユニットの進化が超進化（ふつうの進化は数えない。`Cond::ThisEvolved` はどちらでも成り立つ）。
     /// 【ラストワード】では、`ThisEvolved` と同じく破壊された時点のユニットを読む [rule:cond.barrier-under-super]。
     ThisSuperEvolved,
-    /// 持ち主のフォロワーのバトル通算の進化回数がn以上（`Player::battle_evolves`）。
+    /// 持ち主のフォロワーがこのバトルでn回以上進化した（`Tally::battle_evolves`）。
     /// 効果による進化も超進化も数える [rule:ougi.battle-evolve-count]。
     BattleEvolvesAtLeast(u16),
     /// 持ち主がバトル中に出したカードの印刷コストの集合が、ビットの集合のすべてを含む（(card:10903210)、(card:10904110)）。
@@ -1014,7 +1540,7 @@ pub enum ChoiceFilter {
     /// 自分の場の別の、進化前のフォロワー。
     OtherAllyUnevolvedFollower,
     /// 「自分の場のカードX 1枚」（(card:10632310)・(card:10932110)・(card:10933110)）。
-    /// 名前で絞る。
+    /// 同名で絞る [fact:card-id.same-name]。
     AllyFollowerNamed(CardId),
     /// 「自分の場の指定タイプのフォロワー1枚」（(card:10032110) のゴーレム）。
     /// `Tribes::NONE` はどのフォロワーでも。
@@ -1080,7 +1606,7 @@ impl ChoiceFilter {
                     && def.tribes.matches(tribe)
                     && max_cost.is_none_or(|m| card.cost(def) <= m)
             }
-            ChoiceFilter::FusionMaterial(filter) => filter.matches(db, def),
+            ChoiceFilter::FusionMaterial(filter) => filter.matches(def),
             // 手札もデッキも選ばない枠。新しい枠を足したらここでコンパイルが止まる。
             ChoiceFilter::EnemyFollower
             | ChoiceFilter::EnemyFollowerOrLeader
@@ -1285,7 +1811,8 @@ pub enum Target {
     /// 「自分の手札の指定タイプのフォロワーすべて」（(card:10172130)）：`AllyHandSpellsOfTribe` のフォロワー版（`Tribes::NONE` は any）。
     AllyHandFollowersOfTribe(Tribes),
     /// 相手の場の、それと同名のフォロワー全部（(card:10334110)）。
-    /// 同じ働かせ方の前の能力が選んだカードと同じ名前の、生きている相手のフォロワー（【超進化時】の「それ」が【進化時】で選んだものを指す [rule:referent.evolve-and-super]）。
+    /// 同じ働かせ方の前の能力が選んだカードと同名の、生きている相手のフォロワー [fact:card-id.same-name]。
+    /// 【超進化時】の「それ」が【進化時】で選んだものを指す [rule:referent.evolve-and-super]。
     EnemySameNameAsChosen,
     /// 相手の場のフォロワー全部と相手プレイヤーのリーダー：フォロワーと相手のリーダーが1つの段で同じ効果を受ける（`Effect::Damage`：「…にXダメージ」） [rule:damage.followers-and-leader] か、
     /// 割りふりの余りを受ける（`Effect::SplitDamage`）。
@@ -1344,13 +1871,27 @@ pub enum Until {
 }
 
 impl Until {
-    /// 期限が切れるターンの通し番号。永続なら `None`。
-    /// `active_is_owner` は付与したプレイヤーの手番なら真。
-    pub const fn expires_at(self, turn: u32, active_is_owner: bool) -> Option<u32> {
+    /// 期限の席。永続なら `None` [rule:grant.expiry-seat]。
+    /// `active` は変更が働いたときの手番の席、`owner` は効果の持ち主の席。
+    /// 「ターン終了まで」は手番の席、「相手のターン終了まで」は持ち主から見た相手の席を返す。
+    /// 期限つきの変更が働くときは手番の席が必要。無ければ `debug_assert!` で落ちる。
+    pub fn expiry_seat(self, active: Option<Seat>, owner: Seat) -> Option<Seat> {
         match self {
             Until::Permanent => None,
-            Until::EndOfTurn => Some(turn),
-            Until::OpponentTurnEnd => Some(if active_is_owner { turn + 1 } else { turn }),
+            Until::EndOfTurn => {
+                debug_assert!(
+                    active.is_some(),
+                    "an until-turn-end change worked without a turn seat"
+                );
+                active
+            }
+            Until::OpponentTurnEnd => {
+                debug_assert!(
+                    active.is_some(),
+                    "an until-opponent-turn-end change worked without a turn seat"
+                );
+                Some(owner.other())
+            }
         }
     }
 }
@@ -1768,10 +2309,10 @@ pub enum Effect {
     SetCost(Target, u8),
     /// 「それのコストを±nする」（手札のカード。中の値は負になってよく、見せるのと払うのは0 [rule:cost.negative]）。
     ModifyCost(Target, i8),
-    /// ターンが終わるまで、そのコストを±nする（手札のカード。変化は `SetCostUntilEndOfTurn` と同じくそのターンで終わる。`ReserveState::temp_cost_mod` を参照）。
+    /// ターンが終わるまで、そのコストを±nする（手札のカード。変化は `SetCostUntilEndOfTurn` と同じくそのターンで終わる。`ReserveState::cost` を参照）。
     /// 受けるたびに重なる。
     ModifyCostUntilEndOfTurn(Target, i8),
-    /// ターンが終わるまで、そのコストをnにする（手札のカード。`ReserveState::temp_cost_mod` を参照 [rule:cost.temp-set-then-mod]）。
+    /// ターンが終わるまで、そのコストをnにする（手札のカード。`ReserveState::cost` を参照 [rule:cost.temp-set-then-mod]）。
     SetCostUntilEndOfTurn(Target, u8),
     /// 自分のデッキのカードのコストを全部半分にする（`Player::deck_cost_halvings`） [rule:cost.halve-deck]。
     HalveDeckCosts,
@@ -1796,9 +2337,10 @@ pub enum Effect {
     OncePerTurn(Box<Effect>),
     /// 「自分の【コンボ】を+nする」：数そのものを上げるので、このターンの後の判定にも反映される [rule:combo.plus-one]。
     AddCombo(u8),
-    /// この手札のカードの「これは…に変身する」。
+    /// 手札で働く能力の「これは…に変身する」。
+    /// 解決時に本人が手札かデッキにあれば働く [rule:in-hand.held-at-resolve]。
     /// 新しいカードになる（新しい同一性、手札での変化は無し、このターンにもう一度融合できる [rule:fusion.again-after-transform] [rule:transform.in-hand-new]）。
-    TransformInHand(CardId),
+    TransformThis(CardId),
     /// 「信仰値を-nして、…」。このカードに紐づく【信仰】から払って続く文を働かせる。n未満なら何も起きず、値もそのまま [rule:faith.spend]。
     /// 紐づく信仰が無ければ払わない [rule:faith.linked-absent]。
     PayFaith {
@@ -1860,7 +2402,7 @@ pub enum Effect {
     /// それを消滅させ、そのコピーを自分の場に出す：コピーはダメージと効果を持ち [rule:copy.inherits]、新しいカードとして持ち主の場に出る。
     /// 場が埋まっていればすぐ消滅する。
     StealCopy(Target),
-    /// 付与されたラストワードの中の、これと同じ名前のカードを1枚、自分の場に出す効果：死んだユニットのカード。
+    /// 付与されたラストワードの中の、これと同名のカードを1枚、自分の場に出す効果 [fact:card-id.same-name]：死んだユニットのカード。
     SummonDeadCard,
     /// 「自分の（クレスト名）を破壊」。取り除き、ラストワードが続く [rule:crest.destroy-by-effect]。
     DestroyOwnCrest(CardId),
@@ -1919,13 +2461,14 @@ pub enum Effect {
     /// 名指しのデッキのカードへの `Effect::Buff` と同じ [rule:deck.buff-followers]（デッキのカードは `ReserveCard`）。
     /// デッキのカードは一度も引かれていない間は固有の同一性を持たないので、`Target` を通さずにデッキに直接働く。
     BuffDeckFollowers(i32, i32),
-    /// 「自分のデッキから（条件）をn種類引く」（(card:10574120) の【超進化時】）：`DrawFiltered` と同じで、n枚の名前がすべて違わなければならない（デッキの名前が少なければ少なく）。
+    /// 「自分のデッキから（条件）をn種類引く」（(card:10574120) の【超進化時】）。
+    /// 条件に合うカードを `DrawFiltered` と同様に引く。ただし同名のカードは1枚までとし、n種類に満たなければあるだけ引く [fact:card-id.same-name]。
     /// どのドローもふつうのドロー（`Target::Added` が「それ」）。
     DrawFilteredDistinct(CardFilter, u8),
     /// 自分の手札の…を選び、そのコピーを1枚、自分の場に出す（(card:10572110)）：選択の枠nで選んだカードのコピーが新しいカードとして場に出る（元は手札に残る）。
     /// プレイではないので【ファンファーレ】は働かず、「これが場に出たとき」は働く。コピーは手札での変化を持つ [rule:hand-to-board.copy]。
     CopyChosenToBoard(usize),
-    /// それと同じ名前のカードを1枚、公開せずに自分の手札へ加える（(card:90074320)）：選択の枠nで選んだカード（場のユニット）の新しいカード。
+    /// それと同名のカードを1枚、公開せずに自分の手札へ加える [fact:card-id.same-name]（(card:90074320)）：選択の枠nで選んだカード（場のユニット）の新しいカード。
     /// `ctx` に記録する（`Target::Added`、`Value::AddedCost`）。
     /// 手札が埋まっていれば手札に加わらず墓場を増やす [rule:count.destroyed-same-name-new]。
     AddChosenCardToHand(usize),
@@ -1935,7 +2478,7 @@ pub enum Effect {
     /// 働いた選択肢は詳細のグレーアウトで両者に見える [rule:visible.random-option] ので、結果はいつも公開（`pick_public`）。
     RandomUnusedOption(Vec<Effect>),
     /// 相手のターンが終わるまで、そのコストを±nする（(card:90044310)）：手札のカード。
-    /// 変化は相手のターンの終わりの後に終わる（`ReserveState::opp_turn_cost_mod`） [rule:cost.opponent-hand-until-their-end]。
+    /// 変化は相手のターンの終わりの後に終わる（`ReserveState::cost`） [rule:cost.opponent-hand-until-their-end]。
     /// 作ったターンで終わる `ModifyCostUntilEndOfTurn` とは終わる時点が違う。
     ModifyCostUntilOpponentTurnEnd(Target, i8),
     /// 自分のクレストのカウントを全部±nする（(card:90064310)）：持ち主のクレストそれぞれ（0になれば取り除かれ、ラストワードが続く）。
@@ -1971,10 +2514,10 @@ pub enum Effect {
         filter: CardFilter,
         n: i8,
     },
-    /// 自分のデッキで重複するカードを、名前ごとに1枚だけ残して消滅させる（(card:10303210)）：残した1枚以外を消滅させる（墓場もラストワードも無い） [rule:deck.dedupe]。
-    /// `Cond::DeckHighlander` と同じく名前で重複を判定する。
-    /// 同名の組にカードIDか状態の違いがあれば、残す1枚をランダムに選ぶ。
-    /// カードIDも状態も同じなら、乱数を使わず個体IDが最小のカードを残す。
+    /// 自分のデッキで重複するカードを、同名のカードごとに1枚だけ残して消滅させる（(card:10303210)）：残した1枚以外を消滅させる（墓場もラストワードも無い） [rule:deck.dedupe]。
+    /// `Cond::DeckHighlander` と同じく同名で重複を判定する [fact:card-id.same-name]。
+    /// 同名の組に状態の違いがあれば、残す1枚をランダムに選ぶ。
+    /// 状態も同じなら、乱数を使わず個体IDが最小のカードを残す。
     DedupeDeck,
     /// 【直接召喚】：デッキのこのカードを場に出す。
     /// デッキで働くターン開始・終了時の能力にだけ付ける目印。`Game::direct_summon` が参照し、効果としては解決しない。
@@ -2011,8 +2554,8 @@ pub enum Effect {
     ActivateOwnFanfare,
     /// 自分のデッキを決まったカードの並びに置き換える [rule:deck.replaced]。
     ReplaceDeck(Vec<CardId>),
-    /// デッキ切れで負ける代わりに勝つ状態にする [rule:zones.deck-out]。
-    WinOnDeckOut,
+    /// デッキの下の死神のカードを勝利のカードに変身させる [rule:zones.deck-out]。
+    TransformDeckBottomToVictory,
     /// 手札の、名指しのカードではないものをすべて捨てる。
     DiscardHandExcept(CardId),
     /// 「自分の手札の（条件）・カードすべてを捨てる」（(card:11044110)）：フィルターに適合する手札のカードを左から捨てる。
@@ -2052,7 +2595,6 @@ impl Cond {
             | Cond::ThisCostIs(_)
             | Cond::AttackingFollower
             | Cond::EngagedDamaged
-            | Cond::SubjectOriginalCostIs(_)
             | Cond::HandTopOriginalCostsExceed(_)
             | Cond::AttackedLeaderLastTurn
             | Cond::RallyAtLeast(_)
@@ -2067,10 +2609,6 @@ impl Cond {
             | Cond::OwnAmuletsAtLeast(_)
             | Cond::OwnCardOriginalCostAtLeast(_)
             | Cond::OwnCardsOfOriginalCostAtLeast { .. }
-            | Cond::SubjectCostIn(_)
-            | Cond::SubjectSuperEvolved
-            | Cond::SubjectNamed(_)
-            | Cond::SubjectClass(_)
             | Cond::HandSameCostAtLeast(_)
             | Cond::OwnLifeAboveEnemy
             | Cond::OwnLastWordsCard
@@ -2083,7 +2621,6 @@ impl Cond {
             | Cond::ThisAtkLessThanLife
             | Cond::ThisAtkGreaterThanLife
             | Cond::ActedAmuletThisTurn(_)
-            | Cond::SubjectHasKeyword(_)
             | Cond::HandCountAtLeast(_)
             | Cond::ThisSuperEvolved
             | Cond::BattleEvolvesAtLeast(_)
@@ -2168,14 +2705,10 @@ impl Effect {
                 Some(GrantShape::ReserveKeywords(marks))
             }
             GrantReceiver::Leader => {
-                if *keywords == Keywords::BARRIER
-                    && rewrites.is_empty()
-                    && *until == Until::Permanent
-                {
+                if *keywords == Keywords::BARRIER && rewrites.is_empty() {
                     return Some(GrantShape::LeaderBarrier);
                 }
                 if *keywords == Keywords::NONE
-                    && *until == Until::OpponentTurnEnd
                     && !rewrites.is_empty()
                     && rewrites
                         .iter()
@@ -2303,7 +2836,7 @@ impl Effect {
             | Effect::AddCrestCountdown(..)
             | Effect::BanishAllCrests
             | Effect::AddCombo(..)
-            | Effect::TransformInHand(..)
+            | Effect::TransformThis(..)
             | Effect::GrantFaith(..)
             | Effect::SetOwnLeaderMaxLife(..)
             | Effect::AddGaugeToHand(..)
@@ -2351,7 +2884,7 @@ impl Effect {
             | Effect::TransformChosenToEnemyDeckCopy(..)
             | Effect::ActivateOwnFanfare
             | Effect::ReplaceDeck(..)
-            | Effect::WinOnDeckOut
+            | Effect::TransformDeckBottomToVictory
             | Effect::DiscardHandExcept(..)
             | Effect::DiscardHandMatching(..)
             | Effect::HalveEnemyLeaderMaxLife => Vec::new(),
@@ -2491,7 +3024,7 @@ impl Effect {
             | Effect::AddCrestCountdown(..)
             | Effect::BanishAllCrests
             | Effect::AddCombo(_)
-            | Effect::TransformInHand(_)
+            | Effect::TransformThis(_)
             | Effect::GrantFaith(_)
             | Effect::SetOwnLeaderMaxLife(_)
             | Effect::AddGaugeToHand(_)
@@ -2530,7 +3063,7 @@ impl Effect {
             | Effect::TransformChosenToEnemyDeckCopy(_)
             | Effect::ActivateOwnFanfare
             | Effect::ReplaceDeck(_)
-            | Effect::WinOnDeckOut
+            | Effect::TransformDeckBottomToVictory
             | Effect::DiscardHandExcept(_)
             | Effect::HalveEnemyLeaderMaxLife
             | Effect::SplitFaith => {}
@@ -2597,5 +3130,526 @@ impl Ability {
             count: count.into(),
         });
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::card::Class;
+    use crate::moments::AttackTarget;
+    use crate::occurrence::Occurrence;
+    use crate::state::{InstanceId, Seat};
+    use crate::trace::PublicPlay;
+
+    const FOLLOWER: CardId = CardId::new(101);
+    const AMULET: CardId = CardId::new(102);
+    const CREST: CardId = CardId::new(103);
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "共通の欄を1つの期待値にまとめて比べる"
+    )]
+    fn expected(
+        event: Event,
+        seat: Seat,
+        actor: Option<InstanceId>,
+        subject: Option<InstanceId>,
+        card: Option<CardId>,
+        kind: Option<CardKind>,
+        class: Option<Class>,
+        tribes: Tribes,
+        keywords: Keywords,
+        cost: Option<u8>,
+        super_evolved: bool,
+    ) -> WatchEvent {
+        WatchEvent {
+            event,
+            seat,
+            actor,
+            subject,
+            card,
+            kind,
+            class,
+            tribes,
+            keywords,
+            cost,
+            super_evolved,
+            cost_changed: false,
+            enhanced: false,
+            loot: false,
+            same_cost_on_board: false,
+            amulet_material: false,
+            turn: None,
+        }
+    }
+
+    /// 起きたことの種類ごとに、照合の共通の欄を手で書いた値と比べる。
+    #[test]
+    fn every_occurrence_builds_the_watch_common_fields_from_the_event() {
+        let second = Seat::Second;
+        let first = Seat::First;
+        let id = InstanceId(900);
+        let other = InstanceId(901);
+
+        let played = Occurrence::Played {
+            seat: second,
+            id,
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::OFFICER,
+            played: PublicPlay {
+                paid: 3,
+                enhance: 0,
+                played_as: None,
+                entry: None,
+            },
+            original_cost: 3,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Played, &played),
+            expected(
+                Event::Played,
+                second,
+                Some(id),
+                None,
+                Some(FOLLOWER),
+                Some(CardKind::Follower),
+                Some(Class::Forest),
+                Tribes::OFFICER,
+                Keywords::NONE,
+                None,
+                false,
+            )
+        );
+
+        let evolved = Occurrence::Evolved {
+            seat: second,
+            unit: id,
+            super_evolve: true,
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            hand_mutated: &[],
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(
+                Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Points,
+                },
+                &evolved,
+            ),
+            expected(
+                Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Points,
+                },
+                second,
+                Some(id),
+                None,
+                Some(FOLLOWER),
+                Some(CardKind::Follower),
+                Some(Class::Forest),
+                Tribes::PIXIE,
+                Keywords::STORM,
+                None,
+                true,
+            )
+        );
+
+        let entered = Occurrence::Entered {
+            seat: second,
+            unit: id,
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            super_evolved: true,
+            rekey: None,
+            leave: None,
+        };
+        let expected_entered = expected(
+            Event::Entered,
+            second,
+            Some(id),
+            None,
+            Some(FOLLOWER),
+            Some(CardKind::Follower),
+            Some(Class::Forest),
+            Tribes::PIXIE,
+            Keywords::STORM,
+            None,
+            true,
+        );
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Entered, &entered),
+            expected_entered
+        );
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::DirectSummoned, &entered),
+            WatchEvent {
+                event: Event::DirectSummoned,
+                ..expected_entered
+            }
+        );
+
+        let attacked = Occurrence::Attacked {
+            seat: second,
+            attacker: id,
+            target: AttackTarget::Unit(other),
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            super_evolved: true,
+            ambushed: false,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(
+                Event::Attacked {
+                    target: AttackTargetKind::Follower,
+                },
+                &attacked,
+            ),
+            expected(
+                Event::Attacked {
+                    target: AttackTargetKind::Follower,
+                },
+                second,
+                Some(id),
+                None,
+                Some(FOLLOWER),
+                Some(CardKind::Follower),
+                Some(Class::Forest),
+                Tribes::PIXIE,
+                Keywords::STORM,
+                None,
+                true,
+            )
+        );
+        let attacked_leader = Occurrence::Attacked {
+            seat: second,
+            attacker: id,
+            target: AttackTarget::Leader,
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            super_evolved: true,
+            ambushed: false,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(
+                Event::Attacked {
+                    target: AttackTargetKind::Leader,
+                },
+                &attacked_leader,
+            ),
+            expected(
+                Event::Attacked {
+                    target: AttackTargetKind::Leader,
+                },
+                second,
+                Some(id),
+                None,
+                Some(FOLLOWER),
+                Some(CardKind::Follower),
+                Some(Class::Forest),
+                Tribes::PIXIE,
+                Keywords::STORM,
+                None,
+                true,
+            )
+        );
+
+        let stats = Occurrence::StatsChanged {
+            seat: second,
+            unit: id,
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            super_evolved: true,
+        };
+        let expected_stats = expected(
+            Event::StatRaised,
+            second,
+            Some(id),
+            None,
+            Some(FOLLOWER),
+            Some(CardKind::Follower),
+            Some(Class::Forest),
+            Tribes::PIXIE,
+            Keywords::STORM,
+            None,
+            true,
+        );
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::StatRaised, &stats),
+            expected_stats
+        );
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::LifeLowered, &stats),
+            WatchEvent {
+                event: Event::LifeLowered,
+                ..expected_stats
+            }
+        );
+
+        let destroyed = Occurrence::Destroyed {
+            seat: second,
+            unit: id,
+            card: FOLLOWER,
+            follower: true,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            super_evolved: true,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Destroyed, &destroyed),
+            expected(
+                Event::Destroyed,
+                second,
+                Some(id),
+                None,
+                Some(FOLLOWER),
+                Some(CardKind::Follower),
+                Some(Class::Forest),
+                Tribes::PIXIE,
+                Keywords::STORM,
+                None,
+                true,
+            )
+        );
+
+        let banished = Occurrence::Banished {
+            seat: second,
+            unit: id,
+            card: FOLLOWER,
+            kind: CardKind::Follower,
+            class: Class::Forest,
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+            super_evolved: true,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Banished, &banished),
+            expected(
+                Event::Banished,
+                second,
+                Some(id),
+                None,
+                Some(FOLLOWER),
+                Some(CardKind::Follower),
+                Some(Class::Forest),
+                Tribes::PIXIE,
+                Keywords::STORM,
+                None,
+                true,
+            )
+        );
+
+        let drawn = Occurrence::Drawn {
+            seat: second,
+            id,
+            at: 0,
+            card: AMULET,
+            kind: CardKind::Amulet,
+            class: Class::Rune,
+            tribes: Tribes::EARTH_SIGIL,
+            cost: 2,
+            keywords: Keywords::WARD,
+            filter: None,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Drawn, &drawn),
+            expected(
+                Event::Drawn,
+                second,
+                Some(id),
+                None,
+                Some(AMULET),
+                Some(CardKind::Amulet),
+                Some(Class::Rune),
+                Tribes::EARTH_SIGIL,
+                Keywords::WARD,
+                Some(2),
+                false,
+            )
+        );
+
+        let discarded = Occurrence::Discarded {
+            seat: second,
+            id,
+            card: AMULET,
+            kind: CardKind::Amulet,
+            class: Class::Rune,
+            tribes: Tribes::EARTH_SIGIL,
+            keywords: Keywords::WARD,
+            known_to: crate::trace::SeatSet::ALL,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Discarded, &discarded),
+            expected(
+                Event::Discarded,
+                second,
+                Some(id),
+                None,
+                Some(AMULET),
+                Some(CardKind::Amulet),
+                Some(Class::Rune),
+                Tribes::EARTH_SIGIL,
+                Keywords::WARD,
+                None,
+                false,
+            )
+        );
+
+        let engaged = Occurrence::Engaged {
+            seat: second,
+            card: AMULET,
+            kind: CardKind::Amulet,
+            class: Class::Rune,
+            tribes: Tribes::EARTH_SIGIL,
+            keywords: Keywords::BANE,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Engaged, &engaged),
+            expected(
+                Event::Engaged,
+                second,
+                None,
+                None,
+                Some(AMULET),
+                Some(CardKind::Amulet),
+                Some(Class::Rune),
+                Tribes::EARTH_SIGIL,
+                Keywords::BANE,
+                None,
+                false,
+            )
+        );
+
+        let gained = Occurrence::CrestGained {
+            seat: second,
+            id,
+            card: CREST,
+            kind: CardKind::Crest,
+            class: Class::Dragon,
+            tribes: Tribes::LOOT,
+            keywords: Keywords::WARD,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::CrestGained, &gained),
+            expected(
+                Event::CrestGained,
+                second,
+                Some(id),
+                None,
+                Some(CREST),
+                Some(CardKind::Crest),
+                Some(Class::Dragon),
+                Tribes::LOOT,
+                Keywords::WARD,
+                None,
+                false,
+            )
+        );
+
+        let lost = Occurrence::CrestLost {
+            seat: second,
+            id,
+            card: CREST,
+            kind: CardKind::Crest,
+            class: Class::Dragon,
+            tribes: Tribes::LOOT,
+            keywords: Keywords::WARD,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Destroyed, &lost),
+            expected(
+                Event::Destroyed,
+                second,
+                Some(id),
+                None,
+                Some(CREST),
+                Some(CardKind::Crest),
+                Some(Class::Dragon),
+                Tribes::LOOT,
+                Keywords::WARD,
+                None,
+                false,
+            )
+        );
+
+        let healed = Occurrence::LeaderHealed {
+            seat: second,
+            amount: 3,
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::LeaderHealed, &healed),
+            expected(
+                Event::LeaderHealed,
+                second,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Tribes::NONE,
+                Keywords::NONE,
+                None,
+                false,
+            )
+        );
+
+        let fused = Occurrence::FuseMaterials {
+            seat: second,
+            cards: &[],
+        };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::Fused, &fused),
+            expected(
+                Event::Fused,
+                second,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Tribes::NONE,
+                Keywords::NONE,
+                None,
+                false,
+            )
+        );
+
+        let ended = Occurrence::TurnEnded { seat: first };
+        assert_eq!(
+            WatchEvent::from_occurrence(Event::TurnEnd(TurnSide::Own), &ended),
+            expected(
+                Event::TurnEnd(TurnSide::Own),
+                first,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Tribes::NONE,
+                Keywords::NONE,
+                None,
+                false,
+            )
+        );
     }
 }

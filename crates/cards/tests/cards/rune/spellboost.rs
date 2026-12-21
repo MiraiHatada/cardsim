@@ -140,7 +140,7 @@ fn the_boost_abilities_resolve_after_the_spell() {
     assert_eq!(plain.cost(db.get(plain.card)), 10);
 }
 
-// 【スペルブースト時】は手札かデッキに無ければ働かない [rule:spellboost.gone]。
+// 捨てられたカードは手札にもデッキにもないので、処理待ちの【スペルブースト時】の能力は働かない [rule:in-hand.held-at-resolve]。
 // 手札に無くても働くのはデッキにあるときだけ。
 #[test]
 fn a_card_discarded_by_the_spell_does_not_fire() {
@@ -356,7 +356,7 @@ fn x_does_not_follow_the_cost() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![STORM_BLAST], 10));
     let storm = hand_card_mut(&mut g, STORM_BLAST);
-    storm.state.cost_mod = -1; // コスト0でもXは2
+    storm.state.cost = cardsim_core::Timed::settled(-1); // コスト0でもXは2
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit(7001, QUICKBLADER, 1, 3, Keywords::NONE, 1)];
 

@@ -26,7 +26,7 @@ fn jailer_hits_the_chosen_follower_and_a_random_other_one() {
 fn jailer_hits_the_unchosen_aura_follower_on_its_own() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::new(&[JAILER], 6));
-    common::player_mut(&mut g, Seat::Second).board = vec![common::make_unit(
+    common::player_mut(&mut g, Seat::Second).board = vec![common::make_unit_with_tribes(
         700,
         10234110,
         CardKind::Follower,
@@ -34,6 +34,7 @@ fn jailer_hits_the_unchosen_aura_follower_on_its_own() {
         5,
         Keywords::AURA,
         0,
+        cardsim_core::Tribes::from_id(20),
     )];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(
@@ -51,7 +52,7 @@ fn jailer_hits_the_unchosen_aura_follower_on_its_own() {
 fn jailer_random_damage_ignores_the_choice_lock() {
     let db = common::card_db();
     let locked = |id| {
-        common::make_unit(
+        common::make_unit_with_tribes(
             id,
             LOID,
             CardKind::Follower,
@@ -59,6 +60,7 @@ fn jailer_random_damage_ignores_the_choice_lock() {
             10,
             Keywords::WARD | Keywords::CHOICE_LOCK,
             0,
+            cardsim_core::Tribes::PUPPETRY,
         )
     };
     let mut hit_locked = false;
@@ -156,8 +158,9 @@ fn teleport_slash_damages_by_artifact_kinds() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    common::player_mut(&mut game, Seat::First).artifacts_entered =
-        vec![CardId::new(ANALYZE_ARTIFACT), CardId::new(ANCIENT_ARTIFACT)];
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .artifacts_entered = vec![CardId::new(ANALYZE_ARTIFACT), CardId::new(ANCIENT_ARTIFACT)];
     add_follower(&mut game, Seat::Second, 2, 10041110, 1, 5);
     give_hand(&mut game, TELEPORT_SLASH);
 
@@ -174,7 +177,9 @@ fn scarlet_damages_all_enemy_followers_by_artifact_kinds() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    common::player_mut(&mut game, Seat::First).artifacts_entered = vec![
+    common::player_mut(&mut game, Seat::First)
+        .tally
+        .artifacts_entered = vec![
         CardId::new(ANALYZE_ARTIFACT),
         CardId::new(ANCIENT_ARTIFACT),
         CardId::new(MYSTIC_ARTIFACT),
@@ -260,7 +265,15 @@ fn destroy_artifact_beta_turn_end_damage() {
     let db = card_db();
     let mut game = setup(&db, &Setup::new(&[], 10));
 
-    add_follower(&mut game, Seat::First, 1, DESTROY_ARTIFACT_BETA, 4, 4);
+    add_follower_with_tribes(
+        &mut game,
+        Seat::First,
+        1,
+        DESTROY_ARTIFACT_BETA,
+        4,
+        4,
+        cardsim_core::Tribes::ARTIFACT,
+    );
 
     // 自分のターンの終了時、相手プレイヤーに3ダメージ。
     game.step(&db, Action::EndTurn).unwrap();
@@ -492,7 +505,14 @@ fn marsha_damages_the_enemy_followers_and_the_leaders_in_one_step() {
     );
     common::player_mut(&mut game, Seat::First).life = 20;
     common::player_mut(&mut game, Seat::Second).life = 1;
-    common::player_mut(&mut game, Seat::Second).board = vec![unit(200, DOLL_SLAUGHTER, 1, 2, 0)];
+    common::player_mut(&mut game, Seat::Second).board = vec![unit_with_tribes(
+        200,
+        DOLL_SLAUGHTER,
+        1,
+        2,
+        0,
+        cardsim_core::Tribes::PUPPETRY,
+    )];
     game.step(&db, Action::Play { hand: 0 })
         .expect("Marsha is playable");
 

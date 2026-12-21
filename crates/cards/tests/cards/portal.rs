@@ -482,7 +482,25 @@ pub(super) fn set_turn(game: &mut Game, turn: u32) {
 }
 /// キーワードを持たないフォロワー。
 pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32, entered_turn: u32) -> Unit {
-    common::make_unit(
+    unit_with_tribes(
+        id,
+        card,
+        atk,
+        life,
+        entered_turn,
+        cardsim_core::Tribes::NONE,
+    )
+}
+
+pub(super) fn unit_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    entered_turn: u32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(
         id,
         card,
         CardKind::Follower,
@@ -490,29 +508,55 @@ pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32, entered_turn: u32) -
         life,
         Keywords::NONE,
         entered_turn,
+        tribes,
     )
 }
 
 /// 前のターンから場にいるアミュレット。
 pub(super) fn amulet(id: u32, card: u32) -> Unit {
-    common::make_unit(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0)
+    amulet_with_tribes(id, card, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn amulet_with_tribes(id: u32, card: u32, tribes: cardsim_core::Tribes) -> Unit {
+    common::make_unit_with_tribes(id, card, CardKind::Amulet, 0, 0, Keywords::NONE, 0, tribes)
 }
 
 /// カードデータどおりのユニットを前のターンから場に置く（【カウントダウン】もデータから）。
 pub(super) fn board_card(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    let mut u = common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0);
+    let mut u = common::make_unit_with_tribes(
+        id,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    );
     u.countdown = def.countdown;
     u
 }
 
 /// `seat` の場にフォロワーを出す。
 pub(super) fn add_follower(game: &mut Game, seat: Seat, id: u32, card: u32, atk: i32, life: i32) {
+    add_follower_with_tribes(game, seat, id, card, atk, life, cardsim_core::Tribes::NONE);
+}
+
+pub(super) fn add_follower_with_tribes(
+    game: &mut Game,
+    seat: Seat,
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: cardsim_core::Tribes,
+) {
     let entered_turn = match seat {
         Seat::First => 0,
         Seat::Second => 1,
     };
-    let u = common::make_unit(
+    let u = common::make_unit_with_tribes(
         id,
         card,
         CardKind::Follower,
@@ -520,6 +564,7 @@ pub(super) fn add_follower(game: &mut Game, seat: Seat, id: u32, card: u32, atk:
         life,
         Keywords::NONE,
         entered_turn,
+        tribes,
     );
     common::player_mut(game, seat).board.push(u);
 }
@@ -782,11 +827,14 @@ pub(super) fn legal_choices(g: &Game, db: &CardDb) -> Vec<Pick> {
         .collect()
 }
 
-/// 選択肢の前後で比べる値（リーダーのライフ・場の先頭の攻撃力・手札の先頭の `temp_cost_mod`）。
+/// 選択肢の前後で比べる値。先攻のリーダーのライフ、場の先頭の攻撃力、手札の先頭のコスト変更のうち先攻のターン終了時に切れる分。
 pub(super) fn slow_option_signature(g: &Game) -> (i32, i32, i32) {
     let p = g.player(Seat::First);
     let atk = p.board.first().map_or(0, |u| u.atk);
-    let temp = p.hand.first().map_or(0, |h| h.state.temp_cost_mod);
+    let temp = p
+        .hand
+        .first()
+        .map_or(0, |h| h.state.cost.until(Seat::First));
     (p.life, atk, temp)
 }
 

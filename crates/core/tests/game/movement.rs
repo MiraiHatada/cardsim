@@ -15,7 +15,7 @@ mod deck_changes {
         let mut target = make_hand_card(950, 2);
         target.state.atk_mod = 3;
         target.state.life_mod = 1;
-        target.state.cost_mod = -1;
+        target.state.cost = cardsim_core::Timed::settled(-1);
         player_mut(&mut g, Seat::First).hand.push(target);
 
         play(&mut g, &db, 0);
@@ -227,9 +227,11 @@ mod zone_moves {
         let db = mech_db();
         let mut g = setup(&db, &[BOUNCE_ENEMY]);
         let mut u = unit(500, 2, 1);
-        u.atk = 5;
+        u.atk_parts = cardsim_core::Timed::settled(5);
+        u.refresh_atk();
         u.evolution = Evolution::Evolved;
-        u.keywords = Keywords::WARD;
+        u.keyword_parts = cardsim_core::Timed::settled(Keywords::WARD);
+        u.refresh_keywords();
         player_mut(&mut g, Seat::Second).board = vec![u];
         let hand = g.player(Seat::Second).hand.len();
         play(&mut g, &db, 0);
@@ -240,7 +242,7 @@ mod zone_moves {
         let h = opp.hand.last().unwrap();
         assert_eq!(h.card, CardId::new(2));
         assert_eq!(
-            (h.state.atk_mod, h.state.life_mod, h.state.cost_mod),
+            (h.state.atk_mod, h.state.life_mod, h.state.cost.permanent()),
             (0, 0, 0)
         );
     }
@@ -288,7 +290,7 @@ mod zone_moves {
             "the drawn forest follower enters"
         );
         assert_eq!(g.player(Seat::Second).life, 20, "it was not played");
-        assert_eq!(me.followers_entered, 1, "it did enter the board");
+        assert_eq!(me.tally.followers_entered, 1, "it did enter the board");
         let hand: Vec<u32> = me.hand.iter().map(|h| h.card.raw()).collect();
         assert_eq!(
             hand,
@@ -339,7 +341,7 @@ mod zone_moves {
         assert_eq!(me.board[0].card, CardId::new(FANFARE_PING));
         assert_eq!(g.player(Seat::Second).life, 20, "no fanfare");
         assert_eq!(me.combo, 1, "only the spell was played");
-        assert_eq!(me.followers_entered, 1, "it did enter the board");
+        assert_eq!(me.tally.followers_entered, 1, "it did enter the board");
     }
 
     // 場が5枚で埋まっていれば、手札から出そうとしたカードは手札に残る [rule:zones.board-overflow-kept]。
@@ -436,7 +438,7 @@ mod deck_cards {
     // ----- デッキの重複を1枚ずつに -------------------------------------
 
     #[test]
-    fn the_slate_dedupes_the_deck_by_name_without_touching_the_cemetery() {
+    fn the_slate_dedupes_the_deck_by_card_id_without_touching_the_cemetery() {
         // (card:10303210): デッキで重複しているカードを1枚ずつ残して消滅させる。
         // 消滅なので墓場も増えず、ラストワードも働かない [rule:deck.dedupe]。
         let db = deck_cards_db();
@@ -455,12 +457,12 @@ mod deck_cards {
             4,
             "the opponent's (opening) hand is unchanged"
         );
-        let mut names: Vec<u32> = me.deck.iter().map(|h| h.card.raw()).collect();
-        names.sort_unstable();
+        let mut cards: Vec<u32> = me.deck.iter().map(|h| h.card.raw()).collect();
+        cards.sort_unstable();
         assert_eq!(
-            names,
+            cards,
             vec![FOLLOWER_1, FOLLOWER_2, FOLLOWER_3],
-            "one per name"
+            "one per card ID"
         );
         let mut gone: Vec<u32> = me.banished.iter().map(|c| c.raw()).collect();
         gone.sort_unstable();

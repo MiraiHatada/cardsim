@@ -68,13 +68,40 @@ fn thunder_rage_hits_all_tied_max_life_followers_across_both_boards() {
     p1.max_pp = 3;
     p1.hand = vec![common::make_hand_card(100, THUNDER_RAGE)];
     p1.board = vec![
-        common::make_unit(10, KNIGHT, CardKind::Follower, 2, 7, Keywords::NONE, 0),
-        common::make_unit(11, KNIGHT, CardKind::Follower, 3, 4, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            10,
+            KNIGHT,
+            CardKind::Follower,
+            2,
+            7,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
+        common::make_unit_with_tribes(
+            11,
+            KNIGHT,
+            CardKind::Follower,
+            3,
+            4,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
     ];
 
     // ユニット21は最大体力10だが現在の体力は6。場で体力が最も高いのは体力7のユニット10と20。
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 1, 7, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            1,
+            7,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
         damaged_unit(21, 5, 6, 10),
     ];
 
@@ -142,7 +169,16 @@ fn blizzard_dragonewt_destroys_only_damaged_enemies() {
     p1.board = vec![damaged_unit(10, 2, 1, 3)];
 
     common::player_mut(&mut game, Seat::Second).board = vec![
-        common::make_unit(20, KNIGHT, CardKind::Follower, 3, 3, Keywords::NONE, 0),
+        common::make_unit_with_tribes(
+            20,
+            KNIGHT,
+            CardKind::Follower,
+            3,
+            3,
+            Keywords::NONE,
+            0,
+            cardsim_core::Tribes::OFFICER,
+        ),
         damaged_unit(21, 4, 2, 5),
         damaged_unit(22, 2, 1, 2),
     ];

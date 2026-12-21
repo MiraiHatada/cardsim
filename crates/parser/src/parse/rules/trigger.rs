@@ -14,13 +14,12 @@ use crate::parse::parts::{
     HAS_FOLLOWER_ENTERS, IF, LEADER, NO, NOT_DESTROYED, ON_FIELD, OR, OTHER, OWN, PLAYS, SELF,
     TAKES_DAMAGE, THIS, THIS_OF, WHEN, WO, take_parts,
 };
-use crate::parse::{Cond, Ctx, Keywords, Tribes, Trigger, keyword_of};
+use crate::parse::{Ctx, Keywords, Tribes, Trigger, keyword_of};
 
 pub(in crate::parse) fn take_trigger_sentence(
     cur: &mut Cur<'_>,
     in_hand: bool,
     ctx: &Ctx,
-    conds: &mut Vec<Cond>,
 ) -> Option<Trigger> {
     let mut probe = *cur;
     // 「自分の『X』が場に出たとき、」：手札では名指しのカードを見張り、場では対象をXと名指ししたフォロワーの登場を見張る。
@@ -41,18 +40,17 @@ pub(in crate::parse) fn take_trigger_sentence(
                         .card(id),
                 ));
             }
-            conds.push(Cond::SubjectNamed(id));
             return Some(Trigger::On(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
                     .at(Zone::FIELD)
-                    .kind(CardKind::Follower),
+                    .kind(CardKind::Follower)
+                    .card(id),
             ));
         }
         // 「自分の『X』が攻撃するとき、」：攻撃したのが名指しのカード（(card:10634112)）。
         if !in_hand && after.eat(ATTACKS_WHEN) {
             *cur = after;
-            conds.push(Cond::SubjectNamed(id));
             return Some(Trigger::On(
                 Watch::on(Event::Attacked {
                     target: AttackTargetKind::Either,
@@ -60,7 +58,8 @@ pub(in crate::parse) fn take_trigger_sentence(
                 .by(Actor::Ally)
                 .at(Zone::FIELD)
                 .kind(CardKind::Follower)
-                .tribe(Tribes::NONE),
+                .tribe(Tribes::NONE)
+                .card(id),
             ));
         }
         return None;
@@ -143,14 +142,13 @@ pub(in crate::parse) fn take_trigger_sentence(
                 )
             });
         }
-        // 超進化後の自分のフォロワーがフォロワーを攻撃するとき：「超進化後」は状態で、出来事ではない（`Cond::SubjectSuperEvolved`）。
+        // 超進化後の自分のフォロワーがフォロワーを攻撃するとき：「超進化後」は出来事の時点の状態で照合する。
         let mut evolved = own;
         if take_parts(
             &mut evolved,
             &["超進化後の", FOLLOWER, GA, FOLLOWER, WO, ATTACKS, WHEN],
         ) {
             *cur = evolved;
-            conds.push(Cond::SubjectSuperEvolved);
             return Some(Trigger::On(
                 Watch::on(Event::Attacked {
                     target: AttackTargetKind::Follower,
@@ -158,7 +156,8 @@ pub(in crate::parse) fn take_trigger_sentence(
                 .by(Actor::Ally)
                 .at(Zone::FIELD)
                 .kind(CardKind::Follower)
-                .tribe(Tribes::NONE),
+                .tribe(Tribes::NONE)
+                .super_evolved(),
             ));
         }
         // 「自分の元のコストnのフォロワーが場に出たとき、」: exactly cost n.
@@ -167,16 +166,16 @@ pub(in crate::parse) fn take_trigger_sentence(
             && after.eat(FOLLOWER_ENTERS)
         {
             *cur = after;
-            conds.push(Cond::SubjectOriginalCostIs(n));
             return Some(Trigger::On(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
                     .at(Zone::FIELD)
-                    .kind(CardKind::Follower),
+                    .kind(CardKind::Follower)
+                    .original_cost(n),
             ));
         }
     }
-    // 自分が、並べたコストのどれかのカードを引いたとき：引いたカードのコストは主語の条件。
+    // 列挙されたコストに当てはまるカードを引いたとき。コストは引いた時点の値で照合する。
     let mut drew = probe;
     if !in_hand
         && drew.eat("自分がコスト")
@@ -184,9 +183,11 @@ pub(in crate::parse) fn take_trigger_sentence(
         && drew.eat("のカードを引いたとき、")
     {
         *cur = drew;
-        conds.push(Cond::SubjectCostIn(bits));
         return Some(Trigger::On(
-            Watch::on(Event::Drawn).by(Actor::Ally).at(Zone::FIELD),
+            Watch::on(Event::Drawn)
+                .by(Actor::Ally)
+                .at(Zone::FIELD)
+                .cost_in(bits),
         ));
     }
     // 「自分が（tribe）・スペルをプレイしたとき、」.
@@ -231,19 +232,19 @@ pub(in crate::parse) fn take_trigger_sentence(
                     .min_original_cost(n),
             ));
         }
-        // 「自分の他の（クラス）・フォロワーが場に出たとき、」：出たフォロワーのクラスはトリガーではなく主語の条件（`Cond::SubjectClass`）で読む（(card:10754110)）。
+        // 「自分の他の（クラス）・フォロワーが場に出たとき、」：出たフォロワーのクラスで照合する（(card:10754110)）。
         let mut class = other;
         if let Some(c) = ctx.names.take_class(&mut class)
             && class.eat("・")
             && class.eat(FOLLOWER_ENTERS)
         {
             *cur = class;
-            conds.push(Cond::SubjectClass(c));
             return Some(Trigger::On(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
                     .at(Zone::FIELD)
-                    .kind(CardKind::Follower),
+                    .kind(CardKind::Follower)
+                    .class(c),
             ));
         }
         // 「自分の他のフォロワーが超進化したとき、」：超進化したのは他のフォロワー（(card:10252110)）。
@@ -261,7 +262,7 @@ pub(in crate::parse) fn take_trigger_sentence(
         }
     }
     // 「自分の【…】を持つフォロワーが場に出たとき、」「自分の【…】を持つフォロワーが破壊されたとき、」。
-    // フォロワーのキーワードは主語の条件（`Cond::SubjectHasKeyword`）で読む（(card:10264122)）。
+    // フォロワーのキーワードは出来事の時点の値で照合する（(card:10264122)）。
     let mut keyword = probe;
     if keyword.eat("自分の")
         && keyword.peek("【")
@@ -271,12 +272,12 @@ pub(in crate::parse) fn take_trigger_sentence(
         let mut enters = keyword;
         if enters.eat(HAS_FOLLOWER_ENTERS) {
             *cur = enters;
-            conds.push(Cond::SubjectHasKeyword(kw));
             return Some(Trigger::On(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
                     .at(Zone::FIELD)
-                    .kind(CardKind::Follower),
+                    .kind(CardKind::Follower)
+                    .keyword(kw),
             ));
         }
         if keyword.eat(HAS_FOLLOWER_DESTROYED) {
@@ -743,7 +744,6 @@ pub(in crate::parse) fn take_trigger_sentence(
         ));
     }
     // 手札で働くトリガーのうち、相手のフォロワーが超進化したときと、自分の元のコストnのフォロワーが超進化したとき。
-    // 2つ目の条件は進化したフォロワーの元のコストで判定する（`Cond::SubjectOriginalCostIs`）。「場に出たとき」の形と同じ。
     if in_hand {
         if probe.eat("相手のフォロワーが超進化したとき、") {
             *cur = probe;
@@ -762,7 +762,6 @@ pub(in crate::parse) fn take_trigger_sentence(
             && after.eat("フォロワーが超進化したとき、")
         {
             *cur = after;
-            conds.push(Cond::SubjectOriginalCostIs(n));
             return Some(Trigger::On(
                 Watch::on(Event::Evolved {
                     kind: EvolutionKind::SuperEvolved,
@@ -770,7 +769,8 @@ pub(in crate::parse) fn take_trigger_sentence(
                 })
                 .by(Actor::Ally)
                 .at(Zone::HAND)
-                .kind(CardKind::Follower),
+                .kind(CardKind::Follower)
+                .original_cost(n),
             ));
         }
     }
@@ -885,13 +885,66 @@ mod tests {
     }
 
     #[test]
+    fn the_event_cards_original_cost_is_a_watch_filter() {
+        // 場に出たカードの元のコストがnに等しいかを照合する。
+        let text = [
+            OWN,
+            "元のコスト",
+            "2",
+            "の",
+            FOLLOWER_ENTERS,
+            "それは【守護】を持つ。",
+        ]
+        .concat();
+        let card = abilities(&text, &Names::default(), CardKind::Follower);
+        assert_eq!(card.len(), 1, "{card:?}");
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .original_cost(2)
+            )
+        );
+        // 手札で働く能力でも、超進化したカードの元のコストがnに等しいかを照合する。
+        let text = format!(
+            "{IN_HAND}{}",
+            [
+                "自分の元のコスト",
+                "3",
+                "のフォロワーが",
+                "超進化したとき、",
+                "これのコストを0にする。"
+            ]
+            .concat()
+        );
+        let card = abilities(&text, &Names::default(), CardKind::Follower);
+        assert_eq!(card.len(), 1, "{card:?}");
+        assert_eq!(
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Evolved {
+                    kind: EvolutionKind::SuperEvolved,
+                    method: EvolutionMethod::Either,
+                })
+                .by(Actor::Ally)
+                .at(Zone::HAND)
+                .kind(CardKind::Follower)
+                .original_cost(3)
+            )
+        );
+    }
+
+    #[test]
     fn the_class_keyword_and_named_card_triggers_are_read() {
         let names = Names {
             cards: HashMap::from([("試験用の指輪".to_string(), CardId::new(5550001))]),
             classes: vec![("ビショップ".to_string(), Class::Haven)],
             ..Default::default()
         };
-        // クラスの付いたフォロワーが場に出たときのトリガーは、クラスを主語の条件にする。
+        // 場に出たフォロワーのクラスで照合する。
         let text = [
             OWN,
             OTHER,
@@ -910,25 +963,27 @@ mod tests {
                     .by(Actor::OtherAlly)
                     .at(Zone::FIELD)
                     .kind(CardKind::Follower)
+                    .class(Class::Haven)
             )
         );
         assert_eq!(
             card[0].effect,
-            Effect::If(
-                Cond::SubjectClass(Class::Haven),
-                Box::new(Effect::Grant(Target::Entering, Keywords::RUSH.into())),
-            )
+            Effect::Grant(Target::Entering, Keywords::RUSH.into())
         );
-        // キーワードはトリガーで絞らず、出たカードを判定する条件にする。
+        // 場に出た時点のキーワードで照合する。
         let text = [OWN, "【守護】", HAS_FOLLOWER_ENTERS, "それは+3/+2する。"].concat();
         let card = abilities(&text, &names, CardKind::Follower);
         assert_eq!(
-            card[0].effect,
-            Effect::If(
-                Cond::SubjectHasKeyword(Keywords::WARD),
-                Box::new(Effect::Buff(Target::Entering, 3, 2)),
+            card[0].trigger,
+            Trigger::On(
+                Watch::on(Event::Entered)
+                    .by(Actor::OtherAlly)
+                    .at(Zone::FIELD)
+                    .kind(CardKind::Follower)
+                    .keyword(Keywords::WARD)
             )
         );
+        assert_eq!(card[0].effect, Effect::Buff(Target::Entering, 3, 2));
         // 「自分の他のフォロワーが超進化したとき」：超進化したのは他のフォロワー。
         // 「それとこれは」は文面の順に2段（`BuffX` ではない）。
         let text = [
@@ -971,15 +1026,10 @@ mod tests {
                 .at(Zone::FIELD)
                 .kind(CardKind::Follower)
                 .tribe(Tribes::NONE)
+                .card(CardId::new(5550001))
             )
         );
-        assert_eq!(
-            card[0].effect,
-            Effect::If(
-                Cond::SubjectNamed(CardId::new(5550001)),
-                Box::new(Effect::Buff(Target::Entering, 2, 1)),
-            )
-        );
+        assert_eq!(card[0].effect, Effect::Buff(Target::Entering, 2, 1));
         // 似ているがクラスの指定が無い形にはクラス条件を足さない。
         let text = [OWN, OTHER, FOLLOWER_ENTERS, "それは【突進】を持つ。"].concat();
         let card = abilities(&text, &names, CardKind::Follower);
@@ -1258,7 +1308,7 @@ mod tests {
             cards: HashMap::from([("試験用のα".to_string(), CardId::new(5550021))]),
             ..Default::default()
         };
-        // 引いたカードのコストは主語の条件。
+        // 引いた時点のコストで照合する。
         let text = format!(
             "{}{}",
             [
@@ -1275,11 +1325,15 @@ mod tests {
         let card = abilities(&text, &names, CardKind::Crest);
         assert_eq!(
             card[0].trigger,
-            Trigger::On(Watch::on(Event::Drawn).by(Actor::Ally).at(Zone::FIELD))
+            Trigger::On(
+                Watch::on(Event::Drawn)
+                    .by(Actor::Ally)
+                    .at(Zone::FIELD)
+                    .cost_in(0b10_1010)
+            )
         );
         assert!(
-            format!("{:?}", card[0].effect)
-                .contains(&format!("{:?}", Cond::SubjectCostIn(0b10_1010))),
+            format!("{:?}", card[0].effect).contains("OwnTurn"),
             "{card:?}"
         );
         // プレイしたカードと同じ元のコストのカードの有無は、トリガーが表す。

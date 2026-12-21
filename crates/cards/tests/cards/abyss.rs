@@ -91,13 +91,41 @@ pub(super) fn setup(db: &CardDb, hand: &[u32], pp: u8) -> Game {
 
 /// 指定した攻撃力と体力のフォロワーを場に置くための `Unit`。
 pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32) -> Unit {
-    common::make_unit(id, card, CardKind::Follower, atk, life, Keywords::NONE, 0)
+    unit_with_tribes(id, card, atk, life, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn unit_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Follower,
+        atk,
+        life,
+        Keywords::NONE,
+        0,
+        tribes,
+    )
 }
 
 /// データの数値とキーワードを持つ場のフォロワー。
 pub(super) fn board_card(db: &CardDb, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(600, card, def.kind, def.atk, def.life, def.marks(), 0)
+    common::make_unit_with_tribes(
+        600,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    )
 }
 
 /// 自分の場の `i` 番が【バリア】を持つか。
@@ -109,7 +137,16 @@ pub(super) fn has_barrier(g: &Game, i: usize) -> bool {
 
 /// 証拠1の(card:90001210)。
 pub(super) fn evidence(id: u32) -> Unit {
-    let mut u = common::make_unit(id, CLUE, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let mut u = common::make_unit_with_tribes(
+        id,
+        CLUE,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::CLUE,
+    );
     u.sigils = 1;
     u
 }
@@ -117,7 +154,16 @@ pub(super) fn evidence(id: u32) -> Unit {
 /// データの数値とキーワードを持つ場のカード。IDは呼び出し側が決める。
 pub(super) fn card_on_board(db: &CardDb, id: u32, card: u32) -> Unit {
     let def = db.get(CardId::new(card));
-    common::make_unit(id, card, def.kind, def.atk, def.life, def.marks(), 0)
+    common::make_unit_with_tribes(
+        id,
+        card,
+        def.kind,
+        def.atk,
+        def.life,
+        def.marks(),
+        0,
+        def.tribes,
+    )
 }
 
 /// 手札のカードのIDの並び。

@@ -5,15 +5,19 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::action::{Action, ActionError, Target};
-use crate::card::{CardDb, CardId, CardKind, Keywords, Tribes};
-use crate::effect::{CardFilter, ChoiceFilter, Event, Rewrite, Trigger, TurnSide, WatchEvent};
-use crate::moments::{AttackTarget, ViewEvent};
+use crate::card::{CardDb, CardId, CardKind, Keywords};
+use crate::effect::{
+    CardFilter, ChoiceFilter, Event, Rewrite, Trigger, TurnSide, WatchCommon, WatchEvent,
+};
+use crate::enact::{Enactment, Ledger};
+use crate::moments::AttackTarget;
+use crate::occurrence::{EnterSpec, Occurrence};
 use crate::state::{
     Activation, DirectSummonKind, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP,
     OPENING_HAND, Outcome, Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat,
     Unit,
 };
-use crate::trace::{EnterSource, EntryView, Latent, LeaveTo, PublicPlay, SeatSet};
+use crate::trace::{EntryView, PublicPlay, SeatSet};
 
 /// 進化が解禁される席ごとの自分のターン数 [rule:evolve.unlock]。
 pub const EVOLVE_TURN: [u32; 2] = [5, 4];
@@ -308,9 +312,18 @@ impl Game {
             (Phase::Main(seat), Action::Engage { unit }) => self.engage(db, seat, unit),
             (Phase::Main(seat), Action::Fuse { hand }) => {
                 let card = self.player(seat).hand[hand].id;
-                self.begin_activation(db, seat, Activation::Fuse { card }, Trigger::Fused);
+                let enactment = self.enact_fuse(seat, card);
+                self.begin_activation(
+                    db,
+                    seat,
+                    Activation::Fuse { card },
+                    Trigger::Fused,
+                    enactment,
+                );
             }
-            (Phase::Main(seat), Action::ArmExtraPp) => self.player_mut(seat).extra_pp_armed = true,
+            (Phase::Main(seat), Action::ArmExtraPp) => {
+                let _ = self.enact_arm_extra_pp(seat);
+            }
             (Phase::Choosing(seat), Action::Choose(pick)) => self.choose(db, seat, pick),
             (Phase::Main(seat), Action::EndTurn) => self.end_turn(db, seat),
             _ => unreachable!("legal_actions only yields actions matching the phase"),
@@ -318,6 +331,8 @@ impl Game {
         self.check_leaders();
         // 個体のIDの一意性。テストが手で作った盤面も毎手確かめる。
         debug_assert_eq!(self.check_instance_ids(), Ok(()));
+        // 手で組み立てた盤面も含め、攻撃力とキーワードの写しが正と一致することを確かめる。
+        debug_assert_eq!(self.check_timed_parts(), None);
         Ok(())
     }
 
@@ -343,14 +358,14 @@ impl Game {
             .map(|i| (i, self.player(seat).hand[i].id))
             .collect();
         for (i, id) in swaps {
-            self.trace_enter(
+            self.commit(Occurrence::EnterReserve {
                 seat,
-                ReserveZone::Hand,
-                i,
-                EnterSource::Drawn { filter: None },
-                &[id],
-                SeatSet::of(seat),
-            );
+                zone: ReserveZone::Hand,
+                at: i,
+                source: EnterSpec::Drawn { filter: None },
+                ids: &[id],
+                known_to: SeatSet::of(seat),
+            });
         }
         // 戻したカードは山札の集まりに加えるだけ。山札は順の無い集まりなので、混ぜる操作は無い。
         self.player_mut(seat).deck.extend(returned);
@@ -364,25 +379,14 @@ impl Game {
     fn start_turn(&mut self, db: &CardDb, seat: Seat) {
         self.turn += 1;
         self.phase = Phase::Main(seat);
-        // 値の行をどのターンの下に置くかを記録で分けられるようにする。
-        self.trace_turn_start(seat);
         // 【コンボ】はこのターンの間のプレイだけを数える [rule:combo.count]。
         for p in &mut self.players {
             p.combo = 0;
-            // このターンに破壊された自分のフォロワーの記録も、ターンの切り替わりで消す（(card:90034120) の元の攻撃力と体力の合計）。
-            p.destroyed_followers_this_turn.clear();
-            // そのターンにアクトしたアミュレットだけを数える [rule:amulet.act-this-turn]。
-            p.engaged_amulets_this_turn = Tribes::NONE;
-            p.engaged_amulet_this_turn = false;
         }
         let p = self.player_mut(seat);
         p.turns_taken += 1;
         p.max_pp = (p.max_pp + 1).min(MAX_PP);
         p.pp = p.max_pp;
-        p.evolved_this_turn = false;
-        // 自分のフォロワーがこのターンにまだ攻撃していないという条件：そのプレイヤーのターンが来たら数え直す。
-        p.follower_attacked_this_turn = false;
-        p.attacked_leader_last_turn = core::mem::take(&mut p.attacked_leader_this_turn);
         if seat == Seat::Second && p.turns_taken == EXTRA_PP_REFRESH_TURN {
             p.extra_pp = true;
         }
@@ -391,9 +395,13 @@ impl Game {
             unit.engage_used = false;
             unit.once_used = false;
         }
+        // 値の行をどのターンの下に置くかを記録で分けられるようにする。
+        // このターンに破壊された自分のフォロワーの記録も、ターンの切り替わりで消す（(card:90034120) の元の攻撃力と体力の合計）。
+        // そのターンにアクトしたアミュレットだけを数える [rule:amulet.act-this-turn]。
+        // 自分のフォロワーがこのターンにまだ攻撃していないという条件：そのプレイヤーのターンが来たら数え直す。
         // 資源と攻撃の回数を作り直したところで「ターンが始まった」を写す。
         // カウントダウン・ターン開始時の能力・ドローは、それぞれの出来事としてこの後に続く。
-        self.record(|| ViewEvent::TurnStarted { seat });
+        self.commit(Occurrence::TurnStarted { seat });
         // ターン開始時点の場とリーダーエリアを参照し、能力とカウントダウンをまとめて積む [rule:turn-start.order]。
         // クレストの能力で場に出たカードは、このターン開始時の能力の誘発やカウントダウンの対象にならない。
         let board: Vec<(InstanceId, CardId)> = self
@@ -419,9 +427,7 @@ impl Game {
         for &(id, card) in &crests {
             let mut event = WatchEvent::without_actor(Event::TurnStart(TurnSide::Own), seat);
             event.turn = Some(seat);
-            event.card = Some(card);
-            event.kind = Some(db.get(card).kind);
-            event.tribes = db.get(card).tribes;
+            event.set_card(db, card);
             self.queue_triggers(db, seat, id, card, &event, false);
         }
         // 2：クレストのカウントダウン。能力の後に進み、0になったクレストは失われる [rule:crest.countdown]。
@@ -437,9 +443,15 @@ impl Game {
         for (id, card) in board {
             let mut event = WatchEvent::without_actor(Event::TurnStart(TurnSide::Own), seat);
             event.turn = Some(seat);
-            event.card = Some(card);
-            event.kind = Some(db.get(card).kind);
-            event.tribes = db.get(card).tribes;
+            event.set_card(db, card);
+            if let Some((s, i)) = self.find_unit(id) {
+                let u = &self.player(s).board[i];
+                event.set_unit_state(
+                    u.tribes,
+                    u.keywords,
+                    u.evolution == crate::state::Evolution::SuperEvolved,
+                );
+            }
             self.queue_triggers(db, seat, id, card, &event, false);
         }
         // 5：【直接召喚】。場のカードの能力の後、割れたアミュレットの【ラストワード】より前 [rule:turn-start.direct-summon]。
@@ -451,46 +463,47 @@ impl Game {
             return;
         }
         // 両方のプレイヤーが毎ターン引く。先攻の1ターン目も [rule:turn.first-draw]。
-        if let Some(id) = self.draw(db, seat) {
-            self.queue_drawn_triggers(db, seat, id);
+        if let Some((_, drawn)) = self.draw(db, seat) {
+            self.queue_drawn_triggers(db, drawn);
             self.drain_queue(db);
         }
     }
 
     fn end_turn(&mut self, db: &CardDb, seat: Seat) {
-        self.record(|| ViewEvent::TurnEnded { seat });
+        let enactment = self.enact_end_turn(seat);
+        let turn_common = self
+            .commit_enactment(db, &enactment)
+            .expect("ending the turn commits an occurrence");
         // [rule:turn-end.order]：クレストを付与された順に、次に場のカードを古い順に処理する。
         // どれが働くかは両方のプレイヤーについて、ターン終了を押したこの瞬間に決める [rule:turn-end.settled]。
         // 自分の段 → デッキの【直接召喚】→ 相手の段（クレスト → 場）を続けて積み、一度に処理する。
         // 同じ契機の段：手札の「自分のターン終了時」を、自分のクレストと場のカードより先に積む [rule:in-hand.turn-end] [rule:resolve.same-trigger-order]。
-        self.queue_own_turn_end_stage(db, seat);
+        self.queue_own_turn_end_stage(db, seat, turn_common);
         // デッキで働く自分のターン終了時：場のカードの能力の後、それが破壊したカードのラストワードの前（《カードQ&A:10903210》）。
         // ターン終了ボタンを押した時点で条件を判定し、解決時には判定し直さない [rule:turn-end.settled]。
         let candidates = self.turn_end_direct_summon_candidates(db, seat);
         self.queue
             .push_back(QueueItem::TurnEndDirectSummon(seat, candidates));
         // 「相手のターン終了時」の能力は、相手のクレストを付与された順に積み、次に相手の場のカードを古い順に積む [rule:turn-end.enemy-crests]。
-        self.queue_opponent_turn_end_stage(db, seat.other());
+        self.queue_opponent_turn_end_stage(db, seat.other(), turn_common);
         self.drain_queue(db);
         if self.is_over() {
             return;
         }
         // 「ターン終了まで」はターン終了時の処理がすべて終わった後に切れる [rule:stats.until-turn-end]。
-        self.expire_until_end_of_turn(db);
+        self.expire_until_end_of_turn(db, seat);
         // 使わなかった有効化はここで解除する。権利は残る [rule:extra-pp.commit]。
         self.player_mut(seat).extra_pp_armed = false;
         self.start_turn(db, seat.other());
     }
 
-    /// デッキが0枚でカードを引いた。ふつうは負けで、勝利のカードを持つなら勝ち [rule:zones.deck-out]。
+    /// デッキが0枚のときのドローを処理する。死神のカードを引けば負け、勝利のカードを引けば勝ち [rule:zones.deck-out]。
     /// 引く値（死神のカードか勝利のカードか）を1つ出してから決着する。
     pub(crate) fn deck_out(&mut self, seat: Seat) {
-        let value = crate::random::RandomValue::DeckOut {
-            seat,
-            win: self.player(seat).deck_out_wins,
-        };
+        let bottom = self.player(seat).deck_bottom;
+        let value = crate::random::RandomValue::DeckOut { seat, bottom };
         let _ = self.random_constrained(seat, &[value]);
-        let winner = if self.player(seat).deck_out_wins {
+        let winner = if bottom == crate::state::DeckBottom::Victory {
             seat
         } else {
             seat.other()
@@ -500,7 +513,7 @@ impl Game {
 
     /// 1枚引く。手札に入ればそのカードの同一性IDを返す。
     /// 山札は順の無い集まりなので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
-    pub(crate) fn draw(&mut self, db: &CardDb, seat: Seat) -> Option<InstanceId> {
+    pub(crate) fn draw(&mut self, db: &CardDb, seat: Seat) -> Option<(InstanceId, WatchCommon)> {
         let Some(card) = self.take_deck_card_any(seat) else {
             self.deck_out(seat);
             return None;
@@ -508,7 +521,7 @@ impl Game {
         self.deck_to_hand(db, seat, card, None)
     }
 
-    /// デッキから取ったばかりのカードを手札に入れる：デッキでのコストの変化を `cost_mod` に移し、ほかはそのまま。
+    /// デッキから取ったカードを手札に加える。デッキでの半減と補正によるコスト差を永続の分に移し、期限つきの分は保つ。
     /// 手札とデッキの間を移る個体は同一性を保つ [rule:hand-to-deck.keeps]。
     ///
     /// 手札が上限なら燃える。燃えたカードはデッキから墓場へ行くので、`Leave` として積む。
@@ -519,46 +532,43 @@ impl Game {
         seat: Seat,
         mut card: ReserveCard,
         filter: Option<&CardFilter>,
-    ) -> Option<InstanceId> {
+    ) -> Option<(InstanceId, WatchCommon)> {
         if self.player(seat).hand.len() >= MAX_HAND {
             // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             let card_id = card.card;
             let id = card.id;
             self.player_mut(seat).send_to_cemetery();
-            self.trace_leave(
+            self.commit(Occurrence::Burned {
                 seat,
-                LeaveTo::Cemetery,
-                ReserveZone::Deck,
-                &[(id, card_id)],
-                SeatSet::NONE,
-                SeatSet::of(seat),
-            );
-            self.record(|| ViewEvent::Burned {
-                seat,
-                card: Latent::new(card_id, SeatSet::of(seat)),
+                card: card_id,
+                known_to: SeatSet::of(seat),
+                from_deck: Some(id),
             });
             return None;
         }
         let id = card.id;
         let card_id = card.card;
         card.apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck);
+        let cost = card.cost(db.get(card_id));
+        let keywords = db.get(card_id).marks() | card.state.keywords;
         self.player_mut(seat).hand.push(card);
         let at = self.player(seat).hand.len() - 1;
-        self.trace_enter(
+        let def = db.get(card_id);
+        let occurrence = Occurrence::Drawn {
             seat,
-            ReserveZone::Hand,
+            id,
             at,
-            EnterSource::Drawn {
-                filter: filter.cloned(),
-            },
-            &[id],
-            SeatSet::of(seat),
-        );
-        self.record(|| ViewEvent::Drawn {
-            seat,
-            card: Latent::new(card_id, SeatSet::of(seat)),
-        });
-        Some(id)
+            card: card_id,
+            kind: def.kind,
+            class: def.class,
+            tribes: def.tribes,
+            cost,
+            keywords,
+            filter,
+        };
+        let common = WatchCommon::from_occurrence(&occurrence);
+        self.commit(occurrence);
+        Some((id, common))
     }
 
     /// 使えるPPで届く最大の【エンハンス】のしきい値（0 = 無し）。
@@ -590,7 +600,9 @@ impl Game {
         }
     }
 
-    fn play(&mut self, db: &CardDb, seat: Seat, hand: usize) {
+    /// プレイの成立を仮の盤面に当てる。手札を離れ、PPを払い、【コンボ】を1増やす。
+    fn enact_play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Enactment {
+        let before = Ledger::capture(self, seat, None);
         let played_as = self.played_form(db, seat, &self.player(seat).hand[hand]);
         let p = self.player_mut(seat);
         let hand_card = p.hand.remove(hand);
@@ -598,8 +610,7 @@ impl Game {
         p.combo = p.combo.saturating_add(1);
         let def = db.get(hand_card.card);
         // プレイした形の元のコストで数える（《カードQ&A:10904110》）。
-        let original = played_as.map_or(def.cost, |form| db.get(form).cost);
-        p.played_original_costs |= 1 << original.min(15);
+        let original_cost = played_as.map_or(def.cost, |form| db.get(form).cost);
         let (enhance, kind, paid) = match played_as {
             Some(form) => {
                 let form = db.get(form);
@@ -617,28 +628,32 @@ impl Game {
                 (enhance, def.kind, paid)
             }
         };
-        // 手札を離れることをここで積む（選ぶ段階の間も、手札にもう無い）。
-        // 場に出るカードの新しいIDは、場に出る時点で振る（Game::enter_board_played）。
-        let old = hand_card.id;
         // 払ったPPと、場に出るユニットの画面に出る値は観測者に見える。
         let entry = matches!(kind, CardKind::Follower | CardKind::Amulet)
-            .then(|| EntryView::of(db, &hand_card));
-        self.trace_played(
+            .then(|| EntryView::of_play(db, &hand_card, played_as));
+        Enactment::Play {
+            before,
             seat,
-            old,
-            hand_card.card,
-            PublicPlay {
+            id: hand_card.id,
+            card: hand_card.card,
+            played: PublicPlay {
                 paid,
                 enhance,
                 played_as,
                 entry,
             },
-        );
-        self.record(|| ViewEvent::Played {
-            seat,
-            card: hand_card.card,
-        });
-        let trigger = match kind {
+            original_cost,
+        }
+    }
+
+    fn play(&mut self, db: &CardDb, seat: Seat, hand: usize) {
+        let hand_card = self.player(seat).hand[hand].clone();
+        let enactment = self.enact_play(db, seat, hand);
+        let Enactment::Play { played, .. } = &enactment else {
+            unreachable!("play returns a play enactment");
+        };
+        let (enhance, played_as) = (played.enhance, played.played_as);
+        let trigger = match db.get(played_as.unwrap_or(hand_card.card)).kind {
             CardKind::Spell => Trigger::Spell,
             CardKind::Follower | CardKind::Amulet => Trigger::Fanfare,
             CardKind::Crest => unreachable!("crests are never in a hand"),
@@ -648,32 +663,72 @@ impl Game {
             enhance,
             played_as,
         };
-        self.begin_activation(db, seat, activation, trigger);
+        self.begin_activation(db, seat, activation, trigger, enactment);
+    }
+
+    /// 仮の盤面でPPを払い、アクト済みにする。成立の記録には宣言時点のタイプを残す。
+    fn enact_engage(&mut self, seat: Seat, unit: usize, id: InstanceId, cost: u8) -> Enactment {
+        let before = Ledger::capture(self, seat, Some(id));
+        let (card, tribes) = {
+            let u = &self.player(seat).board[unit];
+            (u.card, u.tribes)
+        };
+        self.player_mut(seat).board[unit].engage_used = true;
+        self.pay(seat, cost);
+        Enactment::Engage {
+            before,
+            seat,
+            unit: id,
+            card,
+            tribes,
+        }
     }
 
     fn engage(&mut self, db: &CardDb, seat: Seat, unit: usize) {
         let u = &self.player(seat).board[unit];
         let (id, cost) = (u.id, db.get(u.card).engage_cost().expect("legal engage"));
-        self.player_mut(seat).board[unit].engage_used = true;
-        self.pay(seat, cost);
+        let enactment = self.enact_engage(seat, unit, id, cost);
         self.begin_activation(
             db,
             seat,
             Activation::Engage { unit: id },
             Trigger::Engage(cost),
+            enactment,
         );
     }
 
-    fn begin_evolve(&mut self, db: &CardDb, seat: Seat, unit: usize, super_evolve: bool) {
-        let id = self.player(seat).board[unit].id;
+    /// 融合の成立を始める。素材は最後の選択で決まるので、確定の時に完成する。
+    fn enact_fuse(&self, seat: Seat, target: InstanceId) -> Enactment {
+        Enactment::Fuse {
+            before: Ledger::capture(self, seat, None),
+            seat,
+            target,
+            materials: Vec::new(),
+        }
+    }
+
+    /// 進化の成立を仮の盤面に当てる。EP・SEPを払い、このターンに進化したことを立てる。
+    fn enact_evolve(&mut self, seat: Seat, unit: InstanceId, super_evolve: bool) -> Enactment {
+        let before = Ledger::capture(self, seat, Some(unit));
         let p = self.player_mut(seat);
-        p.evolved_this_turn = true;
         if super_evolve {
             p.sep -= 1;
         } else {
             p.ep -= 1;
         }
-        self.apply_evolution(db, id, super_evolve);
+        self.evolve_unit(unit, super_evolve, true);
+        Enactment::Evolve {
+            before,
+            seat,
+            unit,
+            super_evolve,
+            manual: true,
+        }
+    }
+
+    fn begin_evolve(&mut self, db: &CardDb, seat: Seat, unit: usize, super_evolve: bool) {
+        let id = self.player(seat).board[unit].id;
+        let enactment = self.enact_evolve(seat, id, super_evolve);
         self.begin_activation(
             db,
             seat,
@@ -682,19 +737,17 @@ impl Game {
                 super_evolve,
             },
             Trigger::Evolve,
+            enactment,
         );
     }
 
     /// 進化によるステータスと状態の変化。能力は働かせない。攻撃権は `unit.evolution` から決まるので、キーワードは足さない [rule:evolve.attack-kept]。
-    pub(crate) fn apply_evolution(&mut self, db: &CardDb, id: InstanceId, super_evolve: bool) {
-        let Some((seat, i)) = self.find_unit(id) else {
-            return;
-        };
+    fn evolve_unit(&mut self, id: InstanceId, super_evolve: bool, manual: bool) -> Option<Seat> {
+        let (seat, i) = self.find_unit(id)?;
         let p = self.player_mut(seat);
-        p.battle_evolves = p.battle_evolves.saturating_add(1);
         let u = &mut p.board[i];
         let bonus = if super_evolve { 3 } else { 2 };
-        u.atk += bonus;
+        u.add_atk(bonus);
         u.life += bonus;
         u.max_life += bonus;
         u.evolution = if super_evolve {
@@ -702,17 +755,43 @@ impl Game {
         } else {
             Evolution::Evolved
         };
-        self.mutate_reserve_zone(
+        if manual {
+            p.evolved_this_turn = true;
+        }
+        Some(seat)
+    }
+
+    /// 効果による進化。手札の進化回数もこの場で変え、記録を積む。
+    pub(crate) fn apply_evolution(
+        &mut self,
+        db: &CardDb,
+        id: InstanceId,
+        super_evolve: bool,
+        manual: bool,
+    ) -> Option<WatchCommon> {
+        let seat = self.evolve_unit(id, super_evolve, manual)?;
+        let hand_mutated = self.apply_reserve_mutation_zone(
             db,
             seat,
             ReserveZone::Hand,
-            CardFilter::ANY,
-            ReserveMutation::AddEvolutions(1),
+            &CardFilter::ANY,
+            &ReserveMutation::AddEvolutions(1),
         );
-        self.record(|| ViewEvent::Evolved {
+        let (card, kind, class, tribes, keywords, _) = self.unit_watch_facts(db, id);
+        let occurrence = Occurrence::Evolved {
+            seat,
             unit: id,
             super_evolve,
-        });
+            card,
+            kind,
+            class,
+            tribes,
+            keywords,
+            hand_mutated: &hand_mutated,
+        };
+        let common = WatchCommon::from_occurrence(&occurrence);
+        self.commit(occurrence);
+        Some(common)
     }
 
     /// 場のユニットのカウントダウンを `delta` だけ変え、0なら破壊の印を付ける。死亡を集めるのは呼び出し側。
@@ -728,7 +807,7 @@ impl Game {
         if c == 0 {
             u.destroyed = true;
         }
-        self.record(|| ViewEvent::CountdownChanged { unit: id });
+        self.commit(Occurrence::CountdownChanged { unit: id });
     }
 
     fn attack(&mut self, db: &CardDb, seat: Seat, attacker: usize, target: Target) {
@@ -738,32 +817,15 @@ impl Game {
             Target::Leader => None,
             Target::Follower(d) => Some(self.player(opp).board[d].id),
         };
-        let ambush = {
-            let a = &mut self.player_mut(seat).board[attacker];
-            a.attacks += 1;
-            let had = a.keywords.contains(Keywords::AMBUSH);
-            a.keywords = a.keywords.without(Keywords::AMBUSH);
-            had
-        };
-        if ambush {
-            self.record(|| ViewEvent::KeywordsChanged { unit: att_id });
-        }
+        let enactment = self.enact_attack(seat, attacker, att_id, def_id);
         // 自分のフォロワーがこのターンにまだ攻撃していないという条件は、攻撃宣言で満たされなくなる（破壊されても戻らない） [rule:combat.rest]。
-        self.player_mut(seat).follower_attacked_this_turn = true;
-        if def_id.is_none() {
-            self.player_mut(seat).attacked_leader_this_turn = true;
-        }
-        self.record(|| ViewEvent::Attacked {
-            attacker: att_id,
-            target: match def_id {
-                None => AttackTarget::Leader,
-                Some(id) => AttackTarget::Unit(id),
-            },
-        });
+        let attack_common = self
+            .commit_enactment(db, &enactment)
+            .expect("an attack commits an occurrence");
 
         // 【攻撃時】は戦闘の前に解決する。攻撃した側か対象が死んでいれば戦闘は無い [rule:combat.triggers-first]。
         // 能力の解決で攻撃対象が死んだら、次の項目を解決する前にぶっとびが働く [rule:evolve.knockout-on-attack] [rule:evolve.knockout-timing]。
-        self.queue_attack_triggers(db, seat, att_id, def_id);
+        self.queue_attack_triggers(db, attack_common, def_id);
         self.drain_attack_queue(db, att_id, def_id, opp);
         let living = |g: &Game, id: InstanceId| {
             g.find_unit(id)
@@ -815,6 +877,46 @@ impl Game {
         // 交戦でダメージを受けたうえで破壊されなかった場合も数える [rule:damage.survived]。
         self.queue_survived_damage(db, &damaged);
         self.drain_queue(db);
+    }
+
+    /// 攻撃の成立を仮の盤面に当てる。攻撃の回数を増やし、【潜伏】を解く。
+    fn enact_attack(
+        &mut self,
+        seat: Seat,
+        attacker: usize,
+        att_id: InstanceId,
+        def_id: Option<InstanceId>,
+    ) -> Enactment {
+        let before = Ledger::capture(self, seat, None);
+        let a = &mut self.player_mut(seat).board[attacker];
+        a.attacks += 1;
+        let ambushed = a.keywords.contains(Keywords::AMBUSH);
+        a.strip_keywords(Keywords::AMBUSH);
+        Enactment::Attack {
+            before,
+            seat,
+            attacker: att_id,
+            target: match def_id {
+                None => AttackTarget::Leader,
+                Some(id) => AttackTarget::Unit(id),
+            },
+            ambushed,
+        }
+    }
+
+    /// エクストラPPを有効にする成立。
+    fn enact_arm_extra_pp(&mut self, seat: Seat) -> Enactment {
+        let before = Ledger::capture(self, seat, None);
+        self.player_mut(seat).extra_pp_armed = true;
+        Enactment::ArmExtraPp { before, seat }
+    }
+
+    /// ターンを終える成立。
+    fn enact_end_turn(&mut self, seat: Seat) -> Enactment {
+        Enactment::EndTurn {
+            before: Ledger::capture(self, seat, None),
+            seat,
+        }
     }
 
     /// 超進化した攻撃側が生き残り、攻撃対象が倒れたときにぶっとびが働く [rule:evolve.super-knockout] [rule:evolve.knockout-timing]。

@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use cardsim_core::Evolution;
+use cardsim_core::effect::{Effect, Target as EffectTarget};
 use cardsim_core::state::Faith;
 
 /// 《文面:10163130》
@@ -131,6 +132,43 @@ fn wilbert_crest_buffs_an_entering_ward_follower() {
         (shielder.atk, shielder.life),
         (3, 3),
         "saint shielder 2/1 gains +1/+2"
+    );
+}
+
+/// (card:10264122) は出来事の時点のキーワードで照合する [rule:resolve.subject-filter-at-event]。
+/// フォロワーが場に出た時点で【守護】を持っていれば、解決前に失っても+1/+2する。
+#[test]
+fn wilbert_crest_checks_the_ward_at_the_enter_event() {
+    const SAINT_SHIELDER: u32 = 10161120;
+    let db = common::db_with_spell(Effect::Seq(vec![
+        Effect::Summon(CardId::new(SAINT_SHIELDER), 1.into()),
+        Effect::Lose(EffectTarget::Summoned, Keywords::WARD),
+    ]));
+    let mut g = setup(&db, &[common::TEST_SPELL], 0);
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(WILBERT_CREST, None)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let shielder = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .find(|u| u.card == CardId::new(SAINT_SHIELDER))
+        .expect("saint shielder");
+    assert!(!shielder.keywords.contains(Keywords::WARD));
+    assert_eq!(
+        (shielder.atk, shielder.life),
+        (3, 3),
+        "the crest saw ward when the follower entered"
+    );
+
+    let db = common::db_with_spell(Effect::Summon(CardId::new(QUICKBLADER), 1.into()));
+    let mut g = setup(&db, &[common::TEST_SPELL], 0);
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(WILBERT_CREST, None)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let quickblader = &g.player(Seat::First).board[0];
+    assert_eq!(
+        (quickblader.atk, quickblader.life),
+        (1, 1),
+        "a follower without ward is not buffed"
     );
 }
 
@@ -551,6 +589,40 @@ fn rapid_hat_crest_summons_a_rabbit_at_turn_start() {
     );
 }
 
+/// (card:10864112) は超進化後のフォロワーの攻撃でだけ働き、進化しただけのフォロワーが攻撃しても働かない。
+#[test]
+fn verdilia_castel_crest_ignores_an_evolved_attacker() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let mut attacker = common::make_unit(
+        600,
+        QUICKBLADER,
+        CardKind::Follower,
+        1,
+        5,
+        Keywords::NONE,
+        0,
+    );
+    attacker.evolution = Evolution::Evolved;
+    let me = common::player_mut(&mut g, Seat::First);
+    me.board = vec![attacker];
+    me.leader_area.crests = vec![crest(10864112, None)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 0, 5)];
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Follower(0),
+        },
+    )
+    .unwrap();
+    let attacker = &g.player(Seat::First).board[0];
+    assert!(
+        !attacker.keywords.contains(Keywords::DOUBLE_ATTACK),
+        "ordinary evolution does not fire the crest"
+    );
+}
+
 /// (card:10864112) を持つ状態で超進化後の(card:10654110) がフォロワーを攻撃する。
 /// クレストが働いても攻撃回数の上限は3のまま [rule:combat.attack-limit] 《カードQ&A:10864110》。
 #[test]
@@ -588,7 +660,7 @@ fn verdilia_castel_crest_keeps_armes_at_three_attacks() {
     );
     let armes = &g.player(Seat::First).board[0];
     assert!(
-        (armes.keywords | armes.temp_keywords).contains(Keywords::DOUBLE_ATTACK),
+        armes.keywords.contains(Keywords::DOUBLE_ATTACK),
         "the crest grants two attacks on top of three"
     );
     for _ in 0..2 {

@@ -41,7 +41,7 @@ fn a_second_sigil_amulet_merges_into_one() {
         me.cemetery, cemetery,
         "banish does not put it in the cemetery"
     );
-    assert!(me.destroyed_amulets.is_empty(), "not a destroy");
+    assert!(me.tally.destroyed_amulets.is_empty(), "not a destroy");
 }
 
 // 実機：土の印1の(card:90031210) が場にある状態で(card:10031210) をプレイする。
@@ -192,7 +192,7 @@ fn the_sigil_ritual_needs_enough_sigils() {
         "the amulet is destroyed"
     );
     assert_eq!(me.cemetery, 1);
-    assert_eq!(me.destroyed_amulets, vec![CardId::new(CAULDRON)]);
+    assert_eq!(me.tally.destroyed_amulets, vec![CardId::new(CAULDRON)]);
 
     // 印2: 進化して、印が1残る。
     let mut g = setup(&db, &Setup::main(vec![DINKY], 10));
@@ -227,7 +227,7 @@ fn spending_the_last_sigil_destroys_the_amulet() {
         me.cards_sent_to_cemetery, 2,
         "the destroyed amulet and the spell itself"
     );
-    assert_eq!(me.destroyed_amulets, vec![CardId::new(CAULDRON)]);
+    assert_eq!(me.tally.destroyed_amulets, vec![CardId::new(CAULDRON)]);
     assert_eq!(
         me.deck.len(),
         deck - 1,
@@ -425,7 +425,7 @@ fn a_sigil_amulet_survives_a_destroy_all() {
     let cauldron = board_unit(&g, Seat::First, CAULDRON).expect("the amulet remains");
     assert_eq!(cauldron.sigils, 2);
     assert_eq!(g.player(Seat::First).cemetery, 0, "not destroyed");
-    assert!(g.player(Seat::First).destroyed_amulets.is_empty());
+    assert!(g.player(Seat::First).tally.destroyed_amulets.is_empty());
 }
 
 // 土の印のアミュレットは相手の能力で選べない [rule:earth-sigil.untargetable] 《FAQ:c3qs5tyrhkq》。
@@ -483,7 +483,7 @@ fn kandima_summons_an_amulet_destroyed_by_its_countdown() {
         board_unit(&g, Seat::First, WINGED_STATUE).is_none(),
         "the statue broke at countdown 0"
     );
-    assert_eq!(me.destroyed_amulets, vec![CardId::new(WINGED_STATUE)]);
+    assert_eq!(me.tally.destroyed_amulets, vec![CardId::new(WINGED_STATUE)]);
     step(&mut g, &db, Action::Play { hand: 0 });
     assert!(
         board_unit(&g, Seat::First, WINGED_STATUE).is_some(),
@@ -605,7 +605,16 @@ fn adding_sigils_works_with_a_full_board_when_one_exists() {
 fn x_reads_the_number_of_sigils() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![NONO], 10));
-    let mut clue = common::make_unit(9002, 11003210, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let mut clue = common::make_unit_with_tribes(
+        9002,
+        11003210,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::CLUE,
+    );
     clue.sigils = 1;
     common::player_mut(&mut g, Seat::First).board = vec![earth_sigil_amulet(9001, 3), clue];
     common::player_mut(&mut g, Seat::Second).board =
@@ -711,7 +720,7 @@ fn a_banish_all_amulets_removes_the_sigil_amulet() {
     assert!(board_unit(&g, Seat::First, CAULDRON).is_none());
     assert_eq!(me.banished, vec![CardId::new(CAULDRON)]);
     assert_eq!(me.cemetery, 0, "banish does not put it in the cemetery");
-    assert!(me.destroyed_amulets.is_empty());
+    assert!(me.tally.destroyed_amulets.is_empty());
     assert!(
         me.board.iter().all(|u| u.card == CardId::new(ABOMINATION)),
         "only the abomination remains"

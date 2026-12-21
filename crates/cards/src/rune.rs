@@ -524,11 +524,9 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![Ability::new(
             Watch::on(Event::Entered)
                 .by(Actor::OtherAlly)
-                .kind(CardKind::Follower),
-            If(
-                Cond::SubjectNamed(RINKLE),
-                Box::new(LowerEnemyLeaderMaxLife(2)),
-            ),
+                .kind(CardKind::Follower)
+                .card(RINKLE),
+            LowerEnemyLeaderMaxLife(2),
         )],
     );
 
@@ -575,11 +573,9 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(
                 Watch::on(Event::Entered)
                     .by(Actor::OtherAlly)
-                    .kind(CardKind::Follower),
-                If(
-                    Cond::SubjectNamed(CELESTIAL_HAND),
-                    Box::new(Heal(OwnLeader, 1.into())),
-                ),
+                    .kind(CardKind::Follower)
+                    .card(CELESTIAL_HAND),
+                Heal(OwnLeader, 1.into()),
             ),
         ],
     );
@@ -641,11 +637,9 @@ pub(crate) fn register(r: &mut impl Registry) {
             })
             .by(Actor::Ally)
             .kind(CardKind::Follower)
-            .tribe(Tribes::NONE),
-            If(
-                Cond::SubjectNamed(CELESTIAL_HAND),
-                Box::new(Buff(Entering, 1, 0)),
-            ),
+            .tribe(Tribes::NONE)
+            .card(CELESTIAL_HAND),
+            Buff(Entering, 1, 0),
         )],
     );
 
@@ -859,14 +853,9 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![Ability::new(
             Watch::on(Event::Entered)
                 .by(Actor::OtherAlly)
-                .kind(CardKind::Follower),
-            If(
-                Cond::SubjectNamed(IMMERSIVE_SUBJECT),
-                Box::new(OncePerTurn(Box::new(Grant(
-                    Entering,
-                    Keywords::STORM.into(),
-                )))),
-            ),
+                .kind(CardKind::Follower)
+                .card(IMMERSIVE_SUBJECT),
+            OncePerTurn(Box::new(Grant(Entering, Keywords::STORM.into()))),
         )],
     );
 
@@ -1633,7 +1622,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Trigger::spellboosted(),
                 If(
                     Cond::SpellboostsAtLeast(5),
-                    Box::new(TransformInHand(GROWN_DESU)),
+                    Box::new(TransformThis(GROWN_DESU)),
                 ),
             ),
             Ability::new(Spell, Draw(2.into())),

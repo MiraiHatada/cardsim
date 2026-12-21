@@ -372,7 +372,7 @@ fn gentleman_ignores_a_follower_material() {
 fn containment_spends_two_clues_to_destroy_the_highest_attack_follower() {
     let db = card_db();
     let mut g = setup(&db, &Setup::new(&[CRUELEST_CONTAINMENT], 1));
-    let mut clue = amulet(600, CLUE);
+    let mut clue = amulet_with_tribes(600, CLUE, cardsim_core::Tribes::CLUE);
     clue.sigils = 2;
     common::player_mut(&mut g, Seat::First).board = vec![clue];
     common::player_mut(&mut g, Seat::First).life = 15;
@@ -394,7 +394,7 @@ fn containment_spends_two_clues_to_destroy_the_highest_attack_follower() {
 
     // 証拠が1しかなければ、何も破壊しない。それでも前半の2回復は働き、証拠は減らない。
     let mut g = setup(&db, &Setup::new(&[CRUELEST_CONTAINMENT], 1));
-    let mut clue = amulet(600, CLUE);
+    let mut clue = amulet_with_tribes(600, CLUE, cardsim_core::Tribes::CLUE);
     clue.sigils = 1;
     common::player_mut(&mut g, Seat::First).board = vec![clue];
     common::player_mut(&mut g, Seat::First).life = 15;
@@ -427,7 +427,7 @@ fn fusing_an_amulet_queues_the_evidence_merge_after_the_fusion_stage() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.life = 15;
-        let mut nige = amulet(600, NACREHEIM);
+        let mut nige = amulet_with_tribes(600, NACREHEIM, cardsim_core::Tribes::CLUE);
         nige.sigils = 1;
         me.board = vec![nige];
     }

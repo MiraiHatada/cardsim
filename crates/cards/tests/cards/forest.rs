@@ -254,14 +254,52 @@ pub(super) fn add_unit(
     keywords: Keywords,
     evolution: Evolution,
 ) {
-    let mut u = common::make_unit(id, card, kind, atk, life, keywords, 0);
+    add_unit_with_tribes(
+        game,
+        seat,
+        id,
+        card,
+        kind,
+        atk,
+        life,
+        keywords,
+        evolution,
+        cardsim_core::Tribes::NONE,
+    );
+}
+
+pub(super) fn add_unit_with_tribes(
+    game: &mut Game,
+    seat: Seat,
+    id: u32,
+    card: u32,
+    kind: CardKind,
+    atk: i32,
+    life: i32,
+    keywords: Keywords,
+    evolution: Evolution,
+    tribes: cardsim_core::Tribes,
+) {
+    let mut u = common::make_unit_with_tribes(id, card, kind, atk, life, keywords, 0, tribes);
     u.evolution = evolution;
     common::player_mut(game, seat).board.push(u);
 }
 
 /// 場に、キーワードを持たないフォロワーを置く。
 pub(super) fn add_follower(game: &mut Game, seat: Seat, id: u32, card: u32, atk: i32, life: i32) {
-    add_unit(
+    add_follower_with_tribes(game, seat, id, card, atk, life, cardsim_core::Tribes::NONE);
+}
+
+pub(super) fn add_follower_with_tribes(
+    game: &mut Game,
+    seat: Seat,
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: cardsim_core::Tribes,
+) {
+    add_unit_with_tribes(
         game,
         seat,
         id,
@@ -271,12 +309,32 @@ pub(super) fn add_follower(game: &mut Game, seat: Seat, id: u32, card: u32, atk:
         life,
         Keywords::NONE,
         Evolution::None,
+        tribes,
     );
 }
 
 /// キーワードを持たないフォロワー。
 pub(super) fn unit(id: u32, card: u32, atk: i32, life: i32) -> Unit {
-    common::make_unit(id, card, CardKind::Follower, atk, life, Keywords::NONE, 0)
+    unit_with_tribes(id, card, atk, life, cardsim_core::Tribes::NONE)
+}
+
+pub(super) fn unit_with_tribes(
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    tribes: cardsim_core::Tribes,
+) -> Unit {
+    common::make_unit_with_tribes(
+        id,
+        card,
+        CardKind::Follower,
+        atk,
+        life,
+        Keywords::NONE,
+        0,
+        tribes,
+    )
 }
 
 /// 席の手札のカードIDの並び。

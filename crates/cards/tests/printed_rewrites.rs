@@ -315,18 +315,18 @@ fn a_printed_field_mark_is_in_the_public_play_entry() {
                 to: LeaveTo::Played,
                 played: Some(played),
                 ..
-            } => Some(*played),
+            } => Some(played.clone()),
             _ => None,
         })
         .expect("a play event");
-    let entry = played.entry.expect("a follower entry");
+    let entry = played.entry.as_ref().expect("a follower entry");
     assert!(
         entry.keywords.contains(Keywords::TRIPLE_ATTACK),
         "{entry:?}"
     );
     assert_eq!(
         entry,
-        cardsim_core::EntryView::of(&db, &common::make_hand_card(900, medusa.raw()))
+        &cardsim_core::EntryView::of(&db, &common::make_hand_card(900, medusa.raw()))
     );
 }
 

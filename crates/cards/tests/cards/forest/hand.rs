@@ -146,7 +146,7 @@ fn insect_notice_returns_a_card_and_damages() {
     // 自分の場にフォロワーとアミュレットを置く。
     add_follower(&mut game, Seat::First, 101, QUICKBLADER, 1, 1);
     let p1 = common::player_mut(&mut game, Seat::First);
-    p1.board.push(common::make_unit(
+    p1.board.push(common::make_unit_with_tribes(
         102,
         FAIRY,
         CardKind::Amulet,
@@ -154,6 +154,7 @@ fn insect_notice_returns_a_card_and_damages() {
         0,
         Keywords::NONE,
         0,
+        cardsim_core::Tribes::PIXIE,
     ));
 
     add_follower(&mut game, Seat::Second, 201, QUICKBLADER, 1, 3);
@@ -302,12 +303,12 @@ fn salvational_bravery_copies_an_enemy_hand_card_with_a_discount() {
     let copy = &me.hand[0];
     assert_eq!(copy.card, CardId::new(GENTLE_TRENT));
     assert_eq!(copy.cost(db.get(copy.card)), 3);
-    assert_eq!(copy.state.cost_mod, -1);
+    assert_eq!(copy.state.cost.permanent(), -1);
 
     let drawn = &me.hand[1];
     assert_eq!(drawn.card, CardId::new(STRAY_BEASTMAN));
     assert_eq!(drawn.cost(db.get(drawn.card)), 2);
-    assert_eq!(drawn.state.cost_mod, 0);
+    assert_eq!(drawn.state.cost.permanent(), 0);
 }
 
 // 《文面:11012120》
@@ -348,8 +349,24 @@ fn noshe_interrogation_damages_and_gives_the_rat_storm_with_two_original_cost_on
     // 元のコスト1のカードが2枚あれば【疾走】が付く。
     {
         let mut game = setup_game(&db);
-        add_follower(&mut game, Seat::First, 101, FAIRY, 1, 1);
-        add_follower(&mut game, Seat::First, 102, FAIRY, 1, 1);
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            101,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
+        add_follower_with_tribes(
+            &mut game,
+            Seat::First,
+            102,
+            FAIRY,
+            1,
+            1,
+            cardsim_core::Tribes::PIXIE,
+        );
         add_follower(&mut game, Seat::Second, 201, QUICKBLADER, 5, 6);
         give_hand(&mut game, Seat::First, NOSHE_INTERROGATION);
         game.step(&db, Action::Play { hand: 0 }).unwrap();

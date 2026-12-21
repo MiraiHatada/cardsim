@@ -11,25 +11,29 @@ fn crimson_soul_user_reanimates_the_destroyed_follower() {
 
     // 破壊されたフォロワーにコスト1と2がいれば、コスト2の(card:10451110) が出る。死者タイプが付く。
     let mut g = setup(&db, &[CRIMSON_SOUL_USER], 4);
-    common::player_mut(&mut g, Seat::First).destroyed_followers =
-        vec![CardId::new(QUICKBLADER), CardId::new(ALMEIDA)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(QUICKBLADER), CardId::new(ALMEIDA)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 2);
     assert_eq!(me.board[0].card, CardId::new(CRIMSON_SOUL_USER));
     assert_eq!(me.board[1].card, CardId::new(ALMEIDA));
-    assert!(me.board[1].extra_tribes.matches(Tribes::DEPARTED));
-    assert!(me.board[1].tribes(&db).matches(Tribes::DEPARTED));
+    assert!(me.board[1].tribes.matches(Tribes::DEPARTED));
 
     // 破壊されたフォロワーが無ければ何も出ない。
     let mut g = setup(&db, &[CRIMSON_SOUL_USER], 4);
-    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(g.player(Seat::First).board.len(), 1);
 
     // 場が埋まっていれば、リアニメイトのフォロワーは一度現れてすぐ消滅する [rule:zones.board-overflow-created]。
     let mut g = setup(&db, &[CRIMSON_SOUL_USER], 4);
-    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(ALMEIDA)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(ALMEIDA)];
     common::player_mut(&mut g, Seat::First).board =
         (0..4).map(|i| unit(600 + i, QUICKBLADER, 1, 1)).collect();
     let banished = g.player(Seat::First).banished.len();
@@ -47,7 +51,9 @@ fn crimson_soul_user_reanimates_the_destroyed_follower() {
 
     // 候補が無ければ、場が埋まっていても何も増えない。
     let mut g = setup(&db, &[CRIMSON_SOUL_USER], 4);
-    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![];
     common::player_mut(&mut g, Seat::First).board =
         (0..4).map(|i| unit(600 + i, QUICKBLADER, 1, 1)).collect();
     let banished = g.player(Seat::First).banished.len();
@@ -72,7 +78,9 @@ fn tamer_skeleton_grants_storm_to_the_reanimated_follower() {
             .tribes
             .matches(Tribes::DEPARTED)
     );
-    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(ALMEIDA)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(ALMEIDA)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
 
     let me = g.player(Seat::First);
@@ -90,7 +98,7 @@ fn fediel_reanimates_two_and_evolves_both() {
     let mut g = setup(&db, &[FEDIEL], 7);
     let me = common::player_mut(&mut g, Seat::First);
     me.cemetery = 6; // 【ネクロマンス_6】で6枚使う。
-    me.destroyed_followers = vec![CardId::new(QUICKBLADER), CardId::new(QUICKBLADER)];
+    me.tally.destroyed_followers = vec![CardId::new(QUICKBLADER), CardId::new(QUICKBLADER)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(
@@ -114,14 +122,15 @@ fn fediel_reanimates_two_and_evolves_both() {
 fn juggling_ghost_reanimates_up_to_cost_four() {
     let db = common::card_db();
     let mut g = setup(&db, &[10151140], 6);
-    common::player_mut(&mut g, Seat::First).destroyed_followers =
-        vec![CardId::new(10151110), CardId::new(10154120)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(10151110), CardId::new(10154120)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 2);
     assert_eq!(me.board[1].card, CardId::new(10151110));
     assert!(
-        me.board[1].extra_tribes.matches(Tribes::DEPARTED),
+        me.board[1].tribes.matches(Tribes::DEPARTED),
         "reanimated followers enter as undead"
     );
 }
@@ -131,13 +140,15 @@ fn juggling_ghost_reanimates_up_to_cost_four() {
 fn mukan_reanimated_by_juggling_ghost_gives_itself_bane() {
     let db = common::card_db();
     let mut g = setup(&db, &[10151140], 6);
-    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(10153130)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(10153130)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 2);
     let mukan = &me.board[1];
     assert_eq!(mukan.card, CardId::new(10153130));
-    assert!(mukan.extra_tribes.matches(Tribes::DEPARTED));
+    assert!(mukan.tribes.matches(Tribes::DEPARTED));
     assert!(
         mukan.keywords.contains(Keywords::BANE),
         "the reanimated Mukan gives itself bane"
@@ -150,8 +161,9 @@ fn mukan_reanimated_by_juggling_ghost_gives_itself_bane() {
 fn karon_reanimates_with_ward_and_gains_crest() {
     let db = common::card_db();
     let mut g = setup(&db, &[10254120], 5);
-    common::player_mut(&mut g, Seat::First).destroyed_followers =
-        vec![CardId::new(QUICKBLADER), CardId::new(ALMEIDA)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(QUICKBLADER), CardId::new(ALMEIDA)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 3);
@@ -177,8 +189,9 @@ fn fresh_gravekeeper_enhance_reanimates_two() {
     let db = common::card_db();
 
     let mut g = setup(&db, &[10352120], 7);
-    common::player_mut(&mut g, Seat::First).destroyed_followers =
-        vec![CardId::new(ALMEIDA), CardId::new(10153110)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(ALMEIDA), CardId::new(10153110)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(
@@ -198,7 +211,9 @@ fn fresh_gravekeeper_enhance_reanimates_two() {
     );
 
     let mut g = setup(&db, &[10352120], 2);
-    common::player_mut(&mut g, Seat::First).destroyed_followers = vec![CardId::new(ALMEIDA)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(ALMEIDA)];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(g.player(Seat::First).board.len(), 1);
 }

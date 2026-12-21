@@ -144,19 +144,19 @@ pub(super) fn rule_fused_cost_transform(
     }
     let mut effect = exact
         .iter()
-        .map(|(_, id)| Effect::TransformInHand(*id))
+        .map(|(_, id)| Effect::TransformThis(*id))
         .next()?;
     for (n, id) in exact.iter().skip(1) {
         effect = Effect::IfElse(
             Cond::FusedCostAtLeast(*n),
-            Box::new(Effect::TransformInHand(*id)),
+            Box::new(Effect::TransformThis(*id)),
             Box::new(effect),
         );
     }
     *cur = probe;
     Some(Effect::IfElse(
         Cond::FusedCostAtLeast(n),
-        Box::new(Effect::TransformInHand(id)),
+        Box::new(Effect::TransformThis(id)),
         Box::new(effect),
     ))
 }
@@ -210,11 +210,11 @@ mod tests {
             card[0].effect,
             Effect::IfElse(
                 Cond::FusedCostAtLeast(3),
-                Box::new(Effect::TransformInHand(CardId::new(5550013))),
+                Box::new(Effect::TransformThis(CardId::new(5550013))),
                 Box::new(Effect::IfElse(
                     Cond::FusedCostAtLeast(2),
-                    Box::new(Effect::TransformInHand(CardId::new(5550012))),
-                    Box::new(Effect::TransformInHand(CardId::new(5550011))),
+                    Box::new(Effect::TransformThis(CardId::new(5550012))),
+                    Box::new(Effect::TransformThis(CardId::new(5550011))),
                 )),
             )
         );

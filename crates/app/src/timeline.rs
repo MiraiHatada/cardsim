@@ -11,7 +11,7 @@ use cardsim_core::{Action, CardDb, Game, Phase, Seat};
 use cardsim_data::CardCatalog;
 use cardsim_describe::{describe_candidate, describe_step};
 
-use crate::board::Visibility;
+use crate::board::{HiddenChoices, Visibility};
 use crate::labels::Labels;
 use crate::moments::{MomentEvent, visible_event};
 use crate::session::Session;
@@ -135,7 +135,8 @@ impl TimelineView {
         labels: Labels,
     ) -> Self {
         let steps = session.steps();
-        let visible = visible_steps(session, visibility);
+        let hidden = HiddenChoices::of(steps, visibility);
+        let visible = visible_steps(session, visibility, &hidden);
         let raw_current = session.current();
         let mut entries = Vec::with_capacity(steps.len());
         let mut session_steps = Vec::with_capacity(steps.len());
@@ -145,12 +146,22 @@ impl TimelineView {
         let mut moves = 0;
         let mut last_group: Option<Group> = None;
         for (index, step) in steps.iter().enumerate() {
-            if step.action.is_some_and(cardsim_record::counts_as_move) {
-                moves += 1;
+            let hidden_step = hidden.hidden[index];
+            if !hidden_step {
+                if let Some(declaration) = hidden.declaration[index] {
+                    if steps[declaration]
+                        .action
+                        .is_some_and(cardsim_record::counts_as_move)
+                    {
+                        moves += 1;
+                    }
+                } else if step.action.is_some_and(cardsim_record::counts_as_move) {
+                    moves += 1;
+                }
             }
             // 見える行があるまとまりにだけ見出しを出す。
             let revealed = visible.reveal[index];
-            if revealed.is_none() && !visible.show[index] {
+            if hidden_step || (revealed.is_none() && !visible.show[index]) {
                 continue;
             }
             let before = if index == 0 {
@@ -188,7 +199,24 @@ impl TimelineView {
             }
             let display = session_steps.len();
             // 説明文は公開範囲に従って行動前の盤面から作り直す。言語もこのときの `labels` を使う。
-            let description = if index == 0 {
+            let declaration = hidden.declaration[index];
+            let description = if let Some(declaration) = declaration {
+                let before_declaration = if declaration == 0 {
+                    &steps[0].game
+                } else {
+                    &steps[declaration - 1].game
+                };
+                let action = steps[declaration]
+                    .action
+                    .expect("a choosing declaration has an action");
+                describe_step(
+                    before_declaration,
+                    catalog,
+                    action,
+                    visibility.hand_face_up,
+                    labels.lang(),
+                )
+            } else if index == 0 {
                 labels.battle_start().to_string()
             } else if let Some(action) = step.action {
                 describe_step(
@@ -239,12 +267,18 @@ impl TimelineView {
         // 表示中の手が隠れていれば、その直前の見える手の思考を出す。隠した手の思考は見せない。
         // 最後の行を履歴の末尾に対応づける前に思考を取得し、隠した手が続いても表示を変えない。
         let thought = session_steps.get(current).copied().and_then(|raw| {
-            steps.get(raw).and_then(|step| {
+            let source = hidden
+                .declaration
+                .get(raw)
+                .copied()
+                .flatten()
+                .unwrap_or(raw);
+            steps.get(source).and_then(|step| {
                 let think = step.thought.as_ref()?;
-                let before = if raw == 0 {
+                let before = if source == 0 {
                     &steps[0].game
                 } else {
-                    &steps[raw - 1].game
+                    &steps[source - 1].game
                 };
                 let acting = seat_of(before);
                 let mut candidates: Vec<ThoughtCandidateView> = think
@@ -307,13 +341,18 @@ struct Visible {
 
 /// 相手プレイヤーのエクストラPPの有効化と解除は、消費が確定するまで隠す [rule:extra-pp.arm-hidden]。
 /// 隠した有効化は、消費が確定した手の直前で見せる。
-fn visible_steps(session: &Session, visibility: Visibility) -> Visible {
+fn visible_steps(session: &Session, visibility: Visibility, hidden: &HiddenChoices) -> Visible {
     let steps = session.steps();
     let mut show = vec![true; steps.len()];
     let mut reveal = vec![None; steps.len()];
     // 席ごとに隠した有効化の手。
     let mut hidden_arm: [Option<usize>; 2] = [None, None];
+    // 宣言でエクストラPPを仮に消費した手。対応する有効化は確定の手の直前に見せる。
+    let mut deferred: [Option<usize>; 2] = [None, None];
     for (index, step) in steps.iter().enumerate() {
+        if hidden.hidden[index] {
+            show[index] = false;
+        }
         let before = if index == 0 {
             &steps[0].game
         } else {
@@ -332,8 +371,13 @@ fn visible_steps(session: &Session, visibility: Visibility) -> Visible {
             }
         } else if was_armed && !is_armed {
             if before.player(seat).extra_pp && !step.game.player(seat).extra_pp {
-                // 消費が確定した。隠した有効化をこの手の直前に見せる。
-                reveal[index] = hidden_arm[s].take();
+                if hidden.hidden[index] {
+                    // 消費が確定するまで、有効化を表示しない。
+                    deferred[s] = Some(index);
+                } else {
+                    // 消費が確定した。隠した有効化をこの手の直前に見せる。
+                    reveal[index] = hidden_arm[s].take();
+                }
             } else {
                 // 解除（ターン終了で切れた分も同じ）。隠した有効化は出さない。
                 hidden_arm[s] = None;
@@ -341,6 +385,9 @@ fn visible_steps(session: &Session, visibility: Visibility) -> Visible {
                     show[index] = false;
                 }
             }
+        }
+        if hidden.declaration[index].is_some() && deferred[s].take().is_some() {
+            reveal[index] = hidden_arm[s].take();
         }
     }
     Visible { show, reveal }

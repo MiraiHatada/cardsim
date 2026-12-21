@@ -4,6 +4,7 @@
 //! 手札の能力は片方の対局でだけ働かせる。
 
 use cardsim_app::{AttackTarget, Labels, MomentEvent, MomentView, Visibility};
+use cardsim_core::Timed;
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
     Ability, Action, Actor, BoardLoss, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect,
@@ -532,6 +533,11 @@ const EARTH_SIGIL_AMULET: u32 = 901;
 const SIGIL_UNIT: u32 = 1_100;
 
 fn sigil_unit(card: u32) -> Unit {
+    let tribes = match card {
+        CLUE_AMULET => Tribes::CLUE,
+        EARTH_SIGIL_AMULET => Tribes::EARTH_SIGIL,
+        _ => Tribes::NONE,
+    };
     Unit {
         id: InstanceId(SIGIL_UNIT),
         card: CardId::new(card),
@@ -540,14 +546,12 @@ fn sigil_unit(card: u32) -> Unit {
         life: 0,
         max_life: 0,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(0),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 1,
         attacks: 0,
         destroyed: false,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
         countdown: None,
         sigils: 2,
         fused_kinds: 0,
@@ -561,7 +565,7 @@ fn sigil_unit(card: u32) -> Unit {
         fused_public: false,
         copy_source: InstanceId::NONE,
         board_loss: BoardLoss::None,
-        extra_tribes: Tribes::NONE,
+        tribes,
     }
 }
 

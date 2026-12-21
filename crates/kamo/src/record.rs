@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use cardsim_core::{CardId, Class, RandomValue, ReserveState, Seat};
+use cardsim_core::{CardId, Class, DeckBottom, RandomValue, ReserveState, Seat};
 use cardsim_loadout::{DeckList, Format};
 
 use crate::deck::{self, DeckSection, SectionRule};
@@ -312,8 +312,8 @@ pub enum ValueRow {
         card: CardId,
         state: Option<Box<ReserveState>>,
     },
-    /// 山札が0枚のときのドロー。`win` は勝利のカードか（そうでなければ死神のカード）。
-    DeckOut { seat: Seat, win: bool },
+    /// 山札が0枚のときに引いたデッキの下のカード [rule:zones.deck-out]。
+    DeckOut { seat: Seat, bottom: DeckBottom },
     /// カードの種類の一覧から選んだカード。
     Card(CardId),
     /// 手札から選んだカード。`position` は手札の位置（0からの添え字。記録には1から書く）。
@@ -366,10 +366,10 @@ impl ValueRow {
                 },
                 false,
             ),
-            Self::DeckOut { seat, win } => (
+            Self::DeckOut { seat, bottom } => (
                 RandomValue::DeckOut {
                     seat: *seat,
-                    win: *win,
+                    bottom: *bottom,
                 },
                 true,
             ),
@@ -409,7 +409,7 @@ impl ValueRow {
         match value {
             RandomValue::DeckCard { seat, card, state } if drew => Self::Drew { seat, card, state },
             RandomValue::DeckCard { seat, card, state } => Self::Deck { seat, card, state },
-            RandomValue::DeckOut { seat, win } => Self::DeckOut { seat, win },
+            RandomValue::DeckOut { seat, bottom } => Self::DeckOut { seat, bottom },
             RandomValue::Card(card) => Self::Card(card),
             RandomValue::HandCard {
                 seat,
@@ -1636,7 +1636,7 @@ fn value_line(line: &RawLine, kind: RecordKind) -> Result<ValueRow, ReadError> {
                 }
                 "deck-out" => ValueRow::DeckOut {
                     seat,
-                    win: deck_out_word(token)?,
+                    bottom: deck_bottom_word(token)?,
                 },
                 _ => unreachable!("the expected keys are checked"),
             };
@@ -1776,10 +1776,10 @@ fn plain_card(token: Token<'_>) -> Result<CardId, ReadError> {
 }
 
 /// 山札から引いたときに出るカードの語 [rule:zones.deck-out]。
-fn deck_out_word(token: Token<'_>) -> Result<bool, ReadError> {
+fn deck_bottom_word(token: Token<'_>) -> Result<DeckBottom, ReadError> {
     match name(token)? {
-        "reaper" => Ok(false),
-        "victory" => Ok(true),
+        "reaper" => Ok(DeckBottom::Reaper),
+        "victory" => Ok(DeckBottom::Victory),
         _ => Err(token.error(ErrorKind::NotCanonical)),
     }
 }
@@ -2158,10 +2158,16 @@ fn value_words(value: &ValueRow) -> Vec<String> {
             push_state(&mut words, state.as_deref());
             words
         }
-        ValueRow::DeckOut { seat, win } => alloc::vec![
+        ValueRow::DeckOut { seat, bottom } => alloc::vec![
             "drew".to_string(),
             seat_name(*seat).to_string(),
-            format!("deck-out:{}", if *win { "victory" } else { "reaper" }),
+            format!(
+                "deck-out:{}",
+                match bottom {
+                    DeckBottom::Reaper => "reaper",
+                    DeckBottom::Victory => "victory",
+                }
+            ),
         ],
         ValueRow::Card(card) => alloc::vec![
             "random".to_string(),

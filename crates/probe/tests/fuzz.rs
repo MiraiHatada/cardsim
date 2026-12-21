@@ -1,7 +1,7 @@
 //! 短く回すルールの fuzz：ランダムなデッキと `Agent` で数十局。
 //! 長く回すのは `cargo run -p cardsim-probe --release --example fuzz`。
 
-use cardsim_core::{Action, CardDb, Game, Moment, Rng, Seat, ViewEvent};
+use cardsim_core::{Action, CardDb, Game, Moment, Phase, Rng, Seat, ViewEvent};
 use cardsim_probe::fuzz::{self, FuzzOptions, Policy, Setup};
 
 mod common;
@@ -125,15 +125,29 @@ fn check_moments_catches_missing_events() {
     let mut game = Game::new(&db, setup.decks.clone(), setup.seed).expect("the decks are valid");
     let mut rng = Rng::new(setup.seed ^ 0xC0FF_EE01);
     let mut steps: Vec<(Game, Game, Vec<Moment>)> = Vec::new();
+    let mut boundary: Option<(Game, Vec<Moment>)> = None;
     for _ in 0..800 {
         if game.is_over() {
             break;
         }
         let legal = game.legal_actions(&db);
         let action: Action = legal[rng.below(legal.len())];
-        let before = game.clone();
-        let moments = game.step_recording(&db, action).expect("a legal action");
+        let (before, mut moments) = boundary
+            .take()
+            .unwrap_or_else(|| (game.clone(), Vec::new()));
+        let step_moments = game.step_recording(&db, action).expect("a legal action");
+        moments.extend(step_moments);
+        if matches!(game.phase, Phase::Choosing(_)) || game.is_over() {
+            // 対局が終わった区切りはループの後で検査する。
+            boundary = Some((before, moments));
+            continue;
+        }
         // 正しい列は通る。
+        fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
+        steps.push((before, game.clone(), moments));
+    }
+    // 対局が終わってループを抜けた時に選択の区切りが残っていれば、その区切りも検査する。
+    if let Some((before, moments)) = boundary.take() {
         fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
         steps.push((before, game.clone(), moments));
     }
@@ -508,6 +522,133 @@ fn a_leave_moment_on_the_wrong_side_is_reported() {
         return;
     }
     panic!("no step makes a unit leave the board");
+}
+
+/// 確定の `Choose` で対局が終わっても、その区切りの経過がループの後の検査へ渡る。
+#[test]
+fn a_boundary_that_ends_the_game_on_its_confirming_choose_is_checked() {
+    use cardsim_core::effect::Target as EffectTarget;
+    use cardsim_core::{
+        Ability, CardDef, CardId, CardKind, ChoiceFilter, Effect, Pick, ReserveCard, Trigger,
+    };
+
+    const SPELL: u32 = 1;
+    const FOLLOWER: u32 = 2;
+    let mut db = CardDb::new();
+    db.insert(CardDef {
+        id: CardId::new(SPELL),
+        name: "lethal spell".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::Damage(EffectTarget::Chosen(0), 5.into()),
+            )
+            .choose(ChoiceFilter::EnemyFollowerOrLeader, 1),
+        ],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(FOLLOWER),
+        name: "follower".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        ..Default::default()
+    });
+    let mut game = Game::new(
+        &db,
+        [
+            vec![CardId::new(SPELL); 40],
+            vec![CardId::new(FOLLOWER); 40],
+        ],
+        5,
+    )
+    .expect("the decks are valid");
+    game.step(&db, Action::Mulligan { swap: 0 })
+        .expect("mulligan");
+    game.step(&db, Action::Mulligan { swap: 0 })
+        .expect("mulligan");
+    assert_eq!(game.phase, Phase::Main(Seat::First));
+    let id = game.alloc_id();
+    game.players[Seat::First.index()].max_pp = 10;
+    game.players[Seat::First.index()].pp = 10;
+    game.players[Seat::First.index()].hand = vec![ReserveCard::new(id, CardId::new(SPELL))];
+    game.players[Seat::Second.index()].life = 2;
+
+    // fuzz のループと同じく、選択の区切りをまとめ、終局の区切りはループの後へ残す。
+    let mut boundary = fuzz::MomentBoundary::new();
+    let before = game.clone();
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the declaration");
+    assert!(matches!(game.phase, Phase::Choosing(Seat::First)));
+    assert!(moments.is_empty());
+    boundary
+        .push(before.clone(), &game, moments)
+        .expect("the choosing declaration is deferred");
+    assert!(
+        boundary.is_pending(),
+        "the declaration waits for the confirmation"
+    );
+    let step_moments = game
+        .step_recording(&db, Action::Choose(Pick::EnemyLeader))
+        .expect("the confirming choose");
+    assert_eq!(
+        game.phase,
+        cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::First))
+    );
+    assert_eq!(
+        step_moments
+            .iter()
+            .map(|moment| match &moment.event {
+                ViewEvent::Played { seat, card } => format!("played {seat:?} {}", card.raw()),
+                ViewEvent::LeaderDamaged { seat, amount } => {
+                    format!("leader damaged {seat:?} {amount}")
+                }
+                ViewEvent::PutInCemetery { seat, card } => {
+                    format!("cemetery {seat:?} {}", card.raw())
+                }
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            format!("played First {SPELL}"),
+            "leader damaged Second 5".to_string(),
+            format!("cemetery First {SPELL}"),
+        ],
+        "the confirmation holds the declaration and the damage in order"
+    );
+    boundary
+        .push(before.clone(), &game, step_moments.clone())
+        .expect("the game-ending boundary is deferred");
+    assert!(
+        boundary.is_pending(),
+        "the final boundary waits for the flush after the loop"
+    );
+    boundary
+        .finish(&game)
+        .expect("the final boundary passes the check");
+    assert!(!boundary.is_pending());
+    // 確定の手の検査が働くこと：リーダーへのダメージの量を1増やすと落ちる。
+    let mut broken = step_moments;
+    let at = broken
+        .iter()
+        .position(|moment| matches!(moment.event, ViewEvent::LeaderDamaged { .. }))
+        .expect("the leader damage");
+    let ViewEvent::LeaderDamaged { seat, amount } = broken[at].event else {
+        unreachable!("the leader damage");
+    };
+    broken[at].event = ViewEvent::LeaderDamaged {
+        seat,
+        amount: amount + 1,
+    };
+    assert!(
+        fuzz::check_moments(&before, &game, &broken).is_err(),
+        "a wrong leader damage in the final boundary is reported"
+    );
 }
 
 /// 場を離れる出来事の席を反対の側にしたもの。ほかの出来事はそのまま返す。

@@ -398,7 +398,9 @@ fn ungia_raises_damage_after_a_leader_attack() {
     // 直前の自分のターンにリーダーを攻撃していれば6ダメージを割りふる。
     {
         let mut game = setup_game(&db);
-        common::player_mut(&mut game, Seat::First).attacked_leader_last_turn = true;
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .attacked_leader_last_turn = true;
 
         add_follower(&mut game, Seat::Second, 201, QUICKBLADER, 1, 2);
         add_follower(&mut game, Seat::Second, 202, QUICKBLADER, 1, 2);

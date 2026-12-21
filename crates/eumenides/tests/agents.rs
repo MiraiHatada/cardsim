@@ -1,3 +1,4 @@
+use cardsim_core::Timed;
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class, Effect, Evolution,
     Game, Held, InstanceId, Keywords, Outcome, Phase, Pick, ReserveCard, Seat, Target, Trigger,
@@ -188,12 +189,12 @@ fn test_greedy_chooses_lethal_attack() {
         life: 4,
         max_life: 4,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(4),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 1,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -207,9 +208,7 @@ fn test_greedy_chooses_lethal_attack() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     };
     game.players[Seat::First.index()].board.push(unit);
 
@@ -319,12 +318,12 @@ fn test_greedy_plays_targeted_removal_spell_over_end_turn() {
         life: 3,
         max_life: 3,
         keywords: Keywords::WARD,
+        atk_parts: Timed::settled(3),
+        keyword_parts: Timed::settled(Keywords::WARD),
         evolution: Evolution::None,
         entered_turn: 2,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -338,9 +337,7 @@ fn test_greedy_plays_targeted_removal_spell_over_end_turn() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     });
 
     let actions = game.legal_actions(&db);
@@ -362,36 +359,46 @@ fn test_evaluate_ignores_until_end_of_turn_parts() {
     let deck = make_deck(10);
     let mut game = Game::new(&db, [deck.clone(), deck], 1).unwrap();
     game.phase = Phase::Main(Seat::First);
-    let unit = |atk: i32, temp_atk: i32, keywords: Keywords, temp_keywords: Keywords| Unit {
-        id: test_id(100),
-        card: CardId::new(4),
-        kind: CardKind::Follower,
-        atk,
-        life: 4,
-        max_life: 4,
-        keywords,
-        evolution: Evolution::None,
-        entered_turn: 1,
-        destroyed: false,
-        attacks: 0,
-        temp_atk,
-        temp_keywords,
-        countdown: None,
-        sigils: 0,
-        fused_kinds: 0,
-        engage_used: false,
-        once_used: false,
-        options_used: 0,
-        granted: Vec::new(),
-        held: Held::ALL,
-        hand_granted: 0,
-        fused_public: false,
-        copy_source: cardsim_core::InstanceId::NONE,
-        board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
-        seq_step: 0,
+    let unit = |atk: i32, keywords: Keywords, timed: &[(Seat, i32, Keywords)]| {
+        let mut atk_parts = Timed::settled(atk);
+        let mut keyword_parts = Timed::settled(keywords);
+        let mut current_atk = atk;
+        let mut current_keywords = keywords;
+        for &(seat, timed_atk, timed_keywords) in timed {
+            atk_parts.grant(seat, timed_atk, 0);
+            keyword_parts.grant(seat, timed_keywords, Keywords::NONE);
+            current_atk += timed_atk;
+            current_keywords = current_keywords | timed_keywords;
+        }
+        Unit {
+            id: test_id(100),
+            card: CardId::new(4),
+            kind: CardKind::Follower,
+            atk: current_atk,
+            life: 4,
+            max_life: 4,
+            keywords: current_keywords,
+            atk_parts,
+            keyword_parts,
+            evolution: Evolution::None,
+            entered_turn: 1,
+            destroyed: false,
+            attacks: 0,
+            countdown: None,
+            sigils: 0,
+            fused_kinds: 0,
+            engage_used: false,
+            once_used: false,
+            options_used: 0,
+            granted: Vec::new(),
+            held: Held::ALL,
+            hand_granted: 0,
+            fused_public: false,
+            copy_source: cardsim_core::InstanceId::NONE,
+            board_loss: cardsim_core::BoardLoss::None,
+            tribes: cardsim_core::Tribes::NONE,
+            seq_step: 0,
+        }
     };
     let w = cardsim_eumenides::Weights::default();
     let score = |u: Unit| {
@@ -399,10 +406,23 @@ fn test_evaluate_ignores_until_end_of_turn_parts() {
         g.players[Seat::First.index()].board = vec![u];
         cardsim_eumenides::evaluate(&g, &db, Seat::First, &w)
     };
-    let base = score(unit(3, 0, Keywords::NONE, Keywords::NONE));
-    let buffed = score(unit(5, 2, Keywords::WARD, Keywords::WARD));
-    assert!((base - buffed).abs() < 1e-6);
-    assert!(score(unit(5, 0, Keywords::WARD, Keywords::NONE)) > base);
+    let base = score(unit(3, Keywords::NONE, &[]));
+    // どちらの席の期限つきの強化も評価には反映されない。
+    let until_own_turn_end = score(unit(3, Keywords::NONE, &[(Seat::First, 2, Keywords::WARD)]));
+    let until_opponent_turn_end = score(unit(
+        3,
+        Keywords::NONE,
+        &[(Seat::Second, 2, Keywords::WARD)],
+    ));
+    assert!((base - until_own_turn_end).abs() < 1e-6);
+    assert!((base - until_opponent_turn_end).abs() < 1e-6);
+    // 期限なしの強化も永続の攻撃力の指定も評価を上げる。
+    let permanent = score(unit(5, Keywords::WARD, &[]));
+    assert!(permanent > base);
+    let mut set_unit = unit(3, Keywords::NONE, &[(Seat::First, 2, Keywords::WARD)]);
+    set_unit.atk_parts.set(0, 5);
+    set_unit.atk = 5;
+    assert!(score(set_unit) > base);
 }
 
 /// 盤面に置くユニット。評価が読む値だけを指定する。
@@ -422,14 +442,12 @@ fn board_unit(
         life,
         max_life: life.max(0),
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(atk),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 1,
         destroyed,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -443,7 +461,7 @@ fn board_unit(
         fused_public: false,
         copy_source: InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
+        tribes: cardsim_core::Tribes::NONE,
     }
 }
 

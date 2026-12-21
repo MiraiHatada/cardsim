@@ -16,9 +16,10 @@ use alloc::vec::Vec;
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
     Action, Actor, AtTrigger, AttackTargetKind, CardDb, CardDef, CardId, CardKind, ChoiceFilter,
-    Class, Cond, Effect, Evolution, EvolutionKind, EvolutionMethod, Game, Gift, GrantReceiver,
-    GrantShape, Keywords, Phase, Pick, Rewrite, Seat, SigilKind, SubjectKind,
-    Target as ActionTarget, Tribes, Trigger, TurnSide, Unit, UnordMap, Until, Value, Watch, Zone,
+    Class, Cond, DeckBottom, Effect, Evolution, EvolutionKind, EvolutionMethod, Game, Gift,
+    GrantReceiver, GrantShape, Keywords, LeaderMarks, Phase, Pick, Rewrite, Seat, SigilKind,
+    SubjectKind, Target as ActionTarget, Tribes, Trigger, TurnSide, Unit, UnordMap, Until, Value,
+    Watch, Zone,
     effect::MAX_MODES,
     state::{Activation, MAX_BOARD, MAX_HAND, Pending},
 };
@@ -31,7 +32,7 @@ use cardsim_core::{
 /// `option_0_used`…`option_7_used` は働いた選択肢（`Unit::options_used`・`Crest::options_used`）で、働いた能力の表示として両者に見える [rule:visible.random-option]。
 /// 場とリーダーエリアの公開の欄で、`InTurn` のクレストの働いた段も含む。
 /// その段はターンの中で働いた回数で決まり、働いた効果は場に見えるので、公開の盤面から数えられる。
-pub const ENCODING_VERSION: u32 = 52;
+pub const ENCODING_VERSION: u32 = 57;
 
 /// 場の枠を見る立場。行動の可否と非公開の能力喪失は自分のユニットだけに出す。
 #[derive(Clone, Copy)]
@@ -52,97 +53,106 @@ impl SlotView {
 }
 
 /// カード定義ごとの静的特徴の数。
-pub const CARD_FEATS: usize = 248;
+pub const CARD_FEATS: usize = 275;
 
 const ZERO_CARD_FEATS: [f32; CARD_FEATS] = [0.0; CARD_FEATS];
 
 /// キーワードの欄の名前。並びは `Keywords::ALL` と同じビットの順。
 ///
-/// 1つのキーワードにつき、ターン終了までのビットの欄・場のカードの欄・カードの特徴の欄。
-const KEYWORD_TABLE: [(Keywords, &str, &str, &str); Keywords::COUNT] = [
-    (Keywords::WARD, "temp_kw_ward", "kw_ward", "card_kw_ward"),
-    (
-        Keywords::STORM,
-        "temp_kw_storm",
-        "kw_storm",
-        "card_kw_storm",
-    ),
-    (Keywords::RUSH, "temp_kw_rush", "kw_rush", "card_kw_rush"),
-    (Keywords::BANE, "temp_kw_bane", "kw_bane", "card_kw_bane"),
-    (
-        Keywords::DRAIN,
-        "temp_kw_drain",
-        "kw_drain",
-        "card_kw_drain",
-    ),
-    (
-        Keywords::AMBUSH,
-        "temp_kw_ambush",
-        "kw_ambush",
-        "card_kw_ambush",
-    ),
-    (
-        Keywords::INTIMIDATE,
-        "temp_kw_intimidate",
-        "kw_intimidate",
-        "card_kw_intimidate",
-    ),
-    (Keywords::AURA, "temp_kw_aura", "kw_aura", "card_kw_aura"),
-    (
-        Keywords::BARRIER,
-        "temp_kw_barrier",
-        "kw_barrier",
-        "card_kw_barrier",
-    ),
+/// 場で現在持っているキーワードの欄と、カード自体の特徴の欄。
+const KEYWORD_TABLE: [(Keywords, &str, &str); Keywords::COUNT] = [
+    (Keywords::WARD, "kw_ward", "card_kw_ward"),
+    (Keywords::STORM, "kw_storm", "card_kw_storm"),
+    (Keywords::RUSH, "kw_rush", "card_kw_rush"),
+    (Keywords::BANE, "kw_bane", "card_kw_bane"),
+    (Keywords::DRAIN, "kw_drain", "card_kw_drain"),
+    (Keywords::AMBUSH, "kw_ambush", "card_kw_ambush"),
+    (Keywords::INTIMIDATE, "kw_intimidate", "card_kw_intimidate"),
+    (Keywords::AURA, "kw_aura", "card_kw_aura"),
+    (Keywords::BARRIER, "kw_barrier", "card_kw_barrier"),
     (
         Keywords::DOUBLE_ATTACK,
-        "temp_kw_double_attack",
         "kw_double_attack",
         "card_kw_double_attack",
     ),
     (
         Keywords::CANNOT_ATTACK,
-        "temp_kw_cannot_attack",
         "kw_cannot_attack",
         "card_kw_cannot_attack",
     ),
     (
         Keywords::INDESTRUCTIBLE,
-        "temp_kw_indestructible",
         "kw_indestructible",
         "card_kw_indestructible",
     ),
     (
         Keywords::TRIPLE_ATTACK,
-        "temp_kw_triple_attack",
         "kw_triple_attack",
         "card_kw_triple_attack",
     ),
     (
         Keywords::IGNORE_WARD,
-        "temp_kw_ignore_ward",
         "kw_ignore_ward",
         "card_kw_ignore_ward",
     ),
     (
         Keywords::BANISH_ON_LEAVE,
-        "temp_kw_banish_on_leave",
         "kw_banish_on_leave",
         "card_kw_banish_on_leave",
     ),
     (
         Keywords::DAMAGE_CAP_3,
-        "temp_kw_damage_cap_3",
         "kw_damage_cap_3",
         "card_kw_damage_cap_3",
     ),
     // 相手の選択を狭める（(card:90074120)）。行動のマスクに出るので、このビットは `Agent` の入力にも対象選択の制限を含める。
     (
         Keywords::CHOICE_LOCK,
-        "temp_kw_choice_lock",
         "kw_choice_lock",
         "card_kw_choice_lock",
     ),
+];
+
+/// 自分のターンの終わりに切れるキーワードの欄の名前。並びは [`KEYWORD_TABLE`] と同じ。
+const OWN_TURN_END_KEYWORD_NAMES: [&str; Keywords::COUNT] = [
+    "kw_until_own_turn_end_ward",
+    "kw_until_own_turn_end_storm",
+    "kw_until_own_turn_end_rush",
+    "kw_until_own_turn_end_bane",
+    "kw_until_own_turn_end_drain",
+    "kw_until_own_turn_end_ambush",
+    "kw_until_own_turn_end_intimidate",
+    "kw_until_own_turn_end_aura",
+    "kw_until_own_turn_end_barrier",
+    "kw_until_own_turn_end_double_attack",
+    "kw_until_own_turn_end_cannot_attack",
+    "kw_until_own_turn_end_indestructible",
+    "kw_until_own_turn_end_triple_attack",
+    "kw_until_own_turn_end_ignore_ward",
+    "kw_until_own_turn_end_banish_on_leave",
+    "kw_until_own_turn_end_damage_cap_3",
+    "kw_until_own_turn_end_choice_lock",
+];
+
+/// 相手のターンの終わりに切れるキーワードの欄の名前。並びは [`KEYWORD_TABLE`] と同じ。
+const OPPONENT_TURN_END_KEYWORD_NAMES: [&str; Keywords::COUNT] = [
+    "kw_until_opponent_turn_end_ward",
+    "kw_until_opponent_turn_end_storm",
+    "kw_until_opponent_turn_end_rush",
+    "kw_until_opponent_turn_end_bane",
+    "kw_until_opponent_turn_end_drain",
+    "kw_until_opponent_turn_end_ambush",
+    "kw_until_opponent_turn_end_intimidate",
+    "kw_until_opponent_turn_end_aura",
+    "kw_until_opponent_turn_end_barrier",
+    "kw_until_opponent_turn_end_double_attack",
+    "kw_until_opponent_turn_end_cannot_attack",
+    "kw_until_opponent_turn_end_indestructible",
+    "kw_until_opponent_turn_end_triple_attack",
+    "kw_until_opponent_turn_end_ignore_ward",
+    "kw_until_opponent_turn_end_banish_on_leave",
+    "kw_until_opponent_turn_end_damage_cap_3",
+    "kw_until_opponent_turn_end_choice_lock",
 ];
 
 const MY_BOARD_SLOT_NAMES: [&str; MAX_BOARD] = [
@@ -356,14 +366,18 @@ impl Encoder {
     }
 
     fn encode_with_sink<S: Sink>(&self, db: &CardDb, game: &Game, viewer: Seat, sink: &mut S) {
+        // 選んでいる席の相手には、成立の前の見え方で出す [rule:fusion.target-while-choosing] [rule:choose.pending-hidden]。
+        let view;
+        let game = if matches!(game.phase, Phase::Choosing(seat) if seat != viewer) {
+            view = game.as_seen_by_opponent_during_choosing();
+            &view
+        } else {
+            game
+        };
         let viewer_to_move = game.deciding_seat() == Some(viewer);
-        // 選択中であることと選択の種類は、選ぶプレイヤーの相手には出さない [rule:fusion.target-while-choosing] [rule:choose.pending-hidden]。
-        let hides_choosing = matches!(game.phase, Phase::Choosing(_)) && !viewer_to_move;
         let phase_oh = match game.phase {
             Phase::Mulligan(_) => [1.0, 0.0, 0.0, 0.0],
             Phase::Main(_) => [0.0, 1.0, 0.0, 0.0],
-            // 相手にはメインの段階として出す。
-            Phase::Choosing(_) if hides_choosing => [0.0, 1.0, 0.0, 0.0],
             Phase::Choosing(_) => [0.0, 0.0, 1.0, 0.0],
             Phase::Over(_) => [0.0, 0.0, 0.0, 1.0],
         };
@@ -387,8 +401,7 @@ impl Encoder {
 
         let mut choosing_filter_oh = [0.0f32; CHOICE_FILTERS];
         let mut choosing_remaining = 0.0f32;
-        if !hides_choosing
-            && matches!(game.phase, Phase::Choosing(_))
+        if matches!(game.phase, Phase::Choosing(_))
             && let Some(pending) = &game.pending
             && let Some(slot) = pending.slots.iter().find(|s| !s.is_full())
         {
@@ -413,7 +426,7 @@ impl Encoder {
         let me = game.player(viewer);
         sink.begin_segment("me");
         sink.begin_elem(0);
-        encode_player(me, game.turn, me.extra_pp_armed, sink);
+        encode_player(me, viewer, me.extra_pp_armed, sink);
         sink.end_segment();
 
         // 3. 相手
@@ -421,7 +434,7 @@ impl Encoder {
         sink.begin_segment("opp");
         sink.begin_elem(0);
         // 有効化は消費が確定するまで相手に見えない [rule:extra-pp.arm-hidden]。
-        encode_player(opp, game.turn, false, sink);
+        encode_player(opp, viewer, false, sink);
         sink.end_segment();
 
         // 合法手の要約。viewer の手番のときだけ計算し、相手の手札は参照しない。
@@ -452,6 +465,7 @@ impl Encoder {
             self.encode_board_slot(
                 db,
                 game.turn,
+                viewer,
                 unit,
                 SlotView {
                     can_attack_leader: can_leader,
@@ -470,7 +484,15 @@ impl Encoder {
         for (i, &slot_name) in OPP_BOARD_SLOT_NAMES.iter().enumerate() {
             sink.begin_elem(i);
             let unit = opp.board.get(i);
-            self.encode_board_slot(db, game.turn, unit, SlotView::OPPONENT, slot_name, sink);
+            self.encode_board_slot(
+                db,
+                game.turn,
+                viewer,
+                unit,
+                SlotView::OPPONENT,
+                slot_name,
+                sink,
+            );
         }
         sink.end_segment();
 
@@ -492,7 +514,14 @@ impl Encoder {
                 sink.push("present", 1.0);
                 sink.push("cost", cost);
                 sink.push("raw_cost", raw_cost);
-                sink.push("temp_cost_mod", hc.state.temp_cost_mod as f32 / 10.0);
+                sink.push(
+                    "cost_until_own_turn_end",
+                    hc.state.cost.until(viewer) as f32 / 10.0,
+                );
+                sink.push(
+                    "cost_until_opponent_turn_end",
+                    hc.state.cost.until(viewer.other()) as f32 / 10.0,
+                );
                 sink.push("atk_mod", hc.atk_mod_total() as f32 / 10.0);
                 sink.push("life_mod", hc.life_mod_total() as f32 / 10.0);
                 sink.push(
@@ -504,14 +533,15 @@ impl Encoder {
                 sink.push("playable", bool_f32(legal.playable_hand[i]));
                 sink.push("choosable", bool_f32(legal.choosable_hand[i]));
                 sink.push("can_fuse", bool_f32(legal.can_fuse[i]));
-                sink.push("fused_kinds", hc.fused_kinds(db) as f32 / 3.0);
+                sink.push("fused_kinds", hc.fused_kinds() as f32 / 3.0);
                 sink.push_card_feats(self.card_features_array(hc.card));
                 sink.push_card(slot_name, self.vocab.index(hc.card) as i32);
             } else {
                 sink.push("present", 0.0);
                 sink.push("cost", 0.0);
                 sink.push("raw_cost", 0.0);
-                sink.push("temp_cost_mod", 0.0);
+                sink.push("cost_until_own_turn_end", 0.0);
+                sink.push("cost_until_opponent_turn_end", 0.0);
                 sink.push("atk_mod", 0.0);
                 sink.push("life_mod", 0.0);
                 sink.push("gauge", 0.0);
@@ -674,6 +704,7 @@ impl Encoder {
         &self,
         db: &CardDb,
         game_turn: u32,
+        viewer: Seat,
         unit: Option<&Unit>,
         SlotView {
             can_attack_leader,
@@ -687,9 +718,17 @@ impl Encoder {
         if let Some(u) = unit {
             sink.push("present", 1.0);
             sink.push("atk", u.atk.max(0) as f32 / 10.0);
+            sink.push(
+                "atk_until_own_turn_end",
+                u.atk_parts.until(viewer) as f32 / 10.0,
+            );
+            sink.push(
+                "atk_until_opponent_turn_end",
+                u.atk_parts.until(viewer.other()) as f32 / 10.0,
+            );
             sink.push("life", u.life as f32 / 10.0);
             sink.push("max_life", u.max_life as f32 / 10.0);
-            for &(kw, _, field_name, _) in &KEYWORD_TABLE {
+            for &(kw, field_name, _) in &KEYWORD_TABLE {
                 sink.push(field_name, bool_f32(u.keywords.contains(kw)));
             }
             let (evo_none, evo_evolved, evo_super) = match u.evolution {
@@ -737,23 +776,29 @@ impl Encoder {
             };
             sink.push("lost_last_words", bool_f32(lost_last_words));
             sink.push("lost_abilities", bool_f32(lost_abilities));
-            // ターン終了までの `atk`・`keywords` の部分。このターンが終わると消える。
-            sink.push("temp_atk", u.temp_atk as f32 / 10.0);
-            for &(kw, temp_name, _, _) in &KEYWORD_TABLE {
-                sink.push(temp_name, bool_f32(u.temp_keywords.contains(kw)));
+            // 観測者から見て自分のターン終了時に切れる分、相手のターン終了時に切れる分の順。
+            for (i, &(kw, _, _)) in KEYWORD_TABLE.iter().enumerate() {
+                sink.push(
+                    OWN_TURN_END_KEYWORD_NAMES[i],
+                    bool_f32(u.keyword_parts.until(viewer).contains(kw)),
+                );
             }
-            sink.push(
-                "opp_turn_kw_cannot_attack",
-                bool_f32(u.opp_turn_keywords.contains(Keywords::CANNOT_ATTACK)),
-            );
+            for (i, &(kw, _, _)) in KEYWORD_TABLE.iter().enumerate() {
+                sink.push(
+                    OPPONENT_TURN_END_KEYWORD_NAMES[i],
+                    bool_f32(u.keyword_parts.until(viewer.other()).contains(kw)),
+                );
+            }
             sink.push_card_feats(self.card_features_array(u.card));
             sink.push_card(slot_name, self.vocab.index(u.card) as i32);
         } else {
             sink.push("present", 0.0);
             sink.push("atk", 0.0);
+            sink.push("atk_until_own_turn_end", 0.0);
+            sink.push("atk_until_opponent_turn_end", 0.0);
             sink.push("life", 0.0);
             sink.push("max_life", 0.0);
-            for &(_, _, field_name, _) in &KEYWORD_TABLE {
+            for &(_, field_name, _) in &KEYWORD_TABLE {
                 sink.push(field_name, 0.0);
             }
             sink.push("evo_none", 0.0);
@@ -779,11 +824,12 @@ impl Encoder {
             }
             sink.push("lost_last_words", 0.0);
             sink.push("lost_abilities", 0.0);
-            sink.push("temp_atk", 0.0);
-            for &(_, temp_name, _, _) in &KEYWORD_TABLE {
-                sink.push(temp_name, 0.0);
+            for &name in &OWN_TURN_END_KEYWORD_NAMES {
+                sink.push(name, 0.0);
             }
-            sink.push("opp_turn_kw_cannot_attack", 0.0);
+            for &name in &OPPONENT_TURN_END_KEYWORD_NAMES {
+                sink.push(name, 0.0);
+            }
             sink.push_card_feats(&ZERO_CARD_FEATS);
             sink.push_card(slot_name, 0);
         }
@@ -836,7 +882,7 @@ fn mode_picked(p: &Pending) -> [bool; MAX_MODES] {
 
 fn encode_player<S: Sink>(
     p: &cardsim_core::Player,
-    game_turn: u32,
+    viewer: Seat,
     extra_pp_armed: bool,
     sink: &mut S,
 ) {
@@ -852,11 +898,11 @@ fn encode_player<S: Sink>(
     sink.push("evolved_this_turn", bool_f32(p.evolved_this_turn));
     sink.push(
         "attacked_leader_this_turn",
-        bool_f32(p.attacked_leader_this_turn),
+        bool_f32(p.tally.attacked_leader_this_turn),
     );
     sink.push(
         "attacked_leader_last_turn",
-        bool_f32(p.attacked_leader_last_turn),
+        bool_f32(p.tally.attacked_leader_last_turn),
     );
     sink.push("deck", p.deck.len() as f32 / 40.0);
     sink.push("hand", p.hand.len() as f32 / 9.0);
@@ -866,30 +912,66 @@ fn encode_player<S: Sink>(
     sink.push("turns_taken", p.turns_taken as f32 / 10.0);
     // 公開情報：デッキ全体のコストを半分にする効果をプレイした回数。
     sink.push("deck_cost_halvings", f32::from(p.deck_cost_halvings));
-    sink.push("followers_entered", f32::from(p.followers_entered) / 20.0);
+    sink.push(
+        "followers_entered",
+        f32::from(p.tally.followers_entered) / 20.0,
+    );
     // 公開情報：ゲームが【コンボ】の数を表示する。
     sink.push("combo", f32::from(p.combo) / 5.0);
     // 公開情報：このターンに【アクト】したアミュレットがあるか、その中に証拠のアミュレットがあるか。
     sink.push(
         "engaged_amulet_this_turn",
-        bool_f32(p.engaged_amulet_this_turn),
+        bool_f32(p.tally.engaged_amulets_this_turn.is_some()),
     );
     sink.push(
         "engaged_clue_this_turn",
-        bool_f32(p.engaged_amulets_this_turn.matches(Tribes::CLUE)),
+        bool_f32(
+            p.tally
+                .engaged_amulets_this_turn
+                .is_some_and(|tribes| tribes.matches(Tribes::CLUE)),
+        ),
     );
     // 公開情報：アーティファクトが場に出たのを両プレイヤーが見た。
-    sink.push("artifact_kinds", p.artifacts_entered.len() as f32 / 5.0);
     sink.push(
-        "leader_shielded",
-        bool_f32(game_turn <= p.leader_shielded_until),
+        "artifact_kinds",
+        p.tally.artifacts_entered.len() as f32 / 5.0,
+    );
+    // ダメージ無効は現在の値に加え、観測者とその相手のターン終了時に切れる分をそれぞれ出す。
+    let marks = p.leader_marks.current(LeaderMarks::NONE);
+    sink.push(
+        "leader_damage_cap_0",
+        bool_f32(marks.contains(LeaderMarks::DAMAGE_CAP_0)),
+    );
+    sink.push(
+        "leader_damage_cap_0_until_own_turn_end",
+        bool_f32(
+            p.leader_marks
+                .until(viewer)
+                .contains(LeaderMarks::DAMAGE_CAP_0),
+        ),
+    );
+    sink.push(
+        "leader_damage_cap_0_until_opponent_turn_end",
+        bool_f32(
+            p.leader_marks
+                .until(viewer.other())
+                .contains(LeaderMarks::DAMAGE_CAP_0),
+        ),
     );
     sink.push(
         "leader_damage_taken_bonus",
         f32::from(p.leader_damage_taken_bonus) / 3.0,
     );
     // リーダーが【バリア】を持つ（(card:10362210)）。公開情報で、フォロワーの【バリア】と同じ。
-    sink.push("leader_barrier", bool_f32(p.leader_barrier));
+    sink.push(
+        "leader_barrier",
+        bool_f32(marks.contains(LeaderMarks::BARRIER)),
+    );
+    // デッキの下が勝利のカードかどうかは公開情報 [rule:zones.deck-out]。
+    sink.push(
+        "deck_bottom_victory",
+        bool_f32(p.deck_bottom == DeckBottom::Victory),
+    );
 }
 
 #[derive(Default)]
@@ -1130,6 +1212,17 @@ const WATCH_SUBJECT_KINDS: [&str; 6] = [
     "card_watch_subject_kind_follower_or_amulet",
 ];
 
+const WATCH_FILTER_CLASSES: [&str; 8] = [
+    "card_watch_filter_class_neutral",
+    "card_watch_filter_class_forest",
+    "card_watch_filter_class_sword",
+    "card_watch_filter_class_rune",
+    "card_watch_filter_class_dragon",
+    "card_watch_filter_class_abyss",
+    "card_watch_filter_class_haven",
+    "card_watch_filter_class_portal",
+];
+
 const WATCH_FILTER_KEYWORDS: [&str; Keywords::COUNT] = [
     "card_watch_filter_kw_ward",
     "card_watch_filter_kw_storm",
@@ -1212,11 +1305,16 @@ struct TriggerFeatures {
     attack_target: [f32; 3],
     turn_side: [f32; 3],
     subject_kind: [f32; 6],
+    class: [f32; 8],
     tribe: [f32; Tribes::ID_COUNT],
     keyword: [f32; Keywords::COUNT],
     card_named: f32,
     min_original_cost: f32,
     min_original_cost_value: f32,
+    original_cost: f32,
+    original_cost_value: f32,
+    cost_in: [f32; 16],
+    super_evolved: f32,
     cost_changed: f32,
     enhanced: f32,
     loot: f32,
@@ -1237,11 +1335,16 @@ impl Default for TriggerFeatures {
             attack_target: [0.0; 3],
             turn_side: [0.0; 3],
             subject_kind: [0.0; 6],
+            class: [0.0; 8],
             tribe: [0.0; Tribes::ID_COUNT],
             keyword: [0.0; Keywords::COUNT],
             card_named: 0.0,
             min_original_cost: 0.0,
             min_original_cost_value: 0.0,
+            original_cost: 0.0,
+            original_cost_value: 0.0,
+            cost_in: [0.0; 16],
+            super_evolved: 0.0,
             cost_changed: 0.0,
             enhanced: 0.0,
             loot: 0.0,
@@ -1307,6 +1410,9 @@ impl TriggerFeatures {
         }
         let filter = watch.filter;
         self.subject_kind[subject_kind_index(filter.kind)] = 1.0;
+        if let Some(class) = filter.class {
+            self.class[class_index(class)] = 1.0;
+        }
         if filter.tribe != Tribes::NONE {
             for id in 0..Tribes::ID_COUNT {
                 if filter.tribe.matches(Tribes::from_id(id as u32)) {
@@ -1315,7 +1421,7 @@ impl TriggerFeatures {
             }
         }
         if filter.keyword != Keywords::NONE {
-            for (i, &(kw, _, _, _)) in KEYWORD_TABLE.iter().enumerate() {
+            for (i, &(kw, _, _)) in KEYWORD_TABLE.iter().enumerate() {
                 if filter.keyword.contains(kw) {
                     self.keyword[i] = 1.0;
                 }
@@ -1327,6 +1433,20 @@ impl TriggerFeatures {
         if let Some(cost) = filter.min_original_cost {
             self.min_original_cost = 1.0;
             self.min_original_cost_value = f32::from(cost) / 10.0;
+        }
+        if let Some(cost) = filter.original_cost {
+            self.original_cost = 1.0;
+            self.original_cost_value = f32::from(cost) / 10.0;
+        }
+        if let Some(mask) = filter.cost_in {
+            for (cost, value) in self.cost_in.iter_mut().enumerate() {
+                if mask & (1 << cost) != 0 {
+                    *value = 1.0;
+                }
+            }
+        }
+        if filter.super_evolved {
+            self.super_evolved = 1.0;
         }
         if filter.cost_changed {
             self.cost_changed = 1.0;
@@ -1377,6 +1497,9 @@ fn emit_trigger_features(f: &mut impl FnMut(&str, f32), t: &TriggerFeatures) {
     for (name, value) in WATCH_SUBJECT_KINDS.iter().zip(t.subject_kind) {
         f(name, value);
     }
+    for (name, value) in WATCH_FILTER_CLASSES.iter().zip(t.class) {
+        f(name, value);
+    }
     for (id, value) in t.tribe.iter().enumerate() {
         let name = format!("card_watch_filter_tribe_{id}");
         f(&name, *value);
@@ -1390,6 +1513,16 @@ fn emit_trigger_features(f: &mut impl FnMut(&str, f32), t: &TriggerFeatures) {
         "card_watch_filter_min_original_cost_value",
         t.min_original_cost_value,
     );
+    f("card_watch_filter_original_cost", t.original_cost);
+    f(
+        "card_watch_filter_original_cost_value",
+        t.original_cost_value,
+    );
+    for (cost, value) in t.cost_in.iter().enumerate() {
+        let name = format!("card_watch_filter_cost_{cost}");
+        f(&name, *value);
+    }
+    f("card_watch_filter_super_evolved", t.super_evolved);
     f("card_watch_filter_cost_changed", t.cost_changed);
     f("card_watch_filter_enhanced", t.enhanced);
     f("card_watch_filter_loot", t.loot);
@@ -1686,7 +1819,6 @@ fn walk_cond(cond: &Cond, s: &mut EffectSummary) {
         | Cond::AttackingFollower
         | Cond::ThisCostIs(_)
         | Cond::EngagedDamaged
-        | Cond::SubjectOriginalCostIs(_)
         | Cond::HandTopOriginalCostsExceed(_)
         | Cond::AttackedLeaderLastTurn
         | Cond::RallyAtLeast(_)
@@ -1697,10 +1829,6 @@ fn walk_cond(cond: &Cond, s: &mut EffectSummary) {
         | Cond::Chose(_)
         | Cond::ChoseAlly(..)
         | Cond::DeckHighlanderAtPlay
-        | Cond::SubjectCostIn(_)
-        | Cond::SubjectSuperEvolved
-        | Cond::SubjectNamed(_)
-        | Cond::SubjectClass(_)
         | Cond::HandSameCostAtLeast(_)
         | Cond::OwnLifeAboveEnemy
         | Cond::OwnLastWordsCard
@@ -1711,7 +1839,6 @@ fn walk_cond(cond: &Cond, s: &mut EffectSummary) {
         | Cond::BothMaxPpAtLeast(_)
         | Cond::NoAllyFollowerAttackedThisTurn
         | Cond::ThisLifeAtMost(_)
-        | Cond::SubjectHasKeyword(_)
         | Cond::HandCountAtLeast(_)
         // これ自身の進化の状態を見る条件（値の特徴に含める）。
         | Cond::ThisSuperEvolved
@@ -1986,7 +2113,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             walk_target(target, s);
             s.bounce += 1.0;
         }
-        Effect::TransformInHand(_) | Effect::TransformChosenToEnemyDeckCopy(_) => {
+        Effect::TransformThis(_) | Effect::TransformChosenToEnemyDeckCopy(_) => {
             s.transform += 1.0;
         }
         Effect::Transform(target, _) => {
@@ -2095,7 +2222,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             }
             let count = KEYWORD_TABLE
                 .iter()
-                .filter(|&&(flag, _, _, _)| keywords.contains(flag))
+                .filter(|&&(flag, _, _)| keywords.contains(flag))
                 .count();
             s.grant_keyword_count += count as f32 / 10.0;
             s.grant_rewrite_count += rewrites.len() as f32 / 10.0;
@@ -2119,7 +2246,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             walk_target(target, s);
             let count = KEYWORD_TABLE
                 .iter()
-                .filter(|&&(flag, _, _, _)| kw.contains(flag))
+                .filter(|&&(flag, _, _)| kw.contains(flag))
                 .count();
             s.grant_keyword_count += count as f32 / 10.0;
         }
@@ -2276,7 +2403,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
                 s.banish_deck_original_cost += 1.0;
             }
         }
-        Effect::ReplaceDeck(_) | Effect::WinOnDeckOut => s.deck_dedupe += 1.0,
+        Effect::ReplaceDeck(_) | Effect::TransformDeckBottomToVictory => s.deck_dedupe += 1.0,
         Effect::TransformHandAndDeck { .. } => s.transform += 1.0,
         Effect::DiscardHandExcept(_) => walk_effect(db, &Effect::DiscardHand, s),
         // もう一度働く中身は、同じカードの【ファンファーレ】の特徴に含まれる。
@@ -2459,7 +2586,7 @@ fn emit_card_features(db: Option<&CardDb>, def: Option<&CardDef>, mut f: impl Fn
 
     // キーワードの特徴は、場に出るときの印から作る。
     let marks = d.marks();
-    for &(kw, _, _, card_field_name) in &KEYWORD_TABLE {
+    for &(kw, _, card_field_name) in &KEYWORD_TABLE {
         f(card_field_name, bool_f32(marks.contains(kw)));
     }
 
@@ -2785,23 +2912,31 @@ impl Sink for SliceSink<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::KEYWORD_TABLE;
+    use super::{KEYWORD_TABLE, OPPONENT_TURN_END_KEYWORD_NAMES, OWN_TURN_END_KEYWORD_NAMES};
     use cardsim_core::Keywords;
 
     /// 欄の表が `Keywords::ALL` の各キーワードを1回ずつ、ビットの順に持つ。
-    /// ターン終了までの欄とカードの特徴の欄の名前は、場のカードの欄の名前に `temp_`・`card_` を付けたもの。
+    /// 期限つきの欄とカードの特徴の欄は、場のキーワードの欄と同じ接尾辞を使う。
     #[test]
     fn every_keyword_has_its_fields_in_bit_order() {
-        for (index, (keyword, temp_name, field_name, card_field_name)) in
-            KEYWORD_TABLE.iter().enumerate()
-        {
+        for (index, (keyword, field_name, card_field_name)) in KEYWORD_TABLE.iter().enumerate() {
             assert_eq!(
                 *keyword,
                 Keywords::ALL[index],
                 "{field_name} is not the keyword at {index}"
             );
-            assert_eq!(*temp_name, alloc::format!("temp_{field_name}"));
             assert_eq!(*card_field_name, alloc::format!("card_{field_name}"));
+            let suffix = field_name
+                .strip_prefix("kw_")
+                .expect("a keyword field name starts with kw_");
+            assert_eq!(
+                OWN_TURN_END_KEYWORD_NAMES[index],
+                alloc::format!("kw_until_own_turn_end_{suffix}")
+            );
+            assert_eq!(
+                OPPONENT_TURN_END_KEYWORD_NAMES[index],
+                alloc::format!("kw_until_opponent_turn_end_{suffix}")
+            );
         }
     }
 }

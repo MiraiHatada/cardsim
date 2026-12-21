@@ -61,7 +61,7 @@ pub(super) fn rule_win_on_deck_out(
         ],
     )
     .then_some(())?;
-    fin(cur).then_some(Effect::WinOnDeckOut)
+    fin(cur).then_some(Effect::TransformDeckBottomToVictory)
 }
 
 /// 「自分のデッキを【…デッキ】にする。」 → `Effect::ReplaceDeck`。文面はデッキの名前だけを書くので、中身は名前からスクリプトの定義を引く。
@@ -225,7 +225,7 @@ mod tests {
                 &names,
                 spell,
             ),
-            Effect::WinOnDeckOut
+            Effect::TransformDeckBottomToVictory
         );
         unread(
             &[

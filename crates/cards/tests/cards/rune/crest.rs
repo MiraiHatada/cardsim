@@ -245,7 +245,15 @@ fn shiimu_crest_buffs_a_celestial_hand_on_attack() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![], 10, 7));
     push_crest(&mut g, Seat::First, SHIIMU_CREST, None);
-    let hand = unit(501, CELESTIAL_HAND, 1, 1, Keywords::NONE, 0);
+    let hand = unit_with_tribes(
+        501,
+        CELESTIAL_HAND,
+        1,
+        1,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::ENCROACHER,
+    );
     common::player_mut(&mut g, Seat::First).board.push(hand);
 
     assert_eq!(g.player(Seat::Second).life, 20);

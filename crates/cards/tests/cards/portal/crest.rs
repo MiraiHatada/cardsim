@@ -269,7 +269,8 @@ fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
     end_turn(&mut g, &db); // 相手（Second）のターン
     {
         let mut u = unit(9002, common::QUICKBLADER, 6, 6, 1);
-        u.keywords = Keywords::STORM | Keywords::DOUBLE_ATTACK;
+        u.keyword_parts = cardsim_core::Timed::settled(Keywords::STORM | Keywords::DOUBLE_ATTACK);
+        u.refresh_keywords();
         u.entered_turn = 0;
         common::player_mut(&mut g, Seat::Second).board = vec![u];
     }
@@ -283,7 +284,7 @@ fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
     );
     let a = &g.player(Seat::Second).board[0];
     assert_eq!(a.atk, 3, "-3/-0 until end of turn");
-    assert_eq!(a.temp_atk, -3);
+    assert_eq!(a.atk_parts.until(Seat::Second), -3);
     assert_eq!(
         g.player(Seat::First).life,
         17,
@@ -299,7 +300,7 @@ fn luo_crest_weakens_a_storm_follower_attacking_the_leader() {
     );
     let a = &g.player(Seat::Second).board[0];
     assert_eq!(a.atk, 0, "the second attack is weakened again");
-    assert_eq!(a.temp_atk, -6);
+    assert_eq!(a.atk_parts.until(Seat::Second), -6);
     assert_eq!(
         g.player(Seat::First).life,
         17,
@@ -417,11 +418,13 @@ fn slow_crest_works_before_the_turn_start_draw() {
     let p = g.player(Seat::First);
     assert_eq!(p.hand.len(), 2, "one original plus one drawn");
     assert_eq!(
-        p.hand[0].state.temp_cost_mod, 1,
+        p.hand[0].state.cost.until(Seat::First),
+        1,
         "the card already in hand gets +1"
     );
     assert_eq!(
-        p.hand[1].state.temp_cost_mod, 0,
+        p.hand[1].state.cost.until(Seat::First),
+        0,
         "the card drawn at turn start does not get +1"
     );
 }

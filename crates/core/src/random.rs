@@ -10,8 +10,9 @@ use alloc::vec::Vec;
 
 use crate::action::ActionError;
 use crate::card::CardId;
+use crate::occurrence::Occurrence;
 use crate::rng::Rng;
-use crate::state::{Game, InstanceId, ReserveState, Seat};
+use crate::state::{DeckBottom, Game, InstanceId, ReserveState, Seat};
 use crate::trace::RandomClass;
 
 /// ランダムに決まった値。記録の値の行の中身になる。
@@ -24,8 +25,8 @@ pub enum RandomValue {
         card: CardId,
         state: Option<Box<ReserveState>>,
     },
-    /// 山札が0枚で引いたときのカード。`win` は勝利のカードか（そうでなければ死神のカード）。
-    DeckOut { seat: Seat, win: bool },
+    /// 山札が0枚のときに引いたデッキの下のカード [rule:zones.deck-out]。
+    DeckOut { seat: Seat, bottom: DeckBottom },
     /// 生成・変身の候補から選んだカードの種類。
     Card(CardId),
     /// 手札のカード。`position` は選んだ時点の手札の位置（0から）。
@@ -280,7 +281,13 @@ impl Game {
             let index = self.rng.0.below(candidates.len());
             candidates[index].clone()
         };
-        self.trace_random(class, seat, candidates.len(), value.clone(), false);
+        self.commit(Occurrence::Random {
+            class,
+            seat,
+            n: candidates.len(),
+            value: &value,
+            drew: false,
+        });
         value
     }
 
@@ -309,7 +316,13 @@ impl Game {
             return None;
         }
         let (value, position) = self.pick_deck_card(RandomClass::Constrained, seat, indices, false);
-        self.trace_random(RandomClass::Constrained, seat, indices.len(), value, drew);
+        self.commit(Occurrence::Random {
+            class: RandomClass::Constrained,
+            seat,
+            n: indices.len(),
+            value: &value,
+            drew,
+        });
         let index = indices[position];
         Some(self.player_mut(seat).deck.remove(index))
     }
@@ -328,7 +341,13 @@ impl Game {
             let value = self.deck_value(seat, chosen);
             (value, self.first_equivalent_in_range(seat, len, chosen))
         };
-        self.trace_random(RandomClass::Constrained, seat, len, value, true);
+        self.commit(Occurrence::Random {
+            class: RandomClass::Constrained,
+            seat,
+            n: len,
+            value: &value,
+            drew: true,
+        });
         Some(self.player_mut(seat).deck.remove(position))
     }
 

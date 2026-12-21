@@ -6,7 +6,7 @@
 use cardsim_core::state::deck_card_cost;
 use cardsim_core::{
     Ability, CardDb, CardDef, CardId, CardKind, Effect, Held, Keywords, MutationResult,
-    ReserveCard, ReserveMutation, ReserveState, ReserveZone, Trigger,
+    ReserveCard, ReserveMutation, ReserveState, ReserveZone, Seat, Timed, Trigger,
 };
 
 use crate::common::*;
@@ -104,7 +104,10 @@ fn setting_a_cost_to_its_current_value_is_applied() {
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
-        &ReserveMutation::AddCostUntilEndOfTurn(-1),
+        &ReserveMutation::AddCostUntil {
+            n: -1,
+            seat: Seat::First,
+        },
     );
     assert_eq!(c.raw_cost(db.get(c.card)), 3);
     assert_eq!(
@@ -113,7 +116,11 @@ fn setting_a_cost_to_its_current_value_is_applied() {
         "the same value is still an applicable pair"
     );
     assert_eq!(c.raw_cost(db.get(c.card)), 3);
-    assert_eq!(c.state.temp_cost_mod, 0, "the temporary change ends");
+    assert_eq!(
+        c.state.cost,
+        Timed::settled(-1),
+        "the temporary change ends"
+    );
 }
 
 #[test]
@@ -136,38 +143,48 @@ fn a_temporary_cost_change_expires_at_the_end_of_the_turn() {
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
-        &ReserveMutation::AddCostUntilEndOfTurn(-2),
+        &ReserveMutation::AddCostUntil {
+            n: -2,
+            seat: Seat::First,
+        },
     );
     assert_eq!(c.raw_cost(db.get(c.card)), 2);
-    // 「コストを3にする」は、ターン終了までの変化も終わらせる。
+    // 永続のコスト指定は期限つきの変更も消す。
     c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::SetCost(3));
     assert_eq!(c.raw_cost(db.get(c.card)), 3);
-    assert_eq!(c.state.temp_cost_mod, 0);
-    // 「ターン終了まで-1」と「相手のターン終了まで+1」。
+    assert_eq!(c.state.cost, Timed::settled(-1));
+    // 期限切れで空になるのはターンを終えた席の箱だけ。
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
-        &ReserveMutation::AddCostUntilEndOfTurn(-1),
+        &ReserveMutation::AddCostUntil {
+            n: -1,
+            seat: Seat::First,
+        },
     );
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
-        &ReserveMutation::AddCostUntilOpponentTurnEnd { n: 1, until: 5 },
+        &ReserveMutation::AddCostUntil {
+            n: 1,
+            seat: Seat::Second,
+        },
     );
     assert_eq!(c.raw_cost(db.get(c.card)), 3);
-    // 相手のターンでない終わりでは、相手のターン終了までの変化は残る。
-    c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::Expire { turn: 4 });
-    assert_eq!(c.state.temp_cost_mod, 0);
-    assert_eq!(c.raw_cost(db.get(c.card)), 4);
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
-        &ReserveMutation::AddCostUntilEndOfTurn(-1),
+        &ReserveMutation::Expire { seat: Seat::Second },
     );
-    // 相手のターン（5）の終わりに、両方の一時的な変化が消える。
-    c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::Expire { turn: 5 });
-    assert_eq!((c.state.temp_cost_mod, c.state.opp_turn_cost_mod), (0, 0));
-    assert_eq!(c.state.opp_turn_cost_until, 0);
+    assert_eq!(c.state.cost.until(Seat::Second), 0);
+    assert_eq!(c.state.cost.until(Seat::First), -1);
+    assert_eq!(c.raw_cost(db.get(c.card)), 2);
+    c.apply_mutation(
+        &db,
+        ReserveZone::Hand,
+        &ReserveMutation::Expire { seat: Seat::First },
+    );
+    assert_eq!(c.state.cost.until(Seat::First), 0);
     assert_eq!(c.raw_cost(db.get(c.card)), 3, "the permanent change stays");
 }
 
@@ -293,7 +310,7 @@ fn fusion_appends_the_materials_in_order_and_records_the_turn() {
     );
     assert_eq!(c.state.fused, materials, "the order is kept");
     assert_eq!(c.state.fused_turn, 7);
-    assert_eq!(c.fused_kinds(&db), 2, "two kinds of names");
+    assert_eq!(c.fused_kinds(), 2, "two kinds of cards");
 }
 
 #[test]
@@ -411,11 +428,21 @@ fn the_same_initial_state_and_mutations_give_the_same_values() {
     let apply = |zone: ReserveZone| {
         let mut c = card(1, COST_4);
         c.apply_mutation(&db, zone, &ReserveMutation::AddCost(-2));
-        c.apply_mutation(&db, zone, &ReserveMutation::AddCostUntilEndOfTurn(1));
         c.apply_mutation(
             &db,
             zone,
-            &ReserveMutation::AddCostUntilOpponentTurnEnd { n: 1, until: 5 },
+            &ReserveMutation::AddCostUntil {
+                n: 1,
+                seat: Seat::First,
+            },
+        );
+        c.apply_mutation(
+            &db,
+            zone,
+            &ReserveMutation::AddCostUntil {
+                n: 1,
+                seat: Seat::Second,
+            },
         );
         c.state
     };

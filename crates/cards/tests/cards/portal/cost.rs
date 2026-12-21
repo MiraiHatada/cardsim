@@ -155,7 +155,7 @@ fn geographer_skips_artifact_followers_above_five() {
         me.pp = me.pp.min(7);
         me.sep = 2;
         // 手札でコストが3上がった状態（3 + 3 = 6）。
-        me.hand[1].state.cost_mod = 3;
+        me.hand[1].state.cost = cardsim_core::Timed::settled(3);
     }
     play(&mut g, &db, GEOGRAPHER);
     step(&mut g, &db, Action::SuperEvolve { unit: 0 });
@@ -193,9 +193,7 @@ fn vile_axe_lowers_its_cost_for_a_discounted_big_follower() {
         &db,
         &Setup::with_deck(&[VILE_AXE, ATTENDANT], common::QUICKBLADER, 42),
     );
-    common::player_mut(&mut g, Seat::First).hand[1]
-        .state
-        .cost_mod = -2;
+    common::player_mut(&mut g, Seat::First).hand[1].state.cost = cardsim_core::Timed::settled(-2);
     play(&mut g, &db, ATTENDANT);
     let axe = g
         .player(Seat::First)
@@ -203,7 +201,11 @@ fn vile_axe_lowers_its_cost_for_a_discounted_big_follower() {
         .iter()
         .find(|h| h.card == CardId::new(VILE_AXE))
         .expect("the axe is in hand");
-    assert_eq!(axe.state.temp_cost_mod, -1, "cost -1 until end of turn");
+    assert_eq!(
+        axe.state.cost.until(Seat::First),
+        -1,
+        "cost -1 until end of turn"
+    );
     assert_eq!(axe.raw_cost(db.get(axe.card)), 2, "cost 3 -> 2");
 }
 

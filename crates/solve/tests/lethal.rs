@@ -12,7 +12,11 @@ fn one_attack_wins() {
     let db = db();
     let mut game = base_game(&db, 1);
     game.turn = 5;
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
     let solution = solve(&db, &question, |_| true).expect("the position is supported");
@@ -34,11 +38,22 @@ fn a_ward_must_fall_before_the_leader_and_a_choice_is_not_an_action() {
     let db = db();
     let mut game = base_game(&db, 2);
     game.turn = 5;
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
-        &[(WHITE_FOX, 1, 1, Keywords::WARD, 0)],
+        &[(
+            WHITE_FOX,
+            1,
+            1,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_hand(&mut game, Seat::First, &[DRAGONEWT_CRUSH]);
     set_life(&mut game, Seat::Second, 1);
@@ -254,13 +269,24 @@ fn every_random_outcome_must_win() {
     let mut game = base_game(&db, 10);
     game.turn = 5;
     set_hand(&mut game, Seat::First, &[ARROW]);
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
         &[
-            (WHITE_FOX, 1, 1, Keywords::WARD, 0),
-            (FAIRY, 1, 1, Keywords::NONE, 0),
+            (
+                WHITE_FOX,
+                1,
+                1,
+                Keywords::WARD,
+                0,
+                cardsim_core::Tribes::NONE,
+            ),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_life(&mut game, Seat::Second, 1);
@@ -284,13 +310,24 @@ fn every_random_outcome_wins_when_both_followers_fall() {
     let mut game = base_game(&db, 11);
     game.turn = 5;
     set_hand(&mut game, Seat::First, &[FAIRY, ARROW]);
-    set_board(&mut game, Seat::First, &[(FAIRY, 1, 1, Keywords::NONE, 4)]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
     set_board(
         &mut game,
         Seat::Second,
         &[
-            (WHITE_FOX, 1, 1, Keywords::WARD, 0),
-            (FAIRY, 1, 1, Keywords::NONE, 0),
+            (
+                WHITE_FOX,
+                1,
+                1,
+                Keywords::WARD,
+                0,
+                cardsim_core::Tribes::NONE,
+            ),
+            (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_life(&mut game, Seat::Second, 1);
@@ -312,14 +349,21 @@ fn cutting_off_mid_way_returns_unknown_with_the_completed_depth() {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 1, 1, Keywords::NONE, 4),
-            (FAIRY, 1, 1, Keywords::NONE, 4),
+            (FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(WHITE_FOX, 1, 1, Keywords::WARD, 0)],
+        &[(
+            WHITE_FOX,
+            1,
+            1,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_deck(&mut game, Seat::Second, &[FAIRY; 5]);
     set_life(&mut game, Seat::Second, 1);
@@ -368,14 +412,21 @@ fn the_opponents_draw_after_the_last_words_does_not_stop_the_win() {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 3, 4, Keywords::NONE, 4),
-            (FAIRY, 3, 4, Keywords::NONE, 4),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(BATTLE_MERCHANT, 3, 2, Keywords::WARD, 0)],
+        &[(
+            BATTLE_MERCHANT,
+            3,
+            2,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_deck(
         &mut game,
@@ -405,14 +456,21 @@ fn two_opponent_draws_in_one_action_do_not_stop_the_win() {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 3, 4, Keywords::NONE, 4),
-            (FAIRY, 3, 4, Keywords::NONE, 4),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut game,
         Seat::Second,
-        &[(RESOLUTE_DRAGONEWT, 2, 3, Keywords::WARD, 0)],
+        &[(
+            RESOLUTE_DRAGONEWT,
+            2,
+            3,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_deck(
         &mut game,
@@ -563,14 +621,21 @@ fn hidden_cards_do_not_change_the_answer_or_the_work() {
         &mut draw,
         Seat::First,
         &[
-            (FAIRY, 3, 4, Keywords::NONE, 4),
-            (FAIRY, 3, 4, Keywords::NONE, 4),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
         ],
     );
     set_board(
         &mut draw,
         Seat::Second,
-        &[(BATTLE_MERCHANT, 3, 2, Keywords::WARD, 0)],
+        &[(
+            BATTLE_MERCHANT,
+            3,
+            2,
+            Keywords::WARD,
+            0,
+            cardsim_core::Tribes::NONE,
+        )],
     );
     set_deck(
         &mut draw,
@@ -592,12 +657,12 @@ fn hidden_cards_do_not_change_the_answer_or_the_work() {
     set_board(
         &mut condition,
         Seat::First,
-        &[(FAIRY, 3, 4, Keywords::NONE, 4)],
+        &[(FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
     );
     set_board(
         &mut condition,
         Seat::Second,
-        &[(FAIRY, 1, 20, Keywords::WARD, 0)],
+        &[(FAIRY, 1, 20, Keywords::WARD, 0, cardsim_core::Tribes::PIXIE)],
     );
     set_hand(&mut condition, Seat::Second, &[FAIRY]);
     set_ep(&mut condition, Seat::First, 1, 0);
@@ -635,11 +700,15 @@ fn an_evolution_that_reads_the_unseen_hand_cannot_be_counted() {
         let mut game = base_game(&db, 36);
         game.turn = 7;
         set_hand(&mut game, Seat::First, &[GUNBAI, BATTLE_MERCHANT]);
-        set_board(&mut game, Seat::First, &[(FAIRY, 3, 4, Keywords::NONE, 4)]);
+        set_board(
+            &mut game,
+            Seat::First,
+            &[(FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+        );
         set_board(
             &mut game,
             Seat::Second,
-            &[(FAIRY, 1, 20, Keywords::WARD, 0)],
+            &[(FAIRY, 1, 20, Keywords::WARD, 0, cardsim_core::Tribes::PIXIE)],
         );
         set_hand(&mut game, Seat::Second, enemy_hand);
         set_ep(&mut game, Seat::First, 1, 0);
@@ -678,12 +747,16 @@ fn a_representative_draw_cannot_make_the_evolution_read_the_unseen_hand() {
         game.turn = 7;
         set_hand(&mut game, Seat::First, &[LUCRATIVE_DEAL]);
         set_deck(&mut game, Seat::First, &[GUNBAI, WHITE_FOX]);
-        set_board(&mut game, Seat::First, &[(FAIRY, 3, 4, Keywords::NONE, 4)]);
+        set_board(
+            &mut game,
+            Seat::First,
+            &[(FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+        );
         set_deck(&mut game, Seat::Second, enemy_deck);
         set_board(
             &mut game,
             Seat::Second,
-            &[(FAIRY, 1, 20, Keywords::WARD, 0)],
+            &[(FAIRY, 1, 20, Keywords::WARD, 0, cardsim_core::Tribes::PIXIE)],
         );
         set_ep(&mut game, Seat::First, 1, 0);
         set_life(&mut game, Seat::Second, 1);
@@ -719,8 +792,8 @@ fn evolving_another_follower_does_not_read_the_unseen_hand() {
         &mut game,
         Seat::First,
         &[
-            (FAIRY, 3, 4, Keywords::NONE, 4),
-            (GUNBAI, 4, 5, Keywords::NONE, 4),
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (GUNBAI, 4, 5, Keywords::NONE, 4, cardsim_core::Tribes::NONE),
         ],
     );
     set_hand(&mut game, Seat::Second, &[SPIKE_DRAGON]);

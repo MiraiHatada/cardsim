@@ -31,7 +31,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-use cardsim_core::{Action, Activation, CardDb, Game, InstanceId, Outcome, Phase, Seat};
+use cardsim_core::{
+    Action, Activation, AttackTarget, CardDb, Enactment, Game, InstanceId, Outcome, Phase, Seat,
+};
 
 /// 探索がすでに訪れた盤面をどうマージするか。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -296,6 +298,29 @@ fn canonical_ids(game: &mut Game) {
             for picked in &mut slot.picked {
                 *picked = canonical(*picked);
             }
+        }
+        match &mut pending.draft.enactment {
+            Enactment::Play { id, .. } => *id = InstanceId(PLAYING_TAG),
+            Enactment::Evolve { unit, .. }
+            | Enactment::Engage { unit, .. }
+            | Enactment::Fuse { target: unit, .. } => *unit = canonical(*unit),
+            Enactment::Attack {
+                attacker, target, ..
+            } => {
+                *attacker = canonical(*attacker);
+                if let AttackTarget::Unit(id) = target {
+                    *id = canonical(*id);
+                }
+            }
+            Enactment::ArmExtraPp { .. } | Enactment::EndTurn { .. } => {}
+        }
+        if let Enactment::Fuse { materials, .. } = &mut pending.draft.enactment {
+            for (id, _) in materials {
+                *id = canonical(*id);
+            }
+        }
+        if let Some(unit) = &mut pending.draft.enactment.before_mut().unit {
+            unit.id = canonical(unit.id);
         }
     }
 }

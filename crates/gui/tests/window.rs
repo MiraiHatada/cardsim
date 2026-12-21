@@ -21,7 +21,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use cardsim_app::{Cards, DeckFile, GameSetup, PlayerRecord, Seat, Session};
-use cardsim_core::{Action, CardKind, Class};
+use cardsim_core::{Action, CardKind, Class, Tribes};
 use cardsim_gui_play::ids;
 use image::RgbaImage;
 use serde_json::{Value, json};
@@ -110,11 +110,20 @@ fn raw_kind(kind: CardKind) -> Option<u32> {
 /// 記録で動かすのは能力の無いフォロワーだけなので、数値と絵のキーだけを写す。
 fn write_cards_json(cards: &Cards, path: &Path) {
     let mut details = serde_json::Map::new();
+    let mut tribe_names = serde_json::Map::new();
     for meta in cards.catalog().iter() {
         let Some(kind) = raw_kind(meta.def.kind) else {
             continue;
         };
         let def = &meta.def;
+        let tribes: Vec<u32> = (0..32)
+            .filter(|id| def.tribes.matches(Tribes::from_id(*id)))
+            .collect();
+        if let [bit] = tribes.as_slice()
+            && let [name] = meta.tribes.as_slice()
+        {
+            tribe_names.insert(bit.to_string(), json!(name));
+        }
         let mut entry = json!({
             "common": {
                 "card_id": def.id.raw(),
@@ -124,6 +133,7 @@ fn write_cards_json(cards: &Cards, path: &Path) {
                 "cost": def.cost,
                 "atk": def.atk,
                 "life": def.life,
+                "tribes": tribes,
                 "is_token": meta.is_token,
                 "is_include_rotation": meta.rotation,
                 "base_card_id": def.id.raw(),
@@ -141,8 +151,11 @@ fn write_cards_json(cards: &Cards, path: &Path) {
         }
         details.insert(def.id.to_string(), entry);
     }
-    let text =
-        serde_json::to_vec(&json!({ "card_details": details })).expect("the card data serializes");
+    let text = serde_json::to_vec(&json!({
+        "card_details": details,
+        "tribe_names": tribe_names,
+    }))
+    .expect("the card data serializes");
     std::fs::write(path, text).expect("the card data is written");
 }
 

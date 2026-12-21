@@ -1,12 +1,13 @@
 //! 仮説の検査器。
 
 use cardsim_belief::{CheckKind, Hypothesis, PlayerKnowledge, UncheckedKind, check};
-use cardsim_core::{CardId, EnterSource, Event, Game, Latent, Seat};
+use cardsim_core::{Action, CardId, EnterSource, Event, Game, Latent, Pick, Seat};
 
 mod common;
 use common::{
-    BOOST_SPELL, DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT, PICK_SPELL,
-    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, hand_index, play, world,
+    BOOST_SPELL, DESTROY_SPELL, DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT,
+    HAND_GRANT_SPELL, HEAVY, KIND_TRANSFORM_SPELL, PICK_SPELL, ZONE_TRANSFORM_SPELL, choose_hand,
+    db, end_turn, hand_index, play, world,
 };
 
 /// 記録の出来事を書き換えた仮説。
@@ -149,6 +150,46 @@ fn entry_values_that_the_individual_does_not_explain_fail() {
     assert!(check(&db, &knowledge, &truth).passed());
     let wrong = recast(&truth, id, 1);
     assert!(kinds(&check(&db, &knowledge, &wrong)).contains(&CheckKind::EntryValues));
+}
+
+/// ユニットが破壊された後も、登場時の公開の付与と食い違う仮説を `EntryValues` で報告する。
+#[test]
+fn entry_grants_that_the_hand_individual_does_not_explain_fail() {
+    let db = db();
+    let hand = [HAND_GRANT_SPELL, HAND_GRANT_SPELL, FAT, HEAVY];
+    let mut game = world(&db, &[DESTROY_SPELL], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    let a = second_hand_id(&game, FAT);
+    let b = second_hand_id(&game, HEAVY);
+    for _ in 0..2 {
+        play(&mut game, &db, Seat::Second, HAND_GRANT_SPELL);
+        let index = hand_index(&game, Seat::Second, FAT);
+        choose_hand(&mut game, &db, index);
+    }
+    play(&mut game, &db, Seat::Second, FAT);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::First, DESTROY_SPELL);
+    game.step(&db, Action::Choose(Pick::Enemy(0)))
+        .expect("choose the follower to destroy");
+    assert!(game.player(Seat::Second).board.is_empty());
+    let (knowledge, truth) = setup(&game);
+    assert!(check(&db, &knowledge, &truth).passed());
+    // 登場時の公開の値は変えず、2回目の付与先だけを手札に残った個体に差し替える。
+    let mut seen = false;
+    let wrong = edited(&truth, |event| {
+        if let Event::Pick { picked, .. } = event
+            && picked.truth == [a]
+        {
+            if seen {
+                *picked = Latent::new(vec![b], picked.known_to);
+            }
+            seen = true;
+        }
+    });
+    assert_eq!(
+        kinds(&check(&db, &knowledge, &wrong)),
+        [CheckKind::EntryValues]
+    );
 }
 
 #[test]
@@ -307,7 +348,7 @@ fn a_hypothesis_that_skips_a_hand_choice_with_candidates_fails_the_check() {
     );
 }
 
-/// 手札の変身の個体が当て先を仮説の状態で評価した個体と違えば、検査器は `HandAbility` で落とす。
+/// 手札で変身した個体が仮説で当て先を評価した結果と一致しなければ `HandAbility` で落とす。
 /// `Private` でない変身（手札の能力の段ではない）でも、当て先は仮説の状態で評価する。
 #[test]
 fn a_wrong_hand_transform_target_fails_the_check() {
@@ -335,6 +376,44 @@ fn a_wrong_hand_transform_target_fails_the_check() {
             .any(|f| f.kind == CheckKind::HandAbility),
         "{report:?}"
     );
+}
+
+/// 一括変身で指定外の種類のカードを置き換える仮説は `Replay` で落とす。
+#[test]
+fn a_kind_transform_that_changes_another_kind_fails_the_check() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[KIND_TRANSFORM_SPELL, 3],
+        &[1, 1, 1, 1],
+        1,
+    );
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
+    play(&mut game, &db, Seat::Second, 3);
+    let (knowledge, truth) = setup(&game);
+    assert!(check(&db, &knowledge, &truth).passed());
+    let one = truth
+        .completed
+        .events()
+        .find_map(|event| match event {
+            Event::Enter {
+                seat: Seat::Second,
+                source: EnterSource::Initial { card },
+                cards,
+                ..
+            } if card.truth == CardId::new(1) => cards.truth.first().copied(),
+            _ => None,
+        })
+        .expect("a one-cost card in the initial deck");
+    let wrong = edited(&truth, |event| {
+        if let Event::TransformKind { ids, .. } = event {
+            ids.truth.push((one, cardsim_core::InstanceId(9999)));
+        }
+    });
+    assert_eq!(kinds(&check(&db, &knowledge, &wrong)), [CheckKind::Replay]);
 }
 
 /// 公開の枚数と記録の枚数がずれれば、検査器は `HandSize` と `DeckSize` で落とす。

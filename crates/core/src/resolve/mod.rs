@@ -24,9 +24,8 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, SigilKind, Tribes};
 use crate::effect::{
     AbilityHome, Actor, CardFilter, ChoiceFilter, Cond, Effect, EvolveKind, FaithGain,
-    FusionFilter, Settled, Target, Trigger, Value, WatchEvent,
+    FusionFilter, PlayFacts, Settled, Target, Trigger, Value, WatchCommon, WatchEvent,
 };
-use crate::moments::ViewEvent;
 use crate::random::RandomValue;
 use crate::rules::SUPER_EVOLVE_TURN;
 use crate::state::{
@@ -48,8 +47,6 @@ mod stats;
 mod targets;
 mod triggers;
 mod zones;
-
-pub(crate) use triggers::PlayFacts;
 
 mod effects {
     pub(in crate::resolve) mod cards;
@@ -279,7 +276,7 @@ impl Game {
             | Effect::AddToHand(..)
             | Effect::Draw(..)
             | Effect::DrawFiltered(..)
-            | Effect::TransformInHand(..)
+            | Effect::TransformThis(..)
             | Effect::AddGaugeToHand(..)
             | Effect::AddDestroyedCopies { .. }
             | Effect::Transform(..)
@@ -309,7 +306,7 @@ impl Game {
             | Effect::CopyBanishedToBoard
             | Effect::DedupeDeck
             | Effect::ReplaceDeck(..)
-            | Effect::WinOnDeckOut
+            | Effect::TransformDeckBottomToVictory
             | Effect::DiscardHandExcept(..)
             | Effect::DirectSummon
             | Effect::BanishDeck(..)

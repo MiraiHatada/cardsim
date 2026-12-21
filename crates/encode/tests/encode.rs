@@ -1,8 +1,9 @@
 use cardsim_core::effect::{Event, EvolveKind, FusionFilter, Target as EffectTarget};
 use cardsim_core::{
     Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class,
-    Cond, Effect, Evolution, Faith, Gained, Game, Held, InstanceId, Keywords, Phase, ReserveCard,
-    Rewrite, Rng, Seat, SigilKind, SubjectKind, Tribes, Trigger, Unit, Value, Watch, Zone,
+    Cond, DeckBottom, Effect, Evolution, Faith, Gained, Game, Held, InstanceId, Keywords,
+    LeaderMarks, Phase, ReserveCard, Rewrite, Rng, Seat, SigilKind, SubjectKind, Timed, Tribes,
+    Trigger, Unit, Value, Watch, Zone,
 };
 use cardsim_encode::{CARD_FEATS, ENCODING_VERSION, Encoder, Spec, Vocab};
 use std::collections::BTreeSet;
@@ -173,6 +174,38 @@ fn make_deck(count: usize) -> Vec<CardId> {
     (0..count).map(|i| ids[i % ids.len()]).collect()
 }
 
+fn test_unit(id: u32, card: u32, kind: CardKind, atk: i32, life: i32) -> Unit {
+    Unit {
+        id: test_id(id),
+        card: CardId::new(card),
+        kind,
+        atk,
+        life,
+        max_life: life,
+        keywords: Keywords::NONE,
+        atk_parts: Timed::settled(atk),
+        keyword_parts: Timed::settled(Keywords::NONE),
+        evolution: Evolution::None,
+        entered_turn: 2,
+        destroyed: false,
+        attacks: 0,
+        countdown: None,
+        sigils: 0,
+        fused_kinds: 0,
+        engage_used: false,
+        once_used: false,
+        options_used: 0,
+        seq_step: 0,
+        granted: Vec::new(),
+        held: Held::ALL,
+        hand_granted: 0,
+        fused_public: false,
+        copy_source: cardsim_core::InstanceId::NONE,
+        board_loss: cardsim_core::BoardLoss::None,
+        tribes: cardsim_core::Tribes::NONE,
+    }
+}
+
 /// `viewer` の席から `game` を数値化した、区画 `segment` の値。
 fn segment_values(
     enc: &Encoder,
@@ -206,8 +239,8 @@ fn segment_field(
 
 #[test]
 fn test_vocab_and_spec_consistency() {
-    assert_eq!(ENCODING_VERSION, 52);
-    assert_eq!(CARD_FEATS, 248);
+    assert_eq!(ENCODING_VERSION, 57);
+    assert_eq!(CARD_FEATS, 275);
 
     let db = test_db();
     let vocab = Vocab::new(&db);
@@ -328,7 +361,18 @@ fn test_known_card_features() {
         .find(|s| s.name == "my_board")
         .expect("my_board segment");
     assert!(board_seg.fields.iter().any(|f| f == "can_engage"));
-    assert!(board_seg.fields.iter().any(|f| f == "temp_kw_ambush"));
+    assert!(
+        board_seg
+            .fields
+            .iter()
+            .any(|f| f == "kw_until_own_turn_end_ambush")
+    );
+    assert!(
+        board_seg
+            .fields
+            .iter()
+            .any(|f| f == "kw_until_opponent_turn_end_ambush")
+    );
     assert!(!board_seg.fields.iter().any(|f| f == "can_act"));
 
     // 1) 2コスト2/2の【守護】フォロワー（`CardId(20)`）
@@ -582,39 +626,50 @@ fn test_sigil_features_and_board_slots() {
     let deck = make_deck(30);
     let mut game = Game::new(&db, [deck.clone(), deck], 5).unwrap();
     game.phase = Phase::Main(Seat::First);
-    let amulet_unit = |id: u32, card: u32, sigils: u8, turn: u32| Unit {
-        id: test_id(id),
-        card: CardId::new(card),
-        kind: CardKind::Amulet,
-        atk: 0,
-        life: 0,
-        max_life: 0,
-        keywords: Keywords::NONE,
-        evolution: Evolution::None,
-        entered_turn: turn,
-        destroyed: false,
-        attacks: 0,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
-        countdown: None,
-        sigils,
-        fused_kinds: 0,
-        engage_used: false,
-        once_used: false,
-        options_used: 0,
-        seq_step: 0,
-        granted: Vec::new(),
-        held: Held::ALL,
-        hand_granted: 0,
-        fused_public: false,
-        copy_source: cardsim_core::InstanceId::NONE,
-        board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
-    };
-    game.players[Seat::First.index()].board = vec![amulet_unit(200, SIGIL_AMULET, 3, 2)];
-    game.players[Seat::Second.index()].board = vec![amulet_unit(300, CLUE_AMULET, 1, 2)];
+    let amulet_unit =
+        |id: u32, card: u32, sigils: u8, turn: u32, tribes: cardsim_core::Tribes| Unit {
+            id: test_id(id),
+            card: CardId::new(card),
+            kind: CardKind::Amulet,
+            atk: 0,
+            life: 0,
+            max_life: 0,
+            keywords: Keywords::NONE,
+            atk_parts: Timed::settled(0),
+            keyword_parts: Timed::settled(Keywords::NONE),
+            evolution: Evolution::None,
+            entered_turn: turn,
+            destroyed: false,
+            attacks: 0,
+            countdown: None,
+            sigils,
+            fused_kinds: 0,
+            engage_used: false,
+            once_used: false,
+            options_used: 0,
+            seq_step: 0,
+            granted: Vec::new(),
+            held: Held::ALL,
+            hand_granted: 0,
+            fused_public: false,
+            copy_source: cardsim_core::InstanceId::NONE,
+            board_loss: cardsim_core::BoardLoss::None,
+            tribes,
+        };
+    game.players[Seat::First.index()].board = vec![amulet_unit(
+        200,
+        SIGIL_AMULET,
+        3,
+        2,
+        cardsim_core::Tribes::EARTH_SIGIL,
+    )];
+    game.players[Seat::Second.index()].board = vec![amulet_unit(
+        300,
+        CLUE_AMULET,
+        1,
+        2,
+        cardsim_core::Tribes::CLUE,
+    )];
 
     let mut floats = vec![0.0f32; spec.float_len];
     let mut cards = vec![0i32; spec.card_slots];
@@ -654,12 +709,12 @@ fn the_opponent_option_used_bits_are_encoded() {
         life: 1,
         max_life: 1,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(1),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 1,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -673,9 +728,7 @@ fn the_opponent_option_used_bits_are_encoded() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     };
     game.players[Seat::Second.index()].board = vec![option_unit(0b101)];
     game.players[Seat::Second.index()]
@@ -863,7 +916,7 @@ fn the_candidate_observation_equals_the_truth() {
         game.player(Seat::Second)
             .hand
             .iter()
-            .map(|h| h.state.cost_mod)
+            .map(|h| h.state.cost.permanent())
             .collect()
     };
     assert_ne!(
@@ -1422,12 +1475,12 @@ fn test_board_negative_atk_clamped_and_choosing_features() {
         life: 1,
         max_life: 1,
         keywords: Keywords::NONE,
+        atk_parts: Timed::settled(-3),
+        keyword_parts: Timed::settled(Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 2,
         destroyed: false,
         attacks: 0,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -1441,9 +1494,7 @@ fn test_board_negative_atk_clamped_and_choosing_features() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
     });
 
     // mentor をプレイすると、`AllyHandFollower` の選ぶ段階に入る。
@@ -1728,6 +1779,137 @@ fn a_pending_fusion_choice_is_the_main_phase_for_the_opponent() {
     );
 }
 
+/// 選んでいる途中の盤面で、相手の席の数値化は宣言の直前の盤面のものとビット単位で等しい [rule:choose.pending-hidden] [rule:fusion.target-while-choosing]。
+#[test]
+fn the_opponents_encoding_during_every_choice_equals_the_board_before_the_declaration() {
+    let mut db = test_db();
+    db.insert(CardDef {
+        id: CardId::new(90),
+        name: "evolve chooser".to_string(),
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 2,
+        life: 2,
+        abilities: vec![
+            Ability::new(Trigger::Evolve, Effect::Seq(Vec::new()))
+                .choose(ChoiceFilter::AllyHandFollower, 1),
+        ],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(91),
+        name: "engage chooser".to_string(),
+        kind: CardKind::Amulet,
+        cost: 1,
+        abilities: vec![
+            Ability::new(Trigger::Engage(1), Effect::Seq(Vec::new()))
+                .choose(ChoiceFilter::AllyHandFollower, 1),
+        ],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(92),
+        name: "fuse chooser".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                8,
+            ),
+        ],
+        ..Default::default()
+    });
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let encode = |game: &Game| {
+        let mut floats = vec![0.0f32; spec.float_len];
+        let mut cards = vec![0i32; spec.card_slots];
+        enc.encode_into(&db, game, Seat::Second, &mut floats, &mut cards);
+        (
+            floats.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+            cards,
+        )
+    };
+    let check = |before: &Game, after: &Game| {
+        assert!(matches!(after.phase, Phase::Choosing(Seat::First)));
+        assert_eq!(encode(before), encode(after));
+    };
+    let setup = |hand: &[u32], board: Vec<Unit>, enemy: Vec<Unit>| {
+        let deck = make_deck(30);
+        let mut game = Game::new(&db, [deck.clone(), deck], 7).unwrap();
+        game.phase = Phase::Main(Seat::First);
+        game.turn = 5;
+        let first = &mut game.players[Seat::First.index()];
+        first.max_pp = 10;
+        first.pp = 10;
+        first.ep = 2;
+        first.sep = 2;
+        first.turns_taken = 5;
+        first.hand = hand
+            .iter()
+            .enumerate()
+            .map(|(i, &card)| ReserveCard::new(test_id(900 + i as u32), CardId::new(card)))
+            .collect();
+        first.board = board;
+        game.players[Seat::Second.index()].board = enemy;
+        game
+    };
+    // プレイ（手札を選ぶ枠）。
+    {
+        let mut game = setup(&[50, 20], Vec::new(), Vec::new());
+        let before = game.clone();
+        game.step(&db, Action::Play { hand: 0 }).expect("play");
+        check(&before, &game);
+    }
+    // プレイ（場を選ぶ枠）。
+    {
+        let mut game = setup(
+            &[30, 20],
+            Vec::new(),
+            vec![test_unit(300, 10, CardKind::Follower, 1, 1)],
+        );
+        let before = game.clone();
+        game.step(&db, Action::Play { hand: 0 }).expect("play");
+        check(&before, &game);
+    }
+    // 進化。
+    {
+        let mut game = setup(
+            &[20],
+            vec![test_unit(200, 90, CardKind::Follower, 2, 2)],
+            Vec::new(),
+        );
+        let before = game.clone();
+        game.step(&db, Action::Evolve { unit: 0 }).expect("evolve");
+        check(&before, &game);
+    }
+    // アクト。
+    {
+        let mut game = setup(
+            &[20],
+            vec![test_unit(201, 91, CardKind::Amulet, 0, 0)],
+            Vec::new(),
+        );
+        let before = game.clone();
+        game.step(&db, Action::Engage { unit: 0 }).expect("engage");
+        check(&before, &game);
+    }
+    // 融合。
+    {
+        let mut game = setup(&[92, 20], Vec::new(), Vec::new());
+        let before = game.clone();
+        game.step(&db, Action::Fuse { hand: 0 }).expect("fuse");
+        check(&before, &game);
+    }
+}
+
 /// 【モード】を選んでいる間、相手の視点で数値化した全体の区画は、選択に入る前の同じ盤面を相手の視点で数値化したものと等しい [rule:choose.pending-hidden]。
 #[test]
 fn a_pending_mode_choice_is_the_main_phase_for_the_opponent() {
@@ -1811,9 +1993,13 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
     let p1 = &mut game.players[Seat::First.index()];
     p1.turns_taken = 3;
     let mut cheap = ReserveCard::new(test_id(100), CardId::new(20));
-    cheap.state.cost_mod = -4; // コスト2から4を引くと `-2`。表示は0。
+    cheap.state.cost = cardsim_core::Timed::settled(-4); // コスト2から4を引くと `-2`。表示は0。
     cheap.state.evolutions_seen = 3;
     p1.hand = vec![cheap];
+    let mut atk_parts = Timed::settled(1);
+    atk_parts.grant(Seat::First, 2, 0);
+    let mut keyword_parts = Timed::settled(Keywords::NONE);
+    keyword_parts.grant(Seat::First, Keywords::WARD, Keywords::NONE);
     p1.board.push(Unit {
         id: test_id(200),
         card: CardId::new(10),
@@ -1822,12 +2008,12 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
         life: 1,
         max_life: 1,
         keywords: Keywords::WARD,
+        atk_parts,
+        keyword_parts,
         evolution: Evolution::None,
         entered_turn: 0,
         destroyed: false,
         attacks: 0,
-        temp_atk: 2,
-        temp_keywords: Keywords::WARD,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -1840,13 +2026,11 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
         fused_public: false,
         copy_source: cardsim_core::InstanceId::NONE,
         board_loss: cardsim_core::BoardLoss::None,
-        extra_tribes: cardsim_core::Tribes::NONE,
-        opp_turn_keywords: Keywords::NONE,
-        opp_turn_until: 0,
+        tribes: cardsim_core::Tribes::NONE,
         seq_step: 0,
     });
     let mut changed = ReserveCard::new(test_id(300), CardId::new(40));
-    changed.state.temp_cost_mod = -3;
+    changed.state.cost.grant(Seat::First, -3, 0);
     changed.state.evolutions_seen = 4;
     game.players[Seat::Second.index()].hand =
         vec![ReserveCard::new(test_id(301), CardId::new(10)), changed];
@@ -1862,9 +2046,23 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
         let s = spec.segments.iter().find(|s| s.name == seg).unwrap();
         floats[s.offset + elem * s.fields.len() + s.fields.iter().position(|f| f == name).unwrap()]
     };
-    assert!((field(&floats, "my_board", 0, "temp_atk") - 0.2).abs() < 1e-6);
-    assert_eq!(field(&floats, "my_board", 0, "temp_kw_ward"), 1.0);
-    assert_eq!(field(&floats, "my_board", 0, "temp_kw_rush"), 0.0);
+    assert!((field(&floats, "my_board", 0, "atk_until_own_turn_end") - 0.2).abs() < 1e-6);
+    assert_eq!(
+        field(&floats, "my_board", 0, "atk_until_opponent_turn_end"),
+        0.0
+    );
+    assert_eq!(
+        field(&floats, "my_board", 0, "kw_until_own_turn_end_ward"),
+        1.0
+    );
+    assert_eq!(
+        field(&floats, "my_board", 0, "kw_until_own_turn_end_rush"),
+        0.0
+    );
+    assert_eq!(
+        field(&floats, "my_board", 0, "kw_until_opponent_turn_end_ward"),
+        0.0
+    );
     assert_eq!(field(&floats, "my_hand", 0, "cost"), 0.0);
     assert!((field(&floats, "my_hand", 0, "raw_cost") + 0.2).abs() < 1e-6);
     assert!((field(&floats, "my_hand", 0, "gauge") - 6.0 / 15.0).abs() < 1e-6);
@@ -1879,6 +2077,307 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
         h.card = CardId::new(60);
     }
     assert_eq!(floats, encode(&swapped));
+}
+
+/// 同じ個体でも観測者を替えると、自分と相手の期限つきの特徴が入れ替わる。
+/// 空の箱にも欄があり、値は0になる。
+#[test]
+fn timed_parts_swap_with_the_viewer_and_always_have_their_fields() {
+    let db = test_db();
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let deck = make_deck(10);
+    let mut game = Game::new(&db, [deck.clone(), deck], 1).unwrap();
+    game.phase = Phase::Main(Seat::First);
+
+    let mut unit = test_unit(200, 10, CardKind::Follower, 3, 1);
+    unit.atk_parts.grant(Seat::Second, 2, 0);
+    unit.atk = 5;
+    unit.keyword_parts
+        .grant(Seat::Second, Keywords::WARD, Keywords::NONE);
+    unit.keywords = Keywords::WARD;
+    game.players[Seat::First.index()].board.push(unit);
+    for seat in [Seat::First, Seat::Second] {
+        let mut hand = ReserveCard::new(test_id(300 + seat.index() as u32), CardId::new(20));
+        hand.state.cost.grant(Seat::First, -3, 0);
+        game.players[seat.index()].hand = vec![hand];
+        game.players[seat.index()].leader_marks.grant(
+            Seat::First,
+            LeaderMarks::DAMAGE_CAP_0,
+            LeaderMarks::NONE,
+        );
+    }
+
+    let board_seg = spec.segments.iter().find(|s| s.name == "my_board").unwrap();
+    for name in [
+        "atk_until_own_turn_end",
+        "atk_until_opponent_turn_end",
+        "kw_until_own_turn_end_ward",
+        "kw_until_opponent_turn_end_ward",
+        "kw_until_own_turn_end_choice_lock",
+        "kw_until_opponent_turn_end_choice_lock",
+    ] {
+        assert!(
+            board_seg.fields.iter().any(|f| f == name),
+            "my_board has {name}"
+        );
+    }
+
+    // 先攻から見ると、後攻の箱は相手のターン終了時に切れる分。
+    let own = |game: &Game, viewer, segment, name| {
+        segment_field(&enc, spec, &db, game, viewer, segment, name)
+    };
+    assert_eq!(
+        own(&game, Seat::First, "my_board", "atk_until_own_turn_end"),
+        0.0
+    );
+    assert!(
+        (own(
+            &game,
+            Seat::First,
+            "my_board",
+            "atk_until_opponent_turn_end"
+        ) - 0.2)
+            .abs()
+            < 1e-6
+    );
+    assert_eq!(
+        own(&game, Seat::First, "my_board", "kw_until_own_turn_end_ward"),
+        0.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::First,
+            "my_board",
+            "kw_until_opponent_turn_end_ward"
+        ),
+        1.0
+    );
+    assert_eq!(
+        own(&game, Seat::First, "my_board", "kw_until_own_turn_end_rush"),
+        0.0
+    );
+    // 空の枠も同じ欄に0を出す。
+    let empty = |game: &Game, name| {
+        let values = segment_values(&enc, spec, &db, game, Seat::First, "my_board");
+        let s = spec.segments.iter().find(|s| s.name == "my_board").unwrap();
+        values[s.fields.len() + s.fields.iter().position(|f| f == name).unwrap()]
+    };
+    assert_eq!(empty(&game, "atk_until_own_turn_end"), 0.0);
+    assert_eq!(empty(&game, "atk_until_opponent_turn_end"), 0.0);
+    assert_eq!(empty(&game, "kw_until_own_turn_end_ward"), 0.0);
+    assert_eq!(empty(&game, "kw_until_opponent_turn_end_ward"), 0.0);
+
+    // 手札のコスト変更も、観測者から見た自分と相手それぞれのターン終了時に切れる分に分ける。
+    let hand_seg = spec.segments.iter().find(|s| s.name == "my_hand").unwrap();
+    for name in ["cost_until_own_turn_end", "cost_until_opponent_turn_end"] {
+        assert!(
+            hand_seg.fields.iter().any(|f| f == name),
+            "my_hand has {name}"
+        );
+    }
+    let hand_field =
+        |game: &Game, viewer, name| segment_field(&enc, spec, &db, game, viewer, "my_hand", name);
+    assert!((hand_field(&game, Seat::First, "cost_until_own_turn_end") + 0.3).abs() < 1e-6);
+    assert_eq!(
+        hand_field(&game, Seat::First, "cost_until_opponent_turn_end"),
+        0.0
+    );
+    assert_eq!(
+        hand_field(&game, Seat::Second, "cost_until_own_turn_end"),
+        0.0
+    );
+    assert!((hand_field(&game, Seat::Second, "cost_until_opponent_turn_end") + 0.3).abs() < 1e-6);
+    let empty_hand = |name| {
+        let values = segment_values(&enc, spec, &db, &game, Seat::First, "my_hand");
+        values[hand_seg.fields.len() + hand_seg.fields.iter().position(|f| f == name).unwrap()]
+    };
+    assert_eq!(empty_hand("cost_until_own_turn_end"), 0.0);
+    assert_eq!(empty_hand("cost_until_opponent_turn_end"), 0.0);
+
+    // 後攻から見ると、相手の場の個体でも後攻の箱は自分のターン終了時に切れる分。
+    assert!((own(&game, Seat::Second, "opp_board", "atk_until_own_turn_end") - 0.2).abs() < 1e-6);
+    assert_eq!(
+        own(
+            &game,
+            Seat::Second,
+            "opp_board",
+            "atk_until_opponent_turn_end"
+        ),
+        0.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::Second,
+            "opp_board",
+            "kw_until_own_turn_end_ward"
+        ),
+        1.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::Second,
+            "opp_board",
+            "kw_until_opponent_turn_end_ward"
+        ),
+        0.0
+    );
+
+    // 観測者を替えると、リーダーのダメージ無効が切れるターンの特徴も入れ替わる。
+    for segment in ["me", "opp"] {
+        let seg = spec.segments.iter().find(|s| s.name == segment).unwrap();
+        for name in [
+            "leader_damage_cap_0",
+            "leader_damage_cap_0_until_own_turn_end",
+            "leader_damage_cap_0_until_opponent_turn_end",
+        ] {
+            assert!(seg.fields.iter().any(|f| f == name), "{segment} has {name}");
+        }
+    }
+    assert_eq!(own(&game, Seat::First, "me", "leader_damage_cap_0"), 1.0);
+    assert_eq!(
+        own(
+            &game,
+            Seat::First,
+            "me",
+            "leader_damage_cap_0_until_own_turn_end"
+        ),
+        1.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::First,
+            "me",
+            "leader_damage_cap_0_until_opponent_turn_end"
+        ),
+        0.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::Second,
+            "me",
+            "leader_damage_cap_0_until_own_turn_end"
+        ),
+        0.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::Second,
+            "me",
+            "leader_damage_cap_0_until_opponent_turn_end"
+        ),
+        1.0
+    );
+    assert_eq!(own(&game, Seat::First, "opp", "leader_damage_cap_0"), 1.0);
+    assert_eq!(
+        own(
+            &game,
+            Seat::First,
+            "opp",
+            "leader_damage_cap_0_until_own_turn_end"
+        ),
+        1.0
+    );
+    assert_eq!(
+        own(
+            &game,
+            Seat::Second,
+            "opp",
+            "leader_damage_cap_0_until_opponent_turn_end"
+        ),
+        1.0
+    );
+
+    // 永続の指定で箱を空にしても、現在の攻撃力は5のまま。
+    game.players[Seat::First.index()].board[0]
+        .atk_parts
+        .set(0, 5);
+    game.players[Seat::First.index()].board[0].atk = 5;
+    assert_eq!(own(&game, Seat::First, "my_board", "atk"), 0.5);
+    assert_eq!(
+        own(
+            &game,
+            Seat::First,
+            "my_board",
+            "atk_until_opponent_turn_end"
+        ),
+        0.0
+    );
+}
+
+/// 初期盤面ではリーダーのダメージ無効とデッキの下のカードの特徴は0。
+#[test]
+fn the_initial_board_has_no_leader_damage_nullification() {
+    let db = test_db();
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let deck = make_deck(10);
+    let game = Game::new(&db, [deck.clone(), deck], 1).unwrap();
+    let names = [
+        "leader_damage_cap_0",
+        "leader_damage_cap_0_until_own_turn_end",
+        "leader_damage_cap_0_until_opponent_turn_end",
+        "leader_damage_taken_bonus",
+        "leader_barrier",
+        "deck_bottom_victory",
+    ];
+    for segment in ["me", "opp"] {
+        let seg = spec.segments.iter().find(|s| s.name == segment).unwrap();
+        for name in names {
+            assert!(seg.fields.iter().any(|f| f == name), "{segment} has {name}");
+            for viewer in [Seat::First, Seat::Second] {
+                assert_eq!(
+                    segment_field(&enc, spec, &db, &game, viewer, segment, name),
+                    0.0,
+                    "{segment} {name} for {viewer:?}"
+                );
+            }
+        }
+    }
+    let mut changed = game.clone();
+    changed.players[Seat::First.index()].deck_bottom = DeckBottom::Victory;
+    assert_eq!(
+        segment_field(
+            &enc,
+            spec,
+            &db,
+            &changed,
+            Seat::First,
+            "me",
+            "deck_bottom_victory"
+        ),
+        1.0
+    );
+    assert_eq!(
+        segment_field(
+            &enc,
+            spec,
+            &db,
+            &changed,
+            Seat::Second,
+            "opp",
+            "deck_bottom_victory"
+        ),
+        1.0
+    );
+    assert_eq!(
+        segment_field(
+            &enc,
+            spec,
+            &db,
+            &changed,
+            Seat::First,
+            "opp",
+            "deck_bottom_victory"
+        ),
+        0.0
+    );
 }
 
 #[test]
@@ -2188,8 +2687,9 @@ fn test_set10_evidence_features_and_player_act_record() {
     let deck = make_deck(30);
     let mut game = Game::new(&db, [deck.clone(), deck], 1).unwrap();
     game.phase = Phase::Main(Seat::First);
-    game.players[Seat::First.index()].engaged_amulet_this_turn = true;
-    game.players[Seat::First.index()].engaged_amulets_this_turn = Tribes::CLUE;
+    game.players[Seat::First.index()]
+        .tally
+        .engaged_amulets_this_turn = Some(Tribes::CLUE);
     let mut floats = vec![0.0f32; spec.float_len];
     let mut cards = vec![0i32; spec.card_slots];
     enc.encode_into(&db, &game, Seat::First, &mut floats, &mut cards);
@@ -2204,8 +2704,9 @@ fn test_set10_evidence_features_and_player_act_record() {
     assert_eq!(floats[me.offset + field("engaged_clue_this_turn")], 1.0);
 
     // アクトしていないゲームでは0になる。
-    game.players[Seat::First.index()].engaged_amulet_this_turn = false;
-    game.players[Seat::First.index()].engaged_amulets_this_turn = Tribes::NONE;
+    game.players[Seat::First.index()]
+        .tally
+        .engaged_amulets_this_turn = None;
     enc.encode_into(&db, &game, Seat::First, &mut floats, &mut cards);
     assert_eq!(floats[me.offset + field("engaged_amulet_this_turn")], 0.0);
     assert_eq!(floats[me.offset + field("engaged_clue_this_turn")], 0.0);

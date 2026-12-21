@@ -31,7 +31,13 @@ fn bayle_costs_one_less_when_a_follower_leaves_the_board() {
     let db = card_db();
     // 1. 破壊（1/1が5/5に攻撃して倒れる）。
     let mut g = setup_hand(&db, &[BAYLE], 0);
-    common::player_mut(&mut g, Seat::First).board = vec![unit(600, FAIRY, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![unit_with_tribes(
+        600,
+        FAIRY,
+        1,
+        1,
+        cardsim_core::Tribes::PIXIE,
+    )];
     add_follower(&mut g, Seat::Second, 700, QUICKBLADER, 5, 5);
     assert_eq!(cost_of(&g, &db, BAYLE), 8, "cost 8 in the hand");
     g.step(
@@ -46,7 +52,13 @@ fn bayle_costs_one_less_when_a_follower_leaves_the_board() {
 
     // 2. 手札に戻す（(card:10112130) の【ファンファーレ】）。
     let mut g = setup_hand(&db, &[BAYLE, BABY_CARBUNCLE], 3);
-    common::player_mut(&mut g, Seat::First).board = vec![unit(600, FAIRY, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![unit_with_tribes(
+        600,
+        FAIRY,
+        1,
+        1,
+        cardsim_core::Tribes::PIXIE,
+    )];
     g.step(&db, Action::Play { hand: 1 }).unwrap();
     g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
     assert_eq!(
@@ -57,7 +69,13 @@ fn bayle_costs_one_less_when_a_follower_leaves_the_board() {
 
     // 3. 相手のターン中に、相手のフォロワーに破壊される 《カードQ&A:10113130》。
     let mut g = setup_hand(&db, &[BAYLE], 0);
-    common::player_mut(&mut g, Seat::First).board = vec![unit(600, FAIRY, 1, 1)];
+    common::player_mut(&mut g, Seat::First).board = vec![unit_with_tribes(
+        600,
+        FAIRY,
+        1,
+        1,
+        cardsim_core::Tribes::PIXIE,
+    )];
     add_follower(&mut g, Seat::Second, 700, QUICKBLADER, 5, 5);
     g.step(&db, Action::EndTurn).unwrap();
     g.step(
@@ -250,7 +268,7 @@ fn hien_lowers_its_cost_and_returns_on_last_words() {
     hien_unit.life = 0;
     let me = common::player_mut(&mut game, Seat::First);
     me.board[2].life = 4;
-    me.board[2].keywords = me.board[2].keywords.union(Keywords::RUSH);
+    me.board[2].add_keywords(Keywords::RUSH);
     add_follower(&mut game, Seat::Second, 202, QUICKBLADER, 10, 10);
     game.step(
         &db,

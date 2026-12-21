@@ -705,7 +705,7 @@ mod conditions {
         let mut g = start(&db, &[ORIGINAL_COST_SELF, ORIGINAL_COST_OTHER]);
         player_mut(&mut g, Seat::First).board =
             vec![make_unit(50, 9, CardKind::Amulet, 0, 0, Keywords::NONE, 0)];
-        player_mut(&mut g, Seat::First).hand[0].state.cost_mod = -1;
+        player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(-1);
         g.step(&db, Action::Play { hand: 0 })
             .expect("play the discounted card");
         g.step(&db, Action::Play { hand: 0 })
@@ -896,7 +896,7 @@ mod acted_amulet_this_turn {
             p.pp = 10;
             p.max_pp = 10;
             p.hand = vec![make_hand_card(50, SPELL)];
-            p.board = vec![make_unit(
+            p.board = vec![make_unit_with_tribes(
                 60,
                 CLUE_AMULET,
                 CardKind::Amulet,
@@ -904,6 +904,7 @@ mod acted_amulet_this_turn {
                 0,
                 Keywords::NONE,
                 1,
+                Tribes::CLUE,
             )];
         }
         game.step(&db, Action::Engage { unit: 0 }).unwrap();
@@ -922,7 +923,7 @@ mod acted_amulet_this_turn {
             p.pp = 10;
             p.max_pp = 10;
             p.hand = vec![make_hand_card(50, SPELL)];
-            p.board = vec![make_unit(
+            p.board = vec![make_unit_with_tribes(
                 60,
                 OTHER_AMULET,
                 CardKind::Amulet,
@@ -930,6 +931,7 @@ mod acted_amulet_this_turn {
                 0,
                 Keywords::NONE,
                 1,
+                Tribes::OFFICER,
             )];
         }
         game.step(&db, Action::Engage { unit: 0 }).unwrap();
@@ -946,7 +948,7 @@ mod acted_amulet_this_turn {
             let p = player_mut(&mut game, Seat::First);
             p.pp = 10;
             p.max_pp = 10;
-            p.board = vec![make_unit(
+            p.board = vec![make_unit_with_tribes(
                 60,
                 CLUE_AMULET,
                 CardKind::Amulet,
@@ -954,6 +956,7 @@ mod acted_amulet_this_turn {
                 0,
                 Keywords::NONE,
                 1,
+                Tribes::CLUE,
             )];
         }
         game.step(&db, Action::Engage { unit: 0 }).unwrap();

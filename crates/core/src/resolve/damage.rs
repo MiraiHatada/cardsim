@@ -1,10 +1,11 @@
 //! ダメージ・回復・破壊を処理し、死んだユニットを集める。
 
 use super::{
-    CardDb, Ctx, Evolution, Game, InstanceId, Keywords, Queued, Seat, SigilKind, Unit, ViewEvent,
-    WatchEvent,
+    CardDb, Ctx, Evolution, Game, InstanceId, Keywords, Queued, Seat, SigilKind, Unit, WatchEvent,
 };
-use crate::effect::{Actor, Event, Zone};
+use crate::effect::Event;
+use crate::occurrence::Occurrence;
+use crate::state::LeaderMarks;
 
 /// 受け手が持つダメージの書き換え [rule:damage.rewrite-order]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,21 +63,19 @@ impl Game {
                 }
                 let dead = self.player_mut(seat).board.remove(i);
                 self.player_mut(seat).send_to_cemetery();
-                self.record(|| ViewEvent::Destroyed {
+                let occurrence = Occurrence::Destroyed {
                     seat,
                     unit: dead.id,
                     card: dead.card,
-                });
-                if dead.is_follower() {
-                    self.player_mut(seat).destroyed_followers.push(dead.card);
-                    // このターンに破壊された自分の（タイプ）フォロワーの元の攻撃力と体力の合計（(card:90034120)）。
-                    // ターンの切り替わりで消える（`start_turn`）。
-                    self.player_mut(seat)
-                        .destroyed_followers_this_turn
-                        .push(dead.card);
-                } else {
-                    self.player_mut(seat).destroyed_amulets.push(dead.card);
-                }
+                    follower: dead.is_follower(),
+                    kind: dead.kind,
+                    class: db.get(dead.card).class,
+                    tribes: dead.tribes,
+                    keywords: dead.keywords,
+                    super_evolved: dead.evolution == Evolution::SuperEvolved,
+                };
+                let event = WatchEvent::from_occurrence(Event::Destroyed, &occurrence);
+                self.commit(occurrence);
                 // 死んだときのユニットの姿。
                 // ラストワードのために残す（「これが進化後なら」、与えられたテキストの `Effect::SummonDeadCard` [rule:grant.lastword-evolved-state]）。
                 let gone = crate::state::GoneUnit {
@@ -106,57 +105,13 @@ impl Game {
                     );
                 }
                 if dead.is_follower() {
-                    // 両方の盤面のカードの「カードXが破壊されたとき」。
-                    let mut event = WatchEvent::with_actor(Event::Destroyed, seat, dead.id);
-                    event.card = Some(dead.card);
-                    event.kind = Some(dead.kind);
-                    event.tribes = dead.tribes(db);
-                    event.keywords = dead.keywords;
-                    for s in [seat, seat.other()] {
-                        for (source, card) in self.watchers(s) {
-                            if !self.player(s).board.iter().any(|u| u.id == source) {
-                                continue;
-                            }
-                            for (given, ai, own) in self.own_abilities(db, source, card) {
-                                let Some(watch) = own.watch() else {
-                                    continue;
-                                };
-                                if watch.actor != Actor::Either {
-                                    continue;
-                                }
-                                let ability = &db.get(given).abilities[usize::from(ai)];
-                                if own
-                                    .fires(db, source, s, ability.home, Zone::FIELD, &event)
-                                    .is_none()
-                                {
-                                    continue;
-                                }
-                                self.enqueue(
-                                    db,
-                                    Queued {
-                                        controller: s,
-                                        source,
-                                        card: given,
-                                        ability: usize::from(ai),
-                                        super_evolving: false,
-                                        subject: None,
-                                        cost: None,
-                                        gone: None,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    // 自分の【…】持ちのフォロワーが破壊された場合（(card:10162110)）。
-                    // 破壊された時点のキーワードで判定する。
-                    self.queue_follower_destroyed_with_keyword(db, seat, &dead);
-                } else {
-                    // 信仰の段は、もう待っている能力の後、破壊を見張るカードの前 [rule:faith.amulet-gain-queued] [rule:faith.amulet-gain-before-watchers]。
-                    self.queue_amulet_destroyed(db, seat, dead.id);
-                }
-                // フォロワーが場を離れた場合（(card:10113130)）。ラストワードの後 [rule:lastword.destroyed-order]。
-                if dead.is_follower() {
+                    self.queue_follower_destroyed(db, event);
+                    // 「場を離れたとき」（(card:10113130)）は破壊を見張る段より後 [rule:lastword.destroyed-order]。
                     self.queue_follower_left(db, seat);
+                } else {
+                    // 信仰値の+1はすでに待っている能力より後 [rule:faith.amulet-gain-queued]。
+                    // 持ち主の側ではクレストや場の見張りより先 [rule:faith.amulet-gain-before-watchers]。
+                    self.queue_amulet_destroyed(db, event);
                 }
             }
         }
@@ -169,12 +124,19 @@ impl Game {
     pub(super) fn banish_unit(&mut self, db: &CardDb, seat: Seat, i: usize) -> Unit {
         let gone = self.player_mut(seat).board.remove(i);
         self.player_mut(seat).banished.push(gone.card);
-        self.record(|| ViewEvent::Banished {
+        let occurrence = Occurrence::Banished {
             seat,
             unit: gone.id,
             card: gone.card,
-        });
-        self.queue_banished_from_field(db, seat, &gone);
+            kind: gone.kind,
+            class: db.get(gone.card).class,
+            tribes: gone.tribes,
+            keywords: gone.keywords,
+            super_evolved: gone.evolution == Evolution::SuperEvolved,
+        };
+        let event = WatchEvent::from_occurrence(Event::Banished, &occurrence);
+        self.commit(occurrence);
+        self.queue_banished_from_field(db, seat, &gone, event);
         if gone.is_follower() {
             self.queue_follower_left(db, seat);
         }
@@ -214,8 +176,8 @@ impl Game {
         if !u.keywords.contains(Keywords::AMBUSH) {
             return;
         }
-        u.keywords = u.keywords.without(Keywords::AMBUSH);
-        self.record(|| ViewEvent::KeywordsChanged { unit: id });
+        u.strip_keywords(Keywords::AMBUSH);
+        self.commit(Occurrence::KeywordsChanged { unit: id });
     }
 
     /// 場のユニットにダメージを与える。実際に与えたダメージを返す。
@@ -238,10 +200,10 @@ impl Game {
         let (dealt, lost_barrier) = receive_damage(amount, guards);
         let u = &mut self.player_mut(seat).board[i];
         if lost_barrier {
-            u.keywords = u.keywords.without(Keywords::BARRIER);
+            u.strip_keywords(Keywords::BARRIER);
         }
         u.life -= dealt;
-        self.record(|| ViewEvent::UnitDamaged {
+        self.commit(Occurrence::UnitDamaged {
             unit: id,
             amount: dealt,
         });
@@ -258,16 +220,24 @@ impl Game {
             amount,
             DamageGuards {
                 plus: i32::from(p.leader_damage_taken_bonus),
-                barrier: p.leader_barrier,
-                nullify: self.turn <= p.leader_shielded_until,
+                barrier: p
+                    .leader_marks
+                    .current(LeaderMarks::NONE)
+                    .contains(LeaderMarks::BARRIER),
+                nullify: p
+                    .leader_marks
+                    .current(LeaderMarks::NONE)
+                    .contains(LeaderMarks::DAMAGE_CAP_0),
                 cap: None,
             },
         );
         if lost_barrier {
-            self.player_mut(seat).leader_barrier = false;
+            self.player_mut(seat)
+                .leader_marks
+                .strip(LeaderMarks::BARRIER);
         }
         self.player_mut(seat).life -= dealt;
-        self.record(|| ViewEvent::LeaderDamaged {
+        self.commit(Occurrence::LeaderDamaged {
             seat,
             amount: dealt,
         });
@@ -281,11 +251,12 @@ impl Game {
         let before = p.life;
         p.life = (p.life + amount.max(0)).min(p.max_life);
         let healed = p.life - before;
-        self.record(|| ViewEvent::LeaderHealed {
+        let occurrence = Occurrence::LeaderHealed {
             seat,
             amount: healed,
-        });
-        let event = WatchEvent::without_actor(Event::LeaderHealed, seat);
+        };
+        let event = WatchEvent::from_occurrence(Event::LeaderHealed, &occurrence);
+        self.commit(occurrence);
         self.queue_watchers(db, seat, event);
         healed
     }

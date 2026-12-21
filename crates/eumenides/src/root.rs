@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use cardsim_belief::{DeckPrior, KnownList, PlayerKnowledge, generate, open_decklist};
+use cardsim_belief::{DeckPrior, Generator, KnownList, PlayerKnowledge, open_decklist};
 use cardsim_core::{CardDb, Game, Seat};
 
 /// 探索が相手のデッキをどう知るか。
@@ -38,8 +38,7 @@ impl PartialEq for DeckBelief {
 
 /// 1手の間に使うルートの作り手。
 pub(crate) struct Roots<'a> {
-    db: &'a CardDb,
-    knowledge: Box<PlayerKnowledge>,
+    generator: Generator<'a>,
     prior: Arc<dyn DeckPrior + Send + Sync>,
 }
 
@@ -57,15 +56,15 @@ impl<'a> Roots<'a> {
             DeckBelief::Prior(prior) => Arc::clone(prior),
         };
         Self {
-            db,
-            knowledge: Box::new(knowledge),
+            generator: Generator::new_owned(db, knowledge),
             prior,
         }
     }
 
     /// `seed` からルートの盤面を1つ作る。
     pub(crate) fn root(&self, seed: u64) -> Game {
-        generate(self.db, &self.knowledge, self.prior.as_ref(), seed)
+        self.generator
+            .generate(self.prior.as_ref(), seed)
             .unwrap_or_else(|e| panic!("cannot generate a candidate (seed {seed}): {e}"))
             .game
     }

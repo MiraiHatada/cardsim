@@ -524,29 +524,23 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![
             Ability::new(
-                Watch::on(Event::Drawn).by(Actor::Ally),
+                Watch::on(Event::Drawn).by(Actor::Ally).cost_in(0b0010_1010),
                 If(
                     Cond::OwnTurn,
-                    Box::new(If(
-                        Cond::SubjectCostIn(0b0010_1010),
-                        Box::new(SummonOneOf {
-                            cards: [PURE_WHITE_FOX, HOLY_FALCON],
-                            enemy: false,
-                        }),
-                    )),
+                    Box::new(SummonOneOf {
+                        cards: [PURE_WHITE_FOX, HOLY_FALCON],
+                        enemy: false,
+                    }),
                 ),
             ),
             Ability::new(
-                Watch::on(Event::Drawn).by(Actor::Ally),
+                Watch::on(Event::Drawn).by(Actor::Ally).cost_in(0b0101_0100),
                 If(
                     Cond::OwnTurn,
-                    Box::new(If(
-                        Cond::SubjectCostIn(0b0101_0100),
-                        Box::new(SummonOneOf {
-                            cards: [PURE_WHITE_FOX, HOLY_FALCON],
-                            enemy: true,
-                        }),
-                    )),
+                    Box::new(SummonOneOf {
+                        cards: [PURE_WHITE_FOX, HOLY_FALCON],
+                        enemy: true,
+                    }),
                 ),
             ),
         ],
@@ -1083,14 +1077,9 @@ pub(crate) fn register(r: &mut impl Registry) {
             })
             .by(Actor::Ally)
             .kind(CardKind::Follower)
-            .tribe(Tribes::NONE),
-            If(
-                Cond::SubjectSuperEvolved,
-                Box::new(Grant(
-                    Entering,
-                    Rewrite::AttacksPerTurn(2).until(Until::EndOfTurn),
-                )),
-            ),
+            .tribe(Tribes::NONE)
+            .super_evolved(),
+            Grant(Entering, Rewrite::AttacksPerTurn(2).until(Until::EndOfTurn)),
         )],
     );
 
@@ -1713,11 +1702,9 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![Ability::new(
             Watch::on(Event::Entered)
                 .by(Actor::OtherAlly)
-                .kind(CardKind::Follower),
-            If(
-                Cond::SubjectHasKeyword(Keywords::WARD),
-                Box::new(Buff(Entering, 1, 2)),
-            ),
+                .kind(CardKind::Follower)
+                .keyword(Keywords::WARD),
+            Buff(Entering, 1, 2),
         )],
     );
 

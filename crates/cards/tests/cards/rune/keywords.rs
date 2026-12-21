@@ -41,7 +41,8 @@ fn elmott_silences_and_damages_and_grants_the_crest() {
     let mut g = setup(&db, &Setup::evolve(vec![ELMOTT], 3, 7));
     let opp = common::player_mut(&mut g, Seat::Second);
     let mut target = unit(501, QUICKBLADER, 2, 5, Keywords::NONE, 0);
-    target.keywords = Keywords::BANE | Keywords::WARD;
+    target.keyword_parts = cardsim_core::Timed::settled(Keywords::BANE | Keywords::WARD);
+    target.refresh_keywords();
     opp.board.push(target);
 
     step(&mut g, &db, Action::Play { hand: 0 });
@@ -85,10 +86,11 @@ fn great_return_keeps_a_super_evolved_armes_at_three_attacks() {
     let mut g = setup(&db, &Setup::evolve(vec![GREAT_RETURN], 1, 7));
     let mut unit = unit_from_db(&db, 501, armes);
     unit.evolution = cardsim_core::Evolution::SuperEvolved;
-    unit.atk += 3;
+    unit.atk_parts.add(3);
+    unit.refresh_atk();
     unit.life += 3;
     unit.max_life += 3;
-    unit.keywords = unit.keywords | Keywords::TRIPLE_ATTACK;
+    unit.add_keywords(Keywords::TRIPLE_ATTACK);
     common::player_mut(&mut g, Seat::First).board = vec![unit];
     common::player_mut(&mut g, Seat::Second).life = 100;
 
@@ -96,7 +98,7 @@ fn great_return_keeps_a_super_evolved_armes_at_three_attacks() {
     step(&mut g, &db, Action::Choose(Pick::Ally(0)));
     let armes = &g.player(Seat::First).board[0];
     assert!(
-        (armes.keywords | armes.temp_keywords).contains(Keywords::DOUBLE_ATTACK),
+        armes.keywords.contains(Keywords::DOUBLE_ATTACK),
         "the spell grants two attacks on top of three"
     );
 

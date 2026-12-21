@@ -7,6 +7,7 @@ use cardsim_app::{
     AgentRecord, BoardView, Cards, DeckFile, ExtraPp, GameSetup, HandView, PlayerRecord, Session,
     Visibility,
 };
+use cardsim_core::Timed;
 use cardsim_core::{
     Action, CardDef, CardId, CardKind, Class, Evolution, Game, InstanceId, Phase, Seat, Tribes,
 };
@@ -304,14 +305,12 @@ fn an_evolved_card_keeps_the_printed_values_of_its_unevolved_card() {
         life: meta.def.life,
         max_life: meta.def.life,
         keywords: cardsim_core::Keywords::NONE,
+        atk_parts: Timed::settled(meta.def.atk),
+        keyword_parts: Timed::settled(cardsim_core::Keywords::NONE),
         evolution: Evolution::None,
         entered_turn: 0,
         attacks: 0,
         destroyed: false,
-        temp_atk: 0,
-        temp_keywords: cardsim_core::Keywords::NONE,
-        opp_turn_keywords: cardsim_core::Keywords::NONE,
-        opp_turn_until: 0,
         countdown: None,
         sigils: 0,
         fused_kinds: 0,
@@ -325,7 +324,7 @@ fn an_evolved_card_keeps_the_printed_values_of_its_unevolved_card() {
         board_loss: cardsim_core::BoardLoss::None,
         copy_source: InstanceId::NONE,
         fused_public: false,
-        extra_tribes: cardsim_core::Tribes::NONE,
+        tribes: cardsim_core::Tribes::NONE,
     };
     for (evolution, bonus) in [(Evolution::Evolved, 2), (Evolution::SuperEvolved, 3)] {
         let mut unit = unit.clone();

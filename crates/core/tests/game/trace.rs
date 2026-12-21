@@ -2,8 +2,8 @@
 
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect,
-    EnterSource, Event, Game, HandOrigin, Keywords, Picker, RandomClass, ReserveMutation,
+    Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Deck,
+    Effect, EnterSource, Event, Game, HandOrigin, Keywords, Picker, RandomClass, ReserveMutation,
     ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value, Watch, Zone,
 };
 
@@ -491,6 +491,17 @@ fn a_fusion_target_is_not_its_own_material_candidate() {
     assert!(!candidates.contains(&Action::Choose(cardsim_core::Pick::Hand(0))));
     g.step(&db, Action::Choose(cardsim_core::Pick::Hand(1)))
         .expect("choose the material");
+    let material = g.player(Seat::First).hand[1].id;
+    // 選んでいる間はまだ記録しない。
+    assert!(
+        !events(&g).iter().any(|event| matches!(
+            event,
+            Event::Pick { from, .. } if matches!(from, Selector::Choice { .. } | Selector::FuseTarget { .. })
+        )),
+        "the picks wait for confirmation"
+    );
+    g.step(&db, Action::Choose(cardsim_core::Pick::Done))
+        .expect("done");
     // 検証用の記録の真の候補に、融合するカード自身は入らない。
     let pick_index = events(&g)
         .iter()
@@ -524,7 +535,7 @@ fn a_fusion_target_is_not_its_own_material_candidate() {
         "the fusing card is not a candidate: {truth:?}"
     );
     assert!(
-        truth.contains(&g.player(Seat::First).hand[1].id),
+        truth.contains(&material),
         "the material is a candidate: {truth:?}"
     );
     // 融合するカード自身は、種類だけが公開の `Pick` のまとまりとして除く [rule:fusion.revealed]。
@@ -551,8 +562,6 @@ fn a_fusion_target_is_not_its_own_material_candidate() {
         exclude.contains(&Selector::Group(target_group)),
         "the fusing card itself is excluded: {exclude:?}"
     );
-    g.step(&db, Action::Choose(cardsim_core::Pick::Done))
-        .expect("done");
     let fuse_mutation = events(&g)
         .into_iter()
         .find_map(|event| match event {
@@ -564,6 +573,87 @@ fn a_fusion_target_is_not_its_own_material_candidate() {
         })
         .expect("the fusion is recorded");
     assert_eq!(fuse_mutation, Selector::Group(target_group));
+}
+
+/// 【融合】の素材を2枚以上選ぶとき、2枚目以降の `Pick` の真の候補は、融合するカード自身と先に選んだ素材を除いた集合になる。
+#[test]
+fn later_fusion_material_picks_exclude_the_fusing_card_and_earlier_materials() {
+    use cardsim_core::{FusionFilter, Tribes};
+    const FUSE_CARD: u32 = 42;
+    const MATERIAL: u32 = 43;
+    let mut db = trace_db();
+    db.insert(CardDef {
+        id: CardId::new(FUSE_CARD),
+        name: "fusing follower".to_string(),
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            cardsim_core::Ability::new(Trigger::Fused, Effect::Draw(Value::Const(1))).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                9,
+            ),
+        ],
+        ..Default::default()
+    });
+    db.insert(def(MATERIAL, CardKind::Follower, Vec::new()));
+    // 手札：[素材0, 融合するカード1, 素材2, 素材3, 素材4]。
+    let mut g = game(&db, &[MATERIAL, FUSE_CARD, MATERIAL, MATERIAL, MATERIAL]);
+    let ids: Vec<cardsim_core::InstanceId> = g
+        .player(Seat::First)
+        .hand
+        .iter()
+        .map(|card| card.id)
+        .collect();
+    g.set_trace_verification(true);
+    g.step(&db, Action::Fuse { hand: 1 }).expect("fuse");
+    g.step(&db, Action::Choose(cardsim_core::Pick::Hand(2)))
+        .expect("first material");
+    g.step(&db, Action::Choose(cardsim_core::Pick::Hand(3)))
+        .expect("second material");
+    g.step(&db, Action::Choose(cardsim_core::Pick::Hand(4)))
+        .expect("third material");
+    assert_eq!(g.phase, cardsim_core::Phase::Main(Seat::First));
+    let pick_indices: Vec<usize> = events(&g)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            Event::Pick {
+                from:
+                    Selector::Choice {
+                        filter: ChoiceFilter::FusionMaterial(_),
+                        ..
+                    },
+                ..
+            } => Some(index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pick_indices.len(), 3, "three material picks are recorded");
+    let truth: Vec<Vec<cardsim_core::InstanceId>> = pick_indices
+        .iter()
+        .map(|&index| {
+            g.trace_verification()
+                .iter()
+                .find(|(at, _)| *at == index)
+                .map(|(_, candidates)| candidates.clone())
+                .expect("the pick's true candidates are recorded")
+        })
+        .collect();
+    assert_eq!(
+        truth,
+        vec![
+            vec![ids[0], ids[2], ids[3], ids[4]],
+            vec![ids[0], ids[3], ids[4]],
+            vec![ids[0], ids[4]],
+        ],
+        "later picks exclude the fusing card and the materials already chosen"
+    );
 }
 
 /// 同じ出来事に2枚が反応しても、手札の能力は1つの起点グループとして積まれ、展開した点も記録に残る。
@@ -599,7 +689,7 @@ fn a_hand_group_is_recorded_when_queued_and_when_expanded() {
                 origin,
                 snapshot,
                 ..
-            } if *origin == HandOrigin::CardPlayed => {
+            } if matches!(origin, HandOrigin::CardPlayed { .. }) => {
                 Some((*group, *controller, origin.clone(), snapshot))
             }
             _ => None,
@@ -608,7 +698,7 @@ fn a_hand_group_is_recorded_when_queued_and_when_expanded() {
     assert_eq!(queued.len(), 1, "one group for the card-played event");
     let (group, controller, origin, snapshot) = &queued[0];
     assert_eq!(*controller, Seat::First);
-    assert_eq!(*origin, HandOrigin::CardPlayed);
+    assert!(matches!(origin, HandOrigin::CardPlayed { .. }));
     assert_eq!(
         snapshot.truth.len(),
         2,
@@ -798,6 +888,64 @@ fn copying_an_own_hand_card_records_the_source_for_the_copier() {
         of.known_to,
         SeatSet::of(Seat::First),
         "the copier knows its own source: {from:?}"
+    );
+}
+
+/// ターン終了時には先攻の手札、先攻のデッキ、後攻の手札、後攻のデッキの順に `Expire` を記録する。
+/// 各 `Expire` はターンを終えた席を持ち、領域が空でも記録する。
+#[test]
+fn turn_end_records_one_expire_mutation_for_each_zone() {
+    let db = trace_db();
+    let expires = |g: &Game, before: usize| -> Vec<(Seat, ReserveZone, Seat)> {
+        events(g)[before..]
+            .iter()
+            .filter_map(|event| match event {
+                Event::Mutate {
+                    at: Selector::Zone { seat, zone, .. },
+                    op: ReserveMutation::Expire { seat: expiring },
+                } => Some((*seat, *zone, *expiring)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut g = game(&db, &[FOLLOWER]);
+    let before = trace_len(&g);
+    g.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(
+        expires(&g, before),
+        vec![
+            (Seat::First, ReserveZone::Hand, Seat::First),
+            (Seat::First, ReserveZone::Deck, Seat::First),
+            (Seat::Second, ReserveZone::Hand, Seat::First),
+            (Seat::Second, ReserveZone::Deck, Seat::First),
+        ],
+        "the first player's turn end expires the first seat's boxes"
+    );
+    let before = trace_len(&g);
+    g.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(
+        expires(&g, before),
+        vec![
+            (Seat::First, ReserveZone::Hand, Seat::Second),
+            (Seat::First, ReserveZone::Deck, Seat::Second),
+            (Seat::Second, ReserveZone::Hand, Seat::Second),
+            (Seat::Second, ReserveZone::Deck, Seat::Second),
+        ],
+        "the second player's turn end expires the second seat's boxes"
+    );
+
+    let mut empty = game(&db, &[]);
+    for seat in [Seat::First, Seat::Second] {
+        let p = player_mut(&mut empty, seat);
+        p.hand.clear();
+        p.deck = Deck::default();
+    }
+    let before = trace_len(&empty);
+    empty.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(
+        expires(&empty, before).len(),
+        4,
+        "the expire mutations are recorded even when no card is in the zones"
     );
 }
 

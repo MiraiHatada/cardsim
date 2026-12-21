@@ -4,8 +4,8 @@ mod timed_grants {
     use crate::common::*;
     use cardsim_core::effect::{Event, Target};
     use cardsim_core::{
-        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, Rewrite, Seat,
-        Trigger, TurnSide, Until, ViewEvent, Watch,
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Keywords, LeaderMarks, Rewrite,
+        Seat, Trigger, TurnSide, Until, ViewEvent, Watch,
     };
 
     /// ターン終了まで自分のフォロワーすべてに【突進】と攻撃制限を付与する。
@@ -18,6 +18,20 @@ mod timed_grants {
     const END_PING: u32 = 713;
     /// 自分のフォロワーすべてに【突進】と攻撃制限を付与し、続けて【守護】を付与する。いずれも期限なし。
     const PERMANENT_GRANT: u32 = 714;
+    /// 自分のフォロワーすべてにターン終了まで【バリア】を付与する。
+    const TEMP_BARRIER: u32 = 715;
+    /// 自分の場のフォロワーすべてに1ダメージを与える。
+    const PING_ALLY_FOLLOWERS: u32 = 716;
+    /// 自分のフォロワーすべてにターン終了まで【潜伏】を付与する。
+    const TEMP_AMBUSH: u32 = 717;
+    /// 自分のフォロワーすべての能力を失わせる。
+    const SILENCE_ALLY: u32 = 718;
+    /// 自分のフォロワーすべてにターン終了まで【守護】を付与してから、【守護】を失わせる。
+    const GRANT_AND_LOSE_WARD: u32 = 719;
+    /// 自分のリーダーに相手のターン終了まで【バリア】を付与する。
+    const TEMP_LEADER_BARRIER: u32 = 720;
+    /// 相手のターン終了時に自分のリーダーにダメージ無効を付与し、そのリーダーに1ダメージを与える。
+    const OPP_END_SHIELD_AND_PING: u32 = 721;
 
     fn timed_db() -> CardDb {
         let mut db = db();
@@ -62,6 +76,64 @@ mod timed_grants {
                 Effect::Grant(Target::AllyFollowers, Keywords::WARD.into()),
             ]),
         ));
+        db.insert(spell(
+            TEMP_BARRIER,
+            Effect::Grant(
+                Target::AllyFollowers,
+                Keywords::BARRIER.until(Until::EndOfTurn),
+            ),
+        ));
+        db.insert(spell(
+            PING_ALLY_FOLLOWERS,
+            Effect::Damage(Target::AllyFollowers, 1.into()),
+        ));
+        db.insert(spell(
+            TEMP_AMBUSH,
+            Effect::Grant(
+                Target::AllyFollowers,
+                Keywords::AMBUSH.until(Until::EndOfTurn),
+            ),
+        ));
+        db.insert(spell(
+            SILENCE_ALLY,
+            Effect::LoseAbilities(Target::AllyFollowers),
+        ));
+        db.insert(spell(
+            GRANT_AND_LOSE_WARD,
+            Effect::Seq(vec![
+                Effect::Grant(
+                    Target::AllyFollowers,
+                    Keywords::WARD.until(Until::EndOfTurn),
+                ),
+                Effect::Lose(Target::AllyFollowers, Keywords::WARD),
+            ]),
+        ));
+        db.insert(spell(
+            TEMP_LEADER_BARRIER,
+            Effect::Grant(
+                Target::OwnLeader,
+                Keywords::BARRIER.until(Until::OpponentTurnEnd),
+            ),
+        ));
+        db.insert(CardDef {
+            id: CardId::new(OPP_END_SHIELD_AND_PING),
+            name: "opponent turn end: shield own leader and ping".to_string(),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Opponent)),
+                Effect::Seq(vec![
+                    Effect::Grant(
+                        Target::OwnLeader,
+                        Rewrite::DamageCap { at_least: 1, to: 0 }.until(Until::OpponentTurnEnd),
+                    ),
+                    Effect::Damage(Target::OwnLeader, 1.into()),
+                ]),
+            )],
+            ..Default::default()
+        });
         db.insert(CardDef {
             id: CardId::new(END_PING),
             name: "turn end: all leaders take 1".to_string(),
@@ -76,6 +148,193 @@ mod timed_grants {
             ..Default::default()
         });
         db
+    }
+
+    /// はがれた【バリア】は箱にも残らず、ターン終了後も戻らない [rule:grant.until-end-keeps-own]。
+    #[test]
+    fn a_consumed_barrier_does_not_return_after_the_turn() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.board = vec![make_unit(
+                600,
+                1,
+                CardKind::Follower,
+                1,
+                5,
+                Keywords::NONE,
+                0,
+            )];
+            me.hand = vec![
+                make_hand_card(900, TEMP_BARRIER),
+                make_hand_card(901, PING_ALLY_FOLLOWERS),
+            ];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("grant barrier until turn end");
+        assert!(
+            g.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::BARRIER)
+        );
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("damage the follower and consume the barrier");
+        let unit = &g.player(Seat::First).board[0];
+        assert_eq!(unit.life, 5, "the barrier absorbs the damage");
+        assert!(!unit.keywords.contains(Keywords::BARRIER));
+        assert_eq!(
+            unit.keyword_parts.until(Seat::First),
+            Keywords::NONE,
+            "the consumed barrier is not left in the timed layer"
+        );
+        g.step(&db, Action::EndTurn).expect("end the turn");
+        let unit = &g.player(Seat::First).board[0];
+        assert!(!unit.keywords.contains(Keywords::BARRIER));
+    }
+
+    /// 攻撃で失った【潜伏】は箱にも残らず、写しを作り直してもターンが終わっても戻らない。
+    #[test]
+    fn a_consumed_ambush_does_not_return_after_the_turn() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.board = vec![make_unit(
+                600,
+                1,
+                CardKind::Follower,
+                2,
+                5,
+                Keywords::STORM,
+                0,
+            )];
+            me.hand = vec![make_hand_card(900, TEMP_AMBUSH)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("grant ambush until turn end");
+        assert!(
+            g.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::AMBUSH)
+        );
+        assert_eq!(
+            g.player(Seat::First).board[0]
+                .keyword_parts
+                .until(Seat::First),
+            Keywords::AMBUSH
+        );
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: cardsim_core::Target::Leader,
+            },
+        )
+        .expect("attack and consume ambush");
+        let unit = &g.player(Seat::First).board[0];
+        assert!(!unit.keywords.contains(Keywords::AMBUSH));
+        assert_eq!(
+            unit.keyword_parts.until(Seat::First),
+            Keywords::NONE,
+            "the consumed ambush is not left in the timed layer"
+        );
+        let mut refreshed = unit.clone();
+        refreshed.refresh_keywords();
+        assert!(!refreshed.keywords.contains(Keywords::AMBUSH));
+        g.step(&db, Action::EndTurn).expect("end the turn");
+        let unit = &g.player(Seat::First).board[0];
+        assert!(!unit.keywords.contains(Keywords::AMBUSH));
+        assert_eq!(unit.keyword_parts.until(Seat::First), Keywords::NONE);
+    }
+
+    /// `Effect::Lose` で外した印は期限つきの箱にも残らない。
+    #[test]
+    fn a_lost_timed_keyword_does_not_return_after_the_turn() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.board = vec![make_unit(
+                600,
+                1,
+                CardKind::Follower,
+                1,
+                5,
+                Keywords::NONE,
+                0,
+            )];
+            me.hand = vec![make_hand_card(900, GRANT_AND_LOSE_WARD)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("grant and lose ward");
+        let unit = &g.player(Seat::First).board[0];
+        assert!(!unit.keywords.contains(Keywords::WARD));
+        assert_eq!(unit.keyword_parts.until(Seat::First), Keywords::NONE);
+        g.step(&db, Action::EndTurn).expect("end the turn");
+        assert!(
+            !g.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::WARD)
+        );
+    }
+
+    /// 能力をすべて失うと期限つきのキーワードも消えるが、攻撃力の期限つきの変化は残る [rule:silence.keeps-buffs]。
+    #[test]
+    fn silencing_removes_timed_keywords_and_keeps_timed_attack() {
+        const TEMP_ATK: u32 = 720;
+        let mut db = timed_db();
+        let spell = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("test spell {id}"),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        };
+        db.insert(spell(
+            TEMP_ATK,
+            Effect::BuffUntilEndOfTurn(Target::AllyFollowers, 2),
+        ));
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.board = vec![make_unit(
+                600,
+                1,
+                CardKind::Follower,
+                1,
+                5,
+                Keywords::NONE,
+                0,
+            )];
+            me.hand = vec![
+                make_hand_card(900, TEMP_BARRIER),
+                make_hand_card(901, TEMP_ATK),
+                make_hand_card(902, SILENCE_ALLY),
+            ];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 })
+            .expect("grant barrier");
+        g.step(&db, Action::Play { hand: 0 }).expect("grant attack");
+        g.step(&db, Action::Play { hand: 0 }).expect("silence");
+        let unit = &g.player(Seat::First).board[0];
+        assert!(!unit.keywords.contains(Keywords::BARRIER));
+        assert_eq!(unit.keyword_parts.until(Seat::First), Keywords::NONE);
+        assert_eq!(unit.atk, 3, "the timed attack buff is kept");
+        assert_eq!(unit.atk_parts.until(Seat::First), 2);
+        g.step(&db, Action::EndTurn).expect("end the turn");
+        let unit = &g.player(Seat::First).board[0];
+        assert_eq!(unit.atk, 1, "the timed attack buff expires");
+        assert!(!unit.keywords.contains(Keywords::BARRIER));
     }
 
     /// 付与時に持っていなかった印だけを期限つきとして管理する [rule:grant.until-end-keeps-own]。
@@ -98,12 +357,12 @@ mod timed_grants {
         assert!(board[0].keywords.contains(Keywords::RUSH));
         assert!(board[0].keywords.contains(Keywords::CANNOT_ATTACK));
         assert_eq!(
-            board[0].temp_keywords,
+            board[0].keyword_parts.until(Seat::First),
             Keywords::CANNOT_ATTACK,
             "the printed rush is not tracked by the deadline"
         );
         assert_eq!(
-            board[1].temp_keywords,
+            board[1].keyword_parts.until(Seat::First),
             Keywords::RUSH | Keywords::CANNOT_ATTACK
         );
 
@@ -121,12 +380,11 @@ mod timed_grants {
         );
     }
 
-    /// 付与したプレイヤーと付与時の手番で期限が決まり、再付与で短くはならない [rule:grant.until-opponent-turn-end]。
+    /// 「相手のターン終了まで」の印は相手の席の箱に入り、相手がターンを終えると消える [rule:grant.expiry-seat] [rule:grant.until-opponent-turn-end]。
     #[test]
-    fn an_opponent_turn_end_grant_uses_the_giver_and_keeps_the_longer_deadline() {
+    fn an_opponent_turn_end_grant_lasts_through_the_opponents_turn() {
         let db = timed_db();
         let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
-        let turn = g.turn;
         player_mut(&mut g, Seat::Second).board.push(make_unit(
             700,
             1,
@@ -146,42 +404,70 @@ mod timed_grants {
             me.max_pp = 10;
         }
         g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
         let unit = &g.player(Seat::Second).board[0];
         assert!(unit.keywords.contains(Keywords::CANNOT_ATTACK));
-        assert_eq!(unit.opp_turn_keywords, Keywords::CANNOT_ATTACK);
         assert_eq!(
-            unit.opp_turn_until,
-            turn + 1,
-            "from the giver's own turn it expires at the end of the opponent's next turn"
+            unit.keyword_parts.until(Seat::Second),
+            Keywords::CANNOT_ATTACK,
+            "from the giver's own turn the box is the opponent seat"
         );
 
-        player_mut(&mut g, Seat::Second).board[0].opp_turn_until = turn + 5;
-        g.step(&db, Action::Play { hand: 0 }).unwrap();
-        assert_eq!(
-            g.player(Seat::Second).board[0].opp_turn_until,
-            turn + 5,
-            "a regrant keeps the longer deadline"
+        g.step(&db, Action::EndTurn).unwrap();
+        let unit = &g.player(Seat::Second).board[0];
+        assert!(
+            unit.keywords.contains(Keywords::CANNOT_ATTACK),
+            "lasts through the opponent's turn"
         );
+        assert_eq!(unit.keyword_parts.until(Seat::First), Keywords::NONE);
+
+        g.step(&db, Action::EndTurn).unwrap();
+        let unit = &g.player(Seat::Second).board[0];
+        assert!(!unit.keywords.contains(Keywords::CANNOT_ATTACK));
+        assert_eq!(unit.keyword_parts.until(Seat::Second), Keywords::NONE);
     }
 
-    /// リーダーの守りは再付与で期限が短くならず、相手のターン終了時の能力の処理中も働く [rule:damage.leader-zero-shield]。
+    /// 別の期限の席の箱で持っているリーダーの印は、期限つきで付与し直しても新しい箱に入らない [rule:grant.until-opponent-turn-end-own]。
     #[test]
-    fn a_leader_shield_keeps_the_longer_deadline_and_works_during_turn_end_abilities() {
+    fn a_leader_mark_held_in_the_other_seat_box_is_not_granted_again() {
         let db = timed_db();
         let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
-        let turn = g.turn;
         {
             let me = player_mut(&mut g, Seat::First);
             me.hand = vec![make_hand_card(900, SHIELD_LEADER)];
             me.pp = 10;
             me.max_pp = 10;
-            me.leader_shielded_until = turn + 5;
+            me.leader_marks
+                .grant(Seat::First, LeaderMarks::DAMAGE_CAP_0, LeaderMarks::NONE);
+        }
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let marks = &g.player(Seat::First).leader_marks;
+        assert_eq!(marks.until(Seat::First), LeaderMarks::DAMAGE_CAP_0);
+        assert_eq!(
+            marks.until(Seat::Second),
+            LeaderMarks::NONE,
+            "the mark already held is not put in the new box"
+        );
+    }
+
+    /// リーダーのダメージ無効は同じ期限の席への再付与では重ならず、相手のターン終了時の能力の処理中も働く [rule:damage.leader-zero-shield]。
+    #[test]
+    fn a_leader_shield_does_not_stack_in_its_seat_and_works_during_turn_end_abilities() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![make_hand_card(900, SHIELD_LEADER)];
+            me.pp = 10;
+            me.max_pp = 10;
+            me.leader_marks
+                .grant(Seat::Second, LeaderMarks::DAMAGE_CAP_0, LeaderMarks::NONE);
         }
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(
-            g.player(Seat::First).leader_shielded_until,
-            turn + 5,
-            "a regrant keeps the longer deadline"
+            g.player(Seat::First).leader_marks.until(Seat::Second),
+            LeaderMarks::DAMAGE_CAP_0,
+            "a regrant does not stack the same mark in the expiry seat"
         );
 
         let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
@@ -210,8 +496,129 @@ mod timed_grants {
         );
         assert_eq!(g.player(Seat::Second).life, 19, "the other leader takes 1");
         assert!(
-            g.turn > g.player(Seat::First).leader_shielded_until,
+            !g.player(Seat::First)
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::DAMAGE_CAP_0),
             "the shield expires after the turn-end stage"
+        );
+    }
+
+    /// Aのリーダーが「相手のターン終了まで」のダメージ無効を得る。
+    /// Aのターン中に得てもBのターン中に得ても、Bのターン終了時に切れる [rule:grant.expiry-seat] [rule:grant.until-opponent-turn-end]。
+    #[test]
+    fn a_leader_shield_expires_at_the_end_of_its_seat_turn() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![make_hand_card(900, SHIELD_LEADER)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::First).leader_marks.until(Seat::Second),
+            LeaderMarks::DAMAGE_CAP_0,
+            "the expiry seat is the opponent of the holder"
+        );
+        g.step(&db, Action::EndTurn).unwrap();
+        assert!(
+            g.player(Seat::First)
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::DAMAGE_CAP_0),
+            "it lasts through the end of A's turn"
+        );
+        g.step(&db, Action::EndTurn).unwrap();
+        let first = g.player(Seat::First);
+        assert!(
+            !first
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::DAMAGE_CAP_0),
+            "it expires at the end of B's turn"
+        );
+        assert_eq!(first.leader_marks.until(Seat::Second), LeaderMarks::NONE);
+
+        // Bのターン終了時にAが得たダメージ無効も、そのターンの終了処理が済むと切れる。
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        player_mut(&mut g, Seat::First).board = vec![make_unit(
+            600,
+            OPP_END_SHIELD_AND_PING,
+            CardKind::Follower,
+            1,
+            1,
+            Keywords::NONE,
+            0,
+        )];
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+        let first = g.player(Seat::First);
+        assert_eq!(
+            first.life, 20,
+            "the shield works during B's turn-end abilities"
+        );
+        assert!(
+            !first
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::DAMAGE_CAP_0),
+            "it expires at the end of that same B turn"
+        );
+        assert_eq!(first.leader_marks.until(Seat::Second), LeaderMarks::NONE);
+    }
+
+    /// 期限つきの【バリア】は働くと期限の箱から外れ、ターン終了時にも戻らない [rule:grant.until-end-keeps-own]。
+    #[test]
+    fn a_consumed_timed_leader_barrier_leaves_its_box() {
+        let db = timed_db();
+        let mut g = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
+        {
+            let me = player_mut(&mut g, Seat::First);
+            me.hand = vec![make_hand_card(900, TEMP_LEADER_BARRIER)];
+            me.pp = 10;
+            me.max_pp = 10;
+        }
+        player_mut(&mut g, Seat::Second).board = vec![make_unit(
+            600,
+            1,
+            CardKind::Follower,
+            2,
+            1,
+            Keywords::STORM,
+            0,
+        )];
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::First).leader_marks.until(Seat::Second),
+            LeaderMarks::BARRIER
+        );
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: cardsim_core::Target::Leader,
+            },
+        )
+        .unwrap();
+        let first = g.player(Seat::First);
+        assert_eq!(first.life, 20, "the barrier absorbs the attack");
+        assert_eq!(first.leader_marks.until(Seat::Second), LeaderMarks::NONE);
+        assert!(
+            !first
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER)
+        );
+        g.step(&db, Action::EndTurn).unwrap();
+        assert!(
+            !g.player(Seat::First)
+                .leader_marks
+                .current(LeaderMarks::NONE)
+                .contains(LeaderMarks::BARRIER),
+            "the consumed barrier does not return at turn end"
         );
     }
 

@@ -14,7 +14,7 @@ mod prior;
 mod public;
 
 pub use check::{CheckKind, CheckReport, Finding, Hypothesis, UncheckedKind, check};
-pub use generate::{ApproxKind, Approximation, Candidate, GenerateError, generate};
+pub use generate::{ApproxKind, Approximation, Candidate, GenerateError, Generator, generate};
 pub use hand::{HandStep, hand_effect_is_replayable, option_effect_is_replayable};
 pub use knowledge::{
     KnowledgeError, KnowledgeEvent, KnowledgeSource, PlayerKnowledge, Reveal, project,
@@ -113,8 +113,14 @@ pub enum ReplayError {
     UnknownGroup(GroupRef),
     /// コピー元の個体が無い。
     MissingCopySource(InstanceId),
-    /// 手札の変身の元の個体が、手札に無い。
-    NotInHand(InstanceId),
+    /// 変身前の個体が手札にもデッキにも存在しない。
+    NotInReserve(InstanceId),
+    /// 一括変身で置き換えるカードの種類が、指定された変身元の種類と異なる。
+    TransformKindSource {
+        id: InstanceId,
+        expected: CardId,
+        found: CardId,
+    },
     /// コピー元の領域が、たどり直した盤面と一致しない。
     CopyZoneMismatch { from: ReserveZone, at: ReserveZone },
     /// まだ扱えない出来事。
@@ -133,7 +139,15 @@ impl core::fmt::Display for ReplayError {
             ReplayError::MissingInstance(id) => write!(f, "instance {id:?} is not in the reserve"),
             ReplayError::UnknownGroup(group) => write!(f, "group {group:?} is not in the trace"),
             ReplayError::MissingCopySource(id) => write!(f, "copy source {id:?} is missing"),
-            ReplayError::NotInHand(id) => write!(f, "instance {id:?} is not in a hand"),
+            ReplayError::NotInReserve(id) => write!(f, "instance {id:?} is not in the reserve"),
+            ReplayError::TransformKindSource {
+                id,
+                expected,
+                found,
+            } => write!(
+                f,
+                "instance {id:?} is {found:?}, not the transform source {expected:?}"
+            ),
             ReplayError::CopyZoneMismatch { from, at } => {
                 write!(f, "copy source is in {at:?}, the trace says {from:?}")
             }
@@ -238,15 +252,15 @@ impl<'a> Replay<'a> {
     ) -> Vec<(InstanceId, CardId)> {
         let reserve = &self.reserves[controller.index()];
         match origin {
-            // 回数を上げた個体のうち、手札かデッキにあるもの [rule:spellboost.gone]。
+            // ブーストした個体のうち手札かデッキにあるもの [rule:in-hand.held-at-resolve]。
             HandOrigin::Spellboosted => self
                 .last_boosted
                 .iter()
                 .filter_map(|&id| reserve.get(id).map(|(_, c)| (id, c.card)))
                 .collect(),
             // プレイした時点の手札 [rule:in-hand.card-played]。
-            HandOrigin::CardPlayed => self.played_hand[controller.index()].clone(),
-            HandOrigin::Drawn => self.last_drawn[controller.index()]
+            HandOrigin::CardPlayed { .. } => self.played_hand[controller.index()].clone(),
+            HandOrigin::Drawn { .. } => self.last_drawn[controller.index()]
                 .and_then(|id| reserve.get(id).map(|(_, c)| (id, c.card)))
                 .into_iter()
                 .collect(),
@@ -371,7 +385,9 @@ impl<'a> Replay<'a> {
                     card.apply_mutation(db, zone, op);
                 }
             }
-            Event::TransformKind { into, ids, .. } => {
+            Event::TransformKind {
+                from, into, ids, ..
+            } => {
                 for &(old, new) in &ids.truth {
                     let Some(reserve) = reserves.iter_mut().find(|r| r.position(old).is_some())
                     else {
@@ -383,6 +399,13 @@ impl<'a> Replay<'a> {
                         .chain(deck.iter_mut())
                         .find(|c| c.id == old)
                         .expect("the position was found");
+                    if card.card != *from {
+                        return Err(ReplayError::TransformKindSource {
+                            id: old,
+                            expected: *from,
+                            found: card.card,
+                        });
+                    }
                     *card = ReserveCard::new(new, *into);
                 }
             }
@@ -400,13 +423,17 @@ impl<'a> Replay<'a> {
                         .into_iter()
                         .find(|&seat| reserves[seat.index()].position(old).is_some())
                     else {
-                        return Err(ReplayError::NotInHand(old));
+                        return Err(ReplayError::NotInReserve(old));
                     };
                     let reserve = &mut reserves[seat.index()];
-                    let Some(i) = reserve.hand.iter().position(|h| h.id == old) else {
-                        return Err(ReplayError::NotInHand(old));
+                    let Some((zone, i)) = reserve.position(old) else {
+                        return Err(ReplayError::NotInReserve(old));
                     };
-                    reserve.hand[i] = ReserveCard::new(new, into.truth);
+                    let card = match zone {
+                        ReserveZone::Hand => &mut reserve.hand[i],
+                        ReserveZone::Deck => &mut reserve.deck[i],
+                    };
+                    *card = ReserveCard::new(new, into.truth);
                 }
             }
             Event::HandGroupQueued {
@@ -421,7 +448,8 @@ impl<'a> Replay<'a> {
                     HandOrigin::AllyEvolved { .. }
                     | HandOrigin::EnemySuperEvolved { .. }
                     | HandOrigin::CardEnters { .. } => *subject,
-                    HandOrigin::CardPlayed => self.last_played[controller.index()],
+                    HandOrigin::CardPlayed { .. } => self.last_played[controller.index()],
+                    HandOrigin::Drawn { .. } => self.last_drawn[controller.index()],
                     _ => None,
                 };
                 groups.insert(*group, snapshot.truth.iter().map(|&(id, _)| id).collect());

@@ -83,7 +83,10 @@ fn almiraj_crystal_engage_counts_down_and_its_last_words_put_out_the_follower() 
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 1);
     assert_eq!(me.board[0].card, CardId::new(ALMIRAJ));
-    assert_eq!(me.destroyed_amulets, vec![CardId::new(ALMIRAJ_CRYSTAL)]);
+    assert_eq!(
+        me.tally.destroyed_amulets,
+        vec![CardId::new(ALMIRAJ_CRYSTAL)]
+    );
     assert_eq!(me.cemetery, 1);
 }
 
@@ -93,9 +96,8 @@ fn a_hand_discount_lowers_the_body_but_not_the_crystal() {
     let db = common::card_db();
     let discounted = |pp: u8| {
         let mut g = setup(&db, &[ANOINTER], pp);
-        common::player_mut(&mut g, Seat::First).hand[0]
-            .state
-            .cost_mod = -1;
+        common::player_mut(&mut g, Seat::First).hand[0].state.cost =
+            cardsim_core::Timed::settled(-1);
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         g
     };

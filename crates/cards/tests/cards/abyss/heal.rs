@@ -17,7 +17,13 @@ fn fatal_taker_heals_when_a_skeleton_is_destroyed() {
     common::player_mut(&mut g, Seat::First).life = 15;
 
     // 相手の場に(card:90051110) を置く。
-    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, SKELETON, 1, 1)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit_with_tribes(
+        700,
+        SKELETON,
+        1,
+        1,
+        cardsim_core::Tribes::DEPARTED,
+    )];
 
     // 相手の(card:90051110) を攻撃して破壊する。
     g.step(
@@ -59,19 +65,19 @@ fn fatal_taker_heals_when_its_transformed_skeleton_is_destroyed() {
 /// (card:10162110) は味方の【守護】フォロワーの破壊を見張る。
 const SARISSA: u32 = 10162110;
 
-/// カード名を条件とする見張りは両方の場から積む。どちらもキーワードを条件とする見張りより先。
-/// 今の振る舞いを固める。実機の根拠は無い。
-/// この順は [rule:lastword.destroyed-order] の読みと一致しない。
+/// 破壊の見張りはターンプレイヤーの側（先攻）が先 [rule:lastword.destroyed-order] [rule:resolve.side-order]。
+/// 同じ側ではカードが場に出た順に働く [rule:resolve.same-trigger-order]。
 #[test]
-fn skeleton_destruction_runs_card_name_watchers_before_the_keyword_watcher() {
+fn skeleton_destruction_runs_watchers_from_the_turn_player_in_board_order() {
     let db = common::card_db();
     let mut g = setup(&db, &[], 0);
     common::player_mut(&mut g, Seat::First).life = 10;
     common::player_mut(&mut g, Seat::Second).life = 10;
     common::player_mut(&mut g, Seat::First).board =
         vec![unit(600, QUICKBLADER, 5, 5), unit(601, FATAL_TAKER, 7, 7)];
-    let mut skeleton = unit(700, SKELETON, 1, 1);
-    skeleton.keywords = Keywords::WARD;
+    let mut skeleton = unit_with_tribes(700, SKELETON, 1, 1, cardsim_core::Tribes::DEPARTED);
+    skeleton.keyword_parts = cardsim_core::Timed::settled(Keywords::WARD);
+    skeleton.refresh_keywords();
     common::player_mut(&mut g, Seat::Second).board = vec![
         skeleton,
         unit(701, FATAL_TAKER, 7, 7),
@@ -96,11 +102,11 @@ fn skeleton_destruction_runs_card_name_watchers_before_the_keyword_watcher() {
     assert_eq!(
         fired,
         vec![
-            (Seat::Second, FATAL_TAKER),
             (Seat::First, FATAL_TAKER),
+            (Seat::Second, FATAL_TAKER),
             (Seat::Second, SARISSA),
         ],
-        "the owner's watcher, the opponent's watcher, then the keyword watcher"
+        "the turn player's side, then the owner's side in board order"
     );
     assert_eq!(
         g.player(Seat::First).life,

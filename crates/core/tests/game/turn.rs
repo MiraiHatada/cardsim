@@ -205,8 +205,10 @@ mod artifacts_and_puppets {
     fn puppets_are_destroyed_from_left_to_right_at_the_opponents_turn_end() {
         let db = portal_db();
         let mut g = setup(&db, &[]);
-        player_mut(&mut g, Seat::First).board =
-            vec![unit(600, PUPPET, 1, 1), unit(601, PUPPET, 1, 1)];
+        player_mut(&mut g, Seat::First).board = vec![
+            unit_with_tribes(600, PUPPET, 1, 1, cardsim_core::Tribes::PUPPETRY),
+            unit_with_tribes(601, PUPPET, 1, 1, cardsim_core::Tribes::PUPPETRY),
+        ];
         g.step(&db, Action::EndTurn).unwrap();
         let moments = g.step_recording(&db, Action::EndTurn).unwrap();
         let destroyed: Vec<_> = moments
@@ -227,7 +229,13 @@ mod artifacts_and_puppets {
     fn puppet_breaks_at_the_end_of_the_opponents_turn_only() {
         let db = portal_db();
         let mut g = setup(&db, &[]);
-        player_mut(&mut g, Seat::First).board = vec![unit(600, PUPPET, 1, 1)];
+        player_mut(&mut g, Seat::First).board = vec![unit_with_tribes(
+            600,
+            PUPPET,
+            1,
+            1,
+            cardsim_core::Tribes::PUPPETRY,
+        )];
         g.step(&db, Action::EndTurn).unwrap();
         assert_eq!(g.player(Seat::First).board.len(), 1, "own turn end: stays");
         g.step(&db, Action::EndTurn).unwrap();

@@ -2,20 +2,22 @@
 
 use cardsim_belief::{
     CheckKind, Hypothesis, KnowledgeError, KnowledgeEvent, KnowledgeSource, OpponentHidden,
-    PlayerKnowledge, Reveal, check,
+    PlayerKnowledge, PublicBoard, Reveal, check, project,
 };
 use cardsim_core::{
-    Ability, Action, BoardLoss, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter,
-    Effect, Event, FusionFilter, Game, GroupRef, Keywords, Latent, LeaveTo, Phase, Pick,
-    RandomClass, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Trace, Tribes, Trigger,
+    Ability, Action, BoardLoss, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Cond,
+    Effect, Event, Evolution, EvolutionKind, EvolutionMethod, FusionFilter, Game, GroupRef,
+    HandOrigin, HandPublic, Held, InstanceId, Keywords, Latent, LeaveTo, Phase, Pick, RandomClass,
+    ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Timed, Trace, Tribes, Trigger, TurnSide,
+    Unit, Watch, Zone,
 };
 
 mod common;
 use common::{
     ADDED_TOKEN, BANISH_HAND_SPELL, BLANK_SPELL, BOARD_GRANT_SPELL, BOOST_SPELL,
     CHOOSE_BUFF_FOLLOWER, CHOOSE_TRANSFORM_FOLLOWER, CLUE_AMULET, COPY_DECK_SPELL, COPY_HAND_SPELL,
-    DEDUPE_SPELL, DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, FAT, FUSE_SPELL, GROWING_SPELL,
-    GROWN_TOKEN, HAND_GRANT_SPELL, HAND_KEYWORD_SPELL, HAND_LOSE_WORDS_SPELL,
+    DEDUPE_SPELL, DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, DRAW_SPELL, FAT, FUSE_SPELL,
+    GROWING_SPELL, GROWN_TOKEN, HAND_GRANT_SPELL, HAND_KEYWORD_SPELL, HAND_LOSE_WORDS_SPELL,
     HAND_OTHER_GRANT_SPELL, HEAVY, KIND_TRANSFORM_SPELL, LAST_WORDS_FOLLOWER, PICK_SPELL,
     PRIVATE_OPTION_SPELL, PUBLIC_OPTION_SPELL, RANDOM_FOLLOWERS_SPELL, RANDOM_PICK_SPELL,
     SUMMON_SPELL, ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, play, world,
@@ -60,6 +62,36 @@ fn all_hand_granted_texts_are_visible_on_the_board() {
     let public = &knowledge.board().players[Seat::Second.index()].board[0];
     assert_eq!(public.granted, expected, "every hand text is visible");
     assert_eq!(public.hand_granted, 2);
+}
+
+/// 登場時の公開の付与には手札で与えられたテキストだけが並び、場での付与は混ざらない [rule:copy.steal-reveals]。
+#[test]
+fn a_play_entry_shows_only_the_hand_granted_texts_at_entry() {
+    let db = db();
+    let game = granted_hand_game(&db, HAND_OTHER_GRANT_SPELL, HAND_GRANT_SPELL, true);
+    let hand_granted = vec![
+        (CardId::new(HAND_OTHER_GRANT_SPELL), 1),
+        (CardId::new(HAND_GRANT_SPELL), 1),
+    ];
+    assert_eq!(game.player(Seat::Second).board[0].granted.len(), 3);
+    for observer in [Seat::First, Seat::Second] {
+        let knowledge = PlayerKnowledge::observe(&game, observer).expect("knowledge");
+        let entries: Vec<_> = knowledge
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                KnowledgeEvent::Leave {
+                    seat: Seat::Second,
+                    to: LeaveTo::Played,
+                    played: Some(play),
+                    ..
+                } => play.entry.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(entries.len(), 1, "{observer:?}: one follower enters");
+        assert_eq!(entries[0].granted, hand_granted, "{observer:?}");
+    }
 }
 
 /// 公開の盤面からユニットを復元しても、手札と場での付与順は保たれる [rule:text.granted-after-printed]。
@@ -203,6 +235,134 @@ fn fused_kinds_in_the_hand_stay_hidden_from_the_opponent() {
     }
 }
 
+fn choice_unit(id: u32, card: u32, kind: CardKind, atk: i32, life: i32) -> Unit {
+    Unit {
+        id: cardsim_core::InstanceId(id),
+        card: CardId::new(card),
+        kind,
+        atk,
+        life,
+        max_life: life,
+        keywords: Keywords::NONE,
+        atk_parts: Timed::settled(atk),
+        keyword_parts: Timed::settled(Keywords::NONE),
+        evolution: Evolution::None,
+        entered_turn: 2,
+        destroyed: false,
+        attacks: 0,
+        countdown: None,
+        sigils: 0,
+        fused_kinds: 0,
+        engage_used: false,
+        once_used: false,
+        options_used: 0,
+        seq_step: 0,
+        granted: Vec::new(),
+        held: Held::ALL,
+        hand_granted: 0,
+        fused_public: false,
+        copy_source: cardsim_core::InstanceId::NONE,
+        board_loss: BoardLoss::None,
+        tribes: Tribes::NONE,
+    }
+}
+
+/// 相手が選んでいる間に観測者が得る公開の盤面は、宣言直前の公開の盤面と等しい [rule:choose.pending-hidden] [rule:fusion.target-while-choosing]。
+#[test]
+fn the_public_board_during_every_choice_equals_the_board_before_the_declaration() {
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(90),
+        name: "belief test evolve chooser".to_string(),
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 2,
+        life: 2,
+        abilities: vec![
+            Ability::new(Trigger::Evolve, Effect::Seq(Vec::new()))
+                .choose(ChoiceFilter::AllyHandFollower, 1),
+        ],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(91),
+        name: "belief test engage chooser".to_string(),
+        kind: CardKind::Amulet,
+        cost: 1,
+        abilities: vec![
+            Ability::new(Trigger::Engage(1), Effect::Seq(Vec::new()))
+                .choose(ChoiceFilter::AllyHandFollower, 1),
+        ],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(92),
+        name: "belief test fuse chooser".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                8,
+            ),
+        ],
+        ..Default::default()
+    });
+    let check = |before: &Game, after: &Game| {
+        assert!(matches!(after.phase, Phase::Choosing(Seat::First)));
+        assert_eq!(
+            PublicBoard::from_game(before, Seat::Second),
+            PublicBoard::from_game(after, Seat::Second)
+        );
+    };
+    // プレイ。
+    {
+        let mut game = world(&db, &[PICK_SPELL, 1], &[1; 6], &[3, 3, 3], &[1; 6], 1);
+        let before = game.clone();
+        game.step(&db, Action::Play { hand: 0 }).expect("play");
+        check(&before, &game);
+    }
+    // 進化。
+    {
+        let mut game = world(&db, &[1], &[1; 6], &[3, 3, 3], &[1; 6], 1);
+        game.turn = 5;
+        game.players[Seat::First.index()].turns_taken = 5;
+        game.players[Seat::First.index()].board.push(choice_unit(
+            900,
+            90,
+            CardKind::Follower,
+            2,
+            2,
+        ));
+        let before = game.clone();
+        game.step(&db, Action::Evolve { unit: 0 }).expect("evolve");
+        check(&before, &game);
+    }
+    // アクト。
+    {
+        let mut game = world(&db, &[1], &[1; 6], &[3, 3, 3], &[1; 6], 1);
+        game.players[Seat::First.index()]
+            .board
+            .push(choice_unit(901, 91, CardKind::Amulet, 0, 0));
+        let before = game.clone();
+        game.step(&db, Action::Engage { unit: 0 }).expect("engage");
+        check(&before, &game);
+    }
+    // 融合。
+    {
+        let mut game = world(&db, &[92, 1], &[1; 6], &[3, 3, 3], &[1; 6], 1);
+        let before = game.clone();
+        game.step(&db, Action::Fuse { hand: 0 }).expect("fuse");
+        check(&before, &game);
+    }
+}
+
 /// 先攻の観測者の知識が等しく、後攻（秘密を持つ側）の知識は違う。
 fn assert_same_for_first_but_not_for_second(a: &Game, b: &Game) {
     let first_a = PlayerKnowledge::observe(a, Seat::First).expect("knowledge");
@@ -234,6 +394,120 @@ fn games_that_differ_only_in_the_opponent_deck_list_give_the_same_knowledge() {
     let db = db();
     let a = world(&db, &[], &[1; 6], &[], &[1, 1, 2, 2, 3, 3], 1);
     let b = world(&db, &[], &[1; 6], &[], &[4, 4, 5, 5, 6, 6], 1);
+    assert_same_for_first_but_not_for_second(&a, &b);
+}
+
+/// 初期デッキの個体IDがカードIDの昇順に振られる対局で、相手のデッキの中身だけが違っても知識は等しい。
+/// 相手が同じ種類のカードを引いてプレイした後も、その個体IDから初期デッキ内でのカードIDの順位を推測できない。
+#[test]
+fn numbered_initial_decks_with_different_contents_give_the_same_knowledge() {
+    let db = db();
+    let first: Vec<CardId> = vec![CardId::new(1); 10];
+    let deck_a: Vec<CardId> = [1, 1, 1, 1, 2, 2, 2, 2, 2, 2].map(CardId::new).to_vec();
+    let deck_b: Vec<CardId> = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2].map(CardId::new).to_vec();
+    let mut a = Game::new(&db, [first.clone(), deck_a], 5).expect("setup");
+    let mut b = Game::new(&db, [first, deck_b], 5).expect("setup");
+    for game in [&mut a, &mut b] {
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("first mulligan");
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("second mulligan");
+        second_draws_and_plays(game, &db, 2, false);
+    }
+    assert_same_for_first_but_not_for_second(&a, &b);
+}
+
+/// 初期デッキの個体IDがカードIDの昇順に振られる対局で、相手のデッキの入力の並びだけが違っても知識は等しい。
+/// 相手が同じ種類のカードを引いてプレイした後も、入力の並びは知識に出ない。
+#[test]
+fn numbered_initial_decks_with_different_input_order_give_the_same_knowledge() {
+    let db = db();
+    let first: Vec<CardId> = vec![CardId::new(1); 10];
+    let deck_a: Vec<CardId> = [1, 2, 1, 2, 1, 2, 1, 2, 2, 2].map(CardId::new).to_vec();
+    let deck_b: Vec<CardId> = [2, 2, 1, 1, 2, 2, 1, 1, 2, 2].map(CardId::new).to_vec();
+    let mut a = Game::new(&db, [first.clone(), deck_a], 1).expect("setup");
+    let mut b = Game::new(&db, [first, deck_b], 1).expect("setup");
+    for game in [&mut a, &mut b] {
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("first mulligan");
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("second mulligan");
+        second_draws_and_plays(game, &db, 2, true);
+    }
+    assert_same_for_first_but_not_for_second(&a, &b);
+}
+
+/// 後攻のターン開始時に `card` を1枚引かせ、同じ種類のカードをプレイする。
+/// `play_drawn` が真なら引いた個体、偽なら引いた後の手札にある同種の先頭の個体をプレイする。
+fn second_draws_and_plays(game: &mut Game, db: &CardDb, card: u32, play_drawn: bool) {
+    let state = game
+        .player(Seat::Second)
+        .deck
+        .iter()
+        .find(|h| h.card == CardId::new(card))
+        .map(|h| {
+            (h.state != cardsim_core::ReserveState::default()).then(|| Box::new(h.state.clone()))
+        })
+        .expect("the card is in the deck");
+    let before: Vec<InstanceId> = game
+        .player(Seat::Second)
+        .hand
+        .iter()
+        .map(|h| h.id)
+        .collect();
+    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+        seat: Seat::Second,
+        card: CardId::new(card),
+        state,
+    }]);
+    end_turn(game, db);
+    let index = if play_drawn {
+        game.player(Seat::Second)
+            .hand
+            .iter()
+            .position(|h| !before.contains(&h.id))
+            .expect("the drawn card")
+    } else {
+        game.player(Seat::Second)
+            .hand
+            .iter()
+            .position(|h| h.card == CardId::new(card))
+            .expect("the card in the hand")
+    };
+    assert_eq!(
+        game.player(Seat::Second).hand[index].card,
+        CardId::new(card)
+    );
+    game.step(db, Action::Play { hand: index })
+        .expect("play the card");
+}
+
+/// 相手が手札で先に秘密の変身をしても、自分の秘密の変身に振られるまとまりの番号は変わらない。
+#[test]
+fn an_opponents_private_transform_does_not_shift_the_observers_private_group() {
+    let db = db();
+    let mut a = world(
+        &db,
+        &[BOOST_SPELL, GROWING_SPELL, 1],
+        &[1; 6],
+        &[BOOST_SPELL, GROWING_SPELL, 1],
+        &[3; 4],
+        1,
+    );
+    let mut b = world(
+        &db,
+        &[BOOST_SPELL, GROWING_SPELL, 1],
+        &[1; 6],
+        &[BOOST_SPELL, 1, 2],
+        &[3; 4],
+        1,
+    );
+    for game in [&mut a, &mut b] {
+        end_turn(game, &db);
+        play(game, &db, Seat::Second, BOOST_SPELL);
+        end_turn(game, &db);
+        play(game, &db, Seat::First, BOOST_SPELL);
+    }
     assert_same_for_first_but_not_for_second(&a, &b);
 }
 
@@ -692,7 +966,7 @@ fn a_stray_private_is_rejected() {
             completed.push(Event::Private {
                 owner: Seat::Second,
                 event: Box::new(Event::Gathered {
-                    group: GroupRef(9999),
+                    group: GroupRef::public(9999),
                     cards: Latent::new(Vec::new(), SeatSet::ALL),
                 }),
             });
@@ -988,7 +1262,7 @@ fn copying_an_enemy_card_does_not_tell_its_position() {
 #[test]
 fn the_opponent_deck_list_is_not_in_the_knowledge() {
     let db = db();
-    // 相手のデッキの初期リストの個体は見えるが、カードの種類は無い。観測者のデッキのリストはある。
+    // 相手の初期デッキは枚数だけが分かる。観測者自身の初期デッキは種類も分かる。
     let game = world(&db, &[], &[1, 1, 2], &[], &[3, 4, 5], 1);
     let first = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     assert_eq!(
@@ -1003,10 +1277,13 @@ fn the_opponent_deck_list_is_not_in_the_knowledge() {
                 e,
                 cardsim_belief::KnowledgeEvent::Enter {
                     seat: Seat::Second,
+                    zone: cardsim_core::ReserveZone::Deck,
+                    at: None,
                     source: cardsim_belief::KnowledgeSource::Initial {
                         card: cardsim_belief::Reveal::Hidden
                     },
-                    cards: cardsim_belief::Reveal::Known(_),
+                    cards: cardsim_belief::Reveal::Hidden,
+                    len: 1,
                     ..
                 }
             )
@@ -1136,25 +1413,12 @@ fn the_deck_order_is_unknown_to_the_deck_owner() {
 
 #[test]
 fn the_banished_cards_do_not_depend_on_the_deck_order() {
-    let mut db = db();
-    // 同じ名前で別のIDのカードを足す。
-    // `DedupeDeck` は名前でまとめるので、山札の `Vec` を並べ替えても、消える順と残る個体が中身で決まることを確かめられる。
-    for id in [70, 71] {
-        db.insert(CardDef {
-            id: CardId::new(id),
-            name: "belief test follower 1".to_string(),
-            kind: CardKind::Follower,
-            cost: 1,
-            atk: 1,
-            life: 1,
-            ..Default::default()
-        });
-    }
-    // 山札は同じ名前の3枚（1・70・71、状態はすべて違う）と、2の2枚。
+    let db = db();
+    // 山札は同じカードIDの3枚（状態はすべて違う）と、2の2枚。
     let play_dedupe = |order: &[usize]| {
-        let mut game = world(&db, &[DEDUPE_SPELL], &[1, 70, 71, 2, 2], &[], &[3; 4], 1);
-        game.players[0].deck[1].state.cost_mod = 1;
-        game.players[0].deck[2].state.cost_mod = 2;
+        let mut game = world(&db, &[DEDUPE_SPELL], &[1, 1, 1, 2, 2], &[], &[3; 4], 1);
+        game.players[0].deck[1].state.cost = cardsim_core::Timed::settled(1);
+        game.players[0].deck[2].state.cost = cardsim_core::Timed::settled(2);
         // 封をした後の並べ替え：同じ個体の集まりで、並びだけを変える。
         let deck = game.player(Seat::First).deck.cards().to_vec();
         let permuted: Vec<_> = order.iter().map(|&i| deck[i].clone()).collect();
@@ -1207,7 +1471,7 @@ fn a_hand_ability_that_worked_leaves_nothing_in_the_opponent_knowledge() {
     }
     // スペルのプレイと `BOOST_SPELL` の効果の2回ぶん下がる。
     assert_eq!(
-        a.player(Seat::Second).hand[0].state.cost_mod,
+        a.player(Seat::Second).hand[0].state.cost.permanent(),
         -2,
         "the ability worked in the first game"
     );
@@ -1674,4 +1938,328 @@ fn the_owner_sees_the_hand_clue_discard_random_candidates_and_result() {
             );
         }
     }
+}
+
+/// 手札の起点グループを記録して射影する。`extra` は同じ出来事から作った追加の記録。
+fn group_trace(origin: HandOrigin, controller: Seat, extra: Option<Event>) -> Trace {
+    let mut trace = Trace::new();
+    if let Some(event) = extra {
+        trace.push(event);
+    }
+    let group = trace.alloc_group();
+    trace.push(Event::HandGroupQueued {
+        group,
+        controller,
+        origin,
+        snapshot: Latent::new(
+            vec![(InstanceId(10), CardId::new(1))],
+            SeatSet::of(controller),
+        ),
+        subject: Some(InstanceId(10)),
+        public: HandPublic {
+            leader_life: 20,
+            combo: 0,
+            active: Some(Seat::First),
+        },
+    });
+    trace
+}
+
+fn projected_group(trace: &Trace, observer: Seat, controller: Seat) -> (HandOrigin, bool) {
+    project(trace, observer)
+        .into_iter()
+        .find_map(|event| match event {
+            KnowledgeEvent::HandGroupQueued {
+                controller: c,
+                origin,
+                snapshot,
+                ..
+            } if c == controller => Some((origin, matches!(snapshot, Reveal::Known(_)))),
+            _ => None,
+        })
+        .expect("the hand group is projected")
+}
+
+/// 非公開の欄が無い手札の起点は、両プレイヤーに同じ形で見える。
+/// 手札のスナップショットは持ち主だけに見える。
+#[test]
+fn public_hand_origins_are_visible_to_both_observers() {
+    let origins = [
+        HandOrigin::AllyAmuletEngaged {
+            card: CardId::new(9),
+            tribes: Tribes::CLUE,
+        },
+        HandOrigin::AllyEvolved {
+            kind: EvolutionKind::Evolved,
+            method: EvolutionMethod::Points,
+            card: CardId::new(1),
+            tribes: Tribes::OFFICER,
+            keywords: Keywords::WARD,
+        },
+        HandOrigin::EnemySuperEvolved {
+            kind: EvolutionKind::SuperEvolved,
+            method: EvolutionMethod::Points,
+            card: CardId::new(1),
+            tribes: Tribes::PIXIE,
+            keywords: Keywords::STORM,
+        },
+        HandOrigin::CardEnters {
+            entered: CardId::new(1),
+            tribes: Tribes::OFFICER,
+            keywords: Keywords::WARD,
+            super_evolved: true,
+        },
+        HandOrigin::AllyFollowerLeft,
+        HandOrigin::EarthRite,
+        HandOrigin::Spellboosted,
+    ];
+    for origin in origins {
+        let trace = group_trace(origin.clone(), Seat::Second, None);
+        for observer in [Seat::First, Seat::Second] {
+            let (projected, known) = projected_group(&trace, observer, Seat::Second);
+            assert_eq!(known, observer == Seat::Second, "{origin:?} snapshot");
+            assert_eq!(projected, origin, "{origin:?} for {observer:?}");
+        }
+    }
+}
+
+/// 引いたカードの起点は、引いたカード・コスト・キーワードを持ち主にだけ見せ、
+/// 同じドローの `Enter` がカードを伏せるのと同じ側に伏せる。
+#[test]
+fn a_drawn_hand_origin_hides_with_the_drawn_enter() {
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(200),
+        name: "belief hidden drawn card".to_string(),
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 1,
+        life: 1,
+        keywords: Keywords::WARD,
+        ..Default::default()
+    });
+    let mut game = world(&db, &[DRAW_SPELL], &[200, 1, 1], &[], &[1; 6], 1);
+    common::next_draw_is(&mut game, Seat::First, 200);
+    play(&mut game, &db, Seat::First, DRAW_SPELL);
+    let drawn_id = game
+        .player(Seat::First)
+        .hand
+        .iter()
+        .find(|h| h.card == CardId::new(200))
+        .expect("the drawn card is in hand")
+        .id;
+    for observer in [Seat::First, Seat::Second] {
+        let knowledge = PlayerKnowledge::observe(&game, observer).expect("knowledge");
+        let events = knowledge.events();
+        let enter_cards = events
+            .iter()
+            .find_map(|event| match event {
+                KnowledgeEvent::Enter {
+                    seat: Seat::First,
+                    zone: ReserveZone::Hand,
+                    source: KnowledgeSource::Drawn { .. },
+                    cards,
+                    ..
+                } => Some(cards),
+                _ => None,
+            })
+            .expect("the draw enters the hand");
+        let known = matches!(enter_cards, Reveal::Known(ids) if ids.contains(&drawn_id));
+        let (card, cost, keywords) = events
+            .iter()
+            .find_map(|event| match event {
+                KnowledgeEvent::HandGroupQueued {
+                    controller: Seat::First,
+                    origin:
+                        HandOrigin::Drawn {
+                            card,
+                            cost,
+                            keywords,
+                        },
+                    ..
+                } => Some((*card, *cost, *keywords)),
+                _ => None,
+            })
+            .expect("the drawn hand origin is queued");
+        assert_eq!(card.is_some(), known, "{observer:?}: card visibility");
+        assert_eq!(cost.is_some(), known, "{observer:?}: cost visibility");
+        assert_eq!(
+            keywords != Keywords::NONE,
+            known,
+            "{observer:?}: keyword visibility"
+        );
+        if observer == Seat::First {
+            assert_eq!(card, Some(CardId::new(200)));
+            assert_eq!(cost, Some(2));
+            assert_eq!(keywords, Keywords::WARD);
+        } else {
+            assert_eq!(card, None);
+            assert_eq!(cost, None);
+            assert_eq!(keywords, Keywords::NONE);
+        }
+    }
+}
+
+/// `Leave(Played)` はプレイしたカードを公開する。手札の起点ではコスト変更の有無を持ち主だけに見せる。
+#[test]
+fn a_played_hand_origin_hides_only_the_cost_change_from_the_opponent() {
+    let db = db();
+    let mut game = world(&db, &[1], &[1; 6], &[], &[1; 6], 1);
+    game.players[Seat::First.index()].hand[0].state.cost = cardsim_core::Timed::settled(-1);
+    play(&mut game, &db, Seat::First, 1);
+    for observer in [Seat::First, Seat::Second] {
+        let knowledge = PlayerKnowledge::observe(&game, observer).expect("knowledge");
+        let events = knowledge.events();
+        let (public_play, leave_known) = events
+            .iter()
+            .find_map(|event| match event {
+                KnowledgeEvent::Leave {
+                    seat: Seat::First,
+                    to: LeaveTo::Played,
+                    played: Some(public_play),
+                    cards,
+                    kinds,
+                    ..
+                } => Some((
+                    public_play.clone(),
+                    matches!(cards, Reveal::Known(_)) && matches!(kinds, Reveal::Known(_)),
+                )),
+                _ => None,
+            })
+            .expect("the play leaves the hand");
+        let mut origins = Vec::new();
+        for event in events {
+            match event {
+                KnowledgeEvent::HandGroupQueued {
+                    controller: Seat::First,
+                    origin: HandOrigin::CardPlayed { played },
+                    ..
+                }
+                | KnowledgeEvent::HandGroupResolved {
+                    controller: Seat::First,
+                    origin: HandOrigin::CardPlayed { played },
+                    ..
+                } => origins.push(*played),
+                _ => {}
+            }
+        }
+        assert!(
+            !origins.is_empty(),
+            "{observer:?}: the played origin exists"
+        );
+        for origin in origins {
+            assert_eq!(
+                origin.card,
+                CardId::new(1),
+                "{observer:?}: the played card is public"
+            );
+            assert_eq!(
+                origin.enhanced,
+                public_play.enhance > 0,
+                "{observer:?}: enhance matches the public play"
+            );
+            if observer == Seat::First {
+                assert_eq!(origin.cost_changed_follower, Some(true));
+            } else {
+                assert_eq!(origin.cost_changed_follower, None);
+            }
+        }
+        assert!(leave_known, "{observer:?}: the played card is public");
+    }
+}
+
+/// ターン終了時の条件を決めた手札の起点は、その条件と手札の個体を持ち主にだけ見せ、
+/// 同じ起点グループの手札のスナップショットを伏せるのと同じ側に伏せる。
+#[test]
+fn an_own_turn_end_origin_hides_settled_conditions_with_the_hand_snapshot() {
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(201),
+        name: "belief hidden turn end card".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(cardsim_core::effect::Event::TurnEnd(TurnSide::Own)).at(Zone::HAND),
+            Effect::If(Cond::ComboAtLeast(1), Box::new(Effect::Seq(Vec::new()))),
+        )],
+        ..Default::default()
+    });
+    let mut game = world(&db, &[201], &[1; 6], &[], &[1; 6], 1);
+    let hand_id = game.player(Seat::First).hand[0].id;
+    end_turn(&mut game, &db);
+    for observer in [Seat::First, Seat::Second] {
+        let knowledge = PlayerKnowledge::observe(&game, observer).expect("knowledge");
+        let (settled, known) = knowledge
+            .events()
+            .iter()
+            .find_map(|event| match event {
+                KnowledgeEvent::HandGroupQueued {
+                    controller: Seat::First,
+                    origin: HandOrigin::OwnTurnEnd { settled },
+                    snapshot,
+                    ..
+                } => Some((settled.clone(), matches!(snapshot, Reveal::Known(_)))),
+                _ => None,
+            })
+            .expect("the turn-end hand origin is queued");
+        assert_eq!(
+            settled.is_empty(),
+            !known,
+            "{observer:?}: settled visibility follows the snapshot"
+        );
+        if observer == Seat::First {
+            assert!(
+                settled.iter().any(|((id, _), _)| *id == hand_id),
+                "the owner sees the settled entry for the hand card"
+            );
+        } else {
+            assert!(settled.is_empty(), "the opponent sees no settled entry");
+        }
+    }
+}
+
+/// 相手が先に非公開の変身をしても、相手の手札の能力が使う選択肢のまとまりの番号は観測者には変わらない。
+#[test]
+fn a_secret_transform_before_a_hand_option_does_not_shift_the_option_group() {
+    let mut db = db();
+    db.insert(CardDef {
+        id: CardId::new(300),
+        name: "belief test turn end option".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(cardsim_core::effect::Event::TurnEnd(TurnSide::Own)).at(Zone::HAND),
+            Effect::Seq(vec![
+                Effect::AddToHand(CardId::new(ADDED_TOKEN), cardsim_core::Value::Const(1)),
+                Effect::RandomOptions(
+                    cardsim_core::OptionReveal::Owner,
+                    1,
+                    vec![
+                        Effect::Grant(cardsim_core::effect::Target::Added, Keywords::BANE.into()),
+                        Effect::Grant(cardsim_core::effect::Target::Added, Keywords::WARD.into()),
+                    ],
+                ),
+            ]),
+        )],
+        ..Default::default()
+    });
+    let mut a = world(
+        &db,
+        &[],
+        &[1; 6],
+        &[BOOST_SPELL, GROWING_SPELL, 300, 1],
+        &[3; 4],
+        1,
+    );
+    let mut b = world(&db, &[], &[1; 6], &[BOOST_SPELL, 2, 300, 1], &[3; 4], 1);
+    for game in [&mut a, &mut b] {
+        end_turn(game, &db);
+        play(game, &db, Seat::Second, BOOST_SPELL);
+        end_turn(game, &db);
+    }
+    assert_same_for_first_but_not_for_second(&a, &b);
 }

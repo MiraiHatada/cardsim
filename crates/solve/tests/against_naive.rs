@@ -333,8 +333,8 @@ fn reduce(mut game: Game) -> Game {
         player.extra_pp = false;
         player.extra_pp_armed = false;
         player.evolved_this_turn = false;
-        player.leader_barrier = false;
-        player.deck_out_wins = false;
+        player.leader_marks = cardsim_core::Timed::new();
+        player.deck_bottom = cardsim_core::DeckBottom::Reaper;
     }
     game.pending = None;
     game

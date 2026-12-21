@@ -95,7 +95,7 @@ mod tests {
             card[0].effect,
             Effect::If(
                 Cond::FusedKindsAtLeast(3),
-                Box::new(Effect::TransformInHand(CardId::new(5550014))),
+                Box::new(Effect::TransformThis(CardId::new(5550014))),
             )
         );
         // 似ているが「と」でつないだ素材の宣言は読まない（2枚の名前は「や」）。

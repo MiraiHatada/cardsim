@@ -49,7 +49,7 @@ fn the_rose_queen_transforms_every_cheap_forest_card_in_hand() {
 #[test]
 fn fear_transforms_the_chosen_puppet_follower_in_place() {
     // (card:10272110)：手札の人形フォロワーを1枚選び、(card:90072130)に変身させる。
-    // 手札の位置は変わらず、手札で加えた変更は引き継がない [rule:transform.in-hand-new]（`Effect::TransformInHand` と同じ規則）。
+    // 手札の位置は変わらず、手札で加えた変更は引き継がない [rule:transform.in-hand-new]（`Effect::TransformThis` と同じ規則）。
     let db = splits_and_transforms_db();
     let mut g = start(&db, &[FEAR, PUPPET, NEUTRAL_TWO, SPELL_ONE]);
     player_mut(&mut g, Seat::First).hand[1].state.life_mod = 1;

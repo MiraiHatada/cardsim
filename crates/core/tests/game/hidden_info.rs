@@ -8,7 +8,7 @@ use cardsim_core::{
 };
 
 use crate::common::{build_game, deck, make_hand_card, make_unit_with_id, player_mut};
-use crate::observer::{Numbers, observer_block};
+use crate::observer::{Numbers, observer_block, render_trace_event};
 use cardsim_core::effect::Event;
 
 const HAND_TRIGGER: u32 = 901;
@@ -132,5 +132,54 @@ fn the_opponents_hand_content_does_not_change_the_view_of_the_super_evolving_pla
     assert_eq!(
         seen_with, seen_without,
         "the super-evolving player must not see the opponent's hand content or its ability"
+    );
+}
+
+/// 手札の中身だけが違う2つの盤面で、相手から見える手札のグループの数・順・起点は同じ。
+#[test]
+fn hand_groups_seen_by_the_opponent_keep_their_count_order_and_origin() {
+    let db = hidden_db();
+    let (with_trigger, _, trace_with) = setup(&db, HAND_TRIGGER);
+    let (without_trigger, _, trace_without) = setup(&db, HAND_PLAIN);
+    assert_eq!(
+        with_trigger.player(Seat::First).hand[0].card,
+        CardId::new(HAND_TRIGGER)
+    );
+    assert_eq!(
+        without_trigger.player(Seat::First).hand[0].card,
+        CardId::new(HAND_PLAIN)
+    );
+    let visible_groups = |game: &Game, trace_start: usize| -> Vec<String> {
+        let mut numbers = Numbers::new();
+        game.trace()
+            .expect("the game is sealed")
+            .events()
+            .skip(trace_start)
+            .filter_map(|event| render_trace_event(event, Seat::Second, &mut numbers))
+            .filter(|line| line.starts_with("HandGroupQueued"))
+            .collect()
+    };
+    let with_groups = visible_groups(&with_trigger, trace_with);
+    let without_groups = visible_groups(&without_trigger, trace_without);
+    assert_eq!(
+        with_groups.len(),
+        2,
+        "the own and opponent hand groups are both queued"
+    );
+    assert!(
+        with_groups[0].contains("controller=Second")
+            && with_groups[0].contains("origin=AllyEvolved"),
+        "the turn player's own hand group comes first: {}",
+        with_groups[0]
+    );
+    assert!(
+        with_groups[1].contains("controller=First")
+            && with_groups[1].contains("origin=EnemySuperEvolved"),
+        "the opponent's hand group comes second: {}",
+        with_groups[1]
+    );
+    assert_eq!(
+        with_groups, without_groups,
+        "the opponent sees the same hand groups regardless of the hidden hand content"
     );
 }

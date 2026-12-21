@@ -191,7 +191,7 @@ impl Game {
                 .collect(),
             Target::AllyFollowersOfTribe(tribe) => self
                 .living_followers(ctx.controller)
-                .filter(|u| u.tribes(db).matches(tribe))
+                .filter(|u| u.tribes.matches(tribe))
                 .map(|u| u.id)
                 .collect(),
             Target::AllyNamed(card) => self
@@ -220,7 +220,7 @@ impl Game {
                 [first, first.other()]
                     .into_iter()
                     .flat_map(|s| self.living_followers(s))
-                    .filter(|u| !u.tribes(db).matches(tribe))
+                    .filter(|u| !u.tribes.matches(tribe))
                     .map(|u| u.id)
                     .collect()
             }
@@ -317,18 +317,15 @@ impl Game {
                 .player(ctx.controller)
                 .board
                 .iter()
-                .filter(|u| {
-                    u.kind == CardKind::Amulet && !u.is_dead() && u.tribes(db).matches(tribe)
-                })
+                .filter(|u| u.kind == CardKind::Amulet && !u.is_dead() && u.tribes.matches(tribe))
                 .map(|u| u.id)
                 .collect(),
             Target::RandomAllyNamed(card, n) => {
-                let name = &db.get(card).name;
                 let pool: Vec<InstanceId> = self
                     .player(ctx.controller)
                     .board
                     .iter()
-                    .filter(|u| !u.is_dead() && db.get(u.card).name == *name)
+                    .filter(|u| !u.is_dead() && u.card == card)
                     .map(|u| u.id)
                     .collect();
                 self.pick_random(pool, n)
@@ -342,7 +339,7 @@ impl Game {
                             && !(f.not_attacked && u.attacks > 0)
                             && u.keywords.contains(f.keywords)
                             && f.min_original_cost.is_none_or(|c| db.get(u.card).cost >= c)
-                            && u.tribes(db).matches(f.tribe)
+                            && u.tribes.matches(f.tribe)
                     })
                     .map(|u| u.id)
                     .collect();
@@ -447,18 +444,18 @@ impl Game {
                 })
                 .map(|h| h.id)
                 .collect(),
-            // 相手の場の、それと名前が同じフォロワーすべて（(card:10334110)）。
+            // 相手の場の、それと同名のフォロワーすべて（(card:10334110)）。
             // 「それ」は同じ発動の中で先の能力が選んだカード（【超進化時】が【進化時】の選んだカードを指す）。
             // 同じ能力が選んだカード（(card:11074110)）も読む。
+            // 同名は同じカードID [fact:card-id.same-name]。
             Target::EnemySameNameAsChosen => {
                 let cards: Vec<CardId> = if ctx.activation_chosen.is_empty() {
                     ctx.chosen_cards.iter().flatten().copied().collect()
                 } else {
                     ctx.activation_chosen.clone()
                 };
-                let names: Vec<&str> = cards.iter().map(|&c| db.get(c).name.as_str()).collect();
                 self.living_followers(opp)
-                    .filter(|u| names.contains(&db.get(u.card).name.as_str()))
+                    .filter(|u| cards.contains(&u.card))
                     .map(|u| u.id)
                     .collect()
             }

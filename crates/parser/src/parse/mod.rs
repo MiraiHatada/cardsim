@@ -180,8 +180,7 @@ fn granted_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
 fn faith_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
     let mut cur = Cur::new(text);
     cur.skip_ws();
-    let mut conds = Vec::new();
-    let trigger = take_trigger_sentence(&mut cur, false, ctx, &mut conds)?;
+    let trigger = take_trigger_sentence(&mut cur, false, ctx)?;
     // Xの定義の文を読むのは `parse_segment` だけ。
     if trigger
         == Trigger::On(
@@ -191,10 +190,6 @@ fn faith_ability(text: &str, ctx: &Ctx) -> Option<Ability> {
                 .at_trigger(AtTrigger::AllyCardPlayedSameCostOnBoard),
         )
     {
-        return None;
-    }
-    // 能力全体の条件はトリガーの文に書かれない（書かれても能力に置く場所が無い）。
-    if !conds.is_empty() {
         return None;
     }
     let mut body = Body::new(Vars::default());

@@ -243,8 +243,9 @@ fn cerberus_summons_dogs_and_buffs_with_necromancy() {
     assert_eq!(me.board[0].atk, 6, "this follower is not one of the others");
 
     // 超進化では【リアニメイト_1】が2回働く。
-    common::player_mut(&mut g, Seat::First).destroyed_followers =
-        vec![CardId::new(QUICKBLADER), CardId::new(QUICKBLADER)];
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(QUICKBLADER), CardId::new(QUICKBLADER)];
     g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.board.len(), 5, "two followers are reanimated");

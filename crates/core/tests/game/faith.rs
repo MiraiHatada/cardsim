@@ -27,10 +27,10 @@ fn faith_card(id: u32, name: &str) -> CardDef {
     faith_card_linked(id, name, id)
 }
 
-/// `1` と名前が同じで id が違う信仰のカード。データでは再録が `base_card_id` で同じカード定義に寄り、その信仰に紐づく。
-const FAITH_ONE_AGAIN: u32 = 7;
+/// `1` の信仰に紐づく別のカード。
+const FAITH_ONE_LINKED: u32 = 7;
 
-/// 【信仰】を持つカード7種類（うち2種類は同名で別 id）と、持たないフォロワー1種類。
+/// 【信仰】を持つカード7種類（うち1種類は別のカードの信仰に紐づく）と、持たないフォロワー1種類。
 fn faith_db() -> CardDb {
     let mut db = CardDb::new();
     for (id, name) in [
@@ -43,8 +43,8 @@ fn faith_db() -> CardDb {
     ] {
         db.insert(faith_card(id, name));
     }
-    // 7は1の再録：名前は同じで、紐づけは1の信仰を指す。
-    db.insert(faith_card_linked(FAITH_ONE_AGAIN, "faith one", 1));
+    // 7は1の信仰に紐づく別のカード。
+    db.insert(faith_card_linked(FAITH_ONE_LINKED, "faith seven", 1));
     db.insert(CardDef {
         id: CardId::new(10),
         name: "plain follower".to_string(),
@@ -68,12 +68,12 @@ fn deck_with_faiths(faiths: &[u32]) -> Vec<CardId> {
 }
 
 /// デッキの信仰を持つカードが指す信仰の持ち主ごとに1つ、リーダーエリアに置かれる [rule:faith.placed]。
-/// 再録は同じカード定義に寄るので、デッキに再録だけがあっても、置かれる信仰は元のカードの1つだけになり、`source` も元のカードになる。
+/// 別のカードが同じ信仰に紐づく場合も、置かれる信仰は元のカードの1つだけになり、`source` も元のカードになる。
 #[test]
-fn a_reprint_places_the_faith_of_the_card_it_links_to() {
+fn a_linked_card_places_the_faith_of_the_card_it_links_to() {
     let db = faith_db();
-    // デッキには再録の7だけを入れ、元のカード1は入れない。2は別の信仰。
-    let deck = deck_with_faiths(&[FAITH_ONE_AGAIN, 2]);
+    // デッキには1の信仰に紐づく7だけを入れ、元のカード1は入れない。2は別の信仰。
+    let deck = deck_with_faiths(&[FAITH_ONE_LINKED, 2]);
     let game = Game::new(&db, [deck.clone(), deck], 1).expect("the deck starts");
     for seat in [Seat::First, Seat::Second] {
         let faiths = &game.player(seat).leader_area.faiths;
@@ -82,7 +82,7 @@ fn a_reprint_places_the_faith_of_the_card_it_links_to() {
             2,
             "{seat:?}: one faith for the card 7 points to, and one for card 2"
         );
-        // 置かれる信仰の並びは、山札の並びによらずカードIDの昇順。7の信仰は元のカード1のもの。
+        // 置かれる信仰の並びは、山札の並びによらずカードIDの昇順。7が指す信仰は元のカード1のもの。
         let sources: Vec<CardId> = faiths.iter().map(|f| f.source).collect();
         assert_eq!(
             sources,

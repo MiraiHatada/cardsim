@@ -145,7 +145,7 @@ impl PlayScreen {
             } else {
                 Vec::new()
             },
-            plays: cards.plays(session),
+            plays: cards.plays(session, visibility),
             cemetery: cards.cemetery(session, visibility),
             seed: session.seed(),
             mulligan,

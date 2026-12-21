@@ -3,17 +3,15 @@
 use super::{CardDb, CardDef, CardFilter, Ctx, FusionFilter, Game};
 
 impl FusionFilter {
-    /// `def` をこの【融合】で融合してよいか（名指しのカードは名前で照合する）。
-    pub fn matches(&self, db: &CardDb, def: &CardDef) -> bool {
+    /// `def` をこの【融合】で融合してよいか（名指しのカードはカードIDで照合する） [fact:card-id.same-name]。
+    pub fn matches(&self, def: &CardDef) -> bool {
         match *self {
             FusionFilter::Kind { kind, class, tribe } => {
                 kind.is_none_or(|k| k == def.kind)
                     && class.is_none_or(|c| c == def.class)
                     && def.tribes.matches(tribe)
             }
-            FusionFilter::Names(a, b) => [a, b]
-                .iter()
-                .any(|&c| db.contains(c) && db.get(c).name == def.name),
+            FusionFilter::Names(a, b) => [a, b].contains(&def.id),
         }
     }
 }

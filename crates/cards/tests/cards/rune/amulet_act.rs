@@ -143,7 +143,16 @@ fn bored_counselor_cheapens_before_the_interrogation_crest_damages() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![BORED_COUNSELOR], 10));
     push_crest(&mut g, Seat::First, INTERROGATION_CREST, None);
-    let mut clue = common::make_unit(600, CLUE, CardKind::Amulet, 0, 0, Keywords::NONE, 0);
+    let mut clue = common::make_unit_with_tribes(
+        600,
+        CLUE,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        0,
+        cardsim_core::Tribes::CLUE,
+    );
     clue.sigils = 1;
     common::player_mut(&mut g, Seat::First).board = vec![clue];
     common::player_mut(&mut g, Seat::Second).board =
