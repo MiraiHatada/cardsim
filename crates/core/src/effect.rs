@@ -149,6 +149,7 @@ impl Event {
             Event::Fused
                 | Event::Left
                 | Event::LeaderHealed
+                | Event::LeaderDamaged
                 | Event::EarthRite
                 | Event::Engaged
                 | Event::TurnStart(_)
@@ -193,6 +194,8 @@ pub enum Event {
     StatRaised,
     /// リーダーが回復した。
     LeaderHealed,
+    /// リーダーがダメージを受けた。0ダメージも数える [rule:damage.leader-damaged-zero]。
+    LeaderDamaged,
     /// 引いた。
     Drawn,
     /// 捨てられた。
@@ -651,7 +654,7 @@ impl WatchCommon {
                     None,
                     false,
                 ),
-                Occurrence::LeaderHealed { seat, .. } => (
+                Occurrence::LeaderHealed { seat, .. } | Occurrence::LeaderDamaged { seat, .. } => (
                     *seat,
                     None,
                     None,
@@ -876,6 +879,7 @@ pub(crate) mod test_log {
             Event::CrestGained => 20,
             Event::TurnStart(_) => 21,
             Event::TurnEnd(_) => 22,
+            Event::LeaderDamaged => 23,
         }
     }
 
@@ -1299,6 +1303,8 @@ pub enum Value {
     DiscardedCount,
     /// 相手リーダーの最大体力から現在体力を引いた差をXにする（(card:11044120)）。
     EnemyLeaderMissingLife,
+    /// 能力の持ち主（場のカードかクレスト）の現在のカウント。持ち主が残っていないか、カウントを持たなければ0。
+    ThisCountdown,
 }
 
 impl Value {
@@ -1315,6 +1321,15 @@ impl From<i32> for Value {
     fn from(v: i32) -> Self {
         Value::Const(v)
     }
+}
+
+/// コストの変え方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CostChange {
+    /// 今のコストに足す。
+    Add(i8),
+    /// このコストにする。それまでの変更は上書きする [rule:stats.set-overrides]。
+    Set(u8),
 }
 
 /// 能力が働く条件。`Effect::If`・`Effect::IfElse`・`Value::If` が読む。
@@ -1345,6 +1360,10 @@ pub enum Cond {
     DiscardedKind(CardKind),
     /// 「これのコストがnなら」（プレイしたか捨てたときのコスト。`Value::ThisCost` を参照）。
     ThisCostIs(u8),
+    /// 「これのコストがn以下なら」。プレイしたか捨てた時点の手札でのコストを参照する [rule:cost.own-cost-at-play]。
+    ThisCostAtMost(u8),
+    /// このターン中に自分のリーダーがダメージを受けたなら [rule:damage.leader-damaged-this-turn]。
+    OwnLeaderDamagedThisTurn,
     /// 「フォロワーへの攻撃なら」（【攻撃時】の能力の中で）。
     AttackingFollower,
     /// 攻撃先のフォロワーの体力が減っている：交戦相手の現在体力が最大値より低い。
@@ -1395,6 +1414,11 @@ pub enum Cond {
     HandSameCostAtLeast(u8),
     /// 自分のリーダーの体力が、相手プレイヤーのリーダーの残り体力より大きいとき（同点は満たさない [rule:cond.leader-life-greater]）。
     OwnLifeAboveEnemy,
+    /// 自分のリーダーの残り体力が相手のリーダーより少ないとき。
+    OwnLifeBelowEnemy,
+    /// 自分の手札とデッキに条件に適合するカードが合わせてn枚以上あるなら。
+    /// コストはカードがある領域での現在の値で判定する。
+    HandAndDeckAtLeast(CardFilter, u8),
     /// 自分の場に、ラストワードを持ったカードがあるとき（印刷されていて失っていないもの、または付与されたもの）。
     OwnLastWordsCard,
     /// Xがスペルブーストの回数を数えるカードの「Xがn以上なら」（例：(card:10834110)）。
@@ -1589,13 +1613,28 @@ impl ChoiceFilter {
     }
     /// 手札かデッキのカードがこのフィルターの候補になるか。
     /// [crate::trace::Selector::Choice] の判定は `Game::candidates` の手札とデッキの分と同じ規則で、選んだカード・能力の発生源を除くかは呼び出し側が決める。
+    ///
+    /// # Panics
+    ///
+    /// 中身の無い札。
     pub fn matches_reserve_card(
         &self,
         db: &crate::card::CardDb,
         card: &crate::state::ReserveCard,
     ) -> bool {
-        let def = db.get(card.card);
-        match *self {
+        self.try_matches_reserve_card(db, card)
+            .expect("a normal board has no unseen card")
+    }
+
+    /// 控えの札が選択条件に適合するか。中身の無い札では `Unseen` を返す。
+    pub(crate) fn try_matches_reserve_card(
+        &self,
+        db: &crate::card::CardDb,
+        card: &crate::state::ReserveCard,
+    ) -> Result<bool, crate::state::Unseen> {
+        let (id, state) = card.seen()?;
+        let def = db.get(id);
+        Ok(match *self {
             ChoiceFilter::AllyHandFollower => def.kind == CardKind::Follower,
             ChoiceFilter::AllyHandCard => true,
             ChoiceFilter::AllyHandSpell => def.kind == CardKind::Spell,
@@ -1604,7 +1643,7 @@ impl ChoiceFilter {
             ChoiceFilter::AllyHandFollowerOfTribe { tribe, max_cost } => {
                 def.kind == CardKind::Follower
                     && def.tribes.matches(tribe)
-                    && max_cost.is_none_or(|m| card.cost(def) <= m)
+                    && max_cost.is_none_or(|m| state.cost(def) <= m)
             }
             ChoiceFilter::FusionMaterial(filter) => filter.matches(def),
             // 手札もデッキも選ばない枠。新しい枠を足したらここでコンパイルが止まる。
@@ -1627,7 +1666,7 @@ impl ChoiceFilter {
             | ChoiceFilter::EnemySuperEvolvedFollower
             | ChoiceFilter::EnemyFollowerAtkAtMost(_)
             | ChoiceFilter::AllyFollowerWithKeyword(_) => false,
-        }
+        })
     }
 }
 
@@ -1758,6 +1797,8 @@ pub enum Target {
     MaxLifeLeaders,
     /// 相手の場で攻撃力が最大のフォロワーから無作為にn枚：今の攻撃力が最大の、生きている相手のフォロワーから無作為にn枚（重複なし） [rule:random.highest-attack]。
     RandomEnemyMaxAtk(u8),
+    /// 両方の場で攻撃力が最大のフォロワーから無作為にn枚。今の攻撃力で比べる [rule:random.highest-attack-both]。
+    RandomMaxAtkFollowers(u8),
     /// 相手の場の【…】持ちのフォロワーから無作為にn枚。
     RandomEnemyFollowersWith(Keywords, u8),
     /// 相手の手札のフォロワー全部（手札のカード。バフは手札での攻撃力・体力を変える）。
@@ -1903,6 +1944,8 @@ pub enum Rewrite {
     AttacksPerTurn(u8),
     /// フォロワーもリーダーも攻撃できない。
     CannotAttack,
+    /// 持ち主が【覚醒】状態でない間は攻撃できない [rule:keyword.cannot-attack-without-overflow]。
+    CannotAttackWithoutOverflow,
     /// 【守護】を無視して攻撃できる。
     IgnoreWard,
     /// 能力によって破壊できない。
@@ -1947,6 +1990,7 @@ impl Rewrite {
             Rewrite::AttacksPerTurn(3) => Keywords::TRIPLE_ATTACK,
             Rewrite::AttacksPerTurn(_) => return Err(NotAFieldMark),
             Rewrite::CannotAttack => Keywords::CANNOT_ATTACK,
+            Rewrite::CannotAttackWithoutOverflow => Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
             Rewrite::IgnoreWard => Keywords::IGNORE_WARD,
             Rewrite::IndestructibleByAbilities => Keywords::INDESTRUCTIBLE,
             Rewrite::DamageCap { at_least: 4, to: 3 } => Keywords::DAMAGE_CAP_3,
@@ -1967,6 +2011,7 @@ impl Rewrite {
             Rewrite::DamageTakenPlus(_) | Rewrite::ModeCountPlus(_) => Stacking::Add,
             Rewrite::AttacksPerTurn(_) => Stacking::Max,
             Rewrite::CannotAttack
+            | Rewrite::CannotAttackWithoutOverflow
             | Rewrite::IgnoreWard
             | Rewrite::IndestructibleByAbilities
             | Rewrite::DamageCap { .. }
@@ -2165,6 +2210,7 @@ impl Target {
             | Target::Engaged
             | Target::MaxLifeFollowers
             | Target::RandomEnemyMaxAtk(_)
+            | Target::RandomMaxAtkFollowers(_)
             | Target::RandomEnemyFollowersWith(..)
             | Target::EnemyFollowersWithLife(_)
             | Target::EnemyDamagedFollowers
@@ -2275,7 +2321,7 @@ pub enum Effect {
     InTurn(Vec<Effect>),
     /// まだ働いていない選択肢のうち最初の能力を働かせる（(card:11033312)）。
     /// 働いた選択肢はユニット・クレストの `options_used` に記録する。
-    /// すべて働いた後は何もしない [rule:crest.sequential]。
+    /// クレストもフォロワーも、すべての選択肢が働いた後は何もしない [rule:crest.sequential] [rule:mode.sequential-unused]。
     NextUnusedOption(Vec<Effect>),
     /// 「自分の手札左からn枚のコピー1枚ずつを（非公開で）自分の手札に加える」 [rule:copy.hand-left]。
     CopyHandLeft(u8),
@@ -2508,12 +2554,18 @@ pub enum Effect {
     CopyBanishedToBoard,
     /// 相手のリーダーの最大体力をnにする（(card:90004310)）：今の体力がそれより上ならそこまで下がる（`SetOwnLeaderMaxLife` と同じ読み） [rule:stats.leader-max-life]。
     SetEnemyLeaderMaxLife(i32),
-    /// 「自分のデッキの（条件）カードのコストを±nする」（(card:10334120)）：`HalveDeckCosts` と同じく、この時点でデッキにあるカードに働く [rule:cost.deck-mod-and-halve]。
-    /// 変化はカードの今のコストにかかり、引いた後も残る（`ReserveState::deck_cost_add`）。
+    /// 「自分のデッキの（条件）カードのコストを±nする」（(card:10334120)）か「nにする」。
+    /// 解決時にデッキにあるカードが対象。変更は現在のコストに働き、引いた後も残る [rule:cost.deck-mod-and-halve] [rule:cost.deck-set]。
     ModifyDeckCosts {
         filter: CardFilter,
-        n: i8,
+        change: CostChange,
     },
+    /// デッキ内で条件に適合し、現在のコストが最大のカードから無作為に1枚引く [rule:deck.draw-highest-cost]。
+    DrawHighestCost(CardFilter),
+    /// 名指しのカードをn枚、相手の手札に加える。加わったカードは両者が知る [rule:zones.hand-add-opponent]。
+    AddToOpponentHand(CardId, Value),
+    /// 場のカードにタイプを与える [rule:grant.tribe]。
+    GrantTribes(Target, Tribes),
     /// 自分のデッキで重複するカードを、同名のカードごとに1枚だけ残して消滅させる（(card:10303210)）：残した1枚以外を消滅させる（墓場もラストワードも無い） [rule:deck.dedupe]。
     /// `Cond::DeckHighlander` と同じく同名で重複を判定する [fact:card-id.same-name]。
     /// 同名の組に状態の違いがあれば、残す1枚をランダムに選ぶ。
@@ -2593,6 +2645,8 @@ impl Cond {
             | Cond::OwnEvolvedFollower
             | Cond::ThisEvolved
             | Cond::ThisCostIs(_)
+            | Cond::ThisCostAtMost(_)
+            | Cond::OwnLeaderDamagedThisTurn
             | Cond::AttackingFollower
             | Cond::EngagedDamaged
             | Cond::HandTopOriginalCostsExceed(_)
@@ -2611,6 +2665,8 @@ impl Cond {
             | Cond::OwnCardsOfOriginalCostAtLeast { .. }
             | Cond::HandSameCostAtLeast(_)
             | Cond::OwnLifeAboveEnemy
+            | Cond::OwnLifeBelowEnemy
+            | Cond::HandAndDeckAtLeast(..)
             | Cond::OwnLastWordsCard
             | Cond::SpellboostsAtLeast(_)
             | Cond::EnteredThisBattleNamedAtLeast(..)
@@ -2873,6 +2929,9 @@ impl Effect {
             | Effect::CopyBanishedToBoard
             | Effect::SetEnemyLeaderMaxLife(..)
             | Effect::ModifyDeckCosts { .. }
+            | Effect::DrawHighestCost(..)
+            | Effect::AddToOpponentHand(..)
+            | Effect::GrantTribes(..)
             | Effect::DedupeDeck
             | Effect::DirectSummon
             | Effect::DamageRandom { .. }
@@ -2950,6 +3009,7 @@ impl Effect {
             Effect::Summon(_, v)
             | Effect::SummonForOpponent(_, v)
             | Effect::AddToHand(_, v)
+            | Effect::AddToOpponentHand(_, v)
             | Effect::Draw(v)
             | Effect::RecoverPp(v)
             | Effect::CopyToBoard(_, v) => v.settled(out),
@@ -2991,8 +3051,10 @@ impl Effect {
             Effect::Buff(..)
             | Effect::SwapStats(_)
             | Effect::Grant(..)
+            | Effect::GrantTribes(..)
             | Effect::HealToFull(_)
             | Effect::DrawFiltered(..)
+            | Effect::DrawHighestCost(..)
             | Effect::RaiseMaxPp(_)
             | Effect::EvolveTargets(..)
             | Effect::Destroy(_)

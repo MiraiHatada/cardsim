@@ -51,7 +51,7 @@ fn curse_party_adds_three_tokens() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect();
     assert_eq!(hand, vec![GHOST, SKELETON, PUTRID_ZOMBIE]);
 }

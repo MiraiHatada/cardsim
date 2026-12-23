@@ -8,8 +8,10 @@ use super::zones::PlayEntry;
 use super::{
     Activation, CardDb, CardFilter, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, Game,
     GroupRef, InstanceId, Keywords, Pending, Phase, Pick, PlayFacts, Player, ReferentGroups,
-    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, WatchCommon, activates,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, Unseen, WatchCommon,
+    activates,
 };
+use crate::reserve::try_any;
 
 use crate::effect::EvolutionMethod;
 use crate::enact::{Enactment, PendingDraft, PendingPick};
@@ -27,7 +29,17 @@ struct CommittedActivation {
 }
 
 impl Game {
-    /// `filter` の合法な選択。`picked`・`picked_leader`・`modes` と、能力を持つカード自身（進化・アクト・融合の元）を飛ばす。
+    /// 能力を持つカード自身（進化・アクト・融合の元）。
+    fn pending_source(&self) -> Option<InstanceId> {
+        self.pending.as_ref().and_then(|p| match &p.activation {
+            Activation::Evolve { unit, .. } | Activation::Engage { unit } => Some(*unit),
+            Activation::Fuse { card } => Some(*card),
+            Activation::Play { .. } => None,
+        })
+    }
+
+    /// `filter` の合法な選択。`picked`・`picked_leader`・`modes` と、能力を持つカード自身を飛ばす。
+    /// 調べられない手札が1枚でもあれば失敗。
     pub(crate) fn candidates(
         &self,
         db: &CardDb,
@@ -36,12 +48,8 @@ impl Game {
         picked: &[InstanceId],
         picked_leader: bool,
         modes: &[u8],
-    ) -> Vec<Pick> {
-        let source = self.pending.as_ref().and_then(|p| match &p.activation {
-            Activation::Evolve { unit, .. } | Activation::Engage { unit } => Some(*unit),
-            Activation::Fuse { card } => Some(*card),
-            Activation::Play { .. } => None,
-        });
+    ) -> Result<Vec<Pick>, Unseen> {
+        let source = self.pending_source();
         self.candidates_excluding(db, seat, filter, picked, picked_leader, modes, source)
     }
 
@@ -55,10 +63,43 @@ impl Game {
         picked_leader: bool,
         modes: &[u8],
         source: Option<InstanceId>,
-    ) -> Vec<Pick> {
+    ) -> Result<Vec<Pick>, Unseen> {
+        match self.candidates_with_dropped(db, seat, filter, picked, picked_leader, modes, source) {
+            (picks, false) => Ok(picks),
+            (_, true) => Err(Unseen),
+        }
+    }
+
+    /// 選択できる候補と、中身の無い札を参照して除外した候補の有無。
+    fn candidates_with_dropped(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        filter: ChoiceFilter,
+        picked: &[InstanceId],
+        picked_leader: bool,
+        modes: &[u8],
+        source: Option<InstanceId>,
+    ) -> (Vec<Pick>, bool) {
         let me = self.player(seat);
         let opp = self.player(seat.other());
         let fresh = |id: InstanceId| !picked.contains(&id) && Some(id) != source;
+        let mut dropped = false;
+        // 手札の候補は1枚ずつ調べ、調べられないカードだけを落とす。
+        let mut hand_picks = |accepts: &dyn Fn(&ReserveCard) -> Result<bool, Unseen>| {
+            let mut out: Vec<Pick> = Vec::new();
+            for (i, h) in me.hand.iter().enumerate() {
+                if !fresh(h.id) {
+                    continue;
+                }
+                match accepts(h) {
+                    Ok(true) => out.push(Pick::Hand(i)),
+                    Ok(false) => {}
+                    Err(Unseen) => dropped = true,
+                }
+            }
+            out
+        };
         let all = match filter {
             ChoiceFilter::EnemyFollower | ChoiceFilter::EnemyFollowerOrLeader => {
                 let mut out: Vec<Pick> = opp
@@ -139,19 +180,13 @@ impl Game {
                 .collect(),
             // 「自分の手札の（タイプ）・フォロワー1枚」（(card:10473110)・(card:10572110)）。
             // コストは現時点での手札のコストで判定する [rule:hand-to-board.copy]。
-            ChoiceFilter::AllyHandFollowerOfTribe { tribe, max_cost } => me
-                .hand
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| {
-                    let def = db.get(h.card);
-                    def.kind == CardKind::Follower
-                        && def.tribes.matches(tribe)
-                        && max_cost.is_none_or(|m| h.cost(def) <= m)
-                        && fresh(h.id)
-                })
-                .map(|(i, _)| Pick::Hand(i))
-                .collect(),
+            ChoiceFilter::AllyHandFollowerOfTribe { tribe, max_cost } => hand_picks(&|h| {
+                let (card, state) = h.seen()?;
+                let def = db.get(card);
+                Ok(def.kind == CardKind::Follower
+                    && def.tribes.matches(tribe)
+                    && max_cost.is_none_or(|m| state.cost(def) <= m))
+            }),
             // 「自分の場の元のコストn以上のフォロワー1枚」（(card:90074320)）：コスト変更は無視する。
             ChoiceFilter::AllyFollowerOfOriginalCostAtLeast(n) => me
                 .board
@@ -185,13 +220,7 @@ impl Game {
                 );
                 out
             }
-            ChoiceFilter::FusionMaterial(f) => me
-                .hand
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| f.matches(db.get(h.card)) && fresh(h.id))
-                .map(|(i, _)| Pick::Hand(i))
-                .collect(),
+            ChoiceFilter::FusionMaterial(f) => hand_picks(&|h| Ok(f.matches(db.get(h.seen()?.0)))),
             ChoiceFilter::AllyCard => me
                 .board
                 .iter()
@@ -225,28 +254,25 @@ impl Game {
                     ChoiceFilter::AllyHandSpell => Some(CardKind::Spell),
                     _ => None,
                 };
-                me.hand
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, h)| kind.is_none_or(|k| db.get(h.card).kind == k) && fresh(h.id))
-                    .filter(|(_, h)| {
-                        filter != ChoiceFilter::AllyHandSpellboost || db.get(h.card).has_spellboost
-                    })
-                    .map(|(i, _)| Pick::Hand(i))
-                    .collect()
+                // 条件の無い「手札1枚」は中身を尋ねないので、中身の無い札も候補になる。
+                hand_picks(&|h| {
+                    if let Some(k) = kind
+                        && db.get(h.seen()?.0).kind != k
+                    {
+                        return Ok(false);
+                    }
+                    Ok(filter != ChoiceFilter::AllyHandSpellboost
+                        || db.get(h.seen()?.0).has_spellboost)
+                })
             }
             ChoiceFilter::Mode(n) => (0..n)
                 .filter(|m| !modes.contains(m))
                 .map(|m| Pick::Mode(usize::from(m)))
                 .collect(),
             // 手札にある自分のアミュレット1枚（(card:10161110)）。
-            ChoiceFilter::AllyHandAmulet => me
-                .hand
-                .iter()
-                .enumerate()
-                .filter(|(_, h)| db.get(h.card).kind == CardKind::Amulet && fresh(h.id))
-                .map(|(i, _)| Pick::Hand(i))
-                .collect(),
+            ChoiceFilter::AllyHandAmulet => {
+                hand_picks(&|h| Ok(db.get(h.seen()?.0).kind == CardKind::Amulet))
+            }
             // 「相手の場のカード1枚」（(card:10204110)）：フォロワーとアミュレット。
             ChoiceFilter::EnemyBoardCard => opp
                 .board
@@ -318,7 +344,8 @@ impl Game {
                 .map(|(i, _)| Pick::Ally(i))
                 .collect(),
         };
-        Self::restrict_by_choice_lock(opp, all, picked, picked_leader, modes)
+        let all = Self::restrict_by_choice_lock(opp, all, picked, picked_leader, modes);
+        (all, dropped)
     }
 
     /// 相手の場の `CHOICE_LOCK` を持つフォロワーが候補にいれば、能力の選択は `CHOICE_LOCK` を持つフォロワーだけになる（(card:90074120)）。
@@ -361,43 +388,49 @@ impl Game {
         }
     }
 
-    pub(super) fn slot_candidates(&self, db: &CardDb, seat: Seat, slot: &Slot) -> Vec<Pick> {
-        let all = self.candidates(
-            db,
-            seat,
-            slot.filter,
-            &slot.picked,
-            slot.picked_leader,
-            &slot.modes,
-        );
+    /// 選択枠の候補と、中身の無い札を参照して除外した候補の有無。
+    fn slot_candidates(&self, db: &CardDb, seat: Seat, slot: &Slot) -> (Vec<Pick>, bool) {
         // 【融合】の素材は直前に選んだ素材より手札の番号が後ろのものだけを選べる。
         // 素材の組が同じなら解決後の盤面は同じで、選んだ順番はどこにも残らない（`finish_activation` は手札の順に積む）。
         // そのため、同じ組に届く順番を1本にするだけ（探索が同じ盤面を順番の数だけ数えないようにする）。
         // 行動の番号・`ACTION_SPACE`・盤面のハッシュは変えない。
-        if !matches!(slot.filter, ChoiceFilter::FusionMaterial(_)) {
-            return all;
-        }
         // 素材を選んでいる間は手札が動かない：`choose`（`record_pick`）は選んだ id を枠に控えるだけで、素材を手札から取り除くのは融合が解決するとき（枠が閉じた後）。
         // だから直前に選んだ素材の現時点の手札の位置を引けば、`Slot` に欄を足さずに「直前の素材より後ろ」を表せる。
-        // 盤面のハッシュの形も変えない。
-        let Some(&last) = slot.picked.last() else {
-            return all; // 1枚目は候補すべて
+        // 位置で外れる札の中身は尋ねない：直前の素材までの手札を、選び終えた札として渡す。
+        let passed: Vec<InstanceId> = match (slot.filter, slot.picked.last()) {
+            (ChoiceFilter::FusionMaterial(_), Some(&last)) => {
+                let hand = &self.player(seat).hand;
+                let end = hand
+                    .iter()
+                    .position(|h| h.id == last)
+                    .map_or(0, |at| at + 1);
+                hand[..end].iter().map(|h| h.id).collect()
+            }
+            _ => Vec::new(),
         };
-        let Some(pos) = self.player(seat).hand.iter().position(|h| h.id == last) else {
-            return all; // 手札に無い id は控えられない（念のため絞らない）
+        let picked = if passed.is_empty() {
+            &slot.picked
+        } else {
+            &passed
         };
-        all.into_iter()
-            .filter(|pick| !matches!(pick, Pick::Hand(i) if *i <= pos))
-            .collect()
+        self.candidates_with_dropped(
+            db,
+            seat,
+            slot.filter,
+            picked,
+            slot.picked_leader,
+            &slot.modes,
+            self.pending_source(),
+        )
     }
 
-    pub(crate) fn current_candidates(&self, db: &CardDb, seat: Seat) -> Vec<Pick> {
+    pub(crate) fn current_candidates(&self, db: &CardDb, seat: Seat) -> (Vec<Pick>, bool) {
         let Some(p) = &self.pending else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         match p.slots.iter().find(|s| !s.is_full()) {
             Some(slot) => self.slot_candidates(db, seat, slot),
-            None => Vec::new(),
+            None => (Vec::new(), false),
         }
     }
 
@@ -410,13 +443,13 @@ impl Game {
         activation: Activation,
         trigger: Trigger,
         enactment: Enactment,
-    ) {
+    ) -> Result<(), Unseen> {
         let (card, enhance, super_evolving) = match &activation {
             Activation::Play {
                 card,
                 enhance,
                 played_as,
-            } => (played_as.unwrap_or(card.card), *enhance, false),
+            } => (played_as.unwrap_or(card.seen()?.0), *enhance, false),
             Activation::Evolve { unit, super_evolve } => {
                 let (s, i) = self
                     .find_unit(*unit)
@@ -429,7 +462,7 @@ impl Game {
             }
             Activation::Fuse { card } => {
                 let h = self.player(seat).hand.iter().find(|h| h.id == *card);
-                (h.expect("fusing card is in the hand").card, 0, false)
+                (h.expect("fusing card is in the hand").seen()?.0, 0, false)
             }
         };
         // 選ぶ数は解決するときと同じ値の【奥義】のゲージと元のカードから決める。
@@ -439,13 +472,13 @@ impl Game {
             Activation::Play {
                 card, played_as, ..
             } => {
-                ctx.gauge =
-                    Some(self.player(seat).turns_taken + u32::from(card.state.evolutions_seen));
-                ctx.fused_kinds = card.fused_kinds();
+                let (_, state) = card.seen()?;
+                ctx.gauge = Some(self.player(seat).turns_taken + u32::from(state.evolutions_seen));
+                ctx.fused_kinds = state.fused_kinds();
                 // Xはプレイしたカードのスペルブーストを数える。【結晶】のアミュレットの形は新しいカードなので0から。
                 ctx.this_spellboosts = match played_as {
                     Some(form) if db.get(*form).kind != CardKind::Spell => 0,
-                    _ => card.state.spellboosts,
+                    _ => state.spellboosts,
                 };
             }
             Activation::Evolve { unit, .. } | Activation::Engage { unit } => {
@@ -470,7 +503,7 @@ impl Game {
                 continue;
             }
             for spec in &ability.choices {
-                let mut count = self.eval_value(db, &spec.count, &ctx).max(0) as usize;
+                let mut count = self.eval_value(db, &spec.count, &ctx)?.max(0) as usize;
                 let mut modes = Vec::new();
                 if let ChoiceFilter::Mode(n) = spec.filter {
                     count = (count + self.mode_count_bonus(seat)).min(usize::from(n));
@@ -498,7 +531,8 @@ impl Game {
                 .iter()
                 .find(|h| h.id == *target)
                 .expect("fusing card is in the hand")
-                .card;
+                .seen()?
+                .0;
             draft.picks.push(PendingPick::FuseTarget {
                 card,
                 turn,
@@ -510,12 +544,12 @@ impl Game {
             slots,
             draft,
         });
-        self.advance_choosing(db, seat);
+        self.advance_choosing(db, seat)
     }
 
-    pub(crate) fn choose(&mut self, db: &CardDb, seat: Seat, pick: Pick) {
+    pub(crate) fn choose(&mut self, db: &CardDb, seat: Seat, pick: Pick) -> Result<(), Unseen> {
         self.record_pick(seat, pick);
-        self.advance_choosing(db, seat);
+        self.advance_choosing(db, seat)
     }
 
     /// `pick` を最初の空いた枠に記録し、選ぶのを進めない。対局ではいつも [`Self::choose`] を通る。
@@ -565,7 +599,7 @@ impl Game {
     }
 
     /// 埋まった枠を飛ばし、候補の残っていない枠を閉じる。空いた枠が無くなれば解決する。
-    pub(super) fn advance_choosing(&mut self, db: &CardDb, seat: Seat) {
+    pub(super) fn advance_choosing(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
         loop {
             let open = {
                 let p = self.pending.as_ref().expect("pending activation");
@@ -574,11 +608,14 @@ impl Game {
             let Some(idx) = open else { break };
             let has_candidates = {
                 let slot = &self.pending.as_ref().unwrap().slots[idx];
-                !self.slot_candidates(db, seat, slot).is_empty()
+                match self.slot_candidates(db, seat, slot) {
+                    (picks, false) => !picks.is_empty(),
+                    (_, true) => return Err(Unseen),
+                }
             };
             if has_candidates {
                 self.phase = Phase::Choosing(seat);
-                return;
+                return Ok(());
             }
             // 対象が足りない：選べるだけ選び、残りは不発 [rule:choose.not-enough]。
             let p = self.pending.as_mut().unwrap();
@@ -607,7 +644,7 @@ impl Game {
             s.count = s.picked.len() + usize::from(s.picked_leader) + s.modes.len();
         }
         self.phase = Phase::Main(seat);
-        self.finish_activation(db, seat);
+        self.finish_activation(db, seat)
     }
 
     /// 確定時に成立と入力を記録し、選択のまとまりに番号を振る。
@@ -620,7 +657,7 @@ impl Game {
         activation: &Activation,
         slots: &[Slot],
         draft: &PendingDraft,
-    ) -> CommittedActivation {
+    ) -> Result<CommittedActivation, Unseen> {
         let (played, evolved, engaged) = match activation {
             Activation::Play { .. } => {
                 let common = self
@@ -635,7 +672,7 @@ impl Game {
                     ReserveZone::Hand,
                     &CardFilter::ANY,
                     &ReserveMutation::AddEvolutions(1),
-                );
+                )?;
                 let common = self.commit_evolved_enactment(db, &draft.enactment, &hand_mutated);
                 (None, Some(common), None)
             }
@@ -648,14 +685,14 @@ impl Game {
             Activation::Fuse { .. } => (None, None, None),
         };
         let (slot_groups, fuse_group) =
-            self.commit_pending_picks(db, seat, activation, slots, &draft.picks);
-        CommittedActivation {
+            self.commit_pending_picks(db, seat, activation, slots, &draft.picks)?;
+        Ok(CommittedActivation {
             slot_groups,
             fuse_group,
             played,
             evolved,
             engaged,
-        }
+        })
     }
 
     /// 選択中に保持した `Pick` を、確定時に選んだ順で記録する。同じ枠の選択は同じまとまりに入れる。
@@ -668,7 +705,7 @@ impl Game {
         activation: &Activation,
         slots: &[Slot],
         picks: &[PendingPick],
-    ) -> (Vec<Option<GroupRef>>, Option<GroupRef>) {
+    ) -> Result<(Vec<Option<GroupRef>>, Option<GroupRef>), Unseen> {
         let source = match activation {
             Activation::Evolve { unit, .. } | Activation::Engage { unit } => Some(*unit),
             Activation::Fuse { card } => Some(*card),
@@ -677,25 +714,25 @@ impl Game {
         let mut slot_groups = vec![None; slots.len()];
         let mut fuse_group = None;
         let mut slot_seen: Vec<Vec<InstanceId>> = vec![Vec::new(); slots.len()];
-        let required = matches!(
-            activation,
-            Activation::Play { card, played_as, .. }
-                if db.get(played_as.unwrap_or(card.card)).kind == CardKind::Spell
-        );
+        let required = match activation {
+            Activation::Play {
+                card, played_as, ..
+            } => db.get(played_as.unwrap_or(card.seen()?.0)).kind == CardKind::Spell,
+            _ => false,
+        };
         for record in picks {
             match record {
                 PendingPick::FuseTarget { card, turn, target } => {
                     // 真の候補は合法手の判定と同じ。素材の条件は個体によらないので、同じ種類なら同じ結果になる。
-                    let candidates: Vec<InstanceId> = if self.history.verifies() {
-                        self.player(seat)
-                            .hand
-                            .iter()
-                            .filter(|h| h.card == *card && h.state.fused_turn != *turn)
-                            .map(|h| h.id)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let mut candidates: Vec<InstanceId> = Vec::new();
+                    if self.history.verifies() {
+                        for h in &self.player(seat).hand {
+                            let (id, state) = h.seen()?;
+                            if id == *card && state.fused_turn != *turn {
+                                candidates.push(h.id);
+                            }
+                        }
+                    }
                     fuse_group = self.trace_pick(
                         Selector::FuseTarget {
                             seat,
@@ -736,7 +773,7 @@ impl Game {
                             false,
                             &[],
                             source,
-                        )
+                        )?
                         .into_iter()
                         .filter_map(|pick| match pick {
                             Pick::Hand(i) => self.player(seat).hand.get(i).map(|h| h.id),
@@ -785,10 +822,10 @@ impl Game {
                 }
             }
         }
-        (slot_groups, fuse_group)
+        Ok((slot_groups, fuse_group))
     }
 
-    pub(super) fn finish_activation(&mut self, db: &CardDb, seat: Seat) {
+    pub(super) fn finish_activation(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
         let Pending {
             activation,
             slots,
@@ -804,8 +841,8 @@ impl Game {
                 .hand
                 .iter()
                 .filter(|h| slots.iter().any(|s| s.picked.contains(&h.id)))
-                .map(|h| (h.id, h.card))
-                .collect();
+                .map(|h| Ok((h.id, h.seen()?.0)))
+                .collect::<Result<_, Unseen>>()?;
         }
         // 成立と入力の記録を確定の瞬間に積み、選んだ手札のカードのまとまり（枠ごと）を得る。
         // 選んでいる間は何も書かない [rule:choose.pending-hidden] [rule:fusion.target-while-choosing]。
@@ -815,18 +852,17 @@ impl Game {
             played: played_common,
             evolved: evolved_common,
             engaged: engaged_common,
-        } = self.commit_pending_activation(db, seat, &activation, &slots, &draft);
+        } = self.commit_pending_activation(db, seat, &activation, &slots, &draft)?;
         // 同じ働かせ方の後の能力の「それ」：前の枠が選んだカード。
         // どの能力も解決する前に取り出しておく（【超進化時】が働く前に【進化時】が選んだフォロワーを消滅させることがある）。
-        let slot_cards: Vec<(usize, Vec<CardId>)> = slots
-            .iter()
-            .map(|s| {
-                (
-                    s.ability,
-                    s.picked.iter().filter_map(|&id| self.card_of(id)).collect(),
-                )
-            })
-            .collect();
+        let mut slot_cards: Vec<(usize, Vec<CardId>)> = Vec::with_capacity(slots.len());
+        for s in &slots {
+            let mut cards = Vec::with_capacity(s.picked.len());
+            for &id in &s.picked {
+                cards.extend(self.card_of(id)?);
+            }
+            slot_cards.push((s.ability, cards));
+        }
         // 選んだときの持ち主と種類。解決の段が場を変えても読める（`Cond::ChoseAlly`）。
         let slot_ally_kinds: Vec<(usize, Vec<CardKind>)> = slots
             .iter()
@@ -849,25 +885,23 @@ impl Game {
             Activation::Play {
                 card, played_as, ..
             } => {
-                let played = played_as.unwrap_or(card.card);
+                let (id, state) = card.seen()?;
+                let played = played_as.unwrap_or(id);
                 let form = db.get(played);
-                let own = db.get(card.card);
+                let own = db.get(id);
                 (
                     form.tribes.matches(Tribes::LOOT),
-                    form.kind == CardKind::Follower && card.cost(own) != own.cost,
+                    form.kind == CardKind::Follower && state.cost(own) != own.cost,
                 )
             }
             Activation::Fuse { .. } => {
                 // 【融合】は一度の行動で1回（財宝を2枚融合しても-1） [rule:play.loot-or-fused]。
-                let loot = slots
-                    .iter()
-                    .flat_map(|s| s.picked.iter().copied())
-                    .any(|id| {
-                        self.player(seat)
-                            .hand
-                            .iter()
-                            .any(|h| h.id == id && db.get(h.card).tribes.matches(Tribes::LOOT))
-                    });
+                let picked = slots.iter().flat_map(|s| s.picked.iter().copied());
+                let loot = try_any(picked, |id| {
+                    try_any(&self.player(seat).hand, |h| {
+                        Ok(h.id == id && db.get(h.seen()?.0).tribes.matches(Tribes::LOOT))
+                    })
+                })?;
                 (loot, false)
             }
             Activation::Evolve { .. } | Activation::Engage { .. } => (false, false),
@@ -884,13 +918,13 @@ impl Game {
         let mut this_spellboosts = 0;
         // プレイしたスペルが墓場に残すカード（【アクセラレート】ではプレイした形ではなくカード自身）。
         let mut cemetery_card = None;
-        // プレイした時点の手札（プレイしたカードを除く）。
+        // プレイ時に手札で働く能力を集める。プレイしたカード自身と中身の無い札は含めない。
         let mut played_hand: Option<Vec<(InstanceId, CardId)>> = match &activation {
             Activation::Play { .. } => Some(
                 self.player(seat)
                     .hand
                     .iter()
-                    .map(|h| (h.id, h.card))
+                    .filter_map(ReserveCard::as_hidden_source)
                     .collect(),
             ),
             Activation::Fuse { .. } | Activation::Evolve { .. } | Activation::Engage { .. } => None,
@@ -917,14 +951,17 @@ impl Game {
                         .into_iter()
                         .partition(|h| materials.contains(&h.id));
                 p.hand = kept;
+                let mut gone_cards: Vec<(InstanceId, CardId)> = Vec::with_capacity(gone.len());
                 for h in &gone {
-                    fused_cost += i32::from(h.cost(db.get(h.card)));
-                    p.banished.push(h.card);
+                    let (card, state) = h.seen()?;
+                    fused_cost += i32::from(state.cost(db.get(card)));
+                    p.banished.push(card);
+                    gone_cards.push((h.id, card));
                 }
-                fused_amulet = gone.iter().any(|h| db.get(h.card).kind == CardKind::Amulet);
-                let fused_cards: Vec<CardId> = gone.iter().map(|h| h.card).collect();
-                let gone_cards: Vec<(InstanceId, CardId)> =
-                    gone.iter().map(|h| (h.id, h.card)).collect();
+                fused_amulet = gone_cards
+                    .iter()
+                    .any(|&(_, card)| db.get(card).kind == CardKind::Amulet);
+                let fused_cards: Vec<CardId> = gone_cards.iter().map(|&(_, card)| card).collect();
 
                 // 素材の個体も種類も、融合したプレイヤーだけが知る。消滅に加わる順（手札の並び）で積む [rule:fusion.revealed]。
                 let occurrence = Occurrence::FuseMaterials {
@@ -941,15 +978,16 @@ impl Game {
                         materials: fused_cards,
                         turn,
                     },
-                );
-                let t = self
-                    .player_mut(seat)
+                )?;
+                let (card, state) = self
+                    .player(seat)
                     .hand
                     .iter()
                     .find(|h| h.id == target)
-                    .expect("fusing card is in the hand");
-                fused_kinds = t.fused_kinds();
-                (t.card, Some(target), 0, false, Trigger::Fused)
+                    .expect("fusing card is in the hand")
+                    .seen()?;
+                fused_kinds = state.fused_kinds();
+                (card, Some(target), 0, false, Trigger::Fused)
             }
             Activation::Play {
                 mut card,
@@ -957,13 +995,13 @@ impl Game {
                 played_as,
             } => {
                 rally = Some(self.player(seat).tally.followers_entered);
-                gauge = Some(self.player(seat).turns_taken + u32::from(card.state.evolutions_seen));
-                fused_kinds = card.fused_kinds();
-                cemetery_card = Some(card.card);
-                let def = db.get(card.card);
-                this_cost = Some(card.cost(def));
-                this_spellboosts = card.state.spellboosts;
-                let mut cid = card.card;
+                let (own, state) = card.seen()?;
+                gauge = Some(self.player(seat).turns_taken + u32::from(state.evolutions_seen));
+                fused_kinds = state.fused_kinds();
+                cemetery_card = Some(own);
+                this_cost = Some(state.cost(db.get(own)));
+                this_spellboosts = state.spellboosts;
+                let mut cid = own;
                 if let Some(form) = played_as {
                     // 【アクセラレート】／【結晶】：プレイした形が解決する。
                     // スペルの形はカード自身を墓場に送り、アミュレットの形はその形の新しいカードとして場に出る（手札での変化はかからない）。
@@ -992,7 +1030,7 @@ impl Game {
                                 loot: loot_action,
                                 cost_changed_follower,
                             },
-                        );
+                        )?;
                         (cid, Some(id), enhance, false, Trigger::Fanfare)
                     }
                     CardKind::Crest => unreachable!("crests are never played"),
@@ -1023,8 +1061,9 @@ impl Game {
         // このスペルで引いたカードは受けない [rule:spellboost.new-cards-not-boosted]。
         // プレイと融合は別の経路なので、融合してもスペルブーストは進まない [rule:fusion.no-spellboost]。
         if trigger == Trigger::Spell {
-            let hand = played_hand.as_deref().expect("a spell has a hand snapshot");
-            self.spellboost_played_hand(db, seat, hand);
+            // 能力の収集とは異なり、スペルブーストの回数を増やす対象には中身の無い札も含む。
+            let hand: Vec<InstanceId> = self.player(seat).hand.iter().map(|h| h.id).collect();
+            self.spellboost_played_hand(db, seat, &hand)?;
             // 「プレイしたとき」の段は、プレイしたカードの能力が働く前に積む [rule:play.stage]。
             let same_cost_on_board = [Seat::First, Seat::Second]
                 .into_iter()
@@ -1064,12 +1103,12 @@ impl Game {
                 .filter(|(_, ability)| activates(ability.trigger, trigger, super_evolving))
                 .flat_map(|(_, ability)| ability.effect.at_play_conds())
                 .map(|c| {
-                    (
+                    Ok((
                         core::ptr::from_ref::<Cond>(c) as usize,
-                        self.eval_cond(db, c, &probe),
-                    )
+                        self.eval_cond(db, c, &probe)?,
+                    ))
                 })
-                .collect()
+                .collect::<Result<_, Unseen>>()?
         } else {
             Vec::new()
         };
@@ -1157,7 +1196,7 @@ impl Game {
                 remembered_at: None,
                 last_pick: None,
             };
-            self.exec(db, &ability.effect, &mut ctx);
+            self.exec(db, &ability.effect, &mut ctx)?;
             // この能力が加えたカードを、同じ発動の後の能力へ渡す。
             activation_added.extend_from_slice(ctx.referents.added_all());
         }
@@ -1168,11 +1207,15 @@ impl Game {
             self.commit(Occurrence::PutInCemetery { seat, card });
         }
         self.collect_deaths(db);
-        self.drain_queue(db);
+        self.drain_queue(db)
     }
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests read the cards of boards they build with contents"
+)]
 mod tests {
     use alloc::collections::BTreeMap;
     use alloc::collections::BTreeSet;
@@ -1298,7 +1341,7 @@ mod tests {
         g.players[Seat::First.index()]
             .hand
             .iter()
-            .map(|h| h.card.raw())
+            .map(|h| h.card().raw())
             .collect()
     }
 

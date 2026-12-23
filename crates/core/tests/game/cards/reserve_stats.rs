@@ -87,6 +87,6 @@ pub(crate) fn in_hand(g: &Game, card: u32) -> &cardsim_core::ReserveCard {
     g.player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .unwrap_or_else(|| panic!("card {card} is in the hand"))
 }

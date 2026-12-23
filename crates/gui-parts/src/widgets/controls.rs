@@ -1,12 +1,9 @@
-use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    App, IntoElement, ParentElement, Role, SharedString, TestSupportExt as _, Window, div, px,
-};
+use gpui_kit::{App, IntoElement, ParentElement, SharedString, Window, div, px};
 
 use crate::palette::Palette;
 
-use super::labelled;
+use super::{ButtonRole, RoleButton};
 
 /// ツールバーのボタンの高さ。
 pub const TOOL_H: f32 = 34.;
@@ -50,38 +47,13 @@ pub fn tool_button(
     palette: &'static Palette,
     id: &'static str,
     icon: &'static str,
-    label: Option<&'static str>,
+    label: &'static str,
     enabled: bool,
     selected: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let name = label.map_or_else(|| icon.to_string(), |label| format!("{icon} {label}"));
-    labelled(id, Role::Button, name)
-        .h(px(TOOL_H))
-        .min_w(px(TOOL_H))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if selected {
-            palette.border
-        } else {
-            palette.border_none
-        })
-        .text_size(px(13.))
-        .when(selected, |button| button.bg(palette.panel))
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover).border_color(palette.border))
-                .on_click(on_click)
-        })
-        .when(!enabled, |button| button.opacity(0.4))
-        .child(div().text_color(palette.tool_icon).child(icon))
-        .when_some(label, gpui_kit::ParentElement::child)
-        .test_support()
-        .a11y_disabled(!enabled)
+    RoleButton::new(palette, id, ButtonRole::Tool { selected }, label)
+        .icon(icon)
+        .enabled(enabled)
+        .on_click(on_click)
 }

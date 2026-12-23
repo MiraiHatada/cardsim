@@ -189,12 +189,12 @@ fn a_drawn_self_cost_set_uses_the_current_turn_seat_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(SWIFT))
+        .find(|h| h.card() == CardId::new(SWIFT))
         .expect("the drawn card is in hand");
-    assert_eq!(actual.state.cost.permanent(), 0);
-    assert_eq!(actual.state.cost.until(Seat::First), -3);
-    assert_eq!(actual.state.cost.until(Seat::Second), 0);
-    assert_eq!(actual.cost(db.get(actual.card)), 3);
+    assert_eq!(actual.state().cost.permanent(), 0);
+    assert_eq!(actual.state().cost.until(Seat::First), -3);
+    assert_eq!(actual.state().cost.until(Seat::Second), 0);
+    assert_eq!(actual.cost(db.get(actual.card())), 3);
     assert_replay_matches(&db, &game);
 
     let prior = truth_prior(&game, Seat::Second);
@@ -204,9 +204,9 @@ fn a_drawn_self_cost_set_uses_the_current_turn_seat_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(SWIFT))
+        .find(|h| h.card() == CardId::new(SWIFT))
         .expect("the candidate drew the same card");
-    assert_eq!(copy.state.cost, actual.state.cost);
+    assert_eq!(copy.state().cost, actual.state().cost);
 }
 
 /// 後攻のターンに(card:10832110) の効果で先攻が(card:10522110) を引く。
@@ -222,12 +222,12 @@ fn a_drawn_self_cost_set_on_the_opponent_turn_uses_the_opponent_seat_in_the_cand
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(SWIFT))
+            .find(|h| h.card() == CardId::new(SWIFT))
             .expect("the opponent's draw put the card in hand");
-        assert_eq!(drawn.state.cost.permanent(), 0);
-        assert_eq!(drawn.state.cost.until(Seat::First), 0);
-        assert_eq!(drawn.state.cost.until(Seat::Second), -3);
-        assert_eq!(drawn.cost(db.get(drawn.card)), 3);
+        assert_eq!(drawn.state().cost.permanent(), 0);
+        assert_eq!(drawn.state().cost.until(Seat::First), 0);
+        assert_eq!(drawn.state().cost.until(Seat::Second), -3);
+        assert_eq!(drawn.cost(db.get(drawn.card())), 3);
         drawn.id
     };
     assert_replay_matches(&db, &game);
@@ -239,10 +239,10 @@ fn a_drawn_self_cost_set_on_the_opponent_turn_uses_the_opponent_seat_in_the_cand
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(SWIFT))
+        .find(|h| h.card() == CardId::new(SWIFT))
         .expect("the candidate drew the same card");
-    assert_eq!(copy.state.cost.until(Seat::First), 0);
-    assert_eq!(copy.state.cost.until(Seat::Second), -3);
+    assert_eq!(copy.state().cost.until(Seat::First), 0);
+    assert_eq!(copy.state().cost.until(Seat::Second), -3);
 
     // 後攻のターンが終わるとコストは6に戻る。
     common::end_turn(&mut game, &db);
@@ -252,8 +252,8 @@ fn a_drawn_self_cost_set_on_the_opponent_turn_uses_the_opponent_seat_in_the_cand
         .iter()
         .find(|h| h.id == drawn_id)
         .expect("the drawn card stays in hand");
-    assert_eq!(restored.state.cost.until(Seat::Second), 0);
-    assert_eq!(restored.cost(db.get(restored.card)), 6);
+    assert_eq!(restored.state().cost.until(Seat::Second), 0);
+    assert_eq!(restored.cost(db.get(restored.card())), 6);
     assert_replay_matches(&db, &game);
     let candidate = checked_candidate(&db, &game, Seat::Second, &prior);
     let copy = candidate
@@ -261,10 +261,10 @@ fn a_drawn_self_cost_set_on_the_opponent_turn_uses_the_opponent_seat_in_the_cand
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(SWIFT))
-        .filter(|h| h.state.cost.until(Seat::Second) == 0)
+        .find(|h| h.card() == CardId::new(SWIFT))
+        .filter(|h| h.state().cost.until(Seat::Second) == 0)
         .expect("a candidate copy has the expired box");
-    assert_eq!(copy.state.cost.until(Seat::First), 0);
+    assert_eq!(copy.state().cost.until(Seat::First), 0);
 }
 
 /// (card:90044310) の（2）で上がったコストを(card:10441120) の能力で0にする。
@@ -294,9 +294,9 @@ fn a_timed_set_clears_the_opponent_turn_rise_in_the_candidate() {
         game.player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(MARIPPE))
+            .find(|h| h.card() == CardId::new(MARIPPE))
             .expect("Marippe is in hand")
-            .state
+            .state()
             .cost
             .until(Seat::First),
         1
@@ -307,12 +307,12 @@ fn a_timed_set_clears_the_opponent_turn_rise_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(MARIPPE))
+        .find(|h| h.card() == CardId::new(MARIPPE))
         .expect("Marippe is in hand");
-    assert_eq!(timed.state.cost.permanent(), 0);
-    assert_eq!(timed.state.cost.until(Seat::First), -2);
-    assert_eq!(timed.state.cost.until(Seat::Second), 0);
-    assert_eq!(timed.cost(db.get(timed.card)), 0);
+    assert_eq!(timed.state().cost.permanent(), 0);
+    assert_eq!(timed.state().cost.until(Seat::First), -2);
+    assert_eq!(timed.state().cost.until(Seat::Second), 0);
+    assert_eq!(timed.cost(db.get(timed.card())), 0);
     assert_replay_matches(&db, &game);
 
     let prior = truth_prior(&game, Seat::Second);
@@ -322,19 +322,19 @@ fn a_timed_set_clears_the_opponent_turn_rise_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(MARIPPE))
+        .find(|h| h.card() == CardId::new(MARIPPE))
         .expect("the candidate has Marippe");
-    assert_eq!(copy.state.cost, timed.state.cost);
+    assert_eq!(copy.state().cost, timed.state().cost);
 
     common::end_turn(&mut game, &db);
     let restored = game
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(MARIPPE))
+        .find(|h| h.card() == CardId::new(MARIPPE))
         .expect("Marippe stays in hand");
-    assert_eq!(restored.state.cost.until(Seat::First), 0);
-    assert_eq!(restored.cost(db.get(restored.card)), 2);
+    assert_eq!(restored.state().cost.until(Seat::First), 0);
+    assert_eq!(restored.cost(db.get(restored.card())), 2);
     assert_replay_matches(&db, &game);
     let candidate = checked_candidate(&db, &game, Seat::Second, &prior);
     let copy = candidate
@@ -342,10 +342,10 @@ fn a_timed_set_clears_the_opponent_turn_rise_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(MARIPPE))
+        .find(|h| h.card() == CardId::new(MARIPPE))
         .expect("the candidate has Marippe");
-    assert_eq!(copy.state.cost.until(Seat::First), 0);
-    assert_eq!(copy.cost(db.get(copy.card)), 2);
+    assert_eq!(copy.state().cost.until(Seat::First), 0);
+    assert_eq!(copy.cost(db.get(copy.card())), 2);
 }
 
 /// 手札からデッキを経由して手札に戻ったカードは、期限の席を含めてコストの状態を保つ。
@@ -366,11 +366,11 @@ fn a_card_moved_through_the_deck_keeps_its_timed_cost_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(CARD))
+        .find(|h| h.card() == CardId::new(CARD))
         .expect("the card returned from the deck");
-    assert_eq!(actual.state.cost.permanent(), 0);
-    assert_eq!(actual.state.cost.until(Seat::First), -1);
-    assert_eq!(actual.cost(db.get(actual.card)), 3);
+    assert_eq!(actual.state().cost.permanent(), 0);
+    assert_eq!(actual.state().cost.until(Seat::First), -1);
+    assert_eq!(actual.cost(db.get(actual.card())), 3);
     assert_replay_matches(&db, &game);
 
     let prior = truth_prior(&game, Seat::Second);
@@ -380,9 +380,9 @@ fn a_card_moved_through_the_deck_keeps_its_timed_cost_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(CARD))
+        .find(|h| h.card() == CardId::new(CARD))
         .expect("the candidate has the returned card");
-    assert_eq!(copy.state.cost, actual.state.cost);
+    assert_eq!(copy.state().cost, actual.state().cost);
 }
 
 /// コピーは期限の席を含めて元のカードのコストの状態を引き継ぐ。
@@ -403,12 +403,12 @@ fn a_copied_card_keeps_its_timed_cost_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(CARD))
+        .filter(|h| h.card() == CardId::new(CARD))
         .collect();
     assert_eq!(actual.len(), 2, "the original and its copy");
     for card in &actual {
-        assert_eq!(card.state.cost.until(Seat::First), -1);
-        assert_eq!(card.cost(db.get(card.card)), 3);
+        assert_eq!(card.state().cost.until(Seat::First), -1);
+        assert_eq!(card.cost(db.get(card.card())), 3);
     }
     assert_replay_matches(&db, &game);
 
@@ -419,12 +419,12 @@ fn a_copied_card_keeps_its_timed_cost_in_the_candidate() {
         .player(Seat::First)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(CARD))
+        .filter(|h| h.card() == CardId::new(CARD))
         .collect();
     assert_eq!(copies.len(), 2, "the candidate has the original and copy");
     for card in copies {
-        assert_eq!(card.state.cost.until(Seat::First), -1);
-        assert_eq!(card.cost(db.get(card.card)), 3);
+        assert_eq!(card.state().cost.until(Seat::First), -1);
+        assert_eq!(card.cost(db.get(card.card())), 3);
     }
 }
 
@@ -443,20 +443,20 @@ fn a_timed_cost_change_with_only_a_candidate_target_applies_in_the_candidate() {
     common::end_turn(&mut game, &db);
     common::play(&mut game, &db, Seat::Second, RAISE_ENEMY_FOLLOWERS);
     let actual = &game.player(Seat::First).hand[0];
-    assert_eq!(actual.card, CardId::new(SPELL));
-    assert_eq!(actual.state.cost.until(Seat::First), 0);
-    assert_eq!(actual.state.cost.until(Seat::Second), 0);
+    assert_eq!(actual.card(), CardId::new(SPELL));
+    assert_eq!(actual.state().cost.until(Seat::First), 0);
+    assert_eq!(actual.state().cost.until(Seat::Second), 0);
     assert_replay_matches(&db, &game);
 
     // 相手の手札の種類は観測者に見えない。候補のデッキを指定し、候補の手札をフォロワーにする。
     let prior = KnownList::new(vec![CardId::new(PLAIN)]);
     let candidate = checked_candidate(&db, &game, Seat::Second, &prior);
     let copy = &candidate.game.player(Seat::First).hand[0];
-    assert_eq!(copy.card, CardId::new(PLAIN));
+    assert_eq!(copy.card(), CardId::new(PLAIN));
     assert_eq!(
-        copy.state.cost.until(Seat::First),
+        copy.state().cost.until(Seat::First),
         1,
         "the effect on the hidden hand follower applies only in the candidate"
     );
-    assert_eq!(copy.state.cost.until(Seat::Second), 0);
+    assert_eq!(copy.state().cost.until(Seat::Second), 0);
 }

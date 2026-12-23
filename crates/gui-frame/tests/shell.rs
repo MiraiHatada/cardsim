@@ -13,8 +13,8 @@ use cardsim_app::{
     AgentKind, Cards, Locale, Match, MenuName, Notice, ScreenName, Session, Settings, Theme,
 };
 use cardsim_gui_frame::{
-    About, MenuItem, OpenMenu, Request, Screen, ScreenEntry, ScreenMenus, SettingsStore, Shared,
-    Shell, ShowScreen, ThemeDark, ThemeLight, ids,
+    About, ChooseTheme, MenuItem, OpenMenu, Request, Screen, ScreenEntry, ScreenMenus,
+    SettingsStore, Shared, Shell, ShowScreen, WINDOW_MIN_SIZE, ids,
 };
 use cardsim_gui_parts::{id, palette};
 use gpui_kit::prelude::*;
@@ -221,6 +221,61 @@ fn the_title_follows_the_screen_in_front_and_its_detail(cx: &mut TestAppContext)
     assert_eq!(opened.title(cx), "cardsim 記録");
 }
 
+/// メニューの見出しとウィンドウ操作ボタンは同じ段に並び、左の一覧はタイトルバーより下に置く。
+#[gpui_kit::test]
+fn the_headings_and_the_window_buttons_share_one_row(cx: &mut TestAppContext) {
+    let opened = open(cx, SettingsStore::default());
+    opened.render(cx);
+    cx.update_window(opened.handle, |_, window, _| {
+        let bar = window.find(ids::SHELL_TITLE_BAR).bounds();
+        assert_eq!(f32::from(bar.origin.y), 0.);
+        assert_eq!(f32::from(bar.size.height), 32.);
+        assert_eq!(bar.size.width, window.viewport_size().width);
+        for id in [ids::menu(MenuName::File), ids::menu(MenuName::Help)] {
+            let heading = window.find(id).bounds();
+            assert!(heading.origin.y >= bar.origin.y && heading.bottom() <= bar.bottom());
+        }
+        let buttons = [
+            (ids::SHELL_MINIMIZE, "最小化"),
+            (ids::SHELL_MAXIMIZE, "最大化"),
+            (ids::SHELL_CLOSE, "閉じる"),
+        ];
+        let mut left = window.find(ids::menu(MenuName::Help)).bounds().right();
+        for (id, name) in buttons {
+            let button = window.find(id);
+            assert_eq!(button.label(), Some(name));
+            assert!(button.bounds().origin.x >= left, "{id} is out of order");
+            left = button.bounds().right();
+        }
+        assert_eq!(left, bar.right(), "the close button reaches the corner");
+        // ドラッグ領域がボタンの当たり判定を奪わないようにする。
+        let grip = window.find(ids::SHELL_TITLE_GRIP).bounds();
+        let minimize = window.find(ids::SHELL_MINIMIZE).bounds();
+        assert_eq!(grip.right(), minimize.origin.x);
+        let first = window.find(ids::nav(ScreenName::Home)).bounds();
+        assert!(first.origin.y >= bar.bottom());
+    })
+    .expect("the window is open");
+}
+
+/// メニューの見出しとウィンドウ操作ボタンが必要とする幅を最小幅と比べる。
+#[gpui_kit::test]
+fn the_headings_fit_beside_the_window_buttons_at_the_smallest_width(cx: &mut TestAppContext) {
+    for lang in [Locale::Ja, Locale::En] {
+        let settings = settings(Theme::GitHubDark, lang);
+        let opened = open(cx, SettingsStore::new(settings.clone(), settings, None));
+        opened.render(cx);
+        cx.update_window(opened.handle, |_, window, _| {
+            let headings = window.find(ids::menu(MenuName::Help)).bounds().right();
+            let bar = window.find(ids::SHELL_TITLE_BAR).bounds();
+            let buttons = bar.right() - window.find(ids::SHELL_MINIMIZE).bounds().origin.x;
+            let needed = f32::from(headings + buttons);
+            assert!(needed <= WINDOW_MIN_SIZE.0, "{lang:?} needs {needed}");
+        })
+        .expect("the window is open");
+    }
+}
+
 #[gpui_kit::test]
 fn a_menu_item_acts_on_the_screen_in_front_and_gives_the_focus_back(cx: &mut TestAppContext) {
     let opened = open(cx, SettingsStore::default());
@@ -239,6 +294,40 @@ fn a_menu_item_acts_on_the_screen_in_front_and_gives_the_focus_back(cx: &mut Tes
 
     cx.dispatch_action(opened.handle, Count);
     assert_eq!(opened.count(cx), 2, "the focus is back on the screen");
+}
+
+/// 項目は `menu-<動作の名前>` で指せる。
+#[gpui_kit::test]
+fn a_menu_item_is_chosen_by_the_name_of_its_action(cx: &mut TestAppContext) {
+    let opened = open(cx, SettingsStore::default());
+    opened.click(cx, ids::menu(MenuName::Game));
+    // 無効な項目の動作が届くと `Counter` がパニックする。
+    opened.click(cx, id("menu-never"));
+    assert_eq!(
+        opened.menu(cx),
+        Some(MenuName::Game),
+        "a disabled item does nothing"
+    );
+    opened.click(cx, id("menu-count"));
+    assert_eq!(opened.menu(cx), None);
+    assert_eq!(opened.count(cx), 1);
+}
+
+/// 画面やテーマを選ぶ項目は値の名前まで含むIDで指せる。
+#[gpui_kit::test]
+fn a_menu_item_with_a_value_is_chosen_by_the_name_of_that_value(cx: &mut TestAppContext) {
+    let opened = open(cx, SettingsStore::default());
+    opened.click(cx, ids::menu(MenuName::Screen));
+    opened.click(cx, id("menu-show-screen-records"));
+    assert_eq!(opened.front(cx), ScreenName::Records);
+
+    opened.click(cx, ids::menu(MenuName::View));
+    opened.click(cx, id("menu-choose-theme-github-light"));
+    assert_eq!(cx.update(|cx| palette::theme(cx)), Theme::GitHubLight);
+
+    opened.click(cx, ids::menu(MenuName::File));
+    opened.click(cx, id("menu-show-screen-settings"));
+    assert_eq!(opened.front(cx), ScreenName::Settings);
 }
 
 #[gpui_kit::test]
@@ -343,6 +432,52 @@ fn the_access_keys_open_only_the_menus_of_the_screen_in_front(cx: &mut TestAppCo
     assert_eq!(opened.menu(cx), Some(MenuName::File));
 }
 
+/// ←→で隣のメニューへ移り、端では反対側へ折り返す。項目を選ぶと閉じてフォーカスが画面へ戻る。
+#[gpui_kit::test]
+fn the_left_and_right_keys_open_the_neighboring_menus(cx: &mut TestAppContext) {
+    let opened = open(cx, SettingsStore::default());
+    opened.press(cx, "right");
+    assert_eq!(opened.menu(cx), None, "the keys open nothing by themselves");
+
+    opened.press(cx, "alt-f");
+    let order = [
+        MenuName::Edit,
+        MenuName::Screen,
+        MenuName::Game,
+        MenuName::View,
+        MenuName::Help,
+        MenuName::File,
+    ];
+    for menu in order {
+        opened.press(cx, "right");
+        assert_eq!(opened.menu(cx), Some(menu));
+    }
+    for menu in [MenuName::Help, MenuName::View, MenuName::Game] {
+        opened.press(cx, "left");
+        assert_eq!(opened.menu(cx), Some(menu));
+    }
+
+    // ↓とEnterで移動先のメニューの項目を選ぶ。
+    opened.press(cx, "down");
+    opened.press(cx, "enter");
+    assert_eq!(opened.menu(cx), None);
+    assert_eq!(opened.count(cx), 1);
+    cx.dispatch_action(opened.handle, Count);
+    assert_eq!(opened.count(cx), 2, "the focus is back on the screen");
+}
+
+/// ←でも→でも項目のない「編集」を飛ばす。
+#[gpui_kit::test]
+fn the_left_and_right_keys_skip_an_empty_menu(cx: &mut TestAppContext) {
+    let opened = open(cx, SettingsStore::default());
+    opened.press(cx, "ctrl-3");
+    opened.press(cx, "alt-f");
+    opened.press(cx, "right");
+    assert_eq!(opened.menu(cx), Some(MenuName::Screen));
+    opened.press(cx, "left");
+    assert_eq!(opened.menu(cx), Some(MenuName::File));
+}
+
 #[gpui_kit::test]
 fn the_screen_menu_moves_between_the_screens(cx: &mut TestAppContext) {
     let opened = open(cx, SettingsStore::default());
@@ -395,16 +530,16 @@ fn settings(theme: Theme, lang: Locale) -> Settings {
 
 #[gpui_kit::test]
 fn the_theme_switches_and_is_saved(cx: &mut TestAppContext) {
-    let light = settings(Theme::Light, Locale::Ja);
-    let path = temp_settings("switch", &light);
-    let store = SettingsStore::new(light.clone(), light, Some(path.clone()));
+    let dark = settings(Theme::GitHubDark, Locale::Ja);
+    let path = temp_settings("switch", &dark);
+    let store = SettingsStore::new(dark.clone(), dark, Some(path.clone()));
     let opened = open(cx, store);
-    for (dark, theme) in [(true, Theme::Dark), (false, Theme::Light)] {
-        if dark {
-            cx.dispatch_action(opened.handle, ThemeDark);
-        } else {
-            cx.dispatch_action(opened.handle, ThemeLight);
-        }
+    for theme in [
+        Theme::GitHubLight,
+        Theme::GitHubDarkDimmed,
+        Theme::GitHubDark,
+    ] {
+        cx.dispatch_action(opened.handle, ChooseTheme(theme));
         assert_eq!(cx.update(|cx| palette::theme(cx)), theme);
         assert_eq!(Settings::load(&path).0.theme, theme);
     }
@@ -412,48 +547,46 @@ fn the_theme_switches_and_is_saved(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_language_of_the_launch_argument_is_not_saved(cx: &mut TestAppContext) {
-    let saved = settings(Theme::Light, Locale::Ja);
+    // 期待する値はどちらも既定と違うものにする。既定と同じだと、ファイルが消えても通る。
+    let saved = settings(Theme::GitHubDark, Locale::En);
     let path = temp_settings("arguments", &saved);
-    // `--lang en` で開いた状態。
-    let current = settings(Theme::Light, Locale::En);
+    // `--lang ja` で開いた状態。
+    let current = settings(Theme::GitHubDark, Locale::Ja);
     let opened = open(cx, SettingsStore::new(saved, current, Some(path.clone())));
-    cx.dispatch_action(opened.handle, ThemeDark);
+    cx.dispatch_action(opened.handle, ChooseTheme(Theme::GitHubLight));
     let written = Settings::load(&path).0;
-    assert_eq!(written.theme, Theme::Dark);
-    assert_eq!(written.lang, Locale::Ja);
+    assert_eq!(written.theme, Theme::GitHubLight);
+    assert_eq!(written.lang, Locale::En);
 }
 
 #[gpui_kit::test]
 fn choosing_the_theme_on_screen_saves_it(cx: &mut TestAppContext) {
-    let saved = settings(Theme::Dark, Locale::Ja);
+    let saved = settings(Theme::GitHubDark, Locale::Ja);
     let path = temp_settings("launch-theme", &saved);
-    // 保存した値は暗で、`--theme light` で開いた状態。
-    let current = settings(Theme::Light, Locale::Ja);
+    // 設定ファイルは暗のまま、`--theme github-light` で起動した状態。
+    let current = settings(Theme::GitHubLight, Locale::Ja);
     let opened = open(cx, SettingsStore::new(saved, current, Some(path.clone())));
-    assert_eq!(cx.update(|cx| palette::theme(cx)), Theme::Light);
-    cx.dispatch_action(opened.handle, ThemeLight);
-    assert_eq!(Settings::load(&path).0.theme, Theme::Light);
+    assert_eq!(cx.update(|cx| palette::theme(cx)), Theme::GitHubLight);
+    cx.dispatch_action(opened.handle, ChooseTheme(Theme::GitHubLight));
+    assert_eq!(Settings::load(&path).0.theme, Theme::GitHubLight);
 }
 
 #[gpui_kit::test]
 fn a_failure_to_save_the_settings_is_shown(cx: &mut TestAppContext) {
-    let light = settings(Theme::Light, Locale::Ja);
+    let dark = settings(Theme::GitHubDark, Locale::Ja);
     // ディレクトリには書けない。
-    let path = temp_settings("failure", &light);
+    let path = temp_settings("failure", &dark);
     let directory = path.parent().expect("a directory").to_path_buf();
-    let opened = open(
-        cx,
-        SettingsStore::new(light.clone(), light, Some(directory)),
-    );
-    cx.dispatch_action(opened.handle, ThemeDark);
-    assert_eq!(cx.update(|cx| palette::theme(cx)), Theme::Dark);
+    let opened = open(cx, SettingsStore::new(dark.clone(), dark, Some(directory)));
+    cx.dispatch_action(opened.handle, ChooseTheme(Theme::GitHubLight));
+    assert_eq!(cx.update(|cx| palette::theme(cx)), Theme::GitHubLight);
     assert!(opened.exists(cx, ids::SHELL_NOTICE));
 }
 
 /// 列の幅を置くと、設定のファイルに保存し、読み直すと同じ値になる。
 #[gpui_kit::test]
 fn column_widths_are_saved_to_the_settings_file(cx: &mut TestAppContext) {
-    let light = settings(Theme::Light, Locale::Ja);
+    let light = settings(Theme::GitHubLight, Locale::Ja);
     let path = temp_settings("columns", &light);
     let store = cx.update(|cx| {
         cx.new(|_| SettingsStore::new(light.clone(), light.clone(), Some(path.clone())))
@@ -470,13 +603,13 @@ fn column_widths_are_saved_to_the_settings_file(cx: &mut TestAppContext) {
     let (saved, warnings) = Settings::load(&path);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(saved.record_columns, widths);
-    assert_eq!(saved.theme, Theme::Light, "the other fields are kept");
+    assert_eq!(saved.theme, Theme::GitHubLight, "the other fields are kept");
 }
 
 /// 置き場の無い `SettingsStore` は、列の幅を覚えるだけでファイルを書かない。
 #[gpui_kit::test]
 fn column_widths_need_no_file_when_the_store_has_no_place(cx: &mut TestAppContext) {
-    let light = settings(Theme::Light, Locale::Ja);
+    let light = settings(Theme::GitHubLight, Locale::Ja);
     let store = cx.update(|cx| cx.new(|_| SettingsStore::new(light.clone(), light.clone(), None)));
     let widths: BTreeMap<String, f32> = [("name".to_string(), 210.)].into();
     let result =
@@ -520,7 +653,7 @@ impl Screen for Silent {
 struct Receiver {
     focus: FocusHandle,
     received: usize,
-    title: Option<String>,
+    name: Option<String>,
 }
 
 impl Focusable for Receiver {
@@ -546,9 +679,9 @@ impl Screen for Receiver {
     const NAME: ScreenName = ScreenName::Play;
 
     fn accept(&mut self, request: Request, _cx: &mut Context<Self>) -> Result<(), Notice> {
-        let Request::OpenMatch { title, .. } = request;
+        let Request::OpenMatch { name, .. } = request;
         self.received += 1;
-        self.title = Some(title);
+        self.name = name;
         Ok(())
     }
 }
@@ -649,7 +782,7 @@ impl RequestOpened {
 }
 
 /// 「対局を開く」の頼みを預ける。対局は空の履歴でよい。
-fn put_request(cx: &mut TestAppContext, opened: &RequestOpened, title: &str) {
+fn put_request(cx: &mut TestAppContext, opened: &RequestOpened, name: &str) {
     let game = Match::from_session(
         Arc::new(Cards::default()),
         Session::default(),
@@ -662,8 +795,7 @@ fn put_request(cx: &mut TestAppContext, opened: &RequestOpened, title: &str) {
             requests.put(
                 Request::OpenMatch {
                     game,
-                    title: title.to_string(),
-                    name: None,
+                    name: Some(name.to_string()),
                 },
                 cx,
             );
@@ -685,7 +817,7 @@ fn a_request_builds_the_screen_it_goes_to_and_brings_it_to_the_front_once(cx: &m
             Receiver {
                 focus: cx.focus_handle(),
                 received: 0,
-                title: None,
+                name: None,
             }
         }),
     ];
@@ -696,18 +828,18 @@ fn a_request_builds_the_screen_it_goes_to_and_brings_it_to_the_front_once(cx: &m
         "the destination screen is not built yet"
     );
 
-    put_request(cx, &opened, "記録 #7");
+    put_request(cx, &opened, "付けた名前");
     opened.render(cx);
     assert_eq!(built.get(), 1, "the destination is built for the request");
     let receiver = cx
         .update(|cx| opened.shell.read(cx).screen::<Receiver>())
         .expect("the destination screen is built");
-    let (received, title) = cx.update(|cx| {
+    let (received, name) = cx.update(|cx| {
         let receiver = receiver.read(cx);
-        (receiver.received, receiver.title.clone())
+        (receiver.received, receiver.name.clone())
     });
     assert_eq!(received, 1, "the request is delivered once");
-    assert_eq!(title.as_deref(), Some("記録 #7"), "the title goes with it");
+    assert_eq!(name.as_deref(), Some("付けた名前"), "the name goes with it");
     let front = cx.update(|cx| opened.shell.read(cx).front());
     assert_eq!(
         front,
@@ -743,7 +875,7 @@ fn a_refused_request_keeps_the_previous_screen_and_shows_a_notice(cx: &mut TestA
     opened.render(cx);
     assert!(!opened.exists(cx, ids::SHELL_NOTICE));
 
-    put_request(cx, &opened, "記録 #7");
+    put_request(cx, &opened, "付けた名前");
     opened.render(cx);
     let front = cx.update(|cx| opened.shell.read(cx).front());
     assert_eq!(

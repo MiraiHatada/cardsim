@@ -35,6 +35,14 @@ const WIDE_WINDOW: (f32, f32, f32, f32) = (
     222. / SOURCE_H,
 );
 
+/// 行の帯の領域。x68〜465、y205〜284。
+const BAND_WINDOW: (f32, f32, f32, f32) = (
+    68. / SOURCE_W,
+    205. / SOURCE_H,
+    397. / SOURCE_W,
+    79. / SOURCE_H,
+);
+
 /// カード画像の段。読み込みのときに切り抜いて縮小する大きさが違う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArtSize {
@@ -42,6 +50,8 @@ pub enum ArtSize {
     Card,
     /// 超進化の場のカード。横長の領域を切り抜いて344×192（表示172×96の2倍）にする。
     Wide,
+    /// カードの行に敷く細い帯。300×60（表示150×30の2倍）にし、左右の端を透かす。
+    Band,
     /// カード情報の欄。切り抜かず、幅520（表示260の2倍）にする。
     Detail,
 }
@@ -52,6 +62,7 @@ impl ArtSize {
         match self {
             ArtSize::Card => (216, 192),
             ArtSize::Wide => (344, 192),
+            ArtSize::Band => (300, 60),
             ArtSize::Detail => {
                 let height = (520. * source.1 as f32 / source.0.max(1) as f32)
                     .round()
@@ -66,6 +77,7 @@ impl ArtSize {
         let (x, y, width, height) = match self {
             ArtSize::Card => CARD_WINDOW,
             ArtSize::Wide => WIDE_WINDOW,
+            ArtSize::Band => BAND_WINDOW,
             ArtSize::Detail => return None,
         };
         let (source_w, source_h) = (source.0 as f32, source.1 as f32);
@@ -82,8 +94,18 @@ impl ArtSize {
             ArtSize::Card => 0,
             ArtSize::Wide => 1,
             ArtSize::Detail => 2,
+            ArtSize::Band => 3,
         }
     }
+}
+
+/// 帯の不透明度。`x` は左端を0、右端を1とする横位置。
+/// 左端は名前の下、右端は枚数の手前で地に溶け込む。
+fn band_opacity(x: f32) -> f32 {
+    const FULL: f32 = 0.8;
+    const IN: f32 = 0.6;
+    const OUT: f32 = 0.88;
+    FULL * (x / IN).min((1. - x) / (1. - OUT)).clamp(0., 1.)
 }
 
 /// 場のカードの絵の段。超進化だけ横長の領域を使う。
@@ -101,17 +123,17 @@ pub enum ArtState {
     Loading,
     /// 読めた。
     Ready(Arc<RenderImage>),
-    /// 読めなかった。名前の代用を出し、読み直さない。
+    /// 読み込みに失敗した。再試行しない。
     Failed,
 }
 
-/// 描くもの。`widgets::art` はこの3つだけを見て要素を作る。
+/// 画像を使う部品に渡す描画状態。
 #[derive(Clone, Debug)]
 pub enum Drawn {
     /// 絵。
     Picture(Arc<RenderImage>),
-    /// 名前の代用。絵を使わないか、読めなかった。
-    Name,
+    /// 画像を使わないか読み込めなかった。札はクラス色と種類の記号を表示する。
+    Emblem,
     /// 色だけ。読み込み前か読み込み中。
     Blank,
 }
@@ -121,7 +143,7 @@ pub struct ArtStore {
     /// カード画像のディレクトリ。`None` なら絵を使わない。
     images_dir: Option<PathBuf>,
     /// キーと段（[`ArtSize`]）ごとの状態。キーは `image_key` だけ。
-    states: HashMap<String, [Option<ArtState>; 3]>,
+    states: HashMap<String, [Option<ArtState>; 4]>,
 }
 
 impl ArtStore {
@@ -183,16 +205,16 @@ impl ArtStore {
         self.states.get(key)?[size.index()].as_ref()
     }
 
-    /// 描くもの。絵を使わないか読めなかったときは名前の代用にし、読み込み中は色だけにする。
+    /// 描画状態を返す。画像を使わないか読み込めなければ `Emblem`、読み込み前と読み込み中は `Blank`。
     pub fn drawn(&self, key: Option<&str>, size: ArtSize) -> Drawn {
         let Some(key) = key.filter(|_| self.has_images()) else {
-            return Drawn::Name;
+            return Drawn::Emblem;
         };
         if let Some(ArtState::Ready(image)) = self.state(key, size) {
             return Drawn::Picture(image.clone());
         }
         match self.state(key, size) {
-            Some(ArtState::Failed) => Drawn::Name,
+            Some(ArtState::Failed) => Drawn::Emblem,
             _ => Drawn::Blank,
         }
     }
@@ -224,6 +246,13 @@ pub fn read(path: &Path, size: ArtSize) -> Option<Arc<RenderImage>> {
     for pixel in buffer.pixels_mut() {
         pixel.0.swap(0, 2);
     }
+    // 選択やホバーで地の色が変わるので、帯に地の色を焼き込まず透過させる。
+    if size == ArtSize::Band {
+        for (x, _, pixel) in buffer.enumerate_pixels_mut() {
+            let opacity = band_opacity(x as f32 / (width - 1) as f32);
+            pixel.0[3] = (f32::from(pixel.0[3]) * opacity).round() as u8;
+        }
+    }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
@@ -237,6 +266,7 @@ mod tests {
         let official = (530, 687);
         assert_eq!(ArtSize::Card.window(official), Some((68, 145, 397, 353)));
         assert_eq!(ArtSize::Wide.window(official), Some((68, 145, 397, 222)));
+        assert_eq!(ArtSize::Band.window(official), Some((68, 205, 397, 79)));
         assert_eq!(ArtSize::Detail.window(official), None);
     }
 

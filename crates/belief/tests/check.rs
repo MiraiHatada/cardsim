@@ -214,7 +214,7 @@ fn a_filtered_draw_that_does_not_match_the_filter_fails() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(1))
+        .find(|h| h.card() == CardId::new(1))
         .expect("the follower was drawn")
         .id;
     let (knowledge, truth) = setup(&game);
@@ -313,7 +313,7 @@ fn a_hypothesis_that_skips_a_hand_choice_with_candidates_fails_the_check() {
         .player(Seat::Second)
         .hand
         .iter()
-        .position(|c| c.card == CardId::new(PICK_SPELL))
+        .position(|c| c.card() == CardId::new(PICK_SPELL))
         .expect("the spell");
     game.step(&db, cardsim_core::Action::Play { hand })
         .expect("play");

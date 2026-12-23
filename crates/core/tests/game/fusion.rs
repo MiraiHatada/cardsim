@@ -93,7 +93,7 @@ mod fusion_cards {
             .player(Seat::First)
             .hand
             .iter()
-            .position(|h| h.card == CardId::new(GARDEN))
+            .position(|h| h.card() == CardId::new(GARDEN))
             .unwrap();
         g.step(&db, Action::Play { hand: at }).unwrap();
         assert_eq!(

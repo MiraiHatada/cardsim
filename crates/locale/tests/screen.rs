@@ -57,6 +57,10 @@ fn every_word_has_its_text() {
     assert_eq!(Locale::Ja.keyword(KeywordName::BanishOnLeave), None);
     assert_eq!(Locale::Ja.keyword(KeywordName::DamageCap3), None);
     assert_eq!(Locale::Ja.keyword(KeywordName::ChoiceLock), None);
+    assert_eq!(
+        Locale::Ja.keyword(KeywordName::CannotAttackWithoutOverflow),
+        Some("覚醒でなければ攻撃不可")
+    );
 
     assert_eq!(Locale::Ja.stat(StatRow::Pp), "PP");
     assert_eq!(Locale::Ja.stat(StatRow::Ep), "EP");
@@ -396,25 +400,19 @@ fn the_menu_status_and_panel_texts_read_as_written() {
             "相手の\n墓場"
         ]
     );
-    assert_eq!(Locale::Ja.menu_new_game(), "新しい対局(N)");
-    assert_eq!(Locale::Ja.menu_save_record(), "記録を保存(S)");
-    assert_eq!(Locale::Ja.menu_quit(), "終了(X)");
-    assert_eq!(Locale::Ja.menu_end_turn(), "ターン終了(E)");
-    assert_eq!(Locale::Ja.menu_cancel_selection(), "選択を解除(C)");
+    assert_eq!(Locale::Ja.menu_quit(), "終了");
+    assert_eq!(Locale::Ja.menu_cancel_selection(), "選択を解除");
     assert_eq!(Locale::Ja.menu_resume_from_here(), "この盤面から続ける");
-    assert_eq!(Locale::Ja.menu_show_hidden(), "非公開情報を表示(H)");
     assert_eq!(Locale::Ja.menu_rename(), "名前を変更");
-    assert_eq!(Locale::Ja.menu_about(), "バージョン情報(A)");
-    assert_eq!(Locale::Ja.theme_light(), "明");
-    assert_eq!(Locale::Ja.theme_dark(), "暗");
+    assert_eq!(Locale::Ja.menu_about(), "バージョン情報");
     assert_eq!(Locale::Ja.about("1.2"), "cardsim 1.2");
     assert_eq!(Locale::Ja.play_title(), "cardsim 対戦");
 
     assert_eq!(Locale::Ja.new_game(), "新しい対局");
     assert_eq!(Locale::Ja.tab_close(), "タブを閉じる");
-    assert_eq!(Locale::Ja.menu_close_tab(), "タブを閉じる(W)");
     assert_eq!(Locale::Ja.new_game_tab_name(1), "新しい対局 (1)");
     assert_eq!(Locale::Ja.new_game_tab_name(12), "新しい対局 (12)");
+    assert_eq!(Locale::Ja.untitled(), "無題");
     assert_eq!(Locale::Ja.save_record(), "記録を保存");
     assert_eq!(Locale::Ja.end_turn(), "ターン終了");
     assert_eq!(Locale::Ja.show_hidden(), "非公開情報を表示");

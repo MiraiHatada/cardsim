@@ -29,8 +29,8 @@ impl PlayView {
         });
         ScreenMenus {
             file: vec![
-                MenuItem::action(labels.menu_new_game(), NewGame),
-                MenuItem::action(labels.menu_save_record(), SaveRecord),
+                MenuItem::action(labels.new_game(), NewGame),
+                MenuItem::action(labels.save_record(), SaveRecord),
             ],
             own: Some((
                 MenuName::Game,
@@ -41,13 +41,13 @@ impl PlayView {
                         ResumeFromHere,
                     ),
                     MenuItem::Separator,
-                    MenuItem::action(labels.menu_end_turn(), EndTurn),
+                    MenuItem::action(labels.end_turn(), EndTurn),
                     MenuItem::action(labels.menu_cancel_selection(), CancelSelection),
                 ],
             )),
             view: vec![MenuItem::check(
                 self.show_hidden,
-                labels.menu_show_hidden(),
+                labels.show_hidden(),
                 ToggleHidden,
             )],
             ..ScreenMenus::default()

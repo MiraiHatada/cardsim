@@ -296,7 +296,7 @@ fn opponent_hand_works_after_all_own_stages_of_a_super_evolve() {
     );
     assert!(
         g.player(Seat::Second).hand[0]
-            .state
+            .state()
             .keywords
             .contains(Keywords::STORM),
         "the enemy hand card gained storm"
@@ -330,7 +330,7 @@ fn lholesforce_super_evolve_discounts_the_six_copies() {
 
     let me = game.player(Seat::First);
     assert_eq!(me.hand.len(), 6, "six copies replace the discarded hand");
-    let mut copied: Vec<u32> = me.hand.iter().map(|h| h.card.raw()).collect();
+    let mut copied: Vec<u32> = me.hand.iter().map(|h| h.card().raw()).collect();
     copied.sort_unstable();
     let mut dealt = vec![
         GENTLE_TRENT,
@@ -343,7 +343,7 @@ fn lholesforce_super_evolve_discounts_the_six_copies() {
     dealt.sort_unstable();
     assert_eq!(copied, dealt, "the copies come from the enemy deck");
     for h in &me.hand {
-        let def = db.get(h.card);
+        let def = db.get(h.card());
         assert_eq!(
             h.cost(def),
             def.cost - 1,

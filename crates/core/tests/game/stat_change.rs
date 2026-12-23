@@ -371,3 +371,49 @@ mod this_stats {
         assert_eq!((u.life, u.max_life), (3, 3));
     }
 }
+
+/// 回復と強化が互いを誘発しても、回復がターンごとに1回なら止まる。
+mod heal_and_raise_loop {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{Ability, Effect, Seat, Watch};
+
+    const GROWER: u32 = 590;
+    const HEALER: u32 = 591;
+    const HEAL: u32 = 592;
+
+    #[test]
+    fn the_loop_stops_after_the_limited_ability_works_once() {
+        let db = db_with([
+            follower(
+                GROWER,
+                1,
+                1,
+                vec![Ability::new(
+                    Watch::on(Event::LeaderHealed),
+                    Effect::Buff(Target::AllyFollowers, 1, 1),
+                )],
+            ),
+            follower(
+                HEALER,
+                1,
+                1,
+                vec![Ability::new(
+                    Watch::on(Event::StatRaised),
+                    Effect::OncePerTurn(Box::new(Effect::Heal(Target::OwnLeader, 1.into()))),
+                )],
+            ),
+            spell(HEAL, Effect::Heal(Target::OwnLeader, 1.into())),
+        ]);
+        let mut g = setup(&db, &[HEAL]);
+        let me = player_mut(&mut g, Seat::First);
+        me.life = 10;
+        me.board = vec![unit(600, GROWER, 1, 1), unit(601, HEALER, 1, 1)];
+        play(&mut g, &db, 0);
+        let me = g.player(Seat::First);
+        // スペルで1回復、強化に反応する能力でさらに1回復。どちらの回復でも+1/+1する。
+        assert_eq!(me.life, 12, "the limited heal worked once");
+        assert_eq!(me.board[0].atk, 3, "the raising ability worked twice");
+        assert_eq!(me.board[1].atk, 3);
+    }
+}

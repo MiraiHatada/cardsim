@@ -46,7 +46,7 @@ fn play_a_follower(session: &mut Session, cards: &Cards) {
             Action::Play { hand } => {
                 cards
                     .db()
-                    .get(session.game().player(seat).hand[*hand].card)
+                    .get(session.game().player(seat).hand[*hand].card())
                     .kind
                     == CardKind::Follower
             }
@@ -180,8 +180,6 @@ fn english_falls_back_to_the_japanese_labels() {
         ja.status(true, false, false, false)
     );
     assert_eq!(en.humans([true, false]), ja.humans([true, false]));
-    assert_eq!(en.theme_light(), ja.theme_light());
-    assert_eq!(en.theme_dark(), ja.theme_dark());
     assert_eq!(
         en.tribes(&["妖精".to_string()]),
         ja.tribes(&["妖精".to_string()])
@@ -322,9 +320,9 @@ fn sigil_amulet(name: &str, sigil_kind: Option<SigilKind>) -> BoardCardView {
         id: CardId::new(1),
         name: name.to_string(),
         image_key: None,
+        class: None,
         evolution: Evolution::None,
         keywords: Keywords::NONE,
-        dimmed: false,
         is_follower: false,
         kind: CardKind::Amulet,
         stats: BoardStats {

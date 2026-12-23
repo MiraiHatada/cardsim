@@ -133,7 +133,7 @@ fn thief_returns_to_hand_without_its_last_word() {
     .unwrap();
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 1);
-    assert_eq!(hand[0].card, CardId::new(THIEF));
+    assert_eq!(hand[0].card(), CardId::new(THIEF));
     assert!(hand[0].lost_last_words());
 
     // もう一度プレイしても【ラストワード】は無いまま。

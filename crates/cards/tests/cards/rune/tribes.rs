@@ -22,18 +22,18 @@ fn tico_evolve_cheapens_manaria_spells() {
     let missiles: Vec<u8> = me
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(MANARIA_MISSILE))
-        .map(|h| h.cost(db.get(h.card)))
+        .filter(|h| h.card() == CardId::new(MANARIA_MISSILE))
+        .map(|h| h.cost(db.get(h.card())))
         .collect();
     assert_eq!(missiles.len(), 2);
     assert!(missiles.iter().all(|&c| c == 0), "1 cost -1");
     let wisdom = me
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(WISDOM))
+        .find(|h| h.card() == CardId::new(WISDOM))
         .expect("wisdom is in the hand");
     assert_eq!(
-        wisdom.cost(db.get(wisdom.card)),
+        wisdom.cost(db.get(wisdom.card())),
         1,
         "a non-Manaria spell is unchanged"
     );

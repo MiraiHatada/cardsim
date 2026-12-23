@@ -96,7 +96,7 @@ fn wisdom_draws_a_card() {
     step(&mut g, &db, Action::Play { hand: 0 });
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(QUICKBLADER));
+    assert_eq!(me.hand[0].card(), CardId::new(QUICKBLADER));
 }
 
 // (card:10431110)：ファンファーレでデッキからスペルを1枚引く。
@@ -108,7 +108,7 @@ fn philosopher_draws_a_spell() {
     step(&mut g, &db, Action::Play { hand: 0 });
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(WISDOM));
+    assert_eq!(me.hand[0].card(), CardId::new(WISDOM));
 }
 
 // (card:10531310)：手札1枚を捨ててデッキから2枚引く。
@@ -123,8 +123,8 @@ fn flow_shift_discards_a_card_and_draws_two() {
 
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 2);
-    assert_eq!(me.hand[0].card, CardId::new(WISDOM));
-    assert_eq!(me.hand[1].card, CardId::new(WISDOM));
+    assert_eq!(me.hand[0].card(), CardId::new(WISDOM));
+    assert_eq!(me.hand[1].card(), CardId::new(WISDOM));
 }
 
 // (card:10831120)：ファンファーレで(card:90031310) を手札に加える。
@@ -136,7 +136,7 @@ fn poppy_adds_a_manaria_missile() {
 
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(MANARIA_MISSILE));
+    assert_eq!(me.hand[0].card(), CardId::new(MANARIA_MISSILE));
 }
 
 // (card:10931310)：(card:10031320) 3枚を手札に加える。
@@ -149,7 +149,7 @@ fn overreaction_adds_three_summon_truths() {
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 3);
     for h in &me.hand {
-        assert_eq!(h.card, CardId::new(SUMMON_TRUTH));
+        assert_eq!(h.card(), CardId::new(SUMMON_TRUTH));
     }
 }
 

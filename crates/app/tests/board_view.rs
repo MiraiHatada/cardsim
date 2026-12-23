@@ -52,7 +52,7 @@ fn hidden_cards(game: &Game) -> Vec<CardId> {
     for seat in [Seat::First, Seat::Second] {
         let player = game.player(seat);
         for hand_card in player.hand.iter().chain(&player.deck) {
-            ids.push(hand_card.card);
+            ids.push(hand_card.card());
         }
     }
     ids
@@ -100,7 +100,7 @@ fn a_card_missing_from_the_catalog_keeps_its_table_info() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|card| card.card == id)
+        .position(|card| card.card() == id)
         .expect("the card is in the opening hand");
     assert!(session.apply(&cards, Action::Play { hand }));
 
@@ -228,16 +228,17 @@ fn a_face_up_hand_and_the_field_carry_what_the_viewer_draws() {
         for (slot, hand_card) in player.hand.iter().enumerate() {
             let card = view.hand_card(slot).expect("the hand is face up");
             let meta = catalog
-                .get(hand_card.card)
+                .get(hand_card.card())
                 .expect("the card is in the data");
-            assert_eq!(card.id, hand_card.card);
+            assert_eq!(card.id, hand_card.card());
             assert_eq!(card.name, meta.def.name);
             assert_eq!(card.image_key.as_deref(), Some(meta.image_hash.as_str()));
+            assert_eq!(card.class, Some(meta.def.class));
             let stats = card.stats.expect("the card is in the data");
             assert_eq!(stats.cost, i32::from(hand_card.cost(&meta.def)));
             assert_eq!(stats.printed_cost, i32::from(meta.def.cost));
-            assert_eq!(stats.atk, meta.def.atk + hand_card.state.atk_mod);
-            assert_eq!(stats.life, meta.def.life + hand_card.state.life_mod);
+            assert_eq!(stats.atk, meta.def.atk + hand_card.state().atk_mod);
+            assert_eq!(stats.life, meta.def.life + hand_card.state().life_mod);
             assert_eq!(stats.printed_atk, meta.def.atk);
             assert_eq!(stats.printed_life, meta.def.life);
             assert_eq!(stats.is_follower, meta.def.kind == CardKind::Follower);
@@ -259,7 +260,7 @@ fn a_face_up_hand_and_the_field_carry_what_the_viewer_draws() {
             assert_eq!(card.name, meta.def.name);
             assert_eq!(card.evolution, unit.evolution);
             assert_eq!(card.keywords, unit.keywords);
-            assert_eq!(card.dimmed, unit.out_of_attacks());
+            assert_eq!(card.class, Some(meta.def.class));
             assert_eq!(card.is_follower, unit.is_follower());
             assert_eq!(card.stats.atk, unit.atk);
             assert_eq!(card.stats.life, unit.life);

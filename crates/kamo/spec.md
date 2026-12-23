@@ -386,7 +386,7 @@
 - 並びの区切りは `/` です（欄の区切りが `,` なので）。
 - 空の並びは書きません。
 - `fused` は融合した順、`granted` は与えた順で、並べ替えません。
-- キーワードの語と、並べる順は次のとおりです：`ward`・`storm`・`rush`・`bane`・`drain`・`ambush`・`intimidate`・`aura`・`barrier`・`double-attack`・`cannot-attack`・`indestructible`・`triple-attack`・`ignore-ward`・`banish-on-leave`・`damage-cap-3`・`choice-lock`。
+- キーワードは次の順で並べます。`ward`・`storm`・`rush`・`bane`・`drain`・`ambush`・`intimidate`・`aura`・`barrier`・`double-attack`・`cannot-attack`・`indestructible`・`triple-attack`・`ignore-ward`・`banish-on-leave`・`damage-cap-3`・`choice-lock`・`cannot-attack-without-overflow`。
 - `lost` は、失った印刷された能力の番号（カードの定義の能力の並びの番号に1を足したもの）を昇順に書きます。
 
 `fused` がある場合は、最後に融合したターンを `fused-turn` に書きます。`fused-turn` だけの記録は読めますが、`fused` だけの記録は正規形ではありません。
@@ -553,7 +553,7 @@ board-text
 turn:3 phase:main first
 player first
 life:17 max-life:20 max-pp:5 pp:3 ep:1 sep:2 deck-cost-halvings:0 cemetery:2 cards-sent-to-cemetery:3 turns-taken:4 leader-marks:barrier leader-marks-until-first:- leader-marks-until-second:damage-cap-0 leader-damage-taken-bonus:1 followers-entered:5 battle-evolves:2 played-original-costs:1/4 combo:3 cards-created:4
-extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true
+extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true leader-damaged-this-turn:true
 hand first
 hand:1 card:11111110
 hand:2 card:11111120 state:{atk:+1}
@@ -574,7 +574,7 @@ destroyed-amulets:11111130
 engaged-amulets-this-turn:8
 player second
 life:20 max-life:20 max-pp:0 pp:0 ep:2 sep:2 deck-cost-halvings:0 cemetery:0 cards-sent-to-cemetery:0 turns-taken:0 leader-marks:- leader-marks-until-first:- leader-marks-until-second:- leader-damage-taken-bonus:0 followers-entered:0 battle-evolves:0 played-original-costs:- combo:0 cards-created:0
-extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false deck-bottom:reaper follower-attacked-this-turn:false
+extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false deck-bottom:reaper follower-attacked-this-turn:false leader-damaged-this-turn:false
 hand second
 board second
 deck second

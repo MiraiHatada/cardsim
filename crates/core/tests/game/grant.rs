@@ -677,7 +677,7 @@ mod splits_and_transforms {
         g.step(&db, Action::Choose(Pick::Hand(0)))
             .expect("choose the artifact");
         let me = g.player(Seat::First);
-        assert!(me.hand[0].state.keywords.contains(Keywords::RUSH), "rush");
+        assert!(me.hand[0].state().keywords.contains(Keywords::RUSH), "rush");
         assert_eq!(me.hand[0].granted().len(), 1, "the granted last words");
         // 場に出して破壊すると、付与された【ラストワード】でデッキから1枚引く。
         g.step(&db, Action::Play { hand: 0 })
@@ -1122,7 +1122,7 @@ mod granted_text {
             g.player(Seat::First)
                 .hand
                 .iter()
-                .position(|h| h.card == CardId::new(card))
+                .position(|h| h.card() == CardId::new(card))
                 .expect("the card in hand")
         };
         g.step(&db, Action::Play { hand: 0 }).expect("grant both");
@@ -1288,5 +1288,90 @@ mod entry {
                 until: Until::Permanent,
             }
         );
+    }
+}
+
+/// 場に出た後に持たせるタイプ [rule:grant.tribe]。
+mod granted_tribes {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::{Actor, Event, Target};
+    use cardsim_core::{Ability, CardDb, CardDef, CardId, Effect, Seat, Tribes, Watch};
+
+    const PLAIN: u32 = 510;
+    const BORN_SNOWMAN: u32 = 511;
+    const ENTRY_WATCHER: u32 = 512;
+    const SUMMON_THEN_GRANT: u32 = 513;
+    const SUMMON_BORN: u32 = 514;
+    const BUFF_SNOWMEN: u32 = 515;
+    const COPY_SNOWMEN: u32 = 516;
+
+    fn test_db() -> CardDb {
+        db_with([
+            follower(PLAIN, 1, 1, Vec::new()),
+            CardDef {
+                tribes: Tribes::SNOWMAN,
+                ..follower(BORN_SNOWMAN, 1, 1, Vec::new())
+            },
+            follower(
+                ENTRY_WATCHER,
+                1,
+                1,
+                vec![Ability::new(
+                    Watch::on(Event::Entered)
+                        .by(Actor::OtherAlly)
+                        .tribe(Tribes::SNOWMAN),
+                    Effect::Damage(Target::EnemyLeader, 1.into()),
+                )],
+            ),
+            spell(
+                SUMMON_THEN_GRANT,
+                Effect::Seq(vec![
+                    Effect::Summon(CardId::new(PLAIN), 1.into()),
+                    Effect::GrantTribes(Target::Summoned, Tribes::SNOWMAN),
+                ]),
+            ),
+            spell(
+                SUMMON_BORN,
+                Effect::Summon(CardId::new(BORN_SNOWMAN), 1.into()),
+            ),
+            spell(
+                BUFF_SNOWMEN,
+                Effect::Buff(Target::AllyFollowersOfTribe(Tribes::SNOWMAN), 2, 0),
+            ),
+            spell(
+                COPY_SNOWMEN,
+                Effect::CopyToBoard(Target::AllyFollowersOfTribe(Tribes::SNOWMAN), 1.into()),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_tribe_granted_after_entry_is_not_seen_by_the_entry_ability() {
+        let db = test_db();
+        for (card, damage) in [(SUMMON_THEN_GRANT, 0), (SUMMON_BORN, 1)] {
+            let mut g = setup(&db, &[card]);
+            player_mut(&mut g, Seat::First).board = vec![unit(600, ENTRY_WATCHER, 1, 1)];
+            play(&mut g, &db, 0);
+            assert_eq!(20 - g.player(Seat::Second).life, damage, "card {card}");
+        }
+    }
+
+    #[test]
+    fn a_later_effect_on_the_tribe_and_a_copy_see_the_granted_tribe() {
+        let db = test_db();
+        let mut g = setup(&db, &[SUMMON_THEN_GRANT, BUFF_SNOWMEN, COPY_SNOWMEN]);
+        player_mut(&mut g, Seat::First).board = vec![unit(600, PLAIN, 1, 1)];
+        play(&mut g, &db, 0);
+        play(&mut g, &db, 0);
+        let atks: Vec<i32> = g.player(Seat::First).board.iter().map(|u| u.atk).collect();
+        assert_eq!(atks, [1, 3], "only the granted one is a snowman");
+        play(&mut g, &db, 0);
+        let board = &g.player(Seat::First).board;
+        assert_eq!(board.len(), 3);
+        assert!(
+            board[2].tribes.matches(Tribes::SNOWMAN),
+            "the copy keeps it"
+        );
+        assert!(!board[0].tribes.matches(Tribes::SNOWMAN));
     }
 }

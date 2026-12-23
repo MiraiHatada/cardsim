@@ -25,7 +25,7 @@ fn isaac_last_words() {
     let p1 = game.player(Seat::First);
     assert_eq!(p1.board.len(), 0);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(ATTACK_ARTIFACT));
+    assert_eq!(p1.hand[0].card(), CardId::new(ATTACK_ARTIFACT));
 }
 
 // (card:10573110)。
@@ -119,7 +119,7 @@ fn leyla_last_words_adds_an_ancient_artifact() {
 
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(ANCIENT_ARTIFACT));
+    assert_eq!(p1.hand[0].card(), CardId::new(ANCIENT_ARTIFACT));
 }
 
 // (card:90074150)。

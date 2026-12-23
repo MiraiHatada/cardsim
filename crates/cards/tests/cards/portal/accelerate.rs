@@ -53,7 +53,9 @@ fn accelerate_plays_the_spell_only_when_pp_is_short_of_the_cost() {
 fn cost_two_clumsy_puppet_is_played_as_a_follower_not_accelerated() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::new(&[CLUMSY_PUPPET], 3));
-    common::player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(-3);
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(-3);
     let def = db.get(CardId::new(CLUMSY_PUPPET));
     assert_eq!(g.player(Seat::First).hand[0].raw_cost(def), 2);
 
@@ -79,7 +81,9 @@ fn accelerate_cost_ignores_hand_cost_changes_and_extra_pp_only_when_armed() {
 
     // 本体のコストを+1しても【アクセラレート】のコストは2のまま。
     let mut g = setup(&db, &Setup::new(&[INFERIOR_TOY], 2));
-    common::player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(1);
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(1);
     let def = db.get(CardId::new(INFERIOR_TOY));
     assert_eq!(g.player(Seat::First).hand[0].raw_cost(def), 7);
     g.step(&db, Action::Play { hand: 0 }).unwrap();

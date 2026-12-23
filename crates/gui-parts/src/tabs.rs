@@ -388,7 +388,6 @@ fn tab(
     } else {
         palette.muted
     })
-    .cursor_pointer()
     .when(item.selected, |tab| {
         tab.bg(palette.toolbar).child(
             div()
@@ -554,7 +553,6 @@ fn add_button(palette: &'static Palette, prefix: &str, input: &TabBarInput) -> A
     .items_center()
     .justify_center()
     .text_color(palette.tool_icon)
-    .cursor_pointer()
     .hover(|style| style.bg(palette.tab_hover))
     .on_click(move |_, window, cx| add(&(), window, cx))
     .child(

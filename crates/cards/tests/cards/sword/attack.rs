@@ -385,7 +385,7 @@ fn yurius_heals_and_locks_entering_followers_through_the_turn() {
         .player(Seat::Second)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(QUICKBLADER))
+        .position(|h| h.card() == CardId::new(QUICKBLADER))
         .unwrap();
     game.step(&db, Action::Play { hand: hand_idx }).unwrap();
     assert_eq!(game.player(Seat::First).life, 18);

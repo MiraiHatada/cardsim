@@ -6,11 +6,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
-use cardsim_gui_parts::art::ArtSize;
 use cardsim_gui_parts::widgets::{
-    ART_RADIUS, ArtBox, BORDER, CARD_RADIUS, HAND_ART_H, HAND_H, HAND_LIMIT, HAND_W, StatLayout,
-    StatValues, Ui, card_back, card_strip, cost_badge, hand_overlaps, hand_step, kind_row,
-    labelled, name_line, picture_area, stats_row,
+    CardFace, CardNumbers, CardSize, HAND_H, HAND_LIMIT, HAND_W, StatValues, Ui, card as card_part,
+    face_down_card, hand_overlaps, hand_step, labelled,
 };
 
 use super::super::screen::{Mark, PlayScreen};
@@ -85,17 +83,6 @@ fn hand_tile(
     let palette = ui.palette;
     let zone = Zone::hand(seat, slot);
     let lines = ui.labels.hand_card(card);
-    let border = if mark.selected {
-        palette.picked
-    } else if mark.swap {
-        palette.swap
-    } else if mark.hovered || mark.target {
-        palette.target
-    } else if mark.source {
-        palette.source
-    } else {
-        palette.border
-    };
     // 伏せた手札は名前を持たないので、右の欄に出さず前の詳細をそのまま残す。
     let info = match card {
         HandView::Hidden => None,
@@ -105,76 +92,50 @@ fn hand_tile(
         }),
     };
     let (inspect, press) = (input.inspect.clone(), input.press.clone());
-    let tile = labelled(ids::hand(seat, slot), Role::Image, lines.join(" "))
-        .aria_selected(mark.selected || mark.swap)
-        .w(px(HAND_W))
-        .h(px(HAND_H))
-        .rounded(px(CARD_RADIUS))
-        .border(px(BORDER))
-        .border_color(border)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
+    let on_click =
+        move |_: &gpui_kit::ClickEvent, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
             // マリガンでも手が確定する操作でも、クリックしたカードを右の欄に表示する。
             if let Some(card) = &info {
                 inspect(card, window, cx);
             }
             cx.stop_propagation();
             press(&zone, window, cx);
-        });
+        };
+    let (id, label) = (ids::hand(seat, slot), lines.join(" "));
+    let size = CardSize::hand(HAND_W, tight);
     match card {
-        HandView::Hidden => tile
-            .bg(palette.card_back_dark)
-            .child(card_back(palette))
+        HandView::Hidden => face_down_card(palette, id, label, size, mark.frame())
+            .on_click(on_click)
             .test_support()
             .into_any_element(),
         HandView::FaceUp(face) => {
             let stats = face.stats;
-            let cost = stats.map(|stats| (stats.cost, stats.printed_cost));
-            let hand_layout = StatLayout {
-                in_hand: true,
-                tight,
-            };
-            let mut tile = tile.bg(palette.panel2);
-            let mut picture = picture_area(
-                palette,
-                ui.art,
-                face.image_key.as_deref(),
-                ArtSize::Card,
-                &face.name,
-                ArtBox {
-                    width: HAND_W - BORDER * 2.,
-                    height: HAND_ART_H,
-                    radius: ART_RADIUS,
+            let numbers = match stats {
+                Some(stats) if stats.is_follower => CardNumbers::Stats(StatValues {
+                    atk: stats.atk,
+                    life: stats.life,
+                    printed_atk: stats.printed_atk,
+                    printed_life: stats.printed_life,
+                    max_life: None,
+                }),
+                Some(stats) => CardNumbers::Kind {
+                    label: ui.labels.card_kind(stats.kind),
+                    countdown: None,
                 },
-                false,
-            );
-            if let Some((cost, printed)) = cost {
-                picture = picture.child(cost_badge(palette, cost, printed));
-            }
-            tile = tile.child(picture).child(
-                card_strip(palette, Evolution::None)
-                    .child(name_line(&face.name, true))
-                    .child(match stats {
-                        Some(stats) if stats.is_follower => stats_row(
-                            palette,
-                            StatValues {
-                                atk: stats.atk,
-                                life: stats.life,
-                                printed_atk: stats.printed_atk,
-                                printed_life: stats.printed_life,
-                                max_life: None,
-                            },
-                            hand_layout,
-                        ),
-                        Some(stats) => {
-                            kind_row(palette, ui.labels.card_kind(stats.kind), None, hand_layout)
-                        }
-                        None => div().into_any_element(),
-                    }),
-            );
+                None => CardNumbers::Blank,
+            };
+            let part = CardFace {
+                name: &face.name,
+                class: face.class,
+                kind: stats.map(|stats| stats.kind),
+                image_key: face.image_key.as_deref(),
+                evolution: Evolution::None,
+                cost: stats.map(|stats| (stats.cost, stats.printed_cost)),
+                keywords: Vec::new(),
+                numbers,
+                unusable: false,
+            };
+            let mut tile = card_part(ui, id, label, size, &part, mark.frame()).on_click(on_click);
             if mark.swap {
                 tile = tile.child(
                     div()
@@ -184,8 +145,8 @@ fn hand_tile(
                         .w_full()
                         .flex()
                         .justify_center()
-                        .bg(palette.overlay)
-                        .text_color(palette.swap)
+                        .bg(palette.label_on_art)
+                        .text_color(palette.down_on_art)
                         .child(ui.labels.swap()),
                 );
             }
@@ -248,6 +209,7 @@ mod tests {
             id: CardId::new(1),
             name: name.to_string(),
             image_key: None,
+            class: None,
             stats: Some(HandStats {
                 cost: 2,
                 printed_cost: 2,

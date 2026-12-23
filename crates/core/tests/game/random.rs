@@ -331,7 +331,7 @@ mod values {
         // 同じカードIDで状態の違う2枚と、別のカード1枚を山札に置く。
         let plain = deck_card(&mut game, 1);
         let mut changed = deck_card(&mut game, 1);
-        changed.state.cost = cardsim_core::Timed::settled(3);
+        changed.state_mut().cost = cardsim_core::Timed::settled(3);
         let other = deck_card(&mut game, 2);
         let plain_id = plain.id;
         player_mut(&mut game, Seat::First).deck = vec![plain, changed, other].into();
@@ -363,11 +363,11 @@ mod values {
         let hand = &game.player(Seat::First).hand;
         assert!(
             hand.iter()
-                .any(|card| card.id == plain_id && card.state.cost.permanent() == 0),
+                .any(|card| card.id == plain_id && card.state().cost.permanent() == 0),
             "the value with no state draws the plain card"
         );
         assert!(
-            hand.iter().any(|card| card.card == CardId::new(2)),
+            hand.iter().any(|card| card.card() == CardId::new(2)),
             "the other card is drawn too"
         );
     }
@@ -443,7 +443,7 @@ mod values {
         let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 5);
         set_deck(&mut game, Seat::First, &[1]);
         let mut buffed = make_hand_card(902, 1);
-        buffed.state.cost = cardsim_core::Timed::settled(1);
+        buffed.state_mut().cost = cardsim_core::Timed::settled(1);
         let me = player_mut(&mut game, Seat::First);
         me.hand = vec![make_hand_card(900, 241), make_hand_card(901, SPELL), buffed];
         me.max_pp = 5;
@@ -479,9 +479,12 @@ mod values {
         );
         let hand = &game.player(Seat::First).hand;
         assert_eq!(hand.len(), 1);
-        assert_eq!(hand[0].card, CardId::new(1));
+        assert_eq!(hand[0].card(), CardId::new(1));
         assert_eq!(
-            (hand[0].state.cost.permanent(), hand[0].state.spellboosts),
+            (
+                hand[0].state().cost.permanent(),
+                hand[0].state().spellboosts
+            ),
             (1, 1),
             "the returned card keeps its state"
         );
@@ -493,7 +496,7 @@ mod values {
         let mut game = castable(&db, &[1, 1], 2);
         let plain = deck_card(&mut game, 1);
         let mut changed = deck_card(&mut game, 1);
-        changed.state.cost = cardsim_core::Timed::settled(3);
+        changed.state_mut().cost = cardsim_core::Timed::settled(3);
         let (plain_id, changed_id) = (plain.id, changed.id);
         player_mut(&mut game, Seat::First).deck = vec![plain, changed].into();
         let mut first = game.clone();
@@ -974,7 +977,7 @@ mod values {
             .player(Seat::First)
             .hand
             .iter()
-            .map(|card| card.card.raw())
+            .map(|card| card.card().raw())
             .collect();
         let kept: Vec<u32> = (0..hand.len())
             .filter(|at| !named.contains(at))
@@ -1102,7 +1105,7 @@ mod values {
             panic!("a card kind: {:?}", values[0]);
         };
         assert!(kind == CardId::new(1) || kind == CardId::new(2));
-        assert_eq!(game.player(Seat::First).hand[0].card, kind);
+        assert_eq!(game.player(Seat::First).hand[0].card(), kind);
     }
 
     #[test]
@@ -1591,7 +1594,7 @@ mod values {
                 .player(Seat::First)
                 .deck
                 .iter()
-                .map(|card| card.card.raw())
+                .map(|card| card.card().raw())
                 .collect();
             kept.sort_unstable();
             assert_eq!(kept, vec![230, 231], "both cards are kept");
@@ -1648,10 +1651,10 @@ mod values {
             for seed in 0..40 {
                 let mut game = game(seed);
                 set_deck(&mut game, Seat::First, &[230, 230]);
-                player_mut(&mut game, Seat::First).deck[1].state.cost =
+                player_mut(&mut game, Seat::First).deck[1].state_mut().cost =
                     cardsim_core::Timed::settled(2);
                 game.step(&db, Action::Play { hand: 0 }).unwrap();
-                match game.player(Seat::First).deck[0].state.cost.permanent() {
+                match game.player(Seat::First).deck[0].state().cost.permanent() {
                     0 => kept[0] = true,
                     2 => kept[1] = true,
                     other => panic!("unexpected cost change {other}"),
@@ -1667,7 +1670,8 @@ mod values {
             set_deck(&mut game, Seat::First, &[230, 230]);
             let plain_id = player_mut(&mut game, Seat::First).deck[0].id;
             let changed_id = player_mut(&mut game, Seat::First).deck[1].id;
-            player_mut(&mut game, Seat::First).deck[1].state.cost = cardsim_core::Timed::settled(2);
+            player_mut(&mut game, Seat::First).deck[1].state_mut().cost =
+                cardsim_core::Timed::settled(2);
             // 乱数で選んだ値を積む。
             let start = game.trace().unwrap().len();
             let mut actual = game.clone();
@@ -1719,7 +1723,7 @@ mod values {
             );
             assert_eq!(
                 keep_changed.player(Seat::First).deck[0]
-                    .state
+                    .state()
                     .cost
                     .permanent(),
                 2
@@ -1737,8 +1741,8 @@ mod values {
             let mut second = Timed::settled(0);
             second.grant(Seat::Second, -1, 0);
             let me = player_mut(&mut game, Seat::First);
-            me.deck[0].state.cost = first;
-            me.deck[1].state.cost = second;
+            me.deck[0].state_mut().cost = first;
+            me.deck[1].state_mut().cost = second;
             let start = game.trace().unwrap().len();
             game.step(&db, Action::Play { hand: 0 }).unwrap();
             assert_eq!(game.player(Seat::First).deck.len(), 1, "one per name");
@@ -1778,7 +1782,7 @@ mod values {
                     seat: Seat::First,
                 },
             );
-            assert_eq!(me.deck[0].state, me.deck[1].state);
+            assert_eq!(me.deck[0].state(), me.deck[1].state());
             let plain_id = me.deck[0].id.min(me.deck[1].id);
             let start = game.trace().unwrap().len();
             game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -1805,8 +1809,8 @@ mod values {
             first.grant(Seat::First, -1, 0);
             let mut second = Timed::settled(0);
             second.grant(Seat::Second, -1, 0);
-            me.deck[0].state.cost = first;
-            me.deck[1].state.cost = second;
+            me.deck[0].state_mut().cost = first;
+            me.deck[1].state_mut().cost = second;
             me.deck[0].apply_mutation(
                 &db,
                 ReserveZone::Deck,
@@ -1817,7 +1821,7 @@ mod values {
                 ReserveZone::Deck,
                 &ReserveMutation::Expire { seat: Seat::Second },
             );
-            assert_eq!(me.deck[0].state, me.deck[1].state);
+            assert_eq!(me.deck[0].state(), me.deck[1].state());
             let plain_id = me.deck[0].id.min(me.deck[1].id);
             let start = game.trace().unwrap().len();
             game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -1839,7 +1843,8 @@ mod values {
             let mut game = game(3);
             // 同じカードID・同じ状態の2枚と、状態の違う1枚。中身が同じ2枚は個体IDで決める。
             set_deck(&mut game, Seat::First, &[230, 230, 230]);
-            player_mut(&mut game, Seat::First).deck[2].state.cost = cardsim_core::Timed::settled(2);
+            player_mut(&mut game, Seat::First).deck[2].state_mut().cost =
+                cardsim_core::Timed::settled(2);
             let ids: Vec<_> = player_mut(&mut game, Seat::First)
                 .deck
                 .iter()
@@ -1881,5 +1886,52 @@ mod values {
             );
             assert_eq!(a.state_hash(), b.state_hash());
         }
+    }
+}
+
+/// 両方の場を合わせて攻撃力が最大のフォロワーから無作為に選ぶ [rule:random.highest-attack-both]。
+mod highest_attack_on_both_boards {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{Effect, Seat};
+
+    const BOLT: u32 = 550;
+
+    #[test]
+    fn only_the_strongest_of_both_boards_can_be_chosen() {
+        let db = db_with([spell(
+            BOLT,
+            Effect::Damage(Target::RandomMaxAtkFollowers(1), 9.into()),
+        )]);
+        let mut hit = std::collections::BTreeSet::new();
+        for seed in 0..60 {
+            let mut g = setup_seeded(&db, &[BOLT], seed);
+            player_mut(&mut g, Seat::First).board = vec![unit(600, 1, 3, 1), unit(601, 1, 5, 1)];
+            player_mut(&mut g, Seat::Second).board = vec![unit(602, 1, 5, 1), unit(603, 1, 5, 1)];
+            play(&mut g, &db, 0);
+            let left: Vec<u32> = [Seat::First, Seat::Second]
+                .iter()
+                .flat_map(|&s| g.player(s).board.iter().map(|u| u.id.0))
+                .collect();
+            assert_eq!(left.len(), 3, "one is destroyed");
+            let gone: Vec<u32> = [600, 601, 602, 603]
+                .into_iter()
+                .filter(|&n| !left.contains(&test_id(n).0))
+                .collect();
+            hit.insert(gone[0]);
+        }
+        assert_eq!(hit.into_iter().collect::<Vec<_>>(), [601, 602, 603]);
+    }
+
+    #[test]
+    fn nothing_happens_without_followers() {
+        let db = db_with([spell(
+            BOLT,
+            Effect::Damage(Target::RandomMaxAtkFollowers(1), 9.into()),
+        )]);
+        let mut g = setup(&db, &[BOLT]);
+        play(&mut g, &db, 0);
+        assert_eq!(g.player(Seat::First).life, 20);
+        assert_eq!(g.player(Seat::Second).life, 20);
     }
 }

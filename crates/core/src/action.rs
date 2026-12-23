@@ -159,4 +159,7 @@ pub enum ActionError {
     RandomValue,
     /// 与えた値の列が尽きた所で乱数が引かれようとした。中の [`RandomRequest`] は、その最初の引きと候補。
     NeedsValue(Box<RandomRequest>),
+    /// 中身の無い札を参照しようとして指し手が止まった。盤面は指し手の前のまま。
+    /// `turn` は停止時点の通しのターン番号。呼び出し側は相手のターンに移った後で止まったかを判別できる。
+    Unseen { turn: u32 },
 }

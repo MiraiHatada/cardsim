@@ -6,17 +6,23 @@ use crate::effect::{Gift, GrantReceiver, GrantShape, Until};
 use crate::occurrence::Occurrence;
 use crate::state::Gained;
 use crate::state::LeaderMarks;
+use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
-    pub(in crate::resolve) fn effect_stats(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) {
+    pub(in crate::resolve) fn effect_stats(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) -> Result<(), Unseen> {
         match effect {
             Effect::Buff(t, atk, life) => {
-                let ids = self.target_units(db, t, ctx);
+                let ids = self.target_units(db, t, ctx)?;
                 for &id in &ids {
                     self.buff(db, id, *atk, *life);
                 }
-                self.buff_reserve(db, ctx, &ids, *atk, *life);
+                self.buff_reserve(db, ctx, &ids, *atk, *life)?;
                 if *life < 0 {
                     // ダメージと同じく、-x/-yはすぐ殺す [rule:resolve.die-at-once-debuff]。
                     self.collect_deaths(db);
@@ -24,34 +30,46 @@ impl Game {
             }
             Effect::BuffX(t, atk, life) => {
                 let (atk, life) = (
-                    self.eval_value(db, atk, ctx),
-                    self.eval_value(db, life, ctx),
+                    self.eval_value(db, atk, ctx)?,
+                    self.eval_value(db, life, ctx)?,
                 );
-                let ids = self.target_units(db, t, ctx);
+                let ids = self.target_units(db, t, ctx)?;
                 for &id in &ids {
                     self.buff(db, id, atk, life);
                 }
-                self.buff_reserve(db, ctx, &ids, atk, life);
+                self.buff_reserve(db, ctx, &ids, atk, life)?;
                 if life < 0 {
                     self.collect_deaths(db);
                 }
             }
             Effect::SwapStats(t) => {
                 // `mutate_targets` で手札・デッキのカードの攻撃力と体力を入れ替える。場のユニットは対象外。
-                let ids = self.target_units(db, t, ctx);
-                self.mutate_targets(db, ctx, &ids, ReserveMutation::SwapStats);
+                let ids = self.target_units(db, t, ctx)?;
+                self.mutate_targets(db, ctx, &ids, ReserveMutation::SwapStats)?;
             }
             Effect::SetStats { target, atk, life } => {
                 let (atk, life) = (
-                    atk.as_ref().map(|v| self.eval_value(db, v, ctx)),
-                    life.as_ref().map(|v| self.eval_value(db, v, ctx)),
+                    atk.as_ref()
+                        .map(|v| self.eval_value(db, v, ctx))
+                        .transpose()?,
+                    life.as_ref()
+                        .map(|v| self.eval_value(db, v, ctx))
+                        .transpose()?,
                 );
-                for id in self.target_units(db, target, ctx) {
+                for id in self.target_units(db, target, ctx)? {
                     self.set_stats(db, id, atk, life);
                 }
                 // 体力を0以下にしたら、状態の変化としてその場で死亡させる（体力0の破壊と同じ段階） [rule:resolve.die-at-once]。
                 if life.is_some_and(|life| life <= 0) {
                     self.collect_deaths(db);
+                }
+            }
+            Effect::GrantTribes(to, tribes) => {
+                // タイプを与えるのは場に出た後なので、出たときの誘発条件には影響しない [rule:grant.tribe]。
+                for id in self.target_units(db, to, ctx)? {
+                    if let Some(u) = self.unit_mut(id) {
+                        u.tribes = u.tribes.union(*tribes);
+                    }
                 }
             }
             Effect::Grant(
@@ -64,7 +82,7 @@ impl Game {
                 let receiver = to.grant_receiver();
                 let shape = effect.grant_shape(receiver);
                 debug_assert!(shape.is_some(), "unsupported grant: {effect:?}");
-                let Some(shape) = shape else { return };
+                let Some(shape) = shape else { return Ok(()) };
                 match receiver {
                     GrantReceiver::Mixed => {
                         unreachable!("grant_shape(Mixed) is always None: {effect:?}")
@@ -74,7 +92,7 @@ impl Game {
                         // 元のカードに紐づく信仰だけに付与する [rule:faith.linked]。
                         // 今のカードは信仰値を払った後にだけここへ来るので、信仰は必ずある。無ければ別の信仰を使わない [rule:faith.linked-absent]。
                         let Some(i) = self.faith_of(db, ctx) else {
-                            return;
+                            return Ok(());
                         };
                         let faith = &mut self.player_mut(ctx.controller).leader_area.faiths[i];
                         for rewrite in rewrites {
@@ -121,7 +139,7 @@ impl Game {
                         }
                     }
                     GrantReceiver::Field | GrantReceiver::FieldAmulets | GrantReceiver::Reserve => {
-                        let ids = self.target_units(db, to, ctx);
+                        let ids = self.target_units(db, to, ctx)?;
                         let field_marks = match shape {
                             GrantShape::FieldKeywords(marks) => Some(marks),
                             GrantShape::ReserveKeywords(_) => None,
@@ -171,7 +189,7 @@ impl Game {
                                 ctx,
                                 &ids,
                                 ReserveMutation::GrantKeywords(marks),
-                            );
+                            )?;
                         }
                     }
                 }
@@ -200,8 +218,10 @@ impl Game {
                 });
             }
             Effect::GrantText(t, ability) => {
-                let Some(card) = ctx.source_card else { return };
-                let ids = self.target_units(db, t, ctx);
+                let Some(card) = ctx.source_card else {
+                    return Ok(());
+                };
+                let ids = self.target_units(db, t, ctx)?;
                 for &id in &ids {
                     if let Some(u) = self.unit_mut(id) {
                         // 与えた順に積み、この順に働く [rule:text.granted-after-printed]。
@@ -218,10 +238,10 @@ impl Game {
                         card,
                         ability: *ability,
                     },
-                );
+                )?;
             }
             Effect::LoseLastWords(t) => {
-                let ids = self.target_units(db, t, ctx);
+                let ids = self.target_units(db, t, ctx)?;
                 for &id in &ids {
                     if let Some(u) = self.unit_mut(id) {
                         u.lose_last_words(db);
@@ -229,10 +249,10 @@ impl Game {
                 }
                 // 「【ラストワード】を失う」は与えられたものも外す [rule:grant.lose-lastword]。
                 // 場に出たときにそのビットが0のまま出る。
-                self.mutate_targets(db, ctx, &ids, ReserveMutation::LoseLastWords);
+                self.mutate_targets(db, ctx, &ids, ReserveMutation::LoseLastWords)?;
             }
             Effect::LoseAbilities(t) => {
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     if let Some(u) = self.unit_mut(id) {
                         // ステータスの変化は残る [rule:silence.keeps-buffs]。
                         let held = u.keywords;
@@ -243,7 +263,7 @@ impl Game {
                 }
             }
             Effect::Lose(t, kw) => {
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     if let Some(u) = self.unit_mut(id) {
                         u.strip_keywords(*kw);
                         self.commit(Occurrence::KeywordsChanged { unit: id });
@@ -253,9 +273,9 @@ impl Game {
             Effect::BuffUntilEndOfTurn(t, atk) => {
                 let Some(seat) = Until::EndOfTurn.expiry_seat(self.active(), ctx.controller) else {
                     debug_assert!(false, "an until-turn-end buff has no expiry seat");
-                    return;
+                    return Ok(());
                 };
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     let on_board = if let Some(u) = self.unit_mut(id) {
                         u.grant_atk_until(seat, *atk);
                         true
@@ -276,8 +296,8 @@ impl Game {
                 }
             }
             Effect::EvolveTargets(t, kind) => {
-                for id in self.target_units(db, t, ctx) {
-                    self.evolve_by_effect(db, id, *kind);
+                for id in self.target_units(db, t, ctx)? {
+                    self.evolve_by_effect(db, id, *kind)?;
                 }
             }
             Effect::LowerEnemyLeaderMaxLife(n) => {
@@ -305,7 +325,7 @@ impl Game {
             }
             Effect::DoubleStats(t) => {
                 // その時点の攻撃力・体力と同じだけ+する（体力の分は最大値も上がる） [rule:stats.double]。
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     let Some((s, i)) = self.find_unit(id) else {
                         continue;
                     };
@@ -320,10 +340,11 @@ impl Game {
                 // デッキにある自分のフォロワー全体を+1/+1する（(card:10714112)）。
                 // デッキのカードは手札と同じく変更を持ち、引いたときに引き継ぐ [rule:deck.buff-followers]。
                 // デッキのカードは相手に見えないので、この変更はカードの種類を明かさない（`deck_atk_mod`）。
-                self.buff_deck_followers(db, ctx.controller, *atk, *life);
+                self.buff_deck_followers(db, ctx.controller, *atk, *life)?;
             }
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
         }
+        Ok(())
     }
 }

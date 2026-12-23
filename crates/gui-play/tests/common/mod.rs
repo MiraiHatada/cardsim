@@ -114,7 +114,7 @@ pub(crate) fn open_setup(
         config,
         initial_match: None,
         show_hidden: false,
-        record_title: None,
+        record_file_name: None,
         name: None,
     };
     open_play(cx, cards, options, None, user_db, None)
@@ -301,7 +301,7 @@ pub(crate) fn open_tabs(
         config,
         initial_match: Some(initial_match),
         show_hidden,
-        record_title: None,
+        record_file_name: None,
         name: None,
     };
     open_play(cx, cards, options, None, user_db, None)

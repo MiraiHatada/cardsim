@@ -357,7 +357,7 @@ fn flight_of_insect_flower_deals_damage_by_life() {
         // (card:90011110) 1枚が手札に加わる。
         let me = game.player(Seat::First);
         assert_eq!(me.hand.len(), 1);
-        assert_eq!(me.hand[0].card, CardId::new(FAIRY));
+        assert_eq!(me.hand[0].card(), CardId::new(FAIRY));
     }
 
     // 余りのダメージは最後のフォロワーに入り、リーダーには飛ばない。

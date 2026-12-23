@@ -5,17 +5,21 @@
 use std::rc::Rc;
 
 use cardsim_gui_parts::palette::Palette;
-use cardsim_gui_parts::widgets::{Handler, labelled};
+use cardsim_gui_parts::widgets::{Handler, labelled, named_menu_item};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _};
 
+use crate::ids;
+
 /// 選ぶ欄の選択肢。
 #[derive(Clone)]
 pub(super) struct SelectItem {
     pub label: String,
+    /// メニューの項目のIDに使う値の名前。名前がなければ部品の番号のIDだけが付く。
+    pub value: Option<String>,
     /// 今の値に印を付ける。
     pub checked: bool,
     /// 選べない選択肢か。
@@ -29,10 +33,16 @@ pub(super) struct SelectItem {
 }
 
 impl SelectItem {
-    /// 選べる選択肢。
-    pub(super) fn pick(label: impl Into<String>, checked: bool, action: Handler<()>) -> Self {
+    /// 選べる選択肢。`value` は値の名前。
+    pub(super) fn pick(
+        value: impl Into<Option<String>>,
+        label: impl Into<String>,
+        checked: bool,
+        action: Handler<()>,
+    ) -> Self {
         Self {
             label: label.into(),
+            value: value.into(),
             checked,
             disabled: false,
             separator: false,
@@ -45,6 +55,7 @@ impl SelectItem {
     pub(super) fn note(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            value: None,
             checked: false,
             disabled: true,
             separator: false,
@@ -90,6 +101,7 @@ pub(super) fn select(
         button = button.text_color(palette.muted);
     }
     let button = if enabled {
+        let field = id.to_string();
         button
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                 for item in &items {
@@ -99,11 +111,16 @@ pub(super) fn select(
                     menu = if item.label_only {
                         menu.item(PopupMenuItem::label(item.label.clone()))
                     } else {
-                        let mut entry =
-                            PopupMenuItem::new(item.label.clone()).checked(item.checked);
-                        if item.disabled {
-                            entry = entry.disabled(true);
-                        }
+                        let entry = match &item.value {
+                            Some(value) => named_menu_item(
+                                ids::select_item(&field, value),
+                                item.label.clone(),
+                                item.disabled,
+                                None,
+                            ),
+                            None => PopupMenuItem::new(item.label.clone()).disabled(item.disabled),
+                        };
+                        let mut entry = entry.checked(item.checked);
                         if let Some(action) = &item.action {
                             let action = action.clone();
                             entry = entry.on_click(move |_, window, cx| action(&(), window, cx));

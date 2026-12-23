@@ -189,6 +189,9 @@ fn a_saved_game_keeps_the_name_it_was_saved_with() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// 対戦日時に使う過去の時刻（2020年9月）。取り込んだ日時と重ならない。
+const PLAYED_AT: i64 = 1_600_000_000;
+
 /// 記録を開くと、そのときDBにある名前を返す。空の名前は `None`。
 #[test]
 fn an_opened_record_carries_the_name_the_store_has_now() {
@@ -205,12 +208,24 @@ fn an_opened_record_carries_the_name_the_store_has_now() {
         write
             .set_record_name(id, "直した名前")
             .expect("the name is rewritten");
+        write
+            .set_record_played_at(id, Some(PLAYED_AT))
+            .expect("the played time is rewritten");
         write.commit().expect("the write commits");
     }
     drop(store);
 
+    let expected_time = UserStore::open(&db)
+        .expect("the store opens")
+        .local_time(PLAYED_AT)
+        .expect("the time converts");
     let (opened, name) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
     assert_eq!(name.as_deref(), Some("直した名前"));
+    assert_eq!(
+        opened.record_time(),
+        Some(expected_time),
+        "the opened record carries the played time, not the added time"
+    );
     assert!(opened.session().is_read_only(), "the record is only shown");
 
     // 名前を消すと `None` になる。

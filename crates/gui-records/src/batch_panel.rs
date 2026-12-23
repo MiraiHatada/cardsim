@@ -5,7 +5,7 @@
 
 use cardsim_app::MatchKind;
 use cardsim_gui_parts::mark::close_mark;
-use cardsim_gui_parts::widgets::labelled;
+use cardsim_gui_parts::widgets::{ButtonRole, RoleButton, labelled};
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::v_flex;
@@ -48,6 +48,7 @@ pub(super) fn body(
         ]
         .map(|kind| {
             SelectItem::pick(
+                kind.word().to_string(),
                 labels.match_kind(kind),
                 bulk.kind == Some(kind),
                 on(&input.kind, kind),
@@ -63,6 +64,7 @@ pub(super) fn body(
             .iter()
             .map(|deck| {
                 SelectItem::pick(
+                    deck.id.raw().to_string(),
                     deck.name.clone(),
                     bulk.deck == Some(deck.id),
                     on(&input.deck, deck.id),
@@ -85,6 +87,7 @@ pub(super) fn body(
         .iter()
         .map(|version| {
             SelectItem::pick(
+                version.id.raw().to_string(),
                 labels.record_version_choice(version.number),
                 bulk.version == Some(version.id),
                 on(&input.version, version.id),
@@ -212,20 +215,8 @@ fn trash_button(ui: RecordsUi, bulk: &BulkPanel, input: &BulkInput) -> AnyElemen
     let palette = ui.palette;
     let label = ui.labels.trash_bulk(bulk.count);
     let trash = on(&input.trash, ());
-    labelled(ids::RECORDS_BULK_TRASH, Role::Button, label.clone())
-        .h(px(28.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(palette.border)
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .text_size(px(12.))
+    RoleButton::new(palette, ids::RECORDS_BULK_TRASH, ButtonRole::Normal, label)
         .on_click(move |_, window, cx| trash(&(), window, cx))
-        .child(label)
-        .test_support()
         .into_any_element()
 }
 
@@ -234,20 +225,8 @@ fn export_button(ui: RecordsUi, bulk: &BulkPanel, input: &BulkInput) -> AnyEleme
     let palette = ui.palette;
     let label = ui.labels.export_bulk(bulk.count);
     let export = on(&input.export, ());
-    labelled(ids::RECORDS_BULK_EXPORT, Role::Button, label.clone())
-        .h(px(28.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(palette.border)
-        .cursor_pointer()
-        .hover(|style| style.bg(palette.hover))
-        .text_size(px(12.))
+    RoleButton::new(palette, ids::RECORDS_BULK_EXPORT, ButtonRole::Normal, label)
         .on_click(move |_, window, cx| export(&(), window, cx))
-        .child(label)
-        .test_support()
         .into_any_element()
 }
 

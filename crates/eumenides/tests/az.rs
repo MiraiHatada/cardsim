@@ -255,10 +255,10 @@ fn test_az_agent_mulligan_lethal_and_determinism() {
 
     let mut game = Game::new(&db, [deck.clone(), deck.clone()], 5).unwrap();
     let p = &mut game.players[Seat::First.index()];
-    p.hand[0].card = CardId::new(10); // コスト1
-    p.hand[1].card = CardId::new(30); // コスト4なので入れ替える
-    p.hand[2].card = CardId::new(20); // コスト2
-    p.hand[3].card = CardId::new(30); // コスト4なので入れ替える
+    p.hand[0] = ReserveCard::new(p.hand[0].id, CardId::new(10)); // コスト1
+    p.hand[1] = ReserveCard::new(p.hand[1].id, CardId::new(30)); // コスト4なので入れ替える
+    p.hand[2] = ReserveCard::new(p.hand[2].id, CardId::new(20)); // コスト2
+    p.hand[3] = ReserveCard::new(p.hand[3].id, CardId::new(30)); // コスト4なので入れ替える
 
     let mut cfg = AzConfig::new(Arc::clone(&az_net));
     cfg.candidates = 2;
@@ -462,11 +462,11 @@ fn test_az_choice_does_not_depend_on_the_opponent_hidden_state() {
     let a = build();
     let mut b = build();
     let hand = &mut b.players[Seat::Second.index()].hand;
-    hand[0].state.spellboosts = 2;
-    hand[1].state.evolutions_seen = 3;
+    hand[0].state_mut().spellboosts = 2;
+    hand[1].state_mut().evolutions_seen = 3;
     assert_ne!(
-        a.player(Seat::Second).hand[0].state,
-        b.player(Seat::Second).hand[0].state,
+        a.player(Seat::Second).hand[0].state(),
+        b.player(Seat::Second).hand[0].state(),
         "the hidden state differs"
     );
 

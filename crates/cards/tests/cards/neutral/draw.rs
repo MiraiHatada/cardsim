@@ -68,7 +68,7 @@ fn lyria_draws_and_recovers_pp_with_enhance() {
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         let p1 = game.player(Seat::First);
         assert_eq!(p1.hand.len(), 1);
-        assert_eq!(p1.hand[0].card, CardId::new(10902110));
+        assert_eq!(p1.hand[0].card(), CardId::new(10902110));
         assert_eq!(p1.pp, 7); // 8使って7回復。
     }
 }
@@ -103,7 +103,7 @@ fn purely_kids_draws_a_neutral_card_on_evolve() {
     assert_eq!(p1.board[0].atk, 4);
     assert_eq!(p1.board[0].life, 4);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(10001110));
+    assert_eq!(p1.hand[0].card(), CardId::new(10001110));
 }
 
 /// 《文面:10102310》

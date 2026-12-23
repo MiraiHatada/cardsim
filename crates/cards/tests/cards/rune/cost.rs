@@ -14,7 +14,7 @@ fn kargadensra_cheapens_when_a_celestial_hand_enters() {
     step(&mut g, &db, Action::Play { hand: slot }); // (card:10631110) 2枚
 
     let k = hand_card(&g, KARGADENSRA);
-    assert_eq!(k.cost(db.get(k.card)), 8, "10 cost -2 for two hands");
+    assert_eq!(k.cost(db.get(k.card())), 8, "10 cost -2 for two hands");
 }
 
 /// 《文面:10332210》
@@ -31,13 +31,13 @@ fn truth_research_lab_engage_changes_the_cost_and_the_trigger_draws() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(QUON))
+        .find(|h| h.card() == CardId::new(QUON))
         .expect("quon stays in the hand");
     assert_eq!(
         (
-            quon.state.cost.permanent(),
-            quon.state.atk_mod,
-            quon.state.life_mod
+            quon.state().cost.permanent(),
+            quon.state().atk_mod,
+            quon.state().life_mod
         ),
         (1, 1, 1),
         "cost +1 and +1/+1"
@@ -195,7 +195,9 @@ fn truth_uniter_copies_depend_on_the_cost_and_carry_super_evolution() {
     assert_eq!(g.player(Seat::First).board.len(), 1, "cost 3, so no copies");
 
     let mut g = setup(&db, &Setup::evolve(vec![TRUTH_UNITER], 4, 10));
-    common::player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(1); // コスト4
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(1); // コスト4
     step(&mut g, &db, Action::Play { hand: 0 });
     assert_eq!(g.player(Seat::First).board.len(), 3, "two copies");
     step(&mut g, &db, Action::SuperEvolve { unit: 0 });
@@ -213,7 +215,9 @@ fn truth_uniter_copies_depend_on_the_cost_and_carry_super_evolution() {
 fn truth_uniter_super_evolve_copy_can_attack_after_the_original_attacked() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![TRUTH_UNITER], 4, 10));
-    common::player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(1);
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(1);
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit(700, common::QUICKBLADER, 0, 10, Keywords::NONE, 0)];
     step(&mut g, &db, Action::Play { hand: 0 });

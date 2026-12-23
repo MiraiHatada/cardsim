@@ -29,7 +29,7 @@ fn gunbai_compares_original_costs() {
         );
         // 現在のコストを下げても元のコストは変わらない。
         common::player_mut(&mut game, Seat::First).hand[0]
-            .state
+            .state_mut()
             .cost = cardsim_core::Timed::settled(-7);
         hand(&mut game, Seat::Second, 600, &opp);
         common::player_mut(&mut game, Seat::Second).board =

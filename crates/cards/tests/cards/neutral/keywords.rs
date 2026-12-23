@@ -41,7 +41,7 @@ fn grieving_stander_gains_bane_when_an_enemy_super_evolves() {
     g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     assert!(
         g.player(Seat::First).hand[0]
-            .state
+            .state()
             .keywords
             .contains(Keywords::BANE),
         "has bane in hand"
@@ -78,7 +78,7 @@ fn grieving_stander_gains_bane_when_an_enemy_super_evolves_by_effect() {
     );
     assert!(
         g.player(Seat::First).hand[0]
-            .state
+            .state()
             .keywords
             .contains(Keywords::BANE),
         "the hand card sees the enemy's effect super evolution"
@@ -97,7 +97,7 @@ fn courageous_fulfilled_gains_storm_when_an_enemy_super_evolves() {
     g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     assert!(
         g.player(Seat::First).hand[0]
-            .state
+            .state()
             .keywords
             .contains(Keywords::STORM),
         "has storm in hand"

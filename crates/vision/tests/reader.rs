@@ -40,7 +40,6 @@ fn a_missing_digit_sample_is_a_missing_artifact_not_an_error() {
     let built = ReaderConfig {
         no_hand: true,
         no_board: true,
-        no_ncc: true,
         ..ReaderConfig::default()
     }
     .build(&dirs, Box::new(std::io::sink()));
@@ -62,7 +61,6 @@ fn a_missing_mark_sample_is_a_missing_artifact_not_an_error() {
     let built = ReaderConfig {
         no_hand: true,
         no_board: true,
-        no_ncc: true,
         ..ReaderConfig::default()
     }
     .build(&dirs, Box::new(std::io::sink()));
@@ -81,7 +79,6 @@ fn broken_mark_samples_are_a_missing_artifact() {
         marks: Some(Cow::Borrowed(&b"not a marks file"[..])),
         no_hand: true,
         no_board: true,
-        no_ncc: true,
         ..ReaderConfig::default()
     }
     .build(&dirs, Box::new(std::io::sink()));
@@ -98,7 +95,6 @@ fn a_tiny_frame_reads_without_panicking() {
     let built = ReaderConfig {
         no_hand: true,
         no_board: true,
-        no_ncc: true,
         ..ReaderConfig::default()
     }
     .build(&dirs, Box::new(std::io::sink()));
@@ -125,7 +121,6 @@ fn broken_digit_samples_are_an_error_and_a_missing_artifact() {
         digits: Some(Cow::Borrowed(&b"not a digits file"[..])),
         no_hand: true,
         no_board: true,
-        no_ncc: true,
         ..ReaderConfig::default()
     }
     .build(&dirs, Box::new(std::io::sink()));

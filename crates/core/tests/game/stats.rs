@@ -20,13 +20,13 @@ mod deck_changes {
             .iter()
             .find(|h| h.id == target)
             .expect("the buffed card is in the deck");
-        assert_eq!(h.card, CardId::new(BIG7));
+        assert_eq!(h.card(), CardId::new(BIG7));
         assert_eq!(
-            (h.state.atk_mod, h.state.life_mod),
+            (h.state().atk_mod, h.state().life_mod),
             (0, 0),
             "not in the hand columns"
         );
-        assert_eq!((h.state.deck_atk_mod, h.state.deck_life_mod), (2, 2));
+        assert_eq!((h.state().deck_atk_mod, h.state().deck_life_mod), (2, 2));
         assert_eq!((h.atk_mod_total(), h.life_mod_total()), (2, 2));
     }
 }
@@ -200,19 +200,19 @@ mod reserve_stats {
         for card in [8, 9] {
             let h = in_hand(&g, card);
             assert_eq!(
-                (h.state.atk_mod, h.state.life_mod),
+                (h.state().atk_mod, h.state().life_mod),
                 (0, 0),
                 "card {card} (a spell or an amulet) takes no attack or life"
             );
             assert_eq!(
-                (h.state.deck_atk_mod, h.state.deck_life_mod),
+                (h.state().deck_atk_mod, h.state().deck_life_mod),
                 (0, 0),
                 "card {card}"
             );
         }
         let follower = in_hand(&g, 2);
         assert_eq!(
-            (follower.state.atk_mod, follower.state.life_mod),
+            (follower.state().atk_mod, follower.state().life_mod),
             (1, 1),
             "a follower in the hand still takes +1/+1"
         );
@@ -242,14 +242,14 @@ mod reserve_stats {
                 .iter()
                 .find(|h| h.id == id)
                 .unwrap_or_else(|| panic!("card {card} is in the deck"));
-            assert_eq!(h.card, CardId::new(card));
+            assert_eq!(h.card(), CardId::new(card));
             assert_eq!(
-                (h.state.atk_mod, h.state.life_mod),
+                (h.state().atk_mod, h.state().life_mod),
                 (0, 0),
                 "card {card} in the deck"
             );
             assert_eq!(
-                (h.state.deck_atk_mod, h.state.deck_life_mod),
+                (h.state().deck_atk_mod, h.state().deck_life_mod),
                 (0, 0),
                 "card {card}"
             );
@@ -272,16 +272,16 @@ mod reserve_stats {
         assert_eq!(me.hand.len(), 3);
         for h in &me.hand {
             assert_eq!(
-                (h.state.atk_mod, h.state.life_mod),
+                (h.state().atk_mod, h.state().life_mod),
                 (0, 0),
                 "{:?} in the hand has no attack or life change",
-                h.card
+                h.card()
             );
             assert_eq!(
-                (h.state.deck_atk_mod, h.state.deck_life_mod),
+                (h.state().deck_atk_mod, h.state().deck_life_mod),
                 (0, 0),
                 "{:?}",
-                h.card
+                h.card()
             );
         }
     }

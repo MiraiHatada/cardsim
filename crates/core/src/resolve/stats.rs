@@ -2,23 +2,29 @@
 
 use super::{
     CardDb, CardFilter, CardKind, Ctx, Evolution, EvolveKind, Game, InstanceId, ReserveMutation,
-    ReserveZone, Seat, WatchCommon,
+    ReserveZone, Seat, Unseen, WatchCommon,
 };
 use crate::effect::{Event, EvolutionKind, EvolutionMethod};
 
 impl Game {
-    pub(super) fn evolve_by_effect(&mut self, db: &CardDb, id: InstanceId, kind: EvolveKind) {
+    pub(super) fn evolve_by_effect(
+        &mut self,
+        db: &CardDb,
+        id: InstanceId,
+        kind: EvolveKind,
+    ) -> Result<(), Unseen> {
         let Some((seat, i)) = self.find_unit(id) else {
-            return;
+            return Ok(());
         };
         let u = &self.player(seat).board[i];
         if !u.is_follower() || u.evolution != Evolution::None {
-            return;
+            return Ok(());
         }
         let super_evolve = kind.is_super();
-        if let Some(common) = self.apply_evolution(db, id, super_evolve, false) {
+        if let Some(common) = self.apply_evolution(db, id, super_evolve, false)? {
             self.after_evolution(db, common, EvolutionMethod::Effect);
         }
+        Ok(())
     }
 
     /// 進化した後の段。効果による進化と、進化の行動の両方が通る。進化の能力が先に働く [rule:evolve.ally-evolved-order]。
@@ -113,13 +119,20 @@ impl Game {
         ctx: &Ctx,
         ids: &[InstanceId],
         op: ReserveMutation,
-    ) {
-        self.mutate_reserve(db, ctx.reserve_at.clone(), ids, op);
+    ) -> Result<(), Unseen> {
+        self.mutate_reserve(db, ctx.reserve_at.clone(), ids, op)?;
+        Ok(())
     }
 
     /// デッキにある自分のフォロワー全体のステータスを変える。変化はデッキのフォロワーだけが受ける。
     /// 1つの `Mutate` として積む（(card:10714112)）。
-    pub(super) fn buff_deck_followers(&mut self, db: &CardDb, seat: Seat, atk: i32, life: i32) {
+    pub(super) fn buff_deck_followers(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        atk: i32,
+        life: i32,
+    ) -> Result<(), Unseen> {
         let filter = CardFilter {
             kind: Some(CardKind::Follower),
             ..CardFilter::ANY
@@ -130,6 +143,7 @@ impl Game {
             ReserveZone::Deck,
             filter,
             ReserveMutation::Buff { atk, life },
-        );
+        )?;
+        Ok(())
     }
 }

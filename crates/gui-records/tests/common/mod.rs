@@ -520,7 +520,7 @@ pub(crate) fn open_records_with(
         config: PlayConfig::default(),
         initial_match: None,
         show_hidden: false,
-        record_title: None,
+        record_file_name: None,
         name: None,
     };
     let screens = vec![
@@ -567,10 +567,14 @@ fn open_window<V: gpui_kit::Render>(
     (window.downcast::<Root>().expect("a Base Root").into(), view)
 }
 
-/// 対局検証が開いている記録の名前。
-pub(crate) fn opened_record(opened: &OpenedRecords, cx: &TestAppContext) -> Option<String> {
+/// 対局検証が開いている記録のID。
+pub(crate) fn opened_record(
+    opened: &OpenedRecords,
+    cx: &TestAppContext,
+) -> Option<cardsim_app::RecordId> {
     cx.update(|cx| {
-        play(&opened.shell, cx).and_then(|play| play.read(cx).record_title().map(str::to_string))
+        play(&opened.shell, cx)
+            .and_then(|play| play.read(cx).game().and_then(cardsim_app::Match::record))
     })
 }
 

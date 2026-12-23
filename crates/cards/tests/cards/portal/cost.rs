@@ -86,7 +86,7 @@ fn yogzenta_adds_the_abyss_with_a_big_follower() {
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         let p1 = game.player(Seat::First);
         assert_eq!(p1.hand.len(), 1);
-        assert_eq!(p1.hand[0].card, CardId::new(HEAVENLY_AXE_ABYSS));
+        assert_eq!(p1.hand[0].card(), CardId::new(HEAVENLY_AXE_ABYSS));
     }
 
     // 本来のコストが5以上のフォロワーがいない。
@@ -155,7 +155,7 @@ fn geographer_skips_artifact_followers_above_five() {
         me.pp = me.pp.min(7);
         me.sep = 2;
         // 手札でコストが3上がった状態（3 + 3 = 6）。
-        me.hand[1].state.cost = cardsim_core::Timed::settled(3);
+        me.hand[1].state_mut().cost = cardsim_core::Timed::settled(3);
     }
     play(&mut g, &db, GEOGRAPHER);
     step(&mut g, &db, Action::SuperEvolve { unit: 0 });
@@ -163,7 +163,7 @@ fn geographer_skips_artifact_followers_above_five() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .position(|h| h.card() == CardId::new(MYSTIC_ARTIFACT))
         .expect("the mystic artifact is in hand");
     let cands = legal_choices(&g, &db);
     assert!(
@@ -175,7 +175,7 @@ fn geographer_skips_artifact_followers_above_five() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(DESTROY_ARTIFACT_BETA))
+        .position(|h| h.card() == CardId::new(DESTROY_ARTIFACT_BETA))
         .expect("beta is in hand");
     assert!(
         cands.contains(&Pick::Hand(beta)),
@@ -193,20 +193,22 @@ fn vile_axe_lowers_its_cost_for_a_discounted_big_follower() {
         &db,
         &Setup::with_deck(&[VILE_AXE, ATTENDANT], common::QUICKBLADER, 42),
     );
-    common::player_mut(&mut g, Seat::First).hand[1].state.cost = cardsim_core::Timed::settled(-2);
+    common::player_mut(&mut g, Seat::First).hand[1]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(-2);
     play(&mut g, &db, ATTENDANT);
     let axe = g
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(VILE_AXE))
+        .find(|h| h.card() == CardId::new(VILE_AXE))
         .expect("the axe is in hand");
     assert_eq!(
-        axe.state.cost.until(Seat::First),
+        axe.state().cost.until(Seat::First),
         -1,
         "cost -1 until end of turn"
     );
-    assert_eq!(axe.raw_cost(db.get(axe.card)), 2, "cost 3 -> 2");
+    assert_eq!(axe.raw_cost(db.get(axe.card())), 2, "cost 3 -> 2");
 }
 
 /// 《文面:90074320》
@@ -231,9 +233,9 @@ fn heavenly_axe_abyss_adds_a_named_card_with_cost_minus_three() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(ATTENDANT))
+        .find(|h| h.card() == CardId::new(ATTENDANT))
         .expect("a card with the same name is added to hand");
-    assert_eq!(added.raw_cost(db.get(added.card)), 2, "cost 5 -> 2");
+    assert_eq!(added.raw_cost(db.get(added.card())), 2, "cost 5 -> 2");
 }
 
 /// 本来のコストが5以上のフォロワーがいなければプレイできない。

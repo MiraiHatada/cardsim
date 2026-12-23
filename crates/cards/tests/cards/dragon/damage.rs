@@ -90,7 +90,7 @@ fn blue_flame_fury_damages_and_draws_when_overflow() {
         assert_eq!(game.player(Seat::Second).board[0].life, 2);
         assert_eq!(game.player(Seat::First).hand.len(), 1);
         assert_eq!(
-            game.player(Seat::First).hand[0].card,
+            game.player(Seat::First).hand[0].card(),
             CardId::new(IVORY_DRAGON)
         );
     }

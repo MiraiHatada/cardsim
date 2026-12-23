@@ -1,14 +1,12 @@
 //! 下の左の欄：指せる手。入力は [`DockInput`] で呼び側へ返す。
 
 use cardsim_app::Button as GameButton;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
-use cardsim_gui_parts::widgets::{Ui, labelled, pane_heading};
+use cardsim_gui_parts::widgets::{ButtonRole, RoleButton, Ui, labelled, pane_heading};
 
 use super::super::screen::PlayScreen;
 use super::DockInput;
@@ -65,7 +63,6 @@ pub(crate) fn actions_pane(ui: Ui, screen: &PlayScreen, input: &DockInput) -> An
                 .rounded(px(4.))
                 .border_1()
                 .border_color(palette.border)
-                .cursor_pointer()
                 .hover(|row| row.bg(palette.hover))
                 .on_hover(move |hovered: &bool, window, cx| {
                     hover(&hovered.then_some(action), window, cx);
@@ -79,14 +76,16 @@ pub(crate) fn actions_pane(ui: Ui, screen: &PlayScreen, input: &DockInput) -> An
     let mut buttons = h_flex().gap(px(6.)).flex_wrap();
     for &(button, action) in &screen.buttons {
         let label = labels.button(button, screen.mode.as_ref());
-        let mut widget = Button::new(ids::play_button(button)).small().label(label);
-        if matches!(button, GameButton::EndTurn | GameButton::Mulligan) {
-            widget = widget.primary();
-        }
+        let role = match button {
+            GameButton::EndTurn | GameButton::Mulligan => ButtonRole::Primary,
+            _ => ButtonRole::Normal,
+        };
         let press = input.button.clone();
-        buttons = buttons.child(widget.on_click(move |_, window, cx| {
-            press(&(button, action), window, cx);
-        }));
+        buttons = buttons.child(
+            RoleButton::new(palette, ids::play_button(button), role, label)
+                .ready(button == GameButton::EndTurn && screen.only_end_turn_left())
+                .on_click(move |_, window, cx| press(&(button, action), window, cx)),
+        );
     }
     v_flex()
         .w(px(ACTIONS_W))

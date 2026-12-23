@@ -21,6 +21,7 @@ const TRIBE_WATCHER: u32 = 7;
 const TRIBE_TARGET: u32 = 8;
 const DRAWN_WATCHER: u32 = 9;
 const KEYWORD_CARD: u32 = 10;
+const GIVE_TO_OPPONENT: u32 = 11;
 
 fn db() -> CardDb {
     let mut db = CardDb::new();
@@ -161,6 +162,17 @@ fn db() -> CardDb {
             keywords: Keywords::WARD,
             ..Default::default()
         },
+        CardDef {
+            id: CardId::new(GIVE_TO_OPPONENT),
+            name: "belief hand facts give to opponent".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::AddToOpponentHand(CardId::new(KEYWORD_CARD), 1.into()),
+            )],
+            ..Default::default()
+        },
     ] {
         db.insert(card);
     }
@@ -199,10 +211,10 @@ fn a_hand_play_fact_replays_from_both_observers() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|card| card.card == CardId::new(WATCHER))
+        .find(|card| card.card() == CardId::new(WATCHER))
         .expect("the watcher stays in hand");
     assert_eq!(
-        (watcher.state.atk_mod, watcher.state.life_mod),
+        (watcher.state().atk_mod, watcher.state().life_mod),
         (1, 1),
         "the hand watch matches the played follower's kind"
     );
@@ -243,7 +255,7 @@ fn a_hand_play_fact_replays_from_both_observers() {
 fn a_play_fact_hides_a_changed_cost_from_the_opponent() {
     let db = db();
     let mut game = common::world(&db, &[PLAIN], &[PLAIN; 10], &[PLAIN], &[PLAIN; 10], 1);
-    game.players[Seat::First.index()].hand[0].state.cost = cardsim_core::Timed::settled(-1);
+    game.players[Seat::First.index()].hand[0].state_mut().cost = cardsim_core::Timed::settled(-1);
     common::play(&mut game, &db, Seat::First, PLAIN);
     for seat in [Seat::First, Seat::Second] {
         let knowledge = PlayerKnowledge::observe(&game, seat).expect("knowledge");
@@ -299,10 +311,10 @@ fn a_hand_evolution_fact_replays_from_both_observers() {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|card| card.card == CardId::new(COST_WATCHER))
+            .find(|card| card.card() == CardId::new(COST_WATCHER))
             .expect("the watcher stays in hand");
         assert_eq!(
-            watcher.state.cost.permanent(),
+            watcher.state().cost.permanent(),
             expected_cost_mod,
             "target cost {target}"
         );
@@ -352,10 +364,10 @@ fn a_drawn_hand_fact_hides_the_card_and_cost_from_the_opponent() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|card| card.card == CardId::new(DRAWN_WATCHER))
+        .find(|card| card.card() == CardId::new(DRAWN_WATCHER))
         .expect("the drawn watcher is in hand");
     assert_eq!(
-        watcher.state.cost.permanent(),
+        watcher.state().cost.permanent(),
         -1,
         "the drawn watch uses cost 2"
     );
@@ -468,10 +480,10 @@ fn a_candidate_fills_the_drawn_cost_for_the_opponent_hand_watch() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|card| card.card == CardId::new(DRAWN_WATCHER))
+        .find(|card| card.card() == CardId::new(DRAWN_WATCHER))
         .expect("the drawn watcher is in hand");
     assert_eq!(
-        drawn.state.cost.permanent(),
+        drawn.state().cost.permanent(),
         -1,
         "core fires the drawn watch"
     );
@@ -487,10 +499,10 @@ fn a_candidate_fills_the_drawn_cost_for_the_opponent_hand_watch() {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|card| card.card == CardId::new(DRAWN_WATCHER))
+            .find(|card| card.card() == CardId::new(DRAWN_WATCHER))
             .expect("the candidate drew the watcher");
         assert_eq!(
-            card.state.cost.permanent(),
+            card.state().cost.permanent(),
             -1,
             "seed {seed}: the candidate fills the drawn cost"
         );
@@ -604,10 +616,10 @@ fn a_granted_tribe_evolution_fact_replays_from_both_observers() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|card| card.card == CardId::new(TRIBE_WATCHER))
+        .find(|card| card.card() == CardId::new(TRIBE_WATCHER))
         .expect("the watcher stays in hand");
     assert_eq!(
-        (watcher.state.atk_mod, watcher.state.life_mod),
+        (watcher.state().atk_mod, watcher.state().life_mod),
         (1, 1),
         "the hand watch sees the granted tribe"
     );
@@ -631,4 +643,34 @@ fn a_granted_tribe_evolution_fact_replays_from_both_observers() {
         );
     }
     assert_hands_and_observers_match(&db, &game);
+}
+
+/// 相手の手札に加えた名指しのカードは、加えた側が作る候補の相手手札にも入る [rule:zones.hand-add-opponent] [rule:visible.named-add]。
+#[test]
+fn a_named_card_given_to_the_opponent_is_known_to_the_giver() {
+    let db = db();
+    let mut game = common::world(
+        &db,
+        &[GIVE_TO_OPPONENT],
+        &[PLAIN; 10],
+        &[PLAIN; 3],
+        &[PLAIN; 10],
+        1,
+    );
+    common::play(&mut game, &db, Seat::First, GIVE_TO_OPPONENT);
+    assert_hands_and_observers_match(&db, &game);
+
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let prior = KnownList::new(vec![CardId::new(PLAIN); 13]);
+    for seed in 0..8 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let given = candidate
+            .game
+            .player(Seat::Second)
+            .hand
+            .iter()
+            .filter(|card| card.card() == CardId::new(KEYWORD_CARD))
+            .count();
+        assert_eq!(given, 1, "seed {seed}");
+    }
 }

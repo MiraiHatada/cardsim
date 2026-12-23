@@ -38,8 +38,8 @@ fn flash_sword_mage_boosts_the_hand_twice() {
     step(&mut g, &db, Action::Play { hand: 0 });
     step(&mut g, &db, Action::Choose(Pick::Mode(0))); // （1）を選ぶ。手札は2回ブーストされる
     let blaze = hand_card(&g, BLAZE);
-    assert_eq!(blaze.state.spellboosts, 2);
-    assert_eq!(blaze.cost(db.get(blaze.card)), 8);
+    assert_eq!(blaze.state().spellboosts, 2);
+    assert_eq!(blaze.cost(db.get(blaze.card())), 8);
 }
 
 // 《文面:10432310》

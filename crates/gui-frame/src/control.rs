@@ -28,7 +28,10 @@
 //! コマンド（`{"cmd": …}`）：
 //! `ping`、`state`、`tree`（短い形は `format: "text"`）、`click {id}`、`click-at {x, y}`、`hover {id}`、`hover-at {x, y}`、
 //! `drag {from, to, steps, interval_ms}`、`drag-at {x1, y1, x2, y2}`、`key {key}`、`type {text}`、
-//! `ime {id, op, text, cursor}`、`shot {path}`、`resize {width, height}`、`window {op: minimize|activate|mouse-exit}`、`batch {steps}`、`quit`。
+//! `ime {id, op, text, cursor}`、`shot {path}`、`resize {width, height}`、
+//! `window {op: minimize|activate|mouse-exit|pretend-active|pretend-inactive}`、`batch {steps}`、`quit`。
+//! `pretend-active`・`pretend-inactive` は、ウィンドウが前にあるかどうかの通知をアプリに送る（Windows）。
+//! OSの前面やウィンドウの表示を変えずに使う。`is_window_active()` が要求した状態になってから応答する。
 //! `batch` の step に `quit` と入れ子の `batch` は入れられない。
 //! どの応答も `{"ok", "ms", "frames", "result" | "error"}`。
 
@@ -41,6 +44,8 @@
     reason = "the development-only control port logs its own connection errors"
 )]
 
+#[cfg(windows)]
+mod activation;
 #[cfg(windows)]
 mod resize;
 
@@ -81,6 +86,8 @@ const VIEWPORT_WAIT: Duration = Duration::from_secs(10);
 const VIEWPORT_RETRY: Duration = Duration::from_millis(500);
 /// 正の有限の大きさが頼んだ大きさに揃わないとき、OSが丸めたとみなすまで待つ時間。
 const VIEWPORT_CLAMP_WAIT: Duration = Duration::from_secs(1);
+/// `window pretend-active` などが `is_window_active()` の変化を待つ時間の上限。
+const ACTIVATION_WAIT: Duration = Duration::from_secs(2);
 /// `quit` が接続のスレッドの書き込みを待つ上限。接続が詰まってもプロセスを残さない。
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 /// 見えないウィンドウが、コマンドを待って残る秒数。
@@ -549,7 +556,7 @@ fn rejects_mismatch(requested: &RequestedSize) -> bool {
 /// ウィンドウに `requested` の大きさを頼む。
 /// 同じ大きさの `SetWindowPos` は `WM_SIZE` を送らないことがあるので、一度違う大きさにしてから戻す。
 /// Windows では、隠したウィンドウが前面を取らないよう `SWP_NOACTIVATE` の `SetWindowPos` を使い、ウィンドウハンドルが取れなければ誤りを返す（`control::resize`）。
-fn request_size(window: &mut Window, cx: &App, requested: Size<Pixels>) -> Result<(), String> {
+pub fn request_size(window: &mut Window, cx: &App, requested: Size<Pixels>) -> Result<(), String> {
     #[cfg(windows)]
     {
         resize::request(window, cx, requested)
@@ -706,11 +713,87 @@ async fn execute(
             result
         }
         Command::Shot { path } => shot(cx, window, view, &path).await,
+        Command::Window { op } if op == "pretend-active" => pretend_active(cx, window, true).await,
+        Command::Window { op } if op == "pretend-inactive" => {
+            pretend_active(cx, window, false).await
+        }
         Command::DragAt { x1, y1, x2, y2 } => {
             drag_at(cx, window, point(px(x1), px(y1)), point(px(x2), px(y2))).await
         }
         command => run(cx, port, window, view, requested, command),
     }
+}
+
+/// アプリにウィンドウをアクティブまたは非アクティブと見なさせる。
+/// 状態が変わるときは描画してから応答する。非アクティブになった入力欄へ `Blur` が届くのは次の描画時。
+/// 見えないウィンドウだけに使う。表示中か、本当に前にあるウィンドウには何もせずエラーを返す（無効にすると、ユーザーのフォーカスを失わせる）。
+/// OSから見たウィンドウの状態が変わっていれば、通知に失敗したときもエラーで知らせる。
+#[cfg(windows)]
+async fn pretend_active(
+    cx: &mut AsyncApp,
+    window: AnyWindowHandle,
+    active: bool,
+) -> Result<Value, String> {
+    let op = if active {
+        "pretend-active"
+    } else {
+        "pretend-inactive"
+    };
+    let (handle, was_active) = cx
+        .update_window(window, |_, window, _| {
+            crate::hwnd::of(window).map(|handle| (handle, window.is_window_active()))
+        })
+        .map_err(|error| error.to_string())??;
+    let before = activation::desktop(handle);
+    if before != activation::HIDDEN {
+        return Err(format!("{op} is only for a hidden window: {before:?}"));
+    }
+    if was_active == active {
+        return Ok(json!({ "op": op, "active": active }));
+    }
+    activation::set_enabled(handle, false);
+    let told = tell_active(cx, window, handle, active).await;
+    activation::set_enabled(handle, true);
+    let settled = cx.update_window(window, |_, window, cx| settle(window, cx));
+    let after = activation::desktop(handle);
+    if after != activation::HIDDEN {
+        return Err(format!("{op} changed the desktop: {after:?} ({told:?})"));
+    }
+    told.map_err(|error| format!("{op}: {error}"))?;
+    settled.map_err(|error| error.to_string())?;
+    Ok(json!({ "op": op, "active": active }))
+}
+
+/// アクティブ状態の通知を送り、`is_window_active()` が要求した状態になるまで待つ。
+#[cfg(windows)]
+async fn tell_active(
+    cx: &mut AsyncApp,
+    window: AnyWindowHandle,
+    handle: isize,
+    active: bool,
+) -> Result<(), String> {
+    activation::post(handle, active)?;
+    let started = Instant::now();
+    while cx
+        .update_window(window, |_, window, _| window.is_window_active())
+        .map_err(|error| error.to_string())?
+        != active
+    {
+        if started.elapsed() >= ACTIVATION_WAIT {
+            return Err(format!(
+                "no change of the active state within {ACTIVATION_WAIT:?}"
+            ));
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+async fn pretend_active(_: &mut AsyncApp, _: AnyWindowHandle, _: bool) -> Result<Value, String> {
+    Err("pretend-active and pretend-inactive are only supported on Windows".to_string())
 }
 
 /// 画面の読み込み中のカード画像が終わるのを待ってから撮る。
@@ -1051,7 +1134,7 @@ fn visible_center(window: &Window, name: &str) -> Result<Point<Pixels>, String> 
 }
 
 /// 最後のフレームで観測した要素（`.test_support()` と gpui-component の部品）。
-fn tree_elements(window: &Window) -> Vec<Value> {
+pub fn tree_elements(window: &Window) -> Vec<Value> {
     let snapshots = sorted_snapshots(window);
     let addresses = addresses_of(&snapshots);
     snapshots
@@ -1066,6 +1149,7 @@ fn tree_elements(window: &Window) -> Vec<Value> {
                 "label": snapshot.label(),
                 "value": snapshot.value(),
                 "selected": snapshot.selected(),
+                "checked": snapshot.checked(),
                 "disabled": snapshot.disabled(),
                 "visible": snapshot.visible(),
                 "bounds": [
@@ -1083,7 +1167,7 @@ fn tree_elements(window: &Window) -> Vec<Value> {
 ///
 /// `#` に続くのは `click` が受け取る呼び名。
 /// ラベルが値と同じなら省く。自前の id を持たない部品の中身（ボタンの内側のラベル）も省く。
-fn tree_text(window: &Window) -> String {
+pub fn tree_text(window: &Window) -> String {
     let snapshots = sorted_snapshots(window);
     let addresses = addresses_of(&snapshots);
     let mut out = format!("elements {}\n", snapshots.len());
@@ -1102,6 +1186,9 @@ fn tree_text(window: &Window) -> String {
         }
         if snapshot.selected() == Some(true) {
             flags.push_str(" selected");
+        }
+        if snapshot.checked() == Some(true) {
+            flags.push_str(" checked");
         }
         let label = snapshot.label().or(snapshot.value()).unwrap_or_default();
         out.push_str(&format!(
@@ -1438,7 +1525,6 @@ impl Render for PromptView {
                 } else {
                     palette.text
                 })
-                .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(PromptResponse(index));

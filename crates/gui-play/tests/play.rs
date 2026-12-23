@@ -115,7 +115,7 @@ fn open_shell(
         config,
         initial_match,
         show_hidden: false,
-        record_title: None,
+        record_file_name: None,
         name: None,
     };
     let user_db = common::root().join("out/test-records/cardsim.db");
@@ -1358,13 +1358,13 @@ fn the_opponent_hand_stays_face_down(cx: &mut TestAppContext) {
                 }
             }
             let own_hand = &session.game().player(Seat::First).hand;
-            public.extend(own_hand.iter().map(|card| name(card.card)));
+            public.extend(own_hand.iter().map(|card| name(card.card())));
             let hidden: Vec<String> = session
                 .game()
                 .player(Seat::Second)
                 .hand
                 .iter()
-                .map(|card| name(card.card))
+                .map(|card| name(card.card()))
                 .filter(|card| !public.iter().any(|text| text.contains(card.as_str())))
                 .collect();
             let hand = session.game().player(Seat::Second).hand.len();
@@ -1919,6 +1919,31 @@ fn with_a_source(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PlayView>)
     (handle, view)
 }
 
+/// ターン終了だけが合法手になると緑の枠が出る。ターン終了ボタンの大きさは変わらない。
+#[gpui_kit::test]
+fn the_end_turn_button_is_ready_only_when_no_other_move_is_left(cx: &mut TestAppContext) {
+    let (handle, view) = with_a_source(cx);
+    let end_turn = ids::play_button(Button::EndTurn);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let screen = view.read(cx).screen().expect("a game");
+        assert!(!screen.only_end_turn_left(), "a card can still act");
+        let frame = format!("{end_turn}-ready");
+        assert!(window.try_find(frame.clone()).is_none());
+        let before = window.find(end_turn.clone()).bounds().size;
+
+        advance_board(&view, window, cx, first_play, |screen| {
+            screen.only_end_turn_left()
+        });
+        window.render_frame(cx);
+        let screen = view.read(cx).screen().expect("a game");
+        assert!(screen.sources.is_empty(), "no card can act");
+        assert!(window.try_find(frame).is_some(), "the green frame");
+        assert_eq!(window.find(end_turn).bounds().size, before);
+    })
+    .unwrap();
+}
+
 /// 相手のCPUが考え終わるまで、時計を進めて待つ。
 fn wait_for_agent(cx: &mut TestAppContext, view: &Entity<PlayView>) {
     for _ in 0..200 {
@@ -2014,7 +2039,7 @@ fn the_title_names_the_opened_record_until_a_new_game(cx: &mut TestAppContext) {
         config: config(Humans::Both),
         initial_match: Some(game),
         show_hidden: false,
-        record_title: Some("game.kamo".to_string()),
+        record_file_name: Some("game.kamo".to_string()),
         name: None,
     };
     let opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
@@ -2370,11 +2395,14 @@ fn the_game_menu_continues_with_a_new_random_seed(cx: &mut TestAppContext) {
 fn switching_the_theme_redraws_every_panel(cx: &mut TestAppContext) {
     let (handle, view) = mulliganed(cx);
     let before = metrics(cx, &view);
-    cx.dispatch_action(handle, cardsim_gui_frame::ThemeDark);
+    cx.dispatch_action(
+        handle,
+        cardsim_gui_frame::ChooseTheme(cardsim_app::Theme::GitHubLight),
+    );
     draw(cx, handle);
     assert_eq!(
         cx.update(|cx| cardsim_gui_parts::palette::theme(cx)),
-        cardsim_app::Theme::Dark
+        cardsim_app::Theme::GitHubLight
     );
     let after = metrics(cx, &view);
     assert!(

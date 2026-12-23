@@ -9,5 +9,8 @@ cardsim-app = { path = "../app" }
 gpui-kit.workspace = true
 image = { workspace = true, features = ["png"] }
 
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

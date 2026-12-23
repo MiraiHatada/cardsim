@@ -239,8 +239,8 @@ fn segment_field(
 
 #[test]
 fn test_vocab_and_spec_consistency() {
-    assert_eq!(ENCODING_VERSION, 57);
-    assert_eq!(CARD_FEATS, 275);
+    assert_eq!(ENCODING_VERSION, 58);
+    assert_eq!(CARD_FEATS, 281);
 
     let db = test_db();
     let vocab = Vocab::new(&db);
@@ -526,9 +526,13 @@ fn test_spellboost_features_and_hand_slots() {
     game.phase = Phase::Main(Seat::First);
     game.players[Seat::First.index()].hand =
         vec![ReserveCard::new(test_id(10), CardId::new(BOOSTED))];
-    game.players[Seat::First.index()].hand[0].state.spellboosts = 4;
+    game.players[Seat::First.index()].hand[0]
+        .state_mut()
+        .spellboosts = 4;
     game.players[Seat::Second.index()].hand = vec![ReserveCard::new(test_id(11), CardId::new(20))];
-    game.players[Seat::Second.index()].hand[0].state.spellboosts = 2;
+    game.players[Seat::Second.index()].hand[0]
+        .state_mut()
+        .spellboosts = 2;
 
     let mut floats = vec![0.0f32; spec.float_len];
     let mut cards = vec![0i32; spec.card_slots];
@@ -788,8 +792,8 @@ fn a_hidden_option_keyword_is_not_encoded_for_either_seat() {
         game.player(Seat::Second)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
-            .map(|h| h.state.keywords)
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
+            .map(|h| h.state().keywords)
     };
     assert_eq!(keyword(&bane), Some(Keywords::BANE));
     assert_eq!(keyword(&ward), Some(Keywords::WARD));
@@ -916,7 +920,7 @@ fn the_candidate_observation_equals_the_truth() {
         game.player(Seat::Second)
             .hand
             .iter()
-            .map(|h| h.state.cost.permanent())
+            .map(|h| h.state().cost.permanent())
             .collect()
     };
     assert_ne!(
@@ -1303,27 +1307,29 @@ mod unit_changes {
 fn swap_hidden_kinds(game: &Game, viewer: Seat, seed: u64) -> Game {
     let mut g = game.clone();
     let visible = |h: &ReserveCard| {
-        h.state.atk_mod != 0
-            || h.state.life_mod != 0
+        h.state().atk_mod != 0
+            || h.state().life_mod != 0
             || h.lost_last_words()
-            || !h.state.fused.is_empty()
+            || !h.state().fused.is_empty()
     };
     let op = &mut g.players[viewer.other().index()];
     let mut pool: Vec<CardId> = Vec::new();
     for h in op.hand.iter().filter(|h| !visible(h)) {
-        pool.push(h.card);
+        pool.push(h.card());
     }
     let mut deck: Vec<ReserveCard> = op.deck.iter().cloned().collect();
     for h in deck.iter().filter(|h| !visible(h)) {
-        pool.push(h.card);
+        pool.push(h.card());
     }
     let mut rng = Rng::new(seed);
     rng.shuffle(&mut pool);
     for h in op.hand.iter_mut().filter(|h| !visible(h)) {
-        h.card = pool.pop().expect("the pool holds every hidden card");
+        let card = pool.pop().expect("the pool holds every hidden card");
+        *h = ReserveCard::with_state(h.id, card, std::mem::take(h.state_mut()));
     }
     for h in deck.iter_mut().filter(|h| !visible(h)) {
-        h.card = pool.pop().expect("the pool holds every hidden card");
+        let card = pool.pop().expect("the pool holds every hidden card");
+        *h = ReserveCard::with_state(h.id, card, std::mem::take(h.state_mut()));
     }
     op.deck = deck.into();
     g
@@ -1993,8 +1999,8 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
     let p1 = &mut game.players[Seat::First.index()];
     p1.turns_taken = 3;
     let mut cheap = ReserveCard::new(test_id(100), CardId::new(20));
-    cheap.state.cost = cardsim_core::Timed::settled(-4); // コスト2から4を引くと `-2`。表示は0。
-    cheap.state.evolutions_seen = 3;
+    cheap.state_mut().cost = cardsim_core::Timed::settled(-4); // コスト2から4を引くと `-2`。表示は0。
+    cheap.state_mut().evolutions_seen = 3;
     p1.hand = vec![cheap];
     let mut atk_parts = Timed::settled(1);
     atk_parts.grant(Seat::First, 2, 0);
@@ -2030,8 +2036,8 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
         seq_step: 0,
     });
     let mut changed = ReserveCard::new(test_id(300), CardId::new(40));
-    changed.state.cost.grant(Seat::First, -3, 0);
-    changed.state.evolutions_seen = 4;
+    changed.state_mut().cost.grant(Seat::First, -3, 0);
+    changed.state_mut().evolutions_seen = 4;
     game.players[Seat::Second.index()].hand =
         vec![ReserveCard::new(test_id(301), CardId::new(10)), changed];
 
@@ -2074,7 +2080,7 @@ fn temporary_parts_and_the_raw_cost_of_a_hand_card() {
     // コスト変更を保って相手の非公開カードのIDを変えても観測は一致する。
     let mut swapped = game.clone();
     for h in &mut swapped.players[Seat::Second.index()].hand {
-        h.card = CardId::new(60);
+        *h = ReserveCard::with_state(h.id, CardId::new(60), std::mem::take(h.state_mut()));
     }
     assert_eq!(floats, encode(&swapped));
 }
@@ -2099,7 +2105,7 @@ fn timed_parts_swap_with_the_viewer_and_always_have_their_fields() {
     game.players[Seat::First.index()].board.push(unit);
     for seat in [Seat::First, Seat::Second] {
         let mut hand = ReserveCard::new(test_id(300 + seat.index() as u32), CardId::new(20));
-        hand.state.cost.grant(Seat::First, -3, 0);
+        hand.state_mut().cost.grant(Seat::First, -3, 0);
         game.players[seat.index()].hand = vec![hand];
         game.players[seat.index()].leader_marks.grant(
             Seat::First,
@@ -2452,10 +2458,10 @@ fn test_my_hand_stats_are_the_sum_of_hand_and_deck_changes() {
     game.phase = Phase::Main(Seat::First);
 
     let mut card = ReserveCard::new(test_id(100), CardId::new(20));
-    card.state.atk_mod = 1;
-    card.state.life_mod = -2;
-    card.state.deck_atk_mod = 2;
-    card.state.deck_life_mod = 3;
+    card.state_mut().atk_mod = 1;
+    card.state_mut().life_mod = -2;
+    card.state_mut().deck_atk_mod = 2;
+    card.state_mut().deck_life_mod = 3;
     game.players[Seat::First.index()].hand = vec![card];
 
     let mut floats = vec![0.0f32; spec.float_len];
@@ -3329,4 +3335,72 @@ fn test_watch_tribe_filter_covers_all_type_ids() {
     let golem = enc.card_features(CardId::new(GOLEM_WATCHER));
     assert_eq!(golem[idx_of("card_watch_filter_tribe_12")], 1.0);
     assert_eq!(golem[idx_of("card_watch_filter_tribe_11")], 0.0);
+}
+
+/// 印刷されていないタイプの有無と、リーダーがこのターン中にダメージを受けたかを数値化する。
+#[test]
+fn granted_tribes_and_leader_damage_this_turn_are_encoded() {
+    let db = test_db();
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let deck = make_deck(30);
+    let mut game = Game::new(&db, [deck.clone(), deck], 5).unwrap();
+    game.phase = Phase::Main(Seat::First);
+    let plain = test_unit(200, 10, CardKind::Follower, 1, 1);
+    let mut granted = test_unit(201, 10, CardKind::Follower, 1, 1);
+    granted.tribes = Tribes::SNOWMAN;
+    game.players[Seat::First.index()].board = vec![plain, granted];
+    game.players[Seat::Second.index()]
+        .tally
+        .leader_damaged_this_turn = true;
+
+    let field =
+        |viewer, segment, name| segment_field(&enc, spec, &db, &game, viewer, segment, name);
+    let board = segment_values(&enc, spec, &db, &game, Seat::First, "my_board");
+    let s = spec.segments.iter().find(|s| s.name == "my_board").unwrap();
+    let at = s.fields.iter().position(|f| f == "added_tribes").unwrap();
+    assert_eq!([board[at], board[s.fields.len() + at]], [0.0, 1.0]);
+    assert_eq!(field(Seat::First, "me", "leader_damaged_this_turn"), 0.0);
+    assert_eq!(field(Seat::First, "opp", "leader_damaged_this_turn"), 1.0);
+    assert_eq!(field(Seat::Second, "me", "leader_damaged_this_turn"), 1.0);
+}
+
+#[test]
+fn abilities_for_the_opponent_hand_tribes_and_leader_damage_have_card_features() {
+    const GIVE: u32 = 90;
+    let mut db = test_db();
+    db.insert(CardDef {
+        id: CardId::new(GIVE),
+        name: "give, tribe and condition".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            Effect::Seq(vec![
+                Effect::AddToOpponentHand(CardId::new(10), 2.into()),
+                Effect::GrantTribes(EffectTarget::AllyFollowers, Tribes::SNOWMAN),
+                Effect::If(
+                    Cond::OwnLeaderDamagedThisTurn,
+                    Box::new(Effect::Draw(1.into())),
+                ),
+            ]),
+        )],
+        ..Default::default()
+    });
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let hand = spec.segments.iter().find(|s| s.name == "my_hand").unwrap();
+    let names = &hand.fields[hand.fields.len() - CARD_FEATS..];
+    let value = |card: u32, name: &str| {
+        let at = names.iter().position(|f| f == name).unwrap();
+        enc.card_features(CardId::new(card))[at]
+    };
+    for (name, expected) in [
+        ("card_add_to_opponent_hand", 0.2),
+        ("card_grant_tribes", 1.0),
+        ("card_cond_leader_damaged_this_turn", 1.0),
+    ] {
+        assert!((value(GIVE, name) - expected).abs() < 1e-6, "{name}");
+        assert_eq!(value(10, name), 0.0, "{name}");
+    }
 }

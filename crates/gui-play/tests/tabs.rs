@@ -61,6 +61,15 @@ fn tab_label(opened: &common::OpenedPlay, cx: &mut TestAppContext, index: usize)
     .expect("the window is open")
 }
 
+/// タブに未保存の印が出ているか。
+fn unsaved_mark(opened: &common::OpenedPlay, cx: &mut TestAppContext, index: usize) -> bool {
+    frame(cx, opened.handle);
+    cx.update_window(opened.handle, |_, window, _| {
+        window.try_find(ids::play_doc_tab_unsaved(index)).is_some()
+    })
+    .expect("the window is open")
+}
+
 /// 名前を編集しているか。
 fn editing(opened: &common::OpenedPlay, cx: &mut TestAppContext) -> bool {
     frame(cx, opened.handle);
@@ -155,13 +164,23 @@ fn opened_record(cards: Arc<Cards>, seed: u64) -> Match {
     Match::open(cards, &record, "test", 0, AgentKind::Greedy, 1).expect("the record opens")
 }
 
-/// 記録を開く頼みを対局検証へ出す。
+/// 記録を開く頼みを対局検証へ出す。`record` が `Some` なら対局にそのIDを持たせる。
 fn put(
     opened: &common::OpenedPlay,
     cx: &mut TestAppContext,
     game: Match,
-    title: &str,
     record: Option<RecordId>,
+) {
+    put_with_name(opened, cx, game, record, None);
+}
+
+/// DBに保存された名前も添えて、記録を開く頼みを出す。
+fn put_with_name(
+    opened: &common::OpenedPlay,
+    cx: &mut TestAppContext,
+    game: Match,
+    record: Option<RecordId>,
+    name: Option<&str>,
 ) {
     let game = match record {
         Some(id) => game.with_record(id),
@@ -173,8 +192,7 @@ fn put(
             requests.put(
                 Request::OpenMatch {
                     game,
-                    title: title.to_string(),
-                    name: None,
+                    name: name.map(str::to_string),
                 },
                 cx,
             );
@@ -255,13 +273,7 @@ fn a_record_opened_during_a_game_keeps_the_game_and_its_position(cx: &mut TestAp
     assert!(steps_before > 1, "the game has moves");
     assert!(position_before > 0);
 
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 7),
-        "記録 #7",
-        Some(RecordId::new(7)),
-    );
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
     frame(cx, opened.handle);
     assert_eq!(tab_count(&opened, cx), 2, "the record opens in its own tab");
     assert!(
@@ -290,13 +302,7 @@ fn opening_the_same_record_again_returns_to_its_tab(cx: &mut TestAppContext) {
     );
     start(&opened, cx);
     let id = RecordId::new(7);
-    put(
-        &opened,
-        cx,
-        opened_record(cards.clone(), 7),
-        "記録 #7",
-        Some(id),
-    );
+    put(&opened, cx, opened_record(cards.clone(), 7), Some(id));
     frame(cx, opened.handle);
     // 記録のタブで最後の手を見る。
     press(&opened, cx, "end");
@@ -307,7 +313,7 @@ fn opening_the_same_record_again_returns_to_its_tab(cx: &mut TestAppContext) {
     select_tab(&opened, cx, 0);
     assert!(!cx.update(|cx| front(&opened, cx).read(cx).is_read_only()));
 
-    put(&opened, cx, opened_record(cards, 7), "記録 #7", Some(id));
+    put(&opened, cx, opened_record(cards, 7), Some(id));
     frame(cx, opened.handle);
     assert_eq!(tab_count(&opened, cx), 2, "the record is not opened twice");
     assert_eq!(
@@ -333,13 +339,7 @@ fn a_record_opened_before_a_game_reuses_the_setup_tab(cx: &mut TestAppContext) {
         config(Humans::Both),
         PathBuf::new(),
     );
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 7),
-        "記録 #7",
-        Some(RecordId::new(7)),
-    );
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
     frame(cx, opened.handle);
     assert_eq!(
         tab_count(&opened, cx),
@@ -349,9 +349,10 @@ fn a_record_opened_before_a_game_reuses_the_setup_tab(cx: &mut TestAppContext) {
     let front = front(&opened, cx);
     assert!(cx.update(|cx| front.read(cx).is_read_only()));
     assert_eq!(
-        cx.update(|cx| front.read(cx).record_title().map(str::to_string)),
-        Some("記録 #7".to_string())
+        cx.update(|cx| front.read(cx).record_file_name().map(str::to_string)),
+        None
     );
+    assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("無題"));
 }
 
 /// 対局の途中の「新しい対局」で、前の対局が消えない。
@@ -526,13 +527,7 @@ fn a_tab_closed_while_asking_is_remembered_by_its_number(cx: &mut TestAppContext
         PathBuf::new(),
     );
     // 1つ目は見るだけの記録、2つ目は対局。
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 7),
-        "記録 #7",
-        Some(RecordId::new(7)),
-    );
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
     frame(cx, opened.handle);
     click(&opened, cx, ids::PLAY_NEW.into());
     start(&opened, cx);
@@ -662,13 +657,7 @@ fn a_record_for_reading_and_the_setup_screen_close_without_asking(cx: &mut TestA
     assert_eq!(tab_count(&opened, cx), 1);
 
     // 見るだけの記録を閉じる。
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 7),
-        "記録 #7",
-        Some(RecordId::new(7)),
-    );
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
     frame(cx, opened.handle);
     assert!(cx.update(|cx| front(&opened, cx).read(cx).is_read_only()));
     click(&opened, cx, ids::play_doc_tab_close(0));
@@ -692,7 +681,6 @@ fn closing_a_tab_behind_keeps_the_tab_in_front(cx: &mut TestAppContext) {
         &opened,
         cx,
         opened_record(cards.clone(), 7),
-        "記録 #7",
         Some(RecordId::new(7)),
     );
     frame(cx, opened.handle);
@@ -700,17 +688,10 @@ fn closing_a_tab_behind_keeps_the_tab_in_front(cx: &mut TestAppContext) {
         &opened,
         cx,
         opened_record(cards.clone(), 8),
-        "記録 #8",
         Some(RecordId::new(8)),
     );
     frame(cx, opened.handle);
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 9),
-        "記録 #9",
-        Some(RecordId::new(9)),
-    );
+    put(&opened, cx, opened_record(cards, 9), Some(RecordId::new(9)));
     frame(cx, opened.handle);
     assert_eq!(tab_count(&opened, cx), 3);
     let front_before = cx.update(|cx| front(&opened, cx));
@@ -810,7 +791,7 @@ fn the_tabs_stay_when_another_screen_is_in_front(cx: &mut TestAppContext) {
     );
 }
 
-/// タブの名前は、記録なら記録の名前、対局と始める前の画面なら「新しい対局 (番号)」。
+/// 名前の無いDBの記録は「無題」。未保存の対局と始める前の画面は「新しい対局 (番号)」。
 #[gpui_kit::test]
 fn the_tab_names_follow_the_content(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());
@@ -844,13 +825,7 @@ fn the_tab_names_follow_the_content(cx: &mut TestAppContext) {
         .expect("the window is open");
     assert_eq!(label.as_deref(), Some("新しい対局 (1)"));
 
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 7),
-        "記録 #7",
-        Some(RecordId::new(7)),
-    );
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
     frame(cx, opened.handle);
     let label = cx
         .update_window(opened.handle, |_, window, _| {
@@ -860,7 +835,7 @@ fn the_tab_names_follow_the_content(cx: &mut TestAppContext) {
                 .map(str::to_string)
         })
         .expect("the window is open");
-    assert_eq!(label.as_deref(), Some("記録 #7"));
+    assert_eq!(label.as_deref(), Some("無題"));
 }
 
 /// タブのラベルは名前だけ。閉じるボタンと足すボタンは、呼び出し側が渡した日本語の語。
@@ -1303,7 +1278,7 @@ fn a_quick_close_does_not_start_renaming(cx: &mut TestAppContext) {
         config: config(Humans::Both),
         initial_match: Some(record),
         show_hidden: false,
-        record_title: Some("記録 #7".to_string()),
+        record_file_name: None,
         name: None,
     };
     let opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
@@ -1341,13 +1316,7 @@ fn a_record_arriving_while_renaming_keeps_the_name_on_its_tab(cx: &mut TestAppCo
     frame(cx, opened.handle);
     press(&opened, cx, "f2");
     type_text(&opened, cx, "編集中");
-    put(
-        &opened,
-        cx,
-        opened_record(cards, 7),
-        "記録 #7",
-        Some(RecordId::new(7)),
-    );
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
     frame(cx, opened.handle);
     assert_eq!(
         tab_label(&opened, cx, 1).as_deref(),
@@ -1356,7 +1325,7 @@ fn a_record_arriving_while_renaming_keeps_the_name_on_its_tab(cx: &mut TestAppCo
     );
     assert_eq!(
         tab_label(&opened, cx, 2).as_deref(),
-        Some("記録 #7"),
+        Some("無題"),
         "the arriving record gets its own name"
     );
     assert!(!editing(&opened, cx));
@@ -1492,7 +1461,7 @@ fn a_blur_during_the_conversion_commits_the_visible_text(cx: &mut TestAppContext
     );
 }
 
-/// 見るだけの記録の名前は、その記録にすぐ書く。空にすると「記録 #<id>」に戻る。
+/// 再生中の記録の名前はDBにすぐ書き込む。空にすると「無題」に戻る。
 #[gpui_kit::test]
 fn a_name_of_a_record_for_reading_is_written_at_once(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());
@@ -1508,13 +1477,18 @@ fn a_name_of_a_record_for_reading_is_written_at_once(cx: &mut TestAppContext) {
 
     let (game, name) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
     assert_eq!(name, None);
-    put(&opened, cx, game, &format!("記録 #{id}"), Some(id));
+    put(&opened, cx, game, Some(id));
     frame(cx, opened.handle);
     let tab = tab_count(&opened, cx) - 1;
-    assert_eq!(
-        tab_label(&opened, cx, tab).as_deref(),
-        Some(format!("記録 #{id}").as_str())
-    );
+    assert_eq!(tab_label(&opened, cx, tab).as_deref(), Some("無題"));
+
+    // 「無題」のまま決定しても、名前を付けたことにしない。
+    press(&opened, cx, "f2");
+    assert_eq!(input_value(&opened, cx), "無題");
+    press(&opened, cx, "enter");
+    frame(cx, opened.handle);
+    assert_eq!(stored_name(&db, id), "");
+    assert_eq!(tab_label(&opened, cx, tab).as_deref(), Some("無題"));
 
     press(&opened, cx, "f2");
     type_text(&opened, cx, "DBで付けた名前");
@@ -1531,10 +1505,7 @@ fn a_name_of_a_record_for_reading_is_written_at_once(cx: &mut TestAppContext) {
     press(&opened, cx, "enter");
     frame(cx, opened.handle);
     assert_eq!(stored_name(&db, id), "");
-    assert_eq!(
-        tab_label(&opened, cx, tab).as_deref(),
-        Some(format!("記録 #{id}").as_str())
-    );
+    assert_eq!(tab_label(&opened, cx, tab).as_deref(), Some("無題"));
 }
 
 /// 保存していない対局の名前はタブが持ち、保存のときに記録といっしょに書く。
@@ -1689,7 +1660,7 @@ fn an_announced_name_reaches_the_tabs_of_the_same_record(cx: &mut TestAppContext
     let id = last_record(&db);
     for _ in 0..2 {
         let (game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
-        put(&opened, cx, game, "記録", Some(id));
+        put(&opened, cx, game, Some(id));
         frame(cx, opened.handle);
     }
     assert_eq!(
@@ -1756,11 +1727,11 @@ fn a_tab_with_unsaved_changes_keeps_its_name_until_it_saves(cx: &mut TestAppCont
     let actions = resumed.session().game().legal_actions(resumed.cards().db());
     let action = actions.into_iter().next().expect("there is a move");
     assert!(resumed.apply(action), "the move is legal");
-    put(&opened, cx, resumed, "再開", Some(id));
+    put(&opened, cx, resumed, Some(id));
     frame(cx, opened.handle);
     // 読むだけのタブは、再開したタブとは別に開く。
     let (read_only, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
-    put(&opened, cx, read_only, "記録", Some(id));
+    put(&opened, cx, read_only, Some(id));
     frame(cx, opened.handle);
     assert_eq!(
         tab_count(&opened, cx),
@@ -1782,7 +1753,7 @@ fn a_tab_with_unsaved_changes_keeps_its_name_until_it_saves(cx: &mut TestAppCont
     );
     assert_eq!(
         tab_label(&opened, cx, 1).as_deref(),
-        Some("新しい対局 (0)"),
+        Some("無題"),
         "the tab with unsaved changes keeps its name"
     );
 
@@ -1827,7 +1798,7 @@ fn renaming_a_tab_announces_the_name_to_the_other_tabs(cx: &mut TestAppContext) 
     frame(cx, opened.handle);
     let id = last_record(&db);
     let (game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
-    put(&opened, cx, game, "記録", Some(id));
+    put(&opened, cx, game, Some(id));
     frame(cx, opened.handle);
     assert_eq!(tab_count(&opened, cx), 2);
 
@@ -1880,10 +1851,10 @@ fn an_announced_name_does_not_reach_another_record(cx: &mut TestAppContext) {
         id
     };
     let (first, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
-    put(&opened, cx, first, "記録 #1", Some(id));
+    put(&opened, cx, first, Some(id));
     frame(cx, opened.handle);
     let (second, _) = cardsim_app::open_record(&cards, &db, other).expect("the record opens");
-    put(&opened, cx, second, "記録 #2", Some(other));
+    put(&opened, cx, second, Some(other));
     frame(cx, opened.handle);
     assert_eq!(tab_count(&opened, cx), 3);
     let announced = "知らせた名前";
@@ -1896,7 +1867,7 @@ fn an_announced_name_does_not_reach_another_record(cx: &mut TestAppContext) {
     assert_eq!(tab_label(&opened, cx, 1).as_deref(), Some(announced));
     assert_eq!(
         tab_label(&opened, cx, 2).as_deref(),
-        Some("記録 #2"),
+        Some("無題"),
         "the tab of another record keeps its name"
     );
 }
@@ -1919,7 +1890,7 @@ fn a_name_that_could_not_be_written_is_not_announced(cx: &mut TestAppContext) {
     frame(cx, opened.handle);
     let id = last_record(&db);
     let (game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
-    put(&opened, cx, game, "記録", Some(id));
+    put(&opened, cx, game, Some(id));
     frame(cx, opened.handle);
     assert_eq!(tab_count(&opened, cx), 2);
     for suffix in ["", "-wal", "-shm"] {
@@ -1929,7 +1900,248 @@ fn a_name_that_could_not_be_written_is_not_announced(cx: &mut TestAppContext) {
     rename(&opened, cx, "書けない名前");
     assert_eq!(
         tab_label(&opened, cx, 1).as_deref(),
-        Some("記録"),
+        Some("無題"),
         "the other tab does not take a name that could not be written"
+    );
+}
+
+/// 名前を付けずに保存すると、タブは「無題」になりDBの名前は空のまま。
+/// 手を進めると「無題」のまま未保存の印が付く。
+#[gpui_kit::test]
+fn saving_without_a_name_renames_the_tab_to_untitled_and_marks_a_later_move_unsaved(
+    cx: &mut TestAppContext,
+) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("untitled-save");
+    let opened = open(
+        cx,
+        cards,
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("新しい対局 (1)"));
+
+    click(&opened, cx, ids::PLAY_SAVE.into());
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    assert_eq!(stored_name(&db, id), "");
+    assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("無題"));
+    assert!(!unsaved_mark(&opened, cx, 0));
+
+    // 「無題」のまま決定しても、名前を付けたことにしない。
+    press(&opened, cx, "f2");
+    assert_eq!(input_value(&opened, cx), "無題");
+    press(&opened, cx, "enter");
+    frame(cx, opened.handle);
+    assert_eq!(stored_name(&db, id), "");
+    assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("無題"));
+
+    cx.update(|cx| {
+        opened.view.update(cx, |view, cx| {
+            let action = *view
+                .session()
+                .expect("a game")
+                .game()
+                .legal_actions(view.cards().db())
+                .first()
+                .expect("a legal action");
+            view.press_action(action, cx);
+        });
+    });
+    frame(cx, opened.handle);
+    assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("無題"));
+    assert!(unsaved_mark(&opened, cx, 0));
+    assert_eq!(stored_name(&db, id), "");
+}
+
+/// 保存に失敗したら、タブは「新しい対局 (1)」のまま。
+#[gpui_kit::test]
+fn a_failed_save_keeps_the_new_game_tab_name(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let root = std::env::temp_dir().join(format!(
+        "cardsim-play-tabs-{}-failed-save-name",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a temporary directory");
+    let opened = open(
+        cx,
+        cards,
+        common::test_decks(),
+        config(Humans::Both),
+        root.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    click(&opened, cx, ids::PLAY_SAVE.into());
+    frame(cx, opened.handle);
+    assert_eq!(tab_label(&opened, cx, 0).as_deref(), Some("新しい対局 (1)"));
+    assert!(cx.update(|cx| front(&opened, cx).read(cx).has_unsaved_changes()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// DBの記録に付けた名前と、ファイルから開いた記録のファイル名をタブに出す。
+#[gpui_kit::test]
+fn a_named_record_and_a_file_record_name_their_tabs(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("tab-names");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    click(&opened, cx, ids::PLAY_SAVE.into());
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    {
+        let mut store = UserStore::open(&db).expect("the store opens");
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_name(id, "付けた名前")
+            .expect("the name is written");
+        write.commit().expect("the write commits");
+    }
+    let (game, name) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+    assert_eq!(name.as_deref(), Some("付けた名前"));
+    put_with_name(&opened, cx, game, None, name.as_deref());
+    frame(cx, opened.handle);
+    assert_eq!(tab_label(&opened, cx, 1).as_deref(), Some("付けた名前"));
+
+    let file_game = opened_record(cards.clone(), 9);
+    let options = PlayOptions {
+        decks: common::test_decks(),
+        config: config(Humans::Both),
+        initial_match: Some(file_game),
+        show_hidden: false,
+        record_file_name: Some("game.kamo".to_string()),
+        name: None,
+    };
+    let file_opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
+    frame(cx, file_opened.handle);
+    assert_eq!(tab_label(&file_opened, cx, 0).as_deref(), Some("game.kamo"));
+}
+
+/// 保存した対局とDBから開いた記録のタブにだけ日時を出す。
+/// 対戦日時が無ければ取り込んだ日時を使う。
+#[gpui_kit::test]
+fn the_tab_description_adds_the_date_for_a_db_record_and_uses_the_added_time_when_unplayed(
+    cx: &mut TestAppContext,
+) {
+    let cards = Arc::new(common::test_cards());
+    let db = temp_db("tab-date");
+    let opened = open(
+        cx,
+        cards.clone(),
+        store_decks(&db),
+        config(Humans::Both),
+        db.clone(),
+    );
+    start(&opened, cx);
+    mulligan(&opened, cx);
+    frame(cx, opened.handle);
+    let before = cx
+        .update(|cx| opened.tabs.read(cx).tab_tooltip(0, cx))
+        .expect("a tooltip");
+    assert_eq!(
+        before.lines().count(),
+        2,
+        "the unsaved game has only the name and the deck matchup: {before}"
+    );
+
+    click(&opened, cx, ids::PLAY_SAVE.into());
+    frame(cx, opened.handle);
+    let id = last_record(&db);
+    let expected = {
+        let store = UserStore::open(&db).expect("the store opens");
+        let played_at = store
+            .record(id)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry
+            .played_at
+            .expect("a saved game has the played time");
+        let time = store.local_time(played_at).expect("the time converts");
+        cardsim_app::Labels::JA.time_text(&time)
+    };
+    let saved = cx
+        .update(|cx| opened.tabs.read(cx).tab_tooltip(0, cx))
+        .expect("a tooltip");
+    assert_eq!(
+        saved.lines().count(),
+        3,
+        "the saved game adds the date: {saved}"
+    );
+    assert_eq!(saved.lines().last(), Some(expected.as_str()));
+
+    // 対戦日時を取り込んだ日時から離し、どちらを出しているかを見分ける。
+    let played_long_ago = 1_600_000_000;
+    let expected_played = {
+        let mut store = UserStore::open(&db).expect("the store opens");
+        let mut write = store.write().expect("the write starts");
+        write
+            .set_record_played_at(id, Some(played_long_ago))
+            .expect("the played time is rewritten");
+        write.commit().expect("the write commits");
+        let time = store
+            .local_time(played_long_ago)
+            .expect("the time converts");
+        cardsim_app::Labels::JA.time_text(&time)
+    };
+    let (record_game, _) = cardsim_app::open_record(&cards, &db, id).expect("the record opens");
+    put_with_name(&opened, cx, record_game, None, None);
+    frame(cx, opened.handle);
+    let record_tab = tab_count(&opened, cx) - 1;
+    let record_tip = cx
+        .update(|cx| opened.tabs.read(cx).tab_tooltip(record_tab, cx))
+        .expect("a tooltip");
+    assert_eq!(
+        record_tip.lines().last(),
+        Some(expected_played.as_str()),
+        "the opened record has the played date: {record_tip}"
+    );
+
+    // 対戦日時が無い場合は取り込んだ日時を出す。
+    let text = UserStore::open(&db)
+        .expect("the store opens")
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .text;
+    let other = {
+        let mut store = UserStore::open(&db).expect("the store opens");
+        let mut write = store.write().expect("the write starts");
+        let id = write.insert_record(&text).expect("the record is inserted");
+        write.commit().expect("the write commits");
+        id
+    };
+    let expected_added = {
+        let store = UserStore::open(&db).expect("the store opens");
+        let entry = store
+            .record(other)
+            .expect("the record reads")
+            .expect("the record is stored")
+            .entry;
+        assert_eq!(entry.played_at, None);
+        let time = store.local_time(entry.added_at).expect("the time converts");
+        cardsim_app::Labels::JA.time_text(&time)
+    };
+    let (other_game, _) = cardsim_app::open_record(&cards, &db, other).expect("the record opens");
+    put_with_name(&opened, cx, other_game, None, None);
+    frame(cx, opened.handle);
+    let other_tab = tab_count(&opened, cx) - 1;
+    let other_tip = cx
+        .update(|cx| opened.tabs.read(cx).tab_tooltip(other_tab, cx))
+        .expect("a tooltip");
+    assert_eq!(
+        other_tip.lines().last(),
+        Some(expected_added.as_str()),
+        "a record without the played time uses the added time: {other_tip}"
     );
 }

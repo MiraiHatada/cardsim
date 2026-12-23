@@ -100,59 +100,241 @@ fn a_turn_end_ability_wins_on_the_same_turn() {
     assert_eq!(plan.length(), 2);
 }
 
-#[test]
-fn the_opponents_deck_out_on_their_turn_is_not_our_win() {
-    let db = db();
-    let mut game = base_game(&db, 4);
-    game.turn = 5;
-    set_deck(&mut game, Seat::First, &[FAIRY; 5]);
-    set_deck(&mut game, Seat::Second, &[]);
-    let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
-    assert!(
-        matches!(
-            solution.answer,
-            Answer::NoWin {
-                hidden_branches: false
-            }
-        ),
-        "the win after the turn ends does not count: {:?}",
-        solution.answer
-    );
-}
+/// (card:10433112)。持ち主のターン開始時に相手のリーダーに1ダメージ。
+const ELMOTT_CREST: u32 = 10433112;
 
-/// 相手のターン開始時の能力は開始時ドローより先に働く [rule:turn-start.order]。乱数を挟まずに相手のターンで勝っても、このターンの勝ちではない。
-#[test]
-fn a_win_at_the_opponents_turn_start_without_a_draw_is_not_our_win() {
-    let db = db();
-    let mut game = base_game(&db, 6);
-    game.turn = 5;
-    set_deck(&mut game, Seat::Second, &[FAIRY; 5]);
-    set_life(&mut game, Seat::Second, 1);
-    // (card:10144112) は、持ち主のターン開始時に持ち主のリーダーに1ダメージ。
-    let id = game.alloc_id();
-    game.players[Seat::Second.index()]
-        .leader_area
-        .crests
-        .push(cardsim_core::Crest {
-            id,
-            card: cardsim_core::CardId::new(10144112),
-            countdown: None,
-            once_used: false,
-            options_used: 0,
-        });
-    let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
-    assert!(
-        matches!(
-            solution.answer,
-            Answer::NoWin {
-                hidden_branches: false
+/// 問いの終わりは相手の最初の入力待ちか決着。相手のターン開始時の処理で勝敗が決まる局面を確かめる。
+mod opponents_turn_start {
+    use super::*;
+
+    /// (card:10144112)。持ち主のターン開始時に持ち主のリーダーに1ダメージ。
+    const SCORCHING_BURNDNITE_CREST: u32 = 10144112;
+    /// (card:11063312)。持ち主のターン開始時に持ち主のリーダーを1回復し、(card:90001210) を手札に加える。
+    const TESTIMONY_CREST: u32 = 11063312;
+    /// (card:10601110)。2/1。【ラストワード】で相手のリーダーに1ダメージ。
+    const ONLOOKER: u32 = 10601110;
+    /// (card:10564122)。
+    /// 持ち主が自分のターン中にカードを引くと、フォロワーを出す。コスト1・3・5なら持ち主の場に、2・4・6なら相手の場に出す。
+    const KUKISHIRO_CREST: u32 = 10564122;
+    /// (card:10224120)。相手の場にフォロワーが出ると、相手のリーダーに1ダメージを与え、自分のリーダーを1回復する。
+    const JULIUS: u32 = 10224120;
+
+    /// `solve` の答えが、「ターン終了」だけの1手。
+    fn assert_end_turn_wins(db: &cardsim_core::CardDb, game: &cardsim_core::Game) {
+        let solution = solve(db, &own(game), |_| true).expect("the position is supported");
+        let Answer::Found(plan) = solution.answer else {
+            panic!("ending the turn wins: {:?}", solution.answer);
+        };
+        assert_eq!(plan.length(), 1);
+        assert_eq!(plan.node(plan.root()).action, Action::EndTurn);
+    }
+
+    /// `solve` の答えが「無い」で、`hidden_branches` が偽。
+    fn assert_no_win(db: &cardsim_core::CardDb, game: &cardsim_core::Game) {
+        let solution = solve(db, &own(game), |_| true).expect("the position is supported");
+        assert!(
+            matches!(
+                solution.answer,
+                Answer::NoWin {
+                    hidden_branches: false
+                }
+            ),
+            "there is no win: {:?}",
+            solution.answer
+        );
+    }
+
+    /// 相手に `crests` の順でクレストを付与し、相手の体力を `life` にした局面。
+    fn crests_game(
+        db: &cardsim_core::CardDb,
+        seed: u64,
+        crests: &[u32],
+        life: i32,
+    ) -> cardsim_core::Game {
+        let mut game = base_game(db, seed);
+        game.turn = 5;
+        for &crest in crests {
+            set_crest(&mut game, Seat::Second, crest);
+        }
+        set_life(&mut game, Seat::Second, life);
+        game
+    }
+
+    #[test]
+    fn the_opponents_deck_out_on_their_turn_wins() {
+        let db = db();
+        let mut game = base_game(&db, 4);
+        game.turn = 5;
+        set_deck(&mut game, Seat::First, &[FAIRY; 5]);
+        set_deck(&mut game, Seat::Second, &[]);
+        assert_end_turn_wins(&db, &game);
+    }
+
+    #[test]
+    fn a_victory_card_at_the_bottom_of_the_opponents_empty_deck_is_not_our_win() {
+        let db = db();
+        let mut game = base_game(&db, 42);
+        game.turn = 5;
+        set_deck(&mut game, Seat::Second, &[]);
+        game.players[Seat::Second.index()].deck_bottom = cardsim_core::DeckBottom::Victory;
+        assert_no_win(&db, &game);
+    }
+
+    #[test]
+    fn the_opponents_draw_from_a_one_card_deck_is_not_a_hidden_branch() {
+        let db = db();
+        let mut game = base_game(&db, 43);
+        game.turn = 5;
+        set_deck(&mut game, Seat::Second, &[FAIRY]);
+        assert_no_win(&db, &game);
+    }
+
+    /// 相手のターン開始時の能力は開始時ドローより先に働く [rule:turn-start.order]。乱数を挟まずに相手のターンで勝てる。
+    #[test]
+    fn a_crest_that_burns_the_opponent_at_their_turn_start_wins() {
+        let db = db();
+        let mut game = crests_game(&db, 6, &[SCORCHING_BURNDNITE_CREST], 1);
+        set_deck(&mut game, Seat::Second, &[FAIRY; 5]);
+        assert_end_turn_wins(&db, &game);
+    }
+
+    #[test]
+    fn a_crest_damage_that_does_not_reach_the_last_life_is_no_win() {
+        let db = db();
+        // クレストの2ダメージで体力2の相手は倒れるが、体力3なら残る。
+        assert_end_turn_wins(&db, &crests_game(&db, 44, &[BURNDNITE_CREST], 2));
+        assert_no_win(&db, &crests_game(&db, 45, &[BURNDNITE_CREST], 3));
+    }
+
+    #[test]
+    fn an_attack_before_ending_the_turn_completes_the_crest_damage() {
+        let db = db();
+        let mut game = crests_game(&db, 46, &[BURNDNITE_CREST], 3);
+        set_board(
+            &mut game,
+            Seat::First,
+            &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+        );
+        let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+        let Answer::Found(plan) = solution.answer else {
+            panic!("an attack and ending the turn win: {:?}", solution.answer);
+        };
+        // リーダーへの攻撃で1ダメージ、相手のターン開始時にクレストで2ダメージ。
+        assert_eq!(plan.length(), 2);
+        assert_eq!(
+            plan.node(plan.root()).action,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
             }
-        ),
-        "the crest wins on the opponent's turn, not on ours: {:?}",
-        solution.answer
-    );
+        );
+    }
+
+    #[test]
+    fn the_crests_of_the_opponent_work_in_the_order_they_were_given() {
+        let db = db();
+        // 先に持ったクレストから働く [rule:turn-start.order]。
+        // (card:10433112) が先なら、こちらのリーダーが先に倒れる。
+        let mut game = crests_game(&db, 47, &[ELMOTT_CREST, BURNDNITE_CREST], 1);
+        set_life(&mut game, Seat::First, 1);
+        assert_no_win(&db, &game);
+
+        let mut game = crests_game(&db, 48, &[BURNDNITE_CREST, ELMOTT_CREST], 1);
+        set_life(&mut game, Seat::First, 1);
+        assert_end_turn_wins(&db, &game);
+    }
+
+    #[test]
+    fn the_damage_of_a_healed_leader_completes_the_lethal() {
+        let db = db();
+        // 証言の1回復（2→3）、焦灰の2ダメージ（3→1）、回復で働く1ダメージ（1→0）。
+        // 回復で誘発した能力は処理待ちの末尾に積む [rule:resolve.queue-order]。
+        assert_end_turn_wins(
+            &db,
+            &crests_game(&db, 49, &[TESTIMONY_CREST, BURNDNITE_CREST], 2),
+        );
+    }
+
+    #[test]
+    fn a_public_random_of_the_opponents_crest_must_win_with_every_candidate() {
+        let db = db();
+        // (card:10574112) は持ち主のターン開始時に残りの能力から無作為に1つ選んで働かせる。
+        // （3）だけが残れば、相手のリーダーに3ダメージを与えて勝つ。
+        let mut game = crests_game(&db, 50, &[SLAUS_CREST], 3);
+        game.players[Seat::Second.index()].leader_area.crests[0].options_used = 0b011;
+        assert_end_turn_wins(&db, &game);
+
+        // （2）と（3）が残れば、（2）は相手の場のフォロワーを弱めるだけで勝てない。
+        let mut game = crests_game(&db, 51, &[SLAUS_CREST], 3);
+        game.players[Seat::Second.index()].leader_area.crests[0].options_used = 0b001;
+        assert_no_win(&db, &game);
+
+        // （1）と（2）が残る。相手の山札は0枚。
+        // （1）なら相手が山札切れで負けるが、（2）なら(card:10601110) が倒れ、【ラストワード】でこちらが先に倒れる。
+        let mut game = crests_game(&db, 52, &[SLAUS_CREST], 17);
+        game.players[Seat::Second.index()].leader_area.crests[0].options_used = 0b100;
+        set_board(
+            &mut game,
+            Seat::Second,
+            &[(
+                ONLOOKER,
+                2,
+                1,
+                Keywords::NONE,
+                0,
+                cardsim_core::Tribes::NONE,
+            )],
+        );
+        set_deck(&mut game, Seat::Second, &[]);
+        set_life(&mut game, Seat::First, 1);
+        assert_no_win(&db, &game);
+    }
+
+    #[test]
+    fn the_opponents_draw_at_their_turn_start_is_not_represented_by_one_card() {
+        let db = db();
+        // 相手の開始時ドローで(card:10564122) が働く。
+        // コスト1の(card:90011110) を引けば相手の場にフォロワーが出て、(card:10224120) の1ダメージで勝つ。
+        // コスト2の(card:10213310) を引けばこちらの場に出て、勝てない。
+        // どちらの山札でも答えは「無い」で、調べる量も同じ。
+        let mut answers = Vec::new();
+        for (deck, wins) in [([FAIRY; 5], true), ([GARDEN; 5], false)] {
+            let mut game = crests_game(&db, 53, &[KUKISHIRO_CREST], 1);
+            set_board(
+                &mut game,
+                Seat::First,
+                &[(JULIUS, 5, 7, Keywords::NONE, 4, cardsim_core::Tribes::NONE)],
+            );
+            game.players[Seat::First.index()].board[0].attacks = 1;
+            set_deck(&mut game, Seat::Second, &deck);
+
+            // 値を指定せずに「ターン終了」を指し、引いたカードで勝敗が分かれることを確かめる。
+            let mut played = game.clone();
+            played.renew_random(1);
+            played
+                .step(&db, Action::EndTurn)
+                .expect("ending the turn is legal");
+            assert_eq!(
+                played.phase == Phase::Over(Outcome::Win(Seat::First)),
+                wins,
+                "the drawn card decides the result: {deck:?}"
+            );
+
+            let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+            assert!(
+                matches!(
+                    solution.answer,
+                    Answer::NoWin {
+                        hidden_branches: false
+                    }
+                ),
+                "the draw at the opponent's turn start is unseen: {:?}",
+                solution.answer
+            );
+            answers.push((solution.answer, solution.steps));
+        }
+        assert_eq!(answers[0], answers[1]);
+    }
 }
 
 #[test]
@@ -522,6 +704,9 @@ fn making_the_opponent_draw_from_an_empty_deck_wins() {
     set_hand(&mut game, Seat::First, &[LUCRATIVE_DEAL]);
     set_deck(&mut game, Seat::First, &[FAIRY, FAIRY]);
     set_deck(&mut game, Seat::Second, &[]);
+    // 「ターン終了」では、相手が山札切れになる前にクレストでこちらが倒れる [rule:turn-start.order]。
+    set_crest(&mut game, Seat::Second, ELMOTT_CREST);
+    set_life(&mut game, Seat::First, 1);
     let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
     let Answer::Found(plan) = solution.answer else {
         panic!(
@@ -529,8 +714,9 @@ fn making_the_opponent_draw_from_an_empty_deck_wins() {
             solution.answer
         );
     };
-    // (card:10221310) で自分が2枚引き、相手が0枚のデッキから引く。
+    // (card:10221310) で自分が2枚引いた後、相手が空の山札から引いて負ける。
     assert_eq!(plan.length(), 1);
+    assert!(matches!(plan.node(plan.root()).action, Action::Play { .. }));
 }
 
 #[test]
@@ -742,7 +928,7 @@ fn a_representative_draw_cannot_make_the_evolution_read_the_unseen_hand() {
     // (card:10502120) はデッキにあり、このスペルで引かないと手に入らない。
     // 引いた1枚は見えないので、代表の候補が何でも答えが変わらないことを確かめる。
     let mut steps = None;
-    for enemy_deck in [&[FAIRY][..], &[SPIKE_DRAGON][..]] {
+    for enemy_deck in [&[FAIRY; 2][..], &[SPIKE_DRAGON; 2][..]] {
         let mut game = base_game(&db, 39);
         game.turn = 7;
         set_hand(&mut game, Seat::First, &[LUCRATIVE_DEAL]);

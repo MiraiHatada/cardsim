@@ -48,7 +48,7 @@ mod effect_steps {
         let base = g.state_hash();
         let mut a = g.clone();
         player_mut(&mut a, Seat::Second).hand[0]
-            .state
+            .state_mut()
             .cost
             .grant(Seat::First, 1, 0);
         assert_ne!(
@@ -58,7 +58,7 @@ mod effect_steps {
         );
         let mut b = g.clone();
         player_mut(&mut b, Seat::Second).hand[0]
-            .state
+            .state_mut()
             .cost
             .grant(Seat::Second, 1, 0);
         assert_ne!(b.state_hash(), base, "the expiry seat");
@@ -105,7 +105,9 @@ mod splits_and_transforms {
             "the same leader mark in a different expiry seat"
         );
         let mut b = g.clone();
-        player_mut(&mut b, Seat::First).deck[0].state.deck_cost_add = -3;
+        player_mut(&mut b, Seat::First).deck[0]
+            .state_mut()
+            .deck_cost_add = -3;
         assert_ne!(b.state_hash(), base, "the deck cost change");
         // 手札に付与した【ラストワード】（(card:10272310) で実際に付与する）。
         let mut g = start(&db, &[ICAROS, ARTIFACT, 8]);
@@ -114,7 +116,9 @@ mod splits_and_transforms {
             .expect("choose the artifact");
         let granted = g.state_hash();
         let mut without = g.clone();
-        player_mut(&mut without, Seat::First).hand[0].state.granted = None;
+        player_mut(&mut without, Seat::First).hand[0]
+            .state_mut()
+            .granted = None;
         assert_ne!(
             without.state_hash(),
             granted,

@@ -216,7 +216,7 @@ fn bunny_and_baron_summons_copy_deals_4_at_rally_twenty_and_desperado_shot_hits_
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(DESPERADO_SHOT)
     );
 

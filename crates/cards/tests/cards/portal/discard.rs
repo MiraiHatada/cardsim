@@ -17,7 +17,7 @@ fn exile_discards_draws_a_bane_portal_follower_and_two_extra_on_a_highlander_dec
         .step_recording(&db, Action::Choose(Pick::Hand(0)))
         .expect("choose the discarded card");
     let me = g.player(Seat::First);
-    let mut hand: Vec<u32> = me.hand.iter().map(|h| h.card.raw()).collect();
+    let mut hand: Vec<u32> = me.hand.iter().map(|h| h.card().raw()).collect();
     hand.sort_unstable();
     let mut want = vec![IRON_BEAST, ISAAC, BEELZEBUB];
     want.sort_unstable();

@@ -96,8 +96,9 @@ fn a_hand_discount_lowers_the_body_but_not_the_crystal() {
     let db = common::card_db();
     let discounted = |pp: u8| {
         let mut g = setup(&db, &[ANOINTER], pp);
-        common::player_mut(&mut g, Seat::First).hand[0].state.cost =
-            cardsim_core::Timed::settled(-1);
+        common::player_mut(&mut g, Seat::First).hand[0]
+            .state_mut()
+            .cost = cardsim_core::Timed::settled(-1);
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         g
     };

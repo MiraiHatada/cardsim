@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use cardsim_gui_parts::mark::close_mark;
 use cardsim_gui_parts::palette::Palette;
-use cardsim_gui_parts::widgets::labelled;
+use cardsim_gui_parts::widgets::{ButtonRole, RoleButton, labelled};
 
 use crate::input::RecordsInput;
 use crate::{BandLine, RecordsUi, ids};
@@ -78,22 +78,14 @@ pub(super) fn band(
         )
         .when(retry, |band| {
             band.child(
-                labelled(ids::RECORDS_RETRY, Role::Button, ui.labels.records_reload())
-                    .h(px(22.))
-                    .px(px(9.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(palette.border)
-                    .bg(palette.panel)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(palette.hover))
-                    .on_click(move |_: &gpui_kit::ClickEvent, window, cx| {
-                        reload(&(), window, cx);
-                    })
-                    .child(ui.labels.records_reload())
-                    .test_support(),
+                RoleButton::new(
+                    palette,
+                    ids::RECORDS_RETRY,
+                    ButtonRole::Normal,
+                    ui.labels.records_reload(),
+                )
+                .band()
+                .on_click(move |_, window, cx| reload(&(), window, cx)),
             )
         })
         .when(closable, |band| {

@@ -6,6 +6,7 @@
 //! 実ウィンドウの経路のテスト。
 //!
 //! `gui-ctl` で見えないウィンドウの `cardsim-gui` を起動し、操作・撮影・終了を別のプロセスを通して確かめる。
+//! 部品どうしの見た目の比べだけは、テストのプロセスの中で見えないウィンドウを開いて撮る。
 //! `cargo test` の既定からは `required-features` で外し、`control` つきのビルドだけで回す（`pnpm ward check` の `gui-control`）。
 //!
 //! 入力のカード・デッキ・記録は自作のカードで組み立て、`cards.json` と画像はテストの一時ディレクトリに書く。
@@ -73,7 +74,7 @@ fn next_action(cards: &Cards, session: &Session) -> Action {
     let seat = session.game().deciding_seat().expect("the game is over");
     for action in legal {
         if let Action::Play { hand } = action {
-            let card = session.game().player(seat).hand[hand].card;
+            let card = session.game().player(seat).hand[hand].card();
             if cards.db().get(card).kind == CardKind::Follower {
                 return action;
             }
@@ -1148,7 +1149,7 @@ fn the_log_puts_the_current_step_at_its_top_when_opened_and_after_a_resize() {
 }
 
 #[test]
-fn art_draws_pictures_where_loaded_and_names_where_missing() {
+fn art_draws_pictures_where_loaded_and_emblems_where_missing() {
     let input = Input::new("art-pixels", 1, 80);
     let (step, [(picture_id, picture_key), (name_id, _)]) = input.step_with_two_middle_cards();
     let images = input.images();
@@ -1188,8 +1189,8 @@ fn art_draws_pictures_where_loaded_and_names_where_missing() {
     );
     assert_eq!(
         drawn(&name_id),
-        Some("name"),
-        "the card without a picture falls back to its name"
+        Some("emblem"),
+        "the card without a picture falls back to the emblem"
     );
 
     let image = image::open(&shot_path)
@@ -1208,11 +1209,11 @@ fn art_draws_pictures_where_loaded_and_names_where_missing() {
     let found = picture_colors_in(&image, bounds_of(&name_id));
     assert!(
         found.is_empty(),
-        "{name_id} draws the name but shows the picture's colours {found:?}"
+        "{name_id} draws the emblem but shows the picture's colours {found:?}"
     );
     assert!(
         has_marks_in(&image, bounds_of(&name_id)),
-        "{name_id} should draw the card's name, not a blank colour"
+        "{name_id} should draw the emblem, not a blank colour"
     );
 
     gui.quit();
@@ -1523,6 +1524,153 @@ mod cli {
         assert!(
             stdout.contains("--open"),
             "the help of cardsim-gui: {stdout}"
+        );
+    }
+}
+
+/// メニューだけを左上に描く画面。
+struct MenuOnly(gpui_kit::Entity<gpui_kit::component::menu::PopupMenu>);
+
+impl gpui_kit::Render for MenuOnly {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::{ParentElement as _, Styled as _};
+        gpui_kit::div()
+            .size_full()
+            .bg(cardsim_gui_parts::palette::current(cx).background)
+            .child(self.0.clone())
+    }
+}
+
+/// 名前つきの項目は中身を自分で描くので、部品が項目の描き方を変えるとずれる。
+/// 部品そのままの項目と同じメニューを撮り、すべての画素が同じことを確かめる。
+#[test]
+fn a_named_menu_item_looks_the_same_as_the_item_of_the_component() {
+    use cardsim_app::Theme;
+    use cardsim_gui_frame::Quit;
+    use cardsim_gui_parts::{id, palette, widgets::named_menu_item};
+    use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+    use gpui_kit::{
+        AppContext as _, MouseMoveEvent, PlatformInput, WindowOptions, point, px, size,
+    };
+
+    const LONG: &str = "a label that is much too long for the width of this narrow menu";
+
+    /// 部品そのままの項目と、名前つきの項目の作り方。
+    const ITEMS: [fn(&'static str, bool) -> PopupMenuItem; 2] = [
+        |label, disabled| PopupMenuItem::new(label).disabled(disabled),
+        |label, disabled| named_menu_item(id(label), label, disabled, None),
+    ];
+
+    /// 押せる・押せない・チェックつき・ショートカットつき・省略される長い文の項目を並べる。
+    fn menu(
+        item: fn(&'static str, bool) -> PopupMenuItem,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> gpui_kit::Entity<PopupMenu> {
+        PopupMenu::build(window, cx, |menu, _, _| {
+            menu.min_w(px(240.))
+                .max_w(px(240.))
+                .item(item("記録 enabled", false))
+                .item(item("記録 disabled", true))
+                .item(item("checked", false).checked(true))
+                .item(item("shortcut", false).action(Box::new(Quit)))
+                .item(item(LONG, false))
+        })
+    }
+
+    let shots = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let taken = shots.clone();
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            cardsim_gui_frame::init(cx);
+            cx.bind_keys([gpui_kit::KeyBinding::new("ctrl-q", Quit, None)]);
+            cx.spawn(async move |cx| {
+                for theme in Theme::ALL {
+                    cx.update(|cx| palette::set_theme(theme, cx));
+                    let mut images = Vec::new();
+                    for item in ITEMS {
+                        let options = WindowOptions {
+                            focus: false,
+                            show: false,
+                            ..Default::default()
+                        };
+                        let window = cx
+                            .update(|cx| {
+                                cx.open_window(options, move |window, cx| {
+                                    let menu = menu(item, window, cx);
+                                    cx.new(|_| MenuOnly(menu))
+                                })
+                            })
+                            .await
+                            .expect("a hidden window");
+                        // 見えないウィンドウは、作るときに渡した大きさにならない。
+                        let wanted = size(px(480.), px(320.));
+                        cx.update_window(window.into(), |_, window, cx| {
+                            cardsim_gui_frame::control::request_size(window, cx, wanted)
+                        })
+                        .expect("the window is open")
+                        .expect("the size is asked for");
+                        let started = Instant::now();
+                        while cx
+                            .update_window(window.into(), |_, window, cx| {
+                                window.bounds_changed(cx);
+                                window.viewport_size()
+                            })
+                            .expect("the window is open")
+                            != wanted
+                        {
+                            assert!(started.elapsed() < Duration::from_secs(5), "no size");
+                            cx.background_executor()
+                                .timer(Duration::from_millis(5))
+                                .await;
+                        }
+                        images.push(
+                            cx.update_window(window.into(), |_, window, cx| {
+                                // 本物のマウスの下に項目が来ても選ばれないよう、ポインターを外へ出す。
+                                window.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: point(px(-1.), px(-1.)),
+                                        ..Default::default()
+                                    }),
+                                    cx,
+                                );
+                                window.draw(cx).clear(cx);
+                                window.render_to_image().expect("the drawn menu")
+                            })
+                            .expect("the window is open"),
+                        );
+                    }
+                    taken.borrow_mut().push((theme, images));
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    let shots = shots.borrow();
+    assert_eq!(shots.len(), Theme::ALL.len());
+    for (theme, images) in shots.iter() {
+        let [plain, named] = images.as_slice() else {
+            panic!("one image for each way to make an item");
+        };
+        let colors: BTreeSet<_> = plain.pixels().map(|pixel| pixel.0).collect();
+        assert!(colors.len() > 10, "{theme:?}: the menu is drawn");
+        assert_eq!(plain.dimensions(), named.dimensions());
+        let differing: Vec<_> = plain
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| named.get_pixel(*x, *y) != *pixel)
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert!(
+            differing.is_empty(),
+            "{theme:?}: {} pixels differ, first at {:?}",
+            differing.len(),
+            differing[0]
         );
     }
 }

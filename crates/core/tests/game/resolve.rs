@@ -322,7 +322,7 @@ mod hand_groups {
             game.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(921)),
+                .any(|h| h.card() == CardId::new(921)),
             "the card transformed in the hand"
         );
         assert_eq!(
@@ -367,7 +367,7 @@ mod hand_groups {
             game.player(Seat::First)
                 .deck
                 .iter()
-                .any(|h| h.card == CardId::new(931)),
+                .any(|h| h.card() == CardId::new(931)),
             "the boosted card is in the deck"
         );
         assert_eq!(

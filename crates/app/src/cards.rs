@@ -20,8 +20,9 @@ use cardsim_loadout::{Environment, Format, FormatWord, LimitId};
 use cardsim_record::PlayerRecord;
 
 use crate::board::{BoardView, ListedCardView, PlayedCardView, Visibility, played_cards};
+use crate::cue::{ActionCue, action_cues};
 use crate::deck::deck_player;
-use crate::interaction::Interaction;
+use crate::interaction::{Interaction, Zone};
 use crate::labels::Labels;
 use crate::moments::MomentView;
 use crate::notice::DeckRejection;
@@ -541,6 +542,11 @@ impl Cards {
             session.can_advance(),
             session.mulligan_swaps(),
         )
+    }
+
+    /// 表示中の盤面で手番プレイヤーのカードが取れる行動を示す印。人間が操作できない盤面でも返す。
+    pub fn action_cues(&self, session: &Session, visibility: Visibility) -> Vec<(Zone, ActionCue)> {
+        action_cues(session.game(), &self.db, visibility)
     }
 
     /// `visibility` に従って公開範囲を制限した履歴のログ。

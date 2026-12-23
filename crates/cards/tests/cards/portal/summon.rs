@@ -86,14 +86,14 @@ fn chill_skater_fanfare_and_evolve() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(ANCIENT_ARTIFACT)
     );
 
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).hand.len(), 2);
     assert_eq!(
-        game.player(Seat::First).hand[1].card,
+        game.player(Seat::First).hand[1].card(),
         CardId::new(ANCIENT_ARTIFACT)
     );
 }
@@ -409,7 +409,7 @@ fn aruette_evolve_copies_an_artifact_follower() {
     let me = g.player(Seat::First);
     assert_eq!(board_ids(&g, Seat::First), vec![ARUETTE, ANALYZE_ARTIFACT]);
     assert!(
-        me.hand.iter().any(|h| h.card.raw() == ANALYZE_ARTIFACT),
+        me.hand.iter().any(|h| h.card().raw() == ANALYZE_ARTIFACT),
         "the original card stays in hand"
     );
 }
@@ -639,7 +639,7 @@ fn geographer_copies_a_hand_artifact_follower_to_the_board() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .position(|h| h.card() == CardId::new(MYSTIC_ARTIFACT))
         .expect("the mystic artifact is in hand");
     choose(&mut g, &db, Pick::Hand(mystic));
     assert!(

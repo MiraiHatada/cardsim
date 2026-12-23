@@ -578,7 +578,7 @@ impl HandNeed {
     fn matches_hand(&self, db: &CardDb, card: &ReserveCard) -> bool {
         match self {
             HandNeed::Filter(filter) => {
-                let def = db.get(card.card);
+                let def = db.get(card.card());
                 filter.matches_at(def, card.cost(def))
             }
             HandNeed::Choice(filter) => filter.matches_reserve_card(db, card),
@@ -589,7 +589,7 @@ impl HandNeed {
     fn matches_deck(&self, db: &CardDb, card: &ReserveCard) -> bool {
         match self {
             HandNeed::Filter(filter) => {
-                let def = db.get(card.card);
+                let def = db.get(card.card());
                 filter.matches_at(def, cardsim_core::state::deck_card_cost(card, def))
             }
             // コストを見る選択だけ、デッキのコストで見る。ほかは同じ判定。
@@ -597,7 +597,7 @@ impl HandNeed {
                 tribe,
                 max_cost,
             }) => {
-                let def = db.get(card.card);
+                let def = db.get(card.card());
                 def.kind == cardsim_core::CardKind::Follower
                     && def.tribes.matches(*tribe)
                     && max_cost
@@ -1291,7 +1291,7 @@ impl Prepared {
             .iter()
             .chain(knowledge.own().deck.iter())
         {
-            id_kinds.insert(card.id, card.card);
+            id_kinds.insert(card.id, card.card());
         }
         for event in events {
             match event {
@@ -1363,7 +1363,7 @@ impl Prepared {
             .iter()
             .chain(knowledge.own().deck.iter())
         {
-            observer_kinds.insert(card.card);
+            observer_kinds.insert(card.card());
         }
         let observer_board = &knowledge.board().players[observer.index()];
         for unit in &observer_board.board {
@@ -2718,7 +2718,7 @@ impl<'a> Gen<'a> {
                                 .iter()
                                 .chain(own.deck.iter())
                                 .find(|c| c.id == *copy)
-                                .map(|c| c.card)
+                                .map(ReserveCard::card)
                         })
                     });
                     let Some(kind) = kinds else { continue };
@@ -3035,11 +3035,11 @@ impl<'a> Gen<'a> {
                 let Some((_, card)) = self.replay.reserves()[controller.index()].get(id) else {
                     return origin.clone();
                 };
-                let def = self.db.get(card.card);
+                let def = self.db.get(card.card());
                 HandOrigin::Drawn {
-                    card: Some(card.card),
+                    card: Some(card.card()),
                     cost: Some(card.cost(def)),
-                    keywords: def.marks() | card.state.keywords,
+                    keywords: def.marks() | card.state().keywords,
                 }
             }
             HandOrigin::CardPlayed { played } if played.cost_changed_follower.is_none() => {
@@ -3404,7 +3404,7 @@ impl<'a> Gen<'a> {
                 let Some((_, card)) = this.replay.reserves()[seat.index()].get(id) else {
                     return false;
                 };
-                let def = this.db.get(card.card);
+                let def = this.db.get(card.card());
                 filter.is_none_or(|f| {
                     f.matches_at(def, cardsim_core::state::deck_card_cost(card, def))
                 })
@@ -3612,7 +3612,7 @@ impl<'a> Gen<'a> {
                 !chosen.contains(id)
                     && reserves
                         .iter()
-                        .any(|r| r.get(*id).is_some_and(|(_, card)| card.card == kind))
+                        .any(|r| r.get(*id).is_some_and(|(_, card)| card.card() == kind))
             });
             if candidates.is_empty() {
                 self.last_copy = Some((at, chosen));
@@ -3635,7 +3635,7 @@ impl<'a> Gen<'a> {
                 this.replay
                     .reserves()
                     .iter()
-                    .find_map(|reserve| reserve.get(id).map(|(_, card)| card.card))
+                    .find_map(|reserve| reserve.get(id).map(|(_, card)| card.card()))
             };
             let pool: Vec<InstanceId> = match kind {
                 Some(kind) => {
@@ -3710,11 +3710,11 @@ impl<'a> Gen<'a> {
         };
         let mut candidates: Vec<(InstanceId, CardId)> = cards
             .iter()
-            .filter(|c| kind.is_none_or(|k| c.card == k))
-            .map(|c| (c.id, c.card))
+            .filter(|c| kind.is_none_or(|k| c.card() == k))
+            .map(|c| (c.id, c.card()))
             .collect();
         if candidates.len() < len {
-            candidates = cards.iter().map(|c| (c.id, c.card)).collect();
+            candidates = cards.iter().map(|c| (c.id, c.card())).collect();
         }
         // 後で公開される個体は、見えずに出た個体には選ばない。
         let avoided =
@@ -3756,7 +3756,7 @@ impl<'a> Gen<'a> {
             ReserveZone::Deck => &reserve.deck,
         };
         let candidates: Vec<(InstanceId, CardId)> =
-            cards.iter().map(|card| (card.id, card.card)).collect();
+            cards.iter().map(|card| (card.id, card.card())).collect();
         // 後で公開される個体は、見えずに出た個体には選ばない。
         let avoided =
             |id: InstanceId| avoided_ids(&self.pinned, &self.prep.named, &self.needed_pool, id);
@@ -3869,7 +3869,7 @@ impl<'a> Gen<'a> {
                     .reserves()
                     .iter()
                     .find_map(|r| r.get(id))
-                    .map(|(_, c)| c.card)
+                    .map(|(_, c)| c.card())
                     .unwrap_or(CardId::new(0))
             })
             .collect();
@@ -3887,7 +3887,7 @@ impl<'a> Gen<'a> {
         {
             for &id in &ids {
                 if let Some((_, card)) = self.replay.reserves().iter().find_map(|r| r.get(id)) {
-                    let def = self.db.get(card.card);
+                    let def = self.db.get(card.card());
                     let paid = match play.played_as {
                         Some(form) => self.db.get(form).cost,
                         None if play.enhance > 0 => play.enhance,
@@ -3908,9 +3908,9 @@ impl<'a> Gen<'a> {
                     let form = played
                         .as_ref()
                         .and_then(|play| play.played_as)
-                        .unwrap_or(card.card);
+                        .unwrap_or(card.card());
                     let form_def = self.db.get(form);
-                    let own_def = self.db.get(card.card);
+                    let own_def = self.db.get(card.card());
                     let changed = form_def.kind == cardsim_core::CardKind::Follower
                         && card.cost(own_def) != own_def.cost;
                     self.played_cost_changed.insert(id, changed);
@@ -4054,12 +4054,12 @@ impl<'a> Gen<'a> {
                 let hand: Vec<(InstanceId, CardId)> = self.replay.reserves()[seat.index()]
                     .hand
                     .iter()
-                    .map(|c| (c.id, c.card))
+                    .map(|c| (c.id, c.card()))
                     .collect();
                 let deck: Vec<(InstanceId, CardId)> = self.replay.reserves()[seat.index()]
                     .deck
                     .iter()
-                    .map(|c| (c.id, c.card))
+                    .map(|c| (c.id, c.card()))
                     .collect();
                 let assigned = self.origins.remove(&at).unwrap_or_default();
                 let mut used: UnordSet<InstanceId> = UnordSet::new();
@@ -4354,10 +4354,10 @@ fn max_reserve_id(hand: &[ReserveCard], deck: &[ReserveCard]) -> u32 {
 
 /// 手札のカード `card` が場に出たときのユニットの隠れた欄。
 fn private_of(db: &CardDb, card: &ReserveCard) -> UnitPrivate {
-    let def = db.get(card.card);
+    let def = db.get(card.card());
     UnitPrivate {
         fused_kinds: card.fused_kinds() as u8,
-        held: card.state.held & Held::of(def),
+        held: card.state().held & Held::of(def),
     }
 }
 
@@ -4455,8 +4455,8 @@ mod tests {
             ..Default::default()
         });
         let mut card = ReserveCard::new(InstanceId(1), id);
-        card.state.cost = cardsim_core::Timed::settled(0);
-        card.state.deck_cost_add = -3;
+        card.state_mut().cost = cardsim_core::Timed::settled(0);
+        card.state_mut().deck_cost_add = -3;
         let filter = HandNeed::Filter(CardFilter {
             kind: Some(CardKind::Follower),
             max_cost: Some(2),

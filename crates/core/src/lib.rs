@@ -18,6 +18,7 @@ pub mod hash;
 pub mod moments;
 mod occurrence;
 mod random;
+mod reserve;
 mod resolve;
 pub mod rng;
 mod rules;
@@ -35,9 +36,10 @@ pub use card::{
 pub use deck::Deck;
 pub use effect::{
     Ability, AbilityHome, Actor, AllyFilter, AtTrigger, AttackTargetKind, CardFilter, ChoiceFilter,
-    ChoiceSpec, Cond, DeckBanish, Effect, EvolutionKind, EvolutionMethod, EvolveKind, FusionFilter,
-    Gift, GiftItem, GrantReceiver, GrantShape, NotAFieldMark, OptionReveal, PlayFacts, Rewrite,
-    Stacking, SubjectFilter, SubjectKind, Trigger, TurnSide, Until, Value, Watch, Zone,
+    ChoiceSpec, Cond, CostChange, DeckBanish, Effect, EvolutionKind, EvolutionMethod, EvolveKind,
+    FusionFilter, Gift, GiftItem, GrantReceiver, GrantShape, NotAFieldMark, OptionReveal,
+    PlayFacts, Rewrite, Stacking, SubjectFilter, SubjectKind, Trigger, TurnSide, Until, Value,
+    Watch, Zone,
 };
 pub use enact::{Enactment, Ledger, LedgerUnit, PendingDraft};
 pub use moments::{AttackTarget, Moment, ViewEvent};
@@ -48,7 +50,7 @@ pub use state::{
     Activation, BoardLoss, Crest, DeckBottom, DuplicateInstanceId, Evolution, Faith, Gained, Game,
     GameParts, HandOrigin, Held, InstanceId, LeaderArea, LeaderMarks, MutationResult, Outcome,
     Pending, Phase, Pick, PickClose, Player, ReserveCard, ReserveMutation, ReserveState,
-    ReserveZone, Seat, SetupError, Slot, Unit,
+    ReserveZone, Seat, SetupError, Slot, Unit, Unseen,
 };
 pub use tally::Tally;
 pub use timed::{Timed, TimedValue};

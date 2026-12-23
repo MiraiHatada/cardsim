@@ -17,7 +17,7 @@ use cardsim_core::Rarity;
 use image::RgbaImage;
 
 use crate::board::{Rect, SLOT_ASPECT, Side};
-use crate::hud::Turn;
+use cardsim_nerve::Side as Turn;
 
 /// 色相順の色の分類。攻撃可能を示す青緑と【バリア】の青は色だけでは区別しにくいため、側と手番も [`read_edge`] で判定する。
 pub const RED: &str = "red";

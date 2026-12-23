@@ -135,7 +135,7 @@ mod zone_moves {
             .player(Seat::First)
             .hand
             .iter()
-            .map(|h| h.card.raw())
+            .map(|h| h.card().raw())
             .collect();
         assert_eq!(
             hand,
@@ -177,10 +177,10 @@ mod watchers {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(MOURNER))
+            .find(|h| h.card() == CardId::new(MOURNER))
             .expect("mourner");
         assert!(
-            in_hand.state.keywords.contains(Keywords::BANE),
+            in_hand.state().keywords.contains(Keywords::BANE),
             "gets bane from the opponent's super evolution"
         );
     }
@@ -201,9 +201,9 @@ mod watchers {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(MOURNER))
+            .find(|h| h.card() == CardId::new(MOURNER))
             .expect("mourner");
-        assert!(!in_hand.state.keywords.contains(Keywords::BANE));
+        assert!(!in_hand.state().keywords.contains(Keywords::BANE));
     }
 }
 
@@ -320,11 +320,11 @@ mod amulet_engaged_evidence {
         game.step(&db, Action::Engage { unit: 0 }).unwrap();
         {
             let h = &game.player(Seat::First).hand[0];
-            assert_eq!((h.state.atk_mod, h.state.life_mod), (0, 1));
+            assert_eq!((h.state().atk_mod, h.state().life_mod), (0, 1));
         }
         game.step(&db, Action::Engage { unit: 1 }).unwrap();
         let h = &game.player(Seat::First).hand[0];
-        assert_eq!((h.state.atk_mod, h.state.life_mod), (1, 1));
+        assert_eq!((h.state().atk_mod, h.state().life_mod), (1, 1));
     }
 
     #[test]
@@ -333,7 +333,7 @@ mod amulet_engaged_evidence {
         let mut game = game_with(&db, SWAPPER, &[OTHER_AMULET]);
         game.step(&db, Action::Engage { unit: 0 }).unwrap();
         let h = &game.player(Seat::First).hand[0];
-        assert_eq!((h.state.atk_mod, h.state.life_mod), (0, 0));
+        assert_eq!((h.state().atk_mod, h.state().life_mod), (0, 0));
     }
 
     #[test]
@@ -470,7 +470,7 @@ mod amulet_engaged_evidence {
             game.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(ACT_WATCHER)),
+                .any(|h| h.card() == CardId::new(ACT_WATCHER)),
             "the watcher was added to the hand"
         );
     }
@@ -575,7 +575,7 @@ mod returned_to_deck {
         game.player(Seat::First)
             .deck
             .iter()
-            .find(|h| h.card == CardId::new(card))
+            .find(|h| h.card() == CardId::new(card))
             .expect("the card is in the deck")
     }
 
@@ -601,7 +601,7 @@ mod returned_to_deck {
 
         let cost_card = find_deck_card(&game, COST_TEMP);
         assert_eq!(
-            deck_card_cost(cost_card, db.get(cost_card.card)),
+            deck_card_cost(cost_card, db.get(cost_card.card())),
             4,
             "the temporary cost change reaches the deck"
         );
@@ -612,7 +612,7 @@ mod returned_to_deck {
             "2/5 -> +1/+2 = 3/7 -> swapped = 7/3"
         );
         let keyword_card = find_deck_card(&game, KEYWORD_HAND);
-        assert!(keyword_card.state.keywords.contains(Keywords::RUSH));
+        assert!(keyword_card.state().keywords.contains(Keywords::RUSH));
         let grant_card = find_deck_card(&game, GRANT_HAND);
         assert_eq!(
             grant_card.granted(),
@@ -623,7 +623,7 @@ mod returned_to_deck {
         game.step(&db, Action::EndTurn).expect("end turn");
         let cost_card = find_deck_card(&game, COST_TEMP);
         assert_eq!(
-            deck_card_cost(cost_card, db.get(cost_card.card)),
+            deck_card_cost(cost_card, db.get(cost_card.card())),
             5,
             "the change until end of turn expires in the deck"
         );
@@ -881,7 +881,7 @@ mod stage_order {
             .player(Seat::First)
             .hand
             .iter()
-            .position(|h| h.card == CardId::new(SUMMON_NAMED))
+            .position(|h| h.card() == CardId::new(SUMMON_NAMED))
             .expect("the spell is in the hand");
         game.step(&db, Action::Play { hand: summon }).expect("play");
         assert!(

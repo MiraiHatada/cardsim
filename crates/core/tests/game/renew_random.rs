@@ -8,7 +8,7 @@ mod branching {
 
     /// カードIDの並びを、同じIDごとにまとめて数える（山札の集まり）。
     fn sorted_cards(cards: &[cardsim_core::ReserveCard]) -> Vec<u32> {
-        let mut ids: Vec<u32> = cards.iter().map(|card| card.card.raw()).collect();
+        let mut ids: Vec<u32> = cards.iter().map(|card| card.card().raw()).collect();
         ids.sort_unstable();
         ids
     }
@@ -129,7 +129,7 @@ mod branching {
             game.player(seat)
                 .hand
                 .iter()
-                .map(|h| h.card.raw())
+                .map(|h| h.card().raw())
                 .collect::<Vec<_>>()
         });
         game.renew_random(12);
@@ -138,7 +138,7 @@ mod branching {
                 game.player(seat)
                     .hand
                     .iter()
-                    .map(|h| h.card.raw())
+                    .map(|h| h.card().raw())
                     .collect::<Vec<_>>()
             }),
             hands

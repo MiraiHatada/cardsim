@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::mark::close_mark;
 use crate::palette::Palette;
-use crate::widgets::{Handler, labelled};
+use crate::widgets::{ButtonRole, Handler, RoleButton};
 
 /// 箱の囲みの線の太さ。箱の幅を決めるときに、中身の幅へ足す。
 pub const MODAL_FRAME: f32 = 1.;
@@ -20,8 +20,6 @@ pub const MODAL_FRAME: f32 = 1.;
 const DIALOG_MAX_H: f32 = 0.9;
 /// 題の字の大きさ。
 const TITLE_TEXT: f32 = 13.;
-/// ボタンの高さ。
-const BUTTON_H: f32 = 26.;
 
 /// ダイアログの下に並べるボタン。
 pub struct ModalButton {
@@ -30,6 +28,7 @@ pub struct ModalButton {
     pub label: String,
     /// 押せるか。偽なら薄くして押せなくする。
     pub enabled: bool,
+    pub role: ButtonRole,
     /// 右端へ離して置くか（「閉じる」など）。
     pub far: bool,
     pub press: Handler<()>,
@@ -42,6 +41,7 @@ impl ModalButton {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            role: ButtonRole::Normal,
             far: false,
             press,
         }
@@ -51,6 +51,13 @@ impl ModalButton {
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// 取り消せない操作のボタン。
+    #[must_use]
+    pub fn danger(mut self) -> Self {
+        self.role = ButtonRole::Danger;
         self
     }
 
@@ -184,31 +191,12 @@ fn button_row(palette: &'static Palette, buttons: Vec<ModalButton>) -> AnyElemen
             row = row.child(div().flex_1());
             spaced = true;
         }
-        row = row.child(modal_button(palette, button));
+        let press = button.press;
+        row = row.child(
+            RoleButton::new(palette, button.id, button.role, button.label)
+                .enabled(button.enabled)
+                .on_click(move |_, window, cx| press(&(), window, cx)),
+        );
     }
     row.into_any_element()
-}
-
-/// 下に並べるボタン1つ。押せないときは薄くする。
-fn modal_button(palette: &'static Palette, button: ModalButton) -> AnyElement {
-    let press = button.press;
-    let styled = labelled(button.id, Role::Button, button.label.clone())
-        .h(px(BUTTON_H))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.panel)
-        .text_size(px(12.))
-        .when(button.enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(move |_, window, cx| press(&(), window, cx))
-        })
-        .when(!button.enabled, |button| button.opacity(0.4))
-        .child(button.label);
-    styled.test_support().into_any_element()
 }

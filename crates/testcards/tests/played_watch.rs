@@ -190,7 +190,7 @@ fn a_played_follower_is_the_subject_of_a_hand_watch() {
         "the played follower is the subject and gets +1/+1"
     );
     assert_eq!(me.hand.len(), 1, "the hand watcher stays in hand");
-    assert_eq!(me.hand[0].card, CardId::new(HAND_PLAY_WATCHER));
+    assert_eq!(me.hand[0].card(), CardId::new(HAND_PLAY_WATCHER));
 }
 
 /// 信仰の見張りは、【エンハンス】でプレイしたフォロワーを本人として受け取る。

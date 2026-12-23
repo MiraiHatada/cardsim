@@ -111,7 +111,7 @@ fn a_hand_and_board_that_share_an_id_fail_the_invariant() {
 
     // 手札の1枚をそのまま場にも置く。
     let hand = g.player(Seat::First).hand[0].clone();
-    let mut placed = unit(g.alloc_id(), hand.card);
+    let mut placed = unit(g.alloc_id(), hand.card());
     placed.id = hand.id;
     g.players[Seat::First.index()].board.push(placed);
 

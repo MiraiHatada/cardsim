@@ -130,7 +130,7 @@ pub(crate) fn set_deck(game: &mut Game, seat: Seat, cards: &[u32]) {
 
 /// デッキの中身を比べるためのカードIDの並び。
 pub(crate) fn deck_ids(deck: &[ReserveCard]) -> Vec<u32> {
-    deck.iter().map(|h| h.card.raw()).collect()
+    deck.iter().map(|h| h.card().raw()).collect()
 }
 
 /// 与えられたデッキと seed でゲームを作り、両者のマリガンを飛ばす（swap 0）。

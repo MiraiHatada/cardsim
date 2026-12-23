@@ -105,9 +105,10 @@ fn mireille_rizet_evolves_both_and_adds_two_to_the_gauge() {
         "both Mireille & Rizet evolve"
     );
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(NOVA));
+    assert_eq!(me.hand[0].card(), CardId::new(NOVA));
     assert_eq!(
-        me.hand[0].state.evolutions_seen, 2,
+        me.hand[0].state().evolutions_seen,
+        2,
         "two evolutions add +2 to the gauge"
     );
 }

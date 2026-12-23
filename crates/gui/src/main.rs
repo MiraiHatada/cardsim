@@ -9,13 +9,13 @@
 //! cardsim-gui --play --from-record <id> [--step N]
 //!             [--human first|second|both] [--agent greedy|random]
 //! cardsim-gui --rehash-record <record.kamo>
-//! 共通：      [--data <cards.json>] [--images <dir>] [--cache <dir>] [--theme light|dark] [--lang ja|en]
+//! 共通：      [--data <cards.json>] [--images <dir>] [--cache <dir>] [--theme github-dark|github-dark-dimmed|github-light] [--lang ja|en]
 //!             [--settings <PATH>] [--no-focus] [--control [PORT]]
 //! ```
 //!
 //! - 引数が無ければ、記録の画面を前に出して起動する。
 //! - `--open <record>`：記録を読むだけの対局を開く。誰も手を進めない。DBには入れない。
-//! - `--open-record <id>`：利用者のDB（`user/cardsim.db`）の記録をIDで開く。誰も手を進めない。題名は記録の名前、無ければ「記録 #<id>」。
+//! - `--open-record <id>`：利用者のDB（`user/cardsim.db`）の記録をIDで開く。誰も手を進めない。タブの名前は記録の名前、無ければ「無題」。
 //! - `--step N`：最初に表示する盤面の位置。記録の指し手の数で数え、選択も1つと数える（0は開始時の盤面）。
 //!   画面に出す「N手目」は選択とエクストラPPの有効化・解除を数えないので、`--step` の数と一致しないことがある。
 //!   `--open` の既定は0、`--play --from` の既定は、値か合法手で再生が止まった記録なら止まった指し手の直前の盤面、それ以外は最後の盤面。
@@ -53,8 +53,8 @@ use std::time::Duration;
 use clap::Parser;
 
 use cardsim_app::{
-    AgentKind, Cards, DataDirs, DataLang, Environment, Locale, Match, OpenedRecord, RecordId,
-    ScreenName, Settings, Theme, UserStore,
+    AgentKind, Cards, DataDirs, DataLang, Environment, LocalTime, Locale, Match, OpenedRecord,
+    RecordId, ScreenName, Settings, Theme, UserStore,
 };
 use cardsim_gui_frame::{ScreenEntry, SettingsStore, Shared, Shell, WindowMode};
 use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayTabs, seed_from_time};
@@ -103,14 +103,14 @@ impl RecordSource {
         }
     }
 
-    /// ウィンドウの題名に出す名前。
-    fn title_name(&self) -> String {
+    /// ファイルから開いた記録のファイル名。DBの記録では `None`。
+    fn file_name(&self) -> Option<String> {
         match self {
-            Self::File(path) => path.file_name().map_or_else(
+            Self::File(path) => Some(path.file_name().map_or_else(
                 || path.display().to_string(),
                 |name| name.to_string_lossy().into_owned(),
-            ),
-            Self::Stored(id) => format!("record {id}"),
+            )),
+            Self::Stored(_) => None,
         }
     }
 }
@@ -224,7 +224,7 @@ struct Cli {
         help = "Rewrite the opening, end and result hashes of a record from a replay, then exit"
     )]
     rehash_record: Option<PathBuf>,
-    #[arg(long, value_name = "THEME", value_parser = parse_theme, help = "Theme for this launch: light or dark (not saved)")]
+    #[arg(long, value_name = "THEME", value_parser = parse_theme, help = "Theme for this launch: github-dark, github-dark-dimmed or github-light (not saved)")]
     theme: Option<Theme>,
     #[arg(long, value_name = "LANG", value_parser = parse_lang, help = "Language for this launch: ja or en (not saved)")]
     lang: Option<Locale>,
@@ -261,7 +261,8 @@ fn parse_agent(raw: &str) -> Result<AgentKind, String> {
 }
 
 fn parse_theme(raw: &str) -> Result<Theme, String> {
-    Theme::parse(raw).ok_or_else(|| "needs light or dark".to_string())
+    Theme::parse(raw)
+        .ok_or_else(|| "needs github-dark, github-dark-dimmed or github-light".to_string())
 }
 
 fn parse_lang(raw: &str) -> Result<Locale, String> {
@@ -329,11 +330,12 @@ fn open_record(cards: Cards, path: &Path) -> Result<OpenedRecord, String> {
 
 /// 利用者のDBの記録をIDで読み、その記録の環境に合うカードデータを選ぶ。
 /// 返す名前は、このときDBにある記録の名前。空の名前は `None`。
+/// 対戦日時（無ければ取り込んだ日時）をローカル時刻で返す。日時を取得できなければ `None`。
 fn open_stored_record(
     cards: Cards,
     db: &Path,
     id: RecordId,
-) -> Result<(OpenedRecord, Option<String>), String> {
+) -> Result<(OpenedRecord, Option<String>, Option<LocalTime>), String> {
     if !db.is_file() {
         return Err(format!("{}: no user store", db.display()));
     }
@@ -342,11 +344,13 @@ fn open_stored_record(
         .record(id)?
         .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
     let name = (!stored.entry.name.is_empty()).then(|| stored.entry.name.clone());
+    let seconds = stored.entry.played_at.unwrap_or(stored.entry.added_at);
+    let time = store.local_time(seconds).ok();
     let opened = cards.for_record_text(&stored.text)?;
     if let Some(notice) = rolled_back_notice(opened.rolled_back) {
         eprintln!("{notice}");
     }
-    Ok((opened, name))
+    Ok((opened, name, time))
 }
 
 /// 巻き戻したデータで開いたことを知らせる1行。巻き戻していなければ `None`。
@@ -480,20 +484,20 @@ fn main() {
             .or_else(|| args.open_record.map(RecordSource::Stored))
     };
     let latest = Arc::new(cards.clone());
-    let (cards, record, stored_name) = match &source {
+    let (cards, record, stored_name, stored_time) = match &source {
         Some(RecordSource::File(path)) => {
             let action = if args.play { "continue" } else { "open" };
             let opened = open_record(cards, path)
                 .unwrap_or_else(|error| fail(&format!("cannot {action} the record: {error}")));
-            (Arc::new(opened.cards), Some(opened.record), None)
+            (Arc::new(opened.cards), Some(opened.record), None, None)
         }
         Some(RecordSource::Stored(id)) => {
             let action = if args.play { "continue" } else { "open" };
-            let (opened, name) = open_stored_record(cards, &dirs.user_db(), *id)
+            let (opened, name, time) = open_stored_record(cards, &dirs.user_db(), *id)
                 .unwrap_or_else(|error| fail(&format!("cannot {action} record {id}: {error}")));
-            (Arc::new(opened.cards), Some(opened.record), name)
+            (Arc::new(opened.cards), Some(opened.record), name, time)
         }
-        None => (latest.clone(), None, None),
+        None => (latest.clone(), None, None, None),
     };
     let settings = with_overrides(saved.clone(), args.theme, args.lang);
     let mode = WindowMode {
@@ -501,13 +505,14 @@ fn main() {
         // 開発用の口で動かすウィンドウは、ユーザーの作業の前に出さない。
         show: args.control.is_none(),
     };
-    let (record_title, name) = match (&source, args.play) {
-        (Some(RecordSource::Stored(id)), false) => (
-            Some(cardsim_app::Labels::new(settings.lang).record_title(&id.to_string())),
-            stored_name,
-        ),
-        (Some(source), false) => (Some(source.title_name()), None),
-        _ => (None, None),
+    let record_file_name = if args.play {
+        None
+    } else {
+        source.as_ref().and_then(RecordSource::file_name)
+    };
+    let name = match (&source, args.play) {
+        (Some(RecordSource::Stored(_)), false) => stored_name,
+        _ => None,
     };
 
     // `--open`・`--open-record`・`--play` のどれも無ければ、記録の画面を前に出して起動する。
@@ -562,7 +567,7 @@ fn main() {
             config,
             initial_match,
             show_hidden: false,
-            record_title,
+            record_file_name,
             name,
         }
     } else {
@@ -578,7 +583,7 @@ fn main() {
             )
             .unwrap_or_else(|error| fail(&format!("cannot open the record: {error}")));
             match source {
-                RecordSource::Stored(id) => game.with_record(*id),
+                RecordSource::Stored(id) => game.with_record(*id).with_record_time(stored_time),
                 RecordSource::File(_) => game,
             }
         });
@@ -596,7 +601,7 @@ fn main() {
             config,
             initial_match,
             show_hidden: args.hidden,
-            record_title,
+            record_file_name,
             name,
         }
     };
@@ -668,7 +673,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("a temporary directory");
         let path = dir.join("settings.toml");
         Settings {
-            theme: Theme::Dark,
+            theme: Theme::GitHubDark,
             lang: Locale::Ja,
             ..Settings::default()
         }
@@ -677,12 +682,12 @@ mod tests {
         let (saved, warnings) = Settings::load(&path);
         assert!(warnings.is_empty(), "{warnings:?}");
 
-        let effective = with_overrides(saved.clone(), Some(Theme::Light), Some(Locale::En));
-        assert_eq!(effective.theme, Theme::Light);
+        let effective = with_overrides(saved.clone(), Some(Theme::GitHubLight), Some(Locale::En));
+        assert_eq!(effective.theme, Theme::GitHubLight);
         assert_eq!(effective.lang, Locale::En);
         // ファイルは変わらない。
         assert_eq!(Settings::load(&path).0, saved);
-        assert_eq!(Settings::load(&path).0.theme, Theme::Dark);
+        assert_eq!(Settings::load(&path).0.theme, Theme::GitHubDark);
     }
 
     /// `--control` だけのときの文字列の既定が、`gui-ctl` の既定のポートと食い違わない。

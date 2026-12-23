@@ -241,9 +241,9 @@ fn hand_buff(game: &Game, card: CardId) -> (i32, i32) {
     let card = game.players[Seat::First.index()]
         .hand
         .iter()
-        .find(|h| h.card == card)
+        .find(|h| h.card() == card)
         .expect("the hand card is still in hand");
-    (card.state.atk_mod, card.state.life_mod)
+    (card.state().atk_mod, card.state().life_mod)
 }
 
 /// プレイしたフォロワーが場に残る場合も、手札の見張りは働く。
@@ -288,7 +288,7 @@ fn a_hand_follower_watch_works_after_the_played_follower_leaves() {
         game.players[Seat::First.index()]
             .hand
             .iter()
-            .any(|h| h.card == cardsim_testcards::SELF_RETURNING_FOLLOWER),
+            .any(|h| h.card() == cardsim_testcards::SELF_RETURNING_FOLLOWER),
         "the played follower returned to hand"
     );
     assert_eq!(

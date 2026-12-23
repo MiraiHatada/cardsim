@@ -45,6 +45,9 @@ pub struct Tally {
     pub attacked_leader_this_turn: bool,
     /// このプレイヤーのフォロワーが前の自分のターンに相手のリーダーを攻撃した（「直前の自分のターンに…リーダーを攻撃していた」）。
     pub attacked_leader_last_turn: bool,
+    /// このプレイヤーのリーダーがこのターン中にダメージを受けた。0ダメージも数える [rule:damage.leader-damaged-zero]。
+    /// どちらのプレイヤーのターンが始まっても `false` に戻す [rule:damage.leader-damaged-this-turn]。
+    pub leader_damaged_this_turn: bool,
     /// このターンに【アクト】した自分のアミュレットのタイプの和。場を離れたアミュレットの分も残す。
     /// 未アクトなら `None`。タイプを持たないアミュレットだけをアクトしたなら `Some(Tribes::NONE)`。
     /// `Cond::ActedAmuletThisTurn` は、タイプ指定が無ければ `Some` か、あれば和と指定のタイプが重なるかを判定する [rule:amulet.act-this-turn]。
@@ -94,6 +97,9 @@ impl Tally {
                     }
                 }
             }
+            Occurrence::LeaderDamaged { seat, .. } if *seat == me => {
+                self.leader_damaged_this_turn = true;
+            }
             Occurrence::Attacked { seat, target, .. } if *seat == me => {
                 self.follower_attacked_this_turn = true;
                 if *target == AttackTarget::Leader {
@@ -124,6 +130,7 @@ impl Tally {
             Occurrence::TurnStarted { seat } => {
                 self.destroyed_followers_this_turn.clear();
                 self.engaged_amulets_this_turn = None;
+                self.leader_damaged_this_turn = false;
                 if *seat == me {
                     self.follower_attacked_this_turn = false;
                     self.attacked_leader_last_turn =

@@ -85,9 +85,10 @@ fn gran_djeeta_evolves_after_the_mode_draw() {
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 2, "mode (2) draws two followers");
     for card in hand {
-        assert_eq!(card.card, CardId::new(10021110));
+        assert_eq!(card.card(), CardId::new(10021110));
         assert_eq!(
-            card.state.evolutions_seen, 1,
+            card.state().evolutions_seen,
+            1,
             "cards drawn before the evolution witnessed it"
         );
     }

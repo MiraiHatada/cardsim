@@ -46,7 +46,7 @@ fn nurturing_woodsman_adds_and_summons_verdant_fairies() {
 
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(VERDANT_FAIRY)
     );
 
@@ -146,8 +146,8 @@ fn growth_bear_copies_the_card_with_its_hand_buffs() {
     give_hand(&mut game, Seat::First, GROWTH_BEAR);
     {
         let hand = &mut common::player_mut(&mut game, Seat::First).hand;
-        hand[0].state.atk_mod = 1;
-        hand[0].state.life_mod = 2;
+        hand[0].state_mut().atk_mod = 1;
+        hand[0].state_mut().life_mod = 2;
     }
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = game.player(Seat::First);
@@ -269,7 +269,7 @@ fn chloe_enhances_to_put_a_follower_on_the_board() {
         assert_eq!(me.board.len(), 1);
         assert_eq!(me.board[0].card, CardId::new(CHLOE));
         assert_eq!(me.hand.len(), 1);
-        assert_eq!(me.hand[0].card, CardId::new(QUICKBLADER));
+        assert_eq!(me.hand[0].card(), CardId::new(QUICKBLADER));
     }
 
     // PP 8では【エンハンス_8】が働く。手札のフォロワーを場に出し、このカードを手札に戻す。
@@ -291,7 +291,7 @@ fn chloe_enhances_to_put_a_follower_on_the_board() {
         assert_eq!(me.board.len(), 1);
         assert_eq!(me.board[0].card, CardId::new(QUICKBLADER));
         assert_eq!(me.hand.len(), 1);
-        assert_eq!(me.hand[0].card, CardId::new(CHLOE));
+        assert_eq!(me.hand[0].card(), CardId::new(CHLOE));
     }
 }
 
@@ -353,7 +353,7 @@ fn water_mirror_trust_summons_two_followers_and_buffs() {
     // デッキからは2種類が1枚ずつ出たので、残りは3枚。
     // (card:10011130) 1枚、(card:10011120) 1枚、(card:90001110) 1枚が残る。
     assert_eq!(me.deck.len(), 3);
-    let mut deck: Vec<u32> = me.deck.iter().map(|d| d.card.raw()).collect();
+    let mut deck: Vec<u32> = me.deck.iter().map(|d| d.card().raw()).collect();
     deck.sort_unstable();
     assert_eq!(
         deck,

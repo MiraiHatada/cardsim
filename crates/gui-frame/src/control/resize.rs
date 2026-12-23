@@ -3,27 +3,21 @@
 //! gpui の Windows 版の `resize` は `SetWindowPos` に `SWP_NOACTIVATE` を付けない。
 //! 隠したウィンドウでもアクティブになり、呼んだプロセスが前面を取れる立場（前面のターミナルから起こした子孫など）にあれば、ユーザーの入力の途中で前面が移る。
 //!
-//! 頼っているもの：gpui の `Window` が `raw_window_handle` 0.6の `HasWindowHandle` を実装していること。
+//! ハンドルは [`crate::hwnd`] から取る。
 //!
 //! 降りる条件と降り方：
 //! gpui を上げたときに、その版の `gpui_platform_windows`（または後継）の `resize` が `SWP_NOACTIVATE` を付けていれば、このモジュールを消す。
-//! `control.rs` の `request_size` を `Window::resize` の2回に戻し、`raw-window-handle` の依存と依存の許可の一覧（`ALLOWED`）の行も消す。
-//! gpui が `raw_window_handle` を上げて版が食い違えば、`Cargo.toml` の版を揃える。
+//! `control.rs` の `request_size` を `Window::resize` の2回に戻す。
 #![expect(
     unsafe_code,
     reason = "the Win32 window API is called through unsafe extern"
 )]
 
-use std::ffi::c_void;
 use std::io;
 
 use gpui_kit::{App, Pixels, Size, Window, px, size};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-/// Win32 のウィンドウハンドル。
-type Hwnd = *mut c_void;
-/// Win32 の `BOOL`。
-type Bool = i32;
+use crate::hwnd::{self, Bool, Hwnd};
 
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_NOZORDER: u32 = 0x0004;
@@ -60,7 +54,7 @@ unsafe extern "system" {
 /// この関数は `Window` を借りている間（`update_window` などの中）に呼ばれるので、`SetWindowPos` は executor に載せ、借りを返した後に打つ。
 /// ハンドル・倍率・外枠の差は、借りている間に読んでおく。
 pub(super) fn request(window: &Window, cx: &App, requested: Size<Pixels>) -> Result<(), String> {
-    let handle = window_handle(window)?;
+    let handle = hwnd::of(window)?;
     let border = border_size(handle)?;
     let scale_factor = window.scale_factor();
     let outer = |size: Size<Pixels>| {
@@ -81,17 +75,6 @@ pub(super) fn request(window: &Window, cx: &App, requested: Size<Pixels>) -> Res
         })
         .detach();
     Ok(())
-}
-
-/// gpui の `Window` が持つ Win32 のウィンドウハンドル。
-/// 取れないときと Win32 以外のハンドルは誤りにする。
-fn window_handle(window: &Window) -> Result<isize, String> {
-    let handle = HasWindowHandle::window_handle(window)
-        .map_err(|error| format!("the window's handle: {error}"))?;
-    match handle.as_raw() {
-        RawWindowHandle::Win32(handle) => Ok(handle.hwnd.get()),
-        other => Err(format!("the window's handle is not Win32: {other:?}")),
-    }
 }
 
 /// ウィンドウの外枠の大きさからクライアント領域の大きさを引いた `(width, height)`。
@@ -117,7 +100,7 @@ fn rect(
         right: 0,
         bottom: 0,
     };
-    // SAFETY: `handle` は `window_handle` が返したこのアプリのウィンドウで、`rect` はこの関数の生きたローカル変数。
+    // SAFETY: `handle` は `hwnd::of` が返したこのアプリのウィンドウで、`rect` はこの関数の生きたローカル変数。
     // Win32 は `rect` にだけ書き込む。
     let ok = unsafe { get(handle as Hwnd, &raw mut rect) };
     if ok == 0 {
@@ -130,7 +113,7 @@ fn rect(
 /// ウィンドウの外枠の大きさを `(width, height)` にする。
 /// 位置・Zオーダー・アクティブ状態は変えない。
 fn set_size(handle: isize, (width, height): (i32, i32)) -> Result<(), io::Error> {
-    // SAFETY: `handle` は `window_handle` が返したこのアプリのウィンドウ。
+    // SAFETY: `handle` は `hwnd::of` が返したこのアプリのウィンドウ。
     // 打つまでに閉じていれば、Win32 は無効なハンドルとして失敗を返す。
     // 引数は Win32 の型に合い、`SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE` なので位置・Zオーダー・アクティブ状態は変えない。
     let ok = unsafe {

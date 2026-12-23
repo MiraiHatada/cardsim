@@ -27,6 +27,7 @@ fn the_keyword_list_holds_every_constant_once_in_bit_order() {
         Keywords::BANISH_ON_LEAVE,
         Keywords::DAMAGE_CAP_3,
         Keywords::CHOICE_LOCK,
+        Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
     ];
 
     let mut covered = Keywords::NONE;

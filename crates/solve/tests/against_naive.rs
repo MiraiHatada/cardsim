@@ -8,7 +8,7 @@ use cardsim_core::{
     Action, ActionError, CardDb, CardId, Game, Outcome, Phase, RandomClass, RandomRequest,
     RandomValue, Seat,
 };
-use cardsim_solve::{Answer, Goal, Question, solve};
+use cardsim_solve::{Answer, Goal, Next, NodeId, Plan, Question, solve};
 
 use common::*;
 
@@ -61,13 +61,13 @@ fn naive_search_with_goal(
         };
     }
     *budget -= 1;
-    if reaches_goal(game, seat, turn, goal) {
+    if reaches_goal(game, seat, goal) {
         return Naive {
             win: Some(0),
             ..Naive::default()
         };
     }
-    if is_terminal(game, seat, turn) {
+    if is_terminal(game, seat) {
         return Naive::default();
     }
     let mut best: Option<u32> = None;
@@ -139,7 +139,7 @@ fn naive_action(
     let mut cut = false;
     let mut hidden = false;
     for leaf in leaves {
-        if reaches_goal(&leaf, seat, turn, goal) {
+        if reaches_goal(&leaf, seat, goal) {
             continue;
         }
         let child = naive_search_with_goal(db, &leaf, seat, turn, remaining, goal, budget);
@@ -182,8 +182,8 @@ fn naive_values(
             Ok(())
         }
         Err(ActionError::NeedsValue(request)) => {
-            // 問いのターンが終わった後の乱数は、だれのものでも先を流さない。
-            if request.turn != turn {
+            // 相手のターンに入った後は、見えないカードの乱数だけ打ち切る。公開の乱数と山札切れは処理を続ける。
+            if request.turn != turn && is_hidden(&request, seat) {
                 return Err(Stop::Never);
             }
             let candidates: Vec<RandomValue> = if request.any_deck_card && request.seat != seat {
@@ -209,6 +209,7 @@ fn naive_values(
             Ok(())
         }
         Err(ActionError::Illegal) => panic!("{action:?} was legal but rejected"),
+        Err(ActionError::Unseen { .. }) => panic!("{action:?} asked an unseen card"),
         Err(ActionError::RandomValue) => panic!("the values do not follow the request"),
     }
 }
@@ -237,25 +238,22 @@ fn is_hidden_value(value: &RandomValue, seat: Seat) -> bool {
     }
 }
 
-fn is_win(game: &Game, seat: Seat, turn: u32) -> bool {
-    matches!(
-        game.phase,
-        Phase::Over(Outcome::Win(winner)) if winner == seat && game.turn == turn
-    )
+/// 解くプレイヤーの勝ちか。相手の最初の入力待ちで探索が止まるので、ここで判定する決着はすべて問いの範囲内にある。
+fn is_win(game: &Game, seat: Seat) -> bool {
+    matches!(game.phase, Phase::Over(Outcome::Win(winner)) if winner == seat)
 }
 
 /// この局面で目標を達成したか。`solve` の判定を呼ばず、テストの側で書く。
-fn reaches_goal(game: &Game, seat: Seat, turn: u32, goal: Goal) -> bool {
-    if is_win(game, seat, turn) {
+fn reaches_goal(game: &Game, seat: Seat, goal: Goal) -> bool {
+    if is_win(game, seat) {
         // 勝てば相手の場は意味を失うので、フォロワーを全部いなくする目標でも勝ちを達成と数える。
         return true;
     }
     match goal {
         Goal::Lethal => false,
-        // 問いのターンのうち、行動を処理し終えた局面だけを数える。選ぶ途中は含めない。アミュレットは数えない。
+        // ターン終了を選ぶ前の自分の入力待ちで判定する。処理中の選択待ちとアミュレットは対象外。
         Goal::ClearBoard => {
             matches!(game.phase, Phase::Main(s) if s == seat)
-                && game.turn == turn
                 && game
                     .player(seat.other())
                     .board
@@ -265,10 +263,10 @@ fn reaches_goal(game: &Game, seat: Seat, turn: u32, goal: Goal) -> bool {
     }
 }
 
-fn is_terminal(game: &Game, seat: Seat, turn: u32) -> bool {
+fn is_terminal(game: &Game, seat: Seat) -> bool {
     match game.phase {
         Phase::Over(_) | Phase::Mulligan(_) => true,
-        Phase::Main(s) => s != seat || game.turn != turn,
+        Phase::Main(s) => s != seat,
         Phase::Choosing(s) => s != seat,
     }
 }
@@ -412,6 +410,77 @@ fn the_solver_matches_the_naive_search_on_small_positions() {
     println!(
         "compared {positions} positions with the naive search, {found} found, \
          {compared_hidden} with replaced hidden cards"
+    );
+}
+
+/// 手順に「ターン終了」で勝つ分岐があるか。
+fn ends_the_turn_to_win(plan: &Plan, node: NodeId) -> bool {
+    let node = plan.node(node);
+    node.branches.iter().any(|branch| match branch.next {
+        Next::Win => node.action == Action::EndTurn,
+        Next::Node(next) => ends_the_turn_to_win(plan, next),
+    })
+}
+
+#[test]
+fn the_solver_matches_the_naive_search_when_the_opponents_crest_burns_them() {
+    let db = db();
+    let mut positions = 0;
+    let mut found = 0;
+    let mut wins_by_ending_the_turn = 0;
+    for seed in 0..8u64 {
+        for (index, game) in simulate(&db, 100 + seed).into_iter().enumerate() {
+            let mut game = reduce(game);
+            let seat = match game.phase {
+                Phase::Main(seat) => seat,
+                Phase::Choosing(seat) => seat,
+                _ => continue,
+            };
+            set_crest(&mut game, seat.other(), BURNDNITE_CREST);
+            // クレストの2ダメージだけで倒せる体力と、攻撃を1回足せば倒せる体力を混ぜる。
+            set_life(&mut game, seat.other(), 1 + (index % 3) as i32);
+            let question = Question::own(game.clone()).expect("the position is inside a turn");
+            let solution = solve(&db, &question, |_| true).expect("the position is supported");
+
+            let mut budget = 50_000;
+            let naive = naive_search(&db, &game, seat, game.turn, 5, &mut budget);
+            if naive.cut {
+                continue;
+            }
+            positions += 1;
+            match &solution.answer {
+                Answer::Found(plan) => {
+                    assert_eq!(
+                        naive.win,
+                        Some(plan.length()),
+                        "seed {seed}, turn {}, seat {seat:?}: the solver found {} actions, the naive {}",
+                        game.turn,
+                        plan.length(),
+                        naive.win.map_or("none".to_string(), |n| n.to_string()),
+                    );
+                    found += 1;
+                    if !plan.is_empty() && ends_the_turn_to_win(plan, plan.root()) {
+                        wins_by_ending_the_turn += 1;
+                    }
+                }
+                Answer::NoWin { hidden_branches: _ } => {
+                    assert_eq!(
+                        naive.win, None,
+                        "seed {seed}, turn {}, seat {seat:?}: the naive found a win",
+                        game.turn
+                    );
+                }
+                Answer::Unknown { .. } => panic!("the solve was not cut off"),
+            }
+        }
+    }
+    println!(
+        "compared {positions} positions, {found} found, {wins_by_ending_the_turn} of them by ending the turn"
+    );
+    assert!(positions >= 80, "too few compared positions: {positions}");
+    assert!(
+        wins_by_ending_the_turn >= 40,
+        "too few wins by ending the turn: {wins_by_ending_the_turn}"
     );
 }
 

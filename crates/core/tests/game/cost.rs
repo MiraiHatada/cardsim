@@ -29,8 +29,8 @@ mod deck_changes {
         for _ in 0..2 {
             end_turns(&mut g, &db, 2);
             let h = &g.player(Seat::First).hand[0];
-            assert_eq!(h.card, CardId::new(BIG7));
-            costs.push(h.cost(db.get(h.card)));
+            assert_eq!(h.card(), CardId::new(BIG7));
+            costs.push(h.cost(db.get(h.card())));
             player_mut(&mut g, Seat::First).hand.clear();
         }
         costs.sort_unstable();
@@ -89,11 +89,11 @@ mod deck_changes {
         end_turns(&mut g, &db, 2);
         let h = &g.player(Seat::First).hand[0];
         assert_eq!(
-            h.state.cost,
+            h.state().cost,
             cardsim_core::Timed::settled(0),
             "ended with the turn"
         );
-        assert_eq!(h.cost(db.get(h.card)), 7);
+        assert_eq!(h.cost(db.get(h.card())), 7);
     }
 }
 
@@ -114,7 +114,7 @@ mod target_ranges {
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         let cost = |g: &Game, i: usize| {
             let h = &g.player(Seat::Second).hand[i];
-            h.cost(db.get(h.card))
+            h.cost(db.get(h.card()))
         };
         assert_eq!(
             (cost(&g, 0), cost(&g, 1)),
@@ -156,7 +156,7 @@ mod target_ranges {
                 .chain(p.deck.iter())
                 .find(|h| h.id == test_id(400))
                 .expect("the card is in the deck or in the hand");
-            c.raw_cost(db.get(c.card))
+            c.raw_cost(db.get(c.card()))
         };
         assert_eq!(cost(&g), 3, "+1 in the deck too");
         end_turns(&mut g, &db, 2);
@@ -249,7 +249,7 @@ mod splits_and_transforms {
         let costs: Vec<u8> = me
             .deck
             .iter()
-            .map(|h| cardsim_core::state::deck_card_cost(h, db.get(h.card)))
+            .map(|h| cardsim_core::state::deck_card_cost(h, db.get(h.card())))
             .collect();
         assert_eq!(costs, vec![2, 0, 1], "only followers -3 (stops at 0)");
     }
@@ -269,7 +269,7 @@ mod splits_and_transforms {
         let drawn = me
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(COST_FIVE))
+            .find(|h| h.card() == CardId::new(COST_FIVE))
             .expect("the drawn follower");
         assert_eq!(
             drawn.cost(db.get(CardId::new(COST_FIVE))),
@@ -297,7 +297,7 @@ mod temporary {
             let hand = &g.player(Seat::First).hand;
             let at = hand
                 .iter()
-                .position(|h| h.card == CardId::new(11))
+                .position(|h| h.card() == CardId::new(11))
                 .expect("the card stays in the hand");
             hand[at].cost(db.get(CardId::new(11)))
         };
@@ -363,7 +363,7 @@ mod chosen {
         g.players[0].max_pp = 1;
         g.players[0].pp = 1;
         let mut chosen = make_hand_card(901, 301);
-        chosen.state.cost = cardsim_core::Timed::settled(-3);
+        chosen.state_mut().cost = cardsim_core::Timed::settled(-3);
         g.players[0].hand = vec![make_hand_card(900, 300), chosen];
         g.players[1].board = vec![make_unit(
             500,
@@ -414,10 +414,134 @@ mod enhance {
         me.max_pp = 5;
         me.pp = 5;
         let mut card = make_hand_card(900, 60);
-        card.state.cost = cardsim_core::Timed::settled(-2); // 手札でのコストは1だが、【エンハンス】では5を払う。
+        card.state_mut().cost = cardsim_core::Timed::settled(-2); // 手札でのコストは1だが、【エンハンス】では5を払う。
         me.hand = vec![card];
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(g.player(Seat::First).pp, 0, "paid 5, not the discounted 1");
         assert_eq!(g.player(Seat::Second).life, 18, "enhance worked");
+    }
+}
+
+/// デッキのコストを指定する効果 [rule:cost.deck-set]。
+mod deck_cost_set {
+    use crate::cards::builders::*;
+    use cardsim_core::{CardDb, CardDef, CardFilter, CardId, Cond, CostChange, Effect, Seat};
+
+    const CHEAP: u32 = 530;
+    const SIX: u32 = 531;
+    const ELEVEN: u32 = 532;
+    const SET_FIVE: u32 = 533;
+    const DRAW_ALL: u32 = 534;
+    const HALVE: u32 = 535;
+    const ADD_THREE: u32 = 536;
+
+    fn costly(id: u32, cost: u8) -> CardDef {
+        CardDef {
+            cost,
+            ..follower(id, 1, 1, Vec::new())
+        }
+    }
+
+    fn test_db() -> CardDb {
+        db_with([
+            costly(CHEAP, 4),
+            costly(SIX, 6),
+            costly(ELEVEN, 11),
+            spell(
+                SET_FIVE,
+                Effect::ModifyDeckCosts {
+                    filter: CardFilter {
+                        min_cost: Some(6),
+                        ..CardFilter::ANY
+                    },
+                    change: CostChange::Set(5),
+                },
+            ),
+            spell(DRAW_ALL, Effect::Draw(3.into())),
+            spell(HALVE, Effect::HalveDeckCosts),
+            spell(
+                ADD_THREE,
+                Effect::ModifyDeckCosts {
+                    filter: CardFilter::ANY,
+                    change: CostChange::Add(3),
+                },
+            ),
+        ])
+    }
+
+    /// 手札のコスト（カードID順）を返す。引いた3枚を含む。
+    fn drawn_costs(db: &CardDb, before: &[u32]) -> Vec<(u32, u8)> {
+        let mut hand = before.to_vec();
+        hand.push(DRAW_ALL);
+        let mut g = setup(db, &hand);
+        set_deck(&mut g, Seat::First, &[CHEAP, SIX, ELEVEN]);
+        for _ in 0..hand.len() {
+            play(&mut g, db, 0);
+        }
+        let mut out: Vec<(u32, u8)> = g
+            .player(Seat::First)
+            .hand
+            .iter()
+            .map(|c| {
+                let id = c.seen().unwrap().0;
+                (id.raw(), c.cost(db.get(id)))
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn only_cards_at_or_above_the_cost_are_set() {
+        let db = test_db();
+        assert_eq!(
+            drawn_costs(&db, &[SET_FIVE]),
+            [(CHEAP, 4), (SIX, 5), (ELEVEN, 5)]
+        );
+    }
+
+    /// 前の半減と±は上書きされ、後の半減と±は指定した値に働く。
+    #[test]
+    fn a_set_overwrites_earlier_changes_and_later_changes_apply_to_it() {
+        let db = test_db();
+        // 半減して4→2、6→3、11→6。コスト6以上は11だけ（11→5）。
+        assert_eq!(
+            drawn_costs(&db, &[HALVE, SET_FIVE]),
+            [(CHEAP, 2), (SIX, 3), (ELEVEN, 5)]
+        );
+        // +3して7、9、14。すべて6以上なので5になり、その後の+3は8。
+        assert_eq!(
+            drawn_costs(&db, &[ADD_THREE, SET_FIVE, ADD_THREE]),
+            [(CHEAP, 8), (SIX, 8), (ELEVEN, 8)]
+        );
+    }
+
+    #[test]
+    fn a_card_in_hand_is_not_touched() {
+        let db = test_db();
+        let mut g = setup(&db, &[SET_FIVE, ELEVEN]);
+        play(&mut g, &db, 0);
+        let card = &g.player(Seat::First).hand[0];
+        assert_eq!(card.cost(db.get(CardId::new(ELEVEN))), 11);
+    }
+
+    /// 「これのコストがn以下なら」はプレイ時のコストがnと等しい場合も満たす [rule:cost.own-cost-at-play]。
+    #[test]
+    fn the_condition_on_this_cost_counts_up_to_the_bound() {
+        const GATE: u32 = 537;
+        let mut db = test_db();
+        db.insert(spell(
+            GATE,
+            Effect::If(Cond::ThisCostAtMost(1), Box::new(Effect::Draw(1.into()))),
+        ));
+        for (cost, hand_after) in [(1, 1), (2, 0)] {
+            let mut card = db.get(CardId::new(GATE)).clone();
+            card.cost = cost;
+            let mut db = db.clone();
+            db.insert(card);
+            let mut g = setup(&db, &[GATE]);
+            play(&mut g, &db, 0);
+            assert_eq!(g.player(Seat::First).hand.len(), hand_after, "cost {cost}");
+        }
     }
 }

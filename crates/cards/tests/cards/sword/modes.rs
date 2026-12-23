@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
+use cardsim_core::ReserveCard;
 
 #[test]
 fn gold_coin_draws_or_damages_by_mode() {
@@ -144,7 +145,7 @@ fn usurpation_hideout_adds_loot_in_either_mode() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card)
+        .map(ReserveCard::card)
         .collect();
     assert_eq!(
         hand_ids,
@@ -163,7 +164,7 @@ fn usurpation_hideout_adds_loot_in_either_mode() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card)
+        .map(ReserveCard::card)
         .collect();
     assert_eq!(
         hand_ids,

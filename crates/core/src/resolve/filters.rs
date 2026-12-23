@@ -1,6 +1,7 @@
 //! `FusionFilter`・`CardFilter` に適合するか。
 
 use super::{CardDb, CardDef, CardFilter, Ctx, FusionFilter, Game};
+use crate::state::Unseen;
 
 impl FusionFilter {
     /// `def` をこの【融合】で融合してよいか（名指しのカードはカードIDで照合する） [fact:card-id.same-name]。
@@ -47,11 +48,11 @@ impl Game {
         def: &CardDef,
         cost: u8,
         ctx: &Ctx,
-    ) -> bool {
-        let cost_ok = filter
-            .cost
-            .as_deref()
-            .is_none_or(|v| self.eval_value(db, v, ctx) == i32::from(cost));
-        cost_ok && filter.matches_at(def, cost)
+    ) -> Result<bool, Unseen> {
+        let cost_ok = match filter.cost.as_deref() {
+            None => true,
+            Some(v) => self.eval_value(db, v, ctx)? == i32::from(cost),
+        };
+        Ok(cost_ok && filter.matches_at(def, cost))
     }
 }

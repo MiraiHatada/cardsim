@@ -392,6 +392,28 @@ fn a_question_in_the_middle_of_a_choice_is_not_clear_yet() {
 }
 
 #[test]
+fn a_win_at_the_opponents_turn_start_counts_as_a_clear_board() {
+    let db = db();
+    // 相手の場の(card:10763110) は倒せないが、相手のターン開始時にクレストの2ダメージで勝てる。
+    // フォロワーが残っていても、リーサルと同じ範囲で勝てば達成。
+    let mut game = base_game(&db, 53);
+    game.turn = 5;
+    set_board(
+        &mut game,
+        Seat::Second,
+        &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
+    );
+    set_crest(&mut game, Seat::Second, BURNDNITE_CREST);
+    set_life(&mut game, Seat::Second, 2);
+    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let Answer::Found(plan) = solution.answer else {
+        panic!("the crest wins: {:?}", solution.answer);
+    };
+    assert_eq!(plan.length(), 1);
+    assert_eq!(actions(&plan), vec![Action::EndTurn]);
+}
+
+#[test]
 fn an_end_of_turn_clear_after_the_turn_is_not_counted() {
     let db = db();
     // 《文面:10524110》

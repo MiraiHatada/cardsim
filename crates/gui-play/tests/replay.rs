@@ -447,7 +447,7 @@ fn assert_a_face_down_hand_is_never_named(
         let mut in_hands: Vec<String> = Vec::new();
         for game in [&steps[index.saturating_sub(1)].game, &steps[index].game] {
             for seat in [Seat::First, Seat::Second] {
-                in_hands.extend(game.player(seat).hand.iter().map(|card| name(card.card)));
+                in_hands.extend(game.player(seat).hand.iter().map(|card| name(card.card())));
             }
         }
         let hidden: Vec<String> = in_hands
@@ -709,6 +709,29 @@ fn a_human_seat_in_a_record_cannot_act(cx: &mut TestAppContext) {
         });
         window.press("ctrl-e", cx);
         assert_eq!(steps(cx), len, "nothing moves the game on");
+    })
+    .unwrap();
+}
+
+/// 記録の再生中は操作の起点を設けず、取れる行動の印だけを渡す。
+#[gpui_kit::test]
+fn a_record_shows_what_cards_can_do_without_letting_them_act(cx: &mut TestAppContext) {
+    let cards = common::test_cards();
+    let session = reopened(&cards, &greedy_game(&cards, 3));
+    let len = session.len();
+    let (handle, view) = open(cx, Arc::new(cards), session, false);
+    cx.update_window(handle, |_, _, cx| {
+        let mut cues = 0;
+        for step in 0..len {
+            view.update(cx, |view, cx| view.go_to(step, cx));
+            let screen = view.read(cx).screen().expect("a game");
+            assert!(
+                screen.sources.is_empty(),
+                "step {step}: a card can be pressed"
+            );
+            cues += screen.cues.len();
+        }
+        assert!(cues > 0, "no step shows what a card can do");
     })
     .unwrap();
 }

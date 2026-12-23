@@ -111,6 +111,7 @@ IDはカード一覧のデータの `tribe_names`。コードのローカル定�
 | アサイラント     | Encroacher  | tribe 19 | `Tribes::ENCROACHER`  |
 | アナテマ         | Anathema    | tribe 20 | `ANATHEMA`            |
 | 証拠             | Clue        | tribe 21 | `Tribes::CLUE`        |
+| スノーマン       | Snowman     | tribe 22 | `Tribes::SNOWMAN`     |
 
 `MYSTERIA`・`GOLEM`・`SHIKIGAMI`・`ANATHEMA` は `rune.rs` のローカル定数。タイプ名と同じ語を含むカード名・カードID定数は別に扱う。
 

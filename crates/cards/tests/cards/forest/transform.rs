@@ -54,7 +54,7 @@ fn rose_queen_transforms_a_card_whose_cost_fell_to_zero() {
     let (queen, rose, dear_elf) = (10114120, 90014310, 10114110);
     let mut game = setup_hand(&db, &[queen, dear_elf], 10);
     common::player_mut(&mut game, Seat::First).hand[1]
-        .state
+        .state_mut()
         .cost = cardsim_core::Timed::settled(-20);
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(hand_ids(&game, Seat::First), vec![rose]);

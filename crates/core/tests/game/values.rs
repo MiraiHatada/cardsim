@@ -484,3 +484,36 @@ mod effect_steps {
         assert_eq!(played.atk, 4, "2 + 2 rune cards");
     }
 }
+
+/// これのカウントを読む値。
+mod this_countdown {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{Ability, Action, Effect, Seat, TurnSide, Value, Watch};
+
+    const TICK: u32 = 580;
+
+    #[test]
+    fn a_crest_reads_its_own_countdown() {
+        let db = db_with([crest(
+            TICK,
+            Some(3),
+            vec![Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::Damage(Target::EnemyLeader, Value::ThisCountdown),
+            )],
+        )]);
+        let mut g = setup(&db, &[]);
+        let mut held = crest_of(1, TICK);
+        held.countdown = Some(3);
+        player_mut(&mut g, Seat::First)
+            .leader_area
+            .crests
+            .push(held);
+        g.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(g.player(Seat::Second).life, 17);
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(g.player(Seat::Second).life, 15, "the countdown is now 2");
+    }
+}

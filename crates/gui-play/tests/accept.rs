@@ -19,7 +19,7 @@ mod common;
 fn options(
     decks: Vec<cardsim_app::StoredDeck>,
     initial_match: Option<Match>,
-    record_title: Option<String>,
+    record_file_name: Option<String>,
 ) -> PlayOptions {
     PlayOptions {
         decks,
@@ -30,7 +30,7 @@ fn options(
         },
         initial_match,
         show_hidden: false,
-        record_title,
+        record_file_name,
         name: None,
     }
 }
@@ -86,18 +86,11 @@ fn frame(cx: &mut gpui_kit::TestAppContext, handle: gpui_kit::AnyWindowHandle) {
 }
 
 /// 頼みを預ける。枠が見張っている `Requests` に書く。
-fn put(cx: &mut gpui_kit::TestAppContext, opened: &common::OpenedPlay, game: Match, title: &str) {
+fn put(cx: &mut gpui_kit::TestAppContext, opened: &common::OpenedPlay, game: Match) {
     let requests = opened.requests.clone();
     cx.update(|cx| {
         requests.update(cx, |requests, cx| {
-            requests.put(
-                Request::OpenMatch {
-                    game,
-                    title: title.to_string(),
-                    name: None,
-                },
-                cx,
-            );
+            requests.put(Request::OpenMatch { game, name: None }, cx);
         });
     });
 }
@@ -138,29 +131,26 @@ fn a_record_opens_in_a_new_tab_and_leaves_the_unsaved_game(cx: &mut gpui_kit::Te
     });
     let steps = cx.update(|cx| opened.view.read(cx).session().expect("a game").len());
 
-    put(
-        cx,
-        &opened,
-        opened_record(cards.clone(), &test_decks, 7),
-        "記録 #7",
-    );
+    let record =
+        opened_record(cards.clone(), &test_decks, 7).with_record(cardsim_app::RecordId::new(7));
+    put(cx, &opened, record);
     frame(cx, opened.handle);
     assert_eq!(
         cx.update(|cx| opened.shell.read(cx).front()),
         ScreenName::Play
     );
-    let (count, read_only, title) = cx.update(|cx| {
+    let (count, read_only, record_id) = cx.update(|cx| {
         let tabs = opened.tabs.read(cx);
         let view = tabs.front_view().read(cx);
         (
             tabs.tab_count(),
             view.screen().expect("a game").read_only,
-            view.record_title().map(str::to_string),
+            view.game().and_then(cardsim_app::Match::record),
         )
     });
     assert_eq!(count, 2, "the record opened in its own tab");
     assert!(read_only, "the record is read only");
-    assert_eq!(title.as_deref(), Some("記録 #7"));
+    assert_eq!(record_id, Some(cardsim_app::RecordId::new(7)));
 
     // 元の対局は消えず、手数もそのまま。
     cx.update(|cx| {
@@ -194,7 +184,8 @@ fn a_new_game_after_a_record_of_an_old_environment_is_played_in_the_latest(
         std::path::PathBuf::new(),
         None,
     );
-    put(cx, &opened, record, "記録 #7");
+    let record = record.with_record(cardsim_app::RecordId::new(7));
+    put(cx, &opened, record);
     frame(cx, opened.handle);
     assert_eq!(
         cx.update(|cx| opened.view.read(cx).cards().data_environment()),

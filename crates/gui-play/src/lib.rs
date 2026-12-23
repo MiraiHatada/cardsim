@@ -158,8 +158,8 @@ pub struct PlayOptions {
     pub initial_match: Option<Match>,
     /// 起動時に非公開情報を表示するか。
     pub show_hidden: bool,
-    /// 開いた記録の、名前が無いときにタブへ出す語（「記録 #12」）。
-    pub record_title: Option<String>,
+    /// 再生用に開いたファイルの名前。それ以外は `None`。
+    pub record_file_name: Option<String>,
     /// 開いた記録にDBで付いている名前。
     pub name: Option<String>,
 }

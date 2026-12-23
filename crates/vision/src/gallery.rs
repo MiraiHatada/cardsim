@@ -1,0 +1,514 @@
+//! 公式の絵から作るSIFT特徴の見本。
+//!
+//! 利用者の手元で公式画像から生成し、ファイルに保存する。照合時には元の画像を読まない。
+//! 記述子の各成分は0〜255の整数なので1バイトで保存する。
+//! 投票用の索引には特徴を絞って登録し、得票上位の見本だけをより多くの特徴で照合する。
+
+use std::io::Read as _;
+use std::path::Path;
+
+use cardsim_core::CardId;
+use cardsim_cv::features::DESCRIPTOR_DIM;
+use cardsim_cv::flann::{DescriptorIndex, IndexConfig};
+use image::{RgbImage, RgbaImage};
+
+/// 公式カード画像内の絵の領域（画像全体に対する相対座標）。名前やコストの帯を除く。
+const OFFICIAL_ART: [f32; 4] = [0.07, 0.18, 0.93, 0.81];
+/// 相似変換で画面上の位置を求めるための絵の中心。
+pub(crate) const ART_CENTER: [f32; 2] = [0.5, 0.495];
+/// 票を集める索引に使う、見本1枚の特徴の数。SIFTに渡す設定で、境目と応答が同じ特徴は全部残るので、
+/// 実際の数は少し超えることがある。
+const VOTE_FEATURES: usize = 300;
+/// 置き方を確かめるのに使う、見本1枚と切り出しの特徴の数。境目の扱いは [`VOTE_FEATURES`] と同じ。
+pub(crate) const MATCH_FEATURES: usize = 1200;
+const OCTAVE_LAYERS: usize = 3;
+const CONTRAST_THRESHOLD: f32 = 0.01;
+const EDGE_THRESHOLD: f32 = 12.0;
+const SIGMA: f32 = 1.6;
+const INDEX_SEED: u64 = 0x5eed_5eed_5eed_5eed;
+
+const MAGIC: &[u8; 8] = b"SVGALLRY";
+const VERSION: u32 = 1;
+/// 見本を作り直すコマンド。読めない見本のエラーに添える。
+pub const REBUILD_COMMAND: &str = "cargo run -p cardsim-vision --release --example eye -- gallery";
+
+/// カード画像が通常版か進化後か。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Normal,
+    Evolved,
+}
+
+impl Look {
+    pub fn name(self) -> &'static str {
+        match self {
+            Look::Normal => "normal",
+            Look::Evolved => "evolved",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Look::Normal => 0,
+            Look::Evolved => 1,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Look> {
+        match code {
+            0 => Some(Look::Normal),
+            1 => Some(Look::Evolved),
+            _ => None,
+        }
+    }
+}
+
+/// 通常・進化後・スタイル・再録の公式画像をハッシュで列挙する。
+///
+/// 同じカード定義でも画像のハッシュが異なれば別の見本にする。
+pub fn card_looks(
+    catalog: &cardsim_data::CardCatalog,
+    meta: &cardsim_data::CardMeta,
+) -> Vec<(Look, String)> {
+    let mut looks: Vec<(Look, String)> = Vec::new();
+    let mut push = |look, hash: &str| {
+        if !hash.is_empty() && !looks.iter().any(|(_, known)| known == hash) {
+            looks.push((look, hash.to_string()));
+        }
+    };
+    push(Look::Normal, &meta.image_hash);
+    push(Look::Evolved, meta.evo_image_hash.as_deref().unwrap_or(""));
+    for style in &meta.styles {
+        push(Look::Normal, &style.image_hash);
+        push(Look::Evolved, style.evo_image_hash.as_deref().unwrap_or(""));
+    }
+    // 再録の絵も原書のカードIDに紐づく。
+    for &print in catalog.printings_of(meta.def.id) {
+        let Some(printing) = catalog.printing(print) else {
+            continue;
+        };
+        push(Look::Normal, &printing.image_hash);
+        push(
+            Look::Evolved,
+            printing.evo_image_hash.as_deref().unwrap_or(""),
+        );
+    }
+    looks
+}
+
+/// 見本にする1枚の画像。
+pub struct Source {
+    pub card: CardId,
+    pub look: Look,
+    pub image: RgbImage,
+}
+
+/// 見本1枚の特徴。
+pub(crate) struct Entry {
+    pub(crate) card: CardId,
+    pub(crate) look: Look,
+    /// 絵の中心を公式画像の画素座標で求めるための画像サイズ。
+    pub(crate) size: [u16; 2],
+    /// 置き方を確かめる特徴の位置（公式画像の座標）と記述子。
+    pub(crate) points: Vec<[f32; 2]>,
+    pub(crate) descriptors: Vec<u8>,
+}
+
+/// 公式の絵の見本と、票を集める索引。
+pub struct Gallery {
+    pub(crate) entries: Vec<Entry>,
+    /// `index` の行の区切り。見本 `i` の票を集める特徴は `offsets[i]..offsets[i + 1]`。
+    pub(crate) offsets: Vec<usize>,
+    /// 票を集める索引。特徴は索引だけが持つ。
+    pub(crate) index: Option<DescriptorIndex>,
+}
+
+/// [`Gallery::build`] の結果。
+pub struct Built {
+    pub gallery: Gallery,
+    /// 元の画像が無く、見本を作れなかった件数。
+    pub missing: usize,
+}
+
+/// 絵の特徴を取る。`features` は残す数で、境目と応答が同じ特徴は全部残る。
+pub(crate) fn features_of(
+    gray: cardsim_cv::Image8<'_>,
+    features: usize,
+) -> Option<cardsim_cv::features::Features> {
+    cardsim_cv::features::extract(
+        gray,
+        cardsim_cv::features::Config {
+            features,
+            octave_layers: OCTAVE_LAYERS,
+            contrast_threshold: CONTRAST_THRESHOLD,
+            edge_threshold: EDGE_THRESHOLD,
+            sigma: SIGMA,
+        },
+    )
+}
+
+/// 特徴の値は0〜255の整数。
+fn quantized(descriptors: &[f32]) -> Vec<u8> {
+    descriptors.iter().map(|&value| value as u8).collect()
+}
+
+/// 見本1枚の特徴と、票を集める索引の特徴。
+fn entry(source: &Source) -> (Entry, Vec<u8>) {
+    let (width, height) = source.image.dimensions();
+    let [x0, y0, x1, y1] = OFFICIAL_ART;
+    let x = (x0 * width as f32).round() as u32;
+    let y = (y0 * height as f32).round() as u32;
+    let right = ((x1 * width as f32).round() as u32).min(width);
+    let bottom = ((y1 * height as f32).round() as u32).min(height);
+    let art = image::imageops::crop_imm(
+        &source.image,
+        x,
+        y,
+        right.saturating_sub(x),
+        bottom.saturating_sub(y),
+    )
+    .to_image();
+    let gray = cardsim_cv::Image8::rgb(art.as_raw(), art.width() as usize, art.height() as usize)
+        .and_then(cardsim_cv::imgproc::rgb_to_gray);
+    let extract = |features| {
+        gray.as_ref()
+            .and_then(|gray| features_of(gray.view(), features))
+    };
+    let votes = extract(VOTE_FEATURES)
+        .map(|found| quantized(&found.descriptors))
+        .unwrap_or_default();
+    let (points, descriptors) = extract(MATCH_FEATURES)
+        .map(|found| {
+            let points = found
+                .points()
+                .iter()
+                .map(|p| [p[0] + x as f32, p[1] + y as f32])
+                .collect();
+            (points, quantized(&found.descriptors))
+        })
+        .unwrap_or_default();
+    let entry = Entry {
+        card: source.card,
+        look: source.look,
+        size: [
+            u16::try_from(width).unwrap_or(u16::MAX),
+            u16::try_from(height).unwrap_or(u16::MAX),
+        ],
+        points,
+        descriptors,
+    };
+    (entry, votes)
+}
+
+impl Gallery {
+    /// 渡された順に画像から見本を作る。
+    pub fn from_sources(sources: &[Source]) -> Gallery {
+        Self::from_entries(sources.iter().map(entry).collect())
+    }
+
+    fn from_entries(made: Vec<(Entry, Vec<u8>)>) -> Gallery {
+        let mut offsets = vec![0];
+        let mut votes: Vec<f32> =
+            Vec::with_capacity(made.iter().map(|(_, votes)| votes.len()).sum());
+        let mut entries = Vec::with_capacity(made.len());
+        for (entry, found) in made {
+            votes.extend(found.iter().map(|&v| f32::from(v)));
+            offsets.push(votes.len() / DESCRIPTOR_DIM);
+            entries.push(entry);
+        }
+        Self::with_index(entries, offsets, votes)
+    }
+
+    /// 目録の全カードの見た目から作る。`listed` が偽のカードは入れない。
+    /// 画像は `images_dir` の `<ハッシュ>.png`。無い画像は数えて飛ばし、壊れた画像はエラーにする。
+    /// 見本は目録順に並べる。スレッド数にはよらない。
+    pub fn build(
+        catalog: &cardsim_data::CardCatalog,
+        listed: impl Fn(CardId) -> bool,
+        images_dir: &Path,
+    ) -> Result<Built, String> {
+        let looks: Vec<(CardId, Look, String)> = catalog
+            .iter()
+            .filter(|meta| listed(meta.def.id))
+            .flat_map(|meta| {
+                card_looks(catalog, meta)
+                    .into_iter()
+                    .map(|(look, hash)| (meta.def.id, look, hash))
+            })
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let chunk = looks.len().div_ceil(threads).max(1);
+        type Made = Result<Option<(Entry, Vec<u8>)>, String>;
+        let one = |(card, look, hash): &(CardId, Look, String)| -> Made {
+            let path = images_dir.join(format!("{hash}.png"));
+            if !path.exists() {
+                return Ok(None);
+            }
+            let image = image::open(&path)
+                .map_err(|e| format!("failed to read card image '{}': {e}", path.display()))?
+                .into_rgb8();
+            Ok(Some(entry(&Source {
+                card: *card,
+                look: *look,
+                image,
+            })))
+        };
+        let parts: Vec<Vec<Made>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = looks
+                .chunks(chunk)
+                .map(|part| scope.spawn(move || part.iter().map(one).collect()))
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|_| vec![Err("a gallery worker panicked".to_string())])
+                })
+                .collect()
+        });
+        let mut entries = Vec::with_capacity(looks.len());
+        let mut missing = 0;
+        for found in parts.into_iter().flatten() {
+            match found? {
+                Some(entry) => entries.push(entry),
+                None => missing += 1,
+            }
+        }
+        if entries.is_empty() {
+            return Err(format!(
+                "no card images found in '{}'",
+                images_dir.display()
+            ));
+        }
+        Ok(Built {
+            gallery: Self::from_entries(entries),
+            missing,
+        })
+    }
+
+    fn with_index(entries: Vec<Entry>, offsets: Vec<usize>, votes: Vec<f32>) -> Gallery {
+        let index = DescriptorIndex::build(
+            votes,
+            IndexConfig {
+                trees: 5,
+                checks: 64,
+                seed: INDEX_SEED,
+            },
+        );
+        Gallery {
+            entries,
+            offsets,
+            index,
+        }
+    }
+
+    /// 見本の数。
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// ファイルに置くバイト列。同じ見本は同じバイト列になる。
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let votes = self
+            .index
+            .as_ref()
+            .map_or(&[][..], DescriptorIndex::descriptors);
+        let mut out = header();
+        put_u32(&mut out, self.entries.len());
+        put_u32(&mut out, votes.len() / DESCRIPTOR_DIM);
+        for (i, entry) in self.entries.iter().enumerate() {
+            out.extend_from_slice(&entry.card.raw().to_le_bytes());
+            out.push(entry.look.code());
+            for side in entry.size {
+                out.extend_from_slice(&side.to_le_bytes());
+            }
+            let (from, to) = (self.offsets[i], self.offsets[i + 1]);
+            put_u32(&mut out, to - from);
+            put_u32(&mut out, entry.points.len());
+            out.extend(quantized(
+                &votes[from * DESCRIPTOR_DIM..to * DESCRIPTOR_DIM],
+            ));
+            for point in &entry.points {
+                for value in point {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&entry.descriptors);
+        }
+        out
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let failed = |e: std::io::Error| format!("failed to save '{}': {e}", path.display());
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        std::fs::write(path, self.to_bytes()).map_err(failed)
+    }
+
+    /// ファイルを順に読む。ファイル全体をいったんメモリに置かない。
+    pub fn load(path: &Path) -> Result<Gallery, String> {
+        let failed = |reason: String| {
+            format!(
+                "card gallery '{}' {reason}; rebuild it with `{REBUILD_COMMAND}`",
+                path.display()
+            )
+        };
+        let file =
+            std::fs::File::open(path).map_err(|e| failed(format!("cannot be opened ({e})")))?;
+        let length = file
+            .metadata()
+            .map_err(|e| failed(format!("cannot be opened ({e})")))?
+            .len();
+        Self::from_reader(std::io::BufReader::new(file), length).map_err(failed)
+    }
+
+    /// [`Gallery::to_bytes`] の出力から復元する。形式の版か特徴の設定が違えばエラー。
+    pub fn from_bytes(bytes: &[u8]) -> Result<Gallery, String> {
+        Self::from_reader(bytes, bytes.len() as u64)
+    }
+
+    /// `length` は `source` 全体のバイト数。
+    fn from_reader(source: impl std::io::Read, length: u64) -> Result<Gallery, String> {
+        let expected = header();
+        let mut reader = Reader { source };
+        let found = reader.bytes(MAGIC.len())?;
+        if found != MAGIC {
+            return Err("is not a card gallery (bad magic)".to_string());
+        }
+        if reader.bytes(expected.len() - MAGIC.len())? != expected[MAGIC.len()..] {
+            return Err("was built with another format version or other SIFT settings".to_string());
+        }
+        let count = reader.u32()?;
+        let total = reader.u32()?;
+        let mut entries = Vec::new();
+        let mut offsets = vec![0];
+        // 見出しの数が壊れていても、ファイルに入りきらない大きさは確保しない。
+        if (total as u64).saturating_mul(DESCRIPTOR_DIM as u64) > length {
+            return Err("has a wrong total".to_string());
+        }
+        let mut votes = Vec::with_capacity(total * DESCRIPTOR_DIM);
+        for _ in 0..count {
+            let card = CardId::new(reader.u32()? as u32);
+            let look = Look::from_code(reader.array::<1>()?[0])
+                .ok_or_else(|| "has an unknown look".to_string())?;
+            let size = [
+                u16::from_le_bytes(reader.array()?),
+                u16::from_le_bytes(reader.array()?),
+            ];
+            let vote_count = reader.u32()?;
+            let point_count = reader.u32()?;
+            votes.extend(reader.descriptors(vote_count)?.into_iter().map(f32::from));
+            offsets.push(votes.len() / DESCRIPTOR_DIM);
+            let mut points = Vec::new();
+            for _ in 0..point_count {
+                points.push([
+                    f32::from_le_bytes(reader.array()?),
+                    f32::from_le_bytes(reader.array()?),
+                ]);
+            }
+            let descriptors = reader.descriptors(point_count)?;
+            entries.push(Entry {
+                card,
+                look,
+                size,
+                points,
+                descriptors,
+            });
+        }
+        if offsets.last() != Some(&total) {
+            return Err("has a wrong total".to_string());
+        }
+        if reader.source.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
+            return Err("has trailing bytes".to_string());
+        }
+        Ok(Self::with_index(entries, offsets, votes))
+    }
+}
+
+/// 形式の版と、特徴の値が決まる設定。どれかが違う見本は読まない。
+fn header() -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    for value in [VOTE_FEATURES, MATCH_FEATURES, OCTAVE_LAYERS] {
+        put_u32(&mut out, value);
+    }
+    for value in [CONTRAST_THRESHOLD, EDGE_THRESHOLD, SIGMA]
+        .into_iter()
+        .chain(OFFICIAL_ART)
+    {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out
+}
+
+fn put_u32(out: &mut Vec<u8>, value: usize) {
+    let value = u32::try_from(value).unwrap_or(u32::MAX);
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+struct Reader<R> {
+    source: R,
+}
+
+impl<R: std::io::Read> Reader<R> {
+    fn bytes(&mut self, length: usize) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        let read = std::io::Read::by_ref(&mut self.source)
+            .take(length as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| format!("cannot be read ({e})"))?;
+        if read != length {
+            return Err("is cut short".to_string());
+        }
+        Ok(out)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], String> {
+        let mut out = [0; N];
+        self.source
+            .read_exact(&mut out)
+            .map_err(|_| "is cut short".to_string())?;
+        Ok(out)
+    }
+
+    fn u32(&mut self) -> Result<usize, String> {
+        Ok(u32::from_le_bytes(self.array()?) as usize)
+    }
+
+    /// 特徴 `count` 個分の記述子。
+    fn descriptors(&mut self, count: usize) -> Result<Vec<u8>, String> {
+        let length = count
+            .checked_mul(DESCRIPTOR_DIM)
+            .ok_or_else(|| "is cut short".to_string())?;
+        self.bytes(length)
+    }
+}
+
+/// `frame` と指定の矩形（画素）が重なる領域をグレースケールに変換する。重ならなければ `None`。
+pub(crate) fn gray_crop(frame: &RgbaImage, area: [u32; 4]) -> Option<cardsim_cv::Image8Buf> {
+    let [x0, y0, x1, y1] = area;
+    let (width, height) = (
+        x1.min(frame.width()).saturating_sub(x0),
+        y1.min(frame.height()).saturating_sub(y0),
+    );
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for y in y0..y0 + height {
+        for x in x0..x0 + width {
+            rgb.extend_from_slice(&frame.get_pixel(x, y).0[..3]);
+        }
+    }
+    cardsim_cv::imgproc::rgb_to_gray(cardsim_cv::Image8::rgb(
+        &rgb,
+        width as usize,
+        height as usize,
+    )?)
+}

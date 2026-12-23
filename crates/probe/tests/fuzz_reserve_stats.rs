@@ -55,7 +55,7 @@ fn a_stat_change_on_a_non_follower_in_the_hand_or_deck_fails_the_invariant() {
         g.players[first]
             .hand
             .iter()
-            .all(|h| h.card == CardId::new(SPELL)),
+            .all(|h| h.card() == CardId::new(SPELL)),
         "the first player's hand holds spells only"
     );
     assert!(
@@ -64,22 +64,22 @@ fn a_stat_change_on_a_non_follower_in_the_hand_or_deck_fails_the_invariant() {
     );
 
     // 手札のスペルに、手札の欄（`atk_mod`）の変化を付ける。
-    g.players[first].hand[0].state.atk_mod = 1;
+    g.players[first].hand[0].state_mut().atk_mod = 1;
     let err = fuzz::check_reserve_stats(&db, &g).expect_err("a stat change on a hand spell");
     assert!(err.contains("hand"), "{err}");
     assert!(err.contains("+1/+0"), "{err}");
-    g.players[first].hand[0].state.atk_mod = 0;
+    g.players[first].hand[0].state_mut().atk_mod = 0;
 
     // デッキのスペルに、デッキの欄（`deck_life_mod`）の変化を付ける。
-    g.players[first].deck[0].state.deck_life_mod = 1;
+    g.players[first].deck[0].state_mut().deck_life_mod = 1;
     let err = fuzz::check_reserve_stats(&db, &g).expect_err("a stat change on a deck spell");
     assert!(err.contains("deck"), "{err}");
     assert!(err.contains("+0/+1"), "{err}");
-    g.players[first].deck[0].state.deck_life_mod = 0;
+    g.players[first].deck[0].state_mut().deck_life_mod = 0;
 
     // フォロワーは手札・デッキで変化を持ってよい（不変条件はフォロワーを参照しない）。
-    g.players[second].hand[0].state.atk_mod = 1;
-    g.players[second].deck[0].state.deck_life_mod = 1;
+    g.players[second].hand[0].state_mut().atk_mod = 1;
+    g.players[second].deck[0].state_mut().deck_life_mod = 1;
     assert!(
         fuzz::check_reserve_stats(&db, &g).is_ok(),
         "a follower in the hand or deck may take a stat change"

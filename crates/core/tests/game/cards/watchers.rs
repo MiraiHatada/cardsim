@@ -462,9 +462,9 @@ pub(crate) fn cost_in_hand(g: &Game, db: &CardDb, seat: Seat, card: u32) -> u8 {
         .player(seat)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .expect("the card is in the hand");
-    h.cost(db.get(h.card))
+    h.cost(db.get(h.card()))
 }
 
 pub(crate) fn give_crest(g: &mut Game, id: u32, card: u32) {

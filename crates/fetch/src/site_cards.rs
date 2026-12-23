@@ -34,6 +34,7 @@ use std::str::FromStr;
 
 use serde_json::{Map, Value, json};
 
+use cardsim_data::CardCatalog;
 use cardsim_raw::{cards_file, details_dir, history_dir, terms_file};
 
 use crate::DataLang;
@@ -234,9 +235,9 @@ pub struct CardsOutcome {
     /// 取れなかった詳細。
     /// 数えるのは一覧を書いたかどうかによらず、`cards.json` を書き換えるのは一覧が変わったときだけ。
     pub failed_details: Vec<DetailFailure>,
-    /// `cards.json` が目録の境界の型に変換できなかった理由。
-    /// 一覧を書き換えなかった回も手元の `cards.json` を変換して確かめる。
-    /// ファイルはどちらもそのまま。
+    /// `cards.json` の変換か、変換したデータから目録を組む段で失敗した理由。
+    /// 一覧を書き換えなかった回も手元の `cards.json` を検査する。
+    /// 検査に失敗してもファイルはそのまま。
     pub check_failure: Option<FetchError>,
 }
 
@@ -1423,7 +1424,7 @@ fn cached_detail_is_stale(
 }
 
 /// 取り込みで取る詳細：一覧のカードのうち、変わった・増えたもの、手元に無いもの、手元のものが古いもの（`refetch` ならすべて）と、一覧に無い参照先のうち手元に無いもの。
-/// 形の項目（`specific_effect_card_info`）には公式に詳細が無いので取らない。
+/// `specific_effect_card_info` の形のうち、一覧の `card_details` にレコードがある形だけ詳細を取る。
 /// 並びは一覧の順。
 fn detail_plan(
     payload: &Map<String, Value>,
@@ -1500,7 +1501,7 @@ fn detail_plan(
     // 取った詳細の中で初めて見つけた参照先は、一覧の `cards` に無い。
     // その回に取れなかった参照先を次の回に取り直せるよう、今の一覧のカードと一覧の `cards` の参照先から始めて、手元の詳細の `related_card_ids` を推移的にたどる。
     // 一覧から外れた古い詳細や別形式の詳細は起点にしない（縮みや形式の切り替えの後に、関係の無い参照先を取りに行かない）。
-    // 形には公式に詳細が無いので、たどる先に入れない。
+    // 一覧の `card_details` に無い形には詳細が無いので、参照をたどる対象から除く。
     let mut pending: Vec<String> = listed.keys().cloned().collect();
     pending.extend(referenced_ids(payload.get("cards")));
     let mut visited: HashSet<String> = HashSet::new();
@@ -1530,7 +1531,7 @@ fn detail_plan(
 }
 
 /// `cards` の `related_card_ids` が指す id。
-/// `specific_effect_card_ids` は形（クレストなど）で、公式に詳細が無いので分ける。
+/// `specific_effect_card_ids` が指す形には詳細が無いものもあるので、ここでは集めない。
 fn related_ids(cards: Option<&Value>) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for (_, info) in entries(cards) {
@@ -1788,18 +1789,23 @@ fn fetch_details(
     let mut queue: Vec<String> = plan.to_vec();
     let mut seen: HashSet<String> = queue.iter().cloned().collect();
     seen.extend(listed.keys().cloned());
-    // その回に知っている形（一覧・手元の詳細・取った詳細）。形には詳細が無いので要求しない。
-    let mut known_forms: HashSet<String> = entries(payload.get("specific_effect_card_info"))
-        .map(|(id, _)| id.clone())
+    // 一覧・手元の詳細・取得した詳細から、要求しない形を集める。
+    // 一覧の `card_details` にレコードがある形は、詳細を取るので除く。
+    let recordless = |forms: Option<&Value>| -> Vec<String> {
+        entries(forms)
+            .map(|(id, _)| id.clone())
+            .filter(|id| !listed.contains_key(id))
+            .collect()
+    };
+    let mut known_forms: HashSet<String> = recordless(payload.get("specific_effect_card_info"))
+        .into_iter()
         .collect();
     if let Ok(dir_entries) = std::fs::read_dir(details_dir) {
         for entry in dir_entries.flatten() {
             let Ok(detail) = read_json(&entry.path()) else {
                 continue;
             };
-            known_forms.extend(
-                entries(detail.get("specific_effect_card_info")).map(|(key, _)| key.clone()),
-            );
+            known_forms.extend(recordless(detail.get("specific_effect_card_info")));
         }
     }
     seen.extend(known_forms.iter().cloned());
@@ -1809,7 +1815,7 @@ fn fetch_details(
     while index < queue.len() {
         let id = queue[index].clone();
         index += 1;
-        // 待っている間に形と分かった id は要求しない（取ってしまった後の分は終わりに数え直す）。
+        // 取得を待つ間に詳細が無い形と分かったIDは要求しない。すでに要求した分は最後に数え直す。
         if known_forms.contains(&id) {
             continue;
         }
@@ -1863,10 +1869,10 @@ fn fetch_details(
                 )));
             }
         }
-        // 詳細の中の形（クレストなど）には公式に詳細が無いので、たどる先に入れない。
-        for (form, _) in entries(data.get("specific_effect_card_info")) {
-            known_forms.insert(form.clone());
+        // 取得した詳細から新たに分かった形も、一覧にレコードが無ければ要求しない。
+        for form in recordless(data.get("specific_effect_card_info")) {
             seen.insert(form.clone());
+            known_forms.insert(form);
         }
         let mut next: BTreeSet<String> = entries(sub_details).map(|(key, _)| key.clone()).collect();
         next.extend(referenced_ids(data.get("cards")));
@@ -1879,7 +1885,7 @@ fn fetch_details(
         }
         fetched.push((id, data));
     }
-    // 取っている間に形と分かった id は、詳細が無いのが正しいので失敗に数えない。
+    // 取得中に詳細が無い形と分かったIDは失敗に数えない。
     failures.retain(|failure| !known_forms.contains(&failure.card_id));
     Ok((fetched, failures))
 }
@@ -1899,7 +1905,7 @@ pub(crate) struct CardsImages {
 }
 
 impl CardsPrepared {
-    /// 詳細と `cards.json`（変わっていれば）を書き、`cards.json` を変換に通す。
+    /// 詳細を書き、一覧に差があれば `cards.json` を書き換える。差が無くても `cards.json` から目録を組んで検査する。
     /// 画像は取らない。
     /// 画像を頼まれていれば、そのための [`CardsImages`] を返す（書いた後に取る）。
     pub(crate) fn write(
@@ -1972,9 +1978,7 @@ impl CardsPrepared {
             warn_english_ids(dir, &self.payload, log);
         }
 
-        // 取得の後の検査：cards.json を目録の境界の型へ変換する。
-        // サイトが文面の差分無しに形を変えたら（読む欄が移ったなど）ここで落ちる。
-        // 一覧を書き換えなかった回も、壊れた手元に気づけるように変換する（どちらもファイルはそのまま）。
+        // サイトのデータ構造が変わった場合も、`cards.json` から目録を組めるか検査して異常を検出する。
         let check_failure = check_written(&cards_path, self.write_list, log);
         let images = self.request.images.then(|| CardsImages {
             card_details: self
@@ -2007,7 +2011,7 @@ impl CardsImages {
     }
 }
 
-/// `cards.json` を変換に通す。落ちたらその理由。`written` は一覧を書き換えたか（文言だけに使う）。
+/// `cards.json` を変換して目録を組み、失敗した理由を返す。一覧を書き換えたかを示す `written` はログにだけ使う。
 fn check_written(cards_path: &Path, written: bool, log: Log) -> Option<FetchError> {
     let name = cards_path
         .file_name()
@@ -2018,7 +2022,7 @@ fn check_written(cards_path: &Path, written: bool, log: Log) -> Option<FetchErro
         Ok(bytes) => bytes,
         Err(err) => return Some(FetchError::Io(err)),
     };
-    match cardsim_raw::convert(bytes.as_slice()) {
+    let failure: FetchError = match cardsim_raw::convert(bytes.as_slice()) {
         Ok((imported, report)) => {
             if !report.unknown_markup.is_empty() {
                 let shown: Vec<String> = report
@@ -2033,20 +2037,23 @@ fn check_written(cards_path: &Path, written: bool, log: Log) -> Option<FetchErro
                     shown.join(", ")
                 ));
             }
-            log(&format!(
-                "[OK] {name} converts ({} cards)",
-                imported.cards.len()
-            ));
-            None
+            let count = imported.cards.len();
+            // 変換では検出できないIDの重複なども検査する。
+            match CardCatalog::from_import(imported) {
+                Ok(_) => {
+                    log(&format!("[OK] {name} converts ({count} cards)"));
+                    return None;
+                }
+                Err(err) => err.into(),
+            }
         }
-        Err(err) => {
-            let which = if written { "written" } else { "stored" };
-            log(&format!(
-                "[FAIL] the {which} {name} does not convert: {err} (the file is left as it is)"
-            ));
-            Some(err.into())
-        }
-    }
+        Err(err) => err.into(),
+    };
+    let which = if written { "written" } else { "stored" };
+    log(&format!(
+        "[FAIL] the {which} {name} does not convert: {failure} (the file is left as it is)"
+    ));
+    Some(failure)
 }
 
 /// 一覧のカードID（`sort_card_id_list`）。

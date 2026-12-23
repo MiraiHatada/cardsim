@@ -12,11 +12,11 @@ fn tsubasa_adds_gauge() {
 
     give_hand(&mut game, TSUBASA);
     give_hand(&mut game, EUSTACE);
-    assert_eq!(game.player(Seat::First).hand[1].state.evolutions_seen, 0);
+    assert_eq!(game.player(Seat::First).hand[1].state().evolutions_seen, 0);
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let p1 = game.player(Seat::First);
-    assert_eq!(p1.hand[0].state.evolutions_seen, 1);
+    assert_eq!(p1.hand[0].state().evolutions_seen, 1);
 }
 
 // (card:10472110)。
@@ -137,7 +137,7 @@ fn luo_damages_six_times_and_buffs_enemy_hand_followers() {
         g.player(Seat::Second)
             .hand
             .iter()
-            .all(|h| h.state.atk_mod == 1 && h.state.life_mod == 0),
+            .all(|h| h.state().atk_mod == 1 && h.state().life_mod == 0),
         "every enemy hand follower gets +1/+0"
     );
     assert!(

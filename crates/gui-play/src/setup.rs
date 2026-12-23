@@ -3,13 +3,12 @@
 use std::time::Duration;
 
 use cardsim_app::{AgentKind, Notice, Seat, StoredDeck};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
-use cardsim_gui_parts::widgets::{Handler, Ui, labelled};
+use cardsim_gui_parts::widgets::{ButtonRole, Handler, RoleButton, Ui, joined, labelled};
 
 use super::{Humans, PlayConfig};
 
@@ -74,133 +73,129 @@ pub(super) fn setup_panel(
             let selected = config.decks[seat.index()] == index;
             let change = input.change.clone();
             row = row.child(
-                Button::new(ids::play_deck(seat, index))
-                    .small()
-                    .label(stored.name())
-                    .when(
-                        selected,
-                        gpui_kit::component::button::ButtonVariants::primary,
-                    )
-                    .on_click(move |_, window, cx| {
-                        change(&SetupChange::Deck(seat, index), window, cx);
-                    }),
+                RoleButton::new(
+                    palette,
+                    ids::play_deck(seat, index),
+                    ButtonRole::Choice { selected },
+                    stored.name().to_string(),
+                )
+                .on_click(move |_, window, cx| {
+                    change(&SetupChange::Deck(seat, index), window, cx);
+                }),
             );
         }
         panel = panel.child(row);
     }
-    let mut humans = h_flex().gap(px(6.)).child(
-        div()
-            .w(px(80.))
-            .text_color(palette.header)
-            .child(labels.your_seat()),
-    );
-    for (id, value) in [
+    let seats = [
         (ids::PLAY_HUMAN_FIRST, Humans::First),
         (ids::PLAY_HUMAN_SECOND, Humans::Second),
         (ids::PLAY_HUMAN_BOTH, Humans::Both),
-    ] {
+    ]
+    .into_iter()
+    .map(|(id, value)| {
         let change = input.change.clone();
-        humans = humans.child(
-            Button::new(id)
-                .small()
-                .label(labels.humans(value.seats()))
-                .when(
-                    config.humans == value,
-                    gpui_kit::component::button::ButtonVariants::primary,
-                )
-                .on_click(move |_, window, cx| {
-                    change(&SetupChange::Humans(value), window, cx);
-                }),
-        );
-    }
+        let role = ButtonRole::Choice {
+            selected: config.humans == value,
+        };
+        RoleButton::new(palette, id, role, labels.humans(value.seats())).on_click(
+            move |_, window, cx| {
+                change(&SetupChange::Humans(value), window, cx);
+            },
+        )
+    });
+    let humans = h_flex()
+        .gap(px(6.))
+        .child(
+            div()
+                .w(px(80.))
+                .text_color(palette.header)
+                .child(labels.your_seat()),
+        )
+        .child(joined(palette, seats.collect()));
     // 両方の席を人間が指すときは、CPUの種類と着手間隔を使わない。行は残し、押せない灰色にする。
     let no_cpu = config.humans == Humans::Both;
-    let mut agents = h_flex().gap(px(6.)).child(
-        div()
-            .w(px(80.))
-            .text_color(if no_cpu {
-                palette.muted
-            } else {
-                palette.header
-            })
-            .child(labels.opponent()),
-    );
-    for kind in AgentKind::ALL {
+    let kinds = AgentKind::ALL.into_iter().map(|kind| {
         let change = input.change.clone();
-        agents = agents.child(
-            Button::new(ids::play_agent(kind.name()))
-                .small()
-                .label(labels.agent_kind_name(kind.name()))
-                .when(
-                    !no_cpu && config.agent == kind,
-                    gpui_kit::component::button::ButtonVariants::primary,
-                )
-                .disabled(no_cpu)
-                .on_click(move |_, window, cx| {
-                    change(&SetupChange::Agent(kind), window, cx);
-                }),
-        );
-    }
-    let mut delays = h_flex().gap(px(6.)).child(
-        div()
-            .w(px(80.))
-            .text_color(if no_cpu {
-                palette.muted
-            } else {
-                palette.header
+        let role = ButtonRole::Choice {
+            selected: !no_cpu && config.agent == kind,
+        };
+        let name = labels.agent_kind_name(kind.name()).to_string();
+        RoleButton::new(palette, ids::play_agent(kind.name()), role, name)
+            .enabled(!no_cpu)
+            .on_click(move |_, window, cx| {
+                change(&SetupChange::Agent(kind), window, cx);
             })
-            .child(labels.agent_delay()),
-    );
-    for ms in DELAYS_MS {
+    });
+    let agents = h_flex()
+        .gap(px(6.))
+        .child(
+            div()
+                .w(px(80.))
+                .text_color(if no_cpu {
+                    palette.muted
+                } else {
+                    palette.header
+                })
+                .child(labels.opponent()),
+        )
+        .child(joined(palette, kinds.collect()));
+    let choices = DELAYS_MS.into_iter().map(|ms| {
         let change = input.change.clone();
-        delays = delays.child(
-            Button::new(ids::play_delay(ms))
-                .small()
-                .label(labels.delay_ms(ms))
-                .when(
-                    !no_cpu && config.delay == Duration::from_millis(ms),
-                    gpui_kit::component::button::ButtonVariants::primary,
-                )
-                .disabled(no_cpu)
-                .on_click(move |_, window, cx| {
-                    change(&SetupChange::Delay(ms), window, cx);
-                }),
-        );
-    }
+        let role = ButtonRole::Choice {
+            selected: !no_cpu && config.delay == Duration::from_millis(ms),
+        };
+        RoleButton::new(palette, ids::play_delay(ms), role, labels.delay_ms(ms))
+            .enabled(!no_cpu)
+            .on_click(move |_, window, cx| {
+                change(&SetupChange::Delay(ms), window, cx);
+            })
+    });
+    let delays = h_flex()
+        .gap(px(6.))
+        .child(
+            div()
+                .w(px(80.))
+                .text_color(if no_cpu {
+                    palette.muted
+                } else {
+                    palette.header
+                })
+                .child(labels.agent_delay()),
+        )
+        .child(joined(palette, choices.collect()));
     let seed = config.seed.to_string();
     let (seed_down, seed_up) = (input.change.clone(), input.change.clone());
-    let seeds =
-        h_flex()
-            .gap(px(6.))
-            .items_center()
-            .child(
-                div()
-                    .w(px(80.))
-                    .text_color(palette.header)
-                    .child(labels.seed()),
-            )
-            .child(
-                Button::new(ids::PLAY_SEED_DOWN)
-                    .small()
-                    .label("−")
-                    .disabled(config.seed == 0)
-                    .on_click(move |_, window, cx| {
-                        seed_down(&SetupChange::SeedDown, window, cx);
-                    }),
-            )
-            .child(
-                labelled(ids::PLAY_SEED, Role::Label, seed.clone())
-                    .min_w(px(60.))
-                    .flex()
-                    .justify_center()
-                    .child(seed)
-                    .test_support(),
-            )
-            .child(Button::new(ids::PLAY_SEED_UP).small().label("+").on_click(
+    let seeds = h_flex()
+        .gap(px(6.))
+        .items_center()
+        .child(
+            div()
+                .w(px(80.))
+                .text_color(palette.header)
+                .child(labels.seed()),
+        )
+        .child(
+            RoleButton::symbol(palette, ids::PLAY_SEED_DOWN, ButtonRole::Normal, "−")
+                .enabled(config.seed != 0)
+                .on_click(move |_, window, cx| {
+                    seed_down(&SetupChange::SeedDown, window, cx);
+                }),
+        )
+        .child(
+            labelled(ids::PLAY_SEED, Role::Label, seed.clone())
+                .min_w(px(60.))
+                .flex()
+                .justify_center()
+                .child(seed)
+                .test_support(),
+        )
+        .child(
+            RoleButton::symbol(palette, ids::PLAY_SEED_UP, ButtonRole::Normal, "+").on_click(
                 move |_, window, cx| {
                     seed_up(&SetupChange::SeedUp, window, cx);
                 },
-            ));
+            ),
+        );
     let start = input.start.clone();
     panel = panel
         .child(humans)
@@ -209,10 +204,14 @@ pub(super) fn setup_panel(
         .child(seeds)
         .child(
             h_flex().child(
-                Button::new(ids::PLAY_START)
-                    .primary()
-                    .label(labels.start_game())
-                    .on_click(move |_, window, cx| start(&(), window, cx)),
+                RoleButton::new(
+                    palette,
+                    ids::PLAY_START,
+                    ButtonRole::Primary,
+                    labels.start_game(),
+                )
+                .large()
+                .on_click(move |_, window, cx| start(&(), window, cx)),
             ),
         );
     if let Some(notice) = notice {

@@ -11,7 +11,6 @@ use std::rc::Rc;
 use cardsim_app::{Labels, Seat};
 use cardsim_gui_parts::palette::{self, Palette};
 use cardsim_gui_parts::widgets::labelled;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column as TableColumn, TableDelegate, TableState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -175,14 +174,9 @@ impl TableDelegate for RecordsTable {
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         let mut row = div().id(ids::row(row_ix));
-        // 表が持つ選択は1行だけなので、複数の選択は行の地をここで塗る。色は表の選択と同じ。
+        // 表の部品は選択を1行しか持たないので、画面が選んだ各行の地をここで塗る。
         if self.screen.selected_rows.contains(&row_ix) {
-            let theme = cx.theme();
-            row = row.bg(if theme.list.active_highlight {
-                theme.tokens.table_active
-            } else {
-                theme.tokens.accent
-            });
+            row = row.bg(palette::current(cx).selected);
         }
         if let Some(press) = self.press.clone() {
             row = row.on_click(move |event: &ClickEvent, window, cx| {
@@ -325,6 +319,7 @@ pub(crate) fn text_color(
     let [first, second] = &row.seats;
     let cell = match column {
         Column::Time => &row.time,
+        Column::Name => &row.name,
         Column::SelfSeat => &row.own,
         Column::FirstPlayer => &first.player,
         Column::FirstClass => &first.class,
@@ -332,7 +327,7 @@ pub(crate) fn text_color(
         Column::SecondPlayer => &second.player,
         Column::SecondClass => &second.class,
         Column::SecondDeck => &second.deck,
-        Column::Name | Column::Kind => return palette.text,
+        Column::Kind => return palette.text,
         Column::Result => {
             return match row.self_won {
                 Some(true) => palette.life,
@@ -359,4 +354,46 @@ fn text_width(text: &str, window: &Window) -> Pixels {
         .text_system()
         .layout_line(text, font_size, &[run], None)
         .width
+}
+
+#[cfg(test)]
+mod tests {
+    use cardsim_app::{RecordCell, RecordId};
+
+    use super::*;
+    use crate::screen::RecordSeatCells;
+
+    fn cell(text: &str, muted: bool) -> RecordCell {
+        RecordCell {
+            text: text.to_string(),
+            muted,
+        }
+    }
+
+    /// 名前の欄の色は、名前の欄の `muted` だけで決まる。ほかの欄は逆の値にしておく。
+    #[test]
+    fn the_name_is_drawn_in_the_muted_color_only_when_its_cell_is_muted() {
+        let palette = &palette::DARK;
+        for (muted, expected) in [(true, palette.muted), (false, palette.text)] {
+            let other = cell("", !muted);
+            let seat = RecordSeatCells {
+                player: other.clone(),
+                class: other.clone(),
+                deck: other.clone(),
+            };
+            let row = RecordRow {
+                id: RecordId::new(1),
+                time: other.clone(),
+                name: cell("無題", muted),
+                kind: String::new(),
+                own: other,
+                seats: [seat.clone(), seat],
+                outcome: String::new(),
+                self_won: None,
+                tags: String::new(),
+                text: String::new(),
+            };
+            assert_eq!(text_color(Column::Name, &row, palette), expected);
+        }
+    }
 }

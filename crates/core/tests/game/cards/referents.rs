@@ -139,7 +139,7 @@ pub(crate) fn hand_cost(g: &Game, db: &CardDb, card: u32) -> u8 {
     g.player(Seat::First)
         .hand
         .iter()
-        .find(|held| held.card == CardId::new(card))
-        .map(|held| held.cost(db.get(held.card)))
+        .find(|held| held.card() == CardId::new(card))
+        .map(|held| held.cost(db.get(held.card())))
         .expect("the card is in the hand")
 }

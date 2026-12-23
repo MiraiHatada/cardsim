@@ -220,6 +220,10 @@ fn cond_reads_chosen_facts(cond: &Cond) -> bool {
         | Cond::MaxPpAtLeast(_)
         | Cond::SuperEvolveTurn
         | Cond::ThisCostIs(_)
+        | Cond::ThisCostAtMost(_)
+        | Cond::OwnLeaderDamagedThisTurn
+        | Cond::OwnLifeBelowEnemy
+        | Cond::HandAndDeckAtLeast(..)
         | Cond::AttackingFollower
         | Cond::AttackedLeaderLastTurn
         | Cond::RallyAtLeast(_)

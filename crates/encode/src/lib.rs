@@ -32,7 +32,7 @@ use cardsim_core::{
 /// `option_0_used`…`option_7_used` は働いた選択肢（`Unit::options_used`・`Crest::options_used`）で、働いた能力の表示として両者に見える [rule:visible.random-option]。
 /// 場とリーダーエリアの公開の欄で、`InTurn` のクレストの働いた段も含む。
 /// その段はターンの中で働いた回数で決まり、働いた効果は場に見えるので、公開の盤面から数えられる。
-pub const ENCODING_VERSION: u32 = 57;
+pub const ENCODING_VERSION: u32 = 58;
 
 /// 場の枠を見る立場。行動の可否と非公開の能力喪失は自分のユニットだけに出す。
 #[derive(Clone, Copy)]
@@ -53,7 +53,7 @@ impl SlotView {
 }
 
 /// カード定義ごとの静的特徴の数。
-pub const CARD_FEATS: usize = 275;
+pub const CARD_FEATS: usize = 281;
 
 const ZERO_CARD_FEATS: [f32; CARD_FEATS] = [0.0; CARD_FEATS];
 
@@ -111,6 +111,11 @@ const KEYWORD_TABLE: [(Keywords, &str, &str); Keywords::COUNT] = [
         "kw_choice_lock",
         "card_kw_choice_lock",
     ),
+    (
+        Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
+        "kw_cannot_attack_without_overflow",
+        "card_kw_cannot_attack_without_overflow",
+    ),
 ];
 
 /// 自分のターンの終わりに切れるキーワードの欄の名前。並びは [`KEYWORD_TABLE`] と同じ。
@@ -132,6 +137,7 @@ const OWN_TURN_END_KEYWORD_NAMES: [&str; Keywords::COUNT] = [
     "kw_until_own_turn_end_banish_on_leave",
     "kw_until_own_turn_end_damage_cap_3",
     "kw_until_own_turn_end_choice_lock",
+    "kw_until_own_turn_end_cannot_attack_without_overflow",
 ];
 
 /// 相手のターンの終わりに切れるキーワードの欄の名前。並びは [`KEYWORD_TABLE`] と同じ。
@@ -153,6 +159,7 @@ const OPPONENT_TURN_END_KEYWORD_NAMES: [&str; Keywords::COUNT] = [
     "kw_until_opponent_turn_end_banish_on_leave",
     "kw_until_opponent_turn_end_damage_cap_3",
     "kw_until_opponent_turn_end_choice_lock",
+    "kw_until_opponent_turn_end_cannot_attack_without_overflow",
 ];
 
 const MY_BOARD_SLOT_NAMES: [&str; MAX_BOARD] = [
@@ -501,9 +508,9 @@ impl Encoder {
         for (i, &slot_name) in MY_HAND_SLOT_NAMES.iter().enumerate() {
             sink.begin_elem(i);
             if let Some(hc) = me.hand.get(i) {
-                let (cost, raw_cost) = if db.contains(hc.card) {
+                let (cost, raw_cost) = if db.contains(hc.card()) {
                     // 手札でのコスト変更を含む現在のコスト。生の値は負を残す（表示と支払いは0として扱う） [rule:cost.negative]。
-                    let def = db.get(hc.card);
+                    let def = db.get(hc.card());
                     (
                         f32::from(hc.cost(def)) / 10.0,
                         hc.raw_cost(def) as f32 / 10.0,
@@ -516,26 +523,26 @@ impl Encoder {
                 sink.push("raw_cost", raw_cost);
                 sink.push(
                     "cost_until_own_turn_end",
-                    hc.state.cost.until(viewer) as f32 / 10.0,
+                    hc.state().cost.until(viewer) as f32 / 10.0,
                 );
                 sink.push(
                     "cost_until_opponent_turn_end",
-                    hc.state.cost.until(viewer.other()) as f32 / 10.0,
+                    hc.state().cost.until(viewer.other()) as f32 / 10.0,
                 );
                 sink.push("atk_mod", hc.atk_mod_total() as f32 / 10.0);
                 sink.push("life_mod", hc.life_mod_total() as f32 / 10.0);
                 sink.push(
                     "gauge",
-                    (me.turns_taken + u32::from(hc.state.evolutions_seen)) as f32 / 15.0,
+                    (me.turns_taken + u32::from(hc.state().evolutions_seen)) as f32 / 15.0,
                 );
                 // スペルブーストの回数は相手に見えないので、自分側の手札の欄にだけ出す [rule:spellboost.count-hidden]。
-                sink.push("spellboosts", f32::from(hc.state.spellboosts) / 10.0);
+                sink.push("spellboosts", f32::from(hc.state().spellboosts) / 10.0);
                 sink.push("playable", bool_f32(legal.playable_hand[i]));
                 sink.push("choosable", bool_f32(legal.choosable_hand[i]));
                 sink.push("can_fuse", bool_f32(legal.can_fuse[i]));
                 sink.push("fused_kinds", hc.fused_kinds() as f32 / 3.0);
-                sink.push_card_feats(self.card_features_array(hc.card));
-                sink.push_card(slot_name, self.vocab.index(hc.card) as i32);
+                sink.push_card_feats(self.card_features_array(hc.card()));
+                sink.push_card(slot_name, self.vocab.index(hc.card()) as i32);
             } else {
                 sink.push("present", 0.0);
                 sink.push("cost", 0.0);
@@ -573,7 +580,7 @@ impl Encoder {
                     enhance,
                     played_as,
                 } => Some((
-                    played_as.unwrap_or(card.card),
+                    played_as.unwrap_or(card.card()),
                     true,
                     false,
                     *enhance,
@@ -585,7 +592,7 @@ impl Encoder {
                     .hand
                     .iter()
                     .find(|h| h.id == *card)
-                    .map(|h| (h.card, false, false, 0, mode_picked(p))),
+                    .map(|h| (h.card(), false, false, 0, mode_picked(p))),
                 Activation::Engage { unit } => game.find_unit(*unit).map(|(s, i)| {
                     (
                         game.player(s).board[i].card,
@@ -754,6 +761,8 @@ impl Encoder {
                 bool_f32(sigil_kind == Some(SigilKind::EarthSigil)),
             );
             sink.push("sigil_clue", bool_f32(sigil_kind == Some(SigilKind::Clue)));
+            // 印刷されていないタイプを持つか [rule:grant.tribe]。
+            sink.push("added_tribes", bool_f32(u.tribes != db.get(u.card).tribes));
             sink.push("can_engage", bool_f32(can_engage));
             sink.push("seq_step", f32::from(u.seq_step) / 3.0);
             // 働いた選択肢は、働いた能力の表示として両者に見える [rule:visible.random-option]。
@@ -813,6 +822,7 @@ impl Encoder {
             sink.push("sigils", 0.0);
             sink.push("sigil_earth", 0.0);
             sink.push("sigil_clue", 0.0);
+            sink.push("added_tribes", 0.0);
             sink.push("can_engage", 0.0);
             sink.push("seq_step", 0.0);
             for &name in &OPTION_USED_NAMES {
@@ -903,6 +913,10 @@ fn encode_player<S: Sink>(
     sink.push(
         "attacked_leader_last_turn",
         bool_f32(p.tally.attacked_leader_last_turn),
+    );
+    sink.push(
+        "leader_damaged_this_turn",
+        bool_f32(p.tally.leader_damaged_this_turn),
     );
     sink.push("deck", p.deck.len() as f32 / 40.0);
     sink.push("hand", p.hand.len() as f32 / 9.0);
@@ -1138,7 +1152,7 @@ const STATIC_TRIGGERS: [&str; 2] = [
     "card_static_mode_count_plus_one",
 ];
 
-const WATCH_EVENTS: [&str; 23] = [
+const WATCH_EVENTS: [&str; 24] = [
     "card_watch_event_entered",
     "card_watch_event_direct_summoned",
     "card_watch_event_played",
@@ -1162,6 +1176,7 @@ const WATCH_EVENTS: [&str; 23] = [
     "card_watch_event_crest_gained",
     "card_watch_event_turn_start",
     "card_watch_event_turn_end",
+    "card_watch_event_leader_damaged",
 ];
 
 const WATCH_ACTORS: [&str; 6] = [
@@ -1241,6 +1256,7 @@ const WATCH_FILTER_KEYWORDS: [&str; Keywords::COUNT] = [
     "card_watch_filter_kw_banish_on_leave",
     "card_watch_filter_kw_damage_cap_3",
     "card_watch_filter_kw_choice_lock",
+    "card_watch_filter_kw_cannot_attack_without_overflow",
 ];
 
 fn event_index(event: Event) -> usize {
@@ -1268,6 +1284,7 @@ fn event_index(event: Event) -> usize {
         Event::CrestGained => 20,
         Event::TurnStart(_) => 21,
         Event::TurnEnd(_) => 22,
+        Event::LeaderDamaged => 23,
     }
 }
 
@@ -1297,7 +1314,7 @@ fn subject_kind_index(kind: SubjectKind) -> usize {
 struct TriggerFeatures {
     action: [f32; 6],
     static_: [f32; 2],
-    event: [f32; 23],
+    event: [f32; 24],
     actor: [f32; 6],
     zone: [f32; 3],
     evolution_kind: [f32; 3],
@@ -1327,7 +1344,7 @@ impl Default for TriggerFeatures {
         Self {
             action: [0.0; 6],
             static_: [0.0; 2],
-            event: [0.0; 23],
+            event: [0.0; 24],
             actor: [0.0; 6],
             zone: [0.0; 3],
             evolution_kind: [0.0; 3],
@@ -1686,6 +1703,12 @@ struct EffectSummary {
     x_enemy_leader_missing_life: f32,
     /// 場の古い順の先頭n枚を対象にする段の数。
     target_leftmost_followers: f32,
+    /// 相手の手札に加える名指しのカードの枚数を10で割った値。
+    add_to_opponent_hand: f32,
+    /// 場のカードにタイプを与える段の数。
+    grant_tribes: f32,
+    /// このターン中に自分のリーダーがダメージを受けたかを判定する条件の有無。
+    leader_damaged_this_turn: f32,
 }
 
 impl EffectSummary {
@@ -1779,6 +1802,9 @@ impl EffectSummary {
             x_discarded_count,
             x_enemy_leader_missing_life,
             target_leftmost_followers,
+            add_to_opponent_hand,
+            grant_tribes,
+            leader_damaged_this_turn,
         );
     }
 }
@@ -1818,6 +1844,9 @@ fn walk_cond(cond: &Cond, s: &mut EffectSummary) {
         | Cond::DiscardedKind(_)
         | Cond::AttackingFollower
         | Cond::ThisCostIs(_)
+        | Cond::ThisCostAtMost(_)
+        | Cond::OwnLifeBelowEnemy
+        | Cond::HandAndDeckAtLeast(..)
         | Cond::EngagedDamaged
         | Cond::HandTopOriginalCostsExceed(_)
         | Cond::AttackedLeaderLastTurn
@@ -1846,6 +1875,7 @@ fn walk_cond(cond: &Cond, s: &mut EffectSummary) {
         | Cond::BattleEvolvesAtLeast(_)
         | Cond::PlayedOriginalCostsInclude(_)
         | Cond::OtherCardOfOriginalCostOnBoard(_) => {}
+        Cond::OwnLeaderDamagedThisTurn => s.leader_damaged_this_turn = 1.0,
         // これ自身の攻撃力と体力の比較、このターンのアクトの記録を見る条件は、それぞれ別の特徴にする。
         Cond::ThisAtkLessThanLife => s.this_atk_less_than_life = 1.0,
         Cond::ThisAtkGreaterThanLife => s.this_atk_greater_than_life = 1.0,
@@ -1894,7 +1924,8 @@ fn eval_value_max(v: &Value, s: &mut EffectSummary) -> i32 {
         | Value::ChosenLife(_)
         | Value::DestroyedTribeAtkThisTurn(_)
         | Value::DestroyedTribeLifeThisTurn(_)
-        | Value::DeckBanishedCount => 3,
+        | Value::DeckBanishedCount
+        | Value::ThisCountdown => 3,
         // 「Xはこれで捨てた枚数」と「Xは相手リーダーの失った体力」は、ほかの値と区別する（どちらも典型値は3だが、Xの出どころがカードの特徴に残る）。
         Value::DiscardedCount => {
             s.x_discarded_count = 1.0;
@@ -1964,6 +1995,7 @@ fn walk_target(target: &EffectTarget, s: &mut EffectSummary) {
         | EffectTarget::MaxLifeFollowers
         | EffectTarget::MaxLifeLeaders
         | EffectTarget::RandomEnemyMaxAtk(..)
+        | EffectTarget::RandomMaxAtkFollowers(..)
         | EffectTarget::RandomEnemyFollowersWith(..)
         | EffectTarget::EnemyHandFollowers
         | EffectTarget::AllyHandFollowers
@@ -2045,6 +2077,7 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
                 EffectTarget::RandomEnemyFollowers(n)
                 | EffectTarget::RandomEnemyFollowersNotChosen(_, n)
                 | EffectTarget::RandomEnemyMaxAtk(n)
+                | EffectTarget::RandomMaxAtkFollowers(n)
                 | EffectTarget::RandomEnemyFollowersWith(_, n)
                 | EffectTarget::RandomEnemyFollowersExceptEngaged(n)
                 | EffectTarget::RandomOtherFollowers(n) => {
@@ -2283,6 +2316,17 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
         }
         Effect::Draw(count) => {
             s.draw_total += eval_value_max(count, s).max(0) as f32 / 10.0;
+        }
+        Effect::DrawHighestCost(filter) => {
+            s.draw_total += 0.1;
+            walk_filter_fields(filter, s);
+        }
+        Effect::AddToOpponentHand(_, count) => {
+            s.add_to_opponent_hand += eval_value_max(count, s).max(0) as f32 / 10.0;
+        }
+        Effect::GrantTribes(target, _) => {
+            walk_target(target, s);
+            s.grant_tribes += 1.0;
         }
         Effect::DrawFiltered(filter, count) => {
             s.draw_total += f32::from(*count) / 10.0;
@@ -2750,6 +2794,12 @@ fn emit_card_features(db: Option<&CardDb>, def: Option<&CardDef>, mut f: impl Fn
         eff.target_leftmost_followers,
     );
     f("card_swap_stats", eff.swap_stats);
+    f("card_add_to_opponent_hand", eff.add_to_opponent_hand);
+    f("card_grant_tribes", eff.grant_tribes);
+    f(
+        "card_cond_leader_damaged_this_turn",
+        eff.leader_damaged_this_turn,
+    );
     // 【アクセラレート】・【結晶】の有無と最小コスト。
     // スペル・アミュレットの別形態ごとにコストの最小値を取る。
     let form_cost = |kind: CardKind| {

@@ -174,7 +174,7 @@ fn seal_setup_refuses_a_changed_reserve_state() {
     let db = trace_db();
     let mut g = build_game(&db, [deck(FOLLOWER, 10), deck(FOLLOWER, 10)], 1);
     g.detach_with_seed(5);
-    g.players[Seat::Second.index()].hand[0].state.atk_mod = 1;
+    g.players[Seat::Second.index()].hand[0].state_mut().atk_mod = 1;
     assert_eq!(
         g.seal_setup(&db),
         Err(SetupError::ChangedSetup {
@@ -674,7 +674,7 @@ fn a_hand_group_is_recorded_when_queued_and_when_expanded() {
     // プレイしたカードを除いた、積んだ時点の手札の並び（IDとカード）。
     let remaining: Vec<_> = g.player(Seat::First).hand[1..]
         .iter()
-        .map(|card| (card.id, card.card))
+        .map(|card| (card.id, card.card()))
         .collect();
     let start = trace_len(&g);
     g.step(&db, Action::Play { hand: 0 })

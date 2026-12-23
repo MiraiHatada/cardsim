@@ -3,9 +3,10 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::{CardDb, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Target};
+use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Target};
 use crate::effect::{Event, RandomDamagePool, WatchEvent};
 use crate::occurrence::Occurrence;
+use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -14,20 +15,20 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) {
+    ) -> Result<(), Unseen> {
         match effect {
             Effect::Damage(t, v) => {
-                let amount = self.eval_value(db, v, ctx);
+                let amount = self.eval_value(db, v, ctx)?;
                 // リーダーへのダメージを先に与え、フォロワーの破壊はその後に集める。
                 // リーダーとフォロワーを別の段に分けた形では逆になる [rule:damage.simultaneous-trigger-order]。
                 // 選択の枠はリーダーとフォロワーの両方を持てる。
                 let leaders = self.target_leaders(t, ctx);
-                let units = self.target_units(db, t, ctx);
+                let units = self.target_units(db, t, ctx)?;
                 if !leaders.is_empty() || !units.is_empty() {
                     self.reveal_stealth(ctx);
                 }
                 for seat in leaders {
-                    self.damage_leader(seat, amount);
+                    self.damage_leader(db, seat, amount);
                 }
                 // ダメージを受けたうえで破壊されなかったときの判定。
                 // 持ち主のターンに超進化していてダメージを受けないフォロワーも、0ダメージを受けたものとして扱う [rule:damage.survived]。
@@ -69,14 +70,14 @@ impl Game {
                     self.collect_deaths(db);
                     self.queue_survived_damage(db, &[id]);
                 } else {
-                    self.damage_leader(leaders[position - units.len()], *amount);
+                    self.damage_leader(db, leaders[position - units.len()], *amount);
                     self.collect_deaths(db);
                 }
             }
             Effect::SplitDamage(t, v) => {
-                let mut left = self.eval_value(db, v, ctx).max(0);
+                let mut left = self.eval_value(db, v, ctx)?.max(0);
                 let leaders = self.target_leaders(t, ctx);
-                let targets = self.target_units(db, t, ctx);
+                let targets = self.target_units(db, t, ctx)?;
                 // リーダーを含む形（(card:10363210)・(card:90024310) ほか）がある。
                 // この形では、最も新しいフォロワーまで割りふった後の余りをリーダーに与える [rule:damage.distribute-with-leader]。
                 // 含まない形は最後のフォロワーが余りを受ける [rule:damage.distribute]。
@@ -106,7 +107,7 @@ impl Game {
                 // 同じ段のダメージはリーダーから与え、フォロワーの破壊はすべてのダメージを与えた後に処理する [rule:resolve.step-check] [rule:damage.simultaneous-trigger-order]。
                 if to_leader > 0 {
                     for seat in leaders {
-                        self.damage_leader(seat, to_leader);
+                        self.damage_leader(db, seat, to_leader);
                     }
                 }
                 let mut damaged = Vec::new();
@@ -121,12 +122,12 @@ impl Game {
                 self.queue_survived_damage(db, &damaged);
             }
             Effect::Heal(t, v) => {
-                let amount = self.eval_value(db, v, ctx);
+                let amount = self.eval_value(db, v, ctx)?;
                 let mut healed = 0;
                 for seat in self.target_leaders(t, ctx) {
                     healed += self.heal_leader(db, seat, amount);
                 }
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     if let Some(u) = self.unit_mut(id) {
                         let before = u.life;
                         u.life = (u.life + amount.max(0)).min(u.max_life);
@@ -144,7 +145,7 @@ impl Game {
                     let need = self.player(seat).max_life - self.player(seat).life;
                     healed += self.heal_leader(db, seat, need);
                 }
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     if let Some(u) = self.unit_mut(id) {
                         let before = u.life;
                         u.life = u.max_life.max(u.life);
@@ -182,12 +183,12 @@ impl Game {
                     let event = WatchEvent::from_occurrence(Event::Destroyed, &occurrence);
                     self.commit(occurrence);
                     self.queue_destroyed_trigger(db, event);
-                    return;
+                    return Ok(());
                 }
                 // この効果で破壊した枚数（(card:10163110)）は、この段で場から取り除かれた枚数。
                 // 能力による破壊を防ぐなどで残ったものは数えない [rule:count.destroyed-by-ability]。
                 let alive: Vec<InstanceId> = self
-                    .target_units(db, t, ctx)
+                    .target_units(db, t, ctx)?
                     .into_iter()
                     .filter(|&id| {
                         self.find_unit(id)
@@ -222,7 +223,7 @@ impl Game {
                 }
             }
             Effect::Banish(t) => {
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     if let Some((seat, i)) = self.find_unit(id) {
                         // 消滅も場を離れること [rule:leave.scope]。
                         // 場で消滅したときの能力はこの時点で処理待ちに積む [rule:leave.banished-trigger]。
@@ -235,44 +236,46 @@ impl Game {
                 // 候補は今のコストが最小の手札のカードだけ（コストの変更も反映する） [rule:leave.banish-hand]。
                 // 候補も結果も持ち主だけが知るので `random_private`。
                 let seat = ctx.controller;
-                let cost_of = |h: &crate::state::ReserveCard| h.cost(db.get(h.card));
-                let Some(min) = self.player(seat).hand.iter().map(cost_of).min() else {
-                    return;
+                let mut costs: Vec<(CardId, u8)> = Vec::new();
+                for h in &self.player(seat).hand {
+                    let (card, state) = h.seen()?;
+                    costs.push((card, state.cost(db.get(card))));
+                }
+                let Some(min) = costs.iter().map(|&(_, cost)| cost).min() else {
+                    return Ok(());
                 };
                 let matching: Vec<(usize, InstanceId)> = self
                     .player(seat)
                     .hand
                     .iter()
                     .enumerate()
-                    .filter(|&(_, h)| cost_of(h) == min)
+                    .filter(|&(i, _)| costs[i].1 == min)
                     .map(|(i, h)| (i, h.id))
                     .collect();
                 let candidates: Vec<RandomValue> = matching
                     .iter()
-                    .map(|&(i, _)| {
-                        let card = self.player(seat).hand[i].card;
-                        RandomValue::hand_card(seat, i, card)
-                    })
+                    .map(|&(i, _)| RandomValue::hand_card(seat, i, costs[i].0))
                     .collect();
                 let id = matching[self.pick_private(seat, &candidates)].1;
                 let Some(i) = self.player(seat).hand.iter().position(|h| h.id == id) else {
-                    return;
+                    return Ok(());
                 };
                 let gone = self.player_mut(seat).hand.remove(i);
-                self.player_mut(seat).banished.push(gone.card);
+                let (card, _) = gone.seen()?;
+                self.player_mut(seat).banished.push(card);
                 // 消えたカードは持ち主だけが知る。相手には消滅したことだけが見える [rule:leave.banish-hand-hidden]。
                 self.commit(Occurrence::BanishedFromHand {
                     seat,
                     id: gone.id,
-                    card: gone.card,
+                    card,
                 });
             }
             Effect::DestroyRandomEnemyFollowers(v) => {
                 // 相手の場からフォロワーをランダムにX枚選んで破壊する（(card:10811110)）。
                 // Xは解決時の場で数え、0以下なら何もしない [rule:cond.board-difference-at-resolve]。
-                let n = self.eval_value(db, v, ctx).clamp(0, i32::from(u8::MAX)) as u8;
+                let n = self.eval_value(db, v, ctx)?.clamp(0, i32::from(u8::MAX)) as u8;
                 if n == 0 {
-                    return;
+                    return Ok(());
                 }
                 let opp = ctx.controller.other();
                 let pool: Vec<InstanceId> = self.living_followers(opp).map(|u| u.id).collect();
@@ -290,5 +293,6 @@ impl Game {
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
         }
+        Ok(())
     }
 }

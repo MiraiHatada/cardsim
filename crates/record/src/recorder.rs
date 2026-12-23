@@ -346,7 +346,7 @@ fn deck_section(input: &SeatInput) -> DeckSection {
 /// `game` の盤面の、行動するプレイヤーから見たカード。
 fn card_at(game: &Game, seat: Seat, which: ActionCard) -> CardId {
     match which {
-        ActionCard::Hand(index) => game.player(seat).hand[index].card,
+        ActionCard::Hand(index) => game.player(seat).hand[index].card(),
         ActionCard::Enemy(index) => game.player(seat.other()).board[index].card,
         ActionCard::Ally(index) => game.player(seat).board[index].card,
     }

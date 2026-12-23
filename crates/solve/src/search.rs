@@ -44,7 +44,7 @@ enum ActionOutcome {
 pub(crate) struct Search<'a> {
     db: &'a CardDb,
     seat: Seat,
-    /// 問いの局面の通しのターン番号。このターンの外の達成は数えない。
+    /// 問いの局面のターン番号。乱数の要求が相手のターンに入った後かを判定する。
     turn: u32,
     goal: Goal,
     keep_going: &'a mut dyn FnMut(u64) -> bool,
@@ -165,14 +165,12 @@ impl<'a> Search<'a> {
         self.memo.insert(key, known);
     }
 
-    /// この局面が勝ちか。問いのターンの、解くプレイヤーの勝ちだけを数える。
+    /// この局面が解くプレイヤーの勝ちか。
     ///
-    /// `EndTurn` の後に相手のターンが始まってからの勝ち（相手の山札切れなど）は数えない。
+    /// 探索は相手の最初の入力待ちで止まるので、ここで判定する決着はすべて問いの範囲内にある。
+    /// 相手の山札切れなど、相手のターン開始時の処理で決まる勝ちも数える。
     fn is_win(&self, game: &Game) -> bool {
-        matches!(
-            game.phase,
-            Phase::Over(Outcome::Win(seat)) if seat == self.seat && game.turn == self.turn
-        )
+        matches!(game.phase, Phase::Over(Outcome::Win(seat)) if seat == self.seat)
     }
 
     /// この局面で問いの目標を達成したか。目標によって変わるのはこの判定だけ。
@@ -183,15 +181,14 @@ impl<'a> Search<'a> {
         }
         match self.goal {
             Goal::Lethal => false,
-            Goal::ClearBoard => self.is_inside_the_turn(game) && self.enemy_board_is_clear(game),
+            Goal::ClearBoard => self.is_own_input_wait(game) && self.enemy_board_is_clear(game),
         }
     }
 
-    /// 問いのターンの中で、行動を処理し終えた局面か。
-    ///
-    /// `Phase::Choosing` は行動の処理が選択を待っている途中なので、含めない。
-    fn is_inside_the_turn(&self, game: &Game) -> bool {
-        matches!(game.phase, Phase::Main(seat) if seat == self.seat) && game.turn == self.turn
+    /// ターン終了を選ぶ前の自分の入力待ちか。行動の処理中に選択を待つ `Phase::Choosing` は含めない。
+    /// 相手の最初の入力待ちで探索が止まるため、自分の `Phase::Main` は問いのターン内に限られる。
+    fn is_own_input_wait(&self, game: &Game) -> bool {
+        matches!(game.phase, Phase::Main(seat) if seat == self.seat)
     }
 
     /// 相手の場にフォロワーが1体もいないか。アミュレットは数えない。
@@ -202,11 +199,12 @@ impl<'a> Search<'a> {
             .all(|unit| !unit.is_follower() || unit.is_dead())
     }
 
-    /// これ以上進んでもこのターンには目標を達成できない局面か。
+    /// これ以上進んでも目標を達成できない局面か。決着か、相手の入力待ち。
     fn is_terminal(&self, game: &Game) -> bool {
         match game.phase {
             Phase::Over(_) | Phase::Mulligan(_) => true,
-            Phase::Main(seat) => seat != self.seat || game.turn != self.turn,
+            Phase::Main(seat) => seat != self.seat,
+            // 相手のターン開始時の処理で相手に選択を求めた場合も、そこで探索を止める。
             // 自分のターンの間に相手が選ぶ段階は、今のカードプールでは起きない。
             // 起きたら「相手が何を選んでも達成できる」を確かめる必要があるので、達成と数えない葉にする。
             Phase::Choosing(seat) => seat != self.seat,
@@ -325,6 +323,7 @@ impl<'a> Search<'a> {
             }
             Err(ActionError::NeedsValue(request)) => request,
             Err(ActionError::Illegal) => panic!("{action:?} was legal but rejected"),
+            Err(ActionError::Unseen { .. }) => panic!("{action:?} asked an unseen card"),
             Err(ActionError::RandomValue) => {
                 panic!("the given values do not follow the request of {action:?}")
             }
@@ -333,15 +332,21 @@ impl<'a> Search<'a> {
         if stop_after {
             return ActionOutcome::Stopped;
         }
-        // 問いのターンが終わった後の乱数は、だれのものでも先を流さない。
-        // 相手のターンが始まってからの達成は数えないので、この行動は何手かけても達成できない。
-        if request.turn != self.turn {
+        // 相手のターンに入った後の見えないカードの乱数は、値を試さず、その行動では目標を達成できないとみなす。
+        // 例えば(card:10564122) は引いたカードのコストで効果が変わるため、先頭の1枚で代表させられない。
+        // ほとんどの「ターン終了」で相手の開始時ドローが起きるため、ここでの打ち切りは `hidden_branches` に数えない。
+        // 相手が何を引いてもその後の能力で勝てる手順も、ここで探索から外れる。
+        // 公開の乱数と山札切れは自分のターン中と同じように処理する。
+        if request.turn != self.turn && self.is_hidden(&request) {
             return ActionOutcome::NoWin { complete: true };
         }
         self.count_deck_request(&request);
         let seen = if request.any_deck_card && request.seat != self.seat {
-            // 相手の山札の全部から1枚引くだけの乱数は、何を引いても目標を達成できるかは変わらない。
-            // 今のカードプールでは、引いたカードの「これを引いたとき」はそのカード自身だけを変え、「自分が引いたとき」は持ち主のターンにだけ働くから。
+            // 自分のターン中に相手が山札全体から1枚引いても、引いたカードは相手の最初の入力待ちまでの目標達成を左右しない。
+            // 引いたカードの「これを引いたとき」は自身だけを変え、「自分が引いたとき」は持ち主のターンにだけ働く。
+            // ターン開始時の(card:90061140) は、手札の枚数だけで乱数を要求するかが決まり、要求があれば上で打ち切る。
+            // (card:10404110) の【直接召喚】と(card:10341110) の条件つきドローは山札の中身で働くかが決まる。
+            // どちらも勝ちを負けにはしないが、代表に選んだカードしだいで手順の分岐が実際の乱数に適合しないことがある。
             // 引いたカードの中身を読む進化は `reads_the_unseen_hand` が達成と数えない。
             // そのため先頭の1枚で代表させて先へ進み、ほかの候補は試さない。
             alloc::vec![(
@@ -490,7 +495,7 @@ fn condition_reads_the_unseen_hand(cond: &Cond) -> bool {
         Cond::HandTopOriginalCostsExceed(_) => true,
         Cond::Not(inner) => condition_reads_the_unseen_hand(inner),
         // ほかの条件は、能力の持ち主の手札・山札か公開の値だけを読む。持ち主が解くプレイヤーなら見える。
-        // 持ち主が相手の能力でこれらを読むものは、今のカードプールでは相手のターンか相手自身の行動でだけ働く。
+        // 相手が持ち主なら、これらの条件を読む能力は相手のターン終了時か相手自身の行動でしか働かず、問いの範囲に入らない。
         Cond::Enhanced(_)
         | Cond::Overflow
         | Cond::SuperEvolving
@@ -504,6 +509,10 @@ fn condition_reads_the_unseen_hand(cond: &Cond) -> bool {
         | Cond::ThisEvolved
         | Cond::DiscardedKind(_)
         | Cond::ThisCostIs(_)
+        | Cond::ThisCostAtMost(_)
+        | Cond::OwnLeaderDamagedThisTurn
+        | Cond::OwnLifeBelowEnemy
+        | Cond::HandAndDeckAtLeast(..)
         | Cond::AttackingFollower
         | Cond::EngagedDamaged
         | Cond::AttackedLeaderLastTurn

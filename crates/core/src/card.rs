@@ -331,7 +331,7 @@ pub struct Keywords(u32);
 
 impl Keywords {
     /// 定めているキーワードの数。キーワードを足したらこの数も `ALL` も足す。
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 18;
 
     /// 定めているキーワードの一覧。並びはビットの順（`bit_index` の昇順）。
     pub const ALL: [Self; Self::COUNT] = [
@@ -352,6 +352,7 @@ impl Keywords {
         Self::BANISH_ON_LEAVE,
         Self::DAMAGE_CAP_3,
         Self::CHOICE_LOCK,
+        Self::CANNOT_ATTACK_WITHOUT_OVERFLOW,
     ];
 
     /// なんもなし
@@ -392,6 +393,8 @@ impl Keywords {
     /// 該当するフォロワーが候補にいなければ制限しない。
     /// 1枚選んだ後は制限しない [rule:choose.lock-second-free] [rule:choose.lock-not-random]。
     pub const CHOICE_LOCK: Self = Self(1 << 16);
+    /// 持ち主が【覚醒】状態でない間は、フォロワーもリーダーも攻撃できない [rule:keyword.cannot-attack-without-overflow]。
+    pub const CANNOT_ATTACK_WITHOUT_OVERFLOW: Self = Self(1 << 17);
 
     /// ビットが1つだけの値の、そのビットの番号。
     pub const fn bit_index(self) -> u32 {
@@ -452,6 +455,8 @@ impl Tribes {
     pub const ENCROACHER: Self = Self(1 << 19);
     /// 証拠（公式データの `tribe_names` の21。アミュレットの見出しのキーワードがこのビットに入る） [rule:evidence.type]。
     pub const CLUE: Self = Self(1 << 21);
+    /// スノーマン
+    pub const SNOWMAN: Self = Self(1 << 22);
 
     /// 公式のタイプIDの数。`from_id` はこの範囲のIDだけを表せる。
     pub const ID_COUNT: usize = 32;

@@ -89,7 +89,7 @@ fn open(
         config,
         initial_match: Some(initial_match),
         show_hidden,
-        record_title: None,
+        record_file_name: None,
         name: None,
     };
     let opened = common::open_play(
@@ -201,7 +201,7 @@ fn a_frame_after_loading_does_not_draw_a_picture_that_is_still_loading(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_picture_that_cannot_be_read_shows_the_name_and_is_not_read_again(cx: &mut TestAppContext) {
+fn a_picture_that_cannot_be_read_shows_the_emblem_and_is_not_read_again(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let session = record_session(&cards, 3);
     let keys: Vec<String> = deck_keys().into_iter().collect();
@@ -220,10 +220,10 @@ fn a_picture_that_cannot_be_read_shows_the_name_and_is_not_read_again(cx: &mut T
                 matches!(art.state(key, ArtSize::Card), Some(ArtState::Failed)),
                 "{key} could not be read"
             );
-            // 読めなかった絵は名前の代用を描く。
+            // 絵を読み込めない札はクラス色と種類の記号を使う。
             assert!(
-                matches!(art.drawn(Some(key), ArtSize::Card), Drawn::Name),
-                "{key} does not draw the name"
+                matches!(art.drawn(Some(key), ArtSize::Card), Drawn::Emblem),
+                "{key} does not draw the emblem"
             );
         }
     });
@@ -249,8 +249,8 @@ fn a_picture_that_cannot_be_read_shows_the_name_and_is_not_read_again(cx: &mut T
                 "{key} was read again"
             );
             assert!(
-                matches!(art.drawn(Some(key), ArtSize::Card), Drawn::Name),
-                "{key} stops drawing the name"
+                matches!(art.drawn(Some(key), ArtSize::Card), Drawn::Emblem),
+                "{key} stops drawing the emblem"
             );
         }
     });
@@ -427,10 +427,10 @@ fn no_picture_is_read_without_an_images_directory(cx: &mut TestAppContext) {
                 view.art().read(cx).state(&key, size).is_none(),
                 "{key} was read"
             );
-            // 絵を使わないので、名前の代用を描く。
+            // 絵を使わない札はクラス色と種類の記号で描く。
             assert!(
-                matches!(view.art().read(cx).drawn(Some(&key), size), Drawn::Name),
-                "{key} does not draw the name"
+                matches!(view.art().read(cx).drawn(Some(&key), size), Drawn::Emblem),
+                "{key} does not draw the emblem"
             );
         }
         for key in &keys {
@@ -441,9 +441,9 @@ fn no_picture_is_read_without_an_images_directory(cx: &mut TestAppContext) {
             assert!(
                 matches!(
                     view.art().read(cx).drawn(Some(key), ArtSize::Card),
-                    Drawn::Name
+                    Drawn::Emblem
                 ),
-                "{key} does not draw the name"
+                "{key} does not draw the emblem"
             );
         }
     })

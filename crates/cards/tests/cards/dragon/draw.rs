@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::common;
+use cardsim_core::ReserveCard;
 
 // (card:10241120) は【覚醒】なら【ファンファーレ】で1枚引き、【突進】を持つ。
 #[test]
@@ -177,7 +178,7 @@ fn orca_call_draws_a_copy_when_overflow() {
         let copies = me
             .hand
             .iter()
-            .filter(|h| h.card == CardId::new(10241310))
+            .filter(|h| h.card() == CardId::new(10241310))
             .count();
         assert_eq!(copies, drawn, "pp {pp}");
     }
@@ -200,7 +201,7 @@ fn primal_absorption_banishes_and_takes_the_same_name() {
             .destroyed_followers
             .is_empty()
     );
-    assert_eq!(game.player(Seat::First).hand[0].card, card);
+    assert_eq!(game.player(Seat::First).hand[0].card(), card);
 }
 
 /// 《文面:10741310》
@@ -214,9 +215,9 @@ fn bored_gaze_transforms_copies_in_hand_and_deck() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = game.player(Seat::First);
     assert_eq!(me.max_pp, 6);
-    assert_eq!(me.hand[0].card.raw(), nap);
+    assert_eq!(me.hand[0].card().raw(), nap);
     // デッキの(card:10741310) も(card:10742310) になり、ほかのカードは変わらない。
-    let deck: Vec<u32> = me.deck.iter().map(|c| c.card.raw()).collect();
+    let deck: Vec<u32> = me.deck.iter().map(|c| c.card().raw()).collect();
     assert_eq!(deck, vec![nap, common::QUICKBLADER]);
 }
 
@@ -242,7 +243,7 @@ fn bored_gaze_hides_the_count_and_the_candidate_transforms_every_copy() {
                 .player(Seat::First)
                 .hand
                 .iter()
-                .position(|h| h.card == gaze)?;
+                .position(|h| h.card() == gaze)?;
             Some((game, hand))
         })
         .expect("a seed with the card in the opening hand");
@@ -264,7 +265,12 @@ fn bored_gaze_hides_the_count_and_the_candidate_transforms_every_copy() {
     for seed in 0..10 {
         let candidate = generate(&db, &knowledge, &prior, seed).unwrap().game;
         let p = candidate.player(Seat::First);
-        let cards: Vec<CardId> = p.hand.iter().chain(p.deck.iter()).map(|c| c.card).collect();
+        let cards: Vec<CardId> = p
+            .hand
+            .iter()
+            .chain(p.deck.iter())
+            .map(ReserveCard::card)
+            .collect();
         assert!(!cards.contains(&gaze), "seed {seed}");
         assert_eq!(
             cards.iter().filter(|&&c| c == nap).count(),
@@ -297,7 +303,7 @@ fn bored_gaze_ids_stay_with_the_owner_and_candidates_survive_the_reveal() {
                 .player(Seat::First)
                 .hand
                 .iter()
-                .filter(|h| h.card == gaze)
+                .filter(|h| h.card() == gaze)
                 .count();
             (held >= 2).then_some(game)
         })
@@ -309,7 +315,7 @@ fn bored_gaze_ids_stay_with_the_owner_and_candidates_survive_the_reveal() {
         game.player(Seat::First)
             .hand
             .iter()
-            .position(|h| h.card == card)
+            .position(|h| h.card() == card)
             .expect("the card is in the hand")
     };
     game.step(

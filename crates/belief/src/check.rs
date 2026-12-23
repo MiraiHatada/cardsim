@@ -608,7 +608,7 @@ fn check_before(
                     continue;
                 };
                 if let (Reveal::Known(published), Some(&kind)) = (known_kinds, kinds.truth.get(i))
-                    && (published.get(i) != Some(&card.card) || kind != card.card)
+                    && (published.get(i) != Some(&card.card()) || kind != card.card())
                 {
                     fail(report, CheckKind::PublishedKind);
                 }
@@ -633,7 +633,7 @@ fn check_before(
             }
             let deck = &replay.reserves()[seat.index()].deck;
             if deck.iter().any(|card| {
-                let def = db.get(card.card);
+                let def = db.get(card.card());
                 filter.matches_at(def, cardsim_core::state::deck_card_cost(card, def))
             }) {
                 fail(report, CheckKind::FilteredMiss);
@@ -654,7 +654,7 @@ fn check_before(
                 let Some(card) = find(replay, id) else {
                     continue;
                 };
-                let def = db.get(card.card);
+                let def = db.get(card.card());
                 let cost = cardsim_core::state::deck_card_cost(card, def);
                 if !filter.matches_at(def, cost) {
                     fail(report, CheckKind::FilteredDraw);
@@ -776,7 +776,7 @@ fn check_play(
     at: usize,
     report: &mut CheckReport,
 ) {
-    let def = db.get(card.card);
+    let def = db.get(card.card());
     let mut legal_form = true;
     let expected = match played.played_as {
         Some(form) => {

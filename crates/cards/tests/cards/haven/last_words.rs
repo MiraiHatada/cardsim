@@ -117,7 +117,7 @@ fn earth_bane_processor_adds_two_evidence() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect();
     assert_eq!(hand, vec![90001210, 90001210], "two pieces of evidence");
 }

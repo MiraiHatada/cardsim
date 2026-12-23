@@ -342,7 +342,7 @@ pub(super) fn hand_ids(game: &Game, seat: Seat) -> Vec<u32> {
     game.player(seat)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect()
 }
 
@@ -351,7 +351,7 @@ pub(super) fn hand_costs(db: &CardDb, game: &Game) -> Vec<(u32, u8)> {
     game.player(Seat::First)
         .hand
         .iter()
-        .map(|h| (h.card.raw(), h.cost(db.get(h.card))))
+        .map(|h| (h.card().raw(), h.cost(db.get(h.card()))))
         .collect()
 }
 
@@ -360,8 +360,8 @@ pub(super) fn cost_of(game: &Game, db: &CardDb, card: u32) -> u8 {
     game.player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card.raw() == card)
-        .map(|h| h.cost(db.get(h.card)))
+        .find(|h| h.card().raw() == card)
+        .map(|h| h.cost(db.get(h.card())))
         .expect("the card is in the hand")
 }
 
@@ -417,7 +417,7 @@ pub(super) fn play(game: &mut Game, db: &CardDb, card: u32) {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(card))
+        .position(|h| h.card() == CardId::new(card))
         .expect("the card is in the hand");
     step(game, db, Action::Play { hand });
 }

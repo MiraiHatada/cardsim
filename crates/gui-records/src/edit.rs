@@ -210,7 +210,12 @@ impl RecordsView {
     /// 書いている途中の名前とメモを、それぞれの記録へ保存する。
     pub fn commit_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_name(cx);
-        if self.memo_field.is_some() {
+        if let Some(field) = self.memo_field.as_ref() {
+            // フォーカスが外れた通知は次の描画で届く。通知を待たずに画面に見えている文字を保存できるよう、先に変換を確定する。
+            field
+                .input
+                .clone()
+                .update(cx, |state, cx| state.unmark_text(window, cx));
             self.save_memo_now(window, cx);
         }
     }

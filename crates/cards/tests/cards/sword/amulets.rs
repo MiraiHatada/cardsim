@@ -48,7 +48,7 @@ fn flag_counts_down_when_spell_played() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(flag_countdowns(&game), vec![7]);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(GOLDEN_CUP)
     );
 
@@ -71,7 +71,7 @@ fn scout_summons_flag_and_evolve_adds_golden_shoes() {
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(GOLDEN_SHOES)
     );
 }

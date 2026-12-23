@@ -21,7 +21,7 @@ fn flash_blink_super_evolve_turn() {
 
         let p1 = game.player(Seat::First);
         assert_eq!(p1.board[0].atk, 3);
-        assert_eq!(p1.hand[0].state.atk_mod, 1);
+        assert_eq!(p1.hand[0].state().atk_mod, 1);
     }
 
     // 超進化可能ターン以外: 場のフォロワーだけが+1/+0。
@@ -36,7 +36,7 @@ fn flash_blink_super_evolve_turn() {
 
         let p1 = game.player(Seat::First);
         assert_eq!(p1.board[0].atk, 3);
-        assert_eq!(p1.hand[0].state.atk_mod, 0);
+        assert_eq!(p1.hand[0].state().atk_mod, 0);
     }
 }
 
@@ -53,21 +53,25 @@ fn noa_buffs_every_puppet_in_hand() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 5, "two already in hand plus three added");
-    let puppets: Vec<&_> = me.hand.iter().filter(|h| h.card.raw() == PUPPET).collect();
+    let puppets: Vec<&_> = me
+        .hand
+        .iter()
+        .filter(|h| h.card().raw() == PUPPET)
+        .collect();
     assert_eq!(puppets.len(), 4);
     assert!(
         puppets
             .iter()
-            .all(|h| (h.state.atk_mod, h.state.life_mod) == (1, 0)),
+            .all(|h| (h.state().atk_mod, h.state().life_mod) == (1, 0)),
         "every puppet follower gets +1/+0"
     );
     let other = me
         .hand
         .iter()
-        .find(|h| h.card.raw() == common::QUICKBLADER)
+        .find(|h| h.card().raw() == common::QUICKBLADER)
         .unwrap();
     assert_eq!(
-        (other.state.atk_mod, other.state.life_mod),
+        (other.state().atk_mod, other.state().life_mod),
         (0, 0),
         "a non-puppet card is unchanged"
     );
@@ -126,7 +130,7 @@ fn puppet_cat_adds_a_buffed_puppet_only_with_a_super_evolved_follower() {
     assert!(me.board[1].keywords.contains(Keywords::RUSH), "rush");
     assert_eq!(hand_ids(&g, Seat::First), vec![PUPPET]);
     assert_eq!(
-        (me.hand[0].state.atk_mod, me.hand[0].state.life_mod),
+        (me.hand[0].state().atk_mod, me.hand[0].state().life_mod),
         (3, 0)
     );
 

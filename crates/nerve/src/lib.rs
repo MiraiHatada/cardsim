@@ -22,7 +22,7 @@
 //!   引用符の外に制御文字は置かない。
 //! - 名前は小文字で始まり、小文字・数字・`_`・`.` からなる。封筒の後は名前つきの欄だけで、順序は問わない。
 //!   値が単一の欄は、同じ名前が複数あれば最後のものを使う。
-//!   項目の欄 `hand`・`board.slot`・`board.amulet` は、同じ名前の欄を全部その順に並びとして読む。
+//!   項目の欄 `hand`・`board.card` は、同じ名前の欄を全部その順に並びとして読む。
 //! - `Option` の欄は、`None` のときに行へ書かない。値の並びの中の `None` は `-` と書く。知らない欄は読み飛ばす。
 //! - 手札と盤面の項目は値の並びを位置で読む。余分な値は読み飛ばし（後ろに欄を足す変更のため）、足りない値は誤りにする。
 //! - 知らない種別の行は [`Event::Unknown`]・[`Command::Unknown`] として返し、呼び手が数えてログに出せるようにする。
@@ -43,7 +43,7 @@
 //!
 //! 読み（[`Reading`]）は画面に見えていたものだけを持ち、意味づけを持たない。
 //! 「ターン終了以外の合法手が無い」は緑の輪が見えたか（[`TurnButton::green_ring`]）にする。
-//! 「攻撃できる」「選択中」は縁の光の色（[`BoardSlot::light`]）と枠の場所（[`BoardSlot::side`]・番号・矩形）にする。
+//! 「攻撃できる」「選択中」は縁の光の色（[`BoardCard::light`]）と枠の場所（[`BoardCard::side`]・番号・矩形）にする。
 //!
 //! 1行を読みやすく出す example は `lines`（`cargo run -p cardsim-nerve --example lines`）。
 
@@ -64,10 +64,10 @@ pub use event::{
 };
 pub use line::{Envelope, LineError};
 pub use reading::{
-    AbilityBadge, Board, BoardAmulet, BoardSlot, Colour, Decision, Hand, HandCard, Hud, Reading,
-    Side, TurnButton,
+    AbilityBadge, Board, BoardCard, BoardKind, Colour, ExtraPpState, Hand, HandCard, Hud, Reading,
+    Side, Tone, TurnButton, Unidentified,
 };
 pub use scene::{Overlay, Scene, SceneState, TurnClue};
 
 /// 1行の文法と型の意味の版。いつ上げるかは crate の doc の「版」の節。
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 6;

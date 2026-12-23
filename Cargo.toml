@@ -44,7 +44,7 @@ publish = false
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
-gpui-kit = "=1.0.0"
+gpui-kit = "=1.1.0"
 image = { version = "0.25", default-features = false }
 serde = { version = "1.0", default-features = false }
 serde_json = { version = "1.0", default-features = false }

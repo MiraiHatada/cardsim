@@ -95,7 +95,7 @@ fn open_with_bounds(
         config,
         initial_match,
         show_hidden: false,
-        record_title: None,
+        record_file_name: None,
         name: None,
     };
     let opened = common::open_play(

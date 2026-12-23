@@ -73,6 +73,8 @@ pub enum Artifact {
     Digits,
     /// 場面と覆いの目印の見本。
     Marks,
+    /// 盤面の並びを判定する重み。
+    Board,
 }
 
 impl Artifact {
@@ -82,6 +84,7 @@ impl Artifact {
             Artifact::Index => "index",
             Artifact::Digits => "digits",
             Artifact::Marks => "marks",
+            Artifact::Board => "board",
         }
     }
 
@@ -91,6 +94,7 @@ impl Artifact {
             "index" => Some(Artifact::Index),
             "digits" => Some(Artifact::Digits),
             "marks" => Some(Artifact::Marks),
+            "board" => Some(Artifact::Board),
             _ => None,
         }
     }

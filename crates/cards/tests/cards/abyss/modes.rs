@@ -175,14 +175,17 @@ fn lulunai_modes_add_the_token_spells() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     g.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
     assert_eq!(
-        g.player(Seat::First).hand[0].card,
+        g.player(Seat::First).hand[0].card(),
         CardId::new(SCREAM_SPREAD)
     );
 
     let mut g = setup(&db, &[LULUNAI], 7);
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     g.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
-    assert_eq!(g.player(Seat::First).hand[0].card, CardId::new(LOVE_FLIGHT));
+    assert_eq!(
+        g.player(Seat::First).hand[0].card(),
+        CardId::new(LOVE_FLIGHT)
+    );
 }
 
 /// 《文面:10354110》
@@ -302,7 +305,7 @@ fn sham_nakua_takes_the_same_name_on_super_evolve() {
     game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     assert!(game.player(Seat::Second).board.is_empty());
-    assert_eq!(game.player(Seat::First).hand[0].card.raw(), 10021110);
+    assert_eq!(game.player(Seat::First).hand[0].card().raw(), 10021110);
 }
 
 /// 《カードQ&A:10354110》2回使えば選ぶ数は+2。【モード】を2つ以上選んでも信仰値は+1だけ [rule:faith.increase]。

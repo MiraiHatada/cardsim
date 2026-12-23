@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
+use cardsim_core::ReserveCard;
 
 #[test]
 fn brethren_copy_loses_its_last_word() {
@@ -196,7 +197,7 @@ fn usurpation_supplicant_adds_necklace_then_sword() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(GOLDEN_NECKLACE)
     );
 
@@ -215,7 +216,7 @@ fn usurpation_supplicant_adds_necklace_then_sword() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card)
+        .map(ReserveCard::card)
         .collect();
     assert_eq!(
         hand_ids,

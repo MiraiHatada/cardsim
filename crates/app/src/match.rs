@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use cardsim_core::{Action, Class, Game};
 use cardsim_kamo::{Record, SeatClass};
-use cardsim_store::{RecordId, StoredDeck, UserStore};
+use cardsim_store::{LocalTime, RecordId, StoredDeck, UserStore};
 
 use crate::cards::Cards;
 use crate::notice::Notice;
@@ -64,6 +64,8 @@ pub struct Match {
     saved_version: u64,
     /// この対局が入っているDBの記録。開いた記録ならその記録、保存した対局なら最後に保存した記録。
     record: Option<RecordId>,
+    /// DBにあるこの対局の記録の日時（ローカル時刻）。
+    record_time: Option<LocalTime>,
 }
 
 impl Match {
@@ -144,6 +146,7 @@ impl Match {
             token: Arc::new(()),
             saved_version,
             record: None,
+            record_time: None,
         }
     }
 
@@ -151,6 +154,14 @@ impl Match {
     #[must_use]
     pub fn with_record(mut self, id: RecordId) -> Self {
         self.record = Some(id);
+        self.record_time = None;
+        self
+    }
+
+    /// DBの記録の日時（ローカル時刻）を設定する。日時を取得できなければ `None` を渡す。
+    #[must_use]
+    pub fn with_record_time(mut self, time: Option<LocalTime>) -> Self {
+        self.record_time = time;
         self
     }
 
@@ -227,6 +238,12 @@ impl Match {
         self.record
     }
 
+    /// DBにあるこの対局の記録の日時（ローカル時刻）。
+    /// 記録が無いか日時を取得できなければ `None`。
+    pub fn record_time(&self) -> Option<LocalTime> {
+        self.record_time
+    }
+
     /// 対局を利用者のDBに保存し、保存した記録のIDを返す。`name` が `None` なら名前は空になる。
     /// 失敗したら [`Notice::RecordSaveFailed`] を通知に入れ、`None` を返す。
     /// 読むだけの対局は何もしない。
@@ -235,12 +252,16 @@ impl Match {
         if self.session.is_read_only() {
             return None;
         }
-        match UserStore::open(db)
-            .and_then(|mut store| self.session.save_record(&self.cards, &mut store, name))
-        {
-            Ok(id) => {
+        let saved = UserStore::open(db).and_then(|mut store| {
+            let id = self.session.save_record(&self.cards, &mut store, name)?;
+            // 保存は完了しているので日時の取得に失敗してもエラーにしない。
+            Ok((id, stored_record_time(&store, id)))
+        });
+        match saved {
+            Ok((id, time)) => {
                 self.saved_version = self.session.version();
                 self.record = Some(id);
+                self.record_time = time;
                 Some(id)
             }
             Err(error) => {
@@ -327,6 +348,15 @@ impl Match {
         self.session
             .apply_agent_move(&self.cards, result.version, result.action, result.thought)
     }
+}
+
+/// DBの記録 `id` の対戦日時（無ければ取り込んだ日時）をローカル時刻で返す。
+/// 日時を取得できなければ `None`。
+fn stored_record_time(store: &UserStore, id: RecordId) -> Option<LocalTime> {
+    let read = store.read().ok()?;
+    let stored = read.record(id).ok()??;
+    let seconds = stored.entry.played_at.unwrap_or(stored.entry.added_at);
+    read.local_time(seconds).ok()
 }
 
 /// CPUに手を選ばせる仕事。別のスレッドへ渡せる。

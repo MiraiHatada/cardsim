@@ -297,10 +297,10 @@ fn draw_value(game: &Game, seat: Seat, card: u32) -> cardsim_core::RandomValue {
         .player(seat)
         .deck
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .expect("the card is in the deck");
     let state =
-        (h.state != cardsim_core::ReserveState::default()).then(|| Box::new(h.state.clone()));
+        (*h.state() != cardsim_core::ReserveState::default()).then(|| Box::new(h.state().clone()));
     cardsim_core::RandomValue::DeckCard {
         seat,
         card: CardId::new(card),
@@ -314,9 +314,9 @@ fn deck_cost(game: &Game, db: &CardDb, card: u32) -> u8 {
         .player(Seat::First)
         .deck
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .expect("the card is in the deck");
-    cardsim_core::state::deck_card_cost(h, db.get(h.card))
+    cardsim_core::state::deck_card_cost(h, db.get(h.card()))
 }
 
 /// 実機：(card:10101110) で(card:10914120) をデッキに戻した。
@@ -398,7 +398,7 @@ fn hien_lowers_its_cost_after_the_rose_queen_fanfare() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect();
     assert_eq!(
         hand,

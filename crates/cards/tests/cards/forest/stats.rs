@@ -238,7 +238,7 @@ fn reflet_summons_a_fairy_when_its_stats_rise() {
         assert_eq!(me.board.len(), 1);
         assert_eq!(me.board[0].card, CardId::new(FAIRY));
         assert_eq!(me.hand.len(), 1);
-        assert_eq!(me.hand[0].card, CardId::new(FAIRY));
+        assert_eq!(me.hand[0].card(), CardId::new(FAIRY));
     }
 }
 
@@ -268,7 +268,7 @@ fn tia_enhances_and_adds_eve_when_stats_rise() {
 
         // このカード自身の能力で(card:90014110) が手札に1枚加わる。
         assert_eq!(me.hand.len(), 1);
-        assert_eq!(me.hand[0].card, CardId::new(EVE));
+        assert_eq!(me.hand[0].card(), CardId::new(EVE));
     }
 
     // PP 3以下では【エンハンス_4】は働かない。
@@ -317,13 +317,13 @@ fn dust_daze_crest_buffs_deck_followers_at_turn_end() {
     assert!(
         p.deck
             .iter()
-            .all(|h| (h.state.deck_atk_mod, h.state.deck_life_mod) == (1, 1)),
+            .all(|h| (h.state().deck_atk_mod, h.state().deck_life_mod) == (1, 1)),
         "every follower in the deck gets +1/+1"
     );
     assert!(
         p.deck
             .iter()
-            .all(|h| (h.state.atk_mod, h.state.life_mod) == (0, 0)),
+            .all(|h| (h.state().atk_mod, h.state().life_mod) == (0, 0)),
         "changes received in the deck are separate from changes in the hand"
     );
 
@@ -336,21 +336,21 @@ fn dust_daze_crest_buffs_deck_followers_at_turn_end() {
         .last()
         .expect("the card drawn at turn start");
     assert_eq!(
-        (drawn.state.deck_atk_mod, drawn.state.deck_life_mod),
+        (drawn.state().deck_atk_mod, drawn.state().deck_life_mod),
         (1, 1),
         "still +1/+1 after drawing"
     );
-    assert_eq!((drawn.state.atk_mod, drawn.state.life_mod), (0, 0));
+    assert_eq!((drawn.state().atk_mod, drawn.state().life_mod), (0, 0));
 
     // 手札での変更は、デッキの変更とは別の欄に入る。
     let drawn_id = drawn.id;
     {
         let me = common::player_mut(&mut g, Seat::First);
         let drawn = me.hand.last_mut().expect("the card drawn at turn start");
-        drawn.state.atk_mod += 1;
-        drawn.state.life_mod += 2;
+        drawn.state_mut().atk_mod += 1;
+        drawn.state_mut().life_mod += 2;
         assert_eq!(
-            (drawn.state.deck_atk_mod, drawn.state.deck_life_mod),
+            (drawn.state().deck_atk_mod, drawn.state().deck_life_mod),
             (1, 1),
             "the deck change remains"
         );
@@ -388,7 +388,7 @@ fn dust_daze_crest_buffs_deck_followers_at_turn_end() {
         g.player(Seat::First)
             .deck
             .iter()
-            .all(|h| (h.state.atk_mod, h.state.deck_atk_mod) == (0, 0)),
+            .all(|h| (h.state().atk_mod, h.state().deck_atk_mod) == (0, 0)),
         "combo 2 does not buff the deck"
     );
 }

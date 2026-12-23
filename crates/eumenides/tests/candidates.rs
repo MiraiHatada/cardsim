@@ -143,7 +143,7 @@ fn a_random_result_of_the_opponent_does_not_change_the_choice() {
         g.player(Seat::Second)
             .hand
             .iter()
-            .map(|h| h.cost(db.get(h.card)))
+            .map(|h| h.cost(db.get(h.card())))
             .collect()
     };
     assert_ne!(costs(&a), costs(&b), "the random results differ");

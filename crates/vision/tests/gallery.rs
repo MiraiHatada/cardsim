@@ -1,0 +1,222 @@
+//! 公式の絵の見本との照合を、合成した模様の画像で確かめる。
+
+use cardsim_core::CardId;
+use cardsim_nerve::{BoardKind, Unidentified};
+use cardsim_vision::board::{Rect, identify_card};
+use cardsim_vision::gallery::{Gallery, Look, REBUILD_COMMAND, Source};
+use cardsim_vision::identify::{ANSWER_INLIERS, NO_MATCH_INLIERS};
+use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+/// 公式画像と同じ大きさ。
+const OFFICIAL: (u32, u32) = (530, 687);
+/// 模様を貼る縮尺。
+const SCALE: f32 = 0.6;
+/// 1080pの画面に貼る模様の左上座標。
+const ORIGIN: (i64, i64) = (700, 400);
+/// (card:10001110)（フォロワー）と、模様の見本に使うほかのカードID。
+const FIGHTER: u32 = 10_001_110;
+const OTHERS: [u32; 2] = [10_001_120, 10_001_130];
+
+/// `seed` で決まる模様。大きさと濃さの違う矩形を重ね、特徴点がたくさん取れるようにする。
+fn pattern(seed: u64) -> RgbImage {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut next = move |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    let mut image = RgbImage::from_pixel(OFFICIAL.0, OFFICIAL.1, Rgb([128, 128, 128]));
+    for _ in 0..900 {
+        let (w, h) = (6 + next(40) as u32, 6 + next(40) as u32);
+        let (x0, y0) = (next(520) as u32, next(680) as u32);
+        let colour = Rgb([next(256) as u8, next(256) as u8, next(256) as u8]);
+        for y in y0..(y0 + h).min(OFFICIAL.1) {
+            for x in x0..(x0 + w).min(OFFICIAL.0) {
+                image.put_pixel(x, y, colour);
+            }
+        }
+    }
+    image
+}
+
+fn source(card: u32, seed: u64) -> Source {
+    Source {
+        card: CardId::new(card),
+        look: Look::Normal,
+        image: pattern(seed),
+    }
+}
+
+fn gallery() -> Gallery {
+    Gallery::from_sources(&[
+        source(FIGHTER, 1),
+        source(OTHERS[0], 2),
+        source(OTHERS[1], 3),
+    ])
+}
+
+/// 模様を縮めて `degrees` だけ回し、`ORIGIN` に貼った画面。回転の中心は貼った模様の中心。
+fn screen(seed: u64, degrees: f32) -> RgbaImage {
+    let official = pattern(seed);
+    let size = (
+        (OFFICIAL.0 as f32 * SCALE) as u32,
+        (OFFICIAL.1 as f32 * SCALE) as u32,
+    );
+    let small = image::imageops::resize(
+        &official,
+        size.0,
+        size.1,
+        image::imageops::FilterType::Triangle,
+    );
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let centre = (size.0 as f32 / 2.0, size.1 as f32 / 2.0);
+    RgbaImage::from_fn(1920, 1080, |x, y| {
+        let dx = x as f32 - ORIGIN.0 as f32 - centre.0;
+        let dy = y as f32 - ORIGIN.1 as f32 - centre.1;
+        let u = cos * dx + sin * dy + centre.0;
+        let v = -sin * dx + cos * dy + centre.1;
+        if u >= 0.0 && v >= 0.0 && u < size.0 as f32 && v < size.1 as f32 {
+            let pixel = small.get_pixel(u as u32, v as u32);
+            Rgba([pixel[0], pixel[1], pixel[2], 255])
+        } else {
+            Rgba([40, 40, 40, 255])
+        }
+    })
+}
+
+/// 貼った模様のうち、盤面のカードとして扱う領域。
+fn card_rect() -> Rect {
+    let x0 = ORIGIN.0 as f32 + 70.0;
+    let y0 = ORIGIN.1 as f32 + 100.0;
+    Rect {
+        x0,
+        y0,
+        x1: x0 + 165.0,
+        y1: y0 + 235.0,
+    }
+}
+
+fn area() -> [u32; 4] {
+    let rect = card_rect();
+    [
+        rect.x0 as u32,
+        rect.y0 as u32,
+        rect.x1 as u32,
+        rect.y1 as u32,
+    ]
+}
+
+#[test]
+fn a_shrunk_piece_of_a_gallery_image_is_found_with_its_placement() {
+    let matched = gallery()
+        .identify(&screen(1, 0.0), area())
+        .expect("the pattern is in the gallery");
+    assert_eq!((matched.card, matched.sample), (CardId::new(FIGHTER), 0));
+    assert!(matched.inliers >= ANSWER_INLIERS, "{matched:?}");
+    assert!((matched.scale - SCALE).abs() < 0.02, "{matched:?}");
+    assert!(matched.rotation.abs() < 1.0, "{matched:?}");
+    // 公式画像での絵の中心 `(265, 340)` を縮小して画面上の座標に換算する。
+    let expected = [
+        ORIGIN.0 as f32 + 265.0 * SCALE,
+        ORIGIN.1 as f32 + 340.0 * SCALE,
+    ];
+    for (found, expected) in matched.center.iter().zip(expected) {
+        assert!((found - expected).abs() < 3.0, "{matched:?}");
+    }
+}
+
+#[test]
+fn an_image_that_is_not_in_the_gallery_is_not_matched() {
+    let matched = gallery().identify(&screen(9, 0.0), area());
+    assert!(
+        matched.is_none_or(|matched| matched.inliers <= NO_MATCH_INLIERS),
+        "{matched:?}"
+    );
+}
+
+#[test]
+fn a_card_is_answered_only_when_its_art_is_upright() {
+    let table = cardsim_cards::card_id_table();
+    let identify = |degrees| {
+        identify_card(
+            &screen(1, degrees),
+            &card_rect(),
+            Some(BoardKind::Follower),
+            false,
+            &gallery(),
+            &table,
+        )
+    };
+    let upright = identify(0.0);
+    assert_eq!(
+        upright.card.map(|answered| answered.id),
+        Ok(CardId::new(FIGHTER)),
+        "{upright:?}"
+    );
+    let turned = identify(12.0);
+    assert!(turned.inliers >= ANSWER_INLIERS, "{turned:?}");
+    assert_eq!(turned.card, Err(Unidentified::Unclear), "{turned:?}");
+}
+
+#[test]
+fn a_small_or_empty_area_is_not_matched() {
+    let frame = screen(1, 0.0);
+    let gallery = gallery();
+    for area in [
+        [700, 400, 703, 403],
+        [700, 400, 700, 500],
+        [1919, 1079, 1920, 1080],
+        [3000, 3000, 3100, 3100],
+    ] {
+        assert_eq!(gallery.identify(&frame, area), None, "{area:?}");
+    }
+}
+
+#[test]
+fn a_saved_gallery_reads_back_the_same() {
+    let made = gallery();
+    let bytes = made.to_bytes();
+    let read = Gallery::from_bytes(&bytes).expect("the bytes are a gallery");
+    assert_eq!(read.len(), 3);
+    assert_eq!(read.to_bytes(), bytes);
+    let frame = screen(1, 0.0);
+    assert_eq!(read.identify(&frame, area()), made.identify(&frame, area()));
+}
+
+#[test]
+fn a_gallery_of_another_version_or_other_settings_is_an_error() {
+    let bytes = gallery().to_bytes();
+    let error = |bytes: &[u8]| {
+        Gallery::from_bytes(bytes)
+            .err()
+            .expect("the gallery is rejected")
+    };
+    // マジックナンバーに続く版・投票用の特徴数・コントラスト閾値を個別に壊す。
+    for offset in [8, 12, 24] {
+        let mut changed = bytes.clone();
+        changed[offset] ^= 1;
+        let message = error(&changed);
+        assert!(
+            message.contains("other SIFT settings"),
+            "{offset}: {message}"
+        );
+    }
+    let mut other = bytes.clone();
+    other[0] ^= 1;
+    assert!(error(&other).contains("magic"));
+    assert!(error(&bytes[..bytes.len() - 1]).contains("cut short"));
+    // 見出しの直後（見本の数の次）にある特徴の合計を、ファイルに入りきらない数にする。
+    let mut huge = bytes[..60].to_vec();
+    huge[56..60].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(error(&huge).contains("wrong total"));
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(error(&longer).contains("trailing"));
+
+    let path = std::env::temp_dir().join(format!("cardsim-gallery-{}.bin", std::process::id()));
+    std::fs::write(&path, &other).expect("the broken gallery");
+    let message = Gallery::load(&path).err().expect("the file is rejected");
+    std::fs::remove_file(&path).expect("the file is removed");
+    assert!(message.contains(REBUILD_COMMAND), "{message}");
+}

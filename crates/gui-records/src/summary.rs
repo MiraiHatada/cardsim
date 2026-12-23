@@ -193,6 +193,7 @@ fn detail_body(
         .iter()
         .map(|kind| {
             SelectItem::pick(
+                kind.word().to_string(),
                 labels.match_kind(*kind),
                 detail.kind == *kind,
                 on(&input.kind, *kind),
@@ -315,6 +316,7 @@ fn seat_box(
                         .iter()
                         .map(|version| {
                             SelectItem::pick(
+                                version.id.raw().to_string(),
                                 labels.record_version_choice(version.number),
                                 version.id == seat_detail.version_id.unwrap_or(version.id),
                                 on(&input.version, (seat, version.id)),
@@ -377,24 +379,29 @@ fn player_items(
     seat_index: Seat,
     input: &DetailInput,
 ) -> Vec<SelectItem> {
+    let pick = |pick: PlayerPick, label: String, checked: bool| {
+        SelectItem::pick(
+            ids::player_pick_value(pick),
+            label,
+            checked,
+            on(&input.player, (seat_index, pick)),
+        )
+    };
     let mut items = vec![
-        SelectItem::pick(
-            labels.record_player_none(),
+        pick(
+            PlayerPick::None,
+            labels.record_player_none().into(),
             seat.player_id.is_none(),
-            on(&input.player, (seat_index, PlayerPick::None)),
         ),
-        SelectItem::pick(
-            labels.record_self(),
+        pick(
+            PlayerPick::SelfSeat,
+            labels.record_self().into(),
             seat.player_id == Some(PlayerId::SELF),
-            on(&input.player, (seat_index, PlayerPick::SelfSeat)),
         ),
-        SelectItem::pick(
-            labels.record_player_unknown(),
+        pick(
+            PlayerPick::Player(PlayerId::UNKNOWN),
+            labels.record_player_unknown().into(),
             seat.player_id == Some(PlayerId::UNKNOWN),
-            on(
-                &input.player,
-                (seat_index, PlayerPick::Player(PlayerId::UNKNOWN)),
-            ),
         ),
     ];
     let players: Vec<&cardsim_app::PlayerChoice> = choices
@@ -407,10 +414,10 @@ fn player_items(
         })
         .unwrap_or_default();
     for (position, player) in players.iter().enumerate() {
-        let mut item = SelectItem::pick(
+        let mut item = pick(
+            PlayerPick::Player(player.id),
             player.name.clone().unwrap_or_default(),
             seat.player_id == Some(player.id),
-            on(&input.player, (seat_index, PlayerPick::Player(player.id))),
         );
         if position == 0 {
             item = item.after_separator();
@@ -418,10 +425,10 @@ fn player_items(
         items.push(item);
     }
     items.push(
-        SelectItem::pick(
-            labels.record_player_new(),
+        pick(
+            PlayerPick::NewName,
+            labels.record_player_new().into(),
             false,
-            on(&input.player, (seat_index, PlayerPick::NewName)),
         )
         .after_separator(),
     );
@@ -444,6 +451,7 @@ fn deck_items(
                 .iter()
                 .map(|deck| {
                     SelectItem::pick(
+                        deck.id.raw().to_string(),
                         deck.name.clone(),
                         current == Some(deck.id),
                         on(&input.deck, (seat, deck.id)),
@@ -519,7 +527,6 @@ fn tag_row(
                 .px(px(6.))
                 .py(px(2.))
                 .rounded(px(3.))
-                .cursor_pointer()
                 .text_size(px(11.))
                 .text_color(palette.muted)
                 .hover(|style| style.bg(palette.hover))

@@ -87,8 +87,8 @@ mod watchers {
         // 財宝はもう無いので、選ぶ候補が尽きて融合が解決する。
         assert_eq!(g.phase, Phase::Main(Seat::First));
         let fuser = &g.player(Seat::First).hand[0];
-        assert_eq!(fuser.card, CardId::new(LOOT_FUSER));
-        assert_eq!(fuser.state.fused.len(), 2, "fused 2 loot cards");
+        assert_eq!(fuser.card(), CardId::new(LOOT_FUSER));
+        assert_eq!(fuser.state().fused.len(), 2, "fused 2 loot cards");
         assert_eq!(
             g.player(Seat::Second).board[0].life,
             3,
@@ -103,7 +103,7 @@ mod watchers {
         let db = watchers_db();
         let mut g = start(&db, &[1, 2, 3, 4]);
         add_amulet(&mut g, Seat::First, 50, LAB, 5);
-        player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(-1);
+        player_mut(&mut g, Seat::First).hand[0].state_mut().cost = cardsim_core::Timed::settled(-1);
         let before = g.player(Seat::First).hand.len();
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         assert_eq!(g.player(Seat::First).hand.len(), before - 1 + 1, "draws 1");
@@ -127,8 +127,11 @@ mod watchers {
         let db = watchers_db();
         let mut g = start(&db, &[1, 2, 3, 4]);
         add_amulet(&mut g, Seat::First, 50, LAB, 5);
-        player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(-1);
-        player_mut(&mut g, Seat::First).hand[0].state.cost.add(1);
+        player_mut(&mut g, Seat::First).hand[0].state_mut().cost = cardsim_core::Timed::settled(-1);
+        player_mut(&mut g, Seat::First).hand[0]
+            .state_mut()
+            .cost
+            .add(1);
         let before = g.player(Seat::First).hand.len();
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         assert_eq!(

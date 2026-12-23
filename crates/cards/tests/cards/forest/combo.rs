@@ -145,8 +145,8 @@ fn rooted_assassin_gives_the_fairy_bane_on_combo_three() {
         common::player_mut(&mut g, Seat::First).combo = combo;
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         let fairy = &g.player(Seat::First).hand[0];
-        assert_eq!(fairy.card, CardId::new(FAIRY));
-        assert_eq!(fairy.state.keywords.contains(Keywords::BANE), bane);
+        assert_eq!(fairy.card(), CardId::new(FAIRY));
+        assert_eq!(fairy.state().keywords.contains(Keywords::BANE), bane);
     }
 }
 

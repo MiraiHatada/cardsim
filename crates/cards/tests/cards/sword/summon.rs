@@ -18,7 +18,7 @@ fn messenger_summons_a_knight_and_adds_a_steel_knight() {
     assert_eq!(p1.board[0].card, CardId::new(MESSENGER));
     assert_eq!(p1.board[1].card, CardId::new(KNIGHT));
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(STEEL_KNIGHT));
+    assert_eq!(p1.hand[0].card(), CardId::new(STEEL_KNIGHT));
 }
 
 // (card:10821130)：【ファンファーレ】で【突進】を持つ(card:90021120) を出し、【進化時】で【守護】を持つ(card:90021120) を出す。

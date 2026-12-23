@@ -11,8 +11,9 @@
 //!
 //! 保存してある `cards.json` に、公式の一覧の欄でもモックが作り直す欄でもないトップレベルの欄があれば、モックはそれを各ページにそのまま足す（サイトが欄を足したときの取得の試験用）。
 //!
-//! `include_token=1` の一覧はトークン（`card_details` のうち `is_token` のもの）も並べる。
+//! `include_token=1` の一覧には、`is_token` が真のカードも並べる。ただし親から作る形は除く。
 //! 並びは保存してある `sort_card_id_list` の順で、そこに無いトークンはidの順に後ろへ足す（公式の並びは `data/fetched/` に無い）。
+//! 【結晶】などの形のレコードは一覧の並びに入れず、親のページの `card_details` に含める。
 //! ローテーション（`battle_format=1`）のときは、ローテーションのカードの詳細が関連として含むトークンだけを足す（トークンは `is_include_rotation` を持たず、印では選べない）。
 //! 付けない一覧はトークンを落とす（トークンを含む `cards.json` からも公式と同じ一覧を返す）。
 //!
@@ -222,6 +223,10 @@ impl MockData {
             let form = id.saturating_add(2).to_string();
             if let Some(info) = stored.specific.get(&form) {
                 specific.insert(form.clone(), info.clone());
+                // 形のレコードは並びに含まれないので、親のページで返す。
+                if let Some(detail) = stored.details.get(&form) {
+                    details.insert(form.clone(), detail.clone());
+                }
                 if let Some(related) = stored.cards.get(&form) {
                     cards.insert(form, related.clone());
                 }
@@ -297,7 +302,8 @@ impl MockData {
     }
 
     /// `GET /web/CardList/card?card_id=<id>`。
-    /// 詳細のファイルが無いカード（クレスト、`specific_effect_card_info` の形、知らない id）には公式と同じ result_code 1000の応答を返す。
+    /// 【結晶】などの形も、詳細ファイルがあれば返す。
+    /// 詳細ファイルが無ければ、公式と同じく `result_code` 1000を返す。
     /// `english` なら英語のディレクトリ（無ければ日本語）の詳細。
     pub(crate) fn card_detail(&self, card_id: &str, english: bool) -> Result<Value, String> {
         if card_id.is_empty() || !card_id.chars().all(|c| c.is_ascii_digit()) {
@@ -565,8 +571,10 @@ impl Cards {
             .copied()
             .filter(|id| !common_flag(id, "is_token"))
             .collect();
+        let specific = object_map(object, "specific_effect_card_info");
         let mut extra_tokens: Vec<u64> = details
             .keys()
+            .filter(|key| !specific.contains_key(*key))
             .filter_map(|key| key.parse::<u64>().ok())
             .filter(|id| common_flag(id, "is_token") && !stored.contains(id))
             .collect();
@@ -578,7 +586,7 @@ impl Cards {
             .copied()
             .filter(|id| common_flag(id, "is_include_rotation"))
             .collect();
-        let with_tokens_rotation = rotation_tokens(&rotation, details_dir)?;
+        let with_tokens_rotation = rotation_tokens(&rotation, details_dir, &specific)?;
         let stats_list = stats_list(&details);
         Ok(Cards {
             fetched_at: object.get("fetched_at").cloned(),
@@ -592,7 +600,7 @@ impl Cards {
             skill_replace_text_names: object_map(object, "skill_replace_text_names"),
             tribe_names: object_map(object, "tribe_names"),
             card_set_names: object_map(object, "card_set_names"),
-            specific: object_map(object, "specific_effect_card_info"),
+            specific,
             stats_list,
             extra: object
                 .iter()
@@ -606,8 +614,13 @@ impl Cards {
 /// ローテーションの一覧に出す並び。
 /// ローテーションのカードの後ろに、それらの詳細が関連として含むトークンをidの順に足す（公式の一覧は途中に混ぜるが、保存したデータから並びは決められない）。
 /// トークンは `is_include_rotation` を持たないので、印では選べない。
+/// `forms` にある形は一覧に並べない。
 /// 詳細が無い・読めないときは、どのトークンを出すかを決められないので起動を止める。
-fn rotation_tokens(rotation: &[u64], details_dir: &Path) -> Result<Vec<u64>, String> {
+fn rotation_tokens(
+    rotation: &[u64],
+    details_dir: &Path,
+    forms: &Map<String, Value>,
+) -> Result<Vec<u64>, String> {
     let mut tokens = std::collections::BTreeSet::new();
     for id in rotation {
         let path = details_dir.join(format!("{id}.json"));
@@ -635,7 +648,10 @@ fn rotation_tokens(rotation: &[u64], details_dir: &Path) -> Result<Vec<u64>, Str
                 .and_then(|common| common.get("is_token"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if is_token && let Ok(id) = key.parse::<u64>() {
+            if is_token
+                && !forms.contains_key(key)
+                && let Ok(id) = key.parse::<u64>()
+            {
                 tokens.insert(id);
             }
         }

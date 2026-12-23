@@ -16,7 +16,7 @@ fn a_face_down_hand_pick_is_not_named() {
     // 説明文の生成は段階と手札を参照する。合法性の検査は行わない。
     game.phase = Phase::Choosing(Seat::First);
     let first = catalog
-        .get(game.player(Seat::First).hand[0].card)
+        .get(game.player(Seat::First).hand[0].card())
         .unwrap()
         .def
         .name

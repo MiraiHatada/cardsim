@@ -881,3 +881,139 @@ mod splits_and_transforms {
         );
     }
 }
+
+/// リーダーの被ダメージによる誘発と、ターン内にダメージを受けたかの判定。
+mod leader_damaged {
+    use crate::cards::builders::*;
+    use cardsim_core::Target as AttackTarget;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{Ability, Action, CardDb, Cond, Effect, LeaderMarks, Seat, Timed, Watch};
+
+    const WATCHER: u32 = 500;
+    const PING_ALL: u32 = 501;
+    const PING_ALL_TWICE: u32 = 502;
+    const IF_DAMAGED: u32 = 503;
+    const PING_OWN: u32 = 504;
+
+    fn test_db() -> CardDb {
+        let ping = || Effect::Damage(Target::AllLeaders, 1.into());
+        db_with([
+            // 誘発の回数は相手リーダーの回復量で確かめる。
+            crest(
+                WATCHER,
+                None,
+                vec![Ability::new(
+                    Watch::on(Event::LeaderDamaged),
+                    Effect::Heal(Target::EnemyLeader, 1.into()),
+                )],
+            ),
+            spell(PING_ALL, ping()),
+            spell(PING_ALL_TWICE, Effect::Seq(vec![ping(), ping()])),
+            spell(
+                IF_DAMAGED,
+                Effect::If(
+                    Cond::OwnLeaderDamagedThisTurn,
+                    Box::new(Effect::Damage(Target::EnemyLeader, 5.into())),
+                ),
+            ),
+            spell(PING_OWN, Effect::Damage(Target::OwnLeader, 1.into())),
+        ])
+    }
+
+    /// 与えた回数だけ積む [rule:damage.leader-damaged-trigger]。
+    #[test]
+    fn each_damage_to_the_leader_fires_the_ability_once() {
+        let db = test_db();
+        for (card, times) in [(PING_ALL, 1), (PING_ALL_TWICE, 2)] {
+            let mut g = setup(&db, &[card]);
+            player_mut(&mut g, Seat::First)
+                .leader_area
+                .crests
+                .push(crest_of(1, WATCHER));
+            player_mut(&mut g, Seat::Second).life = 10;
+            play(&mut g, &db, 0);
+            // 相手リーダーの体力はダメージ1と回復1が同じ回数なので変わらない。
+            assert_eq!(g.player(Seat::Second).life, 10, "{times} times");
+            assert_eq!(g.player(Seat::First).life, 20 - times);
+        }
+    }
+
+    #[test]
+    fn damage_to_the_opponent_leader_does_not_fire_it() {
+        let db = test_db();
+        let mut g = setup(&db, &[1]);
+        player_mut(&mut g, Seat::First)
+            .leader_area
+            .crests
+            .push(crest_of(1, WATCHER));
+        player_mut(&mut g, Seat::First).board = vec![unit(600, 1, 3, 3)];
+        player_mut(&mut g, Seat::Second).life = 10;
+        g.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: AttackTarget::Leader,
+            },
+        )
+        .unwrap();
+        assert_eq!(g.player(Seat::Second).life, 7, "no heal");
+    }
+
+    /// 【バリア】で0になったダメージも数える [rule:damage.leader-damaged-zero]。
+    #[test]
+    fn a_zero_damage_counts_for_the_ability_and_the_condition() {
+        let db = test_db();
+        let mut g = setup(&db, &[PING_OWN, IF_DAMAGED]);
+        let me = player_mut(&mut g, Seat::First);
+        me.leader_marks = Timed::settled(LeaderMarks::BARRIER);
+        me.leader_area.crests.push(crest_of(1, WATCHER));
+        player_mut(&mut g, Seat::Second).life = 10;
+        play(&mut g, &db, 0);
+        assert_eq!(g.player(Seat::First).life, 20, "the barrier absorbed it");
+        assert_eq!(g.player(Seat::Second).life, 11, "the ability fired");
+        play(&mut g, &db, 0);
+        assert_eq!(g.player(Seat::Second).life, 6, "the condition holds");
+    }
+
+    /// ターンの開始で数え直し、相手のターンに受けた分は持ち越さない [rule:damage.leader-damaged-this-turn]。
+    #[test]
+    fn the_condition_is_reset_at_every_turn_start() {
+        let db = test_db();
+        let mut g = setup(&db, &[IF_DAMAGED]);
+        play(&mut g, &db, 0);
+        assert_eq!(g.player(Seat::Second).life, 20, "not damaged yet");
+
+        let mut g = setup(&db, &[PING_OWN, IF_DAMAGED]);
+        play(&mut g, &db, 0);
+        g.step(&db, Action::EndTurn).unwrap();
+        g.step(&db, Action::EndTurn).unwrap();
+        let me = player_mut(&mut g, Seat::First);
+        me.pp = 10;
+        let at = me
+            .hand
+            .iter()
+            .position(|c| c.seen().unwrap().0.raw() == IF_DAMAGED)
+            .unwrap();
+        play(&mut g, &db, at);
+        assert_eq!(g.player(Seat::Second).life, 20, "the damage was last turn");
+
+        // 相手のターンに自分のリーダーがダメージを受けても、次の自分のターンには条件を満たさない。
+        let mut g = setup(&db, &[IF_DAMAGED]);
+        g.step(&db, Action::EndTurn).unwrap();
+        let opp = player_mut(&mut g, Seat::Second);
+        opp.hand = vec![make_hand_card(950, PING_ALL)];
+        opp.pp = 10;
+        play(&mut g, &db, 0);
+        assert!(g.player(Seat::First).tally.leader_damaged_this_turn);
+        g.step(&db, Action::EndTurn).unwrap();
+        let at = g
+            .player(Seat::First)
+            .hand
+            .iter()
+            .position(|c| c.seen().unwrap().0.raw() == IF_DAMAGED)
+            .unwrap();
+        player_mut(&mut g, Seat::First).pp = 10;
+        play(&mut g, &db, at);
+        assert_eq!(g.player(Seat::Second).life, 19, "only the ping to both");
+    }
+}

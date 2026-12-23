@@ -348,9 +348,16 @@ fn a_saved_game_is_in_the_store() {
     assert_eq!(*id, saved);
     assert_eq!(matched.record(), Some(saved));
     let store = UserStore::open(&db).expect("the store opens");
-    assert!(
-        store.record(saved).expect("the record reads").is_some(),
-        "the saved record is in the store"
+    let stored = store
+        .record(saved)
+        .expect("the record reads")
+        .expect("the record is stored");
+    let played_at = stored.entry.played_at.expect("the played time is recorded");
+    let time = store.local_time(played_at).expect("the time converts");
+    assert_eq!(
+        matched.record_time(),
+        Some(time),
+        "the saved game carries the record time"
     );
     let _ = std::fs::remove_dir_all(root);
 }
@@ -370,6 +377,11 @@ fn a_game_that_cannot_be_saved_reports_it() {
     let mut matched = Match::from_session(cards, session, AgentKind::Greedy, 5);
     assert!(matched.apply(Action::Mulligan { swap: 0 }));
     assert!(matched.save(&db, None).is_none());
+    assert_eq!(
+        matched.record_time(),
+        None,
+        "a failed save carries no record time"
+    );
     assert!(
         matches!(
             matched.session().notice(),

@@ -7,8 +7,8 @@ use cardsim_nerve::{Overlay, Scene, SceneState, Side, TurnClue};
 
 use cardsim_cv::Image8Buf;
 
-use crate::layout::{Anchor, Place, Region, TURN};
-use crate::marks::{MARK_IDS, MarkId, Marks, edge_query_rgba, match_query, query_size};
+use crate::layout::{Anchor, PixelRect, Place, Region, TURN};
+use crate::marks::{MARK_IDS, MarkId, Marks, edge_query_rgba, match_mark};
 use crate::serve::Frame;
 
 /// 目印の場所・寄せ先・しきい値。
@@ -36,15 +36,17 @@ pub const MARK_SITES: &[MarkSite] = &[
         region: Region::anchored(1630, 370, 1860, 590, Anchor::End, Anchor::Centre),
         threshold: 0.45,
     },
+    // 帯は表示中に字間も含めて広がるため、最大時の幅に領域を合わせる。
+    // 盤面が透けると照合スコアが下がる。しきい値は勝利画面などの帯がない画面のスコアより高くする。
     MarkSite {
         id: MarkId::TurnBannerMe,
-        region: Region::anchored(540, 420, 1400, 560, Anchor::Centre, Anchor::Centre),
-        threshold: 0.68,
+        region: Region::anchored(400, 430, 1520, 560, Anchor::Centre, Anchor::Centre),
+        threshold: 0.40,
     },
     MarkSite {
         id: MarkId::TurnBannerEnemy,
-        region: Region::anchored(540, 420, 1400, 560, Anchor::Centre, Anchor::Centre),
-        threshold: 0.68,
+        region: Region::anchored(400, 430, 1520, 560, Anchor::Centre, Anchor::Centre),
+        threshold: 0.40,
     },
     MarkSite {
         id: MarkId::EvolveBand,
@@ -56,9 +58,16 @@ pub const MARK_SITES: &[MarkSite] = &[
         region: Region::anchored(420, 450, 1500, 620, Anchor::Centre, Anchor::Centre),
         threshold: 0.36,
     },
+    // 左端のタブか窓の見出しが見えればバトルログと判定する。片方をカーソルが隠しても検出できる。
     MarkSite {
         id: MarkId::BattleLog,
         region: Region::anchored(45, 495, 135, 585, Anchor::Start, Anchor::Centre),
+        threshold: 0.55,
+    },
+    // 窓は画面の左上を基準に配置される。
+    MarkSite {
+        id: MarkId::BattleLogTitle,
+        region: Region::anchored(440, 50, 645, 94, Anchor::Start, Anchor::Start),
         threshold: 0.55,
     },
     MarkSite {
@@ -66,15 +75,16 @@ pub const MARK_SITES: &[MarkSite] = &[
         region: Region::anchored(700, 130, 1330, 205, Anchor::Centre, Anchor::Centre),
         threshold: 0.55,
     },
+    // 見出しの「モードを」だけを照合し、背景や選択数の違いの影響を抑える。
     MarkSite {
         id: MarkId::Mode,
-        region: Region::anchored(700, 130, 1330, 205, Anchor::Centre, Anchor::Centre),
-        threshold: 0.55,
+        region: Region::anchored(705, 150, 875, 190, Anchor::Centre, Anchor::Centre),
+        threshold: 0.65,
     },
     MarkSite {
         id: MarkId::Dialog,
         region: Region::anchored(540, 170, 1360, 290, Anchor::Centre, Anchor::Centre),
-        threshold: 0.50,
+        threshold: 0.47,
     },
     MarkSite {
         id: MarkId::DescCornerLeft,
@@ -136,18 +146,17 @@ impl MarkScores {
 
 /// フレーム内の全目印の照合スコアを求める。
 ///
-/// 同じ領域と見本の幅が続くときは、照合先の画像を使い回す。
+/// 同じ領域と縮尺が続くときは探索画像を使い回す。
 pub fn score_marks(frame: &Frame, marks: &Marks) -> MarkScores {
     let place = Place::new(frame.width, frame.height);
     let mut last: Option<(Region, u32, Option<Image8Buf>)> = None;
     let values = MARK_SITES
         .iter()
         .map(|site| {
-            let sample = marks.sample(site.id);
-            let _ = query_size(&site.region, sample)?;
-            let same = last
-                .as_ref()
-                .is_some_and(|(region, width, _)| *region == site.region && *width == sample.width);
+            let mark = marks.mark(site.id);
+            let same = last.as_ref().is_some_and(|(region, width, _)| {
+                *region == site.region && *width == mark.region_width
+            });
             if !same {
                 let query = edge_query_rgba(
                     &frame.rgba,
@@ -155,13 +164,13 @@ pub fn score_marks(frame: &Frame, marks: &Marks) -> MarkScores {
                     frame.height,
                     &place,
                     &site.region,
-                    sample,
+                    mark.region_width,
                 );
-                last = Some((site.region, sample.width, query));
+                last = Some((site.region, mark.region_width, query));
             }
             last.as_ref()
                 .and_then(|(_, _, query)| query.as_ref())
-                .and_then(|query| match_query(query.view(), sample))
+                .and_then(|query| match_mark(query.view(), mark))
         })
         .collect();
     MarkScores { values }
@@ -176,7 +185,7 @@ pub fn read_scene(frame: &Frame, marks: &Marks) -> SceneState {
     scene_from_scores(frame, &place, &scores)
 }
 
-/// 目印の照合スコアとターン終了ボタンの色から判定する。
+/// 目印の照合スコアとターンの帯・ターン終了ボタンの色から判定する。
 pub fn scene_from_scores(frame: &Frame, place: &Place, scores: &MarkScores) -> SceneState {
     let mulligan = scores.seen(MarkId::Mulligan);
     let result = scores.seen(MarkId::Result);
@@ -202,17 +211,20 @@ pub fn scene_from_scores(frame: &Frame, place: &Place, scores: &MarkScores) -> S
     let banner_me = scores.seen(MarkId::TurnBannerMe);
     let banner_enemy = scores.seen(MarkId::TurnBannerEnemy);
     let (turn, turn_clue) = if banner_me || banner_enemy {
-        let score_me = scores
-            .value(MarkId::TurnBannerMe)
-            .unwrap_or(f32::NEG_INFINITY);
-        let score_enemy = scores
-            .value(MarkId::TurnBannerEnemy)
-            .unwrap_or(f32::NEG_INFINITY);
-        let side = if banner_me && (!banner_enemy || score_me >= score_enemy) {
-            Side::Me
-        } else {
-            Side::Enemy
-        };
+        // 薄い帯では自分と相手の見本の照合スコアに差がつきにくいため、色を優先する。
+        let side = banner_side(frame, place).unwrap_or_else(|| {
+            let score_me = scores
+                .value(MarkId::TurnBannerMe)
+                .unwrap_or(f32::NEG_INFINITY);
+            let score_enemy = scores
+                .value(MarkId::TurnBannerEnemy)
+                .unwrap_or(f32::NEG_INFINITY);
+            if banner_me && (!banner_enemy || score_me >= score_enemy) {
+                Side::Me
+            } else {
+                Side::Enemy
+            }
+        });
         (Some(side), Some(TurnClue::Banner))
     } else {
         (button, button.map(|_| TurnClue::Button))
@@ -225,7 +237,7 @@ pub fn scene_from_scores(frame: &Frame, place: &Place, scores: &MarkScores) -> S
     let fuse = battle && scores.seen(MarkId::Fuse);
     let corners = scores.seen(MarkId::DescCornerLeft) && scores.seen(MarkId::DescCornerRight);
     let target_select = battle && corners && !fuse && button != Some(Side::Enemy);
-    if battle && scores.seen(MarkId::BattleLog) {
+    if battle && (scores.seen(MarkId::BattleLog) || scores.seen(MarkId::BattleLogTitle)) {
         overlays.push(Overlay::BattleLog);
     }
     if fuse {
@@ -255,22 +267,44 @@ pub fn scene_from_scores(frame: &Frame, place: &Place, scores: &MarkScores) -> S
     }
 }
 
+/// ターンの帯の文字と光の線が通る範囲。
+const BANNER_TEXT: Region = Region::anchored(560, 440, 1360, 545, Anchor::Centre, Anchor::Centre);
+
+/// ターンの帯の色から手番を読む。自分の帯は青、相手の帯は赤。
+fn banner_side(frame: &Frame, place: &Place) -> Option<Side> {
+    let rect = place.rect(&BANNER_TEXT)?;
+    side_by_colour(frame, rect, 20, |_, _| true)
+}
+
 /// ターン終了ボタンの円の中の色から手番を読む。
-fn button_side(frame: &Frame, place: &Place) -> Option<Side> {
+pub fn button_side(frame: &Frame, place: &Place) -> Option<Side> {
     let rect = place.rect(&TURN)?;
-    let mut red = Vec::new();
-    let mut blue = Vec::new();
     let w = rect.width() as f32;
     let h = rect.height() as f32;
     let cx = f32::midpoint(rect.x0 as f32, rect.x1 as f32);
     let cy = f32::midpoint(rect.y0 as f32, rect.y1 as f32);
     let radius = (w.min(h) * 0.33).max(1.0);
+    side_by_colour(frame, rect, 40, |x, y| {
+        let dx = x as f32 + 0.5 - cx;
+        let dy = y as f32 + 0.5 - cy;
+        dx * dx + dy * dy <= radius * radius
+    })
+}
+
+/// `rect` 内で `inside` を満たす画素の赤と青の中央値を比べる。
+/// 差が `margin` を超えれば青が大きいときは自分、赤が大きいときは相手を返す。それ以外は `None`。
+fn side_by_colour(
+    frame: &Frame,
+    rect: PixelRect,
+    margin: i32,
+    inside: impl Fn(u32, u32) -> bool,
+) -> Option<Side> {
+    let mut red = Vec::new();
+    let mut blue = Vec::new();
     let stride = frame.width as usize * 4;
     for y in rect.y0..rect.y1 {
         for x in rect.x0..rect.x1 {
-            let dx = x as f32 + 0.5 - cx;
-            let dy = y as f32 + 0.5 - cy;
-            if dx * dx + dy * dy > radius * radius {
+            if !inside(x, y) {
                 continue;
             }
             let index = y as usize * stride + x as usize * 4;
@@ -288,9 +322,9 @@ fn button_side(frame: &Frame, place: &Place) -> Option<Side> {
     blue.sort_unstable();
     let r = i32::from(red[red.len() / 2]);
     let b = i32::from(blue[blue.len() / 2]);
-    if b - r > 40 {
+    if b - r > margin {
         Some(Side::Me)
-    } else if r - b > 40 {
+    } else if r - b > margin {
         Some(Side::Enemy)
     } else {
         None
@@ -394,6 +428,29 @@ mod tests {
         assert_eq!(state.turn_clue, Some(TurnClue::Banner));
     }
 
+    /// 帯から手番を判定するときは色を優先し、色で判定できなければ照合スコアを使う。
+    #[test]
+    fn the_banner_colour_decides_the_side() {
+        let place = Place::new(1920, 1080);
+        let mut scores = empty_scores();
+        set(&mut scores, MarkId::TurnBannerMe, 0.6);
+        set(&mut scores, MarkId::TurnBannerEnemy, 0.56);
+        let rect = place.rect(&BANNER_TEXT).expect("the banner area");
+        let paint = |colour: [u8; 4]| {
+            let mut frame = frame();
+            for y in rect.y0..rect.y1 {
+                for x in rect.x0..rect.x1 {
+                    let index = (y as usize * 1920 + x as usize) * 4;
+                    frame.rgba[index..index + 4].copy_from_slice(&colour);
+                }
+            }
+            scene_from_scores(&frame, &place, &scores).turn
+        };
+        assert_eq!(paint([180, 40, 50, 255]), Some(Side::Enemy));
+        assert_eq!(paint([50, 40, 180, 255]), Some(Side::Me));
+        assert_eq!(paint([90, 90, 90, 255]), Some(Side::Me));
+    }
+
     /// 対戦中の目印が見えなくても帯は使うが、ボタンの色は使わない。
     #[test]
     fn the_button_colour_is_not_a_turn_outside_the_battle() {
@@ -493,6 +550,26 @@ mod tests {
                 Overlay::Dialog
             ]
         );
+    }
+
+    /// 対戦中にタブか見出しのどちらかを検出したらバトルログの覆いを返す。
+    #[test]
+    fn either_mark_of_the_battle_log_is_enough_but_only_in_battle() {
+        let frame = frame();
+        let place = Place::new(frame.width, frame.height);
+        for id in [MarkId::BattleLog, MarkId::BattleLogTitle] {
+            let mut scores = empty_scores();
+            set(&mut scores, id, 0.9);
+            let state = scene_from_scores(&frame, &place, &scores);
+            assert!(
+                !state.overlays.contains(&Overlay::BattleLog),
+                "{}",
+                id.name()
+            );
+            set(&mut scores, MarkId::MyPp, 0.9);
+            let state = scene_from_scores(&frame, &place, &scores);
+            assert_eq!(state.overlays, vec![Overlay::BattleLog], "{}", id.name());
+        }
     }
 
     /// 対戦中の画面では、対戦の覆いと演出の帯を出す。

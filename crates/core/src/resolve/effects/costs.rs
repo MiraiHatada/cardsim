@@ -4,12 +4,19 @@ use super::super::{
     CardDb, CardFilter, Ctx, Effect, Game, HandOrigin, MAX_PP, ReserveMutation, ReserveZone, Seat,
     SigilKind, step_count,
 };
+use crate::effect::CostChange;
 use crate::effect::Until;
 use crate::occurrence::Occurrence;
+use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
-    pub(in crate::resolve) fn effect_costs(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) {
+    pub(in crate::resolve) fn effect_costs(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) -> Result<(), Unseen> {
         match effect {
             Effect::RaiseMaxPp(n) => {
                 let p = self.player_mut(ctx.controller);
@@ -17,7 +24,7 @@ impl Game {
             }
             Effect::RecoverPp(n) => {
                 // 回復値 Value については `Draw` と同じ。段の始まりで1度だけ読み、0以下は何もしない（負の値でPPを下げないため）。
-                let n = step_count(self.eval_value(db, n, ctx));
+                let n = step_count(self.eval_value(db, n, ctx)?);
                 let p = self.player_mut(ctx.controller);
                 p.pp = p.pp.saturating_add(n).min(p.max_pp);
             }
@@ -27,11 +34,11 @@ impl Game {
                 // ターン終了時でなければ決めた値が無く、下の値の判定で働く。
                 let at = core::ptr::from_ref::<Effect>(effect) as usize;
                 if ctx.settled.iter().any(|&(a, allowed)| a == at && !allowed) {
-                    return;
+                    return Ok(());
                 }
                 let Some(i) = self.faith_of(db, ctx) else {
                     // 紐づく信仰が無ければ、値は0として読む [rule:faith.linked-absent]。
-                    return;
+                    return Ok(());
                 };
                 let f = &mut self.player_mut(ctx.controller).leader_area.faiths[i];
                 // 押した時点で払えると決まっていても、解決する時点の値で [rule:faith.spend] のとおりに払う。
@@ -39,38 +46,53 @@ impl Game {
                     f.value -= u32::from(*cost);
                     let (seat, faith, value) = (ctx.controller, f.source, f.value);
                     self.commit(Occurrence::FaithChanged { seat, faith, value });
-                    self.exec(db, then, ctx);
+                    self.exec(db, then, ctx)?;
                 }
             }
             Effect::SetCost(t, n) => {
-                let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCost(*n));
+                let ids = self.target_units(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCost(*n))?;
             }
             Effect::ModifyCost(t, n) => {
-                let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCost(*n));
+                let ids = self.target_units(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCost(*n))?;
             }
             Effect::ModifyCostUntilEndOfTurn(t, n) => {
                 let seat = Until::EndOfTurn
                     .expiry_seat(self.active(), ctx.controller)
                     .expect("an until-turn-end change has an expiry seat");
-                let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntil { n: *n, seat });
+                let ids = self.target_units(db, t, ctx)?;
+                self.change_hand_cost(
+                    db,
+                    ctx,
+                    &ids,
+                    ReserveMutation::AddCostUntil { n: *n, seat },
+                )?;
             }
             Effect::ModifyCostUntilOpponentTurnEnd(t, n) => {
                 // 「相手のターン終了まで」 [rule:grant.until-opponent-turn-end]。
                 let seat = Until::OpponentTurnEnd
                     .expiry_seat(self.active(), ctx.controller)
                     .expect("an opponent-turn-end change has an expiry seat");
-                let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntil { n: *n, seat });
+                let ids = self.target_units(db, t, ctx)?;
+                self.change_hand_cost(
+                    db,
+                    ctx,
+                    &ids,
+                    ReserveMutation::AddCostUntil { n: *n, seat },
+                )?;
             }
             Effect::SetCostUntilEndOfTurn(t, n) => {
                 let seat = Until::EndOfTurn
                     .expiry_seat(self.active(), ctx.controller)
                     .expect("an until-turn-end change has an expiry seat");
-                let ids = self.target_units(db, t, ctx);
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCostUntil { n: *n, seat });
+                let ids = self.target_units(db, t, ctx)?;
+                self.change_hand_cost(
+                    db,
+                    ctx,
+                    &ids,
+                    ReserveMutation::SetCostUntil { n: *n, seat },
+                )?;
             }
             Effect::HalveDeckCosts => {
                 // この時点でデッキにあるカードに働く。後からデッキに入れたカードは半分にならない [rule:cost.halve-deck]。
@@ -85,20 +107,16 @@ impl Game {
                     ReserveZone::Deck,
                     CardFilter::ANY,
                     ReserveMutation::HalveDeckCost,
-                );
+                )?;
             }
-            Effect::ModifyDeckCosts { filter, n } => {
-                // デッキにある自分のフォロワー全体のコストを-3する（(card:10334120)）。
-                // 半分にする効果と同じく、その時点でデッキにあるカードだけに働く [rule:cost.deck-mod-and-halve]。
-                // その時点のコストに足し、引いた後も持っていく（`ReserveState::deck_cost_add`）。
+            Effect::ModifyDeckCosts { filter, change } => {
+                // どちらの変更も解決時点でデッキにあるカードだけに働き、引いた後も残る [rule:cost.deck-mod-and-halve] [rule:cost.deck-set]。
                 let seat = ctx.controller;
-                self.mutate_reserve_zone(
-                    db,
-                    seat,
-                    ReserveZone::Deck,
-                    filter.clone(),
-                    ReserveMutation::AddDeckCost(*n),
-                );
+                let op = match *change {
+                    CostChange::Add(n) => ReserveMutation::AddDeckCost(n),
+                    CostChange::Set(n) => ReserveMutation::SetDeckCost(n),
+                };
+                self.mutate_reserve_zone(db, seat, ReserveZone::Deck, filter.clone(), op)?;
             }
             Effect::Necromancy { cost, then } => {
                 let seat = ctx.controller;
@@ -109,7 +127,7 @@ impl Game {
                         seat,
                         amount: -i32::from(*cost),
                     });
-                    self.exec(db, then, ctx);
+                    self.exec(db, then, ctx)?;
                 }
             }
             Effect::EarthRite { cost, then } => {
@@ -117,7 +135,7 @@ impl Game {
                 // 自分の場の土の印が `cost` 以上なら、`cost` を使って中身を実行する [rule:earth-rite.spend]。
                 // 足りなければ何もしない。強制で、選ばない [rule:earth-rite.forced]。
                 let Some(i) = self.subtract_sigils(db, seat, SigilKind::EarthSigil, *cost) else {
-                    return;
+                    return Ok(());
                 };
                 // 手札で働く「自分が【土の秘術】を使ったとき」の能力。
                 // 実際に消費したので1回と数え、処理待ちに積む [rule:in-hand.sigil-spent] [rule:earth-rite.ally-spent]。
@@ -126,23 +144,23 @@ impl Game {
                 if self.player(seat).board[i].sigils == 0 {
                     self.break_sigil_amulet(db, seat, i);
                 }
-                self.exec(db, then, ctx);
+                self.exec(db, then, ctx)?;
             }
             Effect::ConsumeSigil { kind, count, then } => {
                 // 「自分の場の（印）を-nして、…」：`kind` の印がn以上あるときだけ減らし、0で破壊する。
                 // 足りなければ続きも働かない [rule:evidence.subtract]（土の印を減らすのは `EarthRite`）。
                 if *count == 0 {
-                    return;
+                    return Ok(());
                 }
                 let seat = ctx.controller;
                 let Some(i) = self.subtract_sigils(db, seat, *kind, *count) else {
-                    return;
+                    return Ok(());
                 };
                 if self.player(seat).board[i].sigils == 0 {
                     self.break_sigil_amulet(db, seat, i);
                 }
                 if let Some(then) = then {
-                    self.exec(db, then, ctx);
+                    self.exec(db, then, ctx)?;
                 }
             }
             Effect::PayPp { cost, then } => {
@@ -150,10 +168,10 @@ impl Game {
                 // 足りなければ消費もしない [rule:fusion.pp-one-not-spent]。
                 let seat = ctx.controller;
                 if self.player(seat).available_pp() < *cost {
-                    return;
+                    return Ok(());
                 }
                 self.pay(seat, *cost);
-                self.exec(db, then, ctx);
+                self.exec(db, then, ctx)?;
             }
             Effect::RecoverEp(n) => {
                 let p = self.player_mut(ctx.controller);
@@ -166,6 +184,7 @@ impl Game {
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
         }
+        Ok(())
     }
 
     /// 自分の場の `kind` の印を `count` 減らし、そのユニットの場の位置を返す。印の数が `count` に足りなければ何もせず `None`。

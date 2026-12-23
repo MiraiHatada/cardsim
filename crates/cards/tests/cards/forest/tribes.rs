@@ -26,7 +26,7 @@ fn riot_garden_damages_when_a_fairy_enters() {
 
     // 手札に(card:90011110) 1枚。
     assert_eq!(game.player(Seat::First).hand.len(), 1);
-    assert_eq!(game.player(Seat::First).hand[0].card, CardId::new(FAIRY));
+    assert_eq!(game.player(Seat::First).hand[0].card(), CardId::new(FAIRY));
     assert_eq!(game.player(Seat::First).board[0].countdown, Some(2));
 
     // 妖精でないフォロワーをプレイしてもダメージは入らない。

@@ -6,6 +6,7 @@ use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, R
 use crate::effect::{Event, WatchEvent};
 use crate::occurrence::Occurrence;
 use crate::state::Gained;
+use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -14,13 +15,13 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) {
+    ) -> Result<(), Unseen> {
         match effect {
             Effect::GrantFaith(ability) => {
                 // 紐づく信仰が無ければ、どの信仰にも与えない [rule:faith.linked-absent]。
                 // 今のカードは信仰値を払った後にだけここへ来るので、信仰は必ずある。
                 let (Some(i), Some(card)) = (self.faith_of(db, ctx), ctx.source_card) else {
-                    return;
+                    return Ok(());
                 };
                 self.player_mut(ctx.controller).leader_area.faiths[i]
                     .granted
@@ -32,12 +33,12 @@ impl Game {
             }
             Effect::AddCountdown(v) => {
                 // 「これのカウントを±Xする」のXは解決する時点の値（(card:10362210) の【アクト】）。
-                let n = self.eval_value(db, v, ctx);
+                let n = self.eval_value(db, v, ctx)?;
                 let Some(id) = ctx.source else {
-                    return;
+                    return Ok(());
                 };
                 if self.find_unit(id).is_none() {
-                    return;
+                    return Ok(());
                 }
                 self.add_unit_countdown(id, n);
                 self.collect_deaths(db);
@@ -45,7 +46,7 @@ impl Game {
             Effect::AddAllCrestCountdown(v) => {
                 // 自分のクレスト全体のカウントを±nする（(card:90064310)）。カウントを持たない（永続の）クレストは変わらない。
                 // 0になったクレストは消え、ラストワードが働く。
-                let n = self.eval_value(db, v, ctx);
+                let n = self.eval_value(db, v, ctx)?;
                 let seat = ctx.controller;
                 let crests: Vec<(InstanceId, CardId)> = self
                     .player(seat)
@@ -61,7 +62,7 @@ impl Game {
                 }
             }
             Effect::AddCountdownTo(t, n) => {
-                for id in self.target_units(db, t, ctx) {
+                for id in self.target_units(db, t, ctx)? {
                     self.add_unit_countdown(id, i32::from(*n));
                 }
                 self.collect_deaths(db);
@@ -133,15 +134,15 @@ impl Game {
                 }
             }
             Effect::Spellboost(t, v) => {
-                let n = self.eval_value(db, v, ctx).clamp(0, i32::from(u8::MAX)) as u8;
-                let ids = self.target_units(db, t, ctx);
+                let n = self.eval_value(db, v, ctx)?.clamp(0, i32::from(u8::MAX)) as u8;
+                let ids = self.target_units(db, t, ctx)?;
                 if n == 0 {
-                    return;
+                    return Ok(());
                 }
                 // 回数はその場で増やし、【スペルブースト時】は「手札の左から1周」をn回積む [rule:spellboost.n-times-order]。
                 // 選んだカードが手札から離れていれば何もしない（選択の仕組みでは起きない）。
                 let applied =
-                    self.mutate_targets(db, ctx, &ids, ReserveMutation::AddSpellboosts(n));
+                    self.mutate_targets(db, ctx, &ids, ReserveMutation::AddSpellboosts(n))?;
                 for _ in 0..n {
                     self.queue_spellboosted(db, ctx.controller, &applied);
                 }
@@ -149,5 +150,6 @@ impl Game {
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
         }
+        Ok(())
     }
 }

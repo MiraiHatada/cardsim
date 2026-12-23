@@ -255,7 +255,7 @@ fn homework_becomes_the_grown_version_at_five_spellboosts() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![HOMEWORK, WISDOM], 3, 10));
     common::player_mut(&mut g, Seat::First).hand[0]
-        .state
+        .state_mut()
         .spellboosts = 5;
     step(&mut g, &db, Action::Play { hand: 1 }); // (card:10031310) で1回ブーストされてX＝6
     assert!(
@@ -265,7 +265,7 @@ fn homework_becomes_the_grown_version_at_five_spellboosts() {
 
     let mut g = setup(&db, &Setup::evolve(vec![HOMEWORK, WISDOM], 3, 10));
     common::player_mut(&mut g, Seat::First).hand[0]
-        .state
+        .state_mut()
         .spellboosts = 3;
     step(&mut g, &db, Action::Play { hand: 1 }); // X＝4なので変身しない
     let hand = hand_ids(&g, Seat::First);
@@ -286,7 +286,7 @@ fn world_devourer_leo_lowers_deck_costs_and_transforms_a_hand_spell() {
         me.deck
             .cards()
             .iter()
-            .all(|c| cardsim_core::state::deck_card_cost(c, db.get(c.card)) == 1),
+            .all(|c| cardsim_core::state::deck_card_cost(c, db.get(c.card())) == 1),
         "a 4-cost follower becomes 1 after -3"
     );
     assert_eq!(
@@ -333,8 +333,8 @@ fn homework_returned_to_the_deck_transforms_there() {
     g.seal_setup(&db).expect("the setup seals");
     {
         let me = common::player_mut(&mut g, Seat::First);
-        me.hand[0].state.cost = cardsim_core::Timed::settled(-8);
-        me.hand[1].state.spellboosts = 4;
+        me.hand[0].state_mut().cost = cardsim_core::Timed::settled(-8);
+        me.hand[1].state_mut().spellboosts = 4;
     }
     let next_id = g.next_instance_id();
     let next_hidden = g.next_hidden_id(Seat::First);
@@ -349,18 +349,18 @@ fn homework_returned_to_the_deck_transforms_there() {
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 5);
     assert!(
-        me.hand.iter().all(|h| h.card == CardId::new(QUICKBLADER)),
+        me.hand.iter().all(|h| h.card() == CardId::new(QUICKBLADER)),
         "the returned card was not drawn again"
     );
     assert_eq!(me.deck.len(), 1);
     let card = &me.deck[0];
     assert_eq!(
-        card.card,
+        card.card(),
         CardId::new(GROWN_DESU),
         "the queued boost transforms the returned card in the deck"
     );
     assert_eq!(
-        card.state,
+        *card.state(),
         cardsim_core::ReserveState::default(),
         "the new card does not inherit the old changes"
     );

@@ -29,7 +29,9 @@ fn truth_prayer_damages_the_others_and_draws_only_when_the_cost_differs() {
     assert_eq!(opp.board[0].life, 2, "the 3/5 survives with 2");
 
     let mut g = setup(&db, &Setup::evolve(vec![TRUTH_PRAYER], 6, 10));
-    common::player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(1); // コスト6
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(1); // コスト6
     step(&mut g, &db, Action::Play { hand: 0 });
     assert_eq!(
         g.player(Seat::First).hand.len(),

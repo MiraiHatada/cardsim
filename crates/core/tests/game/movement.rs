@@ -13,9 +13,9 @@ mod deck_changes {
         let mut g = setup(&db, &[TO_DECK]);
         player_mut(&mut g, Seat::First).deck.clear();
         let mut target = make_hand_card(950, 2);
-        target.state.atk_mod = 3;
-        target.state.life_mod = 1;
-        target.state.cost = cardsim_core::Timed::settled(-1);
+        target.state_mut().atk_mod = 3;
+        target.state_mut().life_mod = 1;
+        target.state_mut().cost = cardsim_core::Timed::settled(-1);
         player_mut(&mut g, Seat::First).hand.push(target);
 
         play(&mut g, &db, 0);
@@ -30,13 +30,13 @@ mod deck_changes {
         end_turns(&mut g, &db, 2);
         let me = g.player(Seat::First);
         let h = &me.hand[0];
-        assert_eq!(h.card, CardId::new(2));
+        assert_eq!(h.card(), CardId::new(2));
         assert_eq!(
-            (h.state.atk_mod, h.state.life_mod),
+            (h.state().atk_mod, h.state().life_mod),
             (3, 1),
             "changes are kept"
         );
-        assert_eq!(h.cost(db.get(h.card)), 1, "cost 2 - 1 is kept");
+        assert_eq!(h.cost(db.get(h.card())), 1, "cost 2 - 1 is kept");
         // 同一性は手札とデッキをまたいでカードについていくので、処理待ちの【スペルブースト時】はスペルがデッキに戻したカードを見つけられる。
         assert_eq!(h.id, test_id(950), "a returned card keeps its identity");
     }
@@ -48,8 +48,8 @@ mod deck_changes {
         let mut g = setup(&db, &[ALL_TO_DECK]);
         player_mut(&mut g, Seat::First).deck.clear();
         let mut target = make_hand_card(950, 2);
-        target.state.atk_mod = 2;
-        target.state.keywords = Keywords::WARD;
+        target.state_mut().atk_mod = 2;
+        target.state_mut().keywords = Keywords::WARD;
         player_mut(&mut g, Seat::First).hand.push(target);
 
         play(&mut g, &db, 0);
@@ -57,9 +57,9 @@ mod deck_changes {
         end_turns(&mut g, &db, 2);
 
         let h = &g.player(Seat::First).hand[0];
-        assert_eq!(h.card, CardId::new(2));
-        assert_eq!(h.state.atk_mod, 2);
-        assert!(h.state.keywords.contains(Keywords::WARD));
+        assert_eq!(h.card(), CardId::new(2));
+        assert_eq!(h.state().atk_mod, 2);
+        assert!(h.state().keywords.contains(Keywords::WARD));
     }
 
     // デッキに戻したカードの変更は、デッキから場に出しても持ち込む。
@@ -70,9 +70,9 @@ mod deck_changes {
         let mut g = setup(&db, &[TO_DECK, SUMMON]);
         player_mut(&mut g, Seat::First).deck.clear();
         let mut target = make_hand_card(950, 2);
-        target.state.atk_mod = 2;
-        target.state.life_mod = 1;
-        target.state.keywords = Keywords::WARD;
+        target.state_mut().atk_mod = 2;
+        target.state_mut().life_mod = 1;
+        target.state_mut().keywords = Keywords::WARD;
         player_mut(&mut g, Seat::First).hand.push(target);
 
         play(&mut g, &db, 0);
@@ -99,7 +99,7 @@ mod deck_changes {
         let me = g.player(Seat::First);
         assert_eq!(me.banished, vec![CardId::new(1)], "only the cost 1 card");
         assert_eq!(me.deck.len(), 1);
-        assert_eq!(me.deck[0].card, CardId::new(BIG7));
+        assert_eq!(me.deck[0].card(), CardId::new(BIG7));
         assert_eq!(
             deck_costs(&db, &g, Seat::First),
             vec![(BIG7, 4)],
@@ -122,7 +122,7 @@ mod deck_changes {
             g.player(Seat::First)
                 .hand
                 .iter()
-                .map(|h| h.card.raw())
+                .map(|h| h.card().raw())
                 .collect::<Vec<_>>(),
             vec![BIG7],
             "drawn by the original cost 7"
@@ -240,9 +240,13 @@ mod zone_moves {
         assert!(opp.board.is_empty());
         assert_eq!(opp.hand.len(), hand + 1);
         let h = opp.hand.last().unwrap();
-        assert_eq!(h.card, CardId::new(2));
+        assert_eq!(h.card(), CardId::new(2));
         assert_eq!(
-            (h.state.atk_mod, h.state.life_mod, h.state.cost.permanent()),
+            (
+                h.state().atk_mod,
+                h.state().life_mod,
+                h.state().cost.permanent()
+            ),
             (0, 0, 0)
         );
     }
@@ -291,7 +295,7 @@ mod zone_moves {
         );
         assert_eq!(g.player(Seat::Second).life, 20, "it was not played");
         assert_eq!(me.tally.followers_entered, 1, "it did enter the board");
-        let hand: Vec<u32> = me.hand.iter().map(|h| h.card.raw()).collect();
+        let hand: Vec<u32> = me.hand.iter().map(|h| h.card().raw()).collect();
         assert_eq!(
             hand,
             vec![FOREST_FOLLOWER, FANFARE_PING],
@@ -309,7 +313,7 @@ mod zone_moves {
         play(&mut g, &db, 0);
         let me = g.player(Seat::First);
         assert_eq!(me.board.len(), 5);
-        let hand: Vec<u32> = me.hand.iter().map(|h| h.card.raw()).collect();
+        let hand: Vec<u32> = me.hand.iter().map(|h| h.card().raw()).collect();
         assert_eq!(hand, vec![FOREST_FOLLOWER, FOREST_FOLLOWER]);
         assert!(me.banished.is_empty(), "they stay in hand");
     }
@@ -394,7 +398,7 @@ mod zone_moves {
             "the left one enters"
         );
         assert_eq!(me.hand.len(), 1);
-        assert_eq!(me.hand[0].card, CardId::new(2), "the other stays in hand");
+        assert_eq!(me.hand[0].card(), CardId::new(2), "the other stays in hand");
         assert!(me.banished.is_empty());
     }
 
@@ -426,7 +430,7 @@ mod zone_moves {
         let me = g.player(Seat::First);
         assert!(me.hand.is_empty());
         assert_eq!(me.deck.len(), deck + 1);
-        assert!(me.deck.iter().any(|h| h.card == CardId::new(LW_DRAW)));
+        assert!(me.deck.iter().any(|h| h.card() == CardId::new(LW_DRAW)));
     }
 }
 
@@ -457,7 +461,7 @@ mod deck_cards {
             4,
             "the opponent's (opening) hand is unchanged"
         );
-        let mut cards: Vec<u32> = me.deck.iter().map(|h| h.card.raw()).collect();
+        let mut cards: Vec<u32> = me.deck.iter().map(|h| h.card().raw()).collect();
         cards.sort_unstable();
         assert_eq!(
             cards,
@@ -485,7 +489,7 @@ mod discards {
         g.player(Seat::First)
             .hand
             .iter()
-            .map(|h| h.card.raw())
+            .map(|h| h.card().raw())
             .collect()
     }
 

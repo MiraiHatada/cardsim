@@ -16,9 +16,9 @@ use alloc::vec::Vec;
 use cardsim_core::effect::{Event, EvolveKind, FaithGain, Target::*};
 use cardsim_core::{
     Ability, Actor, AttackTargetKind, CardDb, CardFilter, CardId, CardKind, ChoiceFilter,
-    ChoiceFilter::*, Cond, Effect, Effect::*, EvolutionKind, EvolutionMethod, FusionFilter,
-    Keywords, OptionReveal, Rewrite, SigilKind, Tribes, Trigger, Trigger::*, TurnSide, Until,
-    Value, Watch, Zone,
+    ChoiceFilter::*, Cond, CostChange, Effect, Effect::*, EvolutionKind, EvolutionMethod,
+    FusionFilter, Keywords, OptionReveal, Rewrite, SigilKind, Tribes, Trigger, Trigger::*,
+    TurnSide, Until, Value, Watch, Zone,
 };
 
 use crate::Registry;
@@ -1960,7 +1960,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                         kind: Some(CardKind::Follower),
                         ..CardFilter::ANY
                     },
-                    n: -3,
+                    change: CostChange::Add(-3),
                 },
                 Remember(RandomAllyHandCardsMatching(spells(), 1)),
                 Transform(Remembered, FALSE_PROOF),

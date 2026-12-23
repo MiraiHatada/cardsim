@@ -327,8 +327,8 @@ fn jasper_grants_ward_and_indestructible_but_damage_still_kills() {
     {
         let hand = &g.player(Seat::First).hand;
         assert!(
-            hand[0].state.keywords.contains(Keywords::WARD)
-                && hand[0].state.keywords.contains(Keywords::INDESTRUCTIBLE)
+            hand[0].state().keywords.contains(Keywords::WARD)
+                && hand[0].state().keywords.contains(Keywords::INDESTRUCTIBLE)
         );
     }
 
@@ -461,8 +461,8 @@ fn assembly_failure_adds_an_improved_puppet_with_one_of_two_random_keywords() {
         let hand = &g.player(Seat::First).hand;
         assert_eq!(hand.len(), 1);
         let puppet = &hand[0];
-        assert_eq!(puppet.card, CardId::new(IMPROVED_PUPPET));
-        let keywords = puppet.state.keywords;
+        assert_eq!(puppet.card(), CardId::new(IMPROVED_PUPPET));
+        let keywords = puppet.state().keywords;
         assert_ne!(
             keywords.contains(Keywords::BANE),
             keywords.contains(Keywords::WARD),

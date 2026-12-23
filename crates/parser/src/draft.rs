@@ -113,8 +113,8 @@ fn file_header(set: u32, title: &str) -> String {
 use cardsim_core::effect::{{Event, FaithGain, Target::*}};
 use cardsim_core::{{
     Ability, AllyFilter, AtTrigger, AttackTargetKind, CardFilter, CardId, CardKind,
-    ChoiceFilter::*, Class, Cond, Effect::*, EvolutionMethod, EvolutionKind, FusionFilter, Keywords,
-    OptionReveal, Rewrite, SubjectKind, Tribes, Trigger, Trigger::*, TurnSide, Until, Watch,
+    ChoiceFilter::*, Class, Cond, CostChange, Effect::*, EvolutionMethod, EvolutionKind, FusionFilter,
+    Keywords, OptionReveal, Rewrite, SubjectKind, Tribes, Trigger, Trigger::*, TurnSide, Until, Watch,
     Actor, Zone, Value,
 }};
 
@@ -858,15 +858,30 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
         ),
         // リーダーのライフと、デッキのコスト・重複を変える効果。
         SetEnemyLeaderMaxLife(life) => format!("SetEnemyLeaderMaxLife({life})"),
-        ModifyDeckCosts { filter, n } => struct_lit(
+        ModifyDeckCosts { filter, change } => struct_lit(
             "ModifyDeckCosts",
             &[
                 ("filter", card_filter_expr(filter, level + 1)),
-                ("n", n.to_string()),
+                ("change", format!("CostChange::{change:?}")),
             ],
             level,
         ),
         DedupeDeck => "DedupeDeck".to_string(),
+        DrawHighestCost(filter) => call(
+            "DrawHighestCost",
+            &[card_filter_expr(filter, level + 1)],
+            level,
+        ),
+        AddToOpponentHand(card, value) => call(
+            "AddToOpponentHand",
+            &[card_id(*card), value_arg(value, level + 1)],
+            level,
+        ),
+        GrantTribes(target, tribes) => call(
+            "GrantTribes",
+            &[target_expr(target, level + 1), tribes_expr(*tribes)],
+            level,
+        ),
         DirectSummon => "DirectSummon".to_string(),
         DamageRandom { pool, amount } => {
             format!("DamageRandom {{ pool: RandomDamagePool::{pool:?}, amount: {amount} }}")
@@ -994,6 +1009,7 @@ fn value_expr(value: &Value, level: usize) -> String {
         DeckBanishedCount => "Value::DeckBanishedCount".to_string(),
         DiscardedCount => "Value::DiscardedCount".to_string(),
         EnemyLeaderMissingLife => "Value::EnemyLeaderMissingLife".to_string(),
+        ThisCountdown => "Value::ThisCountdown".to_string(),
         If(cond, then, otherwise) => match (&**then, &**otherwise) {
             (Const(a), Const(b)) => call(
                 "Value::when",
@@ -1033,6 +1049,14 @@ fn cond_expr(cond: &Cond, level: usize) -> String {
         ThisEvolved => "Cond::ThisEvolved".to_string(),
         DiscardedKind(kind) => format!("Cond::DiscardedKind({})", kind_expr(*kind)),
         ThisCostIs(n) => format!("Cond::ThisCostIs({n})"),
+        ThisCostAtMost(n) => format!("Cond::ThisCostAtMost({n})"),
+        OwnLeaderDamagedThisTurn => "Cond::OwnLeaderDamagedThisTurn".to_string(),
+        OwnLifeBelowEnemy => "Cond::OwnLifeBelowEnemy".to_string(),
+        HandAndDeckAtLeast(filter, n) => call(
+            "Cond::HandAndDeckAtLeast",
+            &[card_filter_expr(filter, level + 1), n.to_string()],
+            level,
+        ),
         AttackingFollower => "Cond::AttackingFollower".to_string(),
         EngagedDamaged => "Cond::EngagedDamaged".to_string(),
 
@@ -1112,6 +1136,7 @@ fn target_expr(target: &cardsim_core::effect::Target, level: usize) -> String {
             format!("RandomEnemyFollowersNotChosen({slot}, {n})")
         }
         RandomEnemyMaxAtk(n) => format!("RandomEnemyMaxAtk({n})"),
+        RandomMaxAtkFollowers(n) => format!("RandomMaxAtkFollowers({n})"),
         RandomEnemyFollowersWith(keywords, n) => {
             format!("RandomEnemyFollowersWith({}, {n})", keywords_arg(*keywords))
         }
@@ -1464,6 +1489,7 @@ fn event_expr(event: Event) -> String {
         Event::LifeLowered => "Event::LifeLowered".to_string(),
         Event::StatRaised => "Event::StatRaised".to_string(),
         Event::LeaderHealed => "Event::LeaderHealed".to_string(),
+        Event::LeaderDamaged => "Event::LeaderDamaged".to_string(),
         Event::Drawn => "Event::Drawn".to_string(),
         Event::Discarded => "Event::Discarded".to_string(),
         Event::Spellboosted => "Event::Spellboosted".to_string(),
@@ -1583,6 +1609,10 @@ const KEYWORD_NAMES: [(Keywords, &str); Keywords::COUNT] = [
     (Keywords::BANISH_ON_LEAVE, "BANISH_ON_LEAVE"),
     (Keywords::DAMAGE_CAP_3, "DAMAGE_CAP_3"),
     (Keywords::CHOICE_LOCK, "CHOICE_LOCK"),
+    (
+        Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
+        "CANNOT_ATTACK_WITHOUT_OVERFLOW",
+    ),
 ];
 
 /// `Keywords::A | Keywords::B`。定数が覆わないビットは `None`（下書きは推測せずTODOを残す）。
@@ -1613,6 +1643,7 @@ fn rewrite_expr(rewrite: Rewrite) -> String {
     match rewrite {
         Rewrite::AttacksPerTurn(n) => format!("Rewrite::AttacksPerTurn({n})"),
         Rewrite::CannotAttack => "Rewrite::CannotAttack".to_string(),
+        Rewrite::CannotAttackWithoutOverflow => "Rewrite::CannotAttackWithoutOverflow".to_string(),
         Rewrite::IgnoreWard => "Rewrite::IgnoreWard".to_string(),
         Rewrite::IndestructibleByAbilities => "Rewrite::IndestructibleByAbilities".to_string(),
         Rewrite::DamageCap { at_least, to } => {
@@ -1884,7 +1915,7 @@ mod tests {
     use super::*;
     use crate::names::Names;
     use crate::selection::selected;
-    use cardsim_core::CardDef;
+    use cardsim_core::{CardDef, CostChange};
     use cardsim_data::{CardCatalog, CardMeta};
 
     fn meta(id: u32, class: Class, kind: CardKind, text: &str, faith: Option<&str>) -> CardMeta {
@@ -2096,6 +2127,18 @@ mod tests {
         for (index, (keyword, _)) in KEYWORD_NAMES.iter().enumerate() {
             assert_eq!(*keyword, Keywords::ALL[index], "the name at {index}");
         }
+    }
+
+    #[test]
+    fn a_drafted_deck_cost_change_uses_an_imported_name() {
+        let change = Effect::ModifyDeckCosts {
+            filter: CardFilter::ANY,
+            change: CostChange::Set(5),
+        };
+        assert!(effect_expr(&change, 0).contains("CostChange::Set(5)"));
+        let header = file_header(11, "test");
+        let imports = header.split("use crate::Registry").next().unwrap();
+        assert!(imports.contains(" CostChange,"), "{imports}");
     }
 
     #[test]

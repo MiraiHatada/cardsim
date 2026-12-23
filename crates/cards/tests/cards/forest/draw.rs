@@ -219,8 +219,8 @@ fn hand_cards_that_return_to_the_deck_are_drawn_back() {
         // (card:10021110) がデッキに戻り、(card:90011110)2枚が手札に加わる。
         assert_eq!(me.deck.len(), initial_deck + 1);
         assert_eq!(me.hand.len(), 2);
-        assert_eq!(me.hand[0].card, CardId::new(FAIRY));
-        assert_eq!(me.hand[1].card, CardId::new(FAIRY));
+        assert_eq!(me.hand[0].card(), CardId::new(FAIRY));
+        assert_eq!(me.hand[1].card(), CardId::new(FAIRY));
     }
 
     // (card:10711310)。手札2枚をデッキに戻して2枚引く。
@@ -281,7 +281,7 @@ fn hand_cards_that_return_to_the_deck_are_drawn_back() {
         assert_eq!(me.hand.len(), 2);
         // 引いた2枚はどちらもロイヤル・フォロワー。
         for h in &me.hand {
-            let def = db.get(h.card);
+            let def = db.get(h.card());
             assert_eq!(def.kind, CardKind::Follower);
             assert_eq!(def.class, Class::Sword);
         }
@@ -298,7 +298,7 @@ fn maid_etiquette_returns_a_storm_rusty_and_draws_it_back_with_storm() {
     give_hand(&mut game, Seat::First, MAID_ETIQUETTE);
     give_hand(&mut game, Seat::First, rusty);
     common::player_mut(&mut game, Seat::First).hand[1]
-        .state
+        .state_mut()
         .keywords = Keywords::STORM;
 
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -307,9 +307,9 @@ fn maid_etiquette_returns_a_storm_rusty_and_draws_it_back_with_storm() {
 
     let me = game.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(rusty));
+    assert_eq!(me.hand[0].card(), CardId::new(rusty));
     assert!(
-        me.hand[0].state.keywords.contains(Keywords::STORM),
+        me.hand[0].state().keywords.contains(Keywords::STORM),
         "the storm stays on the returned and redrawn card"
     );
 }
@@ -394,7 +394,7 @@ fn life_sowing_aberration_draws_and_puts_forest_followers_until_the_board_is_ful
     let me = game.player(Seat::First);
     assert_eq!(me.board.len(), 5);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(LIFE_SOWING_ABERRATION));
+    assert_eq!(me.hand[0].card(), CardId::new(LIFE_SOWING_ABERRATION));
     assert!(me.deck.is_empty());
 }
 
@@ -446,5 +446,5 @@ fn life_sowing_aberration_leaves_other_drawn_cards_in_hand() {
         "it is put on the board, not played"
     );
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(QUICKBLADER));
+    assert_eq!(me.hand[0].card(), CardId::new(QUICKBLADER));
 }

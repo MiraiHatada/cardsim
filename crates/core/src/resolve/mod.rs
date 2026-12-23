@@ -31,7 +31,7 @@ use crate::rules::SUPER_EVOLVE_TURN;
 use crate::state::{
     Activation, DirectSummonKind, Evolution, Game, HandGroup, HandOrigin, Held, InstanceId,
     MAX_BOARD, MAX_HAND, MAX_PP, Pending, Phase, Pick, Player, QueueEntry, QueueItem, Queued,
-    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Unit, deck_card_cost,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Unit, Unseen,
 };
 use crate::trace::{GroupRef, HandPublic, Latent, SeatSet, Selector};
 
@@ -201,7 +201,7 @@ impl Game {
         ctx: &Ctx,
         ids: &[InstanceId],
         op: ReserveMutation,
-    ) -> Vec<InstanceId> {
+    ) -> Result<Vec<InstanceId>, Unseen> {
         // 当て先を書けない（封をしていない盤面の、まとまりや加えたカード）ときも、適用はする。
         self.mutate_reserve(db, ctx.reserve_at.clone(), ids, op)
     }
@@ -214,20 +214,27 @@ impl Game {
         ids: &[InstanceId],
         atk: i32,
         life: i32,
-    ) {
-        self.mutate_targets(db, ctx, ids, ReserveMutation::Buff { atk, life });
+    ) -> Result<(), Unseen> {
+        self.mutate_targets(db, ctx, ids, ReserveMutation::Buff { atk, life })?;
+        Ok(())
     }
 
-    pub(crate) fn exec(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) {
+    pub(crate) fn exec(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) -> Result<(), Unseen> {
         if self.is_over() {
-            return;
+            return Ok(());
         }
-        self.exec_step(db, effect, ctx);
+        self.exec_step(db, effect, ctx)?;
         self.check_leaders();
+        Ok(())
     }
 
     /// リーダーを参照せずに `effect` を働かせる。`exec` がこれを包む。
-    fn exec_step(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) {
+    fn exec_step(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) -> Result<(), Unseen> {
         match effect {
             Effect::Seq(..)
             | Effect::If(..)
@@ -257,6 +264,7 @@ impl Game {
             | Effect::BuffX(..)
             | Effect::SwapStats(..)
             | Effect::Grant(..)
+            | Effect::GrantTribes(..)
             | Effect::SetStats { .. }
             | Effect::SetOwnLeaderMaxLife(..)
             | Effect::SetEnemyLeaderMaxLife(..)
@@ -276,6 +284,8 @@ impl Game {
             | Effect::AddToHand(..)
             | Effect::Draw(..)
             | Effect::DrawFiltered(..)
+            | Effect::DrawHighestCost(..)
+            | Effect::AddToOpponentHand(..)
             | Effect::TransformThis(..)
             | Effect::AddGaugeToHand(..)
             | Effect::AddDestroyedCopies { .. }

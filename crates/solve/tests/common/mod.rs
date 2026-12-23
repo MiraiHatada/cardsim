@@ -7,10 +7,11 @@
 
 use cardsim_core::Timed;
 use cardsim_core::{
-    Action, BoardLoss, CardDb, CardId, CardKind, Crest, DeckBottom, Evolution, Game, Held,
-    InstanceId, Keywords, Phase, Player, ReserveCard, Seat, Unit,
+    Action, BoardLoss, CardDb, CardId, CardKind, Crest, DeckBottom, Event, Evolution, Game, Held,
+    InstanceId, Keywords, Outcome, Phase, Player, RandomValue, ReserveCard, Seat, Unit,
 };
-use cardsim_solve::Question;
+use cardsim_solve::{Next, Plan, Question};
+use std::mem;
 
 /// (card:10021110)。1/1、【疾走】。
 pub(crate) const QUICKBLADER: u32 = 10021110;
@@ -50,6 +51,11 @@ pub(crate) const RESOLUTE_DRAGONEWT: u32 = 10641110;
 pub(crate) const LUCRATIVE_DEAL: u32 = 10221310;
 /// (card:10502120)。4コスト4/5。【進化時】に自分の手札と相手の手札の元のコストの大きい順3枚の合計を比べる。
 pub(crate) const GUNBAI: u32 = 10502120;
+/// (card:10744112)。
+/// 持ち主のターン開始時にそのリーダーに2ダメージ。そのリーダーが回復したときも、持ち主のターンごとに1度だけ1ダメージ。
+pub(crate) const BURNDNITE_CREST: u32 = 10744112;
+/// (card:10574112)。持ち主のターン開始時に、まだ働いていない能力から無作為に選んだ1つが働く。
+pub(crate) const SLAUS_CREST: u32 = 10574112;
 
 /// ビルドのカードIDテーブルとスクリプトから作った `CardDb`。
 pub(crate) fn db() -> CardDb {
@@ -68,6 +74,8 @@ pub(crate) fn base_game(db: &CardDb, seed: u64) -> Game {
     for seat in [Seat::First, Seat::Second] {
         reset_player(&mut game.players[seat.index()]);
     }
+    // 「ターン終了」だけで山札切れにならないようにし、対局中に相手がカードを引いても山札が残るようにする。
+    set_deck(&mut game, Seat::Second, &[FAIRY; 5]);
     game.pending = None;
     game
 }
@@ -165,7 +173,13 @@ pub(crate) fn set_life(game: &mut Game, seat: Seat, life: i32) {
 
 /// 場をアミュレット1枚だけにする。`entered_turn` は出たターン。
 pub(crate) fn set_amulet(game: &mut Game, seat: Seat, card: u32, entered_turn: u32) {
-    game.players[seat.index()].board = vec![Unit {
+    let amulet = amulet_unit(game, card, entered_turn);
+    game.players[seat.index()].board = vec![amulet];
+}
+
+/// 場に置くアミュレット。IDは `Game::alloc_id` で振る。`entered_turn` は出たターン。
+pub(crate) fn amulet_unit(game: &mut Game, card: u32, entered_turn: u32) -> Unit {
+    Unit {
         id: game.alloc_id(),
         card: CardId::new(card),
         kind: CardKind::Amulet,
@@ -193,7 +207,7 @@ pub(crate) fn set_amulet(game: &mut Game, seat: Seat, card: u32, entered_turn: u
         copy_source: InstanceId::NONE,
         board_loss: BoardLoss::None,
         tribes: cardsim_core::Tribes::NONE,
-    }];
+    }
 }
 
 pub(crate) fn set_ep(game: &mut Game, seat: Seat, ep: u8, sep: u8) {
@@ -217,8 +231,88 @@ pub(crate) fn own(game: &Game) -> Question {
     Question::own(game.clone()).expect("a question inside a turn")
 }
 
-/// 勝てる手順が見つかる、手で書いた局面。`(名前, 局面)`。
-pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
+/// `seed` で乱数を初期化し、`plan` を指して勝てることを確かめる。
+/// 分岐はその行動で対局の記録に残った乱数の値で選ぶ。
+/// 相手がデッキから引いたカードのIDを返す。`name` は失敗時に表示する局面名。
+pub(crate) fn follow(
+    db: &CardDb,
+    question: &Question,
+    plan: &Plan,
+    seed: u64,
+    name: &str,
+) -> Vec<CardId> {
+    let root_turn = question.game().turn;
+    let (Phase::Main(solver) | Phase::Choosing(solver)) = question.game().phase else {
+        panic!("the question is not inside a turn");
+    };
+    let mut game = question.game().clone();
+    game.renew_random(seed);
+    let mut node = plan.root();
+    let mut counted = 0u32;
+    let mut drawn = Vec::new();
+    loop {
+        let action = plan.node(node).action;
+        assert_eq!(
+            game.deciding_seat(),
+            Some(solver),
+            "{name} seed {seed}: the opponent has to act before the plan ends"
+        );
+        let start = game.trace().expect("the question is sealed").len();
+        game.step(db, action).expect("the plan is legal");
+        if !matches!(action, Action::Choose(_)) {
+            counted += 1;
+        }
+        let recorded: Vec<RandomValue> = game
+            .trace()
+            .expect("the question is sealed")
+            .events()
+            .skip(start)
+            .filter_map(|event| match event {
+                Event::Random { value, .. } => Some(value.truth.clone()),
+                _ => None,
+            })
+            .collect();
+        for value in &recorded {
+            if let RandomValue::DeckCard { seat, card, .. } = value
+                && *seat != solver
+            {
+                drawn.push(*card);
+            }
+        }
+        let branch = plan
+            .node(node)
+            .branches
+            .iter()
+            .find(|branch| branch.matches(&recorded))
+            .unwrap_or_else(|| panic!("{name} seed {seed}: no branch for the values {recorded:?}"));
+        assert!(
+            counted <= plan.length(),
+            "{name} seed {seed}: {counted} actions is longer than the plan"
+        );
+        match branch.next {
+            Next::Node(next) => node = next,
+            Next::Win => {
+                assert_eq!(
+                    game.phase,
+                    Phase::Over(Outcome::Win(solver)),
+                    "{name} seed {seed}: the plan says a win but the game is {:?}",
+                    game.phase
+                );
+                // 決着は遅くとも相手のターン開始時。
+                assert!(
+                    game.turn <= root_turn + 1,
+                    "{name} seed {seed}: the game went past the opponent's turn start"
+                );
+                return drawn;
+            }
+        }
+    }
+}
+
+/// 勝ち筋のあるテスト局面。`(名前, 局面, 最短手数)`。
+///
+/// 最短手数は想定した手順の自分の行動を手で数える。意図せず「ターン終了」だけで勝つ手順を検出するため。
+pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game, u32)> {
     let mut out = Vec::new();
 
     let mut game = base_game(db, 21);
@@ -229,7 +323,7 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
     );
     set_life(&mut game, Seat::Second, 1);
-    out.push(("one attack", game));
+    out.push(("one attack", game, 1));
 
     let mut game = base_game(db, 22);
     game.turn = 5;
@@ -252,14 +346,14 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
     );
     set_hand(&mut game, Seat::First, &[DRAGONEWT_CRUSH]);
     set_life(&mut game, Seat::Second, 1);
-    out.push(("a choice before the attack", game));
+    out.push(("a choice before the attack", game, 2));
 
     let mut game = base_game(db, 23);
     game.turn = 5;
     set_hand(&mut game, Seat::First, &[FORESIGHT]);
     set_deck(&mut game, Seat::First, &[QUICKBLADER, MARAUDER]);
     set_life(&mut game, Seat::Second, 1);
-    out.push(("a drawn storm follower", game));
+    out.push(("a drawn storm follower", game, 3));
 
     let mut game = base_game(db, 24);
     game.turn = 5;
@@ -285,20 +379,20 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         ],
     );
     set_life(&mut game, Seat::Second, 1);
-    out.push(("two random arrows", game));
+    out.push(("two random arrows", game, 3));
 
     let mut game = base_game(db, 25);
     game.turn = 7;
     set_hand(&mut game, Seat::First, &[SPIKE_DRAGON]);
     set_life(&mut game, Seat::Second, 3);
-    out.push(("a turn-end ability", game));
+    out.push(("a turn-end ability", game, 2));
 
     let mut game = base_game(db, 26);
     game.turn = 7;
     set_hand(&mut game, Seat::First, &[SNAPPY_SCOUT]);
     set_deck(&mut game, Seat::First, &[QUICKBLADER, FORESIGHT, FORESIGHT]);
     set_life(&mut game, Seat::Second, 1);
-    out.push(("a follower summoned from the deck", game));
+    out.push(("a follower summoned from the deck", game, 2));
 
     let mut game = base_game(db, 27);
     game.turn = 5;
@@ -328,7 +422,7 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut game, Seat::Second, 3);
-    out.push(("a draw for the enemy after the last words", game));
+    out.push(("a draw for the enemy after the last words", game, 2));
 
     let mut game = base_game(db, 28);
     game.turn = 5;
@@ -358,7 +452,7 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut game, Seat::Second, 3);
-    out.push(("two draws for the enemy in one action", game));
+    out.push(("two draws for the enemy in one action", game, 2));
 
     let mut game = base_game(db, 29);
     game.turn = 5;
@@ -370,7 +464,37 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut game, Seat::Second, 1);
-    out.push(("a card that makes the enemy draw", game));
+    out.push(("a card that makes the enemy draw", game, 3));
+
+    let mut game = base_game(db, 30);
+    game.turn = 5;
+    set_crest(&mut game, Seat::Second, BURNDNITE_CREST);
+    set_life(&mut game, Seat::Second, 2);
+    out.push(("a crest at the opponent's turn start", game, 1));
+
+    let mut game = base_game(db, 31);
+    game.turn = 5;
+    set_deck(&mut game, Seat::Second, &[]);
+    out.push(("the opponent's empty deck", game, 1));
+
+    let mut game = base_game(db, 32);
+    game.turn = 5;
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
+    );
+    set_crest(&mut game, Seat::Second, BURNDNITE_CREST);
+    set_life(&mut game, Seat::Second, 3);
+    out.push(("an attack and a crest", game, 2));
+
+    let mut game = base_game(db, 33);
+    game.turn = 5;
+    set_crest(&mut game, Seat::Second, SLAUS_CREST);
+    // （1）と（2）はすでに働いており、（3）だけが残る。
+    game.players[Seat::Second.index()].leader_area.crests[0].options_used = 0b011;
+    set_life(&mut game, Seat::Second, 3);
+    out.push(("the only unused option of a crest", game, 1));
 
     out
 }
@@ -382,17 +506,18 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game)> {
 /// 元のコストが変わるカードがあるので、コストを読む能力（(card:10502120) の【進化時】）に答えが左右されないことも確かめられる。
 pub(crate) fn replace_hidden_cards(game: &mut Game, seat: Seat) {
     let opponent = &mut game.players[seat.other().index()];
-    let swap = |card: &mut CardId| {
-        *card = if *card == CardId::new(FAIRY) {
-            CardId::new(SPIKE_DRAGON)
+    let swap = |card: &mut ReserveCard| {
+        let other = if card.card() == CardId::new(FAIRY) {
+            SPIKE_DRAGON
         } else {
-            CardId::new(FAIRY)
+            FAIRY
         };
+        *card = ReserveCard::with_state(card.id, CardId::new(other), mem::take(card.state_mut()));
     };
     for card in &mut opponent.hand {
-        swap(&mut card.card);
+        swap(card);
     }
     for card in &mut opponent.deck {
-        swap(&mut card.card);
+        swap(card);
     }
 }

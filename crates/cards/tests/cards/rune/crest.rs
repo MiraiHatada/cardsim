@@ -216,7 +216,7 @@ fn rinkle_grants_the_crest_and_adds_ten_copies() {
     assert_eq!(
         me.deck
             .iter()
-            .filter(|c| c.card == CardId::new(RINKLE))
+            .filter(|c| c.card() == CardId::new(RINKLE))
             .count(),
         10
     );

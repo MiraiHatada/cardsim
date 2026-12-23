@@ -118,9 +118,11 @@ pub(super) fn left_panel(
                 .justify_center()
                 .text_size(px(12.))
                 .rounded_t(px(4.))
-                .cursor_pointer()
                 .when(on, |tab| tab.bg(palette.panel).text_color(palette.text))
-                .when(!on, |tab| tab.text_color(palette.muted))
+                .when(!on, |tab| {
+                    tab.text_color(palette.muted)
+                        .hover(|style| style.bg(palette.hover))
+                })
                 .on_click(move |_, window, cx| select_tab(&index, window, cx))
                 .child(*name)
                 .test_support(),
@@ -168,7 +170,6 @@ pub(super) fn left_panel(
                 .border_b_1()
                 .border_color(palette.border)
                 .text_size(px(12.))
-                .cursor_pointer()
                 .hover(|row| row.bg(palette.hover))
                 .on_click(move |_, window, cx| {
                     if let Some(card) = &info {
@@ -246,19 +247,22 @@ pub(super) fn card_info_panel(ui: Ui, info_card: Option<&InfoCard>) -> AnyElemen
     };
     let info = &card.info;
     let follower = info.kind == cardsim_app::CardKind::Follower;
+    let picture = art(
+        palette,
+        ui.art,
+        card.image_key.as_deref(),
+        ArtSize::Detail,
+        ArtBox {
+            width: INFO_ART_W,
+            height: INFO_ART_W * cardsim_gui_parts::widgets::ART_ASPECT,
+            radius: 4.,
+        },
+    );
     panel
-        .child(div().flex().justify_center().child(art(
-            palette,
-            ui.art,
-            card.image_key.as_deref(),
-            ArtSize::Detail,
-            &info.name,
-            ArtBox {
-                width: INFO_ART_W,
-                height: INFO_ART_W * cardsim_gui_parts::widgets::ART_ASPECT,
-                radius: 4.,
-            },
-        )))
+        // 絵が無ければ余白を取らず、最上部に名前を出す。
+        .when_some(picture, |panel, picture| {
+            panel.child(div().flex().justify_center().child(picture))
+        })
         .child(div().text_size(px(15.)).child(info.name.clone()))
         .child(muted(palette, labels.card_kind_cost(info.kind, info.cost)))
         .when(follower, |panel| {

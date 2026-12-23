@@ -460,7 +460,7 @@ impl RecordsView {
             Ok((game, name)) => {
                 self.band = None;
                 self.requests.update(cx, |requests, cx| {
-                    requests.put(Request::OpenMatch { game, title, name }, cx);
+                    requests.put(Request::OpenMatch { game, name }, cx);
                 });
             }
             Err(error) => {

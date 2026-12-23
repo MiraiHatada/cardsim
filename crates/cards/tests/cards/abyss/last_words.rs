@@ -62,7 +62,7 @@ fn mino_enhance_keywords_and_last_words() {
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
     assert_eq!(
-        me.hand[0].card,
+        me.hand[0].card(),
         CardId::new(SKELETON),
         "the last words effect adds the token"
     );
@@ -93,7 +93,7 @@ fn yuna_ward_and_last_words_add_two() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect();
     assert_eq!(hand, vec![GHOST, BAT], "added in the stated order");
 }
@@ -116,7 +116,7 @@ fn grudge_cultivator_last_words_adds_a_ghost() {
     .unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(GHOST));
+    assert_eq!(me.hand[0].card(), CardId::new(GHOST));
 }
 
 /// 《文面:90054110》

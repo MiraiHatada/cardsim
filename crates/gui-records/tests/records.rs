@@ -87,8 +87,8 @@ fn enter_opens_the_selected_record_in_the_play_screen(cx: &mut gpui_kit::TestApp
     let has_game = play.is_some_and(|play| cx.update(|cx| play.read(cx).screen().is_some()));
     assert!(has_game, "the play screen shows the opened record");
     assert_eq!(
-        common::opened_record(&opened, cx).as_deref(),
-        Some("記録 #2"),
+        common::opened_record(&opened, cx),
+        Some(ids[1]),
         "the selected record is the one that opens"
     );
     let _ = std::fs::remove_dir_all(root);
@@ -106,10 +106,7 @@ fn a_double_click_opens_the_record_under_the_pointer(cx: &mut gpui_kit::TestAppC
     let play = cx.update(|cx| common::play(&opened.shell, cx));
     let has_game = play.is_some_and(|play| cx.update(|cx| play.read(cx).screen().is_some()));
     assert!(has_game, "the play screen shows the opened record");
-    assert_eq!(
-        common::opened_record(&opened, cx).as_deref(),
-        Some("記録 #2")
-    );
+    assert_eq!(common::opened_record(&opened, cx), Some(ids[1]));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -125,10 +122,7 @@ fn the_toolbar_opens_the_selected_record(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(selected, Some(ids[0]));
     opened.click(cx, ids::RECORDS_OPEN);
     assert_eq!(opened.front(cx), ScreenName::Play);
-    assert_eq!(
-        common::opened_record(&opened, cx).as_deref(),
-        Some("記録 #1")
-    );
+    assert_eq!(common::opened_record(&opened, cx), Some(ids[0]));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -297,15 +291,7 @@ fn an_opened_record_clears_the_band_of_an_earlier_failure(cx: &mut gpui_kit::Tes
     assert!(game.apply(action), "the move is applied");
     cx.update(|cx| {
         opened.requests.update(cx, |requests, cx| {
-            let title = "unsaved".to_string();
-            requests.put(
-                Request::OpenMatch {
-                    game,
-                    title,
-                    name: None,
-                },
-                cx,
-            );
+            requests.put(Request::OpenMatch { game, name: None }, cx);
         });
     });
     assert_eq!(opened.front(cx), ScreenName::Play);
@@ -325,8 +311,8 @@ fn an_opened_record_clears_the_band_of_an_earlier_failure(cx: &mut gpui_kit::Tes
         "the record opens in the board screen"
     );
     assert_eq!(
-        common::opened_record(&opened, cx).as_deref(),
-        Some(format!("記録 #{opened_id}").as_str()),
+        common::opened_record(&opened, cx),
+        Some(opened_id),
         "the opened record is in front"
     );
     let (count, unsaved) = cx.update(|cx| {
@@ -390,7 +376,8 @@ fn a_row_shows_the_players_of_both_seats_without_a_known_self_seat(
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 記録に付けた名前を、日時の次の欄に出す。付けていない記録の欄は空で、横線も出さない。
+/// 記録の名前は日時の次の欄に出す。
+/// 名前が無ければ薄い色の「無題」を表示する。「無題」と名付けた記録には通常の色を使う。
 #[gpui_kit::test]
 fn a_row_shows_the_name_of_a_record_after_the_time(cx: &mut gpui_kit::TestAppContext) {
     let cards = common::test_cards();
@@ -399,10 +386,14 @@ fn a_row_shows_the_name_of_a_record_after_the_time(cx: &mut gpui_kit::TestAppCon
     let text = write_record(&common::record(&cards, 7, 5));
     let named = common::insert(&mut store, &text);
     let unnamed = common::insert(&mut store, &text);
+    let named_untitled = common::insert(&mut store, &text);
     {
         let mut write = store.write().expect("the write starts");
         write
             .set_record_name(named, "決勝 第3ゲーム")
+            .expect("the name is written");
+        write
+            .set_record_name(named_untitled, "無題")
             .expect("the name is written");
         write.commit().expect("the write commits");
     }
@@ -419,11 +410,12 @@ fn a_row_shows_the_name_of_a_record_after_the_time(cx: &mut gpui_kit::TestAppCon
         .iter()
         .find(|row| row.id == named)
         .expect("the named record is listed");
-    assert_eq!(named_row.name, "決勝 第3ゲーム");
+    assert_eq!(named_row.name.text, "決勝 第3ゲーム");
+    assert!(!named_row.name.muted, "a given name is in the normal color");
     assert!(
         named_row.text.starts_with(&format!(
             "{} {} {}",
-            named_row.time.text, named_row.name, named_row.kind
+            named_row.time.text, named_row.name.text, named_row.kind
         )),
         "the name comes after the time: {}",
         named_row.text
@@ -445,13 +437,37 @@ fn a_row_shows_the_name_of_a_record_after_the_time(cx: &mut gpui_kit::TestAppCon
         .iter()
         .find(|row| row.id == unnamed)
         .expect("the unnamed record is listed");
-    assert_eq!(unnamed_row.name, "", "the unnamed record has no name");
+    assert_eq!(unnamed_row.name.text, "無題");
+    assert!(unnamed_row.name.muted, "an unnamed record is muted");
     assert!(
-        unnamed_row
-            .text
-            .starts_with(&format!("{} {}", unnamed_row.time.text, unnamed_row.kind)),
-        "nothing is put between the time and the kind: {}",
+        unnamed_row.text.starts_with(&format!(
+            "{} {} {}",
+            unnamed_row.time.text, unnamed_row.name.text, unnamed_row.kind
+        )),
+        "the placeholder name comes after the time: {}",
         unnamed_row.text
+    );
+    let unnamed_index = view
+        .rows
+        .iter()
+        .position(|row| row.id == unnamed)
+        .expect("the unnamed record is listed");
+    assert!(
+        opened
+            .label(cx, ids::row(unnamed_index))
+            .is_some_and(|label| label.contains("無題")),
+        "the row is read with the placeholder name"
+    );
+
+    let named_untitled_row = view
+        .rows
+        .iter()
+        .find(|row| row.id == named_untitled)
+        .expect("the explicitly untitled record is listed");
+    assert_eq!(named_untitled_row.name.text, "無題");
+    assert!(
+        !named_untitled_row.name.muted,
+        "a record named untitled is in the normal color"
     );
     let _ = std::fs::remove_dir_all(root);
 }

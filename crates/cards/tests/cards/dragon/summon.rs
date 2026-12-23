@@ -286,7 +286,7 @@ fn leaf_and_roro_copy_and_turn_end_orcas() {
     game.step(&db, Action::EndTurn).unwrap();
     let me = game.player(Seat::First);
     assert_eq!(me.hand.len(), hand_before + 2);
-    assert_eq!(me.hand.iter().filter(|h| h.card == ORCA).count(), 2);
+    assert_eq!(me.hand.iter().filter(|h| h.card() == ORCA).count(), 2);
 }
 
 /// 《文面:11042110》

@@ -61,7 +61,7 @@ pub(crate) struct CardRecord {
 
 /// 取得したJSONを読み、取得の時刻（`fetched_at`）とレコードを返す。
 pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord>), ConvertError> {
-    let root: RawRoot = serde_json::from_slice(cards_json)?;
+    let mut root: RawRoot = serde_json::from_slice(cards_json)?;
     let mut out = Vec::with_capacity(root.card_details.len());
     // 【信仰】: `specific_effect_type` が4の項目。
     // キーはクレストと同じく親のカードIDの末尾を替えたもの（10624120 → 10624122）。
@@ -72,6 +72,9 @@ pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord
     for (key, s) in &root.specific_effect_card_info {
         if s.specific_effect_type != FAITH_TYPE {
             continue;
+        }
+        if root.card_details.contains_key(key) {
+            return Err(unexpected_record(key, "faith"));
         }
         let id: u32 = key
             .parse()
@@ -153,6 +156,7 @@ pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord
     // クレスト・【結晶】のアミュレット・【アクセラレート】のスペルは `specific_effect_card_info` の項目で、`specific_effect_type` は1・2・3。
     // キーは親のカードIDの末尾を替えたもの（10144110 → 10144112）。
     // クレストはコストを持たず、他の形は自分のコストを持ち、親の名前を冠したレコードになる（「結晶：…」「アクセラレート：…」）。
+    // 【結晶】と【アクセラレート】の形が `card_details` にもあれば、同じIDのレコードを1件にまとめる。
     let mut alt_forms: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut specific: Vec<(&String, &RawSpecific)> =
         root.specific_effect_card_info.iter().collect();
@@ -183,6 +187,11 @@ pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord
             .parse()
             .map_err(|_| ConvertError::Invalid(format!("crest id {key} is not a number")))?;
         let parent_id = parent_of(key, id)?;
+        // マージするレコードは `card_details` から除き、後で重ねて読み込まない。
+        let detail = root.card_details.remove(key);
+        if kind == CardKind::Crest && detail.is_some() {
+            return Err(unexpected_record(key, "crest"));
+        }
         let Some(parent) = root.card_details.get(&parent_id.to_string()) else {
             return Err(ConvertError::Invalid(format!(
                 "specific_effect_card_info[{key}]: parent card {} is not in the data",
@@ -208,7 +217,7 @@ pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord
                 ConvertError::Invalid(format!("card {id}: cost {} exceeds u8", s.cost))
             })?
         };
-        out.push(CardRecord {
+        let mut form = CardRecord {
             id,
             // クレスト・【アクセラレート】・【結晶】は印刷ではなく別のカード定義。
             base_card_id: id,
@@ -226,7 +235,7 @@ pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord
             card_set_id: p.card_set_id,
             skill_text: s.skill_text.clone(),
             evo_skill_text: None,
-            // クレストなどの形は、フレーバーも進化後も持たない。
+            // 形に進化後は無い。絵とフレーバーは `card_details` にレコードがある場合だけ取り込む。
             flavour_text: String::new(),
             evo_flavour_text: None,
             image_hash: String::new(),
@@ -235,76 +244,175 @@ pub(crate) fn parse(cards_json: &[u8]) -> Result<(Option<String>, Vec<CardRecord
             faith_text: faiths.get(&id).map(|faith| faith.text.clone()),
             faith_link: faiths.get(&id).map(|faith| faith.owner.raw()),
             alt_forms: Vec::new(),
-        });
+        };
+        if let Some(detail) = detail {
+            merge_detail(
+                &mut form,
+                detail_record(detail, &root.tribe_names)?,
+                &p.name,
+            )?;
+        }
+        out.push(form);
     }
     for (_key, entry) in root.card_details {
-        let c = entry.common;
-        let cost = u8::try_from(c.cost).map_err(|_| {
-            ConvertError::Invalid(format!("card {}: cost {} exceeds u8", c.card_id, c.cost))
-        })?;
-        let mut tribes = Vec::new();
-        for t in c.tribes.into_iter().filter(|&t| t != 0) {
-            let name = root.tribe_names.get(&t.to_string()).ok_or_else(|| {
-                ConvertError::Invalid(format!("card {}: unknown tribe id {t}", c.card_id))
-            })?;
-            // `Tribes` は `u32` のビット集合。
-            // `ビット(n) = 公式のタイプID(n)`。
-            // 表現できないタイプIDを読み落とさないようにエラーで停止する。
-            if Tribes::from_id(t) == Tribes::NONE {
-                return Err(ConvertError::Invalid(format!(
-                    "card {}: tribe id {t}「{name}」 is out of range for `Tribes` \
-                     (ids 0-31; widen it in crates/core/src/card.rs)",
-                    c.card_id
-                )));
-            }
-            tribes.push((t, name.clone()));
+        let mut record = detail_record(entry, &root.tribe_names)?;
+        let id = record.id;
+        // ここに残った親から作るカードには形の項目が無く、種類を決められない [fact:card-id.unread]。
+        if CardId::new(id).parent().is_some() {
+            return Err(ConvertError::Invalid(format!(
+                "card {id}: a derived card has a card_details record but no specific_effect_card_info \
+                 entry, so its form is unknown"
+            )));
         }
-        let (evo_skill_text, evo_image_hash, evo_flavour_text) = match entry.evo {
-            Some(RawEvo::Object(e)) => (
-                Some(e.skill_text),
-                Some(e.card_image_hash),
-                Some(e.flavour_text),
-            ),
-            _ => (None, None, None),
-        };
-        out.push(CardRecord {
-            id: c.card_id,
-            base_card_id: c.base_card_id.unwrap_or(c.card_id),
-            name: c.name,
-            class: parse_class(c.card_id, c.class)?,
-            kind: parse_kind(c.card_id, c.card_type)?,
-            cost,
-            atk: c.atk,
-            life: c.life,
-            rarity: c.rarity,
-            tribes,
-            is_token: c.is_token,
-            rotation: c.is_include_rotation,
-            card_set_id: c.card_set_id,
-            skill_text: c.skill_text,
-            evo_skill_text,
-            flavour_text: c.flavour_text,
-            evo_flavour_text,
-            image_hash: c.card_image_hash,
-            evo_image_hash,
-            styles: entry
-                .style_card_list
-                .into_iter()
-                .map(|s| {
-                    (
-                        s.name,
-                        s.hash,
-                        Some(s.evo_hash).filter(|h| !h.is_empty()),
-                        s.flavour_text,
-                    )
-                })
-                .collect(),
-            faith_text: faiths.get(&c.card_id).map(|faith| faith.text.clone()),
-            faith_link: faiths.get(&c.card_id).map(|faith| faith.owner.raw()),
-            alt_forms: alt_forms.remove(&c.card_id).unwrap_or_default(),
-        });
+        record.faith_text = faiths.get(&id).map(|faith| faith.text.clone());
+        record.faith_link = faiths.get(&id).map(|faith| faith.owner.raw());
+        record.alt_forms = alt_forms.remove(&id).unwrap_or_default();
+        out.push(record);
     }
     Ok((root.fetched_at, out))
+}
+
+/// `card_details` の1項目をレコードに変換する。【信仰】と別の形への紐づけは呼び出し側で書き込む。
+fn detail_record(
+    entry: RawCardEntry,
+    tribe_names: &BTreeMap<String, String>,
+) -> Result<CardRecord, ConvertError> {
+    let c = entry.common;
+    let cost = u8::try_from(c.cost).map_err(|_| {
+        ConvertError::Invalid(format!("card {}: cost {} exceeds u8", c.card_id, c.cost))
+    })?;
+    let mut tribes = Vec::new();
+    for t in c.tribes.into_iter().filter(|&t| t != 0) {
+        let name = tribe_names.get(&t.to_string()).ok_or_else(|| {
+            ConvertError::Invalid(format!("card {}: unknown tribe id {t}", c.card_id))
+        })?;
+        // `Tribes` は `u32` のビット集合。
+        // `ビット(n) = 公式のタイプID(n)`。
+        // 表現できないタイプIDを読み落とさないようにエラーで停止する。
+        if Tribes::from_id(t) == Tribes::NONE {
+            return Err(ConvertError::Invalid(format!(
+                "card {}: tribe id {t}「{name}」 is out of range for `Tribes` \
+                 (ids 0-31; widen it in crates/core/src/card.rs)",
+                c.card_id
+            )));
+        }
+        tribes.push((t, name.clone()));
+    }
+    let (evo_skill_text, evo_image_hash, evo_flavour_text) = match entry.evo {
+        Some(RawEvo::Object(e)) => (
+            Some(e.skill_text),
+            Some(e.card_image_hash),
+            Some(e.flavour_text),
+        ),
+        _ => (None, None, None),
+    };
+    Ok(CardRecord {
+        id: c.card_id,
+        base_card_id: c.base_card_id.unwrap_or(c.card_id),
+        name: c.name,
+        class: parse_class(c.card_id, c.class)?,
+        kind: parse_kind(c.card_id, c.card_type)?,
+        cost,
+        atk: c.atk,
+        life: c.life,
+        rarity: c.rarity,
+        tribes,
+        is_token: c.is_token,
+        rotation: c.is_include_rotation,
+        card_set_id: c.card_set_id,
+        skill_text: c.skill_text,
+        evo_skill_text,
+        flavour_text: c.flavour_text,
+        evo_flavour_text,
+        image_hash: c.card_image_hash,
+        evo_image_hash,
+        styles: entry
+            .style_card_list
+            .into_iter()
+            .map(|s| {
+                (
+                    s.name,
+                    s.hash,
+                    Some(s.evo_hash).filter(|h| !h.is_empty()),
+                    s.flavour_text,
+                )
+            })
+            .collect(),
+        faith_text: None,
+        faith_link: None,
+        alt_forms: Vec::new(),
+    })
+}
+
+/// `card_details` のレコードを、`specific_effect_card_info` と親から作った形にマージする。
+/// 絵・フレーバー・スタイルは `detail` から取り込む。重複する欄に食い違いがあれば止める。
+/// 英語版の一覧では形の種類を名前の先頭に付けないので、`detail` の名前には親と同じ名前も認める。
+fn merge_detail(
+    form: &mut CardRecord,
+    detail: CardRecord,
+    parent_name: &str,
+) -> Result<(), ConvertError> {
+    // 欄を追加したときに扱いを決め忘れないよう、すべての欄を明記する。
+    let CardRecord {
+        id,
+        base_card_id,
+        name,
+        class,
+        kind,
+        cost,
+        atk,
+        life,
+        rarity,
+        tribes,
+        is_token,
+        rotation,
+        card_set_id,
+        skill_text,
+        evo_skill_text,
+        flavour_text,
+        evo_flavour_text: _,
+        image_hash,
+        evo_image_hash: _,
+        styles,
+        faith_text: _,
+        faith_link: _,
+        alt_forms: _,
+    } = detail;
+    // エラーには取得したレコードの欄名を出す。
+    let fields = [
+        ("card_id", id == form.id),
+        ("base_card_id", base_card_id == form.base_card_id),
+        ("name", name == form.name || name == parent_name),
+        ("class", class == form.class),
+        ("type", kind == form.kind),
+        ("cost", cost == form.cost),
+        ("atk", atk == form.atk),
+        ("life", life == form.life),
+        ("rarity", rarity == form.rarity),
+        ("tribes", tribes == form.tribes),
+        ("is_token", is_token == form.is_token),
+        ("is_include_rotation", rotation == form.rotation),
+        ("card_set_id", card_set_id == form.card_set_id),
+        ("skill_text", skill_text == form.skill_text),
+        ("evo", evo_skill_text == form.evo_skill_text),
+    ];
+    if let Some((field, _)) = fields.iter().find(|(_, same)| !same) {
+        return Err(ConvertError::Invalid(format!(
+            "card {}: {field} in card_details differs from specific_effect_card_info and its parent card",
+            form.id
+        )));
+    }
+    form.image_hash = image_hash;
+    form.flavour_text = flavour_text;
+    form.styles = styles;
+    Ok(())
+}
+
+fn unexpected_record(key: &str, form: &str) -> ConvertError {
+    ConvertError::Invalid(format!(
+        "specific_effect_card_info[{key}]: the {form} has a card_details record, \
+         which `common.type` cannot express"
+    ))
 }
 
 /// データで紐づいた【信仰】：`specific_effect_card_info` の項目と、その項目が指す親。

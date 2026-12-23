@@ -120,7 +120,7 @@ pub(crate) fn can_arm_then_spend(game: &Game, cards: &Cards) -> bool {
             Action::Play { hand } => second
                 .hand
                 .get(*hand)
-                .is_some_and(|card| card.cost(cards.db().get(card.card)) > second.pp),
+                .is_some_and(|card| card.cost(cards.db().get(card.card())) > second.pp),
             _ => false,
         })
 }

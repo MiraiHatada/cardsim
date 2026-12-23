@@ -47,7 +47,8 @@ fn a_record(cards: &Cards) -> cardsim_kamo::Record {
         let setup = GameSetup::new(seed, [a_deck(), a_deck()], players());
         let started = Session::start(cards, setup).expect("the deck is valid");
         let hand = &started.game().player(Seat::First).hand;
-        if hand.iter().any(|card| card.card == SCOUT) && hand.iter().any(|card| card.card == SPELL)
+        if hand.iter().any(|card| card.card() == SCOUT)
+            && hand.iter().any(|card| card.card() == SPELL)
         {
             found = Some(started);
             break;
@@ -67,7 +68,7 @@ fn a_record(cards: &Cards) -> cardsim_kamo::Record {
                 .player(Seat::First)
                 .hand
                 .iter()
-                .position(|card| card.card == SCOUT);
+                .position(|card| card.card() == SCOUT);
             let legal = session.game().legal_actions(cards.db());
             if let Some(hand) = hand
                 && legal.contains(&Action::Play { hand })

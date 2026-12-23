@@ -7,9 +7,9 @@
 
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, DeckBanish,
-    Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick, ReserveCard, Seat,
-    Tribes, Trigger, TurnSide, Value, Watch,
+    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, CostChange,
+    DeckBanish, Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick,
+    ReserveCard, Seat, Tribes, Trigger, TurnSide, Value, Watch,
 };
 
 /// 何もしない1コストのフォロワー。番号 `1..=FOLLOWERS`。
@@ -313,7 +313,7 @@ pub(crate) fn db() -> CardDb {
                 Trigger::Spell,
                 Effect::ModifyDeckCosts {
                     filter: only(card),
-                    n,
+                    change: CostChange::Add(n),
                 },
             )],
         ));
@@ -967,7 +967,7 @@ pub(crate) fn hand_index(game: &Game, seat: Seat, card: u32) -> usize {
     game.player(seat)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(card))
+        .position(|h| h.card() == CardId::new(card))
         .expect("the card is in the hand")
 }
 
@@ -982,9 +982,10 @@ pub(crate) fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
         .player(seat)
         .deck
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .map(|h| {
-            (h.state != cardsim_core::ReserveState::default()).then(|| Box::new(h.state.clone()))
+            (*h.state() != cardsim_core::ReserveState::default())
+                .then(|| Box::new(h.state().clone()))
         })
         .expect("the card is in the deck");
     game.give_values(vec![cardsim_core::RandomValue::DeckCard {

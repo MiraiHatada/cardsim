@@ -571,7 +571,7 @@ pub(super) fn add_follower_with_tribes(
 
 /// 手札のカードIDの並び。
 pub(super) fn hand_ids(g: &Game, seat: Seat) -> Vec<u32> {
-    g.player(seat).hand.iter().map(|h| h.card.raw()).collect()
+    g.player(seat).hand.iter().map(|h| h.card().raw()).collect()
 }
 
 /// 場のカードIDの並び。
@@ -584,7 +584,7 @@ pub(super) fn hand_index(g: &Game, card: u32) -> usize {
     g.player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(card))
+        .position(|h| h.card() == CardId::new(card))
         .unwrap_or_else(|| panic!("card {card} is not in the hand"))
 }
 
@@ -834,7 +834,7 @@ pub(super) fn slow_option_signature(g: &Game) -> (i32, i32, i32) {
     let temp = p
         .hand
         .first()
-        .map_or(0, |h| h.state.cost.until(Seat::First));
+        .map_or(0, |h| h.state().cost.until(Seat::First));
     (p.life, atk, temp)
 }
 

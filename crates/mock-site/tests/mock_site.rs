@@ -395,6 +395,54 @@ fn the_synthetic_next_version_can_be_switched_in() {
     site.stop();
 }
 
+#[test]
+fn a_form_with_a_record_is_in_its_parents_page_and_detail_but_not_listed() {
+    let fixture = Fixture::new("form-record");
+    let raw = fixture.dir.join("fetched");
+    // 一覧の先頭にあるローテーションのカードに、レコードを持つ形を足す。
+    let form = 10_002_u64;
+    let record = card_detail(form, "レコードを持つ形", true, true);
+    let mut cards: Value =
+        serde_json::from_slice(&fs::read(raw.join("cards.json")).expect("cards.json"))
+            .expect("cards.json");
+    cards["card_details"][form.to_string()] = record.clone();
+    write_json(&raw.join("cards.json"), &cards);
+    // 親の詳細にも形のレコードを足し、形の詳細ファイルも用意する。
+    let parent = raw.join("details").join("10000.json");
+    let mut detail: Value =
+        serde_json::from_slice(&fs::read(&parent).expect("the detail")).expect("the detail");
+    detail["card_details"][form.to_string()] = record.clone();
+    write_json(&parent, &detail);
+    write_json(
+        &raw.join("details").join(format!("{form}.json")),
+        &json!({ "card_details": { form.to_string(): record }, "cards": {} }),
+    );
+    let mut site = start(&fixture);
+    let port = site.addr().port();
+
+    let page = get(port, "/web/CardList/cardList?offset=0").json();
+    assert_eq!(
+        page["data"]["card_details"][form.to_string()]["common"]["name"],
+        "レコードを持つ形"
+    );
+    for query in [
+        "offset=0",
+        "offset=30",
+        "offset=0&include_token=1",
+        "offset=30&include_token=1",
+        "offset=0&include_token=1&battle_format=1",
+    ] {
+        let data = get(port, &format!("/web/CardList/cardList?{query}")).json();
+        let listed = data["data"]["sort_card_id_list"]
+            .as_array()
+            .expect("sort_card_id_list");
+        assert!(!listed.contains(&json!(form)), "{query}: {listed:?}");
+    }
+    let answer = get(port, &format!("/web/CardList/card?card_id={form}")).json();
+    assert_eq!(answer["data_headers"]["result_code"], 1);
+    site.stop();
+}
+
 struct Answer {
     status: u16,
     headers: Vec<(String, String)>,

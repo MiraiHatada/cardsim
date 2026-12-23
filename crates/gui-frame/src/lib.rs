@@ -1,4 +1,4 @@
-//! 画面の枠。ウィンドウ、メニューバー、左の一覧、ステータスバーと、画面の間で共有する状態を持つ。
+//! ウィンドウとその枠（メニューを兼ねるタイトルバー、左の一覧、ステータスバー）を描き、画面間で共有する状態を持つ。
 //!
 //! | 役割                                             | 実装        |
 //! | ------------------------------------------------ | ----------- |
@@ -15,12 +15,16 @@ mod chrome;
 /// 外部のプロセスがウィンドウを操作するポート（開発用）。
 #[cfg(feature = "control")]
 pub mod control;
+#[cfg(windows)]
+mod hwnd;
 pub mod ids;
 mod record_name;
 mod request;
 mod screen;
 mod shared;
 mod shell;
+#[cfg(windows)]
+mod system_menu;
 
 pub use chrome::NAV_W;
 pub use record_name::{RecordNames, RecordRename};
@@ -34,13 +38,18 @@ use cardsim_gui_parts::palette;
 use gpui_kit::{Action, App, KeyBinding};
 
 /// ウィンドウの内側の大きさ（論理ピクセル）。左の一覧を除いた画面の幅は1600。
-pub const WINDOW_SIZE: (f32, f32) = (1684., 1000.);
+/// 高さはタイトルバーを含む。
+pub const WINDOW_SIZE: (f32, f32) = (1684., 1031.);
+/// ウィンドウの内側の最小寸法（論理ピクセル）。メニューの見出しとウィンドウ操作ボタンが重ならない幅を確保する。
+pub const WINDOW_MIN_SIZE: (f32, f32) = (640., 400.);
 
 /// `--control` の既定のポート（開発用。`gui-ctl` は指定が無ければこれを使う）。
 pub const DEFAULT_CONTROL_PORT: u16 = 7351;
 
 /// 枠のキーコンテキスト。どの画面が前にあっても効く。
 const SHELL_KEY_CONTEXT: &str = "Shell";
+/// メニューバーのポップアップ専用のキーコンテキスト。画面内の選ぶ欄には適用しない。
+const MENU_KEY_CONTEXT: &str = "ShellMenu";
 
 gpui_kit::actions!(
     shell,
@@ -49,10 +58,10 @@ gpui_kit::actions!(
         Quit,
         /// バージョン情報をステータスバーに出す。
         About,
-        /// 明るいテーマにする。
-        ThemeLight,
-        /// 暗いテーマにする。
-        ThemeDark,
+        /// 左隣のメニューを開く（←）。
+        PreviousMenu,
+        /// 右隣のメニューを開く（→）。
+        NextMenu,
     ]
 );
 
@@ -66,11 +75,22 @@ pub struct OpenMenu(pub MenuName);
 #[action(namespace = shell, no_json)]
 pub struct ShowScreen(pub ScreenName);
 
+/// メニューで指定したテーマに切り替える。
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct ChooseTheme(pub Theme);
+
 /// gpui-kit と、どの画面でも効くキーを用意する。ウィンドウを開く前に1回呼ぶ。
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
-    palette::set_theme(Theme::Light, cx);
+    palette::set_theme(Theme::default(), cx);
     cx.bind_keys([KeyBinding::new("alt-f4", Quit, Some(SHELL_KEY_CONTEXT))]);
+    // 部品は←→をサブメニューの操作に使う。同じ深さで後から登録した割り当てが優先される。
+    let in_menu = format!("{MENU_KEY_CONTEXT} > PopupMenu");
+    cx.bind_keys([
+        KeyBinding::new("left", PreviousMenu, Some(&in_menu)),
+        KeyBinding::new("right", NextMenu, Some(&in_menu)),
+    ]);
     cx.bind_keys(
         MenuName::ALL
             .map(|menu| KeyBinding::new(menu_key(menu), OpenMenu(menu), Some(SHELL_KEY_CONTEXT))),

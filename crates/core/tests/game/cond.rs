@@ -156,7 +156,7 @@ mod decided_earlier {
         cast(&mut g, &db);
         assert_eq!(g.player(Seat::First).board[0].evolution, Evolution::Evolved);
         assert_eq!(
-            g.player(Seat::First).hand[0].state.evolutions_seen,
+            g.player(Seat::First).hand[0].state().evolutions_seen,
             1,
             "the hand card saw the evolution"
         );
@@ -463,7 +463,7 @@ mod conditions {
             g.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(GILNELISE_TOKEN)),
+                .any(|h| h.card() == CardId::new(GILNELISE_TOKEN)),
             "both at 10, so the card is added"
         );
     }
@@ -484,7 +484,7 @@ mod conditions {
             !g.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(GILNELISE_TOKEN))
+                .any(|h| h.card() == CardId::new(GILNELISE_TOKEN))
         );
     }
 
@@ -580,9 +580,9 @@ mod conditions {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(DRAGON_HAND))
+            .find(|h| h.card() == CardId::new(DRAGON_HAND))
             .expect("the dragon follower");
-        assert_eq!((in_hand.state.atk_mod, in_hand.state.life_mod), (1, 1));
+        assert_eq!((in_hand.state().atk_mod, in_hand.state().life_mod), (1, 1));
     }
 
     #[test]
@@ -597,9 +597,9 @@ mod conditions {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(DRAGON_HAND))
+            .find(|h| h.card() == CardId::new(DRAGON_HAND))
             .expect("the dragon follower");
-        assert_eq!((in_hand.state.atk_mod, in_hand.state.life_mod), (0, 0));
+        assert_eq!((in_hand.state().atk_mod, in_hand.state().life_mod), (0, 0));
     }
 
     // ----- 出たフォロワーが【…】を持つ ---------------------------------
@@ -705,7 +705,7 @@ mod conditions {
         let mut g = start(&db, &[ORIGINAL_COST_SELF, ORIGINAL_COST_OTHER]);
         player_mut(&mut g, Seat::First).board =
             vec![make_unit(50, 9, CardKind::Amulet, 0, 0, Keywords::NONE, 0)];
-        player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(-1);
+        player_mut(&mut g, Seat::First).hand[0].state_mut().cost = cardsim_core::Timed::settled(-1);
         g.step(&db, Action::Play { hand: 0 })
             .expect("play the discounted card");
         g.step(&db, Action::Play { hand: 0 })
@@ -1010,5 +1010,58 @@ mod acted_amulet_this_turn {
         game.step(&db, Action::Engage { unit: 0 }).unwrap();
         game.step(&db, Action::Play { hand: 0 }).unwrap();
         assert_eq!(game.player(Seat::Second).life, 15);
+    }
+}
+
+/// リーダーの体力を比べる条件と、手札・デッキの該当カードを合計する条件。
+mod totals_and_life {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{CardFilter, Class, Cond, Effect, Seat};
+
+    const BEHIND: u32 = 570;
+    const COUNT: u32 = 571;
+
+    #[test]
+    fn life_below_the_opponent_is_strict() {
+        let db = db_with([spell(
+            BEHIND,
+            Effect::If(
+                Cond::OwnLifeBelowEnemy,
+                Box::new(Effect::Damage(Target::EnemyLeader, 3.into())),
+            ),
+        )]);
+        for (mine, damage) in [(9, 3), (10, 0), (11, 0)] {
+            let mut g = setup(&db, &[BEHIND]);
+            player_mut(&mut g, Seat::First).life = mine;
+            player_mut(&mut g, Seat::Second).life = 10;
+            play(&mut g, &db, 0);
+            assert_eq!(10 - g.player(Seat::Second).life, damage, "life {mine}");
+        }
+    }
+
+    /// 手札とデッキの該当カードを足して数える。
+    #[test]
+    fn hand_and_deck_are_counted_together() {
+        for (needed, damage) in [(5, 3), (6, 0)] {
+            let db = db_with([spell(
+                COUNT,
+                Effect::If(
+                    Cond::HandAndDeckAtLeast(
+                        CardFilter {
+                            class: Some(Class::Neutral),
+                            ..CardFilter::ANY
+                        },
+                        needed,
+                    ),
+                    Box::new(Effect::Damage(Target::EnemyLeader, 3.into())),
+                ),
+            )]);
+            let mut g = setup(&db, &[COUNT, 1, 1]);
+            set_deck(&mut g, Seat::First, &[1, 1, 1]);
+            play(&mut g, &db, 0);
+            // プレイしたスペルは手札を離れているので、手札2枚とデッキ3枚の5枚。
+            assert_eq!(20 - g.player(Seat::Second).life, damage, "needs {needed}");
+        }
     }
 }

@@ -249,10 +249,10 @@ fn test_mcts_determinism_and_mulligan() {
 
     // マリガンの規則（コスト4以上を入れ替える）を確かめる。
     let p = &mut game.players[Seat::First.index()];
-    p.hand[0].card = CardId::new(1);
-    p.hand[1].card = CardId::new(4);
-    p.hand[2].card = CardId::new(2);
-    p.hand[3].card = CardId::new(4);
+    p.hand[0] = ReserveCard::new(p.hand[0].id, CardId::new(1));
+    p.hand[1] = ReserveCard::new(p.hand[1].id, CardId::new(4));
+    p.hand[2] = ReserveCard::new(p.hand[2].id, CardId::new(2));
+    p.hand[3] = ReserveCard::new(p.hand[3].id, CardId::new(4));
     let mut m0 = MctsAgent::new(100, small_config());
     assert_eq!(m0.act(&db, &game), Action::Mulligan { swap: 0b1010 });
 

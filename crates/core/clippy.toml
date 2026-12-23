@@ -3,4 +3,24 @@ disallowed-types = [
     { path = "hashbrown::HashMap", reason = "a pure crate uses UnordMap, which has no iteration API" },
     { path = "hashbrown::HashSet", reason = "a pure crate uses UnordSet, which has no iteration API" },
 ]
+# these panic on an unseen card: ask `ReserveCard::seen` and pass `Unseen` up instead
+disallowed-methods = [
+    { path = "cardsim_core::reserve::ReserveCard::card", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::state", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::state_mut", reason = "use `seen_mut`" },
+    { path = "cardsim_core::reserve::ReserveCard::into_parts", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::apply_mutation", reason = "use `try_apply_mutation`" },
+    { path = "cardsim_core::reserve::ReserveCard::cost", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::raw_cost", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::granted", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::lost_last_words", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::fused_kinds", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::atk_mod_total", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::ReserveCard::life_mod_total", reason = "use `seen`" },
+    { path = "cardsim_core::reserve::deck_card_cost", reason = "use `seen` and `ReserveState::deck_cost`" },
+    { path = "cardsim_core::effect::ChoiceFilter::matches_reserve_card", reason = "use `try_matches_reserve_card`" },
+    { path = "cardsim_core::trace::EntryView::of", reason = "use `EntryView::try_of`" },
+    { path = "cardsim_core::trace::EntryView::of_play", reason = "use `EntryView::try_of_play`" },
+    { path = "cardsim_core::state::Game::played_form", reason = "use `try_played_form`" },
+]
 allow-print-in-tests = true

@@ -211,7 +211,7 @@ fn a_candidate_keeps_the_public_board_the_sizes_and_the_observer_hand() {
     assert!(!candidate.game.is_sealed());
     // 候補の相手の手札は、相手のデッキのリストに含まれるカードで、知らない個体を持ち込まない。
     for card in &candidate.game.player(Seat::Second).hand {
-        assert!(truth.opponent_deck.contains(&card.card));
+        assert!(truth.opponent_deck.contains(&card.card()));
     }
 }
 
@@ -354,7 +354,7 @@ fn a_hidden_clue_discard_picks_clues_in_the_candidate() {
                 .player(Seat::Second)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(CLUE_AMULET)),
+                .any(|h| h.card() == CardId::new(CLUE_AMULET)),
             "spell {spell}: every clue was discarded in the real game"
         );
         let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
@@ -373,7 +373,7 @@ fn a_hidden_clue_discard_picks_clues_in_the_candidate() {
                     .player(Seat::Second)
                     .hand
                     .iter()
-                    .any(|h| h.card == CardId::new(CLUE_AMULET)),
+                    .any(|h| h.card() == CardId::new(CLUE_AMULET)),
                 "spell {spell} seed {seed}: no clue is left in the candidate hand"
             );
             let report = check(&db, &knowledge, &candidate.hypothesis);
@@ -433,7 +433,7 @@ fn a_copy_of_an_enemy_deck_card_puts_its_kind_in_the_opponent_deck() {
         .hand
         .last()
         .expect("the copy is in the hand")
-        .card;
+        .card();
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
     let prior = prior_for(6);
     for seed in 0..40 {
@@ -1011,7 +1011,7 @@ fn a_hidden_deck_transform_replays_and_passes_the_checker() {
         game.player(Seat::Second)
             .deck
             .iter()
-            .any(|c| c.card == CardId::new(GROWN_TOKEN)),
+            .any(|c| c.card() == CardId::new(GROWN_TOKEN)),
         "the queued spellboost transforms the returned card in the deck"
     );
     let trace = game.trace().expect("sealed");
@@ -1020,13 +1020,13 @@ fn a_hidden_deck_transform_replays_and_passes_the_checker() {
         reserves[Seat::Second.index()]
             .deck
             .iter()
-            .any(|c| c.card == CardId::new(GROWN_TOKEN))
+            .any(|c| c.card() == CardId::new(GROWN_TOKEN))
     );
     assert!(
         reserves[Seat::Second.index()]
             .deck
             .iter()
-            .all(|c| c.card != CardId::new(GROWING_SPELL))
+            .all(|c| c.card() != CardId::new(GROWING_SPELL))
     );
 
     let owner = PlayerKnowledge::observe(&game, Seat::Second).expect("owner knowledge");
@@ -1064,7 +1064,7 @@ fn a_hidden_deck_transform_replays_and_passes_the_checker() {
             .player(Seat::Second)
             .deck
             .iter()
-            .any(|c| c.card == CardId::new(GROWN_TOKEN))
+            .any(|c| c.card() == CardId::new(GROWN_TOKEN))
         {
             transformed += 1;
         }
@@ -1209,7 +1209,7 @@ fn fused_in_candidate(candidate: &cardsim_belief::Candidate, card: u32, turn: u3
         .player(Seat::Second)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(card) && h.state.fused_turn == turn)
+        .filter(|h| h.card() == CardId::new(card) && h.state().fused_turn == turn)
         .count()
 }
 
@@ -1286,10 +1286,10 @@ fn a_hidden_transform_not_yet_published_turns_a_card_that_can_transform() {
     for seed in 0..40 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let hand = &candidate.game.player(Seat::Second).hand;
-        if hand.iter().any(|c| c.card == CardId::new(GROWN_TOKEN)) {
+        if hand.iter().any(|c| c.card() == CardId::new(GROWN_TOKEN)) {
             grown += 1;
             assert!(
-                !hand.iter().any(|c| c.card == CardId::new(GROWING_SPELL)),
+                !hand.iter().any(|c| c.card() == CardId::new(GROWING_SPELL)),
                 "seed {seed}: the card that transforms is gone"
             );
         }
@@ -1356,7 +1356,9 @@ fn another_card_discounted_in_the_same_group_is_not_counted() {
         .player(Seat::Second)
         .hand
         .iter()
-        .position(|c| c.card == CardId::new(DISCOUNT_FOLLOWER) && c.state.cost.permanent() == -2)
+        .position(|c| {
+            c.card() == CardId::new(DISCOUNT_FOLLOWER) && c.state().cost.permanent() == -2
+        })
         .expect("the card drawn first is discounted twice");
     game.step(&db, cardsim_core::Action::Play { hand: first })
         .expect("play");
@@ -1402,7 +1404,9 @@ fn a_retried_candidate_is_the_same_for_the_same_input() {
         .player(Seat::Second)
         .hand
         .iter()
-        .position(|c| c.card == CardId::new(DISCOUNT_FOLLOWER) && c.state.cost.permanent() == -2)
+        .position(|c| {
+            c.card() == CardId::new(DISCOUNT_FOLLOWER) && c.state().cost.permanent() == -2
+        })
         .expect("the card drawn first is discounted twice");
     game.step(&db, cardsim_core::Action::Play { hand: first })
         .expect("play");
@@ -1454,10 +1458,10 @@ fn a_candidate_fires_hand_abilities_on_its_own_hand() {
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
         for card in &candidate.game.player(Seat::Second).hand {
-            if card.card == CardId::new(DISCOUNT_FOLLOWER) {
+            if card.card() == CardId::new(DISCOUNT_FOLLOWER) {
                 drew += 1;
                 // スペルのプレイと `BOOST_SPELL` の効果の2回ぶん下がる。
-                assert_eq!(card.state.cost.permanent(), -2, "seed {seed}");
+                assert_eq!(card.state().cost.permanent(), -2, "seed {seed}");
             }
         }
     }
@@ -1489,12 +1493,12 @@ fn a_candidate_transforms_every_card_the_public_selector_matches() {
         let hand = &candidate.game.player(Seat::Second).hand;
         assert!(
             hand.iter()
-                .all(|c| db.get(c.card).cost > 1 || c.card == CardId::new(GROWN_TOKEN)),
+                .all(|c| db.get(c.card()).cost > 1 || c.card() == CardId::new(GROWN_TOKEN)),
             "seed {seed}: {hand:?}"
         );
         grown += hand
             .iter()
-            .filter(|c| c.card == CardId::new(GROWN_TOKEN))
+            .filter(|c| c.card() == CardId::new(GROWN_TOKEN))
             .count();
     }
     assert!(grown > 0);
@@ -1513,7 +1517,7 @@ fn a_candidate_decides_a_hand_choice_from_its_own_hand() {
         3,
     );
     end_turn(&mut game, &db);
-    let drawn = game.player(Seat::Second).hand.last().expect("drew").card;
+    let drawn = game.player(Seat::Second).hand.last().expect("drew").card();
     if db.get(drawn).kind == cardsim_core::CardKind::Follower {
         return;
     }
@@ -1530,7 +1534,7 @@ fn a_candidate_decides_a_hand_choice_from_its_own_hand() {
             .player(Seat::Second)
             .hand
             .iter()
-            .filter(|c| db.get(c.card).kind == cardsim_core::CardKind::Follower)
+            .filter(|c| db.get(c.card()).kind == cardsim_core::CardKind::Follower)
             .collect();
         if !followers.is_empty() {
             assert_eq!(
@@ -1652,7 +1656,7 @@ fn a_hidden_discard_pick_keeps_the_card_that_is_played_later() {
             .player(Seat::Second)
             .hand
             .iter()
-            .any(|h| h.card == CardId::new(FAT))
+            .any(|h| h.card() == CardId::new(FAT))
         {
             continue;
         }
@@ -2022,7 +2026,7 @@ fn a_hidden_return_to_deck_pick_keeps_the_card_that_is_played_later() {
             .player(Seat::Second)
             .hand
             .iter()
-            .any(|h| h.card == CardId::new(FAT))
+            .any(|h| h.card() == CardId::new(FAT))
         {
             continue;
         }
@@ -2365,14 +2369,15 @@ fn a_hidden_option_gives_the_added_card_one_of_its_keywords_before_it_is_public(
             .player(Seat::Second)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
             .expect("the added token is in the candidate's hand");
-        let bane = token.state.keywords.contains(Keywords::BANE);
-        let ward = token.state.keywords.contains(Keywords::WARD);
+        let bane = token.state().keywords.contains(Keywords::BANE);
+        let ward = token.state().keywords.contains(Keywords::WARD);
         assert_ne!(
-            bane, ward,
+            bane,
+            ward,
             "gseed {gseed}: exactly one keyword: {:?}",
-            token.state.keywords
+            token.state().keywords
         );
     }
 }
@@ -2395,9 +2400,9 @@ fn the_owner_knows_the_hidden_option_in_its_candidate() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(ADDED_TOKEN))
+        .find(|h| h.card() == CardId::new(ADDED_TOKEN))
         .expect("the added token is in hand")
-        .state
+        .state()
         .keywords;
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::Second).expect("sealed");
@@ -2409,9 +2414,9 @@ fn the_owner_knows_the_hidden_option_in_its_candidate() {
             .player(Seat::Second)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
             .expect("the token is in the candidate's hand");
-        assert_eq!(token.state.keywords, keywords, "gseed {gseed}");
+        assert_eq!(token.state().keywords, keywords, "gseed {gseed}");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -2484,8 +2489,8 @@ fn hand_keywords(game: &Game, seat: Seat, card: u32) -> Vec<Keywords> {
     game.player(seat)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(card))
-        .map(|h| h.state.keywords)
+        .filter(|h| h.card() == CardId::new(card))
+        .map(|h| h.state().keywords)
         .collect()
 }
 
@@ -2708,9 +2713,9 @@ fn a_hidden_option_after_another_add_targets_only_the_new_card() {
         .last()
         .expect("the drawn card")
         .clone();
-    assert_ne!(drawn.card, CardId::new(ADDED_TOKEN));
+    assert_ne!(drawn.card(), CardId::new(ADDED_TOKEN));
     assert!(
-        exactly_one(drawn.state.keywords),
+        exactly_one(drawn.state().keywords),
         "the drawn card gets the option"
     );
     assert_eq!(
@@ -2736,9 +2741,9 @@ fn a_hidden_option_after_another_add_targets_only_the_new_card() {
             .last()
             .expect("the drawn card")
             .clone();
-        assert_ne!(drawn.card, CardId::new(ADDED_TOKEN), "gseed {gseed}");
+        assert_ne!(drawn.card(), CardId::new(ADDED_TOKEN), "gseed {gseed}");
         assert!(
-            exactly_one(drawn.state.keywords),
+            exactly_one(drawn.state().keywords),
             "gseed {gseed}: the drawn card gets the option"
         );
         let report = check(&db, &knowledge, &candidate.hypothesis);
@@ -2759,9 +2764,9 @@ fn a_hidden_option_can_change_a_drawn_card() {
         .last()
         .expect("the drawn card")
         .clone();
-    assert_ne!(drawn.card, CardId::new(ADDED_TOKEN));
+    assert_ne!(drawn.card(), CardId::new(ADDED_TOKEN));
     assert!(
-        exactly_one(drawn.state.keywords),
+        exactly_one(drawn.state().keywords),
         "the drawn card gets the option"
     );
     let truth = truth_passes(&db, &game);
@@ -2782,7 +2787,7 @@ fn a_hidden_option_can_change_a_drawn_card() {
             .expect("the drawn card")
             .clone();
         assert!(
-            exactly_one(drawn.state.keywords),
+            exactly_one(drawn.state().keywords),
             "gseed {gseed}: the drawn card gets the option"
         );
         let report = check(&db, &knowledge, &candidate.hypothesis);
@@ -2843,7 +2848,7 @@ fn a_hypothesis_that_targets_an_initial_hand_card_is_rejected() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(1))
+        .find(|h| h.card() == CardId::new(1))
         .expect("an initial hand card")
         .id;
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
@@ -2885,7 +2890,7 @@ fn a_hypothesis_that_targets_an_initial_hand_card_is_rejected() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(3))
+        .find(|h| h.card() == CardId::new(3))
         .expect("the drawn card")
         .id;
     let mut mixed = Trace::new();
@@ -2949,14 +2954,14 @@ fn a_second_hidden_option_in_the_same_sentence_reads_the_same_group() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(ADDED_TOKEN))
+        .find(|h| h.card() == CardId::new(ADDED_TOKEN))
         .expect("the added token")
         .clone();
-    assert!(exactly_one(token.state.keywords), "{:?}", token.state);
+    assert!(exactly_one(token.state().keywords), "{:?}", token.state());
     assert!(
-        token.state.atk_mod == 1 || token.state.atk_mod == 2,
+        token.state().atk_mod == 1 || token.state().atk_mod == 2,
         "{:?}",
-        token.state
+        token.state()
     );
     let truth = truth_passes(&db, &game);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
@@ -2968,13 +2973,13 @@ fn a_second_hidden_option_in_the_same_sentence_reads_the_same_group() {
             .player(Seat::Second)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
             .expect("the token in the candidate's hand");
-        assert!(exactly_one(token.state.keywords), "gseed {gseed}");
+        assert!(exactly_one(token.state().keywords), "gseed {gseed}");
         assert!(
-            token.state.atk_mod == 1 || token.state.atk_mod == 2,
+            token.state().atk_mod == 1 || token.state().atk_mod == 2,
             "gseed {gseed}: {:?}",
-            token.state
+            token.state()
         );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
@@ -3381,7 +3386,7 @@ fn a_hidden_option_after_an_activation_gather_reads_its_own_group() {
         .player(Seat::Second)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(ADDED_TOKEN))
+        .filter(|h| h.card() == CardId::new(ADDED_TOKEN))
         .count();
     assert_eq!(tokens, 2, "the two tokens");
     let truth = truth_passes(&db, &game);
@@ -3413,10 +3418,14 @@ fn a_hidden_option_whose_added_card_returned_to_deck_changes_it() {
         .player(Seat::Second)
         .deck
         .iter()
-        .find(|h| h.card == CardId::new(ADDED_TOKEN))
+        .find(|h| h.card() == CardId::new(ADDED_TOKEN))
         .expect("the token returned to the deck")
         .clone();
-    assert!(matches!(token.atk_mod_total(), 1 | 2), "{:?}", token.state);
+    assert!(
+        matches!(token.atk_mod_total(), 1 | 2),
+        "{:?}",
+        token.state()
+    );
     let truth = truth_passes(&db, &game);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let prior = KnownList::new(truth.opponent_deck.clone());
@@ -3427,7 +3436,7 @@ fn a_hidden_option_whose_added_card_returned_to_deck_changes_it() {
             .player(Seat::Second)
             .deck
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
             .expect("the token in the candidate's deck");
         assert!(matches!(token.atk_mod_total(), 1 | 2), "gseed {gseed}");
         let report = check(&db, &knowledge, &candidate.hypothesis);
@@ -3611,7 +3620,7 @@ fn a_kind_transform_does_not_change_a_card_of_another_kind() {
                         .reserves()
                         .iter()
                         .find_map(|r| r.get(old))
-                        .map(|(_, card)| card.card);
+                        .map(|(_, card)| card.card());
                     assert_eq!(
                         kind,
                         Some(*from),

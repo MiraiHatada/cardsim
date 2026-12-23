@@ -24,6 +24,8 @@ pub use cardsim_data::DataLang;
 pub enum FetchError {
     Io(std::io::Error),
     Convert(cardsim_raw::ConvertError),
+    /// 変換したデータから目録を組めない。
+    Catalog(cardsim_data::CatalogError),
 }
 
 impl std::fmt::Display for FetchError {
@@ -31,6 +33,7 @@ impl std::fmt::Display for FetchError {
         match self {
             Self::Io(err) => write!(f, "I/O error: {err}"),
             Self::Convert(err) => write!(f, "{err}"),
+            Self::Catalog(err) => write!(f, "{err}"),
         }
     }
 }
@@ -40,6 +43,7 @@ impl std::error::Error for FetchError {
         match self {
             Self::Io(err) => Some(err),
             Self::Convert(err) => err.source(),
+            Self::Catalog(err) => err.source(),
         }
     }
 }
@@ -53,5 +57,11 @@ impl From<std::io::Error> for FetchError {
 impl From<cardsim_raw::ConvertError> for FetchError {
     fn from(err: cardsim_raw::ConvertError) -> Self {
         Self::Convert(err)
+    }
+}
+
+impl From<cardsim_data::CatalogError> for FetchError {
+    fn from(err: cardsim_data::CatalogError) -> Self {
+        Self::Catalog(err)
     }
 }

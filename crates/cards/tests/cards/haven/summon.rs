@@ -42,7 +42,7 @@ fn earth_bane_tamer_adds_a_rabbit_and_recovers_pp_on_evolve() {
         g.player(Seat::First)
             .hand
             .iter()
-            .map(|h| h.card.raw())
+            .map(|h| h.card().raw())
             .collect::<Vec<u32>>(),
         vec![90061140],
         "the rabbit comes to the hand"

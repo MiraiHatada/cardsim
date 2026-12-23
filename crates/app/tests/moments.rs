@@ -12,6 +12,7 @@ use cardsim_core::{
     Target, Tribes, Trigger, Unit, ViewEvent, Watch, Zone,
 };
 use cardsim_data::CardCatalog;
+use std::mem;
 
 /// 何もしないフォロワー（秘密の能力を持たない手札）。
 const FILLER: u32 = 1;
@@ -231,7 +232,7 @@ fn a_hand_cost_change_stays_hidden_from_the_opponent() {
         game.player(Seat::Second)
             .hand
             .iter()
-            .find(|card| card.card == CardId::new(HAND_COST))
+            .find(|card| card.card() == CardId::new(HAND_COST))
             .map(|card| card.cost(def))
     };
     assert_eq!(cost(&fired), Some(def.cost - 1), "the cost went down");
@@ -260,7 +261,7 @@ fn a_hand_transform_stays_hidden_from_the_opponent() {
             .player(Seat::Second)
             .hand
             .iter()
-            .any(|card| card.card == CardId::new(TRANSFORMED)),
+            .any(|card| card.card() == CardId::new(TRANSFORMED)),
         "the card transformed in the hand"
     );
     let (viewer, owner) = visibilities();
@@ -334,7 +335,8 @@ fn a_moment_carries_the_board_right_after_its_event() {
     let db = db();
     let catalog = catalog();
     let (mut game, _) = game(&db, FILLER, 41);
-    game.players[Seat::Second.index()].hand[0].card = CardId::new(STORM);
+    let held = &mut game.players[Seat::Second.index()].hand[0];
+    *held = ReserveCard::with_state(held.id, CardId::new(STORM), mem::take(held.state_mut()));
     game.step(&db, Action::Play { hand: 0 })
         .expect("the play is legal");
     let life_before = game.player(Seat::First).life;

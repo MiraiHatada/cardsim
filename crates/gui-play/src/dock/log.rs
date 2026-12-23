@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 
 use crate::ids;
-use cardsim_gui_parts::widgets::{Ui, labelled, pane_heading};
+use cardsim_gui_parts::widgets::{ButtonRole, Ui, labelled, pane_heading};
 
 use super::super::toolbar::{position, transport};
 use super::DockInput;
@@ -44,7 +44,6 @@ pub(crate) fn log_pane(
                     .px(px(6.))
                     .py(px(2.))
                     .rounded(px(4.))
-                    .cursor_pointer()
                     .text_size(px(13.));
                 // 手ではない行（エクストラPPの有効化・解除）は、消費が確定した有効化と同じ色で出す。
                 let row = if number.is_some() {
@@ -109,7 +108,7 @@ pub(crate) fn log_pane(
                         ids::PLAY_LOG_NEXT,
                         ids::PLAY_LOG_LAST,
                     ],
-                    26.,
+                    ButtonRole::Normal,
                     &input.navigate,
                 ))
                 .child(position(ui, timeline)),

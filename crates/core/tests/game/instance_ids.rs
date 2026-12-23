@@ -27,7 +27,7 @@ fn numbered(game: &Game, seat: Seat) -> BTreeSet<(u32, u32)> {
     p.hand
         .iter()
         .chain(p.deck.iter())
-        .map(|h| (h.id.0, h.card.raw()))
+        .map(|h| (h.id.0, h.card().raw()))
         .collect()
 }
 
@@ -109,7 +109,7 @@ fn a_card_returned_to_hand_gets_a_new_identity() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(1))
+        .find(|h| h.card() == CardId::new(1))
         .expect("the follower is back in the hand");
     assert_ne!(returned.id, id, "the card in the hand is a new individual");
 }
@@ -248,7 +248,7 @@ fn created_cards_get_new_identities() {
         .player(Seat::First)
         .deck
         .iter()
-        .filter(|h| h.card == CardId::new(2))
+        .filter(|h| h.card() == CardId::new(2))
         .map(|h| h.id.0)
         .collect();
     assert_eq!(added.len(), 2, "two cards are added to the deck");
@@ -263,14 +263,14 @@ fn created_cards_get_new_identities() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(COPY))
+        .position(|h| h.card() == CardId::new(COPY))
         .expect("the copy spell is still in the hand");
     g.step(&db, Action::Play { hand: copy_index }).unwrap();
     let made = g
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(1) && h.id != copied_id)
+        .find(|h| h.card() == CardId::new(1) && h.id != copied_id)
         .expect("the copy is in the hand");
     assert!(!initial.contains(&made.id.0), "the copy has a new id");
 }
@@ -376,7 +376,7 @@ fn a_hand_and_deck_transform_gets_a_hidden_identity() {
             .hand
             .iter()
             .chain(player.deck.iter())
-            .all(|card| card.card == CardId::new(2)),
+            .all(|card| card.card() == CardId::new(2)),
         "the hand and the deck changed"
     );
     assert!(

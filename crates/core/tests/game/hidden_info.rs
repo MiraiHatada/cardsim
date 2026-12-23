@@ -110,7 +110,7 @@ fn the_opponents_hand_content_does_not_change_the_view_of_the_super_evolving_pla
             .player(Seat::First)
             .hand
             .iter()
-            .any(|card| card.state.keywords.contains(Keywords::BANE)),
+            .any(|card| card.state().keywords.contains(Keywords::BANE)),
         "the hidden hand card gained bane"
     );
     assert!(
@@ -118,7 +118,7 @@ fn the_opponents_hand_content_does_not_change_the_view_of_the_super_evolving_pla
             .player(Seat::First)
             .hand
             .iter()
-            .all(|card| !card.state.keywords.contains(Keywords::BANE)),
+            .all(|card| !card.state().keywords.contains(Keywords::BANE)),
         "the plain hand card did not gain bane"
     );
 
@@ -142,11 +142,11 @@ fn hand_groups_seen_by_the_opponent_keep_their_count_order_and_origin() {
     let (with_trigger, _, trace_with) = setup(&db, HAND_TRIGGER);
     let (without_trigger, _, trace_without) = setup(&db, HAND_PLAIN);
     assert_eq!(
-        with_trigger.player(Seat::First).hand[0].card,
+        with_trigger.player(Seat::First).hand[0].card(),
         CardId::new(HAND_TRIGGER)
     );
     assert_eq!(
-        without_trigger.player(Seat::First).hand[0].card,
+        without_trigger.player(Seat::First).hand[0].card(),
         CardId::new(HAND_PLAIN)
     );
     let visible_groups = |game: &Game, trace_start: usize| -> Vec<String> {

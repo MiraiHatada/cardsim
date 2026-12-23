@@ -643,7 +643,7 @@ fn describe_difference(
     replayed: &[cardsim_core::ReserveCard],
 ) -> String {
     let ids = |cards: &[cardsim_core::ReserveCard]| {
-        cards.iter().map(|h| (h.id, h.card)).collect::<Vec<_>>()
+        cards.iter().map(|h| (h.id, h.card())).collect::<Vec<_>>()
     };
     let mut out = format!(
         "\n  actual:   {:?}\n  replayed: {:?}",
@@ -651,10 +651,12 @@ fn describe_difference(
         ids(replayed)
     );
     for (a, b) in actual.iter().zip(replayed) {
-        if a != b && a.id == b.id && a.card == b.card {
+        if a != b && a.id == b.id && a.card() == b.card() {
             out.push_str(&format!(
                 "\n  {:?} state: actual {:?}, replayed {:?}",
-                a.id, a.state, b.state
+                a.id,
+                a.state(),
+                b.state()
             ));
         }
     }
@@ -1315,19 +1317,19 @@ pub fn check_reserve_stats(db: &CardDb, game: &Game) -> Result<(), String> {
         let p = game.player(seat);
         for (zone, cards) in [("hand", p.hand.as_slice()), ("deck", p.deck.cards())] {
             for card in cards {
-                let (atk, life) = (card.state.atk_mod, card.state.life_mod);
-                let (deck_atk, deck_life) = (card.state.deck_atk_mod, card.state.deck_life_mod);
+                let (atk, life) = (card.state().atk_mod, card.state().life_mod);
+                let (deck_atk, deck_life) = (card.state().deck_atk_mod, card.state().deck_life_mod);
                 // 通常のケース：カードが変更を持たないので、種類は関係なく、データベースも読まない（fuzz の全ゲームで各手の後に走る）。
                 if atk == 0 && life == 0 && deck_atk == 0 && deck_life == 0 {
                     continue;
                 }
-                if db.get(card.card).kind == CardKind::Follower {
+                if db.get(card.card()).kind == CardKind::Follower {
                     continue;
                 }
                 return Err(format!(
                     "{seat:?}: {:?} in the {zone} has attack/life changes \
                      {atk:+}/{life:+} (deck {deck_atk:+}/{deck_life:+})",
-                    card.card
+                    card.card()
                 ));
             }
         }

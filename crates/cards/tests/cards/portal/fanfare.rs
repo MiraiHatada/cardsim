@@ -15,7 +15,7 @@ fn marionette_lancer_fanfare() {
 
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(IMPROVED_PUPPET));
+    assert_eq!(p1.hand[0].card(), CardId::new(IMPROVED_PUPPET));
 }
 
 // (card:10571120)。
@@ -36,7 +36,7 @@ fn blooming_technician_fanfare_and_spell_trigger() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(FLORAL_BLESSING));
+    assert_eq!(p1.hand[0].card(), CardId::new(FLORAL_BLESSING));
 
     // 引いたスペルをプレイすると、このカードのスペルをプレイしたときの能力が働き、相手のフォロワー全体に3ダメージを与える。
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -55,7 +55,7 @@ fn lazuli_adds_a_radiant_artifact() {
 
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(RADIANT_ARTIFACT));
+    assert_eq!(p1.hand[0].card(), CardId::new(RADIANT_ARTIFACT));
 }
 
 /// 《文面:10171320》

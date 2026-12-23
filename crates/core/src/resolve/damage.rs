@@ -214,7 +214,8 @@ impl Game {
     /// リーダーは【バリア】でダメージを0にすると【バリア】を失う [rule:damage.leader-barrier]。
     /// 【バリア】は1以上のダメージを無効にする能力より先に働く [rule:damage.leader-barrier-and-shield]。
     /// ダメージの加算は0ダメージにも適用する [rule:damage.taken-plus-one-zero] [rule:damage.plus-one-and-zero]。
-    pub(crate) fn damage_leader(&mut self, seat: Seat, amount: i32) -> i32 {
+    /// 「自分のリーダーがダメージを受けたとき」の能力は0ダメージでも積む [rule:damage.leader-damaged-zero]。
+    pub(crate) fn damage_leader(&mut self, db: &CardDb, seat: Seat, amount: i32) -> i32 {
         let p = self.player(seat);
         let (dealt, lost_barrier) = receive_damage(
             amount,
@@ -237,10 +238,14 @@ impl Game {
                 .strip(LeaderMarks::BARRIER);
         }
         self.player_mut(seat).life -= dealt;
-        self.commit(Occurrence::LeaderDamaged {
+        let occurrence = Occurrence::LeaderDamaged {
             seat,
             amount: dealt,
-        });
+        };
+        let event = WatchEvent::from_occurrence(Event::LeaderDamaged, &occurrence);
+        self.commit(occurrence);
+        // ダメージを与えた時点で積むので、同じ段で破壊されるフォロワーの【ラストワード】より先に働く [rule:damage.simultaneous-trigger-order]。
+        self.queue_watchers(db, seat, event);
         dealt
     }
 

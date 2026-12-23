@@ -13,8 +13,8 @@ fn fairy_tamer_adds_two_fairies() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 2);
-    assert_eq!(hand[0].card, CardId::new(FAIRY));
-    assert_eq!(hand[1].card, CardId::new(FAIRY));
+    assert_eq!(hand[0].card(), CardId::new(FAIRY));
+    assert_eq!(hand[1].card(), CardId::new(FAIRY));
 }
 
 // 《文面:10612110》
@@ -27,7 +27,7 @@ fn merciful_carrier_adds_a_verdant_fairy() {
 
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(VERDANT_FAIRY)
     );
 }
@@ -134,7 +134,7 @@ fn selwyn_returns_an_enemy_follower_on_super_evolve() {
     let opp = game.player(Seat::Second);
     assert!(opp.board.is_empty());
     assert_eq!(opp.hand.len(), 1);
-    assert_eq!(opp.hand[0].card, CardId::new(QUICKBLADER));
+    assert_eq!(opp.hand[0].card(), CardId::new(QUICKBLADER));
 }
 
 // 《文面:10012310》
@@ -176,7 +176,7 @@ fn insect_notice_returns_a_card_and_damages() {
     assert_eq!(me.board.len(), 1);
     assert_eq!(me.board[0].id.0, test_id(101).0);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(FAIRY));
+    assert_eq!(me.hand[0].card(), CardId::new(FAIRY));
 
     // 相手のフォロワーに2ダメージ（3から1）。
     let opp = game.player(Seat::Second);
@@ -196,11 +196,11 @@ fn spa_resort_monkey_copies_an_enemy_hand_card() {
 
     let opp = game.player(Seat::Second);
     assert_eq!(opp.hand.len(), 1);
-    assert_eq!(opp.hand[0].card, CardId::new(GENTLE_TRENT));
+    assert_eq!(opp.hand[0].card(), CardId::new(GENTLE_TRENT));
 
     let me = game.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(GENTLE_TRENT));
+    assert_eq!(me.hand[0].card(), CardId::new(GENTLE_TRENT));
 
     // 進化
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
@@ -210,8 +210,8 @@ fn spa_resort_monkey_copies_an_enemy_hand_card() {
 
     let me = game.player(Seat::First);
     assert_eq!(me.hand.len(), 2);
-    assert_eq!(me.hand[0].card, CardId::new(GENTLE_TRENT));
-    assert_eq!(me.hand[1].card, CardId::new(GENTLE_TRENT));
+    assert_eq!(me.hand[0].card(), CardId::new(GENTLE_TRENT));
+    assert_eq!(me.hand[1].card(), CardId::new(GENTLE_TRENT));
 }
 
 #[test]
@@ -272,11 +272,11 @@ fn lholesforce_replaces_the_hand_with_enemy_deck_copies() {
 
     assert_eq!(me.hand.len(), 6);
     for h in &me.hand {
-        assert!(opp.deck.iter().any(|d| d.card == h.card));
+        assert!(opp.deck.iter().any(|d| d.card() == h.card()));
         // 通常の進化ではコストを下げない（【超進化時】の段だけが下げる）。
         assert_eq!(
-            h.cost(db.get(h.card)),
-            db.get(h.card).cost,
+            h.cost(db.get(h.card())),
+            db.get(h.card()).cost,
             "a normal evolve does not discount the copies"
         );
     }
@@ -301,14 +301,14 @@ fn salvational_bravery_copies_an_enemy_hand_card_with_a_discount() {
     assert_eq!(me.hand.len(), 2);
 
     let copy = &me.hand[0];
-    assert_eq!(copy.card, CardId::new(GENTLE_TRENT));
-    assert_eq!(copy.cost(db.get(copy.card)), 3);
-    assert_eq!(copy.state.cost.permanent(), -1);
+    assert_eq!(copy.card(), CardId::new(GENTLE_TRENT));
+    assert_eq!(copy.cost(db.get(copy.card())), 3);
+    assert_eq!(copy.state().cost.permanent(), -1);
 
     let drawn = &me.hand[1];
-    assert_eq!(drawn.card, CardId::new(STRAY_BEASTMAN));
-    assert_eq!(drawn.cost(db.get(drawn.card)), 2);
-    assert_eq!(drawn.state.cost.permanent(), 0);
+    assert_eq!(drawn.card(), CardId::new(STRAY_BEASTMAN));
+    assert_eq!(drawn.cost(db.get(drawn.card())), 2);
+    assert_eq!(drawn.state().cost.permanent(), 0);
 }
 
 // 《文面:11012120》
@@ -323,8 +323,8 @@ fn garden_elf_adds_forest_mystery_and_a_fairy_at_turn_end() {
     game.step(&db, Action::EndTurn).unwrap();
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 2);
-    assert_eq!(hand[0].card, CardId::new(FOREST_MYSTERY));
-    assert_eq!(hand[1].card, CardId::new(FAIRY));
+    assert_eq!(hand[0].card(), CardId::new(FOREST_MYSTERY));
+    assert_eq!(hand[1].card(), CardId::new(FAIRY));
 }
 
 // 《文面:11013310》
@@ -342,8 +342,8 @@ fn noshe_interrogation_damages_and_gives_the_rat_storm_with_two_original_cost_on
         assert_eq!(game.player(Seat::Second).board[0].life, 1, "5 damage");
         let hand = &game.player(Seat::First).hand;
         assert_eq!(hand.len(), 1);
-        assert_eq!(hand[0].card, CardId::new(CURIOUS_RAT));
-        assert!(!hand[0].state.keywords.contains(Keywords::STORM));
+        assert_eq!(hand[0].card(), CardId::new(CURIOUS_RAT));
+        assert!(!hand[0].state().keywords.contains(Keywords::STORM));
     }
 
     // 元のコスト1のカードが2枚あれば【疾走】が付く。
@@ -374,6 +374,6 @@ fn noshe_interrogation_damages_and_gives_the_rat_storm_with_two_original_cost_on
         assert_eq!(game.player(Seat::Second).board[0].life, 1, "5 damage");
         let hand = &game.player(Seat::First).hand;
         assert_eq!(hand.len(), 1);
-        assert!(hand[0].state.keywords.contains(Keywords::STORM));
+        assert!(hand[0].state().keywords.contains(Keywords::STORM));
     }
 }

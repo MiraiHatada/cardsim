@@ -26,9 +26,9 @@ fn counter_increments_for_ep_sep_and_effect_only_on_own_hand() {
 
     // 1. EPの進化で増えるのは自分の手札のカードの evolutions_seen だけ。
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
-    assert_eq!(game.player(Seat::First).hand[0].state.evolutions_seen, 1);
-    assert_eq!(game.player(Seat::First).hand[1].state.evolutions_seen, 1);
-    assert_eq!(game.player(Seat::Second).hand[0].state.evolutions_seen, 0);
+    assert_eq!(game.player(Seat::First).hand[0].state().evolutions_seen, 1);
+    assert_eq!(game.player(Seat::First).hand[1].state().evolutions_seen, 1);
+    assert_eq!(game.player(Seat::Second).hand[0].state().evolutions_seen, 0);
 
     // 2. 効果の進化（7ターン目に(card:10401120) をプレイ）でも残りの手札の evolutions_seen が増える。
     game.step(&db, Action::Play { hand: 1 }).unwrap();
@@ -36,25 +36,25 @@ fn counter_increments_for_ep_sep_and_effect_only_on_own_hand() {
         game.player(Seat::First).board[2].evolution,
         Evolution::Evolved
     );
-    assert_eq!(game.player(Seat::First).hand[0].state.evolutions_seen, 2);
-    assert_eq!(game.player(Seat::Second).hand[0].state.evolutions_seen, 0);
+    assert_eq!(game.player(Seat::First).hand[0].state().evolutions_seen, 2);
+    assert_eq!(game.player(Seat::Second).hand[0].state().evolutions_seen, 0);
 
     // 3. 超進化でも増える（evolved_this_turn を偽に戻してから）。
     common::player_mut(&mut game, Seat::First).evolved_this_turn = false;
     game.step(&db, Action::SuperEvolve { unit: 1 }).unwrap();
-    assert_eq!(game.player(Seat::First).hand[0].state.evolutions_seen, 3);
-    assert_eq!(game.player(Seat::Second).hand[0].state.evolutions_seen, 0);
+    assert_eq!(game.player(Seat::First).hand[0].state().evolutions_seen, 3);
+    assert_eq!(game.player(Seat::Second).hand[0].state().evolutions_seen, 0);
 
     // 後から引いたカードの evolutions_seen は0から始まる。
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
-    assert_eq!(game.player(Seat::First).hand[0].state.evolutions_seen, 3);
+    assert_eq!(game.player(Seat::First).hand[0].state().evolutions_seen, 3);
     assert_eq!(
         game.player(Seat::First)
             .hand
             .last()
             .unwrap()
-            .state
+            .state()
             .evolutions_seen,
         0
     );
@@ -73,7 +73,7 @@ fn meg_gauge_nine_vs_ten_and_ward_on_original_cost_two_follower() {
         p1.pp = 10;
         p1.max_pp = 10;
         let mut meg = common::make_hand_card(100, MEG);
-        meg.state.evolutions_seen = seen;
+        meg.state_mut().evolutions_seen = seen;
         p1.hand = vec![meg];
 
         game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -95,7 +95,7 @@ fn meg_gauge_nine_vs_ten_and_ward_on_original_cost_two_follower() {
     p1.pp = 10;
     p1.max_pp = 10;
     let mut discounted_fish = common::make_hand_card(102, RIPE_FISH);
-    discounted_fish.state.cost = cardsim_core::Timed::settled(-1); // 変更後のコスト1、元のコスト2
+    discounted_fish.state_mut().cost = cardsim_core::Timed::settled(-1); // 変更後のコスト1、元のコスト2
     p1.hand = vec![
         common::make_hand_card(100, MEG),
         common::make_hand_card(101, QUICKBLADER),
@@ -136,7 +136,7 @@ fn mugen_gains_storm_at_15_and_super_evolve_destroys_two() {
         p1.pp = 10;
         p1.max_pp = 10;
         let mut mugen = common::make_hand_card(100, MUGEN);
-        mugen.state.evolutions_seen = seen;
+        mugen.state_mut().evolutions_seen = seen;
         p1.hand = vec![mugen];
 
         game.step(&db, Action::Play { hand: 0 }).unwrap();

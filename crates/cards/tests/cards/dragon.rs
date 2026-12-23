@@ -354,7 +354,7 @@ pub(super) fn costs(db: &CardDb, game: &Game, seat: Seat) -> Vec<(u32, u8)> {
     game.player(seat)
         .hand
         .iter()
-        .map(|h| (h.card.raw(), h.cost(db.get(h.card))))
+        .map(|h| (h.card().raw(), h.cost(db.get(h.card()))))
         .collect()
 }
 
@@ -363,7 +363,7 @@ pub(super) fn hand_ids(game: &Game, seat: Seat) -> Vec<u32> {
     game.player(seat)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect()
 }
 

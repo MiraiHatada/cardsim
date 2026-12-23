@@ -380,9 +380,9 @@ pub(crate) fn cost_of(g: &Game, db: &CardDb, card: u32) -> u8 {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .unwrap();
-    h.cost(db.get(h.card))
+    h.cost(db.get(h.card()))
 }
 
 // ----- 手札の条件つきの捨てる ----------------------------------------------

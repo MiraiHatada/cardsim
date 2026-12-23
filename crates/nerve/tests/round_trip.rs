@@ -2,10 +2,10 @@
 
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
-    AbilityBadge, Artifact, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision,
-    Envelope, ErrorMessage, Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay,
-    Reading, Scene, SceneState, SessionMode, Side, Status, TurnButton, TurnClue, read_command,
-    read_event, write_command, write_event,
+    AbilityBadge, Artifact, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope,
+    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay,
+    Reading, Scene, SceneState, SessionMode, Side, Status, Tone, TurnButton, TurnClue,
+    Unidentified, read_command, read_event, write_command, write_event,
 };
 
 fn round_trip_event(event: Event) {
@@ -41,21 +41,26 @@ fn every_hud_value() -> Hud {
         enemy_grave: Some(6),
         enemy_pp: Some(2),
         enemy_pp_max: Some(4),
-        turn: Some(Side::Enemy),
         my_pp: Some(5),
         my_pp_max: Some(7),
-        combo: Some(3),
+        my_combo: Some(3),
+        enemy_combo: Some(4),
         my_hand: Some(8),
         my_deck: Some(29),
         my_grave: Some(1),
-        enemy_life: Some(18),
+        enemy_life: Some(-1),
         my_life: Some(20),
         enemy_ep: Some(2),
         enemy_sep: Some(1),
-        my_ep: Some(3),
+        my_ep: Some(1),
         my_sep: Some(0),
+        enemy_ep_unlock: Some(2),
+        enemy_sep_unlock: Some(4),
+        my_ep_unlock: Some(1),
+        my_sep_unlock: Some(3),
         extra_pp_cooldown: Some(9),
         extra_pp_side: Some(Side::Me),
+        extra_pp_state: Some(ExtraPpState::Armed),
     }
 }
 
@@ -118,68 +123,84 @@ fn every_event_kind() {
             ],
         }),
         board: Some(Board {
-            slots: vec![
-                BoardSlot {
+            my_count: Some(1),
+            enemy_count: None,
+            cards: vec![
+                BoardCard {
                     side: Side::Enemy,
-                    index: 0,
+                    index: None,
                     x0: 1.5,
                     y0: 2.25,
                     x1: 3.75,
                     y1: 4.0,
+                    kind: Some(BoardKind::Follower),
+                    super_evolved: true,
+                    evolved: Some(true),
+                    attack: Some(12),
+                    attack_tone: Some(Tone::Base),
+                    health: Some(9),
+                    health_tone: None,
+                    countdown: None,
+                    stack: None,
                     card: Some(CardId::new(10721120)),
-                    margin: 25.5,
-                    judged: true,
-                    decision: Decision::Ncc,
-                    ncc: Some(0.75),
+                    inliers: Some(57),
+                    unidentified: None,
                     rarity: Some(Rarity::Legend),
                     sphere: Some(Colour::Blue),
                     light: Some(Colour::Magenta),
                     ability_badges: vec![AbilityBadge::LastWords, AbilityBadge::Engage],
                 },
-                BoardSlot {
+                BoardCard {
                     side: Side::Me,
-                    index: 0,
+                    index: Some(0),
                     x0: -1.0,
                     y0: 500.0,
                     x1: 120.5,
                     y1: 700.0,
+                    kind: Some(BoardKind::Amulet),
+                    super_evolved: false,
+                    evolved: None,
+                    attack: None,
+                    attack_tone: None,
+                    health: None,
+                    health_tone: None,
+                    countdown: Some(2),
+                    stack: Some(3),
                     card: None,
-                    margin: 0.0,
-                    judged: false,
-                    decision: Decision::NoCandidates,
-                    ncc: None,
+                    inliers: None,
+                    unidentified: None,
+                    rarity: None,
+                    sphere: None,
+                    light: None,
+                    ability_badges: Vec::new(),
+                },
+                BoardCard {
+                    side: Side::Enemy,
+                    index: None,
+                    x0: 5.0,
+                    y0: 6.0,
+                    x1: 7.0,
+                    y1: 8.0,
+                    kind: None,
+                    super_evolved: false,
+                    evolved: None,
+                    attack: None,
+                    attack_tone: None,
+                    health: None,
+                    health_tone: None,
+                    countdown: None,
+                    stack: None,
+                    card: None,
+                    inliers: Some(0),
+                    unidentified: Some(Unidentified::NoMatch),
                     rarity: None,
                     sphere: None,
                     light: None,
                     ability_badges: Vec::new(),
                 },
             ],
-            amulets: vec![
-                BoardAmulet {
-                    side: Side::Enemy,
-                    index: 0,
-                    x0: 0.0,
-                    y0: 1.0,
-                    x1: 2.0,
-                    y1: 3.0,
-                    card: None,
-                },
-                BoardAmulet {
-                    side: Side::Me,
-                    index: 0,
-                    x0: 4.0,
-                    y0: 5.0,
-                    x1: 6.0,
-                    y1: 7.0,
-                    card: Some(CardId::new(90012345)),
-                },
-            ],
-            gate: 23.0,
         }),
-        turn_button: TurnButton {
-            side: Some(Side::Me),
-            green_ring: true,
-        },
+        turn_button: TurnButton { green_ring: true },
     }));
     round_trip_event(Event::Status(Status::WindowNotFound));
     round_trip_event(Event::Status(Status::WindowMinimized));
@@ -191,6 +212,7 @@ fn every_event_kind() {
             Artifact::Index,
             Artifact::Digits,
             Artifact::Marks,
+            Artifact::Board,
         ],
     }));
     round_trip_event(Event::Status(Status::MissingArtifacts {
@@ -264,10 +286,7 @@ fn reading_with(hand: Option<Hand>, board: Option<Board>) -> Reading {
         hud: Hud::default(),
         hand,
         board,
-        turn_button: TurnButton {
-            side: None,
-            green_ring: false,
-        },
+        turn_button: TurnButton { green_ring: false },
     }
 }
 
@@ -290,9 +309,9 @@ fn read_reading(line: &str) -> Reading {
 
 fn empty_board() -> Board {
     Board {
-        slots: Vec::new(),
-        amulets: Vec::new(),
-        gate: 23.0,
+        my_count: Some(0),
+        enemy_count: Some(0),
+        cards: Vec::new(),
     }
 }
 
@@ -310,17 +329,15 @@ fn an_unread_hand_is_not_an_empty_hand() {
     assert_eq!(read_reading(&empty_line), empty);
 }
 
-/// 読んでいない盤面と、枠もアミュレットも無い盤面は別の値として往復する。
+/// 読んでいない盤面と、カードの無い盤面は別の値として往復する。
 #[test]
 fn an_unread_board_is_not_an_empty_board() {
     let unread = reading_with(None, None);
     let empty = reading_with(None, Some(empty_board()));
     let unread_line = line_of(&unread);
     let empty_line = line_of(&empty);
-    assert!(!unread_line.contains("board.slots"), "{unread_line:?}");
-    assert!(empty_line.contains("board.slots=0"), "{empty_line:?}");
-    assert!(empty_line.contains("board.amulets=0"), "{empty_line:?}");
-    assert!(empty_line.contains("board.gate=23"), "{empty_line:?}");
+    assert!(!unread_line.contains("board.cards"), "{unread_line:?}");
+    assert!(empty_line.contains("board.cards=0"), "{empty_line:?}");
     assert_ne!(unread_line, empty_line);
     assert_eq!(read_reading(&unread_line), unread);
     assert_eq!(read_reading(&empty_line), empty);
@@ -339,11 +356,26 @@ fn the_hand_written_lines_of_absent_and_empty_zones_read_back() {
     );
     assert_eq!(
         read_reading(
-            "0 0 reading board.slots=0 board.amulets=0 board.gate=23 \
+            "0 0 reading board.cards=0 board.my_count=0 board.enemy_count=0 \
              turn_button.green_ring=false\n"
         ),
         reading_with(None, Some(empty_board()))
     );
+}
+
+/// PP+1ボタンの各状態を書き出し、読み戻せる。
+#[test]
+fn every_extra_pp_state_returns_to_the_same_value() {
+    for state in [ExtraPpState::Ready, ExtraPpState::Armed, ExtraPpState::Used] {
+        let mut hud = every_hud_value();
+        hud.extra_pp_state = Some(state);
+        round_trip_event(Event::Reading(Reading {
+            hud,
+            hand: None,
+            board: None,
+            turn_button: TurnButton { green_ring: false },
+        }));
+    }
 }
 
 /// 場面・ターンの持ち主と手がかり・覆いは、行に書き出して読み戻しても変わらない。

@@ -256,15 +256,15 @@ impl<'a> Replay<'a> {
             HandOrigin::Spellboosted => self
                 .last_boosted
                 .iter()
-                .filter_map(|&id| reserve.get(id).map(|(_, c)| (id, c.card)))
+                .filter_map(|&id| reserve.get(id).map(|(_, c)| (id, c.card())))
                 .collect(),
             // プレイした時点の手札 [rule:in-hand.card-played]。
             HandOrigin::CardPlayed { .. } => self.played_hand[controller.index()].clone(),
             HandOrigin::Drawn { .. } => self.last_drawn[controller.index()]
-                .and_then(|id| reserve.get(id).map(|(_, c)| (id, c.card)))
+                .and_then(|id| reserve.get(id).map(|(_, c)| (id, c.card())))
                 .into_iter()
                 .collect(),
-            _ => reserve.hand.iter().map(|c| (c.id, c.card)).collect(),
+            _ => reserve.hand.iter().map(|c| (c.id, c.card())).collect(),
         }
     }
 
@@ -345,7 +345,7 @@ impl<'a> Replay<'a> {
                     self.played_hand[seat.index()] = reserves[seat.index()]
                         .hand
                         .iter()
-                        .map(|c| (c.id, c.card))
+                        .map(|c| (c.id, c.card()))
                         .collect();
                 }
             }
@@ -399,11 +399,11 @@ impl<'a> Replay<'a> {
                         .chain(deck.iter_mut())
                         .find(|c| c.id == old)
                         .expect("the position was found");
-                    if card.card != *from {
+                    if card.card() != *from {
                         return Err(ReplayError::TransformKindSource {
                             id: old,
                             expected: *from,
-                            found: card.card,
+                            found: card.card(),
                         });
                     }
                     *card = ReserveCard::new(new, *into);
@@ -539,7 +539,7 @@ pub(crate) fn resolve_selector(
                 ReserveZone::Deck => &reserves[seat.index()].deck,
             };
             for (i, card) in cards.iter().enumerate() {
-                let def = db.get(card.card);
+                let def = db.get(card.card());
                 let cost = match zone {
                     ReserveZone::Hand => card.cost(def),
                     ReserveZone::Deck => cardsim_core::state::deck_card_cost(card, def),
@@ -588,7 +588,7 @@ pub(crate) fn resolve_selector(
         }
         Selector::FuseTarget { seat, card, turn } => {
             for (i, held) in reserves[seat.index()].hand.iter().enumerate() {
-                if held.card == *card && held.state.fused_turn != *turn {
+                if held.card() == *card && held.state().fused_turn != *turn {
                     out.push((*seat, ReserveZone::Hand, i));
                 }
             }
@@ -719,5 +719,5 @@ pub fn pick_groups(trace: &Trace) -> usize {
 
 /// カード定義のIDで、たどり直した手札を比べる（テストと fuzz の報告用）。
 pub fn hand_cards(reserve: &Reserve) -> Vec<CardId> {
-    reserve.hand.iter().map(|h| h.card).collect()
+    reserve.hand.iter().map(ReserveCard::card).collect()
 }

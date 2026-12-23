@@ -167,6 +167,6 @@ pub(crate) fn deck_costs(db: &CardDb, g: &Game, seat: Seat) -> Vec<(u32, u8)> {
     g.player(seat)
         .deck
         .iter()
-        .map(|h| (h.card.raw(), deck_card_cost(h, db.get(h.card))))
+        .map(|h| (h.card().raw(), deck_card_cost(h, db.get(h.card()))))
         .collect()
 }

@@ -1,6 +1,7 @@
 //! テストのカードの組。組ごとに id の範囲を持ち、組どうしでは id が重なってよい。
 
 pub(crate) mod artifacts_and_puppets;
+pub(crate) mod builders;
 pub(crate) mod choice_filters;
 pub(crate) mod choice_lock;
 pub(crate) mod combo;

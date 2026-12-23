@@ -48,7 +48,7 @@ fn kiraboshi_creates_a_crest_at_combo_five() {
             game.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(KIRABOSHI))
+                .any(|h| h.card() == CardId::new(KIRABOSHI))
         );
     }
 }
@@ -93,7 +93,7 @@ fn anxiety_reduction_creates_a_crest_at_combo_three() {
             game.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(MALICE_EXPANSION))
+                .any(|h| h.card() == CardId::new(MALICE_EXPANSION))
         );
     }
 }
@@ -138,7 +138,7 @@ fn malice_expansion_creates_a_crest_at_combo_three() {
             game.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(ANXIETY_REDUCTION))
+                .any(|h| h.card() == CardId::new(ANXIETY_REDUCTION))
         );
     }
 }
@@ -311,8 +311,8 @@ fn deer_king_damages_at_turn_end_and_creates_a_crest() {
 
         let me = game.player(Seat::First);
         assert_eq!(me.hand.len(), 2);
-        assert_eq!(me.hand[0].card, CardId::new(FOREST_MYSTERY));
-        assert_eq!(me.hand[1].card, CardId::new(FOREST_MYSTERY));
+        assert_eq!(me.hand[0].card(), CardId::new(FOREST_MYSTERY));
+        assert_eq!(me.hand[1].card(), CardId::new(FOREST_MYSTERY));
 
         // ターン終了
         game.step(&db, Action::EndTurn).unwrap();
@@ -354,7 +354,7 @@ fn deer_king_damages_at_turn_end_and_creates_a_crest() {
         game.step(&db, Action::EndTurn).unwrap();
         assert_eq!(game.player(Seat::First).hand.len(), hand_len + 1);
         assert_eq!(
-            game.player(Seat::First).hand.last().unwrap().card,
+            game.player(Seat::First).hand.last().unwrap().card(),
             CardId::new(FOREST_MYSTERY)
         );
     }

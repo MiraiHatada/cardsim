@@ -375,6 +375,8 @@ pub fn open_record(
         .record(id)?
         .ok_or_else(|| format!("{}: no record {id}", db.display()))?;
     let name = (!stored.entry.name.is_empty()).then(|| stored.entry.name.clone());
+    let seconds = stored.entry.played_at.unwrap_or(stored.entry.added_at);
+    let time = store.local_time(seconds).ok();
     let opened = cards.clone().for_record_text(&stored.text)?;
     let game = Match::open(
         Arc::new(opened.cards),
@@ -384,7 +386,7 @@ pub fn open_record(
         AgentKind::Greedy,
         0,
     )?;
-    Ok((game.with_record(id), name))
+    Ok((game.with_record(id).with_record_time(time), name))
 }
 
 /// `.kamo` を取り込んだ結果。

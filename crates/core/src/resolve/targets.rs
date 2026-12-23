@@ -9,6 +9,8 @@ use super::{
     ReserveZone, Seat, Target, Tribes, Unit,
 };
 
+use crate::reserve::try_filter;
+use crate::state::Unseen;
 use crate::trace::{Picker, SeatSet, Selector};
 
 impl Game {
@@ -21,18 +23,72 @@ impl Game {
 
     /// 同一性IDが指すカード。場のユニット・手札のカード・デッキのカードのどこにあってもよい。
     /// カードが場・手札・デッキのどれかを離れたら `None`（選んだフォロワーが消滅した）。
-    pub(super) fn card_of(&self, id: InstanceId) -> Option<CardId> {
+    pub(super) fn card_of(&self, id: InstanceId) -> Result<Option<CardId>, Unseen> {
         if let Some((seat, i)) = self.find_unit(id) {
-            return Some(self.player(seat).board[i].card);
+            return Ok(Some(self.player(seat).board[i].card));
         }
-        [Seat::First, Seat::Second].into_iter().find_map(|seat| {
+        let held = [Seat::First, Seat::Second].into_iter().find_map(|seat| {
             self.player(seat)
                 .hand
                 .iter()
                 .chain(self.player(seat).deck.iter())
                 .find(|h| h.id == id)
-                .map(|h| h.card)
-        })
+        });
+        held.map(|h| Ok(h.seen()?.0)).transpose()
+    }
+
+    /// `seat` の手札のうち、`accepts` がカードIDを受け入れるカードの個体ID（手札の並び順）。
+    pub(super) fn hand_ids_where(
+        &self,
+        seat: Seat,
+        accepts: impl Fn(CardId) -> bool,
+    ) -> Result<Vec<InstanceId>, Unseen> {
+        let found = try_filter(&self.player(seat).hand, |h| Ok(accepts(h.seen()?.0)))?;
+        Ok(found.into_iter().map(|h| h.id).collect())
+    }
+
+    /// `seat` の手札のうち、`pick` が選んで `filter` に適合するカードの位置と個体ID（手札の並び順）。
+    /// `pick` が外した札の中身は尋ねない。
+    pub(super) fn hand_matches(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        filter: &CardFilter,
+        ctx: &Ctx,
+        pick: impl Fn(InstanceId) -> bool,
+    ) -> Result<Vec<(usize, InstanceId)>, Unseen> {
+        let mut found = Vec::new();
+        for (i, h) in self.player(seat).hand.iter().enumerate() {
+            if !pick(h.id) {
+                continue;
+            }
+            let (card, state) = h.seen()?;
+            let def = db.get(card);
+            if self.filter_matches(db, filter, def, state.cost(def), ctx)? {
+                found.push((i, h.id));
+            }
+        }
+        Ok(found)
+    }
+
+    /// `seat` の山札のうち、`filter` に適合して `accepts` がカードIDを受け入れるカードの位置。
+    pub(super) fn deck_matches(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        filter: &CardFilter,
+        ctx: &Ctx,
+        accepts: impl Fn(CardId) -> bool,
+    ) -> Result<Vec<usize>, Unseen> {
+        let mut found = Vec::new();
+        for (i, c) in self.player(seat).deck.iter().enumerate() {
+            let (card, state) = c.seen()?;
+            let def = db.get(card);
+            if self.filter_matches(db, filter, def, state.deck_cost(def), ctx)? && accepts(card) {
+                found.push(i);
+            }
+        }
+        Ok(found)
     }
 
     /// 段が働く場のユニット。`&mut self` を取るのはランダムな対象の乱数のためだけ。
@@ -44,7 +100,7 @@ impl Game {
         db: &CardDb,
         t: &Target,
         ctx: &mut Ctx,
-    ) -> Vec<InstanceId> {
+    ) -> Result<Vec<InstanceId>, Unseen> {
         // 同じ段で加えたカードのまとまりは、使う時点の加えたカード全部で作る。
         if matches!(t, Target::Added)
             && ctx.added_group.is_none()
@@ -61,14 +117,14 @@ impl Game {
             ctx.activation_added_at =
                 self.trace_gathered(&ctx.activation_added, SeatSet::of(ctx.controller));
         }
-        let out = self.target_units_inner(db, t, ctx);
+        let out = self.target_units_inner(db, t, ctx)?;
         // 封をしていない盤面（探索の複製）は記録を積まないので、当て先を組み立てない。
         ctx.reserve_at = if self.is_sealed() {
             Self::reserve_selector(t, ctx)
         } else {
             None
         };
-        out
+        Ok(out)
     }
 
     /// `t` が選ぶ個体のうち、手札・デッキにあるものの記録の当て先。場のユニットだけなら None。
@@ -133,10 +189,15 @@ impl Game {
         }
     }
 
-    fn target_units_inner(&mut self, db: &CardDb, t: &Target, ctx: &mut Ctx) -> Vec<InstanceId> {
+    fn target_units_inner(
+        &mut self,
+        db: &CardDb,
+        t: &Target,
+        ctx: &mut Ctx,
+    ) -> Result<Vec<InstanceId>, Unseen> {
         let opp = ctx.controller.other();
         let t = t.clone();
-        match t {
+        Ok(match t {
             Target::Chosen(n) => ctx.chosen.get(n).cloned().unwrap_or_default(),
             Target::AllChosen => ctx.chosen.concat(),
             Target::This => ctx.source.into_iter().collect(),
@@ -252,7 +313,7 @@ impl Game {
                     .flat_map(|s| self.living_followers(s).map(|u| u.life))
                     .max()
                 else {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 };
                 [first, first.other()]
                     .into_iter()
@@ -261,9 +322,27 @@ impl Game {
                     .map(|u| u.id)
                     .collect()
             }
+            Target::RandomMaxAtkFollowers(n) => {
+                let first = self.active().unwrap_or(ctx.controller);
+                let sides = [first, first.other()];
+                let Some(max_atk) = sides
+                    .into_iter()
+                    .flat_map(|s| self.living_followers(s).map(|u| u.atk))
+                    .max()
+                else {
+                    return Ok(Vec::new());
+                };
+                let pool: Vec<InstanceId> = sides
+                    .into_iter()
+                    .flat_map(|s| self.living_followers(s))
+                    .filter(|u| u.atk == max_atk)
+                    .map(|u| u.id)
+                    .collect();
+                self.pick_random(pool, n)
+            }
             Target::RandomEnemyMaxAtk(n) => {
                 let Some(max_atk) = self.living_followers(opp).map(|u| u.atk).max() else {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 };
                 let pool: Vec<InstanceId> = self
                     .living_followers(opp)
@@ -290,17 +369,14 @@ impl Game {
                     .collect();
                 self.pick_random(pool, n)
             }
-            Target::EnemyHandFollowers | Target::AllyHandFollowers => self
-                .player(if t == Target::EnemyHandFollowers {
+            Target::EnemyHandFollowers | Target::AllyHandFollowers => {
+                let seat = if t == Target::EnemyHandFollowers {
                     opp
                 } else {
                     ctx.controller
-                })
-                .hand
-                .iter()
-                .filter(|h| db.get(h.card).kind == CardKind::Follower)
-                .map(|h| h.id)
-                .collect(),
+                };
+                self.hand_ids_where(seat, |c| db.get(c).kind == CardKind::Follower)?
+            }
             Target::EnemyFollowersLifeAtMost(n) => self
                 .living_followers(opp)
                 .filter(|u| u.life <= i32::from(n))
@@ -376,24 +452,14 @@ impl Game {
                     .collect();
                 self.pick_random(pool, n)
             }
-            Target::AllyHandCardsOfClass(class) => self
-                .player(ctx.controller)
-                .hand
-                .iter()
-                .filter(|h| db.get(h.card).class == class)
-                .map(|h| h.id)
-                .collect(),
+            Target::AllyHandCardsOfClass(class) => {
+                self.hand_ids_where(ctx.controller, |c| db.get(c).class == class)?
+            }
             // 「自分の手札の（タイプ）・スペルすべて」（マナリア・スペル。タイプと種類の両方で絞る）。
-            Target::AllyHandSpellsOfTribe(tribe) => self
-                .player(ctx.controller)
-                .hand
-                .iter()
-                .filter(|h| {
-                    let def = db.get(h.card);
-                    def.kind == CardKind::Spell && def.tribes.matches(tribe)
-                })
-                .map(|h| h.id)
-                .collect(),
+            Target::AllyHandSpellsOfTribe(tribe) => self.hand_ids_where(ctx.controller, |c| {
+                let def = db.get(c);
+                def.kind == CardKind::Spell && def.tribes.matches(tribe)
+            })?,
             Target::AllyHandCards => self
                 .player(ctx.controller)
                 .hand
@@ -425,7 +491,7 @@ impl Game {
             // 相手の場から、攻撃力がn以下のフォロワーをランダムにX枚（(card:10364112)）：Xは解決する時点の値。
             // 攻撃力は現時点の値で絞る。
             Target::RandomEnemyFollowersAtkAtMost(atk, count) => {
-                let n = self.eval_value(db, &count, ctx).clamp(0, 255) as u8;
+                let n = self.eval_value(db, &count, ctx)?.clamp(0, 255) as u8;
                 let pool: Vec<InstanceId> = self
                     .living_followers(opp)
                     .filter(|u| u.atk <= i32::from(atk))
@@ -434,16 +500,12 @@ impl Game {
                 self.pick_random(pool, n)
             }
             // 「自分の手札の（タイプ）・フォロワーすべて」（(card:10172130)）：「自分の手札の（タイプ）・スペルすべて」と対で、どちらもタイプと種類で絞る。
-            Target::AllyHandFollowersOfTribe(tribe) => self
-                .player(ctx.controller)
-                .hand
-                .iter()
-                .filter(|h| {
-                    let def = db.get(h.card);
+            Target::AllyHandFollowersOfTribe(tribe) => {
+                self.hand_ids_where(ctx.controller, |c| {
+                    let def = db.get(c);
                     def.kind == CardKind::Follower && def.tribes.matches(tribe)
-                })
-                .map(|h| h.id)
-                .collect(),
+                })?
+            }
             // 相手の場の、それと同名のフォロワーすべて（(card:10334110)）。
             // 「それ」は同じ発動の中で先の能力が選んだカード（【超進化時】が【進化時】の選んだカードを指す）。
             // 同じ能力が選んだカード（(card:11074110)）も読む。
@@ -470,29 +532,14 @@ impl Game {
                 .collect(),
             // 「自分の手札の（条件）・カードすべて」（(card:10114120)）。
             Target::AllyHandCardsMatching(filter) => self
-                .player(ctx.controller)
-                .hand
-                .iter()
-                .filter(|h| {
-                    let def = db.get(h.card);
-                    self.filter_matches(db, &filter, def, h.cost(def), ctx)
-                })
-                .map(|h| h.id)
+                .hand_matches(db, ctx.controller, &filter, ctx, |_| true)?
+                .into_iter()
+                .map(|(_, id)| id)
                 .collect(),
             // 「自分の手札の（条件）・カードからランダムn枚」（(card:10334120)）。
             Target::RandomAllyHandCardsMatching(filter, n) => {
                 let seat = ctx.controller;
-                let mut pool: Vec<(usize, InstanceId)> = self
-                    .player(seat)
-                    .hand
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, h)| {
-                        let def = db.get(h.card);
-                        self.filter_matches(db, &filter, def, h.cost(def), ctx)
-                    })
-                    .map(|(i, h)| (i, h.id))
-                    .collect();
+                let mut pool = self.hand_matches(db, seat, &filter, ctx, |_| true)?;
                 // 選ばれた手札のカードは持ち主だけが知る [rule:visible.random-result] [rule:visible.hand-events]。
                 let candidates = pool.iter().map(|&(_, id)| id).collect::<Vec<_>>();
                 let mut out = Vec::new();
@@ -500,9 +547,10 @@ impl Game {
                     let values: Vec<RandomValue> = pool
                         .iter()
                         .map(|&(i, _)| {
-                            RandomValue::hand_card(seat, i, self.player(seat).hand[i].card)
+                            let (card, _) = self.player(seat).hand[i].seen()?;
+                            Ok(RandomValue::hand_card(seat, i, card))
                         })
-                        .collect();
+                        .collect::<Result<_, Unseen>>()?;
                     let position = self.pick_private(seat, &values);
                     out.push(pool.remove(position).1);
                 }
@@ -528,7 +576,7 @@ impl Game {
             | Target::AllLeaders
             | Target::MinLifeLeaders
             | Target::LinkedFaith => Vec::new(),
-        }
+        })
     }
 
     /// `pool` からランダムに引いた、重複なしのn枚のユニット。値は場の位置で表す。

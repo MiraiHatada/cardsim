@@ -110,39 +110,58 @@ impl AbilityBadge {
     }
 }
 
-/// カードIDを決めた段。
+/// 照合した盤面のカードにIDを付けなかった理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decision {
-    /// 索引のマージンが下限以上だった。
-    Index,
-    /// 索引のマージンが足りず、相関の判定で決まった。
-    Ncc,
-    /// 候補が無かった。
-    NoCandidates,
-    /// 索引のマージンが足りず、相関の判定を使えなかった。
-    LowMargin,
-    /// 索引のマージンが足りず、相関の判定が断った。
-    NccRefused,
+pub enum Unidentified {
+    /// カードの位置は検出したが、合う見本が無い。
+    /// 絵が見本に無い場合だけでなく、守護の膜やオーラの格子で絵が隠れた場合も含む。
+    NoMatch,
+    /// 点が足りない、または絵の置かれ方やカードの種類が一致しない。
+    Unclear,
 }
 
-impl Decision {
+impl Unidentified {
     pub fn name(self) -> &'static str {
         match self {
-            Decision::Index => "index",
-            Decision::Ncc => "ncc",
-            Decision::NoCandidates => "no_candidates",
-            Decision::LowMargin => "low_margin",
-            Decision::NccRefused => "ncc_refused",
+            Unidentified::NoMatch => "no_match",
+            Unidentified::Unclear => "unclear",
         }
     }
 
     fn parse(word: &str) -> Option<Self> {
         match word {
-            "index" => Some(Decision::Index),
-            "ncc" => Some(Decision::Ncc),
-            "no_candidates" => Some(Decision::NoCandidates),
-            "low_margin" => Some(Decision::LowMargin),
-            "ncc_refused" => Some(Decision::NccRefused),
+            "no_match" => Some(Unidentified::NoMatch),
+            "unclear" => Some(Unidentified::Unclear),
+            _ => None,
+        }
+    }
+}
+
+/// エクストラPP（PP+1）ボタンの状態。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtraPpState {
+    /// 未使用でボタンが橙。再使用までのターン数（`extra_pp_cooldown`）が出ている間は押せない。
+    Ready,
+    /// PPの欄に「+1」が出ている。
+    Armed,
+    /// 使用済みでボタンが灰色。
+    Used,
+}
+
+impl ExtraPpState {
+    pub fn name(self) -> &'static str {
+        match self {
+            ExtraPpState::Ready => "ready",
+            ExtraPpState::Armed => "armed",
+            ExtraPpState::Used => "used",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "ready" => Some(ExtraPpState::Ready),
+            "armed" => Some(ExtraPpState::Armed),
+            "used" => Some(ExtraPpState::Used),
             _ => None,
         }
     }
@@ -156,21 +175,29 @@ pub struct Hud {
     pub enemy_grave: Option<u8>,
     pub enemy_pp: Option<u8>,
     pub enemy_pp_max: Option<u8>,
-    pub turn: Option<Side>,
     pub my_pp: Option<u8>,
     pub my_pp_max: Option<u8>,
-    pub combo: Option<u8>,
+    pub my_combo: Option<u8>,
+    pub enemy_combo: Option<u8>,
     pub my_hand: Option<u8>,
     pub my_deck: Option<u8>,
     pub my_grave: Option<u8>,
-    pub enemy_life: Option<u8>,
-    pub my_life: Option<u8>,
+    /// 体力。負けた瞬間は負にもなる。
+    pub enemy_life: Option<i16>,
+    pub my_life: Option<i16>,
+    /// 進化・超進化の残り回数（0〜2）。
     pub enemy_ep: Option<u8>,
     pub enemy_sep: Option<u8>,
     pub my_ep: Option<u8>,
     pub my_sep: Option<u8>,
+    /// 進化・超進化の解禁までのターン数。解禁後は数字が表示されないため `None`。
+    pub enemy_ep_unlock: Option<u8>,
+    pub enemy_sep_unlock: Option<u8>,
+    pub my_ep_unlock: Option<u8>,
+    pub my_sep_unlock: Option<u8>,
     pub extra_pp_cooldown: Option<u8>,
     pub extra_pp_side: Option<Side>,
+    pub extra_pp_state: Option<ExtraPpState>,
 }
 
 /// 1回の読み。目が見たものを、意味づけの手前で持つ。
@@ -213,35 +240,104 @@ pub struct HandCard {
     pub name_margin: Option<f32>,
 }
 
-/// 盤面の読み。
+/// 盤面の認識結果。場のカードは側ごとに画面の左から並ぶ。
+///
+/// 1フレームでは空の場と演出でカードが隠れた場を区別できず、0枚を返すことがある。
+/// `index` は両側とも画面の左から振る。相手の場では右のカードが古いので、出た順とは逆になる [rule:order.board]。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Board {
-    pub slots: Vec<BoardSlot>,
-    pub amulets: Vec<BoardAmulet>,
-    /// カードIDを出すマージンの下限。
-    pub gate: f32,
+    /// 自分の場の枚数（0〜5）。言い切れなければ `None`。0は確かでないことがある。
+    pub my_count: Option<u8>,
+    /// 相手の場の枚数（0〜5）。言い切れなければ `None`。0は確かでないことがある。
+    pub enemy_count: Option<u8>,
+    /// 認識したカード。枚数を判断できた側は、その枚数と同じ件数が番号順に並ぶ。
+    pub cards: Vec<BoardCard>,
 }
 
-/// 検出したフォロワーの枠と、その枠に見えたもの。
+/// 場のカードの種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardKind {
+    Follower,
+    Amulet,
+}
+
+impl BoardKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            BoardKind::Follower => "follower",
+            BoardKind::Amulet => "amulet",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "follower" => Some(BoardKind::Follower),
+            "amulet" => Some(BoardKind::Amulet),
+            _ => None,
+        }
+    }
+}
+
+/// 攻撃力・体力を表す数字の色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// 元の値（白）。
+    Base,
+    /// 強化された値（緑）。
+    Raised,
+    /// ダメージを受けた値（赤）。
+    Damaged,
+}
+
+impl Tone {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tone::Base => "base",
+            Tone::Raised => "raised",
+            Tone::Damaged => "damaged",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "base" => Some(Tone::Base),
+            "raised" => Some(Tone::Raised),
+            "damaged" => Some(Tone::Damaged),
+            _ => None,
+        }
+    }
+}
+
+/// 場のカードの認識結果。読み取れない値は `None`。
 #[derive(Clone, Debug, PartialEq)]
-pub struct BoardSlot {
+pub struct BoardCard {
     pub side: Side,
-    /// その側の枠の中で左からの番号（0オリジン）。読み手は側ごとに0からの連番を求める。
-    pub index: u32,
+    /// 画面の左から数えた、その側での番号（0オリジン）。枚数を判断できなければ `None`。
+    pub index: Option<u32>,
     /// フレームの画素座標。
     pub x0: f32,
     pub y0: f32,
     pub x1: f32,
     pub y1: f32,
-    /// 同定したカードID。同定できなければ `None`。
+    /// 場のカードの種類。カードIDを答えた枠はそのカードの種類、ほかの枠は数字の欄から読んだ種類。分からなければ `None`。
+    pub kind: Option<BoardKind>,
+    pub super_evolved: bool,
+    /// 進化したか。分からなければ `None`。
+    /// フォロワーのIDを答えた枠は、照合した絵が進化後なら `Some(true)`、進化前なら `Some(false)`。
+    /// アミュレットのIDを答えた枠は `None`。IDを答えなかった枠は、超進化と読めたときだけ `Some(true)`。
+    pub evolved: Option<bool>,
+    pub attack: Option<u8>,
+    pub attack_tone: Option<Tone>,
+    pub health: Option<u8>,
+    pub health_tone: Option<Tone>,
+    pub countdown: Option<u8>,
+    pub stack: Option<u8>,
+    /// 1フレームの絵から同定したカードID。同定できなければ `None`。
     pub card: Option<CardId>,
-    /// 索引の次点距離と最良距離の差。
-    pub margin: f32,
-    /// 索引のマージンが足りず、相関の判定でカードIDを出したか。
-    pub judged: bool,
-    pub decision: Decision,
-    /// 相関の判定で決まったときの相関。
-    pub ncc: Option<f32>,
+    /// 見本と相似変換で対応した特徴の数。照合しなければ `None`。
+    pub inliers: Option<u32>,
+    /// 照合したカードにIDを付けなかった理由。IDを付けたか照合しなかった場合は `None`。
+    pub unidentified: Option<Unidentified>,
     /// フレームの色から読んだレアリティ。
     pub rarity: Option<Rarity>,
     /// カードを包む球の色。
@@ -251,27 +347,9 @@ pub struct BoardSlot {
     /// 攻撃力と体力のバッジの間に見えた能力バッジ。
     pub ability_badges: Vec<AbilityBadge>,
 }
-
-/// 検出したアミュレットの枠。
-#[derive(Clone, Debug, PartialEq)]
-pub struct BoardAmulet {
-    pub side: Side,
-    /// その側のアミュレットの中で左からの番号（0オリジン）。読み手は側ごとに0からの連番を求める。
-    pub index: u32,
-    /// フレームの画素座標。
-    pub x0: f32,
-    pub y0: f32,
-    pub x1: f32,
-    pub y1: f32,
-    /// 同定したカードID。同定できなければ `None`。
-    pub card: Option<CardId>,
-}
-
 /// ターン終了ボタンに見えたもの。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TurnButton {
-    /// ボタンの色から読んだ手番の側。
-    pub side: Option<Side>,
     /// ボタンの周りに緑の輪が見えたか。
     pub green_ring: bool,
 }
@@ -286,18 +364,16 @@ pub(crate) fn write(writer: &mut Writer, reading: &Reading) {
         }
     }
     if let Some(board) = &reading.board {
-        writer.number("board.slots", board.slots.len());
-        writer.number("board.amulets", board.amulets.len());
-        writer.float("board.gate", board.gate);
-        for slot in &board.slots {
-            writer.item("board.slot", &board_slot_item(slot));
+        writer.number("board.cards", board.cards.len());
+        if let Some(count) = board.my_count {
+            writer.number("board.my_count", count);
         }
-        for amulet in &board.amulets {
-            writer.item("board.amulet", &board_amulet_item(amulet));
+        if let Some(count) = board.enemy_count {
+            writer.number("board.enemy_count", count);
         }
-    }
-    if let Some(side) = reading.turn_button.side {
-        writer.word("turn_button.side", side.name());
+        for card in &board.cards {
+            writer.item("board.card", &board_card_item(card));
+        }
     }
     writer.flag("turn_button.green_ring", reading.turn_button.green_ring);
 }
@@ -328,22 +404,36 @@ fn write_hud(writer: &mut Writer, hud: &Hud) {
             writer.number(name, value);
         }
     }
-    if let Some(side) = hud.turn {
-        writer.word("hud.turn", side.name());
-    }
     for (name, value) in [
         ("hud.my_pp", hud.my_pp),
         ("hud.my_pp_max", hud.my_pp_max),
-        ("hud.combo", hud.combo),
+        ("hud.my_combo", hud.my_combo),
+        ("hud.enemy_combo", hud.enemy_combo),
         ("hud.my_hand", hud.my_hand),
         ("hud.my_deck", hud.my_deck),
         ("hud.my_grave", hud.my_grave),
+    ] {
+        if let Some(value) = value {
+            writer.number(name, value);
+        }
+    }
+    for (name, value) in [
         ("hud.enemy_life", hud.enemy_life),
         ("hud.my_life", hud.my_life),
+    ] {
+        if let Some(value) = value {
+            writer.number(name, value);
+        }
+    }
+    for (name, value) in [
         ("hud.enemy_ep", hud.enemy_ep),
         ("hud.enemy_sep", hud.enemy_sep),
         ("hud.my_ep", hud.my_ep),
         ("hud.my_sep", hud.my_sep),
+        ("hud.enemy_ep_unlock", hud.enemy_ep_unlock),
+        ("hud.enemy_sep_unlock", hud.enemy_sep_unlock),
+        ("hud.my_ep_unlock", hud.my_ep_unlock),
+        ("hud.my_sep_unlock", hud.my_sep_unlock),
         ("hud.extra_pp_cooldown", hud.extra_pp_cooldown),
     ] {
         if let Some(value) = value {
@@ -352,6 +442,9 @@ fn write_hud(writer: &mut Writer, hud: &Hud) {
     }
     if let Some(side) = hud.extra_pp_side {
         writer.word("hud.extra_pp_side", side.name());
+    }
+    if let Some(state) = hud.extra_pp_state {
+        writer.word("hud.extra_pp_state", state.name());
     }
 }
 
@@ -362,24 +455,29 @@ fn read_hud(parsed: &Parsed<'_>) -> Result<Hud, LineError> {
         enemy_grave: optional(parsed, "hud.enemy_grave", Field::number)?,
         enemy_pp: optional(parsed, "hud.enemy_pp", Field::number)?,
         enemy_pp_max: optional(parsed, "hud.enemy_pp_max", Field::number)?,
-        turn: optional(parsed, "hud.turn", |field| {
-            enum_word(field, Side::parse, "side")
-        })?,
         my_pp: optional(parsed, "hud.my_pp", Field::number)?,
         my_pp_max: optional(parsed, "hud.my_pp_max", Field::number)?,
-        combo: optional(parsed, "hud.combo", Field::number)?,
+        my_combo: optional(parsed, "hud.my_combo", Field::number)?,
+        enemy_combo: optional(parsed, "hud.enemy_combo", Field::number)?,
         my_hand: optional(parsed, "hud.my_hand", Field::number)?,
         my_deck: optional(parsed, "hud.my_deck", Field::number)?,
         my_grave: optional(parsed, "hud.my_grave", Field::number)?,
-        enemy_life: optional(parsed, "hud.enemy_life", Field::number)?,
-        my_life: optional(parsed, "hud.my_life", Field::number)?,
+        enemy_life: optional(parsed, "hud.enemy_life", Field::signed)?,
+        my_life: optional(parsed, "hud.my_life", Field::signed)?,
         enemy_ep: optional(parsed, "hud.enemy_ep", Field::number)?,
         enemy_sep: optional(parsed, "hud.enemy_sep", Field::number)?,
         my_ep: optional(parsed, "hud.my_ep", Field::number)?,
         my_sep: optional(parsed, "hud.my_sep", Field::number)?,
+        enemy_ep_unlock: optional(parsed, "hud.enemy_ep_unlock", Field::number)?,
+        enemy_sep_unlock: optional(parsed, "hud.enemy_sep_unlock", Field::number)?,
+        my_ep_unlock: optional(parsed, "hud.my_ep_unlock", Field::number)?,
+        my_sep_unlock: optional(parsed, "hud.my_sep_unlock", Field::number)?,
         extra_pp_cooldown: optional(parsed, "hud.extra_pp_cooldown", Field::number)?,
         extra_pp_side: optional(parsed, "hud.extra_pp_side", |field| {
             enum_word(field, Side::parse, "side")
+        })?,
+        extra_pp_state: optional(parsed, "hud.extra_pp_state", |field| {
+            enum_word(field, ExtraPpState::parse, "extra PP state")
         })?,
     })
 }
@@ -442,27 +540,37 @@ fn read_hand_card(field: &Field<'_>, position: usize) -> Result<HandCard, LineEr
     })
 }
 
-fn board_slot_item(slot: &BoardSlot) -> Item {
+fn board_card_item(card: &BoardCard) -> Item {
     let mut item = Item::new();
-    item.word(slot.side.name());
-    item.number(slot.index);
-    item.float(slot.x0);
-    item.float(slot.y0);
-    item.float(slot.x1);
-    item.float(slot.y1);
-    item.optional_number(slot.card.map(CardId::raw));
-    item.float(slot.margin);
-    item.flag(slot.judged);
-    item.word(slot.decision.name());
-    item.optional_float(slot.ncc);
-    item.optional_word(slot.rarity.map(Rarity::name));
-    item.optional_word(slot.sphere.map(Colour::name));
-    item.optional_word(slot.light.map(Colour::name));
-    if slot.ability_badges.is_empty() {
+    item.word(card.side.name());
+    item.optional_number(card.index);
+    item.float(card.x0);
+    item.float(card.y0);
+    item.float(card.x1);
+    item.float(card.y1);
+    item.optional_word(card.kind.map(BoardKind::name));
+    item.flag(card.super_evolved);
+    item.optional_word(
+        card.evolved
+            .map(|evolved| if evolved { "true" } else { "false" }),
+    );
+    item.optional_number(card.attack);
+    item.optional_word(card.attack_tone.map(Tone::name));
+    item.optional_number(card.health);
+    item.optional_word(card.health_tone.map(Tone::name));
+    item.optional_number(card.countdown);
+    item.optional_number(card.stack);
+    item.optional_number(card.card.map(CardId::raw));
+    item.optional_number(card.inliers);
+    item.optional_word(card.unidentified.map(Unidentified::name));
+    item.optional_word(card.rarity.map(Rarity::name));
+    item.optional_word(card.sphere.map(Colour::name));
+    item.optional_word(card.light.map(Colour::name));
+    if card.ability_badges.is_empty() {
         item.none();
     } else {
         let mut badges = String::new();
-        for (position, badge) in slot.ability_badges.iter().enumerate() {
+        for (position, badge) in card.ability_badges.iter().enumerate() {
             if position > 0 {
                 badges.push('|');
             }
@@ -473,84 +581,58 @@ fn board_slot_item(slot: &BoardSlot) -> Item {
     item
 }
 
-fn board_amulet_item(amulet: &BoardAmulet) -> Item {
-    let mut item = Item::new();
-    item.word(amulet.side.name());
-    item.number(amulet.index);
-    item.float(amulet.x0);
-    item.float(amulet.y0);
-    item.float(amulet.x1);
-    item.float(amulet.y1);
-    item.optional_number(amulet.card.map(CardId::raw));
-    item
-}
+/// 片側の枚数の上限。
+const MAX_SIDE_CARDS: u8 = 5;
 
 fn read_board(parsed: &Parsed<'_>) -> Result<Option<Board>, LineError> {
-    let slot_items: Vec<&Field<'_>> = parsed
+    let items: Vec<&Field<'_>> = parsed
         .fields
         .iter()
-        .filter(|field| field.name() == "board.slot")
+        .filter(|field| field.name() == "board.card")
         .collect();
-    let amulet_items: Vec<&Field<'_>> = parsed
-        .fields
-        .iter()
-        .filter(|field| field.name() == "board.amulet")
-        .collect();
-    let slots = optional(parsed, "board.slots", Field::number::<usize>)?;
-    let amulets = optional(parsed, "board.amulets", Field::number::<usize>)?;
-    let gate = optional(parsed, "board.gate", Field::float)?;
-    let (Some(slots), Some(amulets)) = (slots, amulets) else {
-        if slots.is_some() || amulets.is_some() || gate.is_some() {
-            return Err(
-                parsed.bad("the fields 'board.slots' and 'board.amulets' must appear together")
-            );
-        }
-        if !slot_items.is_empty() || !amulet_items.is_empty() {
-            return Err(parsed.bad("a board item without 'board.slots' and 'board.amulets'"));
+    let cards = optional(parsed, "board.cards", Field::number::<usize>)?;
+    let my_count = optional(parsed, "board.my_count", Field::number::<u8>)?;
+    let enemy_count = optional(parsed, "board.enemy_count", Field::number::<u8>)?;
+    let Some(cards) = cards else {
+        if my_count.is_some() || enemy_count.is_some() || !items.is_empty() {
+            return Err(parsed.bad("a board field without 'board.cards'"));
         }
         return Ok(None);
     };
-    let Some(gate) = gate else {
-        return Err(parsed.missing("board.gate"));
-    };
-    if slot_items.len() != slots {
+    if items.len() != cards {
         return Err(parsed.bad(format!(
-            "the field 'board.slots' is {slots}, but there are {} slots",
-            slot_items.len()
+            "the field 'board.cards' is {cards}, but there are {} cards",
+            items.len()
         )));
     }
-    if amulet_items.len() != amulets {
-        return Err(parsed.bad(format!(
-            "the field 'board.amulets' is {amulets}, but there are {} amulets",
-            amulet_items.len()
-        )));
+    let counts = [my_count, enemy_count];
+    if counts.iter().flatten().any(|count| *count > MAX_SIDE_CARDS) {
+        return Err(parsed.bad("a side has more than 5 cards"));
     }
-    let mut read_slots = Vec::with_capacity(slots);
-    let mut next_slot = [0u32; 2];
-    for field in &slot_items {
-        let slot = read_board_slot(field)?;
-        let side = side_index(slot.side);
-        if slot.index != next_slot[side] {
-            return Err(item_error(field, 1, "the side's next position"));
+    let mut read_cards = Vec::with_capacity(cards);
+    let mut next = [0u32; 2];
+    for field in &items {
+        let card = read_board_card(field)?;
+        let side = side_index(card.side);
+        let expected = counts[side].map(|_| next[side]);
+        if card.index != expected {
+            return Err(item_error(field, 1, "the side's next position or '-'"));
         }
-        next_slot[side] += 1;
-        read_slots.push(slot);
+        next[side] += 1;
+        if next[side] > u32::from(MAX_SIDE_CARDS) {
+            return Err(parsed.bad("a side has more than 5 cards"));
+        }
+        read_cards.push(card);
     }
-    let mut read_amulets = Vec::with_capacity(amulets);
-    let mut next_amulet = [0u32; 2];
-    for field in &amulet_items {
-        let amulet = read_board_amulet(field)?;
-        let side = side_index(amulet.side);
-        if amulet.index != next_amulet[side] {
-            return Err(item_error(field, 1, "the side's next position"));
+    for side in 0..2 {
+        if counts[side].is_some_and(|count| u32::from(count) != next[side]) {
+            return Err(parsed.bad("a side's count does not match its cards"));
         }
-        next_amulet[side] += 1;
-        read_amulets.push(amulet);
     }
     Ok(Some(Board {
-        slots: read_slots,
-        amulets: read_amulets,
-        gate,
+        my_count,
+        enemy_count,
+        cards: read_cards,
     }))
 }
 
@@ -561,35 +643,71 @@ fn side_index(side: Side) -> usize {
     }
 }
 
-fn read_board_slot(field: &Field<'_>) -> Result<BoardSlot, LineError> {
-    need_values(field, 15)?;
-    let side = item_enum(field, 0, Side::parse, "side")?;
-    let index = item_number(field, 1)?;
-    Ok(BoardSlot {
-        side,
-        index,
+fn read_board_card(field: &Field<'_>) -> Result<BoardCard, LineError> {
+    need_values(field, 22)?;
+    let word = |position: usize| item_optional_word(field, position);
+    let flag = |position: usize| match word(position)? {
+        None => Ok(None),
+        Some("true") => Ok(Some(true)),
+        Some("false") => Ok(Some(false)),
+        Some(_) => Err(item_error(field, position, "'true', 'false' or '-'")),
+    };
+    let tone = |position: usize| {
+        word(position)?
+            .map(|word| Tone::parse(word).ok_or_else(|| item_error(field, position, "a tone")))
+            .transpose()
+    };
+    let colour = |position: usize| {
+        word(position)?
+            .map(|word| Colour::parse(word).ok_or_else(|| item_error(field, position, "a colour")))
+            .transpose()
+    };
+    let card = BoardCard {
+        side: item_enum(field, 0, Side::parse, "side")?,
+        index: item_optional_number::<u32>(field, 1)?,
         x0: item_float(field, 2)?,
         y0: item_float(field, 3)?,
         x1: item_float(field, 4)?,
         y1: item_float(field, 5)?,
-        card: item_optional_number::<u32>(field, 6)?.map(CardId::new),
-        margin: item_float(field, 7)?,
-        judged: item_flag(field, 8)?,
-        decision: item_enum(field, 9, Decision::parse, "decision")?,
-        ncc: item_optional_float(field, 10)?,
-        rarity: item_optional_word(field, 11)?
-            .map(|word| Rarity::parse(word).ok_or_else(|| item_error(field, 11, "a rarity")))
+        kind: word(6)?
+            .map(|word| BoardKind::parse(word).ok_or_else(|| item_error(field, 6, "a kind")))
             .transpose()?,
-        sphere: item_optional_word(field, 12)?
-            .map(|word| Colour::parse(word).ok_or_else(|| item_error(field, 12, "a colour")))
+        super_evolved: item_flag(field, 7)?,
+        evolved: flag(8)?,
+        attack: item_optional_number::<u8>(field, 9)?,
+        attack_tone: tone(10)?,
+        health: item_optional_number::<u8>(field, 11)?,
+        health_tone: tone(12)?,
+        countdown: item_optional_number::<u8>(field, 13)?,
+        stack: item_optional_number::<u8>(field, 14)?,
+        card: item_optional_number::<u32>(field, 15)?.map(CardId::new),
+        inliers: item_optional_number::<u32>(field, 16)?,
+        unidentified: word(17)?
+            .map(|word| Unidentified::parse(word).ok_or_else(|| item_error(field, 17, "a reason")))
             .transpose()?,
-        light: item_optional_word(field, 13)?
-            .map(|word| Colour::parse(word).ok_or_else(|| item_error(field, 13, "a colour")))
+        rarity: word(18)?
+            .map(|word| Rarity::parse(word).ok_or_else(|| item_error(field, 18, "a rarity")))
             .transpose()?,
-        ability_badges: read_badges(field, 14)?,
-    })
+        sphere: colour(19)?,
+        light: colour(20)?,
+        ability_badges: read_badges(field, 21)?,
+    };
+    // 照合したカードには点があり、カードIDと理由のどちらか一方がある。
+    let answered = card.card.is_some() || card.unidentified.is_some();
+    if (card.card.is_some() && card.unidentified.is_some()) || answered != card.inliers.is_some() {
+        return Err(item_error(
+            field,
+            17,
+            "a card, a reason or neither with the inliers",
+        ));
+    }
+    if (card.attack.is_none() && card.attack_tone.is_some())
+        || (card.health.is_none() && card.health_tone.is_some())
+    {
+        return Err(item_error(field, 10, "no tone without a value"));
+    }
+    Ok(card)
 }
-
 fn read_badges(field: &Field<'_>, position: usize) -> Result<Vec<AbilityBadge>, LineError> {
     let Some(word) = item_optional_word(field, position)? else {
         return Ok(Vec::new());
@@ -602,26 +720,8 @@ fn read_badges(field: &Field<'_>, position: usize) -> Result<Vec<AbilityBadge>, 
         .collect()
 }
 
-fn read_board_amulet(field: &Field<'_>) -> Result<BoardAmulet, LineError> {
-    need_values(field, 7)?;
-    let side = item_enum(field, 0, Side::parse, "side")?;
-    let index = item_number(field, 1)?;
-    Ok(BoardAmulet {
-        side,
-        index,
-        x0: item_float(field, 2)?,
-        y0: item_float(field, 3)?,
-        x1: item_float(field, 4)?,
-        y1: item_float(field, 5)?,
-        card: item_optional_number::<u32>(field, 6)?.map(CardId::new),
-    })
-}
-
 fn read_turn_button(parsed: &Parsed<'_>) -> Result<TurnButton, LineError> {
     Ok(TurnButton {
-        side: optional(parsed, "turn_button.side", |field| {
-            enum_word(field, Side::parse, "side")
-        })?,
         green_ring: required(parsed, "turn_button.green_ring", Field::flag)?,
     })
 }

@@ -12,7 +12,7 @@ use crate::action::ActionError;
 use crate::card::CardId;
 use crate::occurrence::Occurrence;
 use crate::rng::Rng;
-use crate::state::{DeckBottom, Game, InstanceId, ReserveState, Seat};
+use crate::state::{DeckBottom, Game, InstanceId, ReserveCard, ReserveState, Seat, Unseen};
 use crate::trace::RandomClass;
 
 /// ランダムに決まった値。記録の値の行の中身になる。
@@ -193,19 +193,25 @@ impl GivenValues {
             .is_some_and(|given| given.failure.is_some() || !given.queue.is_empty())
     }
 
+    /// 値を引くときに起きた最初の失敗。余った値は数えない。
+    pub(crate) fn failure(&self) -> Option<ActionError> {
+        match self.0.as_ref()?.failure.as_ref()? {
+            GivenFailure::Value => Some(ActionError::RandomValue),
+            GivenFailure::NeedsValue(request) => {
+                Some(ActionError::NeedsValue(Box::new(request.clone())))
+            }
+        }
+    }
+
     /// 試した指し手の結果。失敗していれば最初の失敗を返す。
     /// 失敗が無く値が余っていれば、指し手に与えた値が多すぎるので `ActionError::RandomValue`。
     pub(crate) fn outcome(&self) -> Result<(), ActionError> {
-        let Some(given) = self.0.as_ref() else {
-            return Ok(());
-        };
-        match &given.failure {
-            Some(GivenFailure::Value) => Err(ActionError::RandomValue),
-            Some(GivenFailure::NeedsValue(request)) => {
-                Err(ActionError::NeedsValue(Box::new(request.clone())))
-            }
-            None if given.queue.is_empty() => Ok(()),
-            None => Err(ActionError::RandomValue),
+        if let Some(error) = self.failure() {
+            return Err(error);
+        }
+        match self.0.as_ref() {
+            Some(given) if !given.queue.is_empty() => Err(ActionError::RandomValue),
+            _ => Ok(()),
         }
     }
 }
@@ -292,15 +298,14 @@ impl Game {
     }
 
     /// 山札の `indices` の候補の値。席・カードID・状態（印刷されたままなら `None`）を持つ。`indices` はその時点の山札の位置。
-    pub(crate) fn deck_values(&self, seat: Seat, indices: &[usize]) -> Vec<RandomValue> {
-        let deck = &self.player(seat).deck;
+    pub(crate) fn deck_values(
+        &self,
+        seat: Seat,
+        indices: &[usize],
+    ) -> Result<Vec<RandomValue>, Unseen> {
         indices
             .iter()
-            .map(|&index| RandomValue::DeckCard {
-                seat,
-                card: deck[index].card,
-                state: state_value(&deck[index].state),
-            })
+            .map(|&index| self.deck_value(seat, index))
             .collect()
     }
 
@@ -311,11 +316,12 @@ impl Game {
         seat: Seat,
         indices: &[usize],
         drew: bool,
-    ) -> Option<crate::state::ReserveCard> {
+    ) -> Result<Option<ReserveCard>, Unseen> {
         if indices.is_empty() {
-            return None;
+            return Ok(None);
         }
-        let (value, position) = self.pick_deck_card(RandomClass::Constrained, seat, indices, false);
+        let (value, position) =
+            self.pick_deck_card(RandomClass::Constrained, seat, indices, false)?;
         self.commit(Occurrence::Random {
             class: RandomClass::Constrained,
             seat,
@@ -324,22 +330,22 @@ impl Game {
             drew,
         });
         let index = indices[position];
-        Some(self.player_mut(seat).deck.remove(index))
+        Ok(Some(self.player_mut(seat).deck.remove(index)))
     }
 
     /// 山札のすべてのカードから1枚選んで抜く（引く）。候補の一覧を割り当てずに選ぶ（引くたびに呼ばれる）。
-    pub(crate) fn take_deck_card_any(&mut self, seat: Seat) -> Option<crate::state::ReserveCard> {
+    pub(crate) fn take_deck_card_any(&mut self, seat: Seat) -> Result<Option<ReserveCard>, Unseen> {
         let len = self.player(seat).deck.len();
         if len == 0 {
-            return None;
+            return Ok(None);
         }
         let (value, position) = if self.given.is_given() {
             let indices: Vec<usize> = (0..len).collect();
-            self.pick_deck_card(RandomClass::Constrained, seat, &indices, true)
+            self.pick_deck_card(RandomClass::Constrained, seat, &indices, true)?
         } else {
             let chosen = self.rng.0.below(len);
-            let value = self.deck_value(seat, chosen);
-            (value, self.first_equivalent_in_range(seat, len, chosen))
+            let value = self.deck_value(seat, chosen)?;
+            (value, self.first_equivalent_in_range(seat, len, chosen)?)
         };
         self.commit(Occurrence::Random {
             class: RandomClass::Constrained,
@@ -348,7 +354,7 @@ impl Game {
             value: &value,
             drew: true,
         });
-        Some(self.player_mut(seat).deck.remove(position))
+        Ok(Some(self.player_mut(seat).deck.remove(position)))
     }
 
     /// 候補から1枚選び、その値と候補の中の位置を返す。乱数の記録は呼ぶ側が積む。
@@ -358,18 +364,18 @@ impl Game {
         seat: Seat,
         indices: &[usize],
         any_deck_card: bool,
-    ) -> (RandomValue, usize) {
+    ) -> Result<(RandomValue, usize), Unseen> {
         if self.given.is_given() {
-            let candidates = self.deck_values(seat, indices);
+            let candidates = self.deck_values(seat, indices)?;
             let value = self
                 .given
                 .take(class, seat, self.turn, any_deck_card, &candidates);
             let position = Self::position_of(&candidates, &value);
-            (value, position)
+            Ok((value, position))
         } else {
             let chosen = self.rng.0.below(indices.len());
-            let value = self.deck_value(seat, indices[chosen]);
-            (value, self.first_equivalent(seat, indices, chosen))
+            let value = self.deck_value(seat, indices[chosen])?;
+            Ok((value, self.first_equivalent(seat, indices, chosen)?))
         }
     }
 
@@ -377,34 +383,47 @@ impl Game {
     ///
     /// 同じ値になるカードが複数あるときは先頭の1枚を抜く。
     /// 乱数で流した対局と、その値を与えて流し直した対局が同じ個体を抜くため（同じ値のカードは入れ替えても同じ結果になる）。
-    fn first_equivalent(&self, seat: Seat, indices: &[usize], position: usize) -> usize {
+    fn first_equivalent(
+        &self,
+        seat: Seat,
+        indices: &[usize],
+        position: usize,
+    ) -> Result<usize, Unseen> {
         let deck = &self.player(seat).deck;
-        let card = deck[indices[position]].card;
-        let state = &deck[indices[position]].state;
-        indices
-            .iter()
-            .position(|&index| deck[index].card == card && deck[index].state == *state)
-            .expect("the chosen candidate is in the list")
+        let chosen = deck[indices[position]].seen()?;
+        for (at, &index) in indices.iter().enumerate() {
+            if deck[index].seen()? == chosen {
+                return Ok(at);
+            }
+        }
+        unreachable!("the chosen candidate is in the list")
     }
 
     /// 山札の `0..len` の中から、`position` 番と同じカード・同じ状態の最初の位置。
-    fn first_equivalent_in_range(&self, seat: Seat, len: usize, position: usize) -> usize {
+    fn first_equivalent_in_range(
+        &self,
+        seat: Seat,
+        len: usize,
+        position: usize,
+    ) -> Result<usize, Unseen> {
         let deck = &self.player(seat).deck;
-        let card = deck[position].card;
-        let state = &deck[position].state;
-        (0..len)
-            .find(|&index| deck[index].card == card && deck[index].state == *state)
-            .expect("the chosen candidate is in the range")
+        let chosen = deck[position].seen()?;
+        for index in 0..len {
+            if deck[index].seen()? == chosen {
+                return Ok(index);
+            }
+        }
+        unreachable!("the chosen candidate is in the range")
     }
 
     /// 山札の `index` 番のカードの値。
-    fn deck_value(&self, seat: Seat, index: usize) -> RandomValue {
-        let card = &self.player(seat).deck[index];
-        RandomValue::DeckCard {
+    fn deck_value(&self, seat: Seat, index: usize) -> Result<RandomValue, Unseen> {
+        let (card, state) = self.player(seat).deck[index].seen()?;
+        Ok(RandomValue::DeckCard {
             seat,
-            card: card.card,
-            state: state_value(&card.state),
-        }
+            card,
+            state: state_value(state),
+        })
     }
 
     /// 場のユニットの値。

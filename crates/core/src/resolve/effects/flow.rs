@@ -4,64 +4,72 @@ use alloc::vec::Vec;
 
 use super::super::{CardDb, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Trigger};
 use crate::effect::OptionReveal;
+use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
-    pub(in crate::resolve) fn effect_flow(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) {
+    pub(in crate::resolve) fn effect_flow(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) -> Result<(), Unseen> {
         match effect {
             Effect::Seq(steps) => {
                 for step in steps {
-                    self.exec(db, step, ctx);
+                    self.exec(db, step, ctx)?;
                 }
             }
             Effect::If(cond, inner) => {
-                if self.eval_cond(db, cond, ctx) {
-                    self.exec(db, inner, ctx);
+                if self.eval_cond(db, cond, ctx)? {
+                    self.exec(db, inner, ctx)?;
                 }
             }
             Effect::IfElse(cond, then, otherwise) => {
                 // 条件はどちらの支流より前に1度だけ読む（`Effect::IfElse`）。
-                if self.eval_cond(db, cond, ctx) {
-                    self.exec(db, then, ctx);
+                if self.eval_cond(db, cond, ctx)? {
+                    self.exec(db, then, ctx)?;
                 } else {
-                    self.exec(db, otherwise, ctx);
+                    self.exec(db, otherwise, ctx)?;
                 }
             }
-            Effect::Afterwards(inner) => self.exec(db, inner, ctx),
+            Effect::Afterwards(inner) => self.exec(db, inner, ctx)?,
             Effect::ActivateOwnFanfare => {
-                let Some(card) = ctx.source_card else { return };
+                let Some(card) = ctx.source_card else {
+                    return Ok(());
+                };
                 // `follower_fanfare_suppressed` が真なら働かず、働くのは能力の解決の中で20回まで [rule:enter.activate-again]。
                 if ctx.fanfare_activated >= MAX_FANFARE_ACTIVATIONS
                     || self.follower_fanfare_suppressed(db, ctx.controller)
                 {
-                    return;
+                    return Ok(());
                 }
                 ctx.fanfare_activated += 1;
                 for ability in db.get(card).abilities(Trigger::Fanfare) {
-                    self.exec(db, &ability.effect, ctx);
+                    self.exec(db, &ability.effect, ctx)?;
                 }
             }
             Effect::Repeat(n, inner) => {
                 for _ in 0..*n {
-                    self.exec(db, inner, ctx);
+                    self.exec(db, inner, ctx)?;
                 }
             }
             Effect::RepeatX(x, inner) => {
-                for _ in 0..self.eval_value(db, x, ctx).max(0) {
-                    self.exec(db, inner, ctx);
+                for _ in 0..self.eval_value(db, x, ctx)?.max(0) {
+                    self.exec(db, inner, ctx)?;
                 }
             }
             Effect::Modes(options) => {
                 for (i, option) in options.iter().enumerate() {
                     if ctx.modes.contains(&(i as u8)) {
-                        self.exec(db, option, ctx);
+                        self.exec(db, option, ctx)?;
                     }
                 }
             }
             Effect::OncePerTurn(inner) => {
                 // 持ち主のターンの間だけ [rule:crest.once-per-own-turn]。
                 if self.active() != Some(ctx.controller) {
-                    return;
+                    return Ok(());
                 }
                 let once_used = ctx.source.and_then(|id| {
                     let p = self.player_mut(ctx.controller);
@@ -75,19 +83,19 @@ impl Game {
                     }
                 });
                 match once_used {
-                    Some(used) if *used => return,
+                    Some(used) if *used => return Ok(()),
                     Some(used) => *used = true,
                     None => {}
                 }
-                self.exec(db, inner, ctx);
+                self.exec(db, inner, ctx)?;
             }
             Effect::InTurn(options) => {
                 // クレストは働いた選択肢を覚えて次の番号へ進む [rule:crest.sequential]。
                 let Some(source) = ctx.source else {
-                    return;
+                    return Ok(());
                 };
                 if options.is_empty() {
-                    return;
+                    return Ok(());
                 }
                 let step = if let Some(u) = self.unit_mut(source) {
                     let step = usize::from(u.seq_step) % options.len();
@@ -102,7 +110,7 @@ impl Game {
                         .iter_mut()
                         .find(|c| c.id == source)
                     else {
-                        return;
+                        return Ok(());
                     };
                     let mut step = c.options_used.trailing_ones() as usize;
                     if step >= options.len() {
@@ -115,23 +123,23 @@ impl Game {
                     step
                 };
                 if let Some(e) = options.get(step) {
-                    self.exec(db, e, ctx);
+                    self.exec(db, e, ctx)?;
                 }
             }
             Effect::NextUnusedOption(options) => {
                 // まだ働いていない最初の能力を働かせる [rule:crest.sequential]。
                 let Some(source) = ctx.source else {
-                    return;
+                    return Ok(());
                 };
                 let pool = self.unused_options(ctx.controller, source, options.len());
                 let Some(&pick) = pool.first() else {
-                    return;
+                    return Ok(());
                 };
                 self.mark_option_used(ctx.controller, source, pick);
-                self.exec(db, &options[pick], ctx);
+                self.exec(db, &options[pick], ctx)?;
             }
             Effect::Remember(t) => {
-                ctx.remembered = self.target_units(db, t, ctx);
+                ctx.remembered = self.target_units(db, t, ctx)?;
                 // 覚えたカードが手札・デッキにあれば、後の段の当て先も引き継ぐ。
                 ctx.remembered_at = ctx.reserve_at.clone();
             }
@@ -165,7 +173,7 @@ impl Game {
                 }
                 picked.sort_unstable();
                 for i in picked {
-                    self.exec_option(db, &options[i], *reveal, ctx);
+                    self.exec_option(db, &options[i], *reveal, ctx)?;
                 }
             }
             Effect::RandomUnusedOption(options) => {
@@ -173,21 +181,24 @@ impl Game {
                 // クレストも働いた選択肢を覚えて次へ進む [rule:crest.sequential]。
                 // すべて働いた後は何も働かない [rule:random.unused-option]。
                 // 働いた選択肢は詳細のグレーアウトで両者に見える [rule:visible.random-option] ので、いつも公開で引く。
-                let Some(source) = ctx.source else { return };
+                let Some(source) = ctx.source else {
+                    return Ok(());
+                };
                 let pool = self.unused_options(ctx.controller, source, options.len());
                 if pool.is_empty() {
-                    return;
+                    return Ok(());
                 }
                 let candidates: Vec<RandomValue> =
                     pool.iter().map(|&i| RandomValue::Choice(i as u8)).collect();
                 let pick = pool[self.pick_public(&candidates)];
                 // 働いた選択肢を覚える（次回以降は選ばれない）。
                 self.mark_option_used(ctx.controller, source, pick);
-                self.exec(db, &options[pick], ctx);
+                self.exec(db, &options[pick], ctx)?;
             }
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
         }
+        Ok(())
     }
 
     /// ユニット・クレストごとに記録した、働いた選択肢のビット。
@@ -233,11 +244,17 @@ impl Game {
     /// 選んだ選択肢の効果を、見え方に従って解決する。
     /// `Owner` の間は、手札・デッキの出来事（`Mutate`・`Pick`・`Transform`・`Gathered`）を、効果の持ち主だけが知る `Event::Private` に包む [rule:visible.random-option-hidden]。
     /// 場・リーダー・PPの変化は盤面に見えるので包まない。
-    fn exec_option(&mut self, db: &CardDb, effect: &Effect, reveal: OptionReveal, ctx: &mut Ctx) {
+    fn exec_option(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        reveal: OptionReveal,
+        ctx: &mut Ctx,
+    ) -> Result<(), Unseen> {
         if matches!(reveal, OptionReveal::Owner) {
-            self.with_private_options(ctx.controller, |game| game.exec(db, effect, ctx));
+            self.with_private_options(ctx.controller, |game| game.exec(db, effect, ctx))
         } else {
-            self.exec(db, effect, ctx);
+            self.exec(db, effect, ctx)
         }
     }
 }

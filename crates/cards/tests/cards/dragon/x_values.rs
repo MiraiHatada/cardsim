@@ -143,7 +143,7 @@ fn nami_dansai_draws_follower_and_deals_its_cost_or_zero_when_none() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(GOLIATH));
+    assert_eq!(p1.hand[0].card(), CardId::new(GOLIATH));
     assert_eq!(common::deck_ids(&p1.deck), vec![PROMINENCE_ROAR]);
     assert_eq!(game.player(Seat::Second).board[0].life, 2);
 

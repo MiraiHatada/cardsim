@@ -58,7 +58,7 @@ mod zone_moves {
         g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
         let me = g.player(Seat::First);
         assert!(me.board.is_empty());
-        assert_eq!(me.hand.last().unwrap().card, CardId::new(9));
+        assert_eq!(me.hand.last().unwrap().card(), CardId::new(9));
     }
 }
 

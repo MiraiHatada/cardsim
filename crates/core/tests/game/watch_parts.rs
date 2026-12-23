@@ -239,7 +239,7 @@ fn a_hand_only_spellboost_watch_does_not_work_from_the_deck() {
         game.players[Seat::First.index()]
             .deck
             .iter()
-            .any(|c| c.card == CardId::new(HAND_ONLY_SPELLBOOST)),
+            .any(|c| c.card() == CardId::new(HAND_ONLY_SPELLBOOST)),
         "the boosted card moved to the deck"
     );
     assert_eq!(

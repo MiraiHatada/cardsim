@@ -1,7 +1,10 @@
 //! 記録の画面の要素の `ElementId`。`records-` で始める。
 
+use cardsim_app::{FilterPeriod, PlayerFilter, PlayerId};
 use cardsim_gui_parts::id;
 use gpui_kit::ElementId;
+
+use crate::{FilterValue, PlayerPick};
 
 /// 画面の中身の全体。キーはここで受ける。
 pub const RECORDS: &str = "records";
@@ -160,6 +163,54 @@ pub const RECORDS_KIND: &str = "records-kind";
 /// 詳細の新しいプレイヤーの入力欄。
 pub fn new_player_input(seat: usize) -> &'static str {
     NEW_PLAYER_INPUTS[seat]
+}
+
+/// 選択欄 `field` の値 `value` を指すメニュー項目のID。
+/// 値の名前には種類の語や値のIDを使い、ラベルや並び順は使わない。
+pub fn select_item(field: &str, value: &str) -> ElementId {
+    id(format!("{field}-item-{value}"))
+}
+
+/// 記録の詳細でプレイヤーを選ぶときの値の名前。
+pub fn player_pick_value(pick: PlayerPick) -> String {
+    match pick {
+        PlayerPick::None => "none".to_string(),
+        PlayerPick::SelfSeat => "self".to_string(),
+        PlayerPick::Player(PlayerId::UNKNOWN) => "unknown".to_string(),
+        PlayerPick::Player(player) => player.raw().to_string(),
+        PlayerPick::NewName => "new".to_string(),
+    }
+}
+
+/// 絞り込みメニューの値の名前。「すべて」は `none`。
+/// メニューに出ない条件（札・タグ・「自分が未設定」）は `None`。
+pub fn filter_value(value: &FilterValue) -> Option<String> {
+    let name = match value {
+        FilterValue::Player(player) => match player {
+            None => "none".to_string(),
+            Some(PlayerFilter::SelfSeat) => "self".to_string(),
+            Some(PlayerFilter::Unknown) => "unknown".to_string(),
+            Some(PlayerFilter::Named(player)) => player.raw().to_string(),
+        },
+        FilterValue::Deck(deck) => {
+            deck.map_or_else(|| "none".to_string(), |deck| deck.raw().to_string())
+        }
+        FilterValue::Environment(environment) => {
+            environment.map_or_else(|| "none".to_string(), |environment| environment.to_string())
+        }
+        FilterValue::Period(period) => match period {
+            None => "none",
+            Some(FilterPeriod::Week) => "week",
+            Some(FilterPeriod::Month) => "month",
+            Some(FilterPeriod::Quarter) => "quarter",
+        }
+        .to_string(),
+        FilterValue::Kind(_)
+        | FilterValue::OpponentClass(_)
+        | FilterValue::Tag(_)
+        | FilterValue::NeedsSelf => return None,
+    };
+    Some(name)
 }
 
 /// 詳細の `index` 番目のタグの、外すボタン。

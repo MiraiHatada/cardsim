@@ -411,11 +411,11 @@ fn generated(
 fn wrong_cards(truth: &[ReserveCard], made: &[ReserveCard]) -> usize {
     let mut counts: BTreeMap<CardId, usize> = BTreeMap::new();
     for card in made {
-        *counts.entry(card.card).or_default() += 1;
+        *counts.entry(card.card()).or_default() += 1;
     }
     let mut wrong = 0;
     for card in truth {
-        match counts.get_mut(&card.card) {
+        match counts.get_mut(&card.card()) {
             Some(n) if *n > 0 => *n -= 1,
             _ => wrong += 1,
         }

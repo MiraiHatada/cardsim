@@ -134,7 +134,7 @@ fn a_material_condition_keeps_the_same_board_in_every_order() {
             .player(Seat::First)
             .hand
             .iter()
-            .map(|h| h.card.raw())
+            .map(|h| h.card().raw())
             .collect()
     };
     assert_eq!(
@@ -439,7 +439,7 @@ fn fusing_an_amulet_queues_the_evidence_merge_after_the_fusion_stage() {
         .player(Seat::First)
         .hand
         .iter()
-        .rposition(|h| h.card == CardId::new(CLUE))
+        .rposition(|h| h.card() == CardId::new(CLUE))
         .expect("a clue in hand");
     g.step(&db, Action::Fuse { hand: target }).expect("fuse");
     let moments = g

@@ -178,7 +178,7 @@ mod sequential_options {
         assert_eq!(game.player(Seat::First).board[0].seq_step, 1);
     }
 
-    /// ユニットも未使用の選択肢を使い切ると何もしない。
+    /// ユニットも未使用の選択肢を使い切ると何もしない [rule:mode.sequential-unused]。
     #[test]
     fn a_unit_stops_after_the_last_unused_option() {
         let db = test_db();

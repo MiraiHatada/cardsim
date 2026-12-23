@@ -131,14 +131,9 @@ impl DataDirs {
         self.cache.join("eye").join("index.bin")
     }
 
-    /// 盤面のテンプレートの索引 `cache/eye/board.bin`。
-    pub fn eye_board(&self) -> PathBuf {
-        self.cache.join("eye").join("board.bin")
-    }
-
-    /// すべてのカードの盤面のテンプレートの索引 `cache/eye/board-all.bin`。
-    pub fn eye_board_all(&self) -> PathBuf {
-        self.cache.join("eye").join("board-all.bin")
+    /// 公式の絵から作ったSIFT特徴の見本 `cache/eye/gallery.bin`。
+    pub fn eye_gallery(&self) -> PathBuf {
+        self.cache.join("eye").join("gallery.bin")
     }
 
     /// 利用者のDB（SQLite）`user/cardsim.db`。開くのは `cardsim-store` の `UserStore` だけ。

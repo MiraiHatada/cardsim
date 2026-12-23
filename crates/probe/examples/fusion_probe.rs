@@ -679,12 +679,12 @@ fn print_game(db: &CardDb, report: &GameReport, top: usize) {
             .hand
             .iter()
             .map(|h| {
-                let tail = if h.state.fused.is_empty() {
+                let tail = if h.state().fused.is_empty() {
                     ""
                 } else {
                     " +fused"
                 };
-                format!("{}{tail}", db.get(h.card).name)
+                format!("{}{tail}", db.get(h.card()).name)
             })
             .collect();
         println!(

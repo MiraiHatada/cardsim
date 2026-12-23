@@ -1,5 +1,7 @@
 //! コストを変える規則。
 
+use cardsim_core::CostChange;
+
 use super::fin;
 use super::readers::np_card_filter;
 use super::readers::take_signed;
@@ -22,7 +24,10 @@ pub(super) fn rule_modify_cost(cur: &mut Cur<'_>, body: &mut Body, ctx: &Ctx) ->
         deck.eat("する").then_some(())?;
         fin(&mut deck).then_some(())?;
         *cur = deck;
-        return Some(Effect::ModifyDeckCosts { filter, n: delta });
+        return Some(Effect::ModifyDeckCosts {
+            filter,
+            change: CostChange::Add(delta),
+        });
     }
     // 自分の手札のフォロワーすべて、またはタイプを絞った手札のカードすべてのコストを変える文：名詞句が手札のカードを名指す。
     let mut probe = *cur;
@@ -145,7 +150,7 @@ mod tests {
                     kind: Some(CardKind::Follower),
                     ..CardFilter::ANY
                 },
-                n: -2,
+                change: CostChange::Add(-2),
             }
         );
         // 似ているが、デッキのフォロワーの攻撃力はこの形では読まない。

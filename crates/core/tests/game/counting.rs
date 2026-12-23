@@ -169,7 +169,7 @@ mod artifacts_and_puppets {
             .player(Seat::First)
             .hand
             .iter()
-            .map(|h| h.card.raw())
+            .map(|h| h.card().raw())
             .collect();
         got.sort_unstable();
         assert_eq!(got, vec![PUPPET, ANCIENT], "two different kinds");

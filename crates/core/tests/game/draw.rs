@@ -32,7 +32,7 @@ mod ordering {
 mod primitives {
     use crate::cards::primitives::*;
 
-    use cardsim_core::{CardFilter, CardId, CardKind, Class, Effect, Seat};
+    use cardsim_core::{CardFilter, CardId, CardKind, Class, Effect, ReserveCard, Seat};
 
     // 条件付きドローは合うカードが無ければ何も起きず、デッキ切れにもならない [rule:draw.conditional-none]。
     #[test]
@@ -49,9 +49,9 @@ mod primitives {
         set_deck(&mut g, Seat::First, &[1, DRAGON_SPELL, 8, 1, SPELL]);
         cast(&mut g, &db);
         let me = g.player(Seat::First);
-        let drawn: Vec<_> = me.hand.iter().map(|h| h.card).collect();
+        let drawn: Vec<_> = me.hand.iter().map(ReserveCard::card).collect();
         assert_eq!(drawn, vec![CardId::new(DRAGON_SPELL)]);
-        let mut remaining: Vec<CardId> = me.deck.iter().map(|h| h.card).collect();
+        let mut remaining: Vec<CardId> = me.deck.iter().map(ReserveCard::card).collect();
         remaining.sort_unstable();
         assert_eq!(
             remaining,
@@ -81,7 +81,7 @@ mod primitives {
             let mut g = setup(&db, seed);
             set_deck(&mut g, Seat::First, &[1, 2, 2, 2]);
             cast(&mut g, &db);
-            let drawn = g.player(Seat::First).hand[0].card;
+            let drawn = g.player(Seat::First).hand[0].card();
             if drawn == CardId::new(2) {
                 same += 1;
             }
@@ -227,11 +227,125 @@ mod drawn_subject {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(DRAWN))
+            .find(|h| h.card() == CardId::new(DRAWN))
             .expect("the follower is drawn");
         assert_eq!(
-            drawn.state.atk_mod, 1,
+            drawn.state().atk_mod,
+            1,
             "the drawn trigger receives the drawn card as its subject"
         );
+    }
+}
+
+/// デッキで今のコストが最大のカードを引く [rule:deck.draw-highest-cost]。
+mod draw_highest_cost {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{
+        Action, CardDb, CardDef, CardFilter, CardKind, CostChange, Effect, Game, Seat,
+    };
+
+    const SMALL: u32 = 540;
+    const BIG_A: u32 = 541;
+    const BIG_B: u32 = 542;
+    const DRAW: u32 = 543;
+    const CUT: u32 = 544;
+    const DRAW_FREE: u32 = 545;
+
+    fn costly(id: u32, cost: u8) -> CardDef {
+        CardDef {
+            cost,
+            ..follower(id, 1, 1, Vec::new())
+        }
+    }
+
+    fn test_db() -> CardDb {
+        db_with([
+            costly(SMALL, 2),
+            costly(BIG_A, 8),
+            costly(BIG_B, 8),
+            spell(
+                DRAW,
+                Effect::DrawHighestCost(CardFilter {
+                    kind: Some(CardKind::Follower),
+                    ..CardFilter::ANY
+                }),
+            ),
+            spell(
+                CUT,
+                Effect::ModifyDeckCosts {
+                    filter: CardFilter {
+                        min_cost: Some(8),
+                        ..CardFilter::ANY
+                    },
+                    change: CostChange::Set(1),
+                },
+            ),
+            spell(
+                DRAW_FREE,
+                Effect::Seq(vec![
+                    Effect::DrawHighestCost(CardFilter::ANY),
+                    Effect::SetCostUntilEndOfTurn(Target::Added, 0),
+                ]),
+            ),
+        ])
+    }
+
+    fn drawn(db: &CardDb, hand: &[u32], deck: &[u32], seed: u64) -> Vec<u32> {
+        let mut g = setup_seeded(db, hand, seed);
+        set_deck(&mut g, Seat::First, deck);
+        for _ in 0..hand.len() {
+            play(&mut g, db, 0);
+        }
+        g.player(Seat::First)
+            .hand
+            .iter()
+            .map(|c| c.seen().unwrap().0.raw())
+            .collect()
+    }
+
+    #[test]
+    fn a_random_one_of_the_highest_cost_is_drawn() {
+        let db = test_db();
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..40 {
+            let hand = drawn(&db, &[DRAW], &[SMALL, BIG_A, BIG_B, SMALL], seed);
+            assert!(hand == [BIG_A] || hand == [BIG_B], "{hand:?}");
+            seen.insert(hand[0]);
+        }
+        assert_eq!(seen.len(), 2, "both ties can be drawn");
+    }
+
+    #[test]
+    fn the_current_cost_in_the_deck_is_compared() {
+        let db = test_db();
+        assert_eq!(drawn(&db, &[CUT, DRAW], &[BIG_A, SMALL], 1), [SMALL]);
+    }
+
+    #[test]
+    fn nothing_happens_without_a_matching_card() {
+        let db = test_db();
+        // デッキはスペルだけ。デッキ切れの敗北にもならない。
+        let mut g = setup(&db, &[DRAW]);
+        set_deck(&mut g, Seat::First, &[8, 8]);
+        play(&mut g, &db, 0);
+        assert!(g.player(Seat::First).hand.is_empty());
+        assert_eq!(g.player(Seat::First).deck.len(), 2);
+        g.step(&db, Action::EndTurn).expect("the game goes on");
+    }
+
+    #[test]
+    fn a_later_step_can_change_the_cost_of_the_drawn_card_for_the_turn() {
+        let db = test_db();
+        let mut g = setup(&db, &[DRAW_FREE]);
+        set_deck(&mut g, Seat::First, &[SMALL, BIG_A]);
+        play(&mut g, &db, 0);
+        let cost = |g: &Game| {
+            let card = &g.player(Seat::First).hand[0];
+            card.cost(db.get(card.card()))
+        };
+        assert_eq!(cost(&g), 0);
+        g.step(&db, Action::EndTurn).expect("end turn");
+        assert_eq!(cost(&g), 8, "the change ends with the turn");
     }
 }

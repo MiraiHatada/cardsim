@@ -103,7 +103,7 @@ fn ace_fanfare_and_evolve() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(ANALYZE_ARTIFACT));
+    assert_eq!(p1.hand[0].card(), CardId::new(ANALYZE_ARTIFACT));
 
     // 進化時: 他の進化前フォロワーを進化させる
     game.step(&db, Action::Evolve { unit: 1 }).unwrap();
@@ -262,7 +262,7 @@ fn kamishira_evolves_a_discounted_big_follower() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.board = vec![unit(9001, KAMISHIRA, 6, 6, 1)];
-        me.hand[0].state.cost = cardsim_core::Timed::settled(-2);
+        me.hand[0].state_mut().cost = cardsim_core::Timed::settled(-2);
     }
     play(&mut g, &db, ATTENDANT);
     let u = g

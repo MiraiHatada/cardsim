@@ -38,8 +38,8 @@ fn green_umbrella_uses_one_or_all_modes_by_combo() {
         assert_eq!(game.player(Seat::Second).board[0].life, 5);
         let hand = &game.player(Seat::First).hand;
         assert_eq!(hand.len(), 2);
-        assert_eq!(hand[0].card, CardId::new(FOREST_MYSTERY));
-        assert_eq!(hand[1].card, CardId::new(FAIRY));
+        assert_eq!(hand[0].card(), CardId::new(FOREST_MYSTERY));
+        assert_eq!(hand[1].card(), CardId::new(FAIRY));
     }
 
     // 【コンボ_3】を満たすと選ばずに両方働く。
@@ -54,8 +54,8 @@ fn green_umbrella_uses_one_or_all_modes_by_combo() {
         assert_eq!(game.player(Seat::Second).board[0].life, 1);
         let hand = &game.player(Seat::First).hand;
         assert_eq!(hand.len(), 2);
-        assert_eq!(hand[0].card, CardId::new(FOREST_MYSTERY));
-        assert_eq!(hand[1].card, CardId::new(FAIRY));
+        assert_eq!(hand[0].card(), CardId::new(FOREST_MYSTERY));
+        assert_eq!(hand[1].card(), CardId::new(FAIRY));
     }
 }
 
@@ -153,8 +153,8 @@ fn miroku_uses_modes_and_repeats_them_on_evolve() {
 
         let me = game.player(Seat::First);
         assert_eq!(me.hand.len(), 2);
-        assert_eq!(me.hand[0].card, CardId::new(FAIRY));
-        assert_eq!(me.hand[1].card, CardId::new(FAIRY));
+        assert_eq!(me.hand[0].card(), CardId::new(FAIRY));
+        assert_eq!(me.hand[1].card(), CardId::new(FAIRY));
     }
 
     // モード（2）。PPが2回復する。

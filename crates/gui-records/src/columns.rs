@@ -145,7 +145,7 @@ impl Column {
     pub(crate) fn text(self, row: &RecordRow) -> &str {
         match self {
             Self::Time => &row.time.text,
-            Self::Name => &row.name,
+            Self::Name => &row.name.text,
             Self::Kind => &row.kind,
             Self::SelfSeat => &row.own.text,
             Self::FirstPlayer => &row.seats[0].player.text,

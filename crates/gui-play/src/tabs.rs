@@ -125,8 +125,8 @@ impl PlayTabs {
         number
     }
 
-    /// タブの名前。利用者が付けた名前、記録ならDBの名前、無ければ「記録 #12」「新しい対局 (1)」。
-    /// 編集しているタブは入力欄の文字。
+    /// タブの名前。編集しているタブは入力欄の文字を返す。
+    /// それ以外は利用者が付けた名前、DBの記録なら「無題」、ファイルから開いた記録ならファイル名、残りは「新しい対局 (番号)」。
     fn tab_name(&self, id: TabId, view: &PlayView, cx: &App) -> String {
         if let Some(editing) = &self.editing
             && editing.tab == id
@@ -136,17 +136,24 @@ impl PlayTabs {
         if let Some(name) = view.name() {
             return name.to_string();
         }
-        if view.is_read_only()
-            && let Some(title) = view.record_title()
-        {
-            return title.to_string();
+        if view.game().is_some_and(|game| game.record().is_some()) {
+            return self.labels.untitled().to_string();
+        }
+        if let Some(file_name) = view.record_file_name() {
+            return file_name.to_string();
         }
         self.labels.new_game_tab_name(view.number())
     }
 
-    /// タブにマウスを乗せたときの説明。名前の下の行にデッキの組み合わせを出し、始める前の画面は名前だけ。
-    /// 編集しているタブには出さない。
-    fn tab_tooltip(&self, id: TabId, view: &PlayView, cx: &App) -> Option<String> {
+    /// `index` 番目のタブにマウスを乗せたときの説明。
+    pub fn tab_tooltip(&self, index: usize, cx: &App) -> Option<String> {
+        let (id, view) = self.tabs.iter().nth(index)?;
+        self.tab_tooltip_of(id, view.read(cx), cx)
+    }
+
+    /// タブにマウスを乗せたときの説明。名前の下にデッキの組み合わせ、DBの記録にはさらに対局の日時を出す。
+    /// 始める前の画面は名前だけ。編集しているタブには説明を出さない。
+    fn tab_tooltip_of(&self, id: TabId, view: &PlayView, cx: &App) -> Option<String> {
         if self
             .editing
             .as_ref()
@@ -160,6 +167,10 @@ impl PlayTabs {
         {
             text.push('\n');
             text.push_str(&self.labels.deck_matchup(&titles));
+        }
+        if let Some(time) = view.record_time() {
+            text.push('\n');
+            text.push_str(&self.labels.time_text(&time));
         }
         Some(text)
     }
@@ -532,7 +543,7 @@ fn setup_options(config: PlayConfig) -> PlayOptions {
         config,
         initial_match: None,
         show_hidden: false,
-        record_title: None,
+        record_file_name: None,
         name: None,
     }
 }
@@ -577,7 +588,7 @@ impl Render for PlayTabs {
                         .editing
                         .as_ref()
                         .is_some_and(|editing| editing.tab == id),
-                    tooltip: self.tab_tooltip(id, view, cx),
+                    tooltip: self.tab_tooltip_of(id, view, cx),
                 }
             })
             .collect();
@@ -651,10 +662,9 @@ impl cardsim_gui_frame::Screen for PlayTabs {
 
     fn menus(&self, cx: &App) -> ScreenMenus {
         let mut menus = self.tabs.front().read(cx).menus();
-        menus.file.push(MenuItem::action(
-            self.labels.menu_close_tab(),
-            crate::CloseTab,
-        ));
+        menus
+            .file
+            .push(MenuItem::action(self.labels.tab_close(), crate::CloseTab));
         if let Some((MenuName::Game, items)) = &mut menus.own {
             let at = items.len().min(1);
             items.insert(
@@ -677,7 +687,7 @@ impl cardsim_gui_frame::Screen for PlayTabs {
     }
 
     fn accept(&mut self, request: Request, cx: &mut Context<Self>) -> Result<(), Notice> {
-        let Request::OpenMatch { game, title, name } = request;
+        let Request::OpenMatch { game, name } = request;
         // 名前を編集中なら、届いた記録を開く前に名前を決定する。
         if self.editing.is_some() {
             self.finish_edit_without_window(cx);
@@ -697,7 +707,7 @@ impl cardsim_gui_frame::Screen for PlayTabs {
         if front.read(cx).is_setup() {
             // 始める前の画面のタブは、そのまま記録のタブになる。
             front.update(cx, |view, cx| {
-                view.open_record(game, title, name, cx);
+                view.open_record(game, name, cx);
             });
             self.follow = FOLLOW_FRAMES;
             cx.notify();
@@ -708,7 +718,7 @@ impl cardsim_gui_frame::Screen for PlayTabs {
             &self.decks,
             PlayOptions {
                 initial_match: Some(game),
-                record_title: Some(title),
+                record_file_name: None,
                 name,
                 ..setup_options(front.read(cx).config().clone())
             },

@@ -61,12 +61,12 @@ fn last_words_db() -> CardDb {
 #[test]
 fn a_new_card_starts_from_the_default_state() {
     let fresh = card(1, COST_4);
-    assert_eq!(fresh.state, ReserveState::default());
+    assert_eq!(*fresh.state(), ReserveState::default());
     // 何も失っていない。`Default` の導出が別の値にしない。
-    assert_eq!(fresh.state.held, Held::ALL);
+    assert_eq!(fresh.state().held, Held::ALL);
     assert!(!fresh.lost_last_words());
     assert_eq!(
-        (fresh.state.atk_mod, fresh.state.deck_atk_mod),
+        (fresh.state().atk_mod, fresh.state().deck_atk_mod),
         (0, 0),
         "no stat change"
     );
@@ -81,19 +81,19 @@ fn setting_and_adding_a_cost_keeps_the_order_with_the_deck_halving() {
         c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::SetCost(8)),
         MutationResult::Applied
     );
-    assert_eq!(deck_card_cost(&c, db.get(c.card)), 8);
+    assert_eq!(deck_card_cost(&c, db.get(c.card())), 8);
     // 半分にする → 4。
     c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::HalveDeckCost);
-    assert_eq!(deck_card_cost(&c, db.get(c.card)), 4);
+    assert_eq!(deck_card_cost(&c, db.get(c.card())), 4);
     // -1 → 3。
     c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::AddDeckCost(-1));
-    assert_eq!(deck_card_cost(&c, db.get(c.card)), 3);
-    assert_eq!(c.state.deck_cost_add, -1);
+    assert_eq!(deck_card_cost(&c, db.get(c.card())), 3);
+    assert_eq!(c.state().deck_cost_add, -1);
     // もう一度半分にする → 3を半分にして2（切り上げ）。`deck_cost_add` は、2から8を2回半分にした2を引いた0に書き換える。
     c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::HalveDeckCost);
-    assert_eq!(deck_card_cost(&c, db.get(c.card)), 2);
-    assert_eq!(c.state.deck_halvings, 2);
-    assert_eq!(c.state.deck_cost_add, 0);
+    assert_eq!(deck_card_cost(&c, db.get(c.card())), 2);
+    assert_eq!(c.state().deck_halvings, 2);
+    assert_eq!(c.state().deck_cost_add, 0);
 }
 
 /// 数値が同じになる演算（すでにその値である `SetCost`）も `Applied`。ターン終了までの変化は終わる。
@@ -109,15 +109,15 @@ fn setting_a_cost_to_its_current_value_is_applied() {
             seat: Seat::First,
         },
     );
-    assert_eq!(c.raw_cost(db.get(c.card)), 3);
+    assert_eq!(c.raw_cost(db.get(c.card())), 3);
     assert_eq!(
         c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::SetCost(3)),
         MutationResult::Applied,
         "the same value is still an applicable pair"
     );
-    assert_eq!(c.raw_cost(db.get(c.card)), 3);
+    assert_eq!(c.raw_cost(db.get(c.card())), 3);
     assert_eq!(
-        c.state.cost,
+        c.state().cost,
         Timed::settled(-1),
         "the temporary change ends"
     );
@@ -128,11 +128,15 @@ fn a_negative_cost_is_kept_internally_and_shown_as_zero() {
     let db = db();
     let mut c = card(1, 1);
     c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::AddCost(-3));
-    assert_eq!(c.raw_cost(db.get(c.card)), -2, "the internal cost is kept");
-    assert_eq!(c.cost(db.get(c.card)), 0, "the paid cost is floored");
+    assert_eq!(
+        c.raw_cost(db.get(c.card())),
+        -2,
+        "the internal cost is kept"
+    );
+    assert_eq!(c.cost(db.get(c.card())), 0, "the paid cost is floored");
     c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::AddCost(1));
-    assert_eq!(c.raw_cost(db.get(c.card)), -1);
-    assert_eq!(c.cost(db.get(c.card)), 0);
+    assert_eq!(c.raw_cost(db.get(c.card())), -1);
+    assert_eq!(c.cost(db.get(c.card())), 0);
 }
 
 #[test]
@@ -148,11 +152,11 @@ fn a_temporary_cost_change_expires_at_the_end_of_the_turn() {
             seat: Seat::First,
         },
     );
-    assert_eq!(c.raw_cost(db.get(c.card)), 2);
+    assert_eq!(c.raw_cost(db.get(c.card())), 2);
     // 永続のコスト指定は期限つきの変更も消す。
     c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::SetCost(3));
-    assert_eq!(c.raw_cost(db.get(c.card)), 3);
-    assert_eq!(c.state.cost, Timed::settled(-1));
+    assert_eq!(c.raw_cost(db.get(c.card())), 3);
+    assert_eq!(c.state().cost, Timed::settled(-1));
     // 期限切れで空になるのはターンを終えた席の箱だけ。
     c.apply_mutation(
         &db,
@@ -170,22 +174,26 @@ fn a_temporary_cost_change_expires_at_the_end_of_the_turn() {
             seat: Seat::Second,
         },
     );
-    assert_eq!(c.raw_cost(db.get(c.card)), 3);
+    assert_eq!(c.raw_cost(db.get(c.card())), 3);
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
         &ReserveMutation::Expire { seat: Seat::Second },
     );
-    assert_eq!(c.state.cost.until(Seat::Second), 0);
-    assert_eq!(c.state.cost.until(Seat::First), -1);
-    assert_eq!(c.raw_cost(db.get(c.card)), 2);
+    assert_eq!(c.state().cost.until(Seat::Second), 0);
+    assert_eq!(c.state().cost.until(Seat::First), -1);
+    assert_eq!(c.raw_cost(db.get(c.card())), 2);
     c.apply_mutation(
         &db,
         ReserveZone::Hand,
         &ReserveMutation::Expire { seat: Seat::First },
     );
-    assert_eq!(c.state.cost.until(Seat::First), 0);
-    assert_eq!(c.raw_cost(db.get(c.card)), 3, "the permanent change stays");
+    assert_eq!(c.state().cost.until(Seat::First), 0);
+    assert_eq!(
+        c.raw_cost(db.get(c.card())),
+        3,
+        "the permanent change stays"
+    );
 }
 
 #[test]
@@ -194,19 +202,19 @@ fn moving_from_the_deck_to_the_hand_turns_the_deck_cost_into_the_hand_expression
     let mut c = card(1, COST_4);
     c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::HalveDeckCost);
     c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::AddDeckCost(-1));
-    assert_eq!(deck_card_cost(&c, db.get(c.card)), 1, "4 -> 2 -> 1");
+    assert_eq!(deck_card_cost(&c, db.get(c.card())), 1, "4 -> 2 -> 1");
     assert_eq!(
         c.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck),
         MutationResult::Applied
     );
     // デッキ内の表現（半分にした回数と±nの補正）を解除し、そのコストを手札の表現へ移す。
-    assert_eq!(c.state.deck_halvings, 0);
-    assert_eq!(c.state.deck_cost_add, 0);
-    assert_eq!(c.raw_cost(db.get(c.card)), 1);
-    assert_eq!(c.cost(db.get(c.card)), 1);
+    assert_eq!(c.state().deck_halvings, 0);
+    assert_eq!(c.state().deck_cost_add, 0);
+    assert_eq!(c.raw_cost(db.get(c.card())), 1);
+    assert_eq!(c.cost(db.get(c.card())), 1);
     // 手札では、その後の加算が手札の表現にだけかかる。
     c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::AddCost(1));
-    assert_eq!(c.raw_cost(db.get(c.card)), 2);
+    assert_eq!(c.raw_cost(db.get(c.card())), 2);
 }
 
 #[test]
@@ -222,7 +230,7 @@ fn only_followers_take_a_stat_change() {
             ),
             MutationResult::NotApplicable
         );
-        assert_eq!((in_hand.state.atk_mod, in_hand.state.life_mod), (0, 0));
+        assert_eq!((in_hand.state().atk_mod, in_hand.state().life_mod), (0, 0));
 
         let mut in_deck = card(id, kind);
         assert_eq!(
@@ -234,7 +242,7 @@ fn only_followers_take_a_stat_change() {
             MutationResult::NotApplicable
         );
         assert_eq!(
-            (in_deck.state.deck_atk_mod, in_deck.state.deck_life_mod),
+            (in_deck.state().deck_atk_mod, in_deck.state().deck_life_mod),
             (0, 0)
         );
     }
@@ -246,8 +254,8 @@ fn only_followers_take_a_stat_change() {
         ReserveZone::Hand,
         &ReserveMutation::Buff { atk: 1, life: 2 },
     );
-    assert_eq!((in_hand.state.atk_mod, in_hand.state.life_mod), (1, 2));
-    assert_eq!(in_hand.state.deck_atk_mod, 0);
+    assert_eq!((in_hand.state().atk_mod, in_hand.state().life_mod), (1, 2));
+    assert_eq!(in_hand.state().deck_atk_mod, 0);
 
     let mut in_deck = card(4, COST_4);
     in_deck.apply_mutation(
@@ -256,10 +264,10 @@ fn only_followers_take_a_stat_change() {
         &ReserveMutation::Buff { atk: 1, life: 2 },
     );
     assert_eq!(
-        (in_deck.state.deck_atk_mod, in_deck.state.deck_life_mod),
+        (in_deck.state().deck_atk_mod, in_deck.state().deck_life_mod),
         (1, 2)
     );
-    assert_eq!((in_deck.state.atk_mod, in_deck.state.life_mod), (0, 0));
+    assert_eq!((in_deck.state().atk_mod, in_deck.state().life_mod), (0, 0));
 }
 
 #[test]
@@ -288,8 +296,8 @@ fn losing_the_last_words_drops_the_printed_and_the_granted_ones() {
         "only the granted last words is dropped"
     );
     // 落とすのは【ラストワード】のビットだけ。
-    assert!(!c.state.held.holds(0), "the printed last words is lost");
-    assert!(c.state.held.holds(1), "the other ability stays");
+    assert!(!c.state().held.holds(0), "the printed last words is lost");
+    assert!(c.state().held.holds(1), "the other ability stays");
 }
 
 #[test]
@@ -308,8 +316,8 @@ fn fusion_appends_the_materials_in_order_and_records_the_turn() {
         ),
         MutationResult::Applied
     );
-    assert_eq!(c.state.fused, materials, "the order is kept");
-    assert_eq!(c.state.fused_turn, 7);
+    assert_eq!(c.state().fused, materials, "the order is kept");
+    assert_eq!(c.state().fused_turn, 7);
     assert_eq!(c.fused_kinds(), 2, "two kinds of cards");
 }
 
@@ -321,7 +329,7 @@ fn a_positive_spellboost_applies_even_at_the_cap_but_zero_does_not() {
         c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::AddSpellboosts(0)),
         MutationResult::NotApplicable
     );
-    assert_eq!(c.state.spellboosts, 0);
+    assert_eq!(c.state().spellboosts, 0);
     assert_eq!(
         c.apply_mutation(
             &db,
@@ -330,20 +338,20 @@ fn a_positive_spellboost_applies_even_at_the_cap_but_zero_does_not() {
         ),
         MutationResult::Applied
     );
-    assert_eq!(c.state.spellboosts, 255);
+    assert_eq!(c.state().spellboosts, 255);
     // 上限に達していても、正の回数を受けたカードは適用できた（能力の予約を失わない）。
     assert_eq!(
         c.apply_mutation(&db, ReserveZone::Hand, &ReserveMutation::AddSpellboosts(1)),
         MutationResult::Applied
     );
-    assert_eq!(c.state.spellboosts, 255);
+    assert_eq!(c.state().spellboosts, 255);
 
     let mut in_deck = card(2, COST_4);
     assert_eq!(
         in_deck.apply_mutation(&db, ReserveZone::Deck, &ReserveMutation::AddSpellboosts(1)),
         MutationResult::Applied
     );
-    assert_eq!(in_deck.state.spellboosts, 1);
+    assert_eq!(in_deck.state().spellboosts, 1);
 }
 
 #[test]
@@ -362,7 +370,7 @@ fn a_mutation_outside_its_zone_is_not_applicable() {
             "{mutation:?}"
         );
     }
-    assert_eq!(in_hand.state, ReserveState::default());
+    assert_eq!(*in_hand.state(), ReserveState::default());
 
     // 手札でだけ働く操作。
     let mut in_deck = card(2, COST_4);
@@ -381,7 +389,7 @@ fn a_mutation_outside_its_zone_is_not_applicable() {
             "{mutation:?}"
         );
     }
-    assert_eq!(in_deck.state, ReserveState::default());
+    assert_eq!(*in_deck.state(), ReserveState::default());
 }
 
 /// デッキ内でもキーワードとテキストの付与、攻撃力と体力の入れ替えが働く。
@@ -408,7 +416,7 @@ fn keywords_text_and_stat_swap_apply_in_the_deck() {
         ),
         MutationResult::Applied
     );
-    assert!(c.state.keywords.contains(Keywords::RUSH));
+    assert!(c.state().keywords.contains(Keywords::RUSH));
     assert_eq!(c.granted(), &[(CardId::new(1), 0)]);
 
     // デッキでの増減も含めて攻撃力と体力を入れ替える。
@@ -444,7 +452,7 @@ fn the_same_initial_state_and_mutations_give_the_same_values() {
                 seat: Seat::Second,
             },
         );
-        c.state
+        c.into_parts().2
     };
     assert_eq!(
         apply(ReserveZone::Hand),

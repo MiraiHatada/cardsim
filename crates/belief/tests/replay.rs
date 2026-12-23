@@ -178,10 +178,10 @@ fn a_hand_ability_replays_onto_a_card_returned_to_the_deck() {
     let card = me
         .deck
         .iter()
-        .find(|h| h.card == CardId::new(HAND_DISCOUNT))
+        .find(|h| h.card() == CardId::new(HAND_DISCOUNT))
         .expect("the discounted card returned to the deck");
     assert_eq!(
-        cardsim_core::state::deck_card_cost(card, db.get(card.card)),
+        cardsim_core::state::deck_card_cost(card, db.get(card.card())),
         2,
         "the hand ability lowers the deck card's cost"
     );

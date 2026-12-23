@@ -10,6 +10,7 @@
     "./lib/json.ts": "./lib/json.ts",
     "./lib/order.ts": "./lib/order.ts",
     "./lib/rust-lex.ts": "./lib/rust-lex.ts",
+    "./lib/table.ts": "./lib/table.ts",
     "./lib/usage.ts": "./lib/usage.ts",
     "./commands/refs/data.ts": "./commands/refs/data.ts"
   }

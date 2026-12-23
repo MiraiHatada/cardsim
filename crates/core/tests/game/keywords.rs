@@ -363,3 +363,61 @@ mod rulings {
         );
     }
 }
+
+/// 【覚醒】でない間は攻撃できない [rule:keyword.cannot-attack-without-overflow]。
+mod cannot_attack_without_overflow {
+    use crate::cards::builders::*;
+    use cardsim_core::effect::Target;
+    use cardsim_core::{Action, CardId, Effect, Keywords, Rewrite, Seat};
+
+    const SEALED: u32 = 560;
+    const SUMMON_SEALED: u32 = 561;
+
+    fn can_attack(g: &cardsim_core::Game, db: &cardsim_core::CardDb) -> bool {
+        g.legal_actions(db)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { .. }))
+    }
+
+    #[test]
+    fn overflow_is_judged_when_the_attack_is_made() {
+        let db = db_with([
+            follower(SEALED, 2, 2, Vec::new()),
+            spell(
+                SUMMON_SEALED,
+                Effect::Seq(vec![
+                    Effect::Summon(CardId::new(SEALED), 1.into()),
+                    Effect::Grant(
+                        Target::Summoned,
+                        Rewrite::CannotAttackWithoutOverflow.into(),
+                    ),
+                ]),
+            ),
+        ]);
+        let mut g = setup(&db, &[SUMMON_SEALED]);
+        let me = player_mut(&mut g, Seat::First);
+        me.max_pp = 6;
+        me.pp = 6;
+        play(&mut g, &db, 0);
+        assert!(
+            g.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW)
+        );
+        // 場に出たターンの攻撃制限を外し、【覚醒】による制限だけを確かめる。
+        player_mut(&mut g, Seat::First).board[0].entered_turn = 0;
+        assert!(!can_attack(&g, &db), "max PP 6");
+        player_mut(&mut g, Seat::First).max_pp = 7;
+        assert!(can_attack(&g, &db), "max PP 7 in the same turn");
+    }
+
+    #[test]
+    fn a_follower_without_it_attacks_before_overflow() {
+        let db = db_with([follower(SEALED, 2, 2, Vec::new())]);
+        let mut g = setup(&db, &[]);
+        let me = player_mut(&mut g, Seat::First);
+        me.max_pp = 6;
+        me.board = vec![unit(600, SEALED, 2, 2)];
+        assert!(can_attack(&g, &db));
+    }
+}

@@ -6,16 +6,19 @@
 //! 警告と計測は標準出力・標準エラーに直に書かず、入口が渡す [`Write`] に出す。
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::io::Write;
 use std::path::PathBuf;
 
 use cardsim_core::Class;
-use cardsim_nerve::Artifact;
+use cardsim_nerve::{Artifact, BoardKind, Scene, SceneState, TurnClue};
 
+use crate::board_read::{self, BoardModel};
+use crate::digits::Digits;
+use crate::gallery::Gallery;
+use crate::layout::Place;
 use crate::marks::Marks;
 use crate::serve::{Frame, Reader};
-use crate::{DataDirs, art, board, glyph, hand, hud, ncc, reading};
+use crate::{DataDirs, art, board, hand, hud, overlay, reading, scene};
 
 /// 目録を `.bin` のディレクトリから開く（無いか古ければ `cards_path` から作り直す）。
 /// 作り直したことと、`.bin` を書けなかったことは `log` に出す。
@@ -45,22 +48,21 @@ pub fn open_catalog(
 #[derive(Clone, Debug, Default)]
 pub struct ReaderConfig {
     pub cards: Option<PathBuf>,
-    pub images: Option<PathBuf>,
     pub index: Option<PathBuf>,
-    pub board_index: Option<PathBuf>,
+    pub gallery: Option<PathBuf>,
     /// 数字の見本の中身。`None` なら数字を読まない。
     pub digits: Option<Cow<'static, [u8]>>,
+    /// 盤面の並びの重みの中身。`None` なら盤面を読まない。
+    pub board_model: Option<Cow<'static, [u8]>>,
     /// 目印の見本のバイト列。`None` なら成果物の不足を通知する。
     pub marks: Option<Cow<'static, [u8]>>,
-    pub board_gate: Option<f32>,
     pub deck: Option<PathBuf>,
     pub class: Option<Class>,
     pub no_hand: bool,
     pub no_board: bool,
-    pub no_ncc: bool,
     /// 手札の読みの計測の行を `log` に出す。
     pub timing: bool,
-    /// 盤面の枠の生の測定値を `log` に出す（開発の調整）。
+    /// 盤面のカードの帯の生の測定値を `log` に出す（開発の調整）。
     pub overlay: bool,
 }
 
@@ -74,12 +76,15 @@ pub struct BuiltReader {
 
 /// 1枚を読むもの。`serve` の読みのスレッドと、`read` が使う。
 struct EyeReader {
-    digits: Option<glyph::Digits>,
+    digits: Option<Digits>,
+    /// 盤面は場面が対戦中だと分かるときだけ読む。
+    marks: Option<Marks>,
+    board_model: Option<BoardModel>,
     hand: Option<hand::HandReader>,
-    board: Option<board::BoardIndex>,
-    ncc: Option<ncc::NccJudge>,
-    board_allowed: Option<HashSet<u32>>,
-    board_gate: f32,
+    /// 盤面のカードを照合する公式の絵の見本。
+    gallery: Option<Gallery>,
+    /// 同定したカードの種類と形を引くカードIDテーブル。
+    cards: cardsim_cards::CardIdTable,
     missing: Vec<Artifact>,
     skip_hand: bool,
     skip_board: bool,
@@ -123,23 +128,20 @@ impl ReaderConfig {
     pub fn build(self, dirs: &DataDirs, mut log: Box<dyn Write>) -> BuiltReader {
         let Self {
             cards,
-            images,
             index,
-            board_index,
+            gallery,
             digits,
+            board_model,
             marks,
-            board_gate,
             deck,
             class,
             no_hand,
             no_board,
-            no_ncc,
             timing,
             overlay,
         } = self;
         let cards_path = cards.unwrap_or_else(|| dirs.cards_json(cardsim_data::DataLang::Ja));
-        let images_path = images.unwrap_or_else(|| dirs.images());
-        let board_index_path = board_index.unwrap_or_else(|| dirs.eye_board());
+        let gallery_path = gallery.unwrap_or_else(|| dirs.eye_gallery());
         let mut artifacts = ArtifactReport::default();
 
         // 有るのに開けないのは誤り。無いのは成果物の不足で、手札を飛ばして読みを続ける。
@@ -165,7 +167,7 @@ impl ReaderConfig {
         // 数字の見本は入口が中身を渡す。渡されなければ成果物の不足に数え、数字を読まずに読みを続ける。
         // 中身の形が合わないのは誤り。
         let digits = match digits {
-            Some(bytes) => match glyph::Digits::from_bytes(&bytes) {
+            Some(bytes) => match Digits::from_bytes(&bytes) {
                 Ok(digits) => Some(digits),
                 Err(error) => {
                     artifacts.fail(error, Some(Artifact::Digits), &mut *log);
@@ -179,20 +181,38 @@ impl ReaderConfig {
             }
         };
 
-        // 見本を使うのは撮影スレッド。ここでは成果物の不足を通知するために形式だけを確かめる。
-        match marks {
-            Some(bytes) => {
-                if let Err(error) = Marks::from_bytes(&bytes) {
+        // 盤面は場面の判定にも目印の見本を使う。撮影スレッドは別に読み込む。
+        let marks = match marks {
+            Some(bytes) => match Marks::from_bytes(&bytes) {
+                Ok(marks) => Some(marks),
+                Err(error) => {
                     let _ = writeln!(log, "warning: {error}");
                     artifacts.note(Artifact::Marks);
+                    None
                 }
-            }
+            },
             None => {
                 let _ = writeln!(log, "warning: no mark samples given, the scene is unseen");
                 artifacts.note(Artifact::Marks);
+                None
             }
-        }
+        };
 
+        let board_model = match board_model {
+            _ if no_board => None,
+            Some(bytes) => match BoardModel::from_bytes(&bytes) {
+                Ok(model) => Some(model),
+                Err(error) => {
+                    artifacts.fail(error, Some(Artifact::Board), &mut *log);
+                    None
+                }
+            },
+            None => {
+                let _ = writeln!(log, "warning: no board model given, skipping the board");
+                artifacts.note(Artifact::Board);
+                None
+            }
+        };
         let index_path = match art::choose_index(index.as_deref(), &dirs.eye_index()) {
             Ok(Some(path)) => Some(path),
             Ok(None) => {
@@ -209,18 +229,11 @@ impl ReaderConfig {
             }
         };
 
-        let board = if no_board {
+        let gallery = if no_board {
             None
-        } else if board_index_path.exists() {
-            match board::BoardIndex::load(&board_index_path) {
-                Ok(board) if board_gate.is_some() => Some(board),
-                Ok(board) => match board.check_default_gate() {
-                    Ok(()) => Some(board),
-                    Err(error) => {
-                        artifacts.fail(error, Some(Artifact::Index), &mut *log);
-                        None
-                    }
-                },
+        } else if gallery_path.exists() {
+            match Gallery::load(&gallery_path) {
+                Ok(gallery) => Some(gallery),
                 Err(error) => {
                     artifacts.fail(error, Some(Artifact::Index), &mut *log);
                     None
@@ -229,13 +242,13 @@ impl ReaderConfig {
         } else {
             let _ = writeln!(
                 log,
-                "warning: board index '{}' not found, skipping the board",
-                board_index_path.display()
+                "warning: card gallery '{}' not found, skipping the board card ids; build it with `{}`",
+                gallery_path.display(),
+                crate::gallery::REBUILD_COMMAND
             );
             artifacts.note(Artifact::Index);
             None
         };
-        let board_gate = board_gate.unwrap_or(board::DEFAULT_CARD_GATE);
 
         let hand = if no_hand {
             None
@@ -268,35 +281,14 @@ impl ReaderConfig {
             None
         };
 
-        let board_allowed = match (class, &catalog) {
-            (Some(class), Some(catalog)) => Some(art::class_candidate_ids(catalog, class)),
-            _ => None,
-        };
-        let ncc = if no_ncc {
-            None
-        } else if let (Some(catalog), Some(_)) = (&catalog, &board) {
-            Some(ncc::NccJudge::load(catalog, &images_path, &mut *log))
-        } else {
-            None
-        };
-        // 盤面のカードIDを絞る・相関の判定をするには目録が要る。
-        // 目録のファイルが無いとき `read` はこの場面でもエラーにする（開けなかったときは、上の目録の誤りで終えている）。
-        if catalog_missing && board.is_some() && (class.is_some() || !no_ncc) {
-            artifacts.fail(
-                format!("card catalog '{}' not found", cards_path.display()),
-                Some(Artifact::Catalog),
-                &mut *log,
-            );
-        }
-
         BuiltReader {
             reader: Box::new(EyeReader {
                 digits,
+                marks,
+                board_model,
                 hand,
-                board,
-                ncc,
-                board_allowed,
-                board_gate,
+                gallery,
+                cards: cardsim_cards::card_id_table(),
                 missing: artifacts.missing,
                 skip_hand: no_hand,
                 skip_board: no_board,
@@ -317,23 +309,32 @@ impl Reader for EyeReader {
     fn read(&mut self, frame: &Frame) -> Result<cardsim_nerve::Reading, String> {
         let Self {
             digits,
+            marks,
+            board_model,
             hand,
-            board,
-            ncc,
-            board_allowed,
-            board_gate,
+            gallery,
+            cards,
             skip_hand,
             skip_board,
             timing,
-            overlay,
+            overlay: print_overlay,
             log,
             ..
         } = self;
         let image = frame.image()?;
+        let started = std::time::Instant::now();
         let hud = digits
             .as_ref()
             .map(|digits| hud::read_hud(&image, digits))
             .unwrap_or_default();
+        if *timing {
+            // 計測の行は出せなくても読みを止めない。
+            let _ = writeln!(
+                log,
+                "hud: {:.2} ms",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         let hand = if *skip_hand {
             None
         } else {
@@ -346,39 +347,52 @@ impl Reader for EyeReader {
                 }
             })
         };
-        let board = if *skip_board {
-            None
-        } else if let Some(index) = board {
-            let scan = board::scan_board(&image);
-            // 枠の生の測定値は、入口が開発の調整を頼んだときだけ `log` に出す。
-            let debug = if *overlay {
-                Some(&mut **log as &mut dyn Write)
-            } else {
-                None
-            };
-            let slots = board::read_board(
-                &image,
-                &scan.slots,
-                index,
-                board_allowed.as_ref(),
-                *board_gate,
-                hud.turn,
-                ncc.as_ref(),
-                debug,
-            );
-            // デッキ編成などの画面ではHUDの値が読めず、盤面の枠も無い。
-            // 対戦中の画面とみなせないときは `board` を出さない。
-            if slots.is_empty() && scan.amulets.is_empty() && !hud.has_battle_info() {
-                None
-            } else {
+        let board = match (board_model, marks) {
+            _ if *skip_board => None,
+            (Some(model), Some(marks)) if board_visible(&scene::read_scene(frame, marks)) => {
+                let layout = board_read::read_layout(&image, model, digits.as_ref());
+                let turn = scene::button_side(frame, &Place::new(frame.width, frame.height));
+                let seen_cards = layout
+                    .cards
+                    .into_iter()
+                    .map(|seen| {
+                        let identity = gallery.as_ref().map(|gallery| {
+                            board::identify_card(
+                                &image,
+                                &seen.rect,
+                                seen.kind,
+                                seen.super_evolved,
+                                gallery,
+                                cards,
+                            )
+                        });
+                        // フレームと光は、超進化とアミュレットでは読まない。
+                        let framed = !seen.super_evolved && seen.kind != Some(BoardKind::Amulet);
+                        let overlay = framed.then(|| {
+                            // 帯の測定値は開発用の設定が有効なときだけ `log` に出す。
+                            let debug = print_overlay.then(|| &mut **log as &mut dyn Write);
+                            overlay::read_overlay(
+                                &image,
+                                &board::overlay_rect(&seen.rect, seen.side),
+                                seen.side,
+                                turn,
+                                debug,
+                            )
+                        });
+                        reading::SeenBoardCard {
+                            seen,
+                            identity,
+                            overlay,
+                        }
+                    })
+                    .collect();
                 Some(reading::SeenBoard {
-                    slots,
-                    amulets: scan.amulets,
-                    gate: *board_gate,
+                    my_count: layout.my_count,
+                    enemy_count: layout.enemy_count,
+                    cards: seen_cards,
                 })
             }
-        } else {
-            None
+            _ => None,
         };
         let ring = hud::read_turn_ring(&image);
         Ok(reading::SeenFrame {
@@ -388,5 +402,58 @@ impl Reader for EyeReader {
             ring,
         }
         .to_reading())
+    }
+}
+
+/// 対戦中で盤面を読めるか。盤面に重なる覆いがあるときは読まない。
+/// ターンの帯も盤面を隠すため、検出したら読まない。
+/// 対象選択中も、手札の選択肢と場のカードを区別できないので読まない。
+fn board_visible(state: &SceneState) -> bool {
+    state.scene == Scene::Battle
+        && state.turn_clue != Some(TurnClue::Banner)
+        && state.overlays.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cardsim_nerve::Overlay;
+
+    /// 盤面を隠す覆い（進化・超進化の帯を含む）が出ている間や対象選択中は盤面を読まない。
+    #[test]
+    fn the_board_is_read_only_on_a_battle_screen_without_an_overlay_over_it() {
+        let state = |scene, overlays| SceneState {
+            scene,
+            overlays,
+            ..SceneState::default()
+        };
+        assert!(board_visible(&state(Scene::Battle, Vec::new())));
+        for overlay in [
+            Overlay::Evolve,
+            Overlay::SuperEvolve,
+            Overlay::BattleLog,
+            Overlay::Fuse,
+            Overlay::Mode,
+            Overlay::Dialog,
+            Overlay::TargetSelect,
+        ] {
+            assert!(!board_visible(&state(Scene::Battle, vec![overlay])));
+        }
+        for scene in [Scene::Mulligan, Scene::Result, Scene::Unseen] {
+            assert!(!board_visible(&state(scene, Vec::new())));
+        }
+    }
+
+    /// 覆いがなくてもターンの帯を検出したら盤面を読まない。手番の手がかりがボタンなら読む。
+    #[test]
+    fn the_board_is_not_read_under_the_turn_banner() {
+        let state = |turn_clue| SceneState {
+            scene: Scene::Battle,
+            turn: Some(cardsim_nerve::Side::Me),
+            turn_clue: Some(turn_clue),
+            ..SceneState::default()
+        };
+        assert!(!board_visible(&state(TurnClue::Banner)));
+        assert!(board_visible(&state(TurnClue::Button)));
     }
 }

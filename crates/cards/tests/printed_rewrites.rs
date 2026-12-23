@@ -18,7 +18,8 @@ const REWRITE_MARKS: Keywords = Keywords::DOUBLE_ATTACK
     .union(Keywords::IGNORE_WARD)
     .union(Keywords::BANISH_ON_LEAVE)
     .union(Keywords::DAMAGE_CAP_3)
-    .union(Keywords::CHOICE_LOCK);
+    .union(Keywords::CHOICE_LOCK)
+    .union(Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW);
 
 /// 違反を `カードID: 内容` の形で返す。
 fn violations(db: &CardDb) -> Vec<String> {
@@ -125,6 +126,7 @@ fn a_printed_rewrite_mark_as_a_keyword_is_reported() {
         Keywords::BANISH_ON_LEAVE,
         Keywords::DAMAGE_CAP_3,
         Keywords::CHOICE_LOCK,
+        Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
     ] {
         let mut def = test_def(CardKind::Follower);
         def.keywords = mark;

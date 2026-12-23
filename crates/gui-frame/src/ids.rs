@@ -2,10 +2,22 @@
 
 use cardsim_app::{MenuName, ScreenName};
 use cardsim_gui_parts::id;
-use gpui_kit::ElementId;
+use gpui_kit::{Action, ElementId};
+
+use crate::{ChooseTheme, ShowScreen};
 
 /// ウィンドウの中身の全体。
 pub const SHELL: &str = "shell";
+/// タイトルバー。
+pub const SHELL_TITLE_BAR: &str = "shell-title-bar";
+/// タイトルバーのドラッグ領域。
+pub const SHELL_TITLE_GRIP: &str = "shell-title-grip";
+/// ウィンドウを最小化するボタン。
+pub const SHELL_MINIMIZE: &str = "shell-minimize";
+/// ウィンドウを最大化するか、元の大きさに戻すボタン。
+pub const SHELL_MAXIMIZE: &str = "shell-maximize";
+/// ウィンドウを閉じるボタン。
+pub const SHELL_CLOSE: &str = "shell-close";
 /// メニューバー。
 pub const SHELL_MENU_BAR: &str = "shell-menu-bar";
 /// 左の一覧。
@@ -34,6 +46,34 @@ pub fn menu(menu: MenuName) -> ElementId {
 /// 左の一覧の行。
 pub fn nav(screen: ScreenName) -> ElementId {
     id(format!("shell-nav-{}", screen_key(screen)))
+}
+
+/// 開いたメニューの項目のID。`shell-` でなく `menu-` に動作の型名を kebab-case で続ける。
+/// 同じ動作を持つ項目を区別するため、画面やテーマの名前も末尾に付ける。
+pub fn menu_item(action: &dyn Action) -> ElementId {
+    let name = kebab_case(action.name());
+    let action = action.as_any();
+    let value = action
+        .downcast_ref()
+        .map(|ShowScreen(screen)| screen_key(*screen))
+        .or_else(|| action.downcast_ref().map(|ChooseTheme(theme)| theme.code()));
+    match value {
+        Some(value) => id(format!("menu-{name}-{value}")),
+        None => id(format!("menu-{name}")),
+    }
+}
+
+/// 動作の名前の末尾を kebab-case にする。例：`play::NewGame` → `new-game`。
+fn kebab_case(action: &str) -> String {
+    let word = action.rsplit("::").next().unwrap_or(action);
+    let mut kebab = String::new();
+    for (index, letter) in word.chars().enumerate() {
+        if letter.is_ascii_uppercase() && index > 0 {
+            kebab.push('-');
+        }
+        kebab.push(letter.to_ascii_lowercase());
+    }
+    kebab
 }
 
 /// プロセスの外に出すメニューの名前。

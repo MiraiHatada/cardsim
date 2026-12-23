@@ -49,7 +49,7 @@ mod basic_rules {
         let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
         // 山札には、ほかのカードと区別できるカードを1枚だけ置く。
         let top = deck_card(&mut game, 2);
-        let drawn = top.card;
+        let drawn = top.card();
         let p1 = player_mut(&mut game, Seat::First);
         p1.deck.clear();
         p1.deck.push(top);
@@ -254,5 +254,37 @@ mod rulings {
         )
         .unwrap();
         assert_eq!(g.phase, Phase::Over(Outcome::Win(Seat::First)));
+    }
+}
+
+/// 名指しのカードを相手の手札に加える [rule:zones.hand-add-opponent]。
+mod added_to_the_opponents_hand {
+    use crate::cards::builders::*;
+    use cardsim_core::{CardId, Effect, Seat};
+
+    const GIFT: u32 = 520;
+    const GIVE: u32 = 521;
+
+    #[test]
+    fn the_named_card_enters_the_opponents_hand_and_a_full_hand_fills_the_cemetery() {
+        let db = db_with([
+            follower(GIFT, 1, 1, Vec::new()),
+            spell(GIVE, Effect::AddToOpponentHand(CardId::new(GIFT), 1.into())),
+        ]);
+        for (held, expected_hand, burned) in [(2, 3, 0), (9, 9, 1)] {
+            let mut g = setup(&db, &[GIVE]);
+            player_mut(&mut g, Seat::Second).hand =
+                (0..held).map(|i| make_hand_card(700 + i, 1)).collect();
+            let before = g.player(Seat::Second).clone();
+            let own_cemetery = g.player(Seat::First).cemetery;
+            play(&mut g, &db, 0);
+            let opp = g.player(Seat::Second);
+            assert_eq!(opp.hand.len(), expected_hand, "{held} held");
+            assert_eq!(opp.cemetery, before.cemetery + burned);
+            assert_eq!(opp.cards_created, before.cards_created + 1);
+            // 使ったスペルだけが自分の墓場に入る。
+            assert_eq!(g.player(Seat::First).cemetery, own_cemetery + 1);
+            assert_eq!(g.player(Seat::First).hand.len(), 0);
+        }
     }
 }

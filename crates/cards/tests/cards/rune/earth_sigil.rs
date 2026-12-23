@@ -369,7 +369,7 @@ fn a_sigil_amulet_survives_a_destroy_from_its_owner() {
         "only the played spell goes to the cemetery"
     );
     assert_eq!(
-        hand_card(&g, ABYSS).card,
+        hand_card(&g, ABYSS).card(),
         CardId::new(ABYSS),
         "abyss returns to the hand"
     );
@@ -402,7 +402,7 @@ fn abyss_returns_only_when_it_destroys_an_own_amulet() {
         g.player(Seat::First)
             .hand
             .iter()
-            .all(|h| h.card != CardId::new(ABYSS)),
+            .all(|h| h.card() != CardId::new(ABYSS)),
         "abyss does not return to the hand"
     );
 }

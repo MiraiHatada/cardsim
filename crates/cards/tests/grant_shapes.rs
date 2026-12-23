@@ -32,7 +32,8 @@ const REWRITE_MARKS: Keywords = Keywords::DOUBLE_ATTACK
     .union(Keywords::IGNORE_WARD)
     .union(Keywords::BANISH_ON_LEAVE)
     .union(Keywords::DAMAGE_CAP_3)
-    .union(Keywords::CHOICE_LOCK);
+    .union(Keywords::CHOICE_LOCK)
+    .union(Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW);
 
 fn walk(effect: &Effect, card: CardId, out: &mut Vec<String>) {
     if let Effect::Grant(to, gift) = effect {

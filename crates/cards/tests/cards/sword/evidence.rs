@@ -29,10 +29,10 @@ fn hand_stats(db: &CardDb, game: &Game, card: u32) -> (i32, i32) {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .expect("the card stays in hand");
-    let def = db.get(h.card);
-    (def.atk + h.state.atk_mod, def.life + h.state.life_mod)
+    let def = db.get(h.card());
+    (def.atk + h.state().atk_mod, def.life + h.state().life_mod)
 }
 
 /// 手札にある `card` の、今のコスト。無ければ `None`。
@@ -40,8 +40,8 @@ fn hand_cost(db: &CardDb, game: &Game, card: u32) -> Option<u8> {
     game.player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(card))
-        .map(|h| h.cost(db.get(h.card)))
+        .find(|h| h.card() == CardId::new(card))
+        .map(|h| h.cost(db.get(h.card())))
 }
 
 /// (card:11021110) は、手札にある間に証拠タイプのアミュレットのアクトで二つの値が入れ替わり、その後に攻撃力だけ+1される [rule:stats.swap-hand]。
@@ -70,8 +70,8 @@ fn newspaper_seller_swaps_the_current_hand_stats() {
     let mut game = hand_game(&db, &[NEWSPAPER_SELLER], 2);
     // 印刷は2/1。手札での+2/+1で今は4/2。
     let card = &mut common::player_mut(&mut game, Seat::First).hand[0];
-    card.state.atk_mod = 2;
-    card.state.life_mod = 1;
+    card.state_mut().atk_mod = 2;
+    card.state_mut().life_mod = 1;
     common::player_mut(&mut game, Seat::First).board = vec![amulet(&db, 600, CLUE)];
     game.step(&db, Action::Engage { unit: 0 }).unwrap();
     // 4/2 → 2/4 → +1/+0 = 3/4。
@@ -197,7 +197,7 @@ fn no_life_question_summons_the_seller_while_the_old_evidence_still_uses_a_slot(
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(NO_LIFE_QUESTION))
+        .position(|h| h.card() == CardId::new(NO_LIFE_QUESTION))
         .expect("no-life question is in hand");
     let moments = game
         .step_recording(&db, Action::Play { hand })
@@ -523,7 +523,7 @@ fn almerize_crest_runs_four_times_and_cycles_back_to_the_first_option() {
         game.player(Seat::First)
             .hand
             .iter()
-            .filter(|h| h.card == CardId::new(card))
+            .filter(|h| h.card() == CardId::new(card))
             .count()
     };
     for (turn, (swords, cups)) in [(1, 0), (1, 1), (2, 1), (2, 2)].into_iter().enumerate() {
@@ -534,13 +534,12 @@ fn almerize_crest_runs_four_times_and_cycles_back_to_the_first_option() {
             game.step(&db, Action::EndTurn).unwrap();
         }
     }
-    for h in game
-        .player(Seat::First)
-        .hand
-        .iter()
-        .filter(|h| h.card == CardId::new(GOLDEN_SWORD) || h.card == CardId::new(GOLDEN_CUP))
+    for h in
+        game.player(Seat::First).hand.iter().filter(|h| {
+            h.card() == CardId::new(GOLDEN_SWORD) || h.card() == CardId::new(GOLDEN_CUP)
+        })
     {
-        assert_eq!(h.cost(db.get(h.card)), 0, "the added card costs 0");
+        assert_eq!(h.cost(db.get(h.card())), 0, "the added card costs 0");
     }
     assert_eq!(
         game.player(Seat::First).leader_area.crests[0].countdown,

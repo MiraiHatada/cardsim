@@ -1,9 +1,10 @@
 use cardsim_app::{
-    Action, ActionEntry, BoardView, Button as GameButton, Cards, HandView, Labels, ModePrompt,
-    Notice, OPENING_HAND, PhaseView, Place, Seat, Session, TimelineView, Zone,
+    Action, ActionCue, ActionEntry, BoardView, Button as GameButton, Cards, HandView, Labels,
+    ModePrompt, Notice, OPENING_HAND, PhaseView, Place, Seat, Session, TimelineView, Zone,
 };
 
 use cardsim_gui_parts::art::{ArtSize, card_art_size};
+use cardsim_gui_parts::widgets::CardFrame;
 
 use super::view::SelectionState;
 
@@ -42,8 +43,10 @@ pub struct PlayScreen {
     pub selected: Option<Zone>,
     /// 選んだカードを起点とする行動。
     pub selected_actions: Vec<ActionEntry>,
-    /// 行動の起点にできるカード。
+    /// 押して行動の起点にできるカード。
     pub sources: Vec<Zone>,
+    /// 手番プレイヤーのカードが取れる行動の印。再生中やCPUの手番でも表示する。
+    pub cues: Vec<(Zone, ActionCue)>,
     /// 点滅させる場所。選択中・ドラッグ中のカードの落とし先、または選択可能な対象。
     pub targets: Vec<Zone>,
     /// 行動一覧のホバー中の項目に対応する強調対象（`Interaction::highlight`）。
@@ -59,14 +62,37 @@ pub struct PlayScreen {
 pub(super) struct Mark {
     /// クリックで選んだ起点のカード。
     pub selected: bool,
-    /// 行動の起点にできる。
+    /// 押して行動の起点にできる。枠の色には反映しない。
     pub source: bool,
+    /// カードが取れる行動の印。
+    pub cue: Option<ActionCue>,
     /// 点滅させる行き先か対象。
     pub target: bool,
     /// 行動一覧のホバー中の項目が指す。
     pub hovered: bool,
     /// マリガンで交換に指定した手札。
     pub swap: bool,
+}
+
+impl Mark {
+    /// 札の枠。取れる行動と選べる対象の色は実機に合わせる [fact:screen.card-frames]。
+    /// 印が重なれば、選択中・マリガン・対象・取れる行動の順に優先する。
+    pub(super) fn frame(self) -> CardFrame {
+        if self.selected {
+            CardFrame::Picked
+        } else if self.swap {
+            CardFrame::Swap
+        } else if self.hovered || self.target {
+            CardFrame::Target
+        } else {
+            match self.cue {
+                Some(ActionCue::Play | ActionCue::AttackLeader) => CardFrame::Ready,
+                Some(ActionCue::PlayAltForm) => CardFrame::AltForm,
+                Some(ActionCue::AttackFollowers | ActionCue::Engage) => CardFrame::Limited,
+                None => CardFrame::Plain,
+            }
+        }
+    }
 }
 
 impl PlayScreen {
@@ -151,6 +177,7 @@ impl PlayScreen {
             mulligan,
             selected,
             selected_actions,
+            cues: cards.action_cues(session, visibility),
             sources,
             targets,
             hovered,
@@ -253,11 +280,21 @@ impl PlayScreen {
         texts
     }
 
+    /// 指せる手がターン終了だけか。
+    pub fn only_end_turn_left(&self) -> bool {
+        matches!(self.actions.as_slice(), [entry] if entry.action == Action::EndTurn)
+    }
+
     /// 盤面の場所 `zone` の強調。
     pub(super) fn mark(&self, zone: Zone) -> Mark {
         Mark {
             selected: self.selected == Some(zone),
             source: self.sources.contains(&zone),
+            cue: self
+                .cues
+                .iter()
+                .find(|(known, _)| *known == zone)
+                .map(|&(_, cue)| cue),
             target: self.targets.contains(&zone),
             hovered: self.hovered.contains(&zone),
             swap: match zone.place {
@@ -314,4 +351,51 @@ fn all_zones(board: &BoardView) -> Vec<Zone> {
         zones.extend((0..view.hand_len).map(|slot| Zone::hand(view.seat, slot)));
     }
     zones
+}
+
+#[cfg(test)]
+mod tests {
+    use cardsim_app::Theme;
+    use cardsim_gui_parts::palette::Palette;
+    use gpui_kit::Rgba;
+
+    use super::*;
+
+    /// 期待する色は実機の枠の色 [fact:screen.card-frames]。
+    #[test]
+    fn a_frame_has_the_colour_of_what_the_card_can_do() {
+        let cue = |cue| Mark {
+            cue: Some(cue),
+            ..Mark::default()
+        };
+        let target = Mark {
+            target: true,
+            ..cue(ActionCue::AttackLeader)
+        };
+        for theme in Theme::ALL {
+            let palette = Palette::of(theme);
+            for (mark, expected) in [
+                (cue(ActionCue::Play), "green"),
+                (cue(ActionCue::PlayAltForm), "blue"),
+                (cue(ActionCue::AttackLeader), "green"),
+                (cue(ActionCue::AttackFollowers), "yellow"),
+                (cue(ActionCue::Engage), "yellow"),
+                (target, "orange"),
+            ] {
+                let color = mark.frame().color(palette);
+                assert_eq!(hue(color), expected, "{}: {mark:?}", theme.name());
+            }
+        }
+    }
+
+    /// 色相から色名を判定する。
+    fn hue(color: Rgba) -> &'static str {
+        match (gpui_kit::Hsla::from(color).h * 360.) as u32 {
+            15..=34 => "orange",
+            35..=60 => "yellow",
+            100..=150 => "green",
+            200..=230 => "blue",
+            _ => "another colour",
+        }
+    }
 }

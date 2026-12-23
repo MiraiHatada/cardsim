@@ -1,17 +1,13 @@
 //! ツールバー、枠のステータスバーに出す状態、再生の操作。入力は [`ToolbarInput`] で呼び側へ返す。
 
 use cardsim_app::{Button as GameButton, TimelineView};
-use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement, Role, TestSupportExt as _, Window, div, px,
-};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
-use cardsim_gui_parts::palette::Palette;
 use cardsim_gui_parts::widgets::{
-    Handler, TOOL_H, Ui, labelled, separator, tool_button, with_tooltip,
+    ButtonRole, Handler, RoleButton, Ui, labelled, separator, tool_button,
 };
 
 use super::screen::PlayScreen;
@@ -67,7 +63,7 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
                 ids::PLAY_NEXT,
                 ids::PLAY_LAST,
             ],
-            TOOL_H,
+            ButtonRole::Tool { selected: false },
             &input.navigate,
         ))
         .child(
@@ -80,7 +76,7 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
             palette,
             ids::PLAY_NEW,
             "＋",
-            Some(ui.labels.new_game()),
+            ui.labels.new_game(),
             true,
             false,
             move |_, window, cx| new_game(&(), window, cx),
@@ -89,7 +85,7 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
             palette,
             ids::PLAY_SAVE,
             "⇩",
-            Some(ui.labels.save_record()),
+            ui.labels.save_record(),
             !screen.read_only,
             false,
             move |_, window, cx| save(&(), window, cx),
@@ -99,7 +95,7 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
             palette,
             ids::PLAY_TOOL_END_TURN,
             "⏎",
-            Some(ui.labels.end_turn()),
+            ui.labels.end_turn(),
             end_turn,
             false,
             move |_, window, cx| end_turn_input(&(), window, cx),
@@ -109,11 +105,11 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
             palette,
             ids::PLAY_TOGGLE_HIDDEN,
             "◐",
-            Some(if screen.show_hidden {
+            if screen.show_hidden {
                 ui.labels.hide_hidden()
             } else {
                 ui.labels.show_hidden()
-            }),
+            },
             true,
             screen.show_hidden,
             move |_, window, cx| toggle_hidden(&(), window, cx),
@@ -207,7 +203,7 @@ pub(super) fn transport(
     ui: Ui,
     timeline: &TimelineView,
     ids: [&'static str; 4],
-    height: f32,
+    role: ButtonRole,
     navigate: &Handler<Nav>,
 ) -> Vec<AnyElement> {
     let navs = [Nav::First, Nav::Previous, Nav::Next, Nav::Last];
@@ -233,50 +229,11 @@ pub(super) fn transport(
         .zip(enabled)
         .map(|((((id, nav), icon), tooltip), enabled)| {
             let navigate = navigate.clone();
-            transport_button(
-                ui.palette,
-                id,
-                icon,
-                tooltip,
-                enabled,
-                height,
-                move |_, window, cx| navigate(&nav, window, cx),
-            )
-            .into_any_element()
+            RoleButton::symbol(ui.palette, id, role, icon)
+                .tooltip(tooltip)
+                .enabled(enabled)
+                .on_click(move |_, window, cx| navigate(&nav, window, cx))
+                .into_any_element()
         })
         .collect()
-}
-/// 再生の操作のボタン（記号だけ）。クリックできないときは薄く描く。
-fn transport_button(
-    palette: &'static Palette,
-    id: &'static str,
-    icon: &'static str,
-    tooltip: &'static str,
-    enabled: bool,
-    size: f32,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let button = labelled(id, Role::Button, icon)
-        .w(px(size.max(30.)))
-        .h(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.panel)
-        .text_size(px(13.))
-        .text_color(palette.tool_icon)
-        .when(enabled, |button| {
-            button
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .on_click(on_click)
-        })
-        .when(!enabled, |button| button.opacity(0.4))
-        .child(icon);
-    with_tooltip(button, Some(tooltip.to_string()))
-        .test_support()
-        .a11y_disabled(!enabled)
 }

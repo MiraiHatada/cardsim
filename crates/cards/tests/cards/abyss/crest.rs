@@ -137,7 +137,7 @@ fn harsh_okubahana_crest_uses_current_hand_costs() {
     // コスト1のカードを引くと、元のコストが1のカードは3枚、現在のコストが1のカードは5枚になる。
     let mut g = setup(&db, &[QUICKBLADER, QUICKBLADER, 10001110, 10001110], 1);
     for h in &mut common::player_mut(&mut g, Seat::First).hand[2..] {
-        h.state.cost = cardsim_core::Timed::settled(-1);
+        h.state_mut().cost = cardsim_core::Timed::settled(-1);
     }
     common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
     common::player_mut(&mut g, Seat::First)

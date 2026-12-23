@@ -8,7 +8,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use cardsim_core::{ActionError, CardDb, CardId, Event, Game, RandomValue, Seat};
+use cardsim_core::{ActionError, CardDb, CardId, Event, Game, RandomValue, ReserveCard, Seat};
 use cardsim_kamo::{
     ActionCard, AttackTarget, BodyLine, CardValue, ChoosePick, Position, Record, Row, board_hash,
     row_to_action,
@@ -176,6 +176,7 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
                 stop_line = Some(index);
                 break;
             }
+            Err(ActionError::Unseen { .. }) => unreachable!("a replayed game has no unseen card"),
             Err(ActionError::Illegal) => {
                 first_illegal = Some(step);
                 stop_line = Some(index);
@@ -363,7 +364,7 @@ fn index(position: Position) -> usize {
 /// 盤面のカード。位置が範囲の外なら `None`。
 fn card_at(game: &Game, seat: Seat, which: ActionCard) -> Option<CardId> {
     match which {
-        ActionCard::Hand(index) => game.player(seat).hand.get(index).map(|card| card.card),
+        ActionCard::Hand(index) => game.player(seat).hand.get(index).map(ReserveCard::card),
         ActionCard::Enemy(index) => game
             .player(seat.other())
             .board

@@ -326,13 +326,13 @@ mod countdown_stage {
             "the last word drew 2 and the turn-start rule drew 1"
         );
         assert_eq!(
-            me.hand[0].state.cost.until(Seat::First),
+            me.hand[0].state().cost.until(Seat::First),
             1,
             "the crest raised the cost of the card in hand"
         );
         for card in &me.hand[1..] {
             assert_eq!(
-                card.state.cost.until(Seat::First),
+                card.state().cost.until(Seat::First),
                 0,
                 "the cards drawn by the last word were not raised"
             );

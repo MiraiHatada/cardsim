@@ -150,10 +150,10 @@ mod referents {
         cast(&mut g, &db);
         let hand = &g.player(Seat::First).hand;
         assert_eq!(hand.len(), 2);
-        assert_eq!(hand[0].card, CardId::new(CHEAP));
-        assert_eq!(hand[0].cost(db.get(hand[0].card)), 2, "3 - 1 once");
-        assert_eq!(hand[1].card, CardId::new(PRICY));
-        assert_eq!(hand[1].cost(db.get(hand[1].card)), 3, "4 - 1 once");
+        assert_eq!(hand[0].card(), CardId::new(CHEAP));
+        assert_eq!(hand[0].cost(db.get(hand[0].card())), 2, "3 - 1 once");
+        assert_eq!(hand[1].card(), CardId::new(PRICY));
+        assert_eq!(hand[1].cost(db.get(hand[1].card())), 3, "4 - 1 once");
     }
 
     /// 同じ発動の前の能力が加えたカードは `Target::AddedThisActivation` で指せる。

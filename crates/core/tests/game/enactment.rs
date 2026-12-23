@@ -325,7 +325,7 @@ fn an_evolution_writes_its_mutation_and_evolved_at_confirmation() {
         assert_eq!(trace_len(&g), start);
         assert!(moments.is_empty());
         assert_eq!(g.player(Seat::First).tally.battle_evolves, 0);
-        assert_eq!(g.player(Seat::First).hand[0].state.evolutions_seen, 0);
+        assert_eq!(g.player(Seat::First).hand[0].state().evolutions_seen, 0);
         assert!(g.player(Seat::First).evolved_this_turn);
         assert_eq!(g.player(Seat::First).ep, 1);
         assert_eq!(g.player(Seat::First).board[0].atk, 3);
@@ -333,7 +333,7 @@ fn an_evolution_writes_its_mutation_and_evolved_at_confirmation() {
         let moments = g
             .step_recording(&db, Action::Choose(Pick::Hand(0)))
             .expect("choose");
-        assert_eq!(g.player(Seat::First).hand[0].state.evolutions_seen, 1);
+        assert_eq!(g.player(Seat::First).hand[0].state().evolutions_seen, 1);
         assert_eq!(g.player(Seat::First).tally.battle_evolves, 1);
         assert_eq!(event_names(&g, start), vec!["Mutate", "Pick", "Mutate"]);
         assert!(matches!(events(&g)[start], Event::Mutate { .. }));

@@ -23,7 +23,7 @@ fn cutthroat_evolve_draws_a_bane_portal_follower_and_gains_the_crest_on_a_highla
         me.deck = d.into();
         g.step(&db, Action::Evolve { unit: 0 }).unwrap();
         let me = g.player(Seat::First);
-        assert!(me.hand.iter().any(|h| h.card == CardId::new(IRON_BEAST)));
+        assert!(me.hand.iter().any(|h| h.card() == CardId::new(IRON_BEAST)));
         assert_eq!(
             me.leader_area
                 .crests
@@ -56,7 +56,7 @@ fn cutthroat_before_the_patch_banishes_its_namesakes_and_then_checks_the_deck() 
         me.deck = d.into();
         g.step(&db, Action::Evolve { unit: 0 }).unwrap();
         let me = g.player(Seat::First);
-        assert!(me.deck.iter().all(|c| c.card != CardId::new(CUTTHROAT)));
+        assert!(me.deck.iter().all(|c| c.card() != CardId::new(CUTTHROAT)));
         assert_eq!(
             me.deck.len(),
             rest.len() - rest.iter().filter(|&&c| c == CUTTHROAT).count()
@@ -418,12 +418,12 @@ fn slow_crest_works_before_the_turn_start_draw() {
     let p = g.player(Seat::First);
     assert_eq!(p.hand.len(), 2, "one original plus one drawn");
     assert_eq!(
-        p.hand[0].state.cost.until(Seat::First),
+        p.hand[0].state().cost.until(Seat::First),
         1,
         "the card already in hand gets +1"
     );
     assert_eq!(
-        p.hand[1].state.cost.until(Seat::First),
+        p.hand[1].state().cost.until(Seat::First),
         0,
         "the card drawn at turn start does not get +1"
     );

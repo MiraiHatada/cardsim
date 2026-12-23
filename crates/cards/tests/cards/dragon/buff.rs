@@ -148,17 +148,17 @@ fn contempt_unifier_damages_all_and_buffs_the_hand_at_turn_end() {
     g.step(&db, Action::EndTurn).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(
-        (me.hand[0].state.atk_mod, me.hand[0].state.life_mod),
+        (me.hand[0].state().atk_mod, me.hand[0].state().life_mod),
         (1, 1),
         "dragon card"
     );
     assert_eq!(
-        (me.hand[1].state.atk_mod, me.hand[1].state.life_mod),
+        (me.hand[1].state().atk_mod, me.hand[1].state().life_mod),
         (0, 0),
         "sword card unchanged"
     );
     assert_eq!(
-        (me.hand[2].state.atk_mod, me.hand[2].state.life_mod),
+        (me.hand[2].state().atk_mod, me.hand[2].state().life_mod),
         (0, 0),
         "dragon spell unchanged (follower only)"
     );
@@ -169,7 +169,7 @@ fn contempt_unifier_damages_all_and_buffs_the_hand_at_turn_end() {
     unifier.life = 4;
     common::player_mut(&mut g, Seat::First).board = vec![unifier];
     g.step(&db, Action::EndTurn).unwrap();
-    assert_eq!(g.player(Seat::First).hand[0].state.atk_mod, 0);
+    assert_eq!(g.player(Seat::First).hand[0].state().atk_mod, 0);
 }
 
 // (card:10441120) のターン終了時は、超進化したフォロワー1枚だけを+1/+1。

@@ -617,7 +617,7 @@ mod banished {
 
         let me = g.player(Seat::First);
         assert_eq!(me.banished, vec![CardId::new(1)], "the cost 1 card");
-        let hand: Vec<u32> = me.hand.iter().map(|h| h.card.raw()).collect();
+        let hand: Vec<u32> = me.hand.iter().map(|h| h.card().raw()).collect();
         assert_eq!(hand, vec![2, 3], "the more expensive cards stay");
     }
 
@@ -627,14 +627,14 @@ mod banished {
         let db = watchers_db();
         let mut g = start(&db, &[BANISH_CHEAPEST, 3, 2]);
         // 3コストのカードを2つ下げて1コストにする。印刷のコストなら2コストのカードが最小。
-        player_mut(&mut g, Seat::First).hand[1].state.cost = cardsim_core::Timed::settled(-2);
+        player_mut(&mut g, Seat::First).hand[1].state_mut().cost = cardsim_core::Timed::settled(-2);
 
         g.step(&db, Action::Play { hand: 0 }).unwrap();
 
         let me = g.player(Seat::First);
         assert_eq!(me.banished, vec![CardId::new(3)], "the reduced-cost card");
         assert_eq!(me.hand.len(), 1, "the printed cost 2 card stays");
-        assert_eq!(me.hand[0].card, CardId::new(2));
+        assert_eq!(me.hand[0].card(), CardId::new(2));
     }
 
     /// 自分の場の証拠アミュレットを全部消滅させる効果は、そのタイプのアミュレットだけを消滅させる。

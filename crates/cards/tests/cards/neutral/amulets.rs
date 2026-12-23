@@ -156,7 +156,7 @@ fn guild_draws_and_grants_rush() {
     play(&db, &mut game, GUILD, 3);
     assert_eq!(game.player(Seat::First).hand.len(), 1);
     assert_eq!(
-        game.player(Seat::First).hand[0].card,
+        game.player(Seat::First).hand[0].card(),
         CardId::new(QUICKBLADER)
     );
     let turn = game.turn;

@@ -14,15 +14,16 @@
 
 pub mod art;
 pub mod board;
-pub mod decide;
+pub mod board_read;
 pub mod detect;
-pub mod glyph;
+pub mod digits;
+pub mod gallery;
 pub mod hand;
 pub mod hud;
+pub mod identify;
 pub mod layout;
 pub mod marks;
 pub mod names;
-pub mod ncc;
 pub mod ocr;
 pub mod overlay;
 pub mod reader;
@@ -30,7 +31,6 @@ pub mod reading;
 pub mod scene;
 pub mod serve;
 pub mod timefmt;
-pub mod trace;
 
 pub use cardsim_files::DataDirs;
 

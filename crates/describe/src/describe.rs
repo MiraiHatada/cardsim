@@ -130,7 +130,7 @@ fn describe(
             player
                 .hand
                 .get(slot)
-                .map_or("?", |h| card_name(catalog, h.card))
+                .map_or("?", |h| card_name(catalog, h.card()))
                 .to_string()
         } else {
             locale.hand_slot(slot)

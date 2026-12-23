@@ -6,6 +6,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+cardsim-cards = { path = "../cards" }
 cardsim-core = { path = "../core" }
 cardsim-cv = { path = "../cv" }
 cardsim-data = { path = "../data" }

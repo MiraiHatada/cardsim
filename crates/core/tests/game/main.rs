@@ -1,5 +1,10 @@
 //! core のテスト。ルールと仕組みの話題ごとのモジュールと、各モジュールが使うテストのカードの組（`cards`）。
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "tests read the cards of boards they build with contents"
+)]
+
 mod cards;
 mod common;
 

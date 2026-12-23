@@ -8,8 +8,8 @@ use cardsim_core::{
     Ability, Action, BoardLoss, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Cond,
     Effect, Event, Evolution, EvolutionKind, EvolutionMethod, FusionFilter, Game, GroupRef,
     HandOrigin, HandPublic, Held, InstanceId, Keywords, Latent, LeaveTo, Phase, Pick, RandomClass,
-    ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Timed, Trace, Tribes, Trigger, TurnSide,
-    Unit, Watch, Zone,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Timed, Trace, Tribes,
+    Trigger, TurnSide, Unit, Watch, Zone,
 };
 
 mod common;
@@ -194,7 +194,7 @@ fn fused_kinds_in_the_hand_stay_hidden_from_the_opponent() {
     let picks_a: Vec<usize> = hand_a
         .iter()
         .enumerate()
-        .filter(|(_, h)| h.card == CardId::new(1))
+        .filter(|(_, h)| h.card() == CardId::new(1))
         .map(|(i, _)| i)
         .take(2)
         .collect();
@@ -205,7 +205,7 @@ fn fused_kinds_in_the_hand_stay_hidden_from_the_opponent() {
         .map(|card| {
             hand_b
                 .iter()
-                .position(|h| h.card == CardId::new(card))
+                .position(|h| h.card() == CardId::new(card))
                 .expect("a material")
         })
         .collect();
@@ -444,9 +444,10 @@ fn second_draws_and_plays(game: &mut Game, db: &CardDb, card: u32, play_drawn: b
         .player(Seat::Second)
         .deck
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .map(|h| {
-            (h.state != cardsim_core::ReserveState::default()).then(|| Box::new(h.state.clone()))
+            (*h.state() != cardsim_core::ReserveState::default())
+                .then(|| Box::new(h.state().clone()))
         })
         .expect("the card is in the deck");
     let before: Vec<InstanceId> = game
@@ -471,11 +472,11 @@ fn second_draws_and_plays(game: &mut Game, db: &CardDb, card: u32, play_drawn: b
         game.player(Seat::Second)
             .hand
             .iter()
-            .position(|h| h.card == CardId::new(card))
+            .position(|h| h.card() == CardId::new(card))
             .expect("the card in the hand")
     };
     assert_eq!(
-        game.player(Seat::Second).hand[index].card,
+        game.player(Seat::Second).hand[index].card(),
         CardId::new(card)
     );
     game.step(db, Action::Play { hand: index })
@@ -602,7 +603,7 @@ fn a_random_choice_from_the_opponent_hand_gives_the_same_knowledge() {
             g.player(Seat::Second)
                 .hand
                 .iter()
-                .map(|h| h.cost(db.get(h.card)))
+                .map(|h| h.cost(db.get(h.card())))
                 .collect()
         };
         if costs(&a) == costs(&b) {
@@ -622,8 +623,8 @@ fn a_public_random_option_is_known_to_the_opponent() {
         game.player(Seat::Second)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
-            .map(|h| h.state.keywords)
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
+            .map(|h| h.state().keywords)
     };
     let mut compared = 0;
     for seed in 1..40u64 {
@@ -685,8 +686,8 @@ fn a_hidden_random_option_is_not_known_to_the_opponent() {
         game.player(Seat::Second)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(ADDED_TOKEN))
-            .map(|h| h.state.keywords)
+            .find(|h| h.card() == CardId::new(ADDED_TOKEN))
+            .map(|h| h.state().keywords)
     };
     let mut compared = 0;
     for seed in 1..40u64 {
@@ -1102,7 +1103,7 @@ fn fusion_materials_are_hidden_from_the_opponent() {
             .player(Seat::Second)
             .hand
             .iter()
-            .position(|h| h.card != CardId::new(FUSE_SPELL))
+            .position(|h| h.card() != CardId::new(FUSE_SPELL))
             .expect("a material");
         game.step(&db, Action::Choose(Pick::Hand(material)))
             .expect("choose the material");
@@ -1311,7 +1312,7 @@ fn renewing_the_random_does_not_change_the_known_deck() {
     let seat = Seat::First;
     let before = PlayerKnowledge::observe(&game, seat).expect("knowledge");
     let cards = |knowledge: &PlayerKnowledge| {
-        let mut cards: Vec<CardId> = knowledge.own().deck.iter().map(|c| c.card).collect();
+        let mut cards: Vec<CardId> = knowledge.own().deck.iter().map(ReserveCard::card).collect();
         cards.sort_unstable();
         cards
     };
@@ -1417,8 +1418,8 @@ fn the_banished_cards_do_not_depend_on_the_deck_order() {
     // 山札は同じカードIDの3枚（状態はすべて違う）と、2の2枚。
     let play_dedupe = |order: &[usize]| {
         let mut game = world(&db, &[DEDUPE_SPELL], &[1, 1, 1, 2, 2], &[], &[3; 4], 1);
-        game.players[0].deck[1].state.cost = cardsim_core::Timed::settled(1);
-        game.players[0].deck[2].state.cost = cardsim_core::Timed::settled(2);
+        game.players[0].deck[1].state_mut().cost = cardsim_core::Timed::settled(1);
+        game.players[0].deck[2].state_mut().cost = cardsim_core::Timed::settled(2);
         // 封をした後の並べ替え：同じ個体の集まりで、並びだけを変える。
         let deck = game.player(Seat::First).deck.cards().to_vec();
         let permuted: Vec<_> = order.iter().map(|&i| deck[i].clone()).collect();
@@ -1471,7 +1472,7 @@ fn a_hand_ability_that_worked_leaves_nothing_in_the_opponent_knowledge() {
     }
     // スペルのプレイと `BOOST_SPELL` の効果の2回ぶん下がる。
     assert_eq!(
-        a.player(Seat::Second).hand[0].state.cost.permanent(),
+        a.player(Seat::Second).hand[0].state().cost.permanent(),
         -2,
         "the ability worked in the first game"
     );
@@ -1586,7 +1587,7 @@ fn a_published_transformed_card_does_not_tell_how_many_transforms_happened() {
             .player(Seat::Second)
             .hand
             .iter()
-            .rposition(|c| c.card == CardId::new(GROWN_TOKEN))
+            .rposition(|c| c.card() == CardId::new(GROWN_TOKEN))
             .expect("a token");
         game.step(&db, Action::Play { hand }).expect("play");
     }
@@ -1627,7 +1628,7 @@ fn whether_a_hand_card_was_chosen_is_hidden() {
                 .player(Seat::Second)
                 .hand
                 .iter()
-                .rposition(|c| c.card == CardId::new(BLANK_SPELL))
+                .rposition(|c| c.card() == CardId::new(BLANK_SPELL))
                 .expect("a spell");
             game.step(&db, Action::Play { hand }).expect("play");
         }
@@ -1848,7 +1849,7 @@ fn the_owner_sees_the_hand_clue_discard_random_candidates_and_result() {
         .hand
         .iter()
         .enumerate()
-        .filter(|&(_, h)| h.card == CardId::new(CLUE_AMULET))
+        .filter(|&(_, h)| h.card() == CardId::new(CLUE_AMULET))
         .map(|(i, h)| (i, h.id))
         .collect();
     assert_eq!(clues.len(), 2, "two candidates");
@@ -1858,7 +1859,7 @@ fn the_owner_sees_the_hand_clue_discard_random_candidates_and_result() {
         .player(Seat::Second)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(CLUE_AMULET))
+        .filter(|h| h.card() == CardId::new(CLUE_AMULET))
         .map(|h| h.id)
         .collect();
     assert_eq!(remaining.len(), 1, "one clue is discarded");
@@ -2045,7 +2046,7 @@ fn a_drawn_hand_origin_hides_with_the_drawn_enter() {
         .player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(200))
+        .find(|h| h.card() == CardId::new(200))
         .expect("the drawn card is in hand")
         .id;
     for observer in [Seat::First, Seat::Second] {
@@ -2105,7 +2106,7 @@ fn a_drawn_hand_origin_hides_with_the_drawn_enter() {
 fn a_played_hand_origin_hides_only_the_cost_change_from_the_opponent() {
     let db = db();
     let mut game = world(&db, &[1], &[1; 6], &[], &[1; 6], 1);
-    game.players[Seat::First.index()].hand[0].state.cost = cardsim_core::Timed::settled(-1);
+    game.players[Seat::First.index()].hand[0].state_mut().cost = cardsim_core::Timed::settled(-1);
     play(&mut game, &db, Seat::First, 1);
     for observer in [Seat::First, Seat::Second] {
         let knowledge = PlayerKnowledge::observe(&game, observer).expect("knowledge");

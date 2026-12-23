@@ -53,7 +53,7 @@ fn a_fractional_width_is_written_in_whole_pixels() {
 fn a_broken_file_is_not_overwritten() {
     let dir = temp_dir("broken-save");
     let path = dir.join("settings.toml");
-    let broken = "theme = \"dark\"\ndata_root = \"D:\\\\cardsim\n";
+    let broken = "theme = \"github-dark\"\ndata_root = \"D:\\\\cardsim\n";
     std::fs::write(&path, broken).expect("the broken file is written");
     let error = Settings::default()
         .save(&path)
@@ -69,7 +69,7 @@ fn the_settings_round_trip() {
     // 親のディレクトリが無ければ作る。
     let path = dir.join("cardsim").join("settings.toml");
     let settings = Settings {
-        theme: Theme::Dark,
+        theme: Theme::GitHubLight,
         lang: Locale::En,
         data_root: None,
         record_columns: columns(&[("name", 180.), ("time", 140.)]),
@@ -79,7 +79,7 @@ fn the_settings_round_trip() {
     let text = std::fs::read_to_string(&path).expect("the file is readable");
     assert_eq!(
         text,
-        "lang = \"en\"\ntheme = \"dark\"\n\n[records.columns]\nname = 180.0\ntime = 140.0\n"
+        "lang = \"en\"\ntheme = \"github-light\"\n\n[records.columns]\nname = 180.0\ntime = 140.0\n"
     );
     let (loaded, warnings) = Settings::load(&path);
     assert_eq!(loaded, settings);
@@ -100,7 +100,7 @@ fn the_data_root_round_trips() {
     let dir = temp_dir("data-root");
     let path = dir.join("settings.toml");
     let settings = Settings {
-        theme: Theme::Light,
+        theme: Theme::GitHubDark,
         lang: Locale::Ja,
         data_root: Some(PathBuf::from("D:\\cardsim\\data")),
         record_columns: BTreeMap::new(),
@@ -125,7 +125,7 @@ fn the_column_widths_are_written_in_name_order() {
     let text = std::fs::read_to_string(&path).expect("the file is readable");
     assert_eq!(
         text,
-        "lang = \"ja\"\ntheme = \"light\"\n\n[records.columns]\nkind = 90.0\nname = 180.0\ntime = 140.0\n"
+        "lang = \"ja\"\ntheme = \"github-dark\"\n\n[records.columns]\nkind = 90.0\nname = 180.0\ntime = 140.0\n"
     );
 }
 
@@ -137,8 +137,8 @@ fn a_file_without_fields_gives_the_defaults() {
     assert!(warnings.is_empty(), "{warnings:?}");
 
     // 省いた欄は既定。
-    let (_, settings, warnings) = load_text("theme-only", "theme = \"dark\"\n");
-    assert_eq!(settings.theme, Theme::Dark);
+    let (_, settings, warnings) = load_text("theme-only", "theme = \"github-light\"\n");
+    assert_eq!(settings.theme, Theme::GitHubLight);
     assert_eq!(settings.lang, Locale::Ja);
     assert_eq!(settings.data_root, None);
     assert!(settings.record_columns.is_empty());
@@ -156,7 +156,7 @@ fn a_missing_file_gives_the_defaults() {
     let (settings, warnings) = Settings::load(&path);
     assert_eq!(settings, Settings::default());
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(settings.theme, Theme::Light);
+    assert_eq!(settings.theme, Theme::GitHubDark);
     assert_eq!(settings.lang, Locale::Ja);
 }
 
@@ -164,14 +164,14 @@ fn a_missing_file_gives_the_defaults() {
 #[test]
 fn unknown_fields_are_reported_by_name_and_skipped() {
     let text = "\
-        theme = \"dark\"\n\
+        theme = \"github-dark\"\n\
         mood = \"happy\"\n\
         [window]\n\
         width = 800\n\
         [records.columns]\n\
         name = 180.0\n";
     let (path, settings, warnings) = load_text("unknown-fields", text);
-    assert_eq!(settings.theme, Theme::Dark);
+    assert_eq!(settings.theme, Theme::GitHubDark);
     assert_eq!(settings.record_columns, columns(&[("name", 180.)]));
     let name = path.display().to_string();
     assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -193,7 +193,7 @@ fn unknown_fields_are_reported_by_name_and_skipped() {
 fn an_unknown_theme_and_language_are_reported_by_name() {
     let text = "theme = \"blue\"\nlang = \"fr\"\ndata_root = 'D:\\cardsim'\n";
     let (_, settings, warnings) = load_text("unknown-codes", text);
-    assert_eq!(settings.theme, Theme::Light);
+    assert_eq!(settings.theme, Theme::GitHubDark);
     assert_eq!(settings.lang, Locale::Ja);
     assert_eq!(settings.data_root, Some(PathBuf::from("D:\\cardsim")));
     assert_eq!(warnings.len(), 2, "{warnings:?}");
@@ -245,7 +245,7 @@ fn an_unknown_column_name_is_kept() {
 /// 文法の壊れたファイルは警告1つにして、全部を既定にする。
 #[test]
 fn a_broken_file_warns_once_and_gives_the_defaults() {
-    let (path, settings, warnings) = load_text("broken", "theme = \"dark\"\nlang = \n");
+    let (path, settings, warnings) = load_text("broken", "theme = \"github-dark\"\nlang = \n");
     assert_eq!(settings, Settings::default());
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let warning = &warnings[0];
@@ -257,7 +257,7 @@ fn a_broken_file_warns_once_and_gives_the_defaults() {
 #[test]
 fn a_field_of_the_wrong_type_is_reported_and_the_rest_reads() {
     let (_, settings, warnings) = load_text("wrong-type", "theme = 3\nlang = \"en\"\n");
-    assert_eq!(settings.theme, Theme::Light);
+    assert_eq!(settings.theme, Theme::GitHubDark);
     assert_eq!(settings.lang, Locale::En);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("theme"), "{}", warnings[0]);
@@ -269,7 +269,7 @@ fn the_codes_parse_and_print() {
     for theme in Theme::ALL {
         assert_eq!(Theme::parse(theme.code()), Some(theme));
     }
-    assert_eq!(Theme::parse("Dark"), None);
+    assert_eq!(Theme::parse("GitHub Dark"), None);
     for lang in Locale::ALL {
         assert_eq!(Locale::parse(lang.code()), Some(lang));
     }
@@ -293,7 +293,7 @@ fn the_filter_pane_state_round_trips() {
     let text = std::fs::read_to_string(&path).expect("the file is readable");
     assert_eq!(
         text,
-        "lang = \"ja\"\ntheme = \"light\"\n\n[records]\nfilter_open = false\n"
+        "lang = \"ja\"\ntheme = \"github-dark\"\n\n[records]\nfilter_open = false\n"
     );
     let (loaded, warnings) = Settings::load(&path);
     assert_eq!(loaded, settings);

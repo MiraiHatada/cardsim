@@ -5,8 +5,8 @@ use cardsim_core::deck::Deck;
 use cardsim_core::effect::Event;
 use cardsim_core::state::deck_card_cost;
 use cardsim_core::{
-    Ability, CardDb, CardDef, CardFilter, CardId, CardKind, Effect, Game, Seat, Trigger, TurnSide,
-    Value, Watch,
+    Ability, CardDb, CardDef, CardFilter, CardId, CardKind, CostChange, Effect, Game, Seat,
+    Trigger, TurnSide, Value, Watch,
 };
 
 /// (card:10334120)：場に出ると、自分のデッキにいるフォロワーのコストをすべて3下げる。
@@ -104,7 +104,7 @@ pub(crate) fn deck_cards_db() -> CardDb {
                     kind: Some(CardKind::Follower),
                     ..CardFilter::ANY
                 },
-                n: -3,
+                change: CostChange::Add(-3),
             },
         )],
     ));
@@ -204,10 +204,10 @@ pub(crate) fn deck_costs(g: &Game, db: &CardDb) -> Vec<u8> {
     g.player(Seat::First)
         .deck
         .iter()
-        .map(|h| deck_card_cost(h, db.get(h.card)))
+        .map(|h| deck_card_cost(h, db.get(h.card())))
         .collect()
 }
 
 pub(crate) fn hand_cards(g: &Game, seat: Seat) -> Vec<u32> {
-    g.player(seat).hand.iter().map(|h| h.card.raw()).collect()
+    g.player(seat).hand.iter().map(|h| h.card().raw()).collect()
 }

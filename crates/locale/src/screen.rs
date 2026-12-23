@@ -77,6 +77,7 @@ pub enum KeywordName {
     BanishOnLeave,
     DamageCap3,
     ChoiceLock,
+    CannotAttackWithoutOverflow,
 }
 
 /// 左の一覧に並ぶ画面。並びは一覧の順。
@@ -207,6 +208,9 @@ impl Locale {
             (Locale::Ja | Locale::En, KeywordName::Indestructible) => Some("破壊不可"),
             (Locale::Ja | Locale::En, KeywordName::TripleAttack) => Some("3回攻撃"),
             (Locale::Ja | Locale::En, KeywordName::IgnoreWard) => Some("守護無視"),
+            (Locale::Ja | Locale::En, KeywordName::CannotAttackWithoutOverflow) => {
+                Some("覚醒でなければ攻撃不可")
+            }
             (
                 Locale::Ja | Locale::En,
                 KeywordName::BanishOnLeave | KeywordName::DamageCap3 | KeywordName::ChoiceLock,
@@ -1070,31 +1074,10 @@ impl Locale {
         }
     }
 
-    /// メニューの「新しい対局」。
-    pub fn menu_new_game(self) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{}(N)", self.new_game()),
-        }
-    }
-
-    /// メニューの「記録を保存」。
-    pub fn menu_save_record(self) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{}(S)", self.save_record()),
-        }
-    }
-
     /// メニューの「終了」。
     pub fn menu_quit(self) -> String {
         match self {
-            Locale::Ja | Locale::En => "終了(X)".to_string(),
-        }
-    }
-
-    /// メニューの「タブを閉じる」。
-    pub fn menu_close_tab(self) -> String {
-        match self {
-            Locale::Ja | Locale::En => "タブを閉じる(W)".to_string(),
+            Locale::Ja | Locale::En => "終了".to_string(),
         }
     }
 
@@ -1105,17 +1088,10 @@ impl Locale {
         }
     }
 
-    /// メニューの「ターン終了」。
-    pub fn menu_end_turn(self) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{}(E)", self.end_turn()),
-        }
-    }
-
     /// メニューの「選択を解除」。
     pub fn menu_cancel_selection(self) -> String {
         match self {
-            Locale::Ja | Locale::En => "選択を解除(C)".to_string(),
+            Locale::Ja | Locale::En => "選択を解除".to_string(),
         }
     }
 
@@ -1123,13 +1099,6 @@ impl Locale {
     pub fn menu_resume_from_here(self) -> String {
         match self {
             Locale::Ja | Locale::En => "この盤面から続ける".to_string(),
-        }
-    }
-
-    /// メニューの「非公開情報を表示」。
-    pub fn menu_show_hidden(self) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{}(H)", self.show_hidden()),
         }
     }
 
@@ -1143,21 +1112,39 @@ impl Locale {
     /// メニューの「バージョン情報」。
     pub fn menu_about(self) -> String {
         match self {
-            Locale::Ja | Locale::En => "バージョン情報(A)".to_string(),
+            Locale::Ja | Locale::En => "バージョン情報".to_string(),
         }
     }
 
-    /// テーマの項目の「明」。
-    pub fn theme_light(self) -> &'static str {
+    /// 最小化ボタンの読み上げ名。
+    pub fn window_minimize(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => "明",
+            Locale::Ja => "最小化",
+            Locale::En => "Minimize",
         }
     }
 
-    /// テーマの項目の「暗」。
-    pub fn theme_dark(self) -> &'static str {
+    /// 最大化ボタンの読み上げ名。
+    pub fn window_maximize(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => "暗",
+            Locale::Ja => "最大化",
+            Locale::En => "Maximize",
+        }
+    }
+
+    /// 最大化したウィンドウを元の大きさに戻すボタンの読み上げ名。
+    pub fn window_restore(self) -> &'static str {
+        match self {
+            Locale::Ja => "元に戻す",
+            Locale::En => "Restore",
+        }
+    }
+
+    /// ウィンドウを閉じるボタンの読み上げ名。
+    pub fn window_close(self) -> &'static str {
+        match self {
+            Locale::Ja => "閉じる",
+            Locale::En => "Close",
         }
     }
 
@@ -1186,6 +1173,13 @@ impl Locale {
     pub fn new_game_tab_name(self, number: usize) -> String {
         match self {
             Locale::Ja | Locale::En => format!("{} ({number})", self.new_game()),
+        }
+    }
+
+    /// 名前の無い記録の呼び名。
+    pub fn untitled(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "無題",
         }
     }
 

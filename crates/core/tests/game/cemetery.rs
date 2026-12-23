@@ -196,7 +196,7 @@ mod hand_overflow {
         let hand = me
             .hand
             .iter()
-            .position(|h| h.card == CardId::new(REANIMATE))
+            .position(|h| h.card() == CardId::new(REANIMATE))
             .expect("the reanimate spell is in the hand");
         g.step(&db, Action::Play { hand })
             .expect("play the reanimate spell");

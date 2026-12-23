@@ -152,10 +152,10 @@ fn silent_siege_gives_rushing_knights_that_keep_rush_on_the_board() {
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         let hand = &g.player(Seat::First).hand;
         assert_eq!(hand.len(), knights, "rally {rally}");
-        assert!(hand.iter().all(|h| h.card == CardId::new(STEEL_KNIGHT)));
+        assert!(hand.iter().all(|h| h.card() == CardId::new(STEEL_KNIGHT)));
         assert!(
             hand.iter()
-                .all(|h| h.state.keywords.contains(Keywords::RUSH))
+                .all(|h| h.state().keywords.contains(Keywords::RUSH))
         );
     }
     let mut g = hand_game(&db, &[SILENT_SIEGE], 10);

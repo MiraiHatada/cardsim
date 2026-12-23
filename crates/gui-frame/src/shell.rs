@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use cardsim_app::{MenuName, Notice, ScreenName, Theme};
 use cardsim_gui_parts::palette;
-use cardsim_gui_parts::widgets::{Handler, labelled};
-use gpui_kit::component::h_flex;
+use cardsim_gui_parts::widgets::{Handler, labelled, named_menu_item};
 use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::{TitleBar, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, FocusHandle,
@@ -14,10 +14,11 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, Window, WindowBounds, WindowOptions, div, px, size,
 };
 
-use crate::chrome::{MenuInput, StatusBar, menu_bar, nav, status_bar};
+use crate::chrome::{MENU_TEXT, MenuInput, StatusBar, menu_bar, nav, status_bar, title_bar};
 use crate::screen::{MenuItem, ScreenEntry, ScreenHandle, ScreenMenus};
 use crate::{
-    About, OpenMenu, Quit, SHELL_KEY_CONTEXT, Shared, ShowScreen, ThemeDark, ThemeLight, ids,
+    About, ChooseTheme, NextMenu, OpenMenu, PreviousMenu, Quit, SHELL_KEY_CONTEXT, Shared,
+    ShowScreen, ids,
 };
 
 /// 枠の知らせをステータスバーに出しておく時間。
@@ -52,6 +53,8 @@ pub struct Shell {
     title: String,
     /// 画面が預けた頼みの見張り。
     requests_observed: Option<Subscription>,
+    /// ウィンドウのアクティブ状態が変わったときにタイトルバーを描き直すための購読。
+    _activation: Subscription,
     /// 閉じてよいかの問いを出している間は真。続けて押しても問いを重ねない。
     quitting: bool,
     #[cfg(feature = "control")]
@@ -81,6 +84,7 @@ impl Shell {
             notice_timer: None,
             title: String::new(),
             requests_observed: None,
+            _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             quitting: false,
             #[cfg(feature = "control")]
             renders: 0,
@@ -335,16 +339,10 @@ impl Shell {
         if !view.is_empty() {
             view.push(MenuItem::Separator);
         }
-        view.push(MenuItem::check(
-            theme == Theme::Light,
-            labels.theme_light(),
-            ThemeLight,
-        ));
-        view.push(MenuItem::check(
-            theme == Theme::Dark,
-            labels.theme_dark(),
-            ThemeDark,
-        ));
+        view.extend(
+            Theme::ALL
+                .map(|choice| MenuItem::check(choice == theme, choice.name(), ChooseTheme(choice))),
+        );
         let mut menus = vec![
             (MenuName::File, file),
             (MenuName::Edit, edit),
@@ -378,6 +376,7 @@ impl Shell {
             return;
         }
         let focus = self.front_focus(cx);
+        let text_size = Some(px(MENU_TEXT));
         let popup = PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = menu.action_context(focus).min_w(px(240.));
             items.into_iter().fold(menu, |menu, item| match item {
@@ -386,12 +385,19 @@ impl Shell {
                     label,
                     action,
                     enabled,
-                } => menu.menu_with_disabled(label, action, !enabled),
+                } => {
+                    let id = ids::menu_item(action.as_ref());
+                    menu.item(named_menu_item(id, label, !enabled, text_size).action(action))
+                }
                 MenuItem::Check {
                     label,
                     action,
                     checked,
-                } => menu.menu_with_check(label, checked, action),
+                } => {
+                    let id = ids::menu_item(action.as_ref());
+                    let item = named_menu_item(id, label, false, text_size).checked(checked);
+                    menu.item(item.action(action))
+                }
             })
         });
         let dismissed = cx.subscribe_in(&popup, window, |this, _, _: &DismissEvent, window, cx| {
@@ -404,6 +410,26 @@ impl Shell {
             _dismissed: dismissed,
         });
         cx.notify();
+    }
+
+    /// 項目のある隣のメニューを開く。端まで来たら反対側の端に戻る。
+    fn open_neighbor(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut names: Vec<MenuName> = self
+            .menus(cx)
+            .into_iter()
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(name, _)| name)
+            .collect();
+        if !forward {
+            names.reverse();
+        }
+        let Some(at) = names
+            .iter()
+            .position(|name| Some(*name) == self.menu_open())
+        else {
+            return;
+        };
+        self.open_menu(names[(at + 1) % names.len()], window, cx);
     }
 
     fn menu_input(&self, cx: &Context<Self>) -> MenuInput {
@@ -485,7 +511,7 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "control")]
         {
             self.renders += 1;
@@ -512,10 +538,19 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &About, _, cx| this.about(cx)))
-            .on_action(cx.listener(|this, _: &ThemeLight, _, cx| this.set_theme(Theme::Light, cx)))
-            .on_action(cx.listener(|this, _: &ThemeDark, _, cx| this.set_theme(Theme::Dark, cx)))
+            .on_action(
+                cx.listener(|this, ChooseTheme(theme): &ChooseTheme, _, cx| {
+                    this.set_theme(*theme, cx);
+                }),
+            )
             .on_action(cx.listener(|this, menu: &OpenMenu, window, cx| {
                 this.toggle_menu(menu.0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousMenu, window, cx| {
+                this.open_neighbor(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextMenu, window, cx| {
+                this.open_neighbor(true, window, cx);
             }))
             .on_action(cx.listener(|this, screen: &ShowScreen, window, cx| {
                 this.show(screen.0, window, cx);
@@ -526,12 +561,12 @@ impl Render for Shell {
             .bg(palette.background)
             .text_color(palette.text)
             .text_size(px(14.))
-            .child(menu_bar(
+            .child(title_bar(
                 palette,
                 labels,
-                &headings,
-                open,
-                &self.menu_input(cx),
+                menu_bar(palette, labels, &headings, open, &self.menu_input(cx)),
+                window.is_window_active(),
+                window.is_maximized(),
             ))
             .child(
                 h_flex()
@@ -578,12 +613,15 @@ pub fn open(
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>> {
     let (width, height) = crate::WINDOW_SIZE;
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    let (min_width, min_height) = crate::WINDOW_MIN_SIZE;
     gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             focus: mode.focus,
             show: mode.show,
-            ..Default::default()
+            window_min_size: Some(size(px(min_width), px(min_height))),
+            // OSのタイトルバーを使わず、アプリの内側に描く。
+            ..TitleBar::window_options()
         },
         cx,
         move |window, cx| cx.new(|cx| Shell::new(shared, screens, first, window, cx)),

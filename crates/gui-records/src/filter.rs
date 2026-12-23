@@ -62,7 +62,6 @@ pub(super) fn panel(
                 .flex_none()
                 .text_size(px(ITEM_TEXT))
                 .text_color(palette.accent)
-                .cursor_pointer()
                 .hover(|style| style.text_color(palette.header))
                 .on_click(move |_, window, cx| value(&(), window, cx))
                 .child(label.clone())
@@ -127,6 +126,7 @@ fn field_element(ui: RecordsUi, field: &FilterField, input: &FilterInput) -> Any
                 .iter()
                 .map(|item| {
                     SelectItem::pick(
+                        ids::filter_value(&item.value),
                         item.label.clone(),
                         item.selected,
                         on(&input.value, item.value.clone()),
@@ -224,7 +224,6 @@ fn chip(
         } else {
             palette.muted
         })
-        .cursor_pointer()
         .hover(|style| style.border_color(palette.accent).text_color(palette.text))
         .on_click(move |_, window, cx| value(&pressed, window, cx))
         .child(item.label.clone())
@@ -254,7 +253,6 @@ fn row(
             palette.text
         })
         .when(item.selected, |row| row.bg(palette.selected))
-        .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .on_click(move |_, window, cx| value(&pressed, window, cx))
         .child(item.label.clone())

@@ -60,9 +60,9 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/eye` | 入口 | shell | lib+bin | `cardsim-eye` | `window` | cardsim-vision, cardsim-app(dev), cardsim-nerve(dev) |
 | `crates/fetch` | サービス | shell | lib | — | `fetch-cards`, `fetch-faq` | cardsim-core, cardsim-data, cardsim-raw, cardsim-files(dev), cardsim-mock-site(dev) |
 | `crates/files` | サービス | shell | lib | — | `card` | cardsim-data, cardsim-kamo, cardsim-raw, cardsim-core(dev) |
-| `crates/gui` | 画面（入口） | shell | bin | `cardsim-gui`, `gui-ctl` | — | cardsim-app, cardsim-gui-frame, cardsim-gui-play, cardsim-gui-records, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-raw(dev), cardsim-testcards(dev) |
+| `crates/gui` | 画面（入口） | shell | bin | `cardsim-gui`, `gui-ctl` | — | cardsim-app, cardsim-gui-frame, cardsim-gui-play, cardsim-gui-records, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-gui-parts(dev), cardsim-kamo(dev), cardsim-raw(dev), cardsim-testcards(dev) |
 | `crates/gui-frame` | 画面（枠） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
-| `crates/gui-parts` | 画面（部品） | shell | lib | — | — | cardsim-app |
+| `crates/gui-parts` | 画面（部品） | shell | lib | — | `cards` | cardsim-app |
 | `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
 | `crates/gui-records` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-eumenides(dev), cardsim-gui-play(dev), cardsim-kamo(dev), cardsim-testcards(dev) |
 | `crates/kamo` | 素材 | 純粋 | lib | — | `rewrite-decks` | cardsim-core, cardsim-loadout |
@@ -71,13 +71,13 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/mock-site` | 道具 | shell | lib+bin | `cardsim-mock-site` | — | cardsim-data(dev), cardsim-files(dev) |
 | `crates/nerve` | 値 | 純粋 | lib | — | `lines` | cardsim-core |
 | `crates/parser` | 道具 | shell | lib | — | `probe` | cardsim-cards, cardsim-core, cardsim-data, cardsim-files, cardsim-raw |
-| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_fingerprint`, `belief_strength`, `fusion_probe`, `fuzz`, `lethal`, `make_random_az`, `match`, `plan_count`, `prof_az` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-encode(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-solve(dev), cardsim-testcards(dev) |
+| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_fingerprint`, `belief_strength`, `fusion_probe`, `fuzz`, `lethal`, `make_random_az`, `match`, `plan_count`, `prof_az`, `step_bench` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-encode(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-solve(dev), cardsim-testcards(dev) |
 | `crates/raw` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-data, cardsim-files(dev) |
 | `crates/record` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-kamo(dev+normal), cardsim-loadout, cardsim-eumenides(dev), cardsim-testcards(dev) |
 | `crates/solve` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-cards(dev) |
 | `crates/store` | サービス | shell | lib | — | — | cardsim-core, cardsim-kamo, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/testcards` | 道具 | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data |
-| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
+| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-cards, cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
 
 ## 製品
 
@@ -140,6 +140,7 @@ graph TD
     app --> files
     app --> nerve
     app --> store
+    vision --> cards
     vision --> files
     vision --> nerve
     fetch --> raw
@@ -173,7 +174,7 @@ graph TD
     deckcheck -.-> loadout
     drift -.-> loadout
     record -.-> loadout
-    linkStyle 34,35,36,37,38,39,40,41,42,43,44,45,46,47,48 stroke:#999,stroke-width:1px
+    linkStyle 35,36,37,38,39,40,41,42,43,44,45,46,47,48,49 stroke:#999,stroke-width:1px
     classDef shell fill:#f3e3c8,color:#000
     classDef threaded fill:#dcd3ef,color:#000
     classDef pure fill:#d6e8f5,color:#000

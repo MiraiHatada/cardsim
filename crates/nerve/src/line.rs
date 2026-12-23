@@ -123,10 +123,11 @@ impl<'a> Field<'a> {
         T::try_from(value).map_err(|_| self.wrong_number(word))
     }
 
-    /// 浮動小数点数1つ。
-    pub(crate) fn float(&self) -> Result<f32, LineError> {
+    /// 符号付き整数を読む。
+    pub(crate) fn signed<T: TryFrom<i64>>(&self) -> Result<T, LineError> {
         let word = self.word()?;
-        word.parse::<f32>().map_err(|_| self.wrong_number(word))
+        let value = word.parse::<i64>().map_err(|_| self.wrong_number(word))?;
+        T::try_from(value).map_err(|_| self.wrong_number(word))
     }
 
     /// `true` か `false`。
@@ -366,10 +367,6 @@ impl Writer {
         self.begin(name);
         use core::fmt::Write;
         let _ = write!(self.text, "{value}");
-    }
-
-    pub(crate) fn float(&mut self, name: &str, value: f32) {
-        self.number(name, value);
     }
 
     pub(crate) fn flag(&mut self, name: &str, value: bool) {

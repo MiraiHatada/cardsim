@@ -33,7 +33,11 @@ const EMBEDDED_DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digit
 #[cfg(windows)]
 const EMBEDDED_MARKS: &[u8] = include_bytes!("../../../assets/recognition/marks.bin");
 
-/// 目のプロセスの引数。撮影の元と間隔、読みの成果物のパスと盤面の照合の閾値を決める。
+/// 実行ファイルに埋め込む盤面の並びの重み（`assets/recognition/board.bin`）。
+#[cfg(windows)]
+const EMBEDDED_BOARD: &[u8] = include_bytes!("../../../assets/recognition/board.bin");
+
+/// 目のプロセスの引数。撮影の元と間隔、読みの成果物のパスを決める。
 #[cfg(windows)]
 #[derive(Parser)]
 #[command(
@@ -74,21 +78,15 @@ struct Cli {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Card images directory (default: fetched/images under the data root)"
-    )]
-    images: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
         help = "Art index path (default: cache/eye/index.bin under the data root)"
     )]
     index: Option<std::path::PathBuf>,
     #[arg(
         long,
         value_name = "PATH",
-        help = "Board index path (default: cache/eye/board.bin under the data root)"
+        help = "Card gallery path (default: cache/eye/gallery.bin under the data root)"
     )]
-    board_index: Option<std::path::PathBuf>,
+    gallery: Option<std::path::PathBuf>,
     #[arg(
         long,
         value_name = "PATH",
@@ -101,13 +99,6 @@ struct Cli {
         help = "Mark samples file (default: the samples embedded in the executable)"
     )]
     marks: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "F",
-        allow_negative_numbers = true,
-        help = "Gate of the board matching (default: 23.0)"
-    )]
-    board_gate: Option<f32>,
 }
 
 /// 数字の見本の中身。`named` があればそのファイルを読み、無ければ埋め込んだ見本を返す。
@@ -143,12 +134,11 @@ fn win_main() -> Result<(), String> {
     };
     let reader_config = cardsim_vision::reader::ReaderConfig {
         cards: args.cards,
-        images: args.images,
         index: args.index,
-        board_index: args.board_index,
+        gallery: args.gallery,
         digits: Some(digits),
+        board_model: Some(std::borrow::Cow::Borrowed(EMBEDDED_BOARD)),
         marks: marks.map(std::borrow::Cow::Owned),
-        board_gate: args.board_gate,
         // 計測と枠の測定値は、開発のときに環境変数で頼む。
         timing: std::env::var_os("CARDSIM_EYE_TIMING").is_some(),
         overlay: std::env::var_os("CARDSIM_EYE_OVERLAY").is_some(),
@@ -198,15 +188,18 @@ mod tests {
         Cli::command().debug_assert();
     }
 
-    /// 埋め込んだ見本は今の形で読め、見本が1つ以上ある（形を変えたのに見本を作り直し忘れると落ちる）。
+    /// 埋め込んだ見本を現行の形式で読み込める。
     #[test]
     fn the_embedded_digit_samples_are_readable() {
-        let digits = cardsim_vision::glyph::Digits::from_bytes(EMBEDDED_DIGITS)
+        cardsim_vision::digits::Digits::from_bytes(EMBEDDED_DIGITS)
             .expect("the embedded digit samples have the current shape");
-        assert!(
-            !digits.samples.is_empty(),
-            "the embedded digit samples are not empty"
-        );
+    }
+
+    /// 埋め込んだ盤面の見本を現行の形式で読み込める。
+    #[test]
+    fn the_embedded_board_model_is_readable() {
+        cardsim_vision::board_read::BoardModel::from_bytes(EMBEDDED_BOARD)
+            .expect("the embedded board model has the current shape");
     }
 
     /// 埋め込んだ目印の見本を `Marks` として読み込める。

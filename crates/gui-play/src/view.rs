@@ -133,8 +133,8 @@ pub struct PlayView {
     pub(super) name: Option<String>,
     /// 記録の名前が変わったことの知らせ。
     record_names: Entity<RecordNames>,
-    /// 開いた記録の、名前が無いときにタブへ出す語。
-    pub(super) record_title: Option<String>,
+    /// 再生用に開いたファイルの名前。それ以外は `None`。
+    pub(super) record_file_name: Option<String>,
     /// このタブの「新しい対局」の番号。記録のタブでは使わない。
     pub(super) number: usize,
     /// タブが前にあるか。対局検証が前にあっても、後ろのタブは考え始めない。
@@ -190,7 +190,7 @@ impl PlayView {
             info_card: None,
             labels: shared.labels,
             name: options.name,
-            record_title: options.record_title,
+            record_file_name: options.record_file_name,
             record_names,
             number,
             tab_in_front: true,
@@ -273,9 +273,18 @@ impl PlayView {
         self.name.as_deref()
     }
 
-    /// 開いた記録の、名前が無いときにタブへ出す語。
-    pub fn record_title(&self) -> Option<&str> {
-        self.record_title.as_deref()
+    /// ファイルから開いた記録のファイル名。
+    pub fn record_file_name(&self) -> Option<&str> {
+        self.record_file_name.as_deref()
+    }
+
+    /// 表示中の対局に対応するDBの記録の日時（ローカル時刻）。
+    /// 記録が無いか日時を取得できなければ `None`。
+    pub fn record_time(&self) -> Option<cardsim_app::LocalTime> {
+        self.game
+            .as_ref()
+            .filter(|game| game.record().is_some())
+            .and_then(Match::record_time)
     }
 
     /// このタブの「新しい対局」の番号。記録のタブでは使わない。
@@ -426,7 +435,7 @@ impl PlayView {
     /// タブの並びが、最後に残った始める前の画面のタブを閉じたときに呼ぶ。対局の設定はそのまま残し、非公開情報は伏せ、付けた名前は捨てる。
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.name = None;
-        self.record_title = None;
+        self.record_file_name = None;
         self.game = None;
         self.show_hidden = false;
         self.reset_display();
@@ -449,13 +458,12 @@ impl PlayView {
     pub(super) fn open_record(
         &mut self,
         game: Match,
-        title: String,
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
         self.game = Some(game);
         self.name = name;
-        self.record_title = Some(title);
+        self.record_file_name = None;
         self.reset_display();
         self.prefetch_decks(cx);
         self.changed(cx);

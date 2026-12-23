@@ -72,7 +72,7 @@ mod artifacts_and_puppets {
             .player(Seat::Second)
             .hand
             .iter()
-            .map(|h| h.state.atk_mod)
+            .map(|h| h.state().atk_mod)
             .collect();
         assert_eq!(mods, vec![1, 0], "the spell in hand is not a follower");
     }
@@ -186,22 +186,22 @@ mod target_ranges {
         let puppets: Vec<_> = me
             .hand
             .iter()
-            .filter(|h| db.get(h.card).tribes.matches(PUPPET_TRIBE))
+            .filter(|h| db.get(h.card()).tribes.matches(PUPPET_TRIBE))
             .collect();
         assert_eq!(puppets.len(), 4, "the earlier 1 + the 3 added");
         assert!(
             puppets
                 .iter()
-                .all(|h| h.state.atk_mod == 1 && h.state.life_mod == 0),
+                .all(|h| h.state().atk_mod == 1 && h.state().life_mod == 0),
             "every puppet follower gets +1/+0"
         );
         let others: Vec<_> = me
             .hand
             .iter()
-            .filter(|h| !db.get(h.card).tribes.matches(PUPPET_TRIBE))
+            .filter(|h| !db.get(h.card()).tribes.matches(PUPPET_TRIBE))
             .collect();
         assert!(
-            others.iter().all(|h| h.state.atk_mod == 0),
+            others.iter().all(|h| h.state().atk_mod == 0),
             "the other cards are unchanged"
         );
     }

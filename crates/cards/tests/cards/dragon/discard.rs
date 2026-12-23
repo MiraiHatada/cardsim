@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::common;
+use cardsim_core::ReserveCard;
 
 // 《文面:10642310》
 // 捨てる手札と相手のフォロワーのどちらかが選べなければプレイできない《カードQ&A:10642310》 [rule:discard.spell-needs-choice]。
@@ -161,7 +162,7 @@ fn sagatsumatsu_discards_voralai() {
         "the discarded card is the Voralei"
     );
     let me = game.player(Seat::First);
-    let hand: Vec<_> = me.hand.iter().map(|h| h.card).collect();
+    let hand: Vec<_> = me.hand.iter().map(ReserveCard::card).collect();
     assert_eq!(hand, vec![CardId::new(RED_FLOW); 2]);
     let board: Vec<_> = me.board.iter().map(|u| u.card).collect();
     assert_eq!(board, vec![CardId::new(10644110), CardId::new(VORALAI)]);
@@ -220,7 +221,7 @@ fn voralai_evolve_adds_abyss() {
         game.step(&db, action).unwrap();
         let hand = &game.player(Seat::First).hand;
         assert_eq!(hand.len(), added);
-        assert!(hand.iter().all(|h| h.card == CardId::new(ABYSS)));
+        assert!(hand.iter().all(|h| h.card() == CardId::new(ABYSS)));
     }
 }
 

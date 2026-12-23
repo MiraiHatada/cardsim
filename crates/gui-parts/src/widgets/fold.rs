@@ -53,7 +53,6 @@ pub fn fold_button(
         .border_color(palette.border)
         .bg(palette.panel)
         .text_size(px(FOLD_TEXT))
-        .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .on_click(move |_, window, cx| fold(&(), window, cx))
         .child(label.to_string())
@@ -102,7 +101,6 @@ pub fn fold_strip(
         .bg(palette.panel2)
         .border_r_1()
         .border_color(palette.border)
-        .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .on_click(move |_, window, cx| unfold(&(), window, cx))
         .child(

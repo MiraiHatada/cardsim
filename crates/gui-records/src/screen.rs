@@ -35,8 +35,8 @@ pub struct RecordRow {
     pub id: RecordId,
     /// 日時。対戦した時刻が無ければ入れた時刻で、薄い色で出す。
     pub time: RecordCell,
-    /// 記録の名前。付いていなければ空。
-    pub name: String,
+    /// 記録の名前。付いていなければ薄い色の「無題」を出す。
+    pub name: RecordCell,
     pub kind: String,
     /// 自分の席。決まらなければ「×」を薄い色で出す。
     pub own: RecordCell,
@@ -63,7 +63,7 @@ impl RecordRow {
         });
         let outcome = labels.record_outcome_cell(summary);
         let tags = labels.record_tags_cell(summary);
-        let mut parts = vec![time.text.as_str(), &name, &kind, &own.text];
+        let mut parts = vec![time.text.as_str(), name.text.as_str(), &kind, &own.text];
         for seat in &seats {
             parts.extend([&seat.player, &seat.class, &seat.deck].map(|cell| cell.text.as_str()));
         }

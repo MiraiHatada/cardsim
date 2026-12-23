@@ -34,7 +34,7 @@ fn human_love_buffs_the_summoned_and_the_added_subject() {
     assert_eq!((me.board[0].atk, me.board[0].life), (3, 2));
 
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(IMMERSIVE_SUBJECT));
-    assert_eq!(me.hand[0].state.atk_mod, 1);
-    assert_eq!(me.hand[0].state.life_mod, 0);
+    assert_eq!(me.hand[0].card(), CardId::new(IMMERSIVE_SUBJECT));
+    assert_eq!(me.hand[0].state().atk_mod, 1);
+    assert_eq!(me.hand[0].state().life_mod, 0);
 }

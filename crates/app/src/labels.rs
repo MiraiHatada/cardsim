@@ -49,6 +49,10 @@ const KEYWORD_NAMES: [(Keywords, KeywordName); Keywords::COUNT] = [
     (Keywords::BANISH_ON_LEAVE, KeywordName::BanishOnLeave),
     (Keywords::DAMAGE_CAP_3, KeywordName::DamageCap3),
     (Keywords::CHOICE_LOCK, KeywordName::ChoiceLock),
+    (
+        Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
+        KeywordName::CannotAttackWithoutOverflow,
+    ),
 ];
 
 /// 画面に出す文言。言語を1つ持ち、文言を組み立てて返す。
@@ -491,9 +495,18 @@ impl Labels {
         self.lang.column_name()
     }
 
-    /// 一覧の名前の欄。名前の無い記録は空。
-    pub fn record_name_cell(self, summary: &RecordSummary) -> String {
-        summary.name.clone().unwrap_or_default()
+    /// 一覧の名前の欄。名前の無い記録は「無題」を薄い色で出す。
+    pub fn record_name_cell(self, summary: &RecordSummary) -> RecordCell {
+        match &summary.name {
+            Some(name) => RecordCell {
+                text: name.clone(),
+                muted: false,
+            },
+            None => RecordCell {
+                text: self.lang.untitled().to_string(),
+                muted: true,
+            },
+        }
     }
 
     pub fn column_self(self) -> &'static str {
@@ -693,7 +706,7 @@ impl Labels {
     }
 
     /// 年月日時分。
-    fn time_text(self, time: &crate::LocalTime) -> String {
+    pub fn time_text(self, time: &crate::LocalTime) -> String {
         self.lang
             .date_time(time.year, time.month, time.day, time.hour, time.minute)
     }
@@ -1304,34 +1317,14 @@ impl Labels {
         self.lang.tabs()
     }
 
-    /// メニューの「新しい対局」。
-    pub fn menu_new_game(self) -> String {
-        self.lang.menu_new_game()
-    }
-
-    /// メニューの「記録を保存」。
-    pub fn menu_save_record(self) -> String {
-        self.lang.menu_save_record()
-    }
-
     /// メニューの「終了」。
     pub fn menu_quit(self) -> String {
         self.lang.menu_quit()
     }
 
-    /// メニューの「タブを閉じる」。
-    pub fn menu_close_tab(self) -> String {
-        self.lang.menu_close_tab()
-    }
-
     /// タブの閉じるボタンのラベル。
     pub fn tab_close(self) -> &'static str {
         self.lang.tab_close()
-    }
-
-    /// メニューの「ターン終了」。
-    pub fn menu_end_turn(self) -> String {
-        self.lang.menu_end_turn()
     }
 
     /// メニューの「選択を解除」。
@@ -1344,11 +1337,6 @@ impl Labels {
         self.lang.menu_resume_from_here()
     }
 
-    /// メニューの「非公開情報を表示」。
-    pub fn menu_show_hidden(self) -> String {
-        self.lang.menu_show_hidden()
-    }
-
     /// メニューの「名前を変更」。キーの印は画面が描く。
     pub fn menu_rename(self) -> String {
         self.lang.menu_rename()
@@ -1359,14 +1347,24 @@ impl Labels {
         self.lang.menu_about()
     }
 
-    /// テーマの項目の「明」。
-    pub fn theme_light(self) -> &'static str {
-        self.lang.theme_light()
+    /// 最小化ボタンの読み上げ名。
+    pub fn window_minimize(self) -> &'static str {
+        self.lang.window_minimize()
     }
 
-    /// テーマの項目の「暗」。
-    pub fn theme_dark(self) -> &'static str {
-        self.lang.theme_dark()
+    /// 最大化ボタンの読み上げ名。
+    pub fn window_maximize(self) -> &'static str {
+        self.lang.window_maximize()
+    }
+
+    /// 最大化したウィンドウを元の大きさに戻すボタンの読み上げ名。
+    pub fn window_restore(self) -> &'static str {
+        self.lang.window_restore()
+    }
+
+    /// ウィンドウを閉じるボタンの読み上げ名。
+    pub fn window_close(self) -> &'static str {
+        self.lang.window_close()
     }
 
     /// バージョン情報の通知。
@@ -1387,6 +1385,11 @@ impl Labels {
     /// 新しい対局のタブの名前。`number` はタブに付けた番号。
     pub fn new_game_tab_name(self, number: usize) -> String {
         self.lang.new_game_tab_name(number)
+    }
+
+    /// 名前の無い記録の呼び名。
+    pub fn untitled(self) -> &'static str {
+        self.lang.untitled()
     }
 
     /// 対局のタブのツールチップに出すデッキの組み合わせ。先攻と後攻のデッキ名、無ければクラス名。

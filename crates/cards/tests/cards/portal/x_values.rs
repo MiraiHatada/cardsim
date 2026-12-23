@@ -103,7 +103,7 @@ fn cassius_damages_all_enemy_followers_by_the_chosen_artifacts_attack() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .position(|h| h.card() == CardId::new(MYSTIC_ARTIFACT))
         .expect("an artifact follower is in hand");
     choose(&mut g, &db, Pick::Hand(artifact));
     assert_eq!(
@@ -130,9 +130,9 @@ fn cassius_counts_the_hand_attack_modification() {
     common::player_mut(&mut g, Seat::First)
         .hand
         .iter_mut()
-        .find(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .find(|h| h.card() == CardId::new(MYSTIC_ARTIFACT))
         .expect("the artifact is in hand")
-        .state
+        .state_mut()
         .atk_mod = 2;
     common::player_mut(&mut g, Seat::Second).board = vec![unit(9003, common::QUICKBLADER, 1, 8, 1)];
     play(&mut g, &db, CASSIUS);
@@ -140,7 +140,7 @@ fn cassius_counts_the_hand_attack_modification() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(MYSTIC_ARTIFACT))
+        .position(|h| h.card() == CardId::new(MYSTIC_ARTIFACT))
         .expect("an artifact follower is in hand");
     choose(&mut g, &db, Pick::Hand(artifact));
     let e = &g.player(Seat::Second).board[0];

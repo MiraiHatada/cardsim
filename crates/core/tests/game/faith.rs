@@ -219,7 +219,7 @@ mod increase_timing {
             !g.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(FAITH_REWARD)),
+                .any(|h| h.card() == CardId::new(FAITH_REWARD)),
             "the faith value was still 0 at the payment, so no reward was added"
         );
         assert_eq!(
@@ -543,7 +543,7 @@ mod ordering {
             "the old faith's ability ran before the new faith's +1, so its pay saw 0 and spent nothing"
         );
         assert!(
-            !me.hand.iter().any(|h| h.card == CardId::new(REWARD)),
+            !me.hand.iter().any(|h| h.card() == CardId::new(REWARD)),
             "the old faith's ability did not see the new faith's +1"
         );
         assert_eq!(
@@ -602,7 +602,7 @@ mod ordering {
             "the watcher could pay the +1 that the destruction gave first"
         );
         assert!(
-            me.hand.iter().any(|h| h.card == CardId::new(REWARD)),
+            me.hand.iter().any(|h| h.card() == CardId::new(REWARD)),
             "the watcher's pay-faith continuation worked"
         );
     }

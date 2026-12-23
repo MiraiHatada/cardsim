@@ -22,14 +22,15 @@ Each ported file keeps the original copyright notice and license terms in
 its header comment.
 
 * OpenCV 4.14.0 (https://opencv.org/)
-  crates/cv/src/imgproc.rs, crates/cv/src/geometry.rs,
-  crates/cv/src/features.rs, and the brute-force matcher in
-  crates/cv/src/flann.rs
+  crates/cv/src/core/, crates/cv/src/imgproc/, crates/cv/src/objdetect/,
+  crates/cv/src/geometry.rs, crates/cv/src/features/, and the brute-force
+  matcher in crates/cv/src/flann.rs
   Copyright (C) 2000-2008, 2017, 2020, Intel Corporation
-  Copyright (C) 2009, Willow Garage Inc.
+  Copyright (C) 2009-2011, Willow Garage Inc.
   Copyright (C) 2013, OpenCV Foundation
   Copyright (C) 2014-2015, Itseez Inc.
-  Copyright (C) 2025, Advanced Micro Devices
+  Copyright (C) 2025, SpaceMIT Inc.
+  Copyright (C) 2025, 2026, Advanced Micro Devices, Inc.
   Licensed under the Apache License, Version 2.0.
 
 * FLANN - Fast Library for Approximate Nearest Neighbors
@@ -40,7 +41,19 @@ its header comment.
   Licensed under the BSD license, as stated in the file.
 
 * SIFT by Rob Hess (as included in OpenCV 4.14.0)
-  crates/cv/src/features.rs
+  crates/cv/src/features/
   Copyright (c) 2006-2010, Rob Hess
   Licensed under the BSD license, as stated in the file, including its
   patent notice (US Patent 6,711,293 expired in March 2020).
+
+The crate crates/gui-parts contains color values copied from the project
+below. The file keeps the original copyright notice and license terms in its
+header comment.
+
+* Primer Primitives (https://github.com/primer/primitives)
+  crates/gui-parts/src/primer.rs
+  Copyright (c) 2018 GitHub Inc.
+  Licensed under the MIT License.
+  The theme names "GitHub Dark", "GitHub Dark Dimmed" and "GitHub Light" say
+  where the colors come from. cardsim is not affiliated with or endorsed by
+  GitHub, Inc.

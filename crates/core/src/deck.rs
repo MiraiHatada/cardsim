@@ -184,6 +184,10 @@ impl<'a> IntoIterator for &'a mut Deck {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests read the cards of boards they build with contents"
+)]
 mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
@@ -219,14 +223,14 @@ mod tests {
         assert_eq!((original.len(), copy.len()), (2, 3));
         copy[0] = card(9);
         assert_eq!(
-            (original[0].card, copy[0].card),
+            (original[0].card(), copy[0].card()),
             (CardId::new(1), CardId::new(9))
         );
         copy.clear();
         assert_eq!((original.len(), copy.len()), (2, 0));
         let mut copy = original.clone();
-        assert_eq!(copy.remove(0).card, CardId::new(1));
-        assert_eq!(copy.remove(0).card, CardId::new(2));
+        assert_eq!(copy.remove(0).card(), CardId::new(1));
+        assert_eq!(copy.remove(0).card(), CardId::new(2));
         assert!(copy.is_empty());
         assert_eq!(original.len(), 2);
     }
@@ -235,10 +239,13 @@ mod tests {
     fn a_removal_after_a_copy_leaves_the_original_alone() {
         let original = Deck::from(cards(1, 5));
         let mut copy = original.clone();
-        assert_eq!(copy.remove(1).card, CardId::new(2));
+        assert_eq!(copy.remove(1).card(), CardId::new(2));
         // 末尾のカードが抜いた位置へ移る（並びは意味を持たない）。
         assert_eq!(
-            copy.cards().iter().map(|c| c.card).collect::<Vec<_>>(),
+            copy.cards()
+                .iter()
+                .map(ReserveCard::card)
+                .collect::<Vec<_>>(),
             vec![CardId::new(1), CardId::new(4), CardId::new(3)]
         );
         assert_eq!(original.len(), 4);
@@ -265,16 +272,16 @@ mod tests {
         assert_ne!(forward, swapped);
         // 同じカードでも、状態が違えば等しくない。
         let mut changed_state = forward.clone();
-        changed_state[0].state.cost = Timed::settled(1);
+        changed_state[0].state_mut().cost = Timed::settled(1);
         assert_ne!(forward, changed_state);
     }
 
     #[test]
     fn walking_the_deck_gives_its_cards() {
         let deck = Deck::from(cards(1, 4));
-        let seen: Vec<CardId> = (&deck).into_iter().map(|c| c.card).collect();
+        let seen: Vec<CardId> = (&deck).into_iter().map(ReserveCard::card).collect();
         assert_eq!(seen, vec![CardId::new(1), CardId::new(2), CardId::new(3)]);
-        let owned: Vec<CardId> = deck.into_iter().map(|c| c.card).collect();
+        let owned: Vec<CardId> = deck.into_iter().map(|c| c.card()).collect();
         assert_eq!(owned, vec![CardId::new(1), CardId::new(2), CardId::new(3)]);
     }
 }

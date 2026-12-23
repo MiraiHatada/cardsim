@@ -15,13 +15,13 @@ fn dolls_theater_fanfare_and_turn_end() {
 
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(PUPPET));
+    assert_eq!(p1.hand[0].card(), CardId::new(PUPPET));
 
     // 自分のターン終了時にもう1枚手札に加わる。
     game.step(&db, Action::EndTurn).unwrap();
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 2);
-    assert_eq!(p1.hand[1].card, CardId::new(PUPPET));
+    assert_eq!(p1.hand[1].card(), CardId::new(PUPPET));
 }
 
 /// `WHITE_CHAPTER` と `BLACK_CHAPTER` が入れ替わる。

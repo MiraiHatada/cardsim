@@ -38,7 +38,7 @@ fn art_state(art: &ArtStore, screen: &PlayScreen) -> Value {
 fn drawn_name(drawn: &Drawn) -> &'static str {
     match drawn {
         Drawn::Picture(_) => "picture",
-        Drawn::Name => "name",
+        Drawn::Emblem => "emblem",
         Drawn::Blank => "blank",
     }
 }
@@ -82,6 +82,7 @@ impl Controlled for PlayView {
             }),
             Some(screen) => json!({
                 "sources": screen.sources.iter().map(|&zone| id(zone)).collect::<Vec<_>>(),
+                "cues": screen.cues.iter().map(|&(zone, cue)| (id(zone), json!(format!("{cue:?}")))).collect::<serde_json::Map<_, _>>(),
                 "targets": screen.targets.iter().map(|&zone| id(zone)).collect::<Vec<_>>(),
                 "drops": screen.drops.iter().map(|(onto, froms)| json!({
                     "onto": id(*onto),

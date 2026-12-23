@@ -242,7 +242,7 @@ fn steps_inner(
                 continue;
             }
             let spellboosts = match &state {
-                Some((_, c)) if ability.trigger.is_spellboosted() => c.state.spellboosts,
+                Some((_, c)) if ability.trigger.is_spellboosted() => c.state().spellboosts,
                 _ => 0,
             };
             for step in fired(&ability.effect, public, spellboosts, queued.controller) {
@@ -400,9 +400,9 @@ mod tests {
         let played = &game.players[Seat::First.index()].hand[0];
         assert_eq!(
             (
-                played.state.atk_mod,
-                played.state.life_mod,
-                played.state.cost.permanent()
+                played.state().atk_mod,
+                played.state().life_mod,
+                played.state().cost.permanent()
             ),
             (0, 1, -1),
             "core: swap 2/1 to 1/2, +1/+0 makes 2/2, then cost -1"
@@ -435,14 +435,14 @@ mod tests {
             .expect("the hand card changed");
         assert_eq!(
             (
-                replayed.state.atk_mod,
-                replayed.state.life_mod,
-                replayed.state.cost.permanent()
+                replayed.state().atk_mod,
+                replayed.state().life_mod,
+                replayed.state().cost.permanent()
             ),
             (0, 1, -1),
             "the replay applies the steps in order"
         );
-        assert_eq!(replayed.state, played.state);
+        assert_eq!(replayed.state(), played.state());
     }
 
     /// 手札だけで働く【スペルブースト時】も自身のスペルブースト回数で条件を判定する。
@@ -468,7 +468,7 @@ mod tests {
         });
         let id = InstanceId(10_001);
         let mut card = ReserveCard::new(id, hand);
-        card.state.spellboosts = 2;
+        card.state_mut().spellboosts = 2;
         let reserve = Reserve {
             hand: vec![card],
             deck: Vec::new(),
@@ -491,6 +491,9 @@ mod tests {
             .and_then(core::clone::Clone::clone)
             .map(|(_, card)| card)
             .expect("the hand card changed");
-        assert_eq!((replayed.state.atk_mod, replayed.state.life_mod), (1, 1));
+        assert_eq!(
+            (replayed.state().atk_mod, replayed.state().life_mod),
+            (1, 1)
+        );
     }
 }

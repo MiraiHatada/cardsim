@@ -241,7 +241,7 @@ pub fn evaluate(game: &Game, _db: &CardDb, me: Seat, w: &Weights) -> f32 {
 pub fn mulligan_mask(db: &CardDb, game: &Game, seat: Seat) -> u8 {
     let mut swap: u8 = 0;
     for (i, hc) in game.player(seat).hand.iter().enumerate() {
-        if db.get(hc.card).cost >= 4 {
+        if db.get(hc.card()).cost >= 4 {
             swap |= 1 << i;
         }
     }

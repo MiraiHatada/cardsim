@@ -149,7 +149,7 @@ fn fusion_does_not_spellboost_the_hand() {
     step(&mut g, &db, Action::Choose(Pick::Hand(material)));
     step(&mut g, &db, Action::Choose(Pick::Done));
     assert_eq!(
-        hand_card(&g, BLAZE).state.spellboosts,
+        hand_card(&g, BLAZE).state().spellboosts,
         0,
         "fusion is not a spell play"
     );
@@ -157,5 +157,5 @@ fn fusion_does_not_spellboost_the_hand() {
     // スペルをプレイすれば1回進む（回数を数えていることの確認）。
     let wisdom = hand_index(&g, WISDOM);
     step(&mut g, &db, Action::Play { hand: wisdom });
-    assert_eq!(hand_card(&g, BLAZE).state.spellboosts, 1);
+    assert_eq!(hand_card(&g, BLAZE).state().spellboosts, 1);
 }

@@ -57,12 +57,14 @@ pub(super) fn dialog(
             labels.trash_delete(),
             on(&input.delete, ()),
         )
+        .danger()
         .enabled(selected),
         ModalButton::new(
             ids::RECORDS_TRASH_EMPTY,
             labels.trash_empty(),
             on(&input.empty, ()),
         )
+        .danger()
         .enabled(!trash.empty && trash.read_error.is_none()),
         ModalButton::new(
             ids::RECORDS_TRASH_DONE,

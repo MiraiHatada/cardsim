@@ -121,7 +121,7 @@ impl Agent for ComboAgent {
                     .player(Seat::First)
                     .hand
                     .iter()
-                    .position(|h| h.card == CardId::new(COMBO_SPELL));
+                    .position(|h| h.card() == CardId::new(COMBO_SPELL));
                 match hand {
                     Some(hand) => {
                         self.played = true;
@@ -278,7 +278,7 @@ impl Agent for EnemyDestroyAgent {
             game.player(seat)
                 .hand
                 .iter()
-                .position(|h| h.card == CardId::new(card))
+                .position(|h| h.card() == CardId::new(card))
         };
         match game.phase {
             Phase::Mulligan { .. } => Action::Mulligan { swap: 0 },

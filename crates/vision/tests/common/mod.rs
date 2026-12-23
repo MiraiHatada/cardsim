@@ -548,15 +548,12 @@ pub(crate) fn gated_reader_factory(
 pub(crate) fn reading(n: usize) -> Reading {
     Reading {
         hud: cardsim_nerve::Hud {
-            my_life: Some(u8::try_from(n % 30).unwrap_or(0)),
+            my_life: Some(i16::try_from(n % 30).unwrap_or(0)),
             ..cardsim_nerve::Hud::default()
         },
         hand: None,
         board: None,
-        turn_button: TurnButton {
-            side: None,
-            green_ring: false,
-        },
+        turn_button: TurnButton { green_ring: false },
     }
 }
 

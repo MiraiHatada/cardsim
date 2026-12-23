@@ -43,7 +43,7 @@ fn sandalphon_direct_summons_at_six_evolutions_and_returns_to_hand_with_the_cres
         if summoned {
             assert_eq!(in_hand, 1);
             assert!(p.board.is_empty());
-            assert!(p.deck.iter().all(|c| c.card.raw() != SANDALPHON));
+            assert!(p.deck.iter().all(|c| c.card().raw() != SANDALPHON));
         }
     }
 }
@@ -76,17 +76,18 @@ fn sandalphon_direct_summons_after_six_real_evolutions_while_in_the_deck() {
         let p = game.player(Seat::First);
         assert_eq!(p.tally.battle_evolves, (i + 1) as u16);
         assert_eq!(
-            p.hand[0].state.evolutions_seen,
+            p.hand[0].state().evolutions_seen,
             (i + 1) as u8,
             "the hand card's gauge counts the evolutions"
         );
         let in_deck = p
             .deck
             .iter()
-            .find(|c| c.card.raw() == SANDALPHON)
+            .find(|c| c.card().raw() == SANDALPHON)
             .expect("Sandalphon is in the deck");
         assert_eq!(
-            in_deck.state.evolutions_seen, 0,
+            in_deck.state().evolutions_seen,
+            0,
             "the deck card has its own hand gauge of zero"
         );
         if i < 5 {
@@ -197,8 +198,8 @@ fn sandalphon_returns_as_a_new_card_without_its_deck_cost_change() {
     common::set_deck(&mut game, Seat::Second, &[10021110, SANDALPHON, 10021110]);
     let p = common::player_mut(&mut game, Seat::Second);
     p.tally.battle_evolves = 6;
-    for c in p.deck.iter_mut().filter(|c| c.card.raw() == SANDALPHON) {
-        c.state.deck_cost_add = -3;
+    for c in p.deck.iter_mut().filter(|c| c.card().raw() == SANDALPHON) {
+        c.state_mut().deck_cost_add = -3;
     }
     game.step(&db, Action::EndTurn).unwrap();
     let def = db.get(CardId::new(SANDALPHON));
@@ -206,7 +207,7 @@ fn sandalphon_returns_as_a_new_card_without_its_deck_cost_change() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card.raw() == SANDALPHON)
+        .find(|h| h.card().raw() == SANDALPHON)
         .expect("the card returned to the hand");
     assert_eq!(card.cost(def), 6);
 }
@@ -243,7 +244,7 @@ fn a_direct_summon_stays_in_the_deck_when_the_board_is_full() {
     );
     assert_eq!(me.board.len(), 5);
     assert!(
-        me.deck.iter().any(|c| c.card.raw() == ZERAEL),
+        me.deck.iter().any(|c| c.card().raw() == ZERAEL),
         "the direct summon does not happen on a full board, so the card stays in the deck"
     );
 }
@@ -444,18 +445,18 @@ fn aika_adds_a_new_printed_card_and_burns_it_when_the_hand_is_full() {
         let p = common::player_mut(&mut game, Seat::First);
         p.tally.destroyed_followers = vec![CardId::new(ZERAEL)];
         let mut modified = common::make_hand_card(800, ZERAEL);
-        modified.state.atk_mod = 3;
-        modified.state.life_mod = 2;
-        modified.state.cost = cardsim_core::Timed::settled(-2);
+        modified.state_mut().atk_mod = 3;
+        modified.state_mut().life_mod = 2;
+        modified.state_mut().cost = cardsim_core::Timed::settled(-2);
         p.hand.push(modified);
     }
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     let p = game.player(Seat::First);
     assert_eq!(p.hand.len(), 2);
     let added = &p.hand[1];
-    assert_eq!(added.card, CardId::new(ZERAEL));
+    assert_eq!(added.card(), CardId::new(ZERAEL));
     assert_eq!(
-        added.state,
+        *added.state(),
         ReserveState::default(),
         "the new card has the printed state"
     );
@@ -672,7 +673,7 @@ fn satan_replaces_the_deck_with_the_apocalypse_deck() {
         .player(Seat::First)
         .deck
         .iter()
-        .map(|c| c.card.raw())
+        .map(|c| c.card().raw())
         .collect();
     deck.sort_unstable();
     assert_eq!(
@@ -694,7 +695,7 @@ fn mazelbane_crest_replaces_the_deck_and_wins_on_deck_out() {
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     let me = game.player(Seat::First);
     assert_eq!(me.leader_area.crests[0].card.raw(), 10304112);
-    let mut deck: Vec<u32> = me.deck.iter().map(|c| c.card.raw()).collect();
+    let mut deck: Vec<u32> = me.deck.iter().map(|c| c.card().raw()).collect();
     deck.sort_unstable();
     let mut card_set: Vec<u32> = cardsim_cards::card_id_table()
         .card_set(3)

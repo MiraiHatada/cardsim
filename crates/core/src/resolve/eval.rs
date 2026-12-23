@@ -6,8 +6,25 @@ use super::{
     CardDb, CardId, CardKind, Cond, Ctx, Evolution, Game, InstanceId, Keywords, ReferentGroups,
     SUPER_EVOLVE_TURN, Seat, Settled, Tribes, Unit, Value,
 };
+use crate::reserve::try_count;
+use crate::state::Unseen;
 
 impl Game {
+    /// `id` が指す場のカードかクレストの現在のカウント。
+    fn countdown_of(&self, id: InstanceId) -> Option<u8> {
+        if let Some((seat, i)) = self.find_unit(id) {
+            return self.player(seat).board[i].countdown;
+        }
+        [Seat::First, Seat::Second].into_iter().find_map(|seat| {
+            self.player(seat)
+                .leader_area
+                .crests
+                .iter()
+                .find(|c| c.id == id)
+                .and_then(|c| c.countdown)
+        })
+    }
+
     pub(crate) fn eval_ctx(&self, controller: Seat, enhance: u8, super_evolving: bool) -> Ctx {
         Ctx {
             controller,
@@ -51,8 +68,8 @@ impl Game {
         }
     }
 
-    pub(crate) fn eval_value(&self, db: &CardDb, v: &Value, ctx: &Ctx) -> i32 {
-        match v {
+    pub(crate) fn eval_value(&self, db: &CardDb, v: &Value, ctx: &Ctx) -> Result<i32, Unseen> {
+        Ok(match v {
             Value::Const(n) => *n,
             Value::ThisCost => i32::from(ctx.this_cost.unwrap_or(0)),
             Value::DiscardedCost => ctx.discarded.iter().map(|&(_, cost)| i32::from(cost)).sum(),
@@ -62,13 +79,13 @@ impl Game {
                     + self.living_followers(Seat::Second).count()) as i32
             }
             Value::AddedCost => {
-                let in_hand: i32 = self
-                    .player(ctx.controller)
-                    .hand
-                    .iter()
-                    .filter(|h| ctx.referents.added_all().contains(&h.id))
-                    .map(|h| i32::from(h.cost(db.get(h.card))))
-                    .sum();
+                let mut in_hand = 0;
+                for h in &self.player(ctx.controller).hand {
+                    if ctx.referents.added_all().contains(&h.id) {
+                        let (card, state) = h.seen()?;
+                        in_hand += i32::from(state.cost(db.get(card)));
+                    }
+                }
                 in_hand + ctx.overflow_cost
             }
             Value::LastHealed => ctx.last_healed,
@@ -86,12 +103,9 @@ impl Game {
                 .living_followers(ctx.controller)
                 .filter(|u| u.keywords.contains(Keywords::WARD))
                 .count() as i32,
-            Value::HandAmuletCount => self
-                .player(ctx.controller)
-                .hand
-                .iter()
-                .filter(|h| db.get(h.card).kind == CardKind::Amulet)
-                .count() as i32,
+            Value::HandAmuletCount => try_count(&self.player(ctx.controller).hand, |h| {
+                Ok(db.get(h.seen()?.0).kind == CardKind::Amulet)
+            })? as i32,
             Value::ReturnedCount => ctx.returned as i32,
             Value::SpellboostsFrom(start) => start + i32::from(ctx.this_spellboosts),
             // 自分の場のその種類の印の数をXとする（土の印・証拠）。
@@ -113,42 +127,33 @@ impl Game {
                     - self.living_followers(ctx.controller).count() as i32
             }
             // 「Xは選んだカードの攻撃力」（(card:10473110)）。手札での変更も含む。
-            Value::ChosenAttack(slot) => {
-                ctx.chosen
-                    .get(*slot)
-                    .and_then(|ids| ids.first())
-                    .map_or(0, |&id| {
-                        if let Some((s, i)) = self.find_unit(id) {
-                            return self.player(s).board[i].atk;
+            Value::ChosenAttack(slot) => match ctx.chosen.get(*slot).and_then(|ids| ids.first()) {
+                None => 0,
+                Some(&id) => match self.find_unit(id) {
+                    Some((s, i)) => self.player(s).board[i].atk,
+                    None => match self.player(ctx.controller).hand.iter().find(|h| h.id == id) {
+                        None => 0,
+                        Some(h) => {
+                            let (card, state) = h.seen()?;
+                            db.get(card).atk + state.atk_mod_total()
                         }
-                        self.player(ctx.controller)
-                            .hand
-                            .iter()
-                            .find(|h| h.id == id)
-                            .map_or(0, |h| {
-                                let def = db.get(h.card);
-                                def.atk + h.atk_mod_total()
-                            })
-                    })
-            }
+                    },
+                },
+            },
             // 自分の場にいる、元のコストがn以上のフォロワーの数（(card:10674110) の【超進化時】）。
             Value::AllyFollowersOfOriginalCostAtLeast(n) => self
                 .living_followers(ctx.controller)
                 .filter(|u| db.get(u.card).cost >= *n)
                 .count() as i32,
-            Value::Neg(inner) => -self.eval_value(db, inner, ctx),
+            Value::Neg(inner) => -self.eval_value(db, inner, ctx)?,
             // 自分の手札の枚数がX（(card:10111130) ほか）。
             // プレイしたカードはもう手札に無く、同じ能力の前の段で引いたカードは数える（《カードQ&A:10111130》）。
             // 絞り込みは `CardFilter`（タイプと種類。「コストXの…」も読む）。コストは現時点での手札のコスト。
-            Value::HandCount(filter) => self
-                .player(ctx.controller)
-                .hand
-                .iter()
-                .filter(|h| {
-                    let def = db.get(h.card);
-                    self.filter_matches(db, filter, def, h.cost(def), ctx)
-                })
-                .count() as i32,
+            Value::HandCount(filter) => try_count(&self.player(ctx.controller).hand, |h| {
+                let (card, state) = h.seen()?;
+                let def = db.get(card);
+                self.filter_matches(db, filter, def, state.cost(def), ctx)
+            })? as i32,
             Value::AllyFollowerCountOfTribe(tribe) => self
                 .living_followers(ctx.controller)
                 .filter(|u| u.tribes.matches(*tribe))
@@ -166,29 +171,28 @@ impl Game {
             Value::DestroyedCount => ctx.destroyed as i32,
             Value::DeckBanishedCount => ctx.deck_banished as i32,
             Value::DiscardedCount => ctx.discarded.len() as i32,
+            Value::ThisCountdown => ctx
+                .source
+                .and_then(|id| self.countdown_of(id))
+                .map_or(0, i32::from),
             Value::EnemyLeaderMissingLife => {
                 let p = self.player(ctx.controller.other());
                 (p.max_life - p.life).max(0)
             }
             // 「Xは選んだカードの体力である」（(card:10262310)）。攻撃力と同じく、手札での変更も含む。
-            Value::ChosenLife(slot) => {
-                ctx.chosen
-                    .get(*slot)
-                    .and_then(|ids| ids.first())
-                    .map_or(0, |&id| {
-                        if let Some((s, i)) = self.find_unit(id) {
-                            return self.player(s).board[i].life;
+            Value::ChosenLife(slot) => match ctx.chosen.get(*slot).and_then(|ids| ids.first()) {
+                None => 0,
+                Some(&id) => match self.find_unit(id) {
+                    Some((s, i)) => self.player(s).board[i].life,
+                    None => match self.player(ctx.controller).hand.iter().find(|h| h.id == id) {
+                        None => 0,
+                        Some(h) => {
+                            let (card, state) = h.seen()?;
+                            db.get(card).life + state.life_mod_total()
                         }
-                        self.player(ctx.controller)
-                            .hand
-                            .iter()
-                            .find(|h| h.id == id)
-                            .map_or(0, |h| {
-                                let def = db.get(h.card);
-                                def.life + h.life_mod_total()
-                            })
-                    })
-            }
+                    },
+                },
+            },
             // このターンに破壊された自分の（タイプ）フォロワーの元の攻撃力と体力の合計（(card:90034120)）。
             // 破壊されたカードの印刷された値を足す 《FAQ:s99nerwk4》。
             // 破壊された(card:90034120) 自身も元の1/1で数える。
@@ -207,34 +211,39 @@ impl Game {
                 .and_then(|id| self.find_unit(id))
                 .map_or(0, |(s, i)| self.player(s).board[i].life.max(0)),
             Value::If(c, a, b) => {
-                if self.eval_cond(db, c, ctx) {
-                    self.eval_value(db, a, ctx)
+                if self.eval_cond(db, c, ctx)? {
+                    self.eval_value(db, a, ctx)?
                 } else {
-                    self.eval_value(db, b, ctx)
+                    self.eval_value(db, b, ctx)?
                 }
             }
-        }
+        })
     }
 
     /// ターン終了を押した時点で決める条件を判定する [rule:turn-end.settled]。
-    pub(super) fn eval_settled(&self, db: &CardDb, settled: Settled<'_>, ctx: &Ctx) -> bool {
+    pub(super) fn eval_settled(
+        &self,
+        db: &CardDb,
+        settled: Settled<'_>,
+        ctx: &Ctx,
+    ) -> Result<bool, Unseen> {
         match settled {
             Settled::Cond(c) => self.eval_cond(db, c, ctx),
             // 「信仰値を-nして」は、ターン終了を押した時点のこのカードに紐づく信仰の値がn以上かで決まる [rule:turn-end.faith-pay-settled] [rule:faith.linked]。
             // 払うときに値を見直すのは `Effect::PayFaith` の解決。
-            Settled::FaithPay { cost, .. } => self.faith_of(db, ctx).is_some_and(|i| {
+            Settled::FaithPay { cost, .. } => Ok(self.faith_of(db, ctx).is_some_and(|i| {
                 self.player(ctx.controller).leader_area.faiths[i].value >= u32::from(cost)
-            }),
+            })),
         }
     }
 
-    pub(super) fn eval_cond(&self, db: &CardDb, c: &Cond, ctx: &Ctx) -> bool {
+    pub(super) fn eval_cond(&self, db: &CardDb, c: &Cond, ctx: &Ctx) -> Result<bool, Unseen> {
         let at = core::ptr::from_ref::<Cond>(c) as usize;
         if let Some(&(_, held)) = ctx.settled.iter().find(|(a, _)| *a == at) {
-            return held;
+            return Ok(held);
         }
         let me = self.player(ctx.controller);
-        match c {
+        Ok(match c {
             Cond::Enhanced(n) => ctx.enhance >= *n,
             Cond::Overflow => me.overflow(),
             Cond::SuperEvolving => ctx.super_evolving,
@@ -242,11 +251,11 @@ impl Game {
             Cond::OwnLeaderLifeAtMost(n) => me.life <= *n,
             Cond::SuperEvolveTurn => me.turns_taken >= SUPER_EVOLVE_TURN[ctx.controller.index()],
             Cond::HandSpellsAtLeast(n) => {
-                let spells = me
-                    .hand
-                    .iter()
-                    .filter(|h| db.get(h.card).kind == CardKind::Spell)
-                    .count();
+                let spells =
+                    try_count(
+                        &me.hand,
+                        |h| Ok(db.get(h.seen()?.0).kind == CardKind::Spell),
+                    )?;
                 spells >= usize::from(*n)
             }
             Cond::OwnBoardAtLeast(n) => {
@@ -270,6 +279,30 @@ impl Game {
                 ctx.discarded.iter().any(|&(c, _)| db.get(c).kind == *kind)
             }
             Cond::ThisCostIs(n) => ctx.this_cost == Some(*n),
+            Cond::ThisCostAtMost(n) => ctx.this_cost.is_some_and(|c| c <= *n),
+            Cond::OwnLeaderDamagedThisTurn => me.tally.leader_damaged_this_turn,
+            Cond::OwnLifeBelowEnemy => me.life < self.player(ctx.controller.other()).life,
+            Cond::HandAndDeckAtLeast(filter, n) => {
+                let mut count = 0;
+                for card in &me.hand {
+                    let (id, state) = card.seen()?;
+                    let def = db.get(id);
+                    count +=
+                        usize::from(self.filter_matches(db, filter, def, state.cost(def), ctx)?);
+                }
+                for card in &me.deck {
+                    let (id, state) = card.seen()?;
+                    let def = db.get(id);
+                    count += usize::from(self.filter_matches(
+                        db,
+                        filter,
+                        def,
+                        state.deck_cost(def),
+                        ctx,
+                    )?);
+                }
+                count >= usize::from(*n)
+            }
             Cond::AttackingFollower => ctx.subject.is_some(),
             Cond::EngagedDamaged => {
                 ctx.subject
@@ -280,21 +313,21 @@ impl Game {
                     })
             }
             Cond::HandTopOriginalCostsExceed(n) => {
-                let top = |seat: Seat| -> u32 {
+                let top = |seat: Seat| -> Result<u32, Unseen> {
                     let mut costs: Vec<u8> = self
                         .player(seat)
                         .hand
                         .iter()
-                        .map(|h| db.get(h.card).cost)
-                        .collect();
+                        .map(|h| Ok(db.get(h.seen()?.0).cost))
+                        .collect::<Result<_, Unseen>>()?;
                     costs.sort_unstable_by(|a, b| b.cmp(a));
-                    costs
+                    Ok(costs
                         .iter()
                         .take(usize::from(*n))
                         .map(|&c| u32::from(c))
-                        .sum()
+                        .sum())
                 };
-                top(ctx.controller) > top(ctx.controller.other())
+                top(ctx.controller)? > top(ctx.controller.other())?
             }
             Cond::AttackedLeaderLastTurn => me.tally.attacked_leader_last_turn,
             Cond::RallyAtLeast(n) => {
@@ -310,7 +343,11 @@ impl Game {
             Cond::FusedKindsAtLeast(n) => ctx.fused_kinds >= usize::from(*n),
             Cond::ArtifactKindsAtLeast(n) => me.tally.artifacts_entered.len() >= usize::from(*n),
             Cond::DeckHighlander | Cond::DeckHighlanderAtPlay => {
-                let mut cards: Vec<CardId> = me.deck.iter().map(|h| h.card).collect();
+                let mut cards: Vec<CardId> = me
+                    .deck
+                    .iter()
+                    .map(|h| Ok(h.seen()?.0))
+                    .collect::<Result<_, Unseen>>()?;
                 cards.sort_unstable();
                 cards.windows(2).all(|w| w[0] != w[1])
             }
@@ -343,7 +380,8 @@ impl Game {
             Cond::HandSameCostAtLeast(n) => {
                 let mut counts = [0usize; 256];
                 for h in &me.hand {
-                    counts[usize::from(h.cost(db.get(h.card)))] += 1;
+                    let (card, state) = h.seen()?;
+                    counts[usize::from(state.cost(db.get(card)))] += 1;
                 }
                 counts.iter().any(|&c| c >= usize::from(*n))
             }
@@ -406,8 +444,8 @@ impl Game {
                         self.player(s).board[i].evolution == Evolution::SuperEvolved
                     }),
             },
-            Cond::Not(inner) => !self.eval_cond(db, inner, ctx),
-        }
+            Cond::Not(inner) => !self.eval_cond(db, inner, ctx)?,
+        })
     }
 
     /// このターンに破壊された自分の（タイプ）フォロワーの元の攻撃力と体力の合計（(card:90034120)） 《FAQ:s99nerwk4》。

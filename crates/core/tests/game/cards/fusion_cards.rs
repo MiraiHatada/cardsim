@@ -184,6 +184,6 @@ pub(crate) fn hand_cards(g: &Game) -> Vec<u32> {
     g.player(Seat::First)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect()
 }

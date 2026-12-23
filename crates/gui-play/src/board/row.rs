@@ -5,11 +5,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
-use cardsim_gui_parts::art::card_art_size;
 use cardsim_gui_parts::widgets::{
-    ART_H, ART_RADIUS, ArtBox, BOARD_W, BORDER, CARD_H, CARD_RADIUS, ORNAMENT_H, StatLayout,
-    StatValues, Ui, WIDE_W, card_strip, cost_badge, empty_slot, keyword_chips, kind_row, labelled,
-    name_line, ornament, picture_area, stats_row,
+    BOARD_W, CARD_H, CardFace, CardNumbers, CardSize, ORNAMENT_H, StatValues, Ui,
+    card as card_part, empty_slot, labelled, ornament,
 };
 
 use super::super::screen::{Mark, PlayScreen};
@@ -90,69 +88,45 @@ fn board_tile(
     let palette = ui.palette;
     let zone = Zone::board(seat, card.slot);
     let lines = ui.labels.board_card(card);
-    let border = if mark.selected {
-        palette.picked
-    } else if mark.hovered || mark.target {
-        palette.target
-    } else if mark.source {
-        palette.source
+    let size = if card.evolution == Evolution::SuperEvolved {
+        CardSize::super_evolved()
     } else {
-        palette.border
+        CardSize::tile(BOARD_W)
     };
-    let wide = card.evolution == Evolution::SuperEvolved;
-    let width = if wide { WIDE_W } else { BOARD_W };
-    let keywords: Vec<String> = ui
-        .labels
-        .keywords(card.keywords)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    let art_size = card_art_size(card.evolution);
-    let picture = picture_area(
-        palette,
-        ui.art,
-        card.image_key.as_deref(),
-        art_size,
-        &card.name,
-        ArtBox {
-            width: width - BORDER * 2.,
-            height: ART_H,
-            radius: ART_RADIUS,
-        },
-        card.dimmed,
-    )
-    .child(cost_badge(
-        palette,
-        card.stats.cost,
-        card.stats.printed_cost,
-    ))
-    .when(!keywords.is_empty(), |picture| {
-        picture.child(keyword_chips(palette, keywords))
-    });
-    let layout = StatLayout {
-        in_hand: false,
-        tight: false,
-    };
-    let stats = if card.is_follower {
-        stats_row(
-            palette,
-            StatValues {
-                atk: card.stats.atk,
-                life: card.stats.life,
-                printed_atk: card.stats.printed_atk,
-                printed_life: card.stats.printed_life,
-                max_life: Some(card.stats.max_life),
-            },
-            layout,
-        )
+    let numbers = if card.is_follower {
+        CardNumbers::Stats(StatValues {
+            atk: card.stats.atk,
+            life: card.stats.life,
+            printed_atk: card.stats.printed_atk,
+            printed_life: card.stats.printed_life,
+            max_life: Some(card.stats.max_life),
+        })
     } else {
         // カウントダウンがあるアミュレットは、種類の名前ではなく「カウントダウン」と数。
-        let label = if card.countdown.is_some() {
-            ui.labels.countdown()
-        } else {
-            ui.labels.card_kind(card.kind)
-        };
-        kind_row(palette, label, card.countdown, layout)
+        CardNumbers::Kind {
+            label: if card.countdown.is_some() {
+                ui.labels.countdown()
+            } else {
+                ui.labels.card_kind(card.kind)
+            },
+            countdown: card.countdown,
+        }
+    };
+    let face = CardFace {
+        name: &card.name,
+        class: card.class,
+        kind: Some(card.kind),
+        image_key: card.image_key.as_deref(),
+        evolution: card.evolution,
+        cost: Some((card.stats.cost, card.stats.printed_cost)),
+        keywords: ui
+            .labels
+            .keywords(card.keywords)
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        numbers,
+        unusable: false,
     };
     // 盤面が変わる前のカードを右の欄に出す。
     let info = card.info.clone().map(|info| InfoCard {
@@ -164,34 +138,24 @@ fn board_tile(
     let mut wrapper = div()
         .relative()
         .flex_none()
-        .w(px(width))
+        .w(px(size.width()))
         .h(px(FIELD_ROW_H))
         .pt(px(ORNAMENT_H));
-    let mut tile = labelled(ids::board(seat, card.slot), Role::Image, lines.join(" "))
-        .aria_selected(mark.selected)
-        .w(px(width))
-        .h(px(CARD_H))
-        .rounded(px(CARD_RADIUS))
-        .border(px(BORDER))
-        .border_color(border)
-        .bg(palette.panel2)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .cursor_pointer()
-        .child(picture)
-        .child(
-            card_strip(palette, card.evolution)
-                .child(name_line(&card.name, false))
-                .child(stats),
-        )
-        .on_click(move |_, window, cx| {
-            if let Some(card) = &info {
-                inspect(card, window, cx);
-            }
-            cx.stop_propagation();
-            press(&zone, window, cx);
-        });
+    let mut tile = card_part(
+        ui,
+        ids::board(seat, card.slot),
+        lines.join(" "),
+        size,
+        &face,
+        mark.frame(),
+    )
+    .on_click(move |_, window, cx| {
+        if let Some(card) = &info {
+            inspect(card, window, cx);
+        }
+        cx.stop_propagation();
+        press(&zone, window, cx);
+    });
     if mark.source {
         tile = drag_source(tile, zone, card.name.clone(), input);
     }
@@ -268,9 +232,9 @@ mod tests {
             id: CardId::new(1),
             name: name.to_string(),
             image_key: None,
+            class: None,
             evolution: Evolution::None,
             keywords: Keywords::default(),
-            dimmed: false,
             is_follower: true,
             kind: CardKind::Follower,
             stats,

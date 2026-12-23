@@ -93,7 +93,7 @@ mod ordering {
             .player(Seat::First)
             .deck
             .iter()
-            .map(|card| card.card.raw())
+            .map(|card| card.card().raw())
             .collect();
         assert!(
             deck.contains(&LEFT_PING) && deck.contains(&RIGHT_HEAL),
@@ -159,12 +159,12 @@ mod ordering {
         assert!(
             me.deck
                 .iter()
-                .any(|card| card.card == CardId::new(LEFT_PING)),
+                .any(|card| card.card() == CardId::new(LEFT_PING)),
             "the left card went to the deck"
         );
         assert_eq!(me.hand.len(), 1);
         assert_eq!(
-            me.hand[0].card,
+            me.hand[0].card(),
             CardId::new(RIGHT_HEAL),
             "the right card stays"
         );
@@ -310,7 +310,7 @@ mod ordering {
         me.hand = vec![make_hand_card(900, SUMMON_FROM_DECK)];
         me.deck.clear();
         let mut in_deck = deck_card(&mut g, BOOSTED_ENTERED);
-        in_deck.state.spellboosts = 2;
+        in_deck.state_mut().spellboosts = 2;
         player_mut(&mut g, Seat::First).deck = vec![in_deck].into();
         cast(&mut g, &db);
         let me = g.player(Seat::First);
@@ -348,28 +348,28 @@ mod spellboost_cards {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(2))
+            .find(|h| h.card() == CardId::new(2))
             .expect("the hand card stays");
         assert_eq!(
-            hand_card.cost(db.get(hand_card.card)),
+            hand_card.cost(db.get(hand_card.card())),
             1,
             "2 - 1 in the hand"
         );
-        assert_eq!(hand_card.state.atk_mod, 1);
+        assert_eq!(hand_card.state().atk_mod, 1);
 
         let deck_card = &g.player(Seat::First).deck[0];
-        assert_eq!(deck_card.card, CardId::new(3));
+        assert_eq!(deck_card.card(), CardId::new(3));
         assert_eq!(
-            deck_card.state.cost.permanent(),
+            deck_card.state().cost.permanent(),
             0,
             "the deck card is not a hand card"
         );
         assert_eq!(
             (
-                deck_card.state.atk_mod,
-                deck_card.state.life_mod,
-                deck_card.state.deck_atk_mod,
-                deck_card.state.deck_life_mod
+                deck_card.state().atk_mod,
+                deck_card.state().life_mod,
+                deck_card.state().deck_atk_mod,
+                deck_card.state().deck_life_mod
             ),
             (0, 0, 0, 0)
         );
@@ -395,10 +395,10 @@ mod spellboost_cards {
 
         let deck = &g.player(Seat::First).deck;
         assert_eq!(deck.len(), 1);
-        assert_eq!(deck[0].card, CardId::new(2));
+        assert_eq!(deck[0].card(), CardId::new(2));
         assert_eq!(deck[0].id, test_id(601), "the identity stays in the deck");
         assert_eq!(
-            deck[0].state.cost.permanent(),
+            deck[0].state().cost.permanent(),
             -1,
             "cheapened while in the deck"
         );

@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::action::{Action, ActionError, Target};
-use crate::card::{CardDb, CardId, CardKind, Keywords};
+use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords};
 use crate::effect::{
     CardFilter, ChoiceFilter, Event, Rewrite, Trigger, TurnSide, WatchCommon, WatchEvent,
 };
@@ -15,7 +15,7 @@ use crate::occurrence::{EnterSpec, Occurrence};
 use crate::state::{
     Activation, DirectSummonKind, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP,
     OPENING_HAND, Outcome, Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat,
-    Unit,
+    Unit, Unseen,
 };
 use crate::trace::{EntryView, PublicPlay, SeatSet};
 
@@ -27,7 +27,13 @@ const EXTRA_PP_REFRESH_TURN: u32 = 6;
 
 impl Game {
     pub fn legal_actions(&self, db: &CardDb) -> Vec<Action> {
-        match self.phase {
+        self.legal_actions_with_dropped(db).0
+    }
+
+    /// 合法手の並びと、中身の無い札を参照して除外した候補の有無。
+    /// 中身の無い手札をプレイする手と【融合】の元にする手も除外に数える。
+    pub fn legal_actions_with_dropped(&self, db: &CardDb) -> (Vec<Action>, bool) {
+        let actions = match self.phase {
             Phase::Over(_) => Vec::new(),
             Phase::Mulligan(seat) => {
                 let n = self.player(seat).hand.len();
@@ -41,19 +47,17 @@ impl Game {
                     .map(|m| Action::Mulligan { swap: m as u8 })
                     .collect()
             }
-            Phase::Main(seat) => self.main_actions(db, seat),
+            Phase::Main(seat) => return self.main_actions(db, seat),
             Phase::Choosing(seat) => {
-                let mut out: Vec<Action> = self
-                    .current_candidates(db, seat)
-                    .into_iter()
-                    .map(Action::Choose)
-                    .collect();
+                let (picks, dropped) = self.current_candidates(db, seat);
+                let mut out: Vec<Action> = picks.into_iter().map(Action::Choose).collect();
                 if self.can_end_materials() {
                     out.push(Action::Choose(Pick::Done));
                 }
-                out
+                return (out, dropped);
             }
-        }
+        };
+        (actions, false)
     }
 
     /// 【融合】の素材は1枚以上選べば選び終えてよい。
@@ -74,41 +78,60 @@ impl Game {
             .find(|f| matches!(f, ChoiceFilter::FusionMaterial(_)))
     }
 
-    fn main_actions(&self, db: &CardDb, seat: Seat) -> Vec<Action> {
+    /// 手札のカードをプレイできるか。
+    fn can_play(&self, db: &CardDb, seat: Seat, hand_card: &ReserveCard) -> Result<bool, Unseen> {
+        let me = self.player(seat);
+        let (card, state) = hand_card.seen()?;
+        let def = db.get(card);
+        if def.rewrites.contains(&Rewrite::Unplayable) {
+            return Ok(false);
+        }
+        let budget = me.available_pp();
+        let form = if state.cost(def) <= budget {
+            def
+        } else {
+            match Self::alt_form(db, def, budget) {
+                Some(form) => db.get(form),
+                None => return Ok(false),
+            }
+        };
+        if form.kind != CardKind::Spell && me.board.len() >= MAX_BOARD {
+            return Ok(false);
+        }
+        self.spell_targets_ok(db, seat, hand_card, def, form)
+    }
+
+    /// 手札のカードに【融合】できるか。
+    /// 【融合】はカードごとに1ターンに1回でき、PPを払わない。手札に素材が1枚以上あれば合法 [rule:fusion.in-hand-once]。
+    fn can_fuse(&self, db: &CardDb, seat: Seat, hand_card: &ReserveCard) -> Result<bool, Unseen> {
+        let (card, state) = hand_card.seen()?;
+        let Some(filter) = Self::fusion_filter(db, card) else {
+            return Ok(false);
+        };
+        Ok(state.fused_turn != self.turn
+            && !self
+                .candidates(db, seat, filter, &[hand_card.id], false, &[])?
+                .is_empty())
+    }
+
+    fn main_actions(&self, db: &CardDb, seat: Seat) -> (Vec<Action>, bool) {
         let me = self.player(seat);
         let mut out = Vec::new();
+        let mut dropped = false;
 
-        let budget = me.available_pp();
         for (i, hand_card) in me.hand.iter().enumerate() {
-            let def = db.get(hand_card.card);
-            let ok = match self.played_form(db, seat, hand_card) {
-                Some(form) => {
-                    let fits = db.get(form).kind == CardKind::Spell || me.board.len() < MAX_BOARD;
-                    fits && self.spell_targets_ok(db, seat, hand_card, form)
-                }
-                None => {
-                    let fits = def.kind == CardKind::Spell || me.board.len() < MAX_BOARD;
-                    hand_card.cost(def) <= budget
-                        && fits
-                        && self.spell_targets_ok(db, seat, hand_card, hand_card.card)
-                }
-            };
-            if !def.rewrites.contains(&Rewrite::Unplayable) && ok {
-                out.push(Action::Play { hand: i });
+            match self.can_play(db, seat, hand_card) {
+                Ok(true) => out.push(Action::Play { hand: i }),
+                Ok(false) => {}
+                Err(Unseen) => dropped = true,
             }
         }
 
-        // 【融合】：カードごとに1ターンに1回でき、PPを払わない。手札に素材が1枚以上あれば合法 [rule:fusion.in-hand-once]。
         for (i, hand_card) in me.hand.iter().enumerate() {
-            let Some(filter) = Self::fusion_filter(db, hand_card.card) else {
-                continue;
-            };
-            if hand_card.state.fused_turn != self.turn
-                && !self
-                    .candidates(db, seat, filter, &[hand_card.id], false, &[])
-                    .is_empty()
-            {
-                out.push(Action::Fuse { hand: i });
+            match self.can_fuse(db, seat, hand_card) {
+                Ok(true) => out.push(Action::Fuse { hand: i }),
+                Ok(false) => {}
+                Err(Unseen) => dropped = true,
             }
         }
 
@@ -140,45 +163,67 @@ impl Game {
             out.push(Action::ArmExtraPp);
         }
         out.push(Action::EndTurn);
-        out
+        (out, dropped)
     }
 
     /// 対象を選ぶスペルはすべての対象が選べなければならない [rule:choose.not-enough]。
     /// 捨てる手札も選べなければならない [rule:discard.spell-needs-choice]。
     /// 手札を複数枚選ぶ形は指定の枚数に届かなければならない [rule:discard.spell-needs-choice] [rule:hand-to-deck.choose]。
-    /// スペル自身はプレイすると手札を離れるので、候補にはならない。`card` は `hand_card` をプレイする形（`alt_forms` の要素か `hand_card.card`）。
+    /// スペル自身はプレイすると手札を離れるので、候補にはならない。
+    /// `def` は `hand_card` の定義、`form` はプレイする形（`alt_forms` の要素の定義か `def`）。
     fn spell_targets_ok(
         &self,
         db: &CardDb,
         seat: Seat,
         hand_card: &ReserveCard,
-        card: CardId,
-    ) -> bool {
-        let def = db.get(card);
-        if def.kind != CardKind::Spell {
+        def: &CardDef,
+        form: &CardDef,
+    ) -> Result<bool, Unseen> {
+        if form.kind != CardKind::Spell {
             // ファンファーレは選べる手札が無くても出せ、選べる分だけ選んで働く [rule:discard.fanfare-noop] [rule:hand-to-deck.choose]。
-            return true;
+            return Ok(true);
         }
-        let enhance = self.enhance_level(db, seat, hand_card);
+        let enhance = self.enhance_level_of(db, seat, def);
         let ctx = self.eval_ctx(seat, enhance, false);
-        def.abilities(Trigger::Spell)
-            .flat_map(|a| &a.choices)
-            .all(|spec| {
-                let need = self.eval_value(db, &spec.count, &ctx).max(0) as usize;
-                self.candidates(db, seat, spec.filter, &[hand_card.id], false, &[])
-                    .len()
-                    >= need
-            })
+        for spec in form.abilities(Trigger::Spell).flat_map(|a| &a.choices) {
+            let need = self.eval_value(db, &spec.count, &ctx)?.max(0) as usize;
+            let found = self.candidates(db, seat, spec.filter, &[hand_card.id], false, &[])?;
+            if found.len() < need {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// 【アクセラレート】／【結晶】：残りのPPがカードのコストより少ないとき、残りのPP以下で最大のコストの形でプレイする [rule:accelerate.auto] [rule:crystal.auto]。
-    /// None = `hand_card.card` としてプレイする（かプレイできない）。形のコストはカードのコストの変化で変わらない [rule:accelerate.cost]。
+    /// `None` なら元の形でプレイするか、プレイできない。別の形のコストに手札でのコスト変更は反映しない [rule:accelerate.cost]。
+    ///
+    /// # Panics
+    ///
+    /// `hand_card` に中身が無い場合。
     pub fn played_form(&self, db: &CardDb, seat: Seat, hand_card: &ReserveCard) -> Option<CardId> {
-        let def = db.get(hand_card.card);
+        self.try_played_form(db, seat, hand_card)
+            .expect("a normal board has no unseen card")
+    }
+
+    /// プレイする別の形を返す。中身の無い札では `Unseen` を返す。
+    fn try_played_form(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        hand_card: &ReserveCard,
+    ) -> Result<Option<CardId>, Unseen> {
+        let (card, state) = hand_card.seen()?;
+        let def = db.get(card);
         let budget = self.player(seat).available_pp();
-        if hand_card.cost(def) <= budget {
-            return None;
+        if state.cost(def) <= budget {
+            return Ok(None);
         }
+        Ok(Self::alt_form(db, def, budget))
+    }
+
+    /// `def` の別の形のうち、コストが `budget` 以下で最大のもの。
+    fn alt_form(db: &CardDb, def: &CardDef, budget: u8) -> Option<CardId> {
         def.alt_forms
             .iter()
             .copied()
@@ -221,7 +266,7 @@ impl Game {
 
         let mut out = Vec::new();
         for (a, unit) in me.board.iter().enumerate() {
-            let (vs_follower, vs_leader) = self.attack_rights(unit);
+            let (vs_follower, vs_leader) = self.attack_rights(unit, me.overflow());
             if !wards.is_empty() && !unit.keywords.contains(Keywords::IGNORE_WARD) {
                 if vs_follower {
                     out.extend(wards.iter().map(|&d| Action::Attack {
@@ -250,10 +295,15 @@ impl Game {
     /// ターンプレイヤーのユニットの状態タプル `(フォロワーを攻撃できる, リーダーを攻撃できる)`。
     /// 場に出たターンでも、進化・超進化したフォロワーはフォロワーを攻撃できる。
     /// この攻撃権は【突進】のキーワードではない [rule:evolve.bonus] [rule:evolve.super-bonus] [rule:evolve.attack-kept]。
-    fn attack_rights(&self, unit: &Unit) -> (bool, bool) {
+    fn attack_rights(&self, unit: &Unit, overflow: bool) -> (bool, bool) {
+        // 【覚醒】の判定は攻撃しようとする時点で行う [rule:keyword.cannot-attack-without-overflow]。
         if !unit.is_follower()
             || unit.out_of_attacks()
             || unit.keywords.contains(Keywords::CANNOT_ATTACK)
+            || (!overflow
+                && unit
+                    .keywords
+                    .contains(Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW))
         {
             return (false, false);
         }
@@ -266,7 +316,13 @@ impl Game {
         )
     }
 
+    /// 中身の無い札を参照した時点で指し手を止める。
+    /// 値を与えて実行する場合は盤面を変えずに [`ActionError::Unseen`] を返す。ただし先に値の失敗があればそちらを返す。
+    /// 値を与えない対局には中身の無い札が無い。
     pub fn step(&mut self, db: &CardDb, action: Action) -> Result<(), ActionError> {
+        if !self.legal_actions(db).contains(&action) {
+            return Err(ActionError::Illegal);
+        }
         // 与えた値で流すときは、指し手を試してから盤面を差し替える。
         // 値が尽きた・候補に無い・余ったならその指し手は失敗し、盤面は変えない。
         if self.given.is_given() {
@@ -275,41 +331,44 @@ impl Game {
             let moments = core::mem::take(&mut self.moments);
             let mut trial = self.clone();
             trial.moments = moments;
-            let result = trial.step_inner(db, action);
+            let result = match trial.apply_action(db, action) {
+                Ok(()) => trial.given.outcome(),
+                // 値が先に尽きたか候補に無ければ、候補の先頭で仮に進めているので先に起きた失敗を返す。
+                Err(Unseen) => Err(match trial.given.failure() {
+                    Some(earlier) => earlier,
+                    None => ActionError::Unseen { turn: trial.turn },
+                }),
+            };
             let moments = core::mem::take(&mut trial.moments);
-            if result.is_err() {
-                self.moments = moments;
-                return result;
-            }
-            if let Err(error) = trial.given.outcome() {
+            if let Err(error) = result {
                 self.moments = moments;
                 return Err(error);
             }
             *self = trial;
             self.moments = moments;
-            Ok(())
         } else {
-            self.step_inner(db, action)
+            // 途中まで変わった盤面でエラーを返さない。
+            self.apply_action(db, action)
+                .expect("a normal board has no unseen card");
         }
+        Ok(())
     }
 
-    fn step_inner(&mut self, db: &CardDb, action: Action) -> Result<(), ActionError> {
-        if !self.legal_actions(db).contains(&action) {
-            return Err(ActionError::Illegal);
-        }
+    /// 合法と確かめた指し手を実行する。失敗したら残りの処理は実行しない。
+    fn apply_action(&mut self, db: &CardDb, action: Action) -> Result<(), Unseen> {
         match (self.phase, action) {
-            (Phase::Mulligan(seat), Action::Mulligan { swap }) => self.mulligan(db, seat, swap),
-            (Phase::Main(seat), Action::Play { hand }) => self.play(db, seat, hand),
+            (Phase::Mulligan(seat), Action::Mulligan { swap }) => self.mulligan(db, seat, swap)?,
+            (Phase::Main(seat), Action::Play { hand }) => self.play(db, seat, hand)?,
             (Phase::Main(seat), Action::Attack { attacker, target }) => {
-                self.attack(db, seat, attacker, target);
+                self.attack(db, seat, attacker, target)?;
             }
             (Phase::Main(seat), Action::Evolve { unit }) => {
-                self.begin_evolve(db, seat, unit, false);
+                self.begin_evolve(db, seat, unit, false)?;
             }
             (Phase::Main(seat), Action::SuperEvolve { unit }) => {
-                self.begin_evolve(db, seat, unit, true);
+                self.begin_evolve(db, seat, unit, true)?;
             }
-            (Phase::Main(seat), Action::Engage { unit }) => self.engage(db, seat, unit),
+            (Phase::Main(seat), Action::Engage { unit }) => self.engage(db, seat, unit)?,
             (Phase::Main(seat), Action::Fuse { hand }) => {
                 let card = self.player(seat).hand[hand].id;
                 let enactment = self.enact_fuse(seat, card);
@@ -319,13 +378,13 @@ impl Game {
                     Activation::Fuse { card },
                     Trigger::Fused,
                     enactment,
-                );
+                )?;
             }
             (Phase::Main(seat), Action::ArmExtraPp) => {
                 let _ = self.enact_arm_extra_pp(seat);
             }
-            (Phase::Choosing(seat), Action::Choose(pick)) => self.choose(db, seat, pick),
-            (Phase::Main(seat), Action::EndTurn) => self.end_turn(db, seat),
+            (Phase::Choosing(seat), Action::Choose(pick)) => self.choose(db, seat, pick)?,
+            (Phase::Main(seat), Action::EndTurn) => self.end_turn(db, seat)?,
             _ => unreachable!("legal_actions only yields actions matching the phase"),
         }
         self.check_leaders();
@@ -336,7 +395,7 @@ impl Game {
         Ok(())
     }
 
-    fn mulligan(&mut self, db: &CardDb, seat: Seat, swap: u8) {
+    fn mulligan(&mut self, db: &CardDb, seat: Seat, swap: u8) -> Result<(), Unseen> {
         let mut returned = Vec::new();
         for i in 0..self.player(seat).hand.len() {
             if swap & (1 << i) == 0 {
@@ -344,10 +403,10 @@ impl Game {
             }
             // 引き直すカードは、戻すカードを山札に入れる前に選ぶ（戻したカードは候補に入らない）。
             let card = self
-                .take_deck_card_any(seat)
+                .take_deck_card_any(seat)?
                 .expect("deck has cards after the opening draw");
             let mut fresh = card;
-            fresh.apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck);
+            fresh.try_apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck)?;
             let old = core::mem::replace(&mut self.player_mut(seat).hand[i], fresh);
             // 戻したカードはデッキで同一性を保つ。
             returned.push(old);
@@ -372,11 +431,12 @@ impl Game {
 
         match seat {
             Seat::First => self.phase = Phase::Mulligan(Seat::Second),
-            Seat::Second => self.start_turn(db, Seat::First),
+            Seat::Second => self.start_turn(db, Seat::First)?,
         }
+        Ok(())
     }
 
-    fn start_turn(&mut self, db: &CardDb, seat: Seat) {
+    fn start_turn(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
         self.turn += 1;
         self.phase = Phase::Main(seat);
         // 【コンボ】はこのターンの間のプレイだけを数える [rule:combo.count]。
@@ -458,18 +518,19 @@ impl Game {
         self.queue
             .push_back(QueueItem::DirectSummon(seat, DirectSummonKind::TurnStart));
         self.collect_deaths(db);
-        self.drain_queue(db);
+        self.drain_queue(db)?;
         if self.is_over() {
-            return;
+            return Ok(());
         }
         // 両方のプレイヤーが毎ターン引く。先攻の1ターン目も [rule:turn.first-draw]。
-        if let Some((_, drawn)) = self.draw(db, seat) {
+        if let Some((_, drawn)) = self.draw(db, seat)? {
             self.queue_drawn_triggers(db, drawn);
-            self.drain_queue(db);
+            self.drain_queue(db)?;
         }
+        Ok(())
     }
 
-    fn end_turn(&mut self, db: &CardDb, seat: Seat) {
+    fn end_turn(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
         let enactment = self.enact_end_turn(seat);
         let turn_common = self
             .commit_enactment(db, &enactment)
@@ -478,23 +539,23 @@ impl Game {
         // どれが働くかは両方のプレイヤーについて、ターン終了を押したこの瞬間に決める [rule:turn-end.settled]。
         // 自分の段 → デッキの【直接召喚】→ 相手の段（クレスト → 場）を続けて積み、一度に処理する。
         // 同じ契機の段：手札の「自分のターン終了時」を、自分のクレストと場のカードより先に積む [rule:in-hand.turn-end] [rule:resolve.same-trigger-order]。
-        self.queue_own_turn_end_stage(db, seat, turn_common);
+        self.queue_own_turn_end_stage(db, seat, turn_common)?;
         // デッキで働く自分のターン終了時：場のカードの能力の後、それが破壊したカードのラストワードの前（《カードQ&A:10903210》）。
         // ターン終了ボタンを押した時点で条件を判定し、解決時には判定し直さない [rule:turn-end.settled]。
-        let candidates = self.turn_end_direct_summon_candidates(db, seat);
+        let candidates = self.turn_end_direct_summon_candidates(db, seat)?;
         self.queue
             .push_back(QueueItem::TurnEndDirectSummon(seat, candidates));
         // 「相手のターン終了時」の能力は、相手のクレストを付与された順に積み、次に相手の場のカードを古い順に積む [rule:turn-end.enemy-crests]。
-        self.queue_opponent_turn_end_stage(db, seat.other(), turn_common);
-        self.drain_queue(db);
+        self.queue_opponent_turn_end_stage(db, seat.other(), turn_common)?;
+        self.drain_queue(db)?;
         if self.is_over() {
-            return;
+            return Ok(());
         }
         // 「ターン終了まで」はターン終了時の処理がすべて終わった後に切れる [rule:stats.until-turn-end]。
-        self.expire_until_end_of_turn(db, seat);
+        self.expire_until_end_of_turn(db, seat)?;
         // 使わなかった有効化はここで解除する。権利は残る [rule:extra-pp.commit]。
         self.player_mut(seat).extra_pp_armed = false;
-        self.start_turn(db, seat.other());
+        self.start_turn(db, seat.other())
     }
 
     /// デッキが0枚のときのドローを処理する。死神のカードを引けば負け、勝利のカードを引けば勝ち [rule:zones.deck-out]。
@@ -513,10 +574,14 @@ impl Game {
 
     /// 1枚引く。手札に入ればそのカードの同一性IDを返す。
     /// 山札は順の無い集まりなので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
-    pub(crate) fn draw(&mut self, db: &CardDb, seat: Seat) -> Option<(InstanceId, WatchCommon)> {
-        let Some(card) = self.take_deck_card_any(seat) else {
+    pub(crate) fn draw(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+    ) -> Result<Option<(InstanceId, WatchCommon)>, Unseen> {
+        let Some(card) = self.take_deck_card_any(seat)? else {
             self.deck_out(seat);
-            return None;
+            return Ok(None);
         };
         self.deck_to_hand(db, seat, card, None)
     }
@@ -532,10 +597,10 @@ impl Game {
         seat: Seat,
         mut card: ReserveCard,
         filter: Option<&CardFilter>,
-    ) -> Option<(InstanceId, WatchCommon)> {
+    ) -> Result<Option<(InstanceId, WatchCommon)>, Unseen> {
         if self.player(seat).hand.len() >= MAX_HAND {
             // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
-            let card_id = card.card;
+            let (card_id, _) = card.seen()?;
             let id = card.id;
             self.player_mut(seat).send_to_cemetery();
             self.commit(Occurrence::Burned {
@@ -544,13 +609,13 @@ impl Game {
                 known_to: SeatSet::of(seat),
                 from_deck: Some(id),
             });
-            return None;
+            return Ok(None);
         }
         let id = card.id;
-        let card_id = card.card;
-        card.apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck);
-        let cost = card.cost(db.get(card_id));
-        let keywords = db.get(card_id).marks() | card.state.keywords;
+        card.try_apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck)?;
+        let (card_id, state) = card.seen()?;
+        let cost = state.cost(db.get(card_id));
+        let keywords = db.get(card_id).marks() | state.keywords;
         self.player_mut(seat).hand.push(card);
         let at = self.player(seat).hand.len() - 1;
         let def = db.get(card_id);
@@ -568,13 +633,22 @@ impl Game {
         };
         let common = WatchCommon::from_occurrence(&occurrence);
         self.commit(occurrence);
-        Some((id, common))
+        Ok(Some((id, common)))
     }
 
     /// 使えるPPで届く最大の【エンハンス】のしきい値（0 = 無し）。
-    pub(crate) fn enhance_level(&self, db: &CardDb, seat: Seat, hand_card: &ReserveCard) -> u8 {
+    pub(crate) fn enhance_level(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        hand_card: &ReserveCard,
+    ) -> Result<u8, Unseen> {
+        Ok(self.enhance_level_of(db, seat, db.get(hand_card.seen()?.0)))
+    }
+
+    /// カード定義から【エンハンス】のしきい値を求める。
+    fn enhance_level_of(&self, db: &CardDb, seat: Seat, def: &CardDef) -> u8 {
         let avail = self.player(seat).available_pp();
-        let def = db.get(hand_card.card);
         // 自分のフォロワーでは【エンハンス】が働かない：ふつうのコストを払ってプレイする。
         if def.kind == CardKind::Follower && self.follower_fanfare_suppressed(db, seat) {
             return 0;
@@ -601,14 +675,15 @@ impl Game {
     }
 
     /// プレイの成立を仮の盤面に当てる。手札を離れ、PPを払い、【コンボ】を1増やす。
-    fn enact_play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Enactment {
+    fn enact_play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Result<Enactment, Unseen> {
         let before = Ledger::capture(self, seat, None);
-        let played_as = self.played_form(db, seat, &self.player(seat).hand[hand]);
+        let played_as = self.try_played_form(db, seat, &self.player(seat).hand[hand])?;
         let p = self.player_mut(seat);
         let hand_card = p.hand.remove(hand);
         // プレイしているカードは自分自身を数える [rule:combo.count]。
         p.combo = p.combo.saturating_add(1);
-        let def = db.get(hand_card.card);
+        let (card_id, state) = hand_card.seen()?;
+        let def = db.get(card_id);
         // プレイした形の元のコストで数える（《カードQ&A:10904110》）。
         let original_cost = played_as.map_or(def.cost, |form| db.get(form).cost);
         let (enhance, kind, paid) = match played_as {
@@ -618,24 +693,28 @@ impl Game {
                 (0, form.kind, form.cost)
             }
             None => {
-                let enhance = self.enhance_level(db, seat, &hand_card);
+                let enhance = self.enhance_level(db, seat, &hand_card)?;
                 let paid = if enhance > 0 {
                     enhance
                 } else {
-                    hand_card.cost(def)
+                    state.cost(def)
                 };
                 self.pay(seat, paid);
                 (enhance, def.kind, paid)
             }
         };
         // 払ったPPと、場に出るユニットの画面に出る値は観測者に見える。
-        let entry = matches!(kind, CardKind::Follower | CardKind::Amulet)
-            .then(|| EntryView::of_play(db, &hand_card, played_as));
-        Enactment::Play {
+        let entry = match kind {
+            CardKind::Follower | CardKind::Amulet => {
+                Some(EntryView::try_of_play(db, &hand_card, played_as)?)
+            }
+            CardKind::Spell | CardKind::Crest => None,
+        };
+        Ok(Enactment::Play {
             before,
             seat,
             id: hand_card.id,
-            card: hand_card.card,
+            card: card_id,
             played: PublicPlay {
                 paid,
                 enhance,
@@ -643,17 +722,18 @@ impl Game {
                 entry,
             },
             original_cost,
-        }
+        })
     }
 
-    fn play(&mut self, db: &CardDb, seat: Seat, hand: usize) {
+    fn play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Result<(), Unseen> {
         let hand_card = self.player(seat).hand[hand].clone();
-        let enactment = self.enact_play(db, seat, hand);
+        let enactment = self.enact_play(db, seat, hand)?;
         let Enactment::Play { played, .. } = &enactment else {
             unreachable!("play returns a play enactment");
         };
         let (enhance, played_as) = (played.enhance, played.played_as);
-        let trigger = match db.get(played_as.unwrap_or(hand_card.card)).kind {
+        let (card_id, _) = hand_card.seen()?;
+        let trigger = match db.get(played_as.unwrap_or(card_id)).kind {
             CardKind::Spell => Trigger::Spell,
             CardKind::Follower | CardKind::Amulet => Trigger::Fanfare,
             CardKind::Crest => unreachable!("crests are never in a hand"),
@@ -663,7 +743,7 @@ impl Game {
             enhance,
             played_as,
         };
-        self.begin_activation(db, seat, activation, trigger, enactment);
+        self.begin_activation(db, seat, activation, trigger, enactment)
     }
 
     /// 仮の盤面でPPを払い、アクト済みにする。成立の記録には宣言時点のタイプを残す。
@@ -684,7 +764,7 @@ impl Game {
         }
     }
 
-    fn engage(&mut self, db: &CardDb, seat: Seat, unit: usize) {
+    fn engage(&mut self, db: &CardDb, seat: Seat, unit: usize) -> Result<(), Unseen> {
         let u = &self.player(seat).board[unit];
         let (id, cost) = (u.id, db.get(u.card).engage_cost().expect("legal engage"));
         let enactment = self.enact_engage(seat, unit, id, cost);
@@ -694,7 +774,7 @@ impl Game {
             Activation::Engage { unit: id },
             Trigger::Engage(cost),
             enactment,
-        );
+        )
     }
 
     /// 融合の成立を始める。素材は最後の選択で決まるので、確定の時に完成する。
@@ -726,7 +806,13 @@ impl Game {
         }
     }
 
-    fn begin_evolve(&mut self, db: &CardDb, seat: Seat, unit: usize, super_evolve: bool) {
+    fn begin_evolve(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        unit: usize,
+        super_evolve: bool,
+    ) -> Result<(), Unseen> {
         let id = self.player(seat).board[unit].id;
         let enactment = self.enact_evolve(seat, id, super_evolve);
         self.begin_activation(
@@ -738,7 +824,7 @@ impl Game {
             },
             Trigger::Evolve,
             enactment,
-        );
+        )
     }
 
     /// 進化によるステータスと状態の変化。能力は働かせない。攻撃権は `unit.evolution` から決まるので、キーワードは足さない [rule:evolve.attack-kept]。
@@ -768,15 +854,17 @@ impl Game {
         id: InstanceId,
         super_evolve: bool,
         manual: bool,
-    ) -> Option<WatchCommon> {
-        let seat = self.evolve_unit(id, super_evolve, manual)?;
+    ) -> Result<Option<WatchCommon>, Unseen> {
+        let Some(seat) = self.evolve_unit(id, super_evolve, manual) else {
+            return Ok(None);
+        };
         let hand_mutated = self.apply_reserve_mutation_zone(
             db,
             seat,
             ReserveZone::Hand,
             &CardFilter::ANY,
             &ReserveMutation::AddEvolutions(1),
-        );
+        )?;
         let (card, kind, class, tribes, keywords, _) = self.unit_watch_facts(db, id);
         let occurrence = Occurrence::Evolved {
             seat,
@@ -791,7 +879,7 @@ impl Game {
         };
         let common = WatchCommon::from_occurrence(&occurrence);
         self.commit(occurrence);
-        Some(common)
+        Ok(Some(common))
     }
 
     /// 場のユニットのカウントダウンを `delta` だけ変え、0なら破壊の印を付ける。死亡を集めるのは呼び出し側。
@@ -810,7 +898,13 @@ impl Game {
         self.commit(Occurrence::CountdownChanged { unit: id });
     }
 
-    fn attack(&mut self, db: &CardDb, seat: Seat, attacker: usize, target: Target) {
+    fn attack(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        attacker: usize,
+        target: Target,
+    ) -> Result<(), Unseen> {
         let opp = seat.other();
         let att_id = self.player(seat).board[attacker].id;
         let def_id = match target {
@@ -826,15 +920,14 @@ impl Game {
         // 【攻撃時】は戦闘の前に解決する。攻撃した側か対象が死んでいれば戦闘は無い [rule:combat.triggers-first]。
         // 能力の解決で攻撃対象が死んだら、次の項目を解決する前にぶっとびが働く [rule:evolve.knockout-on-attack] [rule:evolve.knockout-timing]。
         self.queue_attack_triggers(db, attack_common, def_id);
-        self.drain_attack_queue(db, att_id, def_id, opp);
+        self.drain_attack_queue(db, att_id, def_id, opp)?;
         let living = |g: &Game, id: InstanceId| {
             g.find_unit(id)
                 .is_some_and(|(s, i)| !g.player(s).board[i].is_dead())
         };
         if self.is_over() || !living(self, att_id) || def_id.is_some_and(|d| !living(self, d)) {
             self.collect_deaths(db);
-            self.drain_queue(db);
-            return;
+            return self.drain_queue(db);
         }
         let att = {
             let (s, i) = self.find_unit(att_id).expect("living attacker");
@@ -843,7 +936,7 @@ impl Game {
 
         let mut damaged = Vec::new();
         let dealt = match def_id {
-            None => self.damage_leader(opp, att.atk.max(0)),
+            None => self.damage_leader(db, opp, att.atk.max(0)),
             Some(def_id) => {
                 let def = {
                     let (s, i) = self.find_unit(def_id).expect("living defender");
@@ -871,12 +964,12 @@ impl Game {
         self.collect_deaths(db);
         // ぶっとびは破壊の後、【ラストワード】など処理待ちの能力より先に働く [rule:evolve.knockout-timing]。
         if def_id.is_some_and(|def_id| self.knockback_happens(att_id, def_id)) {
-            self.damage_leader(opp, 1);
+            self.damage_leader(db, opp, 1);
         }
         self.check_leaders();
         // 交戦でダメージを受けたうえで破壊されなかった場合も数える [rule:damage.survived]。
         self.queue_survived_damage(db, &damaged);
-        self.drain_queue(db);
+        self.drain_queue(db)
     }
 
     /// 攻撃の成立を仮の盤面に当てる。攻撃の回数を増やし、【潜伏】を解く。
@@ -1078,5 +1171,293 @@ mod tests {
             }
         }
         assert!(saw_choosing, "the games never reached a choice");
+    }
+
+    // 中身の無い札はこのクレートの中でしか作れないので、指し手の入口の振る舞いもここで確かめる。
+    mod unseen_cards {
+        use super::*;
+        use crate::action::Target;
+        use crate::effect::{Actor, Cond, Event, FusionFilter, RandomDamagePool, Watch};
+        use alloc::boxed::Box;
+        use alloc::vec;
+
+        /// 能力の無いフォロワー。
+        const PLAIN: u32 = 1;
+        /// 【ファンファーレ】で手札の種類を尋ねる条件を読むフォロワー。
+        const READ_KIND: u32 = 2;
+        /// 【ファンファーレ】で手札のコストを尋ねるフォロワー。
+        const READ_COST: u32 = 3;
+        /// 【ファンファーレ】で手札の種類を尋ね、続けて乱数を引くフォロワー。
+        const READ_THEN_RANDOM: u32 = 4;
+        /// 【ファンファーレ】で乱数を引き、続けて手札の種類を尋ねるフォロワー。
+        const RANDOM_THEN_READ: u32 = 5;
+        /// 自分がフォロワーをプレイしたとき、手札の種類を尋ねるフォロワー。
+        const WATCH_READ: u32 = 6;
+        /// 自分がフォロワーをプレイしたとき、乱数を引くフォロワー。
+        const WATCH_RANDOM: u32 = 7;
+        /// 自分の手札のフォロワー1枚を選ぶスペル。
+        const CHOOSE_FOLLOWER: u32 = 8;
+        /// 能力の無いフォロワーを素材に【融合】できるフォロワー。
+        const FUSER: u32 = 9;
+
+        fn read() -> Effect {
+            Effect::If(
+                Cond::HandSpellsAtLeast(1),
+                Box::new(Effect::Damage(EffectTarget::EnemyLeader, Value::Const(1))),
+            )
+        }
+
+        fn random() -> Effect {
+            Effect::DamageRandom {
+                pool: RandomDamagePool::EnemyFollowersAndLeader,
+                amount: 1,
+            }
+        }
+
+        fn db() -> CardDb {
+            let fanfare = |effect| vec![Ability::new(Trigger::Fanfare, effect)];
+            let watch = |effect| {
+                let played = Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower);
+                vec![Ability::new(played, effect)]
+            };
+            let follower = |id, abilities| def(id, CardKind::Follower, 1, abilities);
+            let mut db = CardDb::new();
+            for card in [
+                follower(PLAIN, Vec::new()),
+                follower(READ_KIND, fanfare(read())),
+                follower(READ_COST, fanfare(Effect::BanishCheapestHandCard)),
+                follower(
+                    READ_THEN_RANDOM,
+                    fanfare(Effect::Seq(vec![read(), random()])),
+                ),
+                follower(
+                    RANDOM_THEN_READ,
+                    fanfare(Effect::Seq(vec![random(), read()])),
+                ),
+                follower(
+                    FUSER,
+                    vec![
+                        Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+                            ChoiceFilter::FusionMaterial(FusionFilter::Names(
+                                CardId::new(PLAIN),
+                                CardId::new(PLAIN),
+                            )),
+                            9,
+                        ),
+                    ],
+                ),
+                follower(WATCH_READ, watch(read())),
+                follower(WATCH_RANDOM, watch(random())),
+                def(
+                    CHOOSE_FOLLOWER,
+                    CardKind::Spell,
+                    1,
+                    vec![
+                        Ability::new(Trigger::Spell, Effect::Seq(Vec::new()))
+                            .choose(ChoiceFilter::AllyHandFollower, 1),
+                    ],
+                ),
+            ] {
+                db.insert(card);
+            }
+            db
+        }
+
+        /// 指定した席の手札を置き換え、PPを10にする。`None` は中身の無い札。
+        fn set_hand(game: &mut Game, seat: Seat, hand: &[Option<u32>]) {
+            let hand = hand
+                .iter()
+                .map(|card| {
+                    let id = game.alloc_id();
+                    card.map_or_else(
+                        || ReserveCard::unseen(id),
+                        |c| ReserveCard::new(id, CardId::new(c)),
+                    )
+                })
+                .collect();
+            let player = game.player_mut(seat);
+            player.hand = hand;
+            player.max_pp = 10;
+            player.pp = 10;
+        }
+
+        /// 値を与える対局を作り、ターンプレイヤーの場と手札を設定する。場のカードは攻撃できる。
+        fn table(db: &CardDb, board: &[u32], hand: &[Option<u32>]) -> (Game, Seat) {
+            let deck = vec![CardId::new(PLAIN); 30];
+            let mut game = Game::new(db, [deck.clone(), deck], 1).expect("a valid deck");
+            for _ in 0..2 {
+                game.step(db, Action::Mulligan { swap: 0 })
+                    .expect("a mulligan");
+            }
+            game.give_values(Vec::new());
+            let seat = game.active().expect("a turn has started");
+            for &card in board {
+                set_hand(&mut game, seat, &[Some(card)]);
+                game.step(db, Action::Play { hand: 0 })
+                    .expect("a board card");
+            }
+            for unit in &mut game.player_mut(seat).board {
+                unit.entered_turn = 0;
+            }
+            set_hand(&mut game, seat, hand);
+            (game, seat)
+        }
+
+        /// 手札の先頭をプレイする。失敗して盤面が変わらないことを確かめ、エラーを返す。
+        fn failed_play(db: &CardDb, board: &[u32], hand: &[Option<u32>]) -> ActionError {
+            let (mut game, _) = table(db, board, hand);
+            let before = game.clone();
+            let error = game
+                .step(db, Action::Play { hand: 0 })
+                .expect_err("the play fails");
+            assert_eq!(game, before, "a failed action leaves the board as it was");
+            error
+        }
+
+        fn stopped_at_the_unseen_card(db: &CardDb, board: &[u32], hand: &[Option<u32>]) {
+            let turn = table(db, board, hand).0.turn;
+            assert_eq!(
+                failed_play(db, board, hand),
+                ActionError::Unseen { turn },
+                "board {board:?}, hand {hand:?}"
+            );
+        }
+
+        #[test]
+        fn asking_an_unseen_hand_card_stops_the_action_and_keeps_the_board() {
+            let db = db();
+            for reader in [READ_KIND, READ_COST] {
+                stopped_at_the_unseen_card(&db, &[], &[Some(reader), None]);
+            }
+        }
+
+        #[test]
+        fn a_failure_after_the_turn_passes_reports_the_new_turn() {
+            let db = db();
+            let deck = vec![CardId::new(PLAIN); 30];
+            let mut game = Game::new(&db, [deck.clone(), deck], 1).expect("a valid deck");
+            game.step(&db, Action::Mulligan { swap: 0 })
+                .expect("a mulligan");
+            game.give_values(Vec::new());
+            // 後攻の引き直しの確定で相手（先攻）の最初のターンに入り、そのドローが中身の無い札を尋ねる。
+            let id = game.alloc_id();
+            game.player_mut(Seat::First)
+                .deck
+                .push(ReserveCard::unseen(id));
+            let before = game.clone();
+            let error = game
+                .step(&db, Action::Mulligan { swap: 0 })
+                .expect_err("the opening draw fails");
+            assert_eq!(
+                error,
+                ActionError::Unseen {
+                    turn: before.turn + 1
+                }
+            );
+            assert_eq!(game, before, "a failed action leaves the board as it was");
+        }
+
+        #[test]
+        fn actions_that_ask_no_contents_pass_with_an_unseen_card_in_hand() {
+            let db = db();
+            let (mut game, seat) = table(&db, &[PLAIN], &[Some(PLAIN), None]);
+            let attack = Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            };
+            game.step(&db, attack).expect("an attack asks no contents");
+            game.step(&db, Action::Play { hand: 0 })
+                .expect("a plain follower asks no contents");
+            assert_eq!(game.player(seat).board.len(), 2);
+            assert_eq!(game.player(seat).hand.len(), 1);
+        }
+
+        #[test]
+        fn nothing_after_a_failed_effect_runs() {
+            let db = db();
+            for (board, card) in [
+                (&[][..], READ_THEN_RANDOM),
+                (&[WATCH_READ, WATCH_RANDOM][..], PLAIN),
+            ] {
+                // 中身の無い札が無ければ後続の乱数まで進み、値を要求する。
+                assert!(matches!(
+                    failed_play(&db, board, &[Some(card)]),
+                    ActionError::NeedsValue(_)
+                ));
+                stopped_at_the_unseen_card(&db, board, &[Some(card), None]);
+            }
+        }
+
+        #[test]
+        fn values_running_out_before_the_failure_asks_for_the_value() {
+            let db = db();
+            let error = failed_play(&db, &[], &[Some(RANDOM_THEN_READ), None]);
+            assert!(matches!(error, ActionError::NeedsValue(_)), "{error:?}");
+        }
+
+        #[test]
+        fn only_the_candidates_that_ask_an_unseen_card_are_dropped() {
+            let db = db();
+            let hand = [Some(CHOOSE_FOLLOWER), Some(PLAIN), None];
+            let (game, _) = table(&db, &[], &hand);
+            let (actions, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(dropped);
+            assert_eq!(game.legal_actions(&db), actions);
+            assert_eq!(actions, vec![Action::Play { hand: 1 }, Action::EndTurn]);
+
+            let (game, _) = table(&db, &[], &hand[..2]);
+            let (actions, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(!dropped, "nothing is dropped without an unseen card");
+            assert!(actions.contains(&Action::Play { hand: 0 }));
+        }
+
+        #[test]
+        fn an_unseen_card_is_dropped_from_the_picks_of_a_choice() {
+            let db = db();
+            let hand = [Some(CHOOSE_FOLLOWER), Some(PLAIN), Some(PLAIN)];
+            let (mut game, seat) = table(&db, &[], &hand);
+            game.step(&db, Action::Play { hand: 0 })
+                .expect("a choice starts");
+            let (picks, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(!dropped);
+            assert_eq!(picks.len(), 2);
+
+            // 選ぶ途中で手札の1枚の中身が無くなった盤面。
+            let id = game.alloc_id();
+            *game.player_mut(seat).hand.last_mut().expect("a hand card") = ReserveCard::unseen(id);
+            let (left, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(dropped);
+            assert_eq!(left, picks[..1]);
+        }
+
+        #[test]
+        fn materials_passed_over_in_a_fusion_are_not_asked() {
+            let db = db();
+            let hand = [Some(FUSER), Some(PLAIN), Some(PLAIN), Some(PLAIN)];
+            let (mut game, seat) = table(&db, &[], &hand);
+            game.step(&db, Action::Fuse { hand: 0 })
+                .expect("a fusion starts");
+            game.step(&db, Action::Choose(Pick::Hand(2)))
+                .expect("a material is chosen");
+
+            // 選んだ素材より前の札は、もう候補にならない。
+            let unseen = ReserveCard::unseen(game.alloc_id());
+            game.player_mut(seat).hand[1] = unseen;
+            let (picks, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(!dropped);
+            assert_eq!(
+                picks,
+                [Pick::Hand(3), Pick::Done].map(Action::Choose).to_vec()
+            );
+
+            // 後ろの札は候補なので、中身を尋ねて落とす。
+            let unseen = ReserveCard::unseen(game.alloc_id());
+            game.player_mut(seat).hand[3] = unseen;
+            let (picks, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(dropped);
+            assert_eq!(picks, [Action::Choose(Pick::Done)]);
+        }
     }
 }

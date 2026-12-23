@@ -162,7 +162,7 @@ fn yuube_crest_buffs_attacking_ocean_followers() {
         db.get(CardId::new(QUICKBLADER)).atk,
         "not ocean"
     );
-    let orcas = me.hand.iter().filter(|h| h.card == ORCA).count();
+    let orcas = me.hand.iter().filter(|h| h.card() == ORCA).count();
     assert_eq!(orcas, 1, "once per turn");
     let quick = db.get(CardId::new(QUICKBLADER)).atk;
     assert_eq!(game.player(Seat::Second).life, 20 - 2 * (base + 1) - quick);
@@ -322,7 +322,7 @@ fn drake_alzard_grows_with_earlier_copies_and_returns_through_its_crest() {
         .player(Seat::Second)
         .hand
         .iter()
-        .find(|h| h.card.raw() == id)
+        .find(|h| h.card().raw() == id)
         .expect("the crest adds the card");
     assert_eq!(returned.cost(def), 2);
 }

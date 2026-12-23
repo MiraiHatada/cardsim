@@ -12,7 +12,11 @@
 //!
 //! 16:9の画面では余白が0となり、どのアンカーでも同じ座標になる。
 
+use cardsim_cv::Image8Buf;
+use cardsim_cv::imgproc::{Interpolation, resize, warp_affine};
 use image::RgbaImage;
+
+use crate::marks::crop_rgba_rgb;
 
 /// 画面の倍率と寄せ先（左・中央・右 × 上・中央・下）ごとの原点。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,74 +199,124 @@ impl Region {
     }
 }
 
-/// 相手のカウンタ：手札のアイコンN、デッキのアイコンN、クラスによっては墓場のアイコンN。
-pub const ENEMY_COUNTS: Region = Region::anchored(1610, 40, 1890, 100, Anchor::End, Anchor::Start);
-/// 相手の「墓場の髑髏 ×N」の「×N」の部分（一部のクラスだけ。例：ナイトメア）。
-pub const ENEMY_GRAVE_BAR: Region =
-    Region::anchored(1778, 100, 1885, 155, Anchor::End, Anchor::Start);
-/// 「PP+1」（エクストラPP）ボタン全体。
-pub const EXTRA_PP: Region = Region::anchored(1590, 160, 1885, 250, Anchor::End, Anchor::Centre);
-/// ボタンの2行目「Nターン後に再使用可」の先頭の数字。
-pub const EXTRA_PP_COOLDOWN: Region =
-    Region::anchored(1635, 208, 1668, 246, Anchor::End, Anchor::Centre);
-/// その2行目の残り（行が表示されているかを見るのに使う）。
-pub const EXTRA_PP_COOLDOWN_LINE: Region =
-    Region::anchored(1635, 208, 1875, 246, Anchor::End, Anchor::Centre);
-/// 相手の「PP a /b」。
-pub const ENEMY_PP: Region = Region::anchored(1610, 262, 1905, 358, Anchor::End, Anchor::Centre);
 /// 丸いターン終了ボタン（青い「ターン終了」か赤い「ENEMY TURN」）。
 pub const TURN: Region = Region::anchored(1630, 370, 1860, 590, Anchor::End, Anchor::Centre);
-/// 自分の「PP a /b」。下のオーブの行は含まない。
-pub const MY_PP: Region = Region::anchored(1610, 605, 1905, 680, Anchor::End, Anchor::Centre);
-/// 「コンボ数 (icon) ×N」の「×N」の部分。
-pub const COMBO: Region = Region::anchored(246, 922, 332, 992, Anchor::Start, Anchor::End);
-/// 自分のカウンタ：手札のアイコンN、デッキのアイコンN、墓場のアイコンN。
-pub const MY_COUNTS: Region = Region::anchored(30, 990, 340, 1052, Anchor::Start, Anchor::End);
-/// 相手のリーダーのライフの探索範囲。
-pub const ENEMY_LIFE_SEARCH: Region =
-    Region::anchored(1070, 30, 1195, 150, Anchor::Centre, Anchor::Start);
-/// 相手のリーダーのライフ（赤い盾の中の数字。既定は1080pの箱）。
-pub const ENEMY_LIFE: Region = Region::anchored(1090, 45, 1175, 140, Anchor::Centre, Anchor::Start);
-/// 相手の進化ポイント（金のバッジ）。数字の下の点は含まない。
-pub const ENEMY_EP: Region = Region::anchored(790, 120, 880, 200, Anchor::Centre, Anchor::Start);
-/// 相手の超進化ポイント（紫のバッジ）。
-pub const ENEMY_SEP: Region = Region::anchored(1040, 120, 1130, 200, Anchor::Centre, Anchor::Start);
-/// 自分のリーダーのライフの探索範囲（手を上げた位置と下げた位置の両方を含む）。
-pub const MY_LIFE_SEARCH: Region =
-    Region::anchored(1080, 700, 1240, 930, Anchor::Centre, Anchor::End);
-/// 自分のリーダーのライフ（既定は1080pの箱）。
-pub const MY_LIFE: Region = Region::anchored(1125, 745, 1215, 845, Anchor::Centre, Anchor::End);
-/// 自分の進化ポイント。
-pub const MY_EP: Region = Region::anchored(795, 730, 885, 810, Anchor::Centre, Anchor::End);
-/// 自分の超進化ポイント。
-pub const MY_SEP: Region = Region::anchored(1030, 730, 1125, 810, Anchor::Centre, Anchor::End);
-/// 上のPP+1ボタンの探索範囲（相手が後攻のとき）。
-pub const EXTRA_PP_TOP_SEARCH: Region =
-    Region::anchored(1580, 150, 1895, 260, Anchor::End, Anchor::Centre);
-/// 下のPP+1ボタンの探索範囲（自分が後攻のとき）。
-pub const EXTRA_PP_BOT_SEARCH: Region =
-    Region::anchored(1580, 700, 1895, 860, Anchor::End, Anchor::End);
+
+/// 自分の枚数の欄：手札、デッキ、墓場。
+pub const MY_COUNTS: Region = Region::anchored(30, 985, 345, 1055, Anchor::Start, Anchor::End);
+/// 相手の枚数の欄：手札、デッキ、墓場。
+pub const ENEMY_COUNTS: Region = Region::anchored(1600, 35, 1895, 105, Anchor::End, Anchor::Start);
+/// 自分の専用パネル（コンボ数か、墓場の枚数）の数字。
+pub const MY_PANEL: Region = Region::anchored(240, 925, 340, 990, Anchor::Start, Anchor::End);
+/// 相手の専用パネルの数字。
+pub const ENEMY_PANEL: Region = Region::anchored(1780, 95, 1880, 160, Anchor::End, Anchor::Start);
+/// 自分のPPの現在値と最大値。
+pub const MY_PP: Region = Region::anchored(1610, 605, 1905, 690, Anchor::End, Anchor::Centre);
+/// 相手のPPの現在値と最大値。
+pub const ENEMY_PP: Region = Region::anchored(1610, 262, 1905, 358, Anchor::End, Anchor::Centre);
+/// 相手のリーダーの体力の盾。
+pub const ENEMY_SHIELD: Region =
+    Region::anchored(1080, 40, 1180, 145, Anchor::Centre, Anchor::Start);
+/// 自分のリーダーの体力の盾。
+pub const MY_SHIELD: Region = Region::anchored(1122, 745, 1222, 850, Anchor::Centre, Anchor::End);
+/// 手札の並びに応じて下がった自分の体力の盾。
+pub const MY_SHIELD_LOW: Region =
+    Region::anchored(1111, 812, 1211, 917, Anchor::Centre, Anchor::End);
+/// 相手の進化の丸（点を含む）。
+pub const ENEMY_EP: Region = Region::anchored(790, 115, 880, 215, Anchor::Centre, Anchor::Start);
+/// 相手の超進化の丸。
+pub const ENEMY_SEP: Region = Region::anchored(1040, 115, 1130, 215, Anchor::Centre, Anchor::Start);
+/// 自分の進化の丸。
+pub const MY_EP: Region = Region::anchored(795, 715, 885, 825, Anchor::Centre, Anchor::End);
+/// 自分の超進化の丸。
+pub const MY_SEP: Region = Region::anchored(1030, 715, 1125, 825, Anchor::Centre, Anchor::End);
+/// 下がった位置の自分の進化の丸。
+pub const MY_EP_LOW: Region = Region::anchored(784, 782, 874, 892, Anchor::Centre, Anchor::End);
+/// 下がった位置の自分の超進化の丸。
+pub const MY_SEP_LOW: Region = Region::anchored(1019, 782, 1114, 892, Anchor::Centre, Anchor::End);
+/// 上の（相手の）PP+1ボタンの「Nターン後に再使用可」の数字。
+pub const TOP_COOLDOWN: Region =
+    Region::anchored(1625, 205, 1680, 250, Anchor::End, Anchor::Centre);
+/// 下の（自分の）PP+1ボタンの再使用までのターン数。
+pub const BOTTOM_COOLDOWN: Region =
+    Region::anchored(1625, 770, 1680, 818, Anchor::End, Anchor::Centre);
+/// 上のPP+1ボタンの全体。
+pub const TOP_BUTTON: Region = Region::anchored(1625, 168, 1860, 250, Anchor::End, Anchor::Centre);
+/// 下のPP+1ボタンの全体。
+pub const BOTTOM_BUTTON: Region =
+    Region::anchored(1625, 733, 1860, 815, Anchor::End, Anchor::Centre);
 
 /// 領域名と領域の対応。デバッグ表示用。
 pub const REGIONS: &[(&str, Region)] = &[
-    ("enemy_counts", ENEMY_COUNTS),
-    ("enemy_grave_bar", ENEMY_GRAVE_BAR),
-    ("extra_pp", EXTRA_PP),
-    ("extra_pp_cooldown", EXTRA_PP_COOLDOWN),
-    ("extra_pp_cooldown_line", EXTRA_PP_COOLDOWN_LINE),
-    ("enemy_pp", ENEMY_PP),
     ("turn", TURN),
-    ("my_pp", MY_PP),
-    ("combo", COMBO),
     ("my_counts", MY_COUNTS),
-    ("enemy_life", ENEMY_LIFE),
+    ("enemy_counts", ENEMY_COUNTS),
+    ("my_panel", MY_PANEL),
+    ("enemy_panel", ENEMY_PANEL),
+    ("my_pp", MY_PP),
+    ("enemy_pp", ENEMY_PP),
+    ("enemy_shield", ENEMY_SHIELD),
+    ("my_shield", MY_SHIELD),
+    ("my_shield_low", MY_SHIELD_LOW),
     ("enemy_ep", ENEMY_EP),
     ("enemy_sep", ENEMY_SEP),
-    ("my_life", MY_LIFE),
     ("my_ep", MY_EP),
     ("my_sep", MY_SEP),
+    ("my_ep_low", MY_EP_LOW),
+    ("my_sep_low", MY_SEP_LOW),
+    ("top_cooldown", TOP_COOLDOWN),
+    ("bottom_cooldown", BOTTOM_COOLDOWN),
+    ("top_button", TOP_BUTTON),
+    ("bottom_button", BOTTOM_BUTTON),
 ];
 
+/// 欄を切り出して1080p相当のRGB画像にそろえる。切り出せなければ `None`。
+///
+/// 縮小には画素の面積平均、拡大には双線形補間を使う。拡大時は画面外を黒にする。
+pub fn normalized(frame: &RgbaImage, region: &Region) -> Option<Image8Buf> {
+    let (width, height) = (frame.width(), frame.height());
+    let place = Place::new(width, height);
+    let (bx0, by0, bx1, by1) = region.box_1080();
+    let (bx0, by0, bx1, by1) = (bx0.round(), by0.round(), bx1.round(), by1.round());
+    let out_width = (bx1 - bx0) as usize;
+    let out_height = (by1 - by0) as usize;
+    if place.scale >= 1.0 {
+        let rect = place.rect(region)?;
+        let rgb = crop_rgba_rgb(frame.as_raw(), width, height, rect)?;
+        if rect.width() as usize == out_width && rect.height() as usize == out_height {
+            return Some(rgb);
+        }
+        return resize(rgb.view(), out_width, out_height, Interpolation::Area);
+    }
+    if place.scale <= 0.0 {
+        return None;
+    }
+    let s = f64::from(place.scale);
+    let ox = f64::from(place.origin_x(region.anchor_x));
+    let oy = f64::from(place.origin_y(region.anchor_y));
+    let low = |origin: f64, value: f32| (origin + f64::from(value) * s).floor() - 1.0;
+    let high = |origin: f64, value: f32| (origin + f64::from(value) * s).ceil() + 1.0;
+    let rect = PixelRect {
+        x0: low(ox, bx0).max(0.0) as u32,
+        y0: low(oy, by0).max(0.0) as u32,
+        x1: high(ox, bx1).min(f64::from(width)).max(0.0) as u32,
+        y1: high(oy, by1).min(f64::from(height)).max(0.0) as u32,
+    };
+    if rect.x1 <= rect.x0 || rect.y1 <= rect.y0 {
+        return None;
+    }
+    let rgb = crop_rgba_rgb(frame.as_raw(), width, height, rect)?;
+    // `warp_affine` は元の点を出力の点へ写す向きの行列を取る。
+    let matrix = [
+        1.0 / s,
+        0.0,
+        (f64::from(rect.x0) - ox) / s - f64::from(bx0),
+        0.0,
+        1.0 / s,
+        (f64::from(rect.y0) - oy) / s - f64::from(by0),
+    ];
+    warp_affine(rgb.view(), &matrix, out_width, out_height)
+}
 /// `frame` から `region` を切り出す。切り取れなければ0×0の絵を返す。
 pub fn crop(frame: &RgbaImage, region: &Region) -> RgbaImage {
     let place = Place::new(frame.width(), frame.height());
@@ -317,22 +371,24 @@ mod tests {
     #[test]
     fn the_life_shields_hang_from_the_top_and_the_bottom() {
         let place = Place::new(1600, 1200);
-        let enemy = place.rect(&ENEMY_LIFE).expect("the enemy life is inside");
-        assert_eq!(enemy.y0, (45.0f32 / 1080.0 * 900.0).round() as u32);
-        let my = place.rect(&MY_LIFE).expect("my life is inside");
+        let enemy = place
+            .rect(&ENEMY_SHIELD)
+            .expect("the enemy shield is inside");
+        assert_eq!(enemy.y0, (40.0f32 / 1080.0 * 900.0).round() as u32);
+        let my = place.rect(&MY_SHIELD).expect("my shield is inside");
         assert_eq!(
             my.y1,
-            1200 - ((1080 - 845) as f32 * 5.0 / 6.0).round() as u32
+            1200 - ((1080 - 850) as f32 * 5.0 / 6.0).round() as u32
         );
         // 16:9の画面では、割合だけで測ったときと同じ箱になる
         let place = Place::new(1920, 1080);
         assert_eq!(
-            place.rect(&ENEMY_LIFE).map(PixelRect::tuple),
-            Some((1090, 45, 85, 95))
+            place.rect(&ENEMY_SHIELD).map(PixelRect::tuple),
+            Some((1080, 40, 100, 105))
         );
         assert_eq!(
-            place.rect(&MY_LIFE).map(PixelRect::tuple),
-            Some((1125, 745, 90, 100))
+            place.rect(&MY_SHIELD).map(PixelRect::tuple),
+            Some((1122, 745, 100, 105))
         );
     }
 

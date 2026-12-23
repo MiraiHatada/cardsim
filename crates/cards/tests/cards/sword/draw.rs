@@ -74,7 +74,7 @@ fn rakil_draws_a_spell_and_evolve_recovers_pp() {
 
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(SHIELD_BASH));
+    assert_eq!(p1.hand[0].card(), CardId::new(SHIELD_BASH));
     assert_eq!(p1.pp, 0); // 4消費。
 
     // 進化：PPを2回復。
@@ -105,7 +105,7 @@ fn silver_knight_commander_emilia_draws_only_sword_followers() {
     assert_eq!(me.hand.len(), 2);
     for h in &me.hand {
         assert_eq!(
-            db.get(h.card).class,
+            db.get(h.card()).class,
             cardsim_core::Class::Sword,
             "sword followers only"
         );
@@ -188,7 +188,7 @@ fn rusty_draws_every_copy_with_storm_on_super_evolve() {
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 2);
     for card in hand {
-        assert_eq!(card.card.raw(), rusty);
-        assert!(card.state.keywords.contains(Keywords::STORM));
+        assert_eq!(card.card().raw(), rusty);
+        assert!(card.state().keywords.contains(Keywords::STORM));
     }
 }

@@ -70,7 +70,7 @@ fn marippe_ignores_a_discounted_original_cost_four_follower() {
     p.pp = 4;
     p.max_pp = 4;
     let mut discounted = common::make_hand_card(600, GOLIATH);
-    discounted.state.cost = cardsim_core::Timed::settled(-1);
+    discounted.state_mut().cost = cardsim_core::Timed::settled(-1);
     p.hand = vec![common::make_hand_card(601, MARIPPE), discounted];
     game.step(&db, Action::Play { hand: 1 }).unwrap();
     game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
@@ -94,10 +94,10 @@ fn marippe_temporary_cost_then_strike() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
     let h = &game.player(Seat::First).hand[0];
-    assert_eq!(h.raw_cost(db.get(h.card)), -2);
+    assert_eq!(h.raw_cost(db.get(h.card())), -2);
     game.step(&db, Action::EndTurn).unwrap();
     let h = &game.player(Seat::First).hand[0];
-    assert_eq!(h.raw_cost(db.get(h.card)), 0);
+    assert_eq!(h.raw_cost(db.get(h.card())), 0);
 }
 
 // (card:90044310) の（2）で上がったコストを(card:10441120) の能力で0にする。
@@ -119,9 +119,9 @@ fn a_timed_cost_set_clears_the_opponent_turn_cost_rise() {
             .player(Seat::First)
             .hand
             .iter()
-            .find(|h| h.card == CardId::new(MARIPPE))
+            .find(|h| h.card() == CardId::new(MARIPPE))
             .expect("Marippe is in the hand");
-        card.cost(db.get(card.card))
+        card.cost(db.get(card.card()))
     };
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -155,7 +155,7 @@ fn hochan_halves_deck_costs() {
             common::deck_card(&mut game, BLADE),
         ];
         for h in &mut cards {
-            h.state.deck_halvings = before;
+            h.state_mut().deck_halvings = before;
         }
         let p1 = common::player_mut(&mut game, Seat::First);
         p1.deck = cards.into();
@@ -169,7 +169,7 @@ fn hochan_halves_deck_costs() {
         game.step(&db, Action::EndTurn).unwrap();
         assert_eq!(costs(&db, &game, Seat::First), vec![(BLADE, expect)]);
         let h = &game.player(Seat::First).hand[0];
-        assert_eq!(db.get(h.card).cost, 7, "original cost unchanged");
+        assert_eq!(db.get(h.card()).cost, 7, "original cost unchanged");
     }
 }
 
@@ -333,6 +333,6 @@ fn negative_raw_cost_is_kept() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
     let h = &game.player(Seat::First).hand[0];
-    assert_eq!(h.cost(db.get(h.card)), 0);
-    assert_eq!(h.state.cost.permanent(), -4, "raw cost -1");
+    assert_eq!(h.cost(db.get(h.card())), 0);
+    assert_eq!(h.state().cost.permanent(), -4, "raw cost -1");
 }

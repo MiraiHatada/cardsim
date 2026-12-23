@@ -2729,6 +2729,29 @@ mod list_failures {
             run.text
         );
     }
+
+    /// `cards.json` を変換できても、再録の原書が無く目録を組めなければ失敗として扱う。
+    #[test]
+    fn a_cards_file_that_builds_no_catalog_is_reported() {
+        let fixture = Fixture::build("no-catalog", 3, 1, |raw| {
+            // 1・2枚目は形の親なので、形を持たない3枚目を使う。
+            let third = raw.cards["sort_card_id_list"][2].to_string();
+            raw.cards["card_details"][&third]["common"]["base_card_id"] = json!(12_345_678);
+        });
+        let site = start(&fixture);
+        let out = scratch_out("no-catalog-out");
+        let run = fetch_cards(&site, &out, |_| {});
+        let outcome = completed(&run);
+        let written = fs::read(out.join("cards.json")).expect("cards.json");
+        assert!(cardsim_raw::convert(&written).is_ok(), "{}", run.text);
+        let why = outcome
+            .check_failure
+            .as_ref()
+            .map(ToString::to_string)
+            .expect("the check fails");
+        assert!(why.contains("base_card_id 12345678"), "{why}");
+        assert!(!outcome.ok());
+    }
 }
 
 mod details {
@@ -3385,7 +3408,88 @@ mod details {
         );
     }
 
-    /// 形（クレストなど）には公式に詳細が無いので、取った詳細や一覧の `cards` が指しても要求しない。
+    /// 一覧にレコードがある形だけ詳細を要求する。手元や取得した詳細にも形があってよい。
+    /// 取得前に見積もった件数と実際の要求数が一致する。
+    #[test]
+    fn only_a_form_with_a_record_has_its_detail_requested() {
+        // 先頭のカードにはレコード付きの【結晶】を持たせ、次のカードのクレストにはレコードを足さない。
+        let fixture = Fixture::build("form-record", LISTED, 1, |raw| {
+            let form = 10_021_112_u64;
+            raw.cards["specific_effect_card_info"][form.to_string()] =
+                json!({ "specific_effect_type": 2, "cost": 1, "skill_text": "結晶の文面" });
+            let mut record = card_detail(form, "結晶：カード0", true);
+            let common = &mut record["common"];
+            common["base_card_id"] = json!(form);
+            common["type"] = json!(2);
+            common["cost"] = json!(1);
+            common["atk"] = json!(0);
+            common["life"] = json!(0);
+            common["is_token"] = json!(true);
+            common["skill_text"] = json!("結晶の文面");
+            raw.cards["card_details"][form.to_string()] = record;
+        });
+        let form = fixture.listed[0] + 2;
+        let crest = fixture.listed[1] + 2;
+        // 親の詳細でも形を `card_details` と `specific_effect_card_info` の両方に入れる。
+        let raw = fixture.dir.join("fetched");
+        let listed_cards = read_json(&raw.join("cards.json"));
+        let parent = raw
+            .join("details")
+            .join(format!("{}.json", fixture.listed[0]));
+        let mut detail = read_json(&parent);
+        detail["card_details"][form.to_string()] =
+            listed_cards["card_details"][form.to_string()].clone();
+        detail["specific_effect_card_info"] = json!({
+            form.to_string(): listed_cards["specific_effect_card_info"][form.to_string()],
+        });
+        write_json(&parent, &detail);
+
+        let site = start(&fixture);
+        let out = scratch_out("form-record-out");
+        let request = UpdateRequest {
+            cards: Some(CardsRequest::default()),
+            faq: None,
+        };
+        // 一覧のカード・トークン・レコードを持つ形。
+        let expected = fixture.listed.len() + 2;
+        let checked = check_only(&site, &out, &request);
+        assert_eq!(checked.report().requests().details, expected);
+        let outcome = checked
+            .apply(&mut connect(&site), &mut |_| {})
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(outcome.ok(), "{outcome:?}");
+        let fetched = outcome.cards.expect("cards").fetched_details;
+        assert!(fetched.contains(&form.to_string()), "{fetched:?}");
+        assert!(!fetched.contains(&crest.to_string()), "{fetched:?}");
+        let stats = site.stats();
+        assert_eq!(stats["by_endpoint"]["card"], expected, "{stats}");
+
+        // 手元に親の詳細だけがある場合も、形の詳細を要求し、取れなければ失敗に数える。
+        fs::remove_file(out.join("details").join(format!("{form}.json"))).expect("remove");
+        site.set_rule(only(
+            Fault::Error { status: 500 },
+            Some("/web/CardList/card"),
+            Some(&format!("card_id={form}")),
+            Some(3),
+        ));
+        let checked = check_only(&site, &out, &request);
+        assert_eq!(checked.report().requests().details, 1);
+        let outcome = checked
+            .apply(&mut connect(&site), &mut |_| {})
+            .unwrap_or_else(|err| panic!("{err}"));
+        let failed = outcome.cards.expect("cards").failed_details;
+        assert_eq!(
+            failed,
+            vec![DetailFailure {
+                card_id: form.to_string(),
+                reason: "HTTP 500".to_string()
+            }]
+        );
+        let run = fetch_cards(&site, &out, |_| {});
+        assert_eq!(completed(&run).fetched_details, vec![form.to_string()]);
+    }
+
+    /// 一覧にレコードが無い形は、取得した詳細や一覧の `cards` が指しても要求しない。
     /// 手元の詳細に形が残っていても、次の回に要求しない。
     #[test]
     fn a_form_referenced_from_a_detail_or_the_list_is_not_requested() {

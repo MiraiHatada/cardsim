@@ -8,8 +8,8 @@
     reason = "the test builds the site JSON as a Value before writing the fixture"
 )]
 
-use cardsim_core::{CardId, Tribes};
-use cardsim_data::{CardCatalog, TextScope};
+use cardsim_core::{CardId, CardKind, Tribes};
+use cardsim_data::{CardCatalog, PrintId, TextScope};
 use cardsim_raw::ConvertError;
 use serde_json::{Value, json};
 
@@ -130,6 +130,161 @@ fn an_unknown_specific_effect_type_stops_the_load() {
         Err(ConvertError::Invalid(msg)) => {
             assert!(msg.contains("specific_effect_type 5"), "{msg}");
             assert!(msg.contains("10921112"), "{msg}");
+        }
+        other => panic!("expected ConvertError::Invalid, got {other:?}"),
+    }
+}
+
+/// 親（`CARD_ID`）から作る形のID。
+const FORM_ID: u32 = 10_921_112;
+
+/// 親と、種類が `specific_type` の形を含むJSON。`record` があれば形を `card_details` にも加える。
+fn site_with_form(specific_type: u32, record: Option<&Value>) -> Vec<u8> {
+    let mut details = json!({
+        CARD_ID.to_string(): { "common": card(&json!([]), ""), "evo": [] },
+    });
+    if let Some(record) = record {
+        details[FORM_ID.to_string()] =
+            json!({ "common": record, "evo": [], "style_card_list": [] });
+    }
+    let root = json!({
+        "card_details": details,
+        "tribe_names": {},
+        "specific_effect_card_info": {
+            FORM_ID.to_string(): {
+                "specific_effect_type": specific_type,
+                "cost": 2,
+                "skill_text": "試験用の形の文面。",
+            },
+        },
+    });
+    serde_json::to_vec(&root).expect("the fixture is JSON")
+}
+
+/// `specific_effect_card_info` と親から作った形に対応する `card_details` のレコード。`kind` は `common.type` の値。
+fn form_record(prefix: &str, kind: u32) -> Value {
+    json!({
+        "card_id": FORM_ID,
+        "base_card_id": FORM_ID,
+        "name": format!("{prefix}：試験用のカード"),
+        "class": 2,
+        "type": kind,
+        "cost": 2,
+        "atk": 0,
+        "life": 0,
+        "tribes": [0],
+        "is_token": true,
+        "is_include_rotation": true,
+        "skill_text": "試験用の形の文面。",
+        "flavour_text": "形の語り。",
+        "card_image_hash": "formhash",
+        "card_set_id": 10009,
+    })
+}
+
+#[test]
+fn a_form_with_a_card_details_record_is_read_as_one_record() {
+    for (specific_type, prefix, type_number, kind) in [
+        (2, "結晶", 2, CardKind::Amulet),
+        (3, "アクセラレート", 4, CardKind::Spell),
+    ] {
+        let data = site_with_form(specific_type, Some(&form_record(prefix, type_number)));
+        let (imported, _) = cardsim_raw::convert(data.as_slice()).expect("the sample converts");
+        let forms: Vec<_> = imported
+            .cards
+            .iter()
+            .filter(|card| card.id == FORM_ID)
+            .collect();
+        assert_eq!(forms.len(), 1, "{prefix}");
+        assert_eq!(forms[0].image_hash, "formhash", "{prefix}");
+        assert_eq!(forms[0].flavour_text, "形の語り。", "{prefix}");
+        assert_eq!(forms[0].kind, kind, "{prefix}");
+
+        let catalog = CardCatalog::from_import(imported).expect("one record per id");
+        let parent = catalog.get(CardId::new(CARD_ID)).expect("the parent");
+        assert_eq!(parent.def.alt_forms, [CardId::new(FORM_ID)], "{prefix}");
+    }
+}
+
+#[test]
+fn a_form_record_named_like_its_parent_is_read_as_one_record() {
+    // 英語版の一覧にならい、形の種類を名前の先頭に付けない。
+    let mut record = form_record("結晶", 2);
+    record["name"] = json!("試験用のカード");
+    let catalog =
+        common::catalog_from(&site_with_form(2, Some(&record))).expect("the sample loads");
+    let form = catalog.get(CardId::new(FORM_ID)).expect("the form");
+    assert_eq!(form.def.name, "結晶：試験用のカード");
+    assert_eq!(form.image_hash, "formhash");
+}
+
+#[test]
+fn a_form_without_a_card_details_record_has_no_picture_and_no_flavour() {
+    for (specific_type, kind) in [(2, CardKind::Amulet), (3, CardKind::Spell)] {
+        let catalog =
+            common::catalog_from(&site_with_form(specific_type, None)).expect("the sample loads");
+        let form = catalog.get(CardId::new(FORM_ID)).expect("the form");
+        assert_eq!(form.def.kind, kind);
+        assert_eq!(form.def.cost, 2);
+        assert!(form.is_token);
+        assert_eq!(form.image_hash, "");
+        let flavour = catalog
+            .flavour_texts(PrintId(FORM_ID))
+            .expect("the printing of the form");
+        assert_eq!(flavour.text, "");
+    }
+}
+
+#[test]
+fn a_form_record_that_disagrees_with_the_derived_values_stops_the_load() {
+    for (field, value) in [
+        ("name", json!("別のカード")),
+        ("cost", json!(3)),
+        ("skill_text", json!("別の文面。")),
+    ] {
+        let mut record = form_record("結晶", 2);
+        record[field] = value;
+        match common::catalog_from(&site_with_form(2, Some(&record))) {
+            Err(ConvertError::Invalid(msg)) => {
+                assert!(msg.contains(&FORM_ID.to_string()), "{msg}");
+                assert!(msg.contains(&format!("{field} in card_details")), "{msg}");
+            }
+            other => panic!("{field}: expected ConvertError::Invalid, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_crest_or_faith_with_a_card_details_record_stops_the_load() {
+    for (specific_type, form) in [(1, "crest"), (4, "faith")] {
+        let record = form_record("クレスト", 2);
+        match common::catalog_from(&site_with_form(specific_type, Some(&record))) {
+            Err(ConvertError::Invalid(msg)) => {
+                assert!(msg.contains(&FORM_ID.to_string()), "{msg}");
+                assert!(
+                    msg.contains(&format!("the {form} has a card_details record")),
+                    "{msg}"
+                );
+            }
+            other => panic!("{form}: expected ConvertError::Invalid, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_derived_card_record_without_a_specific_effect_stops_the_load() {
+    let root = json!({
+        "card_details": {
+            CARD_ID.to_string(): { "common": card(&json!([]), ""), "evo": [] },
+            FORM_ID.to_string(): { "common": form_record("結晶", 2), "evo": [] },
+        },
+        "tribe_names": {},
+    });
+    let data = serde_json::to_vec(&root).expect("the fixture is JSON");
+    match common::catalog_from(&data) {
+        Err(ConvertError::Invalid(msg)) => {
+            assert!(msg.contains(&FORM_ID.to_string()), "{msg}");
+            assert!(msg.contains("form is unknown"), "{msg}");
         }
         other => panic!("expected ConvertError::Invalid, got {other:?}"),
     }

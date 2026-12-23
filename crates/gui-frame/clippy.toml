@@ -6,6 +6,7 @@ disallowed-methods = [
     { path = "cardsim_app::Cards::db", reason = "screens use cardsim-app card views, not the card definitions" },
     { path = "cardsim_app::Cards::catalog", reason = "screens use cardsim-app card views, not the card catalog" },
     { path = "cardsim_app::describe_action", reason = "screens use cardsim-app action entries, not the core action description" },
+    { path = "gpui::Styled::cursor_pointer", reason = "clickable elements keep the arrow cursor and show hover with color" },
 ]
 
 disallowed-fields = [

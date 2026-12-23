@@ -54,7 +54,6 @@ pub fn close_mark(
         .items_center()
         .justify_center()
         .rounded(px(MARK_RADIUS))
-        .cursor_pointer()
         .hover(|style| style.bg(palette.mark_hover))
         .on_click(move |_, window, cx| {
             cx.stop_propagation();

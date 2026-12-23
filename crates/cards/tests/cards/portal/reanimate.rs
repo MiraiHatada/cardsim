@@ -39,5 +39,5 @@ fn zirk_adds_a_destroyed_artifact() {
 
     let p1 = game.player(Seat::First);
     assert_eq!(p1.hand.len(), 1);
-    assert_eq!(p1.hand[0].card, CardId::new(ANALYZE_ARTIFACT));
+    assert_eq!(p1.hand[0].card(), CardId::new(ANALYZE_ARTIFACT));
 }

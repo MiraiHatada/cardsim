@@ -9,14 +9,9 @@ use gpui_kit::{AppContext as _, Context, Entity};
 
 /// 画面から別の画面へ渡す頼み。
 pub enum Request {
-    /// 対局検証で開いてほしい対局と、題名に足す名前。
-    /// `title` は名前が無いときにタブへ出す語（「記録 #12」）。
-    /// `name` はDBに付いている名前。付いていなければ `None`。
-    OpenMatch {
-        game: Match,
-        title: String,
-        name: Option<String>,
-    },
+    /// 対局検証で開く対局とDBに保存された名前。
+    /// 名前が付いていなければ `None`。
+    OpenMatch { game: Match, name: Option<String> },
 }
 
 impl Request {

@@ -170,7 +170,7 @@ pub(super) fn hand_ids(game: &Game, seat: Seat) -> Vec<u32> {
     game.player(seat)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect()
 }
 

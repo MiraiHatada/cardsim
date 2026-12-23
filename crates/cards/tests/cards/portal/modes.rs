@@ -74,7 +74,7 @@ fn street_run_modes_and_condition() {
 
         let p1 = game.player(Seat::First);
         assert_eq!(p1.hand.len(), 1);
-        assert_eq!(p1.hand[0].card, CardId::new(ANALYZE_ARTIFACT));
+        assert_eq!(p1.hand[0].card(), CardId::new(ANALYZE_ARTIFACT));
     }
 }
 
@@ -156,7 +156,7 @@ fn slow_works_a_different_option_each_turn_then_stops() {
     for _ in 0..3 {
         // 「ターン終了まで」のコスト変更は前のターンの終了で切れているので、比較のために0に戻す。
         {
-            let state = &mut common::player_mut(&mut g, Seat::First).hand[0].state;
+            let state = common::player_mut(&mut g, Seat::First).hand[0].state_mut();
             state.cost = cardsim_core::Timed::settled(state.cost.permanent());
         }
         let before = slow_option_signature(&g);
@@ -183,7 +183,7 @@ fn slow_works_a_different_option_each_turn_then_stops() {
 
     // 3種類が働き終わった後は何も働かない。
     {
-        let state = &mut common::player_mut(&mut g, Seat::First).hand[0].state;
+        let state = common::player_mut(&mut g, Seat::First).hand[0].state_mut();
         state.cost = cardsim_core::Timed::settled(state.cost.permanent());
     }
     let before = slow_option_signature(&g);

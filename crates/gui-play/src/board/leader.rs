@@ -48,7 +48,6 @@ pub(crate) fn leader_panel(
         .flex()
         .gap(px(8.))
         .items_center()
-        .cursor_pointer()
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
             press(&zone, window, cx);

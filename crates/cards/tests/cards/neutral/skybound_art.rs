@@ -17,7 +17,7 @@ fn gran_djeeta_modes_and_evolution_at_full_gauge() {
     p1.pp = 10;
     p1.max_pp = 10;
     let mut gd = common::make_hand_card(100, GRAN_DJEETA);
-    gd.state.evolutions_seen = 3;
+    gd.state_mut().evolutions_seen = 3;
     p1.hand = vec![gd];
     common::player_mut(&mut game, Seat::Second).board = vec![common::make_unit(
         200,
@@ -48,7 +48,7 @@ fn gran_djeeta_modes_and_evolution_at_full_gauge() {
     p1.max_pp = 10;
     p1.deck = deck.into();
     let mut gd = common::make_hand_card(100, GRAN_DJEETA);
-    gd.state.evolutions_seen = 4;
+    gd.state_mut().evolutions_seen = 4;
     p1.hand = vec![gd];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
@@ -58,11 +58,11 @@ fn gran_djeeta_modes_and_evolution_at_full_gauge() {
     assert_eq!(p1.board[0].atk, 5);
     assert_eq!(p1.board[0].life, 4);
     assert_eq!(p1.hand.len(), 2);
-    assert_eq!(p1.hand[0].card, CardId::new(RIPE_FISH));
-    assert_eq!(p1.hand[1].card, CardId::new(QUICKBLADER));
+    assert_eq!(p1.hand[0].card(), CardId::new(RIPE_FISH));
+    assert_eq!(p1.hand[1].card(), CardId::new(QUICKBLADER));
     // 《文面:10403110》
     // 【モード】の文の直後の【奥義】は、選んだモードより後に働く [rule:mode.at-trigger-sentence]。
     // モードで引いたフォロワーは、その後の進化を目撃する。
-    assert_eq!(p1.hand[0].state.evolutions_seen, 1);
-    assert_eq!(p1.hand[1].state.evolutions_seen, 1);
+    assert_eq!(p1.hand[0].state().evolutions_seen, 1);
+    assert_eq!(p1.hand[1].state().evolutions_seen, 1);
 }

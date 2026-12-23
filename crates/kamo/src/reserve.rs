@@ -53,6 +53,10 @@ const KEYWORD_WORDS: &[(&str, Keywords); Keywords::COUNT] = &[
     ("banish-on-leave", Keywords::BANISH_ON_LEAVE),
     ("damage-cap-3", Keywords::DAMAGE_CAP_3),
     ("choice-lock", Keywords::CHOICE_LOCK),
+    (
+        "cannot-attack-without-overflow",
+        Keywords::CANNOT_ATTACK_WITHOUT_OVERFLOW,
+    ),
 ];
 
 /// 山札のカードの値の語を読む。`{…}` と `#` はこの形式に無いので `lexical` にする。

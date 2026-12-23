@@ -15,7 +15,9 @@ fn truth_affirmer_heals_only_when_its_cost_is_not_two() {
 
     let mut g = setup(&db, &Setup::evolve(vec![TRUTH_AFFIRMER], 3, 10));
     common::player_mut(&mut g, Seat::First).life = 10;
-    common::player_mut(&mut g, Seat::First).hand[0].state.cost = cardsim_core::Timed::settled(1); // コスト3
+    common::player_mut(&mut g, Seat::First).hand[0]
+        .state_mut()
+        .cost = cardsim_core::Timed::settled(1); // コスト3
     step(&mut g, &db, Action::Play { hand: 0 });
     assert_eq!(g.player(Seat::First).life, 13, "cost is not 2, so heal 3");
 }

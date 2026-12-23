@@ -26,7 +26,7 @@ pub use text::{card_text, fingerprint, markup, strip_color_tags, strip_tags, unk
 /// 変換の版。
 /// 同じ取得物から作る `ImportedCatalog` が変わる変更（欄の読み方・文面の変換・検査）で上げる。
 /// `.bin` の同一性のキーに混ぜるので、上げれば古い `.bin` は作り直す。
-pub const CONVERT_VERSION: u32 = 1;
+pub const CONVERT_VERSION: u32 = 2;
 
 /// `.bin` の同一性のキー：変換の版 `convert_version` と取得物のバイト列のフィンガープリント。
 pub fn source_key(convert_version: u32, cards_json: &[u8]) -> u64 {

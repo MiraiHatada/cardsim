@@ -3,8 +3,8 @@
 pub(crate) use crate::common::*;
 use cardsim_core::effect::Target;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect, Game,
-    InstanceId, Keywords, Pick, Seat, Tribes, Trigger, Value,
+    Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, CostChange,
+    Effect, Game, InstanceId, Keywords, Pick, Seat, Tribes, Trigger, Value,
 };
 
 /// (card:90004310)：相手のリーダーの最大体力を1にする。
@@ -191,7 +191,7 @@ pub(crate) fn splits_and_transforms_db() -> CardDb {
                         kind: Some(CardKind::Follower),
                         ..CardFilter::ANY
                     },
-                    n: -3,
+                    change: CostChange::Add(-3),
                 },
                 Effect::Remember(Target::RandomAllyHandCardsMatching(
                     CardFilter {

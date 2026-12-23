@@ -2,10 +2,10 @@
 
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
-    AbilityBadge, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision, Envelope,
-    Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay, Reading, Scene, SceneState,
-    SessionMode, Side, Status, TurnButton, TurnClue, read_command, read_event, write_command,
-    write_event,
+    AbilityBadge, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope, Event,
+    ExtraPpState, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay, Reading, Scene,
+    SceneState, SessionMode, Side, Status, Tone, TurnButton, TurnClue, read_command, read_event,
+    write_command, write_event,
 };
 
 fn envelope(seq: u64, time_ms: u64) -> Envelope {
@@ -15,12 +15,19 @@ fn envelope(seq: u64, time_ms: u64) -> Envelope {
 fn sample_reading() -> Reading {
     Reading {
         hud: Hud {
-            turn: Some(Side::Me),
             my_pp: Some(3),
             my_pp_max: Some(5),
+            my_combo: Some(2),
+            enemy_combo: Some(0),
             my_hand: Some(5),
             my_deck: Some(30),
+            enemy_life: Some(-1),
             my_life: Some(20),
+            my_ep: Some(2),
+            my_sep_unlock: Some(3),
+            extra_pp_cooldown: Some(4),
+            extra_pp_side: Some(Side::Me),
+            extra_pp_state: Some(ExtraPpState::Used),
             ..Hud::default()
         },
         hand: Some(Hand {
@@ -37,41 +44,36 @@ fn sample_reading() -> Reading {
             }],
         }),
         board: Some(Board {
-            slots: vec![BoardSlot {
+            my_count: Some(0),
+            enemy_count: None,
+            cards: vec![BoardCard {
                 side: Side::Enemy,
-                index: 0,
+                index: None,
                 x0: 1.5,
                 y0: 2.25,
                 x1: 3.75,
                 y1: 4.0,
+                kind: Some(BoardKind::Follower),
+                super_evolved: false,
+                evolved: Some(true),
+                attack: Some(3),
+                attack_tone: Some(Tone::Raised),
+                health: Some(2),
+                health_tone: Some(Tone::Damaged),
+                countdown: None,
+                stack: None,
                 card: Some(CardId::new(10721120)),
-                margin: 25.5,
-                judged: false,
-                decision: Decision::Index,
-                ncc: None,
+                inliers: Some(42),
+                unidentified: None,
                 rarity: Some(Rarity::Gold),
                 sphere: None,
                 light: Some(Colour::Green),
                 ability_badges: vec![AbilityBadge::LastWords, AbilityBadge::TurnFlag],
             }],
-            amulets: vec![BoardAmulet {
-                side: Side::Me,
-                index: 0,
-                x0: 0.0,
-                y0: 1.0,
-                x1: 2.0,
-                y1: 3.0,
-                card: None,
-            }],
-            gate: 23.0,
         }),
-        turn_button: TurnButton {
-            side: Some(Side::Me),
-            green_ring: true,
-        },
+        turn_button: TurnButton { green_ring: true },
     }
 }
-
 /// 書き手の出力が、文法から手で書いた1行と一致する。
 #[test]
 fn the_writer_matches_hand_written_samples() {
@@ -90,10 +92,7 @@ fn the_writer_matches_hand_written_samples() {
                 hud: Hud::default(),
                 hand: None,
                 board: None,
-                turn_button: TurnButton {
-                    side: None,
-                    green_ring: false,
-                },
+                turn_button: TurnButton { green_ring: false },
             }),
             "8 1300 reading turn_button.green_ring=false\n",
         ),
@@ -101,13 +100,15 @@ fn the_writer_matches_hand_written_samples() {
             envelope(9, 1400),
             Event::Reading(sample_reading()),
             concat!(
-                "9 1400 reading hud.turn=me hud.my_pp=3 hud.my_pp_max=5 ",
-                "hud.my_hand=5 hud.my_deck=30 hud.my_life=20 hand.count=1 ",
+                "9 1400 reading hud.my_pp=3 hud.my_pp_max=5 hud.my_combo=2 hud.enemy_combo=0 ",
+                "hud.my_hand=5 hud.my_deck=30 hud.enemy_life=-1 hud.my_life=20 hud.my_ep=2 ",
+                "hud.my_sep_unlock=3 hud.extra_pp_cooldown=4 hud.extra_pp_side=me ",
+                "hud.extra_pp_state=used hand.count=1 ",
                 "hand=0,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
-                "board.slots=1 board.amulets=1 board.gate=23 ",
-                "board.slot=enemy,0,1.5,2.25,3.75,4,10721120,25.5,false,index,-,gold,-,green,",
-                "last_words|turn_flag board.amulet=me,0,0,1,2,3,- ",
-                "turn_button.side=me turn_button.green_ring=true\n",
+                "board.cards=1 board.my_count=0 ",
+                "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
+                "10721120,42,-,gold,-,green,last_words|turn_flag ",
+                "turn_button.green_ring=true\n",
             ),
         ),
         (
@@ -198,13 +199,15 @@ fn the_written_commands_match_hand_written_samples() {
 #[test]
 fn the_hand_written_samples_read_back() {
     let line = concat!(
-        "9 1400 reading hud.turn=me hud.my_pp=3 hud.my_pp_max=5 ",
-        "hud.my_hand=5 hud.my_deck=30 hud.my_life=20 hand.count=1 ",
+        "9 1400 reading hud.my_pp=3 hud.my_pp_max=5 hud.my_combo=2 hud.enemy_combo=0 ",
+        "hud.my_hand=5 hud.my_deck=30 hud.enemy_life=-1 hud.my_life=20 hud.my_ep=2 ",
+        "hud.my_sep_unlock=3 hud.extra_pp_cooldown=4 hud.extra_pp_side=me ",
+        "hud.extra_pp_state=used hand.count=1 ",
         "hand=0,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
-        "board.slots=1 board.amulets=1 board.gate=23 ",
-        "board.slot=enemy,0,1.5,2.25,3.75,4,10721120,25.5,false,index,-,gold,-,green,",
-        "last_words|turn_flag board.amulet=me,0,0,1,2,3,- ",
-        "turn_button.side=me turn_button.green_ring=true\n",
+        "board.cards=1 board.my_count=0 ",
+        "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
+        "10721120,42,-,gold,-,green,last_words|turn_flag ",
+        "turn_button.green_ring=true\n",
     );
     assert_eq!(
         read_event(line),

@@ -16,7 +16,7 @@ fn icarus_grants_rush_and_last_words_to_a_hand_card() {
     {
         let hand = &g.player(Seat::First).hand;
         assert_eq!(hand.len(), 1);
-        assert!(hand[0].state.keywords.contains(Keywords::RUSH), "rush");
+        assert!(hand[0].state().keywords.contains(Keywords::RUSH), "rush");
         assert_eq!(hand[0].granted().len(), 1, "grants one last words");
     }
 

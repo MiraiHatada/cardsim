@@ -29,18 +29,18 @@ fn the_rose_queen_transforms_every_cheap_forest_card_in_hand() {
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 4, "the count does not change");
     assert_eq!(
-        me.hand[0].card,
+        me.hand[0].card(),
         CardId::new(ROSE_FLASH),
         "the cost-2 forest card"
     );
     assert_eq!(
-        me.hand[1].card,
+        me.hand[1].card(),
         CardId::new(ROSE_FLASH),
         "cost 0 transforms too"
     );
-    assert_eq!(me.hand[2].card, CardId::new(FOREST_HIGH), "cost 3 stays");
+    assert_eq!(me.hand[2].card(), CardId::new(FOREST_HIGH), "cost 3 stays");
     assert_eq!(
-        me.hand[3].card,
+        me.hand[3].card(),
         CardId::new(NEUTRAL_TWO),
         "another class, so it stays"
     );
@@ -52,22 +52,22 @@ fn fear_transforms_the_chosen_puppet_follower_in_place() {
     // 手札の位置は変わらず、手札で加えた変更は引き継がない [rule:transform.in-hand-new]（`Effect::TransformThis` と同じ規則）。
     let db = splits_and_transforms_db();
     let mut g = start(&db, &[FEAR, PUPPET, NEUTRAL_TWO, SPELL_ONE]);
-    player_mut(&mut g, Seat::First).hand[1].state.life_mod = 1;
-    player_mut(&mut g, Seat::First).hand[2].state.life_mod = 1;
+    player_mut(&mut g, Seat::First).hand[1].state_mut().life_mod = 1;
+    player_mut(&mut g, Seat::First).hand[2].state_mut().life_mod = 1;
     g.step(&db, Action::Play { hand: 0 }).expect("play fear");
     assert_eq!(picks(&g, &db), vec![Pick::Hand(0)], "only puppet followers");
     g.step(&db, Action::Choose(Pick::Hand(0)))
         .expect("choose the puppet");
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 3);
-    assert_eq!(me.hand[0].card, CardId::new(DOLL_SLAUGHTER));
+    assert_eq!(me.hand[0].card(), CardId::new(DOLL_SLAUGHTER));
     assert_eq!(
-        (me.hand[0].state.atk_mod, me.hand[0].state.life_mod),
+        (me.hand[0].state().atk_mod, me.hand[0].state().life_mod),
         (0, 0),
         "in-hand changes are not carried over"
     );
-    assert_eq!(me.hand[1].card, CardId::new(NEUTRAL_TWO));
-    assert_eq!(me.hand[1].state.life_mod, 1, "the card not chosen stays");
+    assert_eq!(me.hand[1].card(), CardId::new(NEUTRAL_TWO));
+    assert_eq!(me.hand[1].state().life_mod, 1, "the card not chosen stays");
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn leo_transforms_one_random_spell_and_makes_it_free_until_the_turn_ends() {
     assert_eq!(
         me.hand
             .iter()
-            .filter(|h| h.card == CardId::new(FALSE_PROOF))
+            .filter(|h| h.card() == CardId::new(FALSE_PROOF))
             .count(),
         1,
         "only one spell transforms"
@@ -89,7 +89,7 @@ fn leo_transforms_one_random_spell_and_makes_it_free_until_the_turn_ends() {
     let proof_card = me
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(FALSE_PROOF))
+        .find(|h| h.card() == CardId::new(FALSE_PROOF))
         .expect("the transformed spell");
     assert_eq!(
         proof_card.cost(proof),
@@ -99,7 +99,7 @@ fn leo_transforms_one_random_spell_and_makes_it_free_until_the_turn_ends() {
     assert_eq!(
         me.hand
             .iter()
-            .filter(|h| h.card == CardId::new(SPELL_ONE) || h.card == CardId::new(SPELL_TWO))
+            .filter(|h| h.card() == CardId::new(SPELL_ONE) || h.card() == CardId::new(SPELL_TWO))
             .count(),
         1,
         "the spell that did not transform stays"
@@ -110,7 +110,7 @@ fn leo_transforms_one_random_spell_and_makes_it_free_until_the_turn_ends() {
     let proof_card = me
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(FALSE_PROOF))
+        .find(|h| h.card() == CardId::new(FALSE_PROOF))
         .expect("the transformed spell stays");
     assert_eq!(
         proof_card.cost(proof),

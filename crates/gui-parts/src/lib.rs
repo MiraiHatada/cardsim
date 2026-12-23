@@ -6,6 +6,7 @@
 pub mod art;
 pub mod mark;
 pub mod palette;
+mod primer;
 pub mod tabs;
 pub mod widgets;
 

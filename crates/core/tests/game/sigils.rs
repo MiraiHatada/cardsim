@@ -353,7 +353,7 @@ fn a_bounced_sigil_amulet_returns_with_one_sigil() {
     let me = g.player(Seat::First);
     assert!(me.board.is_empty(), "returned to hand");
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(SIGIL_AMULET));
+    assert_eq!(me.hand[0].card(), CardId::new(SIGIL_AMULET));
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let u = &g.player(Seat::First).board[0];
     assert_eq!(
@@ -373,7 +373,7 @@ fn a_random_target_includes_a_sigil_amulet() {
     let me = g.player(Seat::First);
     assert!(me.board.is_empty(), "the sigil amulet was selected");
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(SIGIL_AMULET));
+    assert_eq!(me.hand[0].card(), CardId::new(SIGIL_AMULET));
 }
 
 // 手札に戻す効果でも、場を離れる代わりに消滅するキーワードが働き、場で消滅したときを積む [rule:leave.ghost-bounce] [rule:leave.banished-trigger]。

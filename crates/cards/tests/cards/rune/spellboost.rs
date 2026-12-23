@@ -12,8 +12,8 @@ fn playing_a_spell_boosts_every_hand_card() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![WISDOM, BLAZE, FEELING], 10));
     step(&mut g, &db, Action::Play { hand: 0 });
-    assert_eq!(hand_card(&g, BLAZE).state.spellboosts, 1);
-    assert_eq!(hand_card(&g, FEELING).state.spellboosts, 1);
+    assert_eq!(hand_card(&g, BLAZE).state().spellboosts, 1);
+    assert_eq!(hand_card(&g, FEELING).state().spellboosts, 1);
 }
 
 // そのスペルの効果で引いたカードは、そのプレイのスペルブーストを受けない [rule:spellboost.new-cards-not-boosted]。
@@ -26,7 +26,7 @@ fn a_card_drawn_by_the_spell_is_not_boosted() {
 
     step(&mut g, &db, Action::Play { hand: 0 }); // (card:10833310)：2枚引く
     assert_eq!(
-        hand_card(&g, STORM_BLAST).state.spellboosts,
+        hand_card(&g, STORM_BLAST).state().spellboosts,
         0,
         "drawn after the snapshot of the hand"
     );
@@ -54,8 +54,8 @@ fn blaze_destroyer_costs_less_with_each_boost() {
         step(&mut g, &db, Action::Play { hand: 0 }); // (card:10031310)（手札に加わるカードは末尾に増える）
     }
     let blaze = hand_card(&g, BLAZE);
-    assert_eq!(blaze.state.spellboosts, 4);
-    assert_eq!(blaze.cost(db.get(blaze.card)), 6);
+    assert_eq!(blaze.state().spellboosts, 4);
+    assert_eq!(blaze.cost(db.get(blaze.card())), 6);
 }
 
 // スペルの能力でデッキに戻したカードでも【スペルブースト時】が働く [rule:resolve.queue-order]。
@@ -67,10 +67,11 @@ fn a_card_returned_to_the_deck_is_still_boosted() {
     // 空のデッキに2枚戻して2枚引くので、(card:10032120) は必ず手札に戻る [rule:hand-to-deck.redraw-same]。
     let blaze = hand_card(&g, BLAZE);
     assert_eq!(
-        blaze.state.spellboosts, 5,
+        blaze.state().spellboosts,
+        5,
         "4 + the boost of playing the spell"
     );
-    assert_eq!(blaze.cost(db.get(blaze.card)), 5, "10 - 5, in the deck");
+    assert_eq!(blaze.cost(db.get(blaze.card())), 5, "10 - 5, in the deck");
 }
 
 // 引き直せばその続きから数える [rule:resolve.queue-order] 《カードQ&A:10134310》。
@@ -86,8 +87,8 @@ fn the_count_continues_after_being_drawn_again() {
     let wisdom = hand_index(&g, WISDOM);
     step(&mut g, &db, Action::Play { hand: wisdom });
     let blaze = hand_card(&g, BLAZE);
-    assert_eq!(blaze.state.spellboosts, 6);
-    assert_eq!(blaze.cost(db.get(blaze.card)), 4, "10 - 6");
+    assert_eq!(blaze.state().spellboosts, 6);
+    assert_eq!(blaze.cost(db.get(blaze.card())), 4, "10 - 6");
 }
 
 // 手札の段階で加算され、そのまま場に出る [rule:spellboost.stats-in-hand]。
@@ -98,11 +99,11 @@ fn an_in_hand_buff_of_a_follower_enters_with_it() {
     let mut g = setup(&db, &Setup::main(vec![WAMDUZ, WISDOM], 10));
     step(&mut g, &db, Action::Play { hand: 1 }); // (card:10031310)
     let wamduz = hand_card(&g, WAMDUZ);
-    assert_eq!((wamduz.state.atk_mod, wamduz.state.life_mod), (1, 1));
+    assert_eq!((wamduz.state().atk_mod, wamduz.state().life_mod), (1, 1));
     assert_eq!(
         (
-            wamduz.state.atk_mod + db.get(wamduz.card).atk,
-            wamduz.state.life_mod + db.get(wamduz.card).life
+            wamduz.state().atk_mod + db.get(wamduz.card()).atk,
+            wamduz.state().life_mod + db.get(wamduz.card()).life
         ),
         (1, 2)
     );
@@ -134,10 +135,10 @@ fn the_boost_abilities_resolve_after_the_spell() {
     );
     // 能力の後、キューの【スペルブースト時】でコストが1下がる。
     let boosted = hand_card(&g, TEN_COST_BOOSTED);
-    assert_eq!(boosted.state.spellboosts, 1);
-    assert_eq!(boosted.cost(db.get(boosted.card)), 9);
+    assert_eq!(boosted.state().spellboosts, 1);
+    assert_eq!(boosted.cost(db.get(boosted.card())), 9);
     let plain = hand_card(&g, TEN_COST_PLAIN);
-    assert_eq!(plain.cost(db.get(plain.card)), 10);
+    assert_eq!(plain.cost(db.get(plain.card())), 10);
 }
 
 // 捨てられたカードは手札にもデッキにもないので、処理待ちの【スペルブースト時】の能力は働かない [rule:in-hand.held-at-resolve]。
@@ -199,9 +200,9 @@ fn key_spirit_boosts_only_the_chosen_card() {
     step(&mut g, &db, Action::Evolve { unit: 0 });
     step(&mut g, &db, Action::Choose(Pick::Hand(0))); // (card:10032120)
 
-    assert_eq!(hand_card(&g, BLAZE).state.spellboosts, 4);
-    assert_eq!(hand_card(&g, FEELING).state.spellboosts, 0);
-    assert_eq!(hand_card(&g, WAMDUZ).state.spellboosts, 0);
+    assert_eq!(hand_card(&g, BLAZE).state().spellboosts, 4);
+    assert_eq!(hand_card(&g, FEELING).state().spellboosts, 0);
+    assert_eq!(hand_card(&g, WAMDUZ).state().spellboosts, 0);
     assert_eq!(hand_card(&g, BLAZE).cost(db.get(CardId::new(BLAZE))), 6);
 }
 
@@ -226,10 +227,11 @@ fn miracle_of_the_rainbow_needs_a_candidate() {
     step(&mut g, &db, Action::Choose(Pick::Hand(0)));
     let blaze = hand_card(&g, BLAZE);
     assert_eq!(
-        blaze.state.spellboosts, 2,
+        blaze.state().spellboosts,
+        2,
         "1 from the spell's own effect and 1 from playing a spell"
     );
-    assert_eq!(blaze.cost(db.get(blaze.card)), 8);
+    assert_eq!(blaze.cost(db.get(blaze.card())), 8);
 }
 
 // (card:10131310) で相手が選んだ手札のカードは、観測者に見えない [rule:spellboost.chosen-hidden]。
@@ -260,7 +262,7 @@ fn the_card_chosen_by_the_opponent_with_miracle_of_the_rainbow_is_not_known() {
             .player(Seat::Second)
             .hand
             .iter()
-            .position(|h| h.card == CardId::new(MIRACLE))
+            .position(|h| h.card() == CardId::new(MIRACLE))
             .expect("the spell is in the hand");
         step(&mut g, &db, Action::Play { hand: miracle });
         step(&mut g, &db, Action::Choose(Pick::Hand(picked)));
@@ -289,8 +291,8 @@ fn homeroom_teacher_boosts_by_its_attack_at_turn_end() {
 
     step(&mut g, &db, Action::EndTurn);
     let blaze = hand_card(&g, BLAZE);
-    assert_eq!(blaze.state.spellboosts, 2, "X = the attack (2)");
-    assert_eq!(blaze.cost(db.get(blaze.card)), 8);
+    assert_eq!(blaze.state().spellboosts, 2, "X = the attack (2)");
+    assert_eq!(blaze.cost(db.get(blaze.card())), 8);
 }
 
 // Xは働く時点の攻撃力を読む [rule:spellboost.x-attack-at-resolve]。
@@ -316,7 +318,8 @@ fn homeroom_teacher_reads_the_attack_raised_earlier_at_turn_end() {
     );
     let blaze = hand_card(&g, BLAZE);
     assert_eq!(
-        blaze.state.spellboosts, 3,
+        blaze.state().spellboosts,
+        3,
         "X = the attack at resolution (3)"
     );
 }
@@ -328,20 +331,20 @@ fn x_conditions_read_the_spellboost_count() {
     let db = common::card_db();
     // (card:10834110)：回数10で(card:90034340)、20で(card:90034350)。
     let mut g = setup(&db, &Setup::main(vec![TETRA], 10));
-    hand_card_mut(&mut g, TETRA).state.spellboosts = 10;
+    hand_card_mut(&mut g, TETRA).state_mut().spellboosts = 10;
     step(&mut g, &db, Action::Play { hand: 0 });
     assert!(hand_has(&g, 90034340), "sonic four at X = 10");
     assert!(!hand_has(&g, 90034350));
 
     let mut g = setup(&db, &Setup::main(vec![TETRA], 10));
-    hand_card_mut(&mut g, TETRA).state.spellboosts = 20;
+    hand_card_mut(&mut g, TETRA).state_mut().spellboosts = 20;
     step(&mut g, &db, Action::Play { hand: 0 });
     assert!(hand_has(&g, 90034340));
     assert!(hand_has(&g, 90034350), "great return at X = 20");
 
     // (card:10833310)：回数5以上でリーダーを2回復し、PPを2回復。
     let mut g = setup(&db, &Setup::main(vec![DROWSY], 10));
-    hand_card_mut(&mut g, DROWSY).state.spellboosts = 5;
+    hand_card_mut(&mut g, DROWSY).state_mut().spellboosts = 5;
     let me = common::player_mut(&mut g, Seat::First);
     me.pp = 3;
     me.life = 15;
@@ -356,7 +359,7 @@ fn x_does_not_follow_the_cost() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::main(vec![STORM_BLAST], 10));
     let storm = hand_card_mut(&mut g, STORM_BLAST);
-    storm.state.cost = cardsim_core::Timed::settled(-1); // コスト0でもXは2
+    storm.state_mut().cost = cardsim_core::Timed::settled(-1); // コスト0でもXは2
     common::player_mut(&mut g, Seat::Second).board =
         vec![unit(7001, QUICKBLADER, 1, 3, Keywords::NONE, 1)];
 
@@ -380,9 +383,9 @@ fn a_card_returned_from_the_board_starts_at_zero() {
     step(&mut g, &db, Action::Choose(Pick::Ally(0)));
 
     let back = hand_card(&g, WAMDUZ);
-    assert_eq!(back.state.spellboosts, 0);
+    assert_eq!(back.state().spellboosts, 0);
     assert_eq!(
-        (back.state.atk_mod, back.state.life_mod),
+        (back.state().atk_mod, back.state().life_mod),
         (0, 0),
         "a new card"
     );
@@ -399,7 +402,7 @@ fn a_copy_keeps_the_spellboost_count() {
             10,
         ),
     );
-    hand_card_mut(&mut g, BLAZE).state.spellboosts = 3;
+    hand_card_mut(&mut g, BLAZE).state_mut().spellboosts = 3;
 
     step(&mut g, &db, Action::Play { hand: 0 }); // (card:10502110)
     step(&mut g, &db, Action::Evolve { unit: 0 });
@@ -411,11 +414,11 @@ fn a_copy_keeps_the_spellboost_count() {
         .player(Seat::First)
         .hand
         .iter()
-        .filter(|h| h.card == CardId::new(BLAZE))
+        .filter(|h| h.card() == CardId::new(BLAZE))
         .collect();
     assert_eq!(blazes.len(), 2, "the original and its copy");
-    assert_eq!(blazes[0].state.spellboosts, 3);
-    assert_eq!(blazes[1].state.spellboosts, 3);
+    assert_eq!(blazes[0].state().spellboosts, 3);
+    assert_eq!(blazes[1].state().spellboosts, 3);
     assert_ne!(blazes[0].id, blazes[1].id);
 }
 /// 《文面:10131110》
@@ -431,7 +434,11 @@ fn runeblade_conductor_boosts_itself_and_hits_for_its_attack() {
         vec![unit(700, QUICKBLADER, 3, 3, Keywords::NONE, 0)];
     step(&mut g, &db, Action::Play { hand: 1 }); // (card:10031310)
     let h = hand_card(&g, RUNEBLADE_CONDUCTOR);
-    assert_eq!((h.state.atk_mod, h.state.life_mod), (1, 1), "boosted once");
+    assert_eq!(
+        (h.state().atk_mod, h.state().life_mod),
+        (1, 1),
+        "boosted once"
+    );
     step(&mut g, &db, Action::Play { hand: 0 });
     step(&mut g, &db, Action::Choose(Pick::Enemy(0)));
     let me = g.player(Seat::First);
@@ -496,7 +503,7 @@ fn manaria_apprentice_william_deals_x_and_boosts_on_evolve() {
         &Setup::evolve(vec![MANARIA_APPRENTICE_WILLIAM, STORM_BLAST], 6, 10),
     );
     common::player_mut(&mut g, Seat::First).hand[0]
-        .state
+        .state_mut()
         .spellboosts = 2;
     common::player_mut(&mut g, Seat::Second).board = vec![
         unit(700, QUICKBLADER, 4, 4, Keywords::NONE, 0),
@@ -542,7 +549,7 @@ fn chaos_flame_splits_the_spellboost_damage() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![CHAOS_FLAME], 3, 10));
     common::player_mut(&mut g, Seat::First).hand[0]
-        .state
+        .state_mut()
         .spellboosts = 5;
     common::player_mut(&mut g, Seat::Second).board = vec![
         unit(700, QUICKBLADER, 2, 2, Keywords::NONE, 0),

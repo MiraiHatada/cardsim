@@ -184,6 +184,10 @@ fn write_player(out: &mut String, player: &Player, seat: Seat, locations: &Locat
                 "follower-attacked-this-turn:{}",
                 tally.follower_attacked_this_turn
             ),
+            format!(
+                "leader-damaged-this-turn:{}",
+                tally.leader_damaged_this_turn
+            ),
         ],
     );
 
@@ -270,8 +274,8 @@ fn deck_words(deck: &Deck) -> Vec<Vec<String>> {
     let mut cards: Vec<&ReserveCard> = deck.cards().iter().collect();
     cards.sort_by_key(|card| {
         (
-            card.card.raw(),
-            reserve::write(&card.state).unwrap_or_default(),
+            card.card().raw(),
+            reserve::write(card.state()).unwrap_or_default(),
         )
     });
     cards.into_iter().map(card_words).collect()
@@ -279,13 +283,8 @@ fn deck_words(deck: &Deck) -> Vec<Vec<String>> {
 
 /// 控えの札の語。`id` は内部の連番なので入れない [kamo:hash]。
 fn card_words(card: &ReserveCard) -> Vec<String> {
-    let ReserveCard {
-        id: _, // 内部の連番
-        card,
-        state,
-    } = card;
-    let mut words = vec![format!("card:{}", card.raw())];
-    if let Some(fields) = reserve::write(state) {
+    let mut words = vec![format!("card:{}", card.card().raw())];
+    if let Some(fields) = reserve::write(card.state()) {
         words.push(format!("state:{{{fields}}}"));
     }
     words

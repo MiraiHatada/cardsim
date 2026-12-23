@@ -48,23 +48,25 @@ fn board() -> Game {
     // 山札は順を持たないので、並びを逆にしても文字列は同じになる。
     first.deck = Deck::new(vec![
         card(6, 3),
-        ReserveCard {
-            state: ReserveState {
+        ReserveCard::with_state(
+            id(5),
+            CardId::new(2),
+            ReserveState {
                 cost: Timed::settled(-1),
                 ..Default::default()
             },
-            ..card(5, 2)
-        },
+        ),
     ]);
     first.hand = vec![
         card(1, 1),
-        ReserveCard {
-            state: ReserveState {
+        ReserveCard::with_state(
+            id(3),
+            CardId::new(2),
+            ReserveState {
                 atk_mod: 1,
                 ..Default::default()
             },
-            ..card(3, 2)
-        },
+        ),
     ];
     let mut atk_parts = Timed::settled(1);
     atk_parts.grant(Seat::First, 1, 0);
@@ -140,6 +142,7 @@ fn board() -> Game {
     first.tally.destroyed_followers = vec![CardId::new(1), CardId::new(3)];
     first.tally.destroyed_followers_this_turn = vec![CardId::new(2)];
     first.tally.follower_attacked_this_turn = true;
+    first.tally.leader_damaged_this_turn = true;
     first.tally.engaged_amulets_this_turn = Some(Tribes::EARTH_SIGIL);
     first.tally.destroyed_amulets = vec![CardId::new(3)];
     first.cards_created = 4;
@@ -157,7 +160,7 @@ board-text
 turn:3 phase:main first
 player first
 life:17 max-life:20 max-pp:5 pp:3 ep:1 sep:2 deck-cost-halvings:0 cemetery:2 cards-sent-to-cemetery:3 turns-taken:4 leader-marks:barrier leader-marks-until-first:- leader-marks-until-second:damage-cap-0 leader-damage-taken-bonus:1 followers-entered:5 battle-evolves:2 played-original-costs:1/4 combo:3 cards-created:4
-extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true
+extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true leader-damaged-this-turn:true
 hand first
 hand:1 card:1
 hand:2 card:2 state:{atk:+1}
@@ -178,7 +181,7 @@ destroyed-amulets:3
 engaged-amulets-this-turn:8
 player second
 life:20 max-life:20 max-pp:0 pp:0 ep:2 sep:2 deck-cost-halvings:0 cemetery:0 cards-sent-to-cemetery:0 turns-taken:0 leader-marks:- leader-marks-until-first:- leader-marks-until-second:- leader-damage-taken-bonus:0 followers-entered:0 battle-evolves:0 played-original-costs:- combo:0 cards-created:0
-extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false deck-bottom:reaper follower-attacked-this-turn:false
+extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false deck-bottom:reaper follower-attacked-this-turn:false leader-damaged-this-turn:false
 hand second
 board second
 deck second
@@ -318,7 +321,7 @@ fn a_deck_card_state_changes_the_text_and_the_hash() {
     let text = board_text(&game);
     let hash = board_hash(&game);
     let mut changed = game.clone();
-    changed.players[1].deck[0].state.spellboosts += 1;
+    changed.players[1].deck[0].state_mut().spellboosts += 1;
     assert_ne!(board_text(&changed), text);
     assert_ne!(board_hash(&changed), hash);
 }
@@ -327,13 +330,14 @@ fn a_deck_card_state_changes_the_text_and_the_hash() {
 fn a_pending_choice_is_part_of_the_text() {
     let mut game = board();
     game.phase = Phase::Choosing(Seat::First);
-    let card = ReserveCard {
-        state: ReserveState {
+    let card = ReserveCard::with_state(
+        id(8),
+        CardId::new(1),
+        ReserveState {
             spellboosts: 2,
             ..Default::default()
         },
-        ..card(8, 1)
-    };
+    );
     let ledger = Ledger {
         seat: Seat::First,
         pp: 3,
@@ -365,7 +369,7 @@ fn a_pending_choice_is_part_of_the_text() {
                 before: ledger,
                 seat: Seat::First,
                 id: card.id,
-                card: card.card,
+                card: card.card(),
                 played: PublicPlay {
                     paid: 1,
                     enhance: 0,
@@ -397,13 +401,14 @@ fn a_pending_choice_is_part_of_the_text() {
 
 fn with_pending_before(pp: u8, extra_pp: bool, extra_pp_armed: bool) -> Game {
     let mut game = board();
-    let card = ReserveCard {
-        state: ReserveState {
+    let card = ReserveCard::with_state(
+        id(8),
+        CardId::new(1),
+        ReserveState {
             spellboosts: 2,
             ..Default::default()
         },
-        ..card(8, 1)
-    };
+    );
     game.phase = Phase::Choosing(Seat::First);
     game.pending = Some(cardsim_core::Pending {
         activation: Activation::Play {
@@ -435,7 +440,7 @@ fn with_pending_before(pp: u8, extra_pp: bool, extra_pp_armed: bool) -> Game {
                 },
                 seat: Seat::First,
                 id: card.id,
-                card: card.card,
+                card: card.card(),
                 played: PublicPlay {
                     paid: 1,
                     enhance: 0,

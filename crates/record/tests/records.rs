@@ -316,7 +316,7 @@ fn a_record_finished_while_choosing_keeps_the_pending_card() {
         .player(Seat::First)
         .hand
         .iter()
-        .position(|card| card.card == CardId::new(4))
+        .position(|card| card.card() == CardId::new(4))
         .expect("the spell is in the hand");
     step(&mut game, &mut recorder, Action::Play { hand: spell });
     assert_eq!(game.phase, Phase::Choosing(Seat::First));
@@ -786,7 +786,7 @@ fn a_spellboosted_card_that_goes_to_the_deck_is_written_with_its_state() {
         game.player(Seat::First)
             .hand
             .iter()
-            .position(|hand| hand.card == card)
+            .position(|hand| hand.card() == card)
             .expect("the card is in the hand")
     };
     // 山札に戻すスペルをプレイし、手札のカードを1枚選ぶ。
@@ -799,15 +799,15 @@ fn a_spellboosted_card_that_goes_to_the_deck_is_written_with_its_state() {
         .player(Seat::First)
         .deck
         .iter()
-        .find(|card| card.state.spellboosts == 1)
+        .find(|card| card.state().spellboosts == 1)
         .expect("the returned card is boosted once")
         .clone();
     // そのカードを、状態の値で引く。
     let play = in_hand(&game, CardId::new(7));
     game.give_values(vec![RandomValue::DeckCard {
         seat: Seat::First,
-        card: returned.card,
-        state: Some(Box::new(returned.state)),
+        card: returned.card(),
+        state: Some(Box::new(returned.into_parts().2)),
     }]);
     step(&mut game, &mut recorder, Action::Play { hand: play });
     let record = recorder.finish(&game);

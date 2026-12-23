@@ -265,10 +265,10 @@ fn test_greedy_mulligan_logic() {
 
     assert_eq!(game.phase, Phase::Mulligan(Seat::First));
     let p = &mut game.players[Seat::First.index()];
-    p.hand[0].card = CardId::new(1); // 残す（ビット0 = 0）
-    p.hand[1].card = CardId::new(2); // 残す（ビット1 = 0）
-    p.hand[2].card = CardId::new(4); // 入れ替える（ビット2 = 1）
-    p.hand[3].card = CardId::new(4); // 入れ替える（ビット3 = 1）
+    p.hand[0] = ReserveCard::new(p.hand[0].id, CardId::new(1)); // 残す（ビット0 = 0）
+    p.hand[1] = ReserveCard::new(p.hand[1].id, CardId::new(2)); // 残す（ビット1 = 0）
+    p.hand[2] = ReserveCard::new(p.hand[2].id, CardId::new(4)); // 入れ替える（ビット2 = 1）
+    p.hand[3] = ReserveCard::new(p.hand[3].id, CardId::new(4)); // 入れ替える（ビット3 = 1）
 
     let mut greedy = GreedyAgent::new(42);
     let action = greedy.act(&db, &game);

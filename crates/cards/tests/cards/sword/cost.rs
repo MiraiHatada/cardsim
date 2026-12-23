@@ -73,14 +73,14 @@ fn fighter_costs_three_on_the_turn_it_is_drawn() {
     game.step(&db, Action::EndTurn).unwrap();
     let def = db.get(CardId::new(FIGHTER));
     let h = game.player(Seat::First).hand.last().unwrap().clone();
-    assert_eq!(h.card, CardId::new(FIGHTER));
+    assert_eq!(h.card(), CardId::new(FIGHTER));
     assert_eq!(h.cost(def), 3);
 
     // コスト変更はターン終了で切れる。
     game.step(&db, Action::EndTurn).unwrap();
     let h = game.player(Seat::First).hand.last().unwrap();
     assert_eq!(h.cost(def), 6);
-    assert_eq!(h.state.cost.until(Seat::First), 0);
+    assert_eq!(h.state().cost.until(Seat::First), 0);
 }
 
 // 相手のターンに引いても3になり、その相手のターンの終わりに戻る [rule:draw.when-drawn-by-opponent] [rule:stats.until-turn-end]。
@@ -94,7 +94,7 @@ fn fighter_drawn_on_the_opponents_turn_is_back_to_full_cost_on_its_owners_turn()
     let costs = |game: &Game| -> Vec<(u32, u8)> {
         let hand = &game.player(Seat::Second).hand;
         hand.iter()
-            .map(|h| (h.card.raw(), h.cost(db.get(h.card))))
+            .map(|h| (h.card().raw(), h.cost(db.get(h.card()))))
             .collect()
     };
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -176,7 +176,7 @@ fn fierce_tactician_destroys_and_enhance_recovers_pp() {
         let p1 = game.player(Seat::First);
         assert_eq!(p1.pp, 3); // 6消費して3回復。
         assert_eq!(p1.hand.len(), 1);
-        assert_eq!(p1.hand[0].card, CardId::new(VALIANT_SOLDIER));
+        assert_eq!(p1.hand[0].card(), CardId::new(VALIANT_SOLDIER));
     }
 }
 
@@ -237,8 +237,8 @@ fn surging_first_mate_fanfare_evolve_and_super_evolve_adds_zero_cost_cards() {
 
     let hand = &game.player(Seat::First).hand;
     assert_eq!(hand.len(), 2);
-    assert_eq!(hand[0].card, CardId::new(GOLDEN_SWORD));
-    assert_eq!(hand[1].card, CardId::new(GOLDEN_NECKLACE));
-    assert_eq!(hand[0].cost(db.get(hand[0].card)), 0);
-    assert_eq!(hand[1].cost(db.get(hand[1].card)), 0);
+    assert_eq!(hand[0].card(), CardId::new(GOLDEN_SWORD));
+    assert_eq!(hand[1].card(), CardId::new(GOLDEN_NECKLACE));
+    assert_eq!(hand[0].cost(db.get(hand[0].card())), 0);
+    assert_eq!(hand[1].cost(db.get(hand[1].card())), 0);
 }

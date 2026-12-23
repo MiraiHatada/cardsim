@@ -99,7 +99,7 @@ fn the_log_of_face_down_hands_names_only_played_cards() {
         .player(Seat::First)
         .hand
         .iter()
-        .map(|card| name(&cards, card.card))
+        .map(|card| name(&cards, card.card()))
         .collect();
     // 場のカード名は攻撃の説明に表示する。同名カードが手札にあっても公開情報として扱う。
     let on_field: Vec<String> = [Seat::First, Seat::Second]
@@ -175,7 +175,7 @@ fn a_cpu_choosing_play_hides_the_card_and_restores_the_public_values() {
                             .player(Seat::Second)
                             .hand
                             .get(*hand)
-                            .is_some_and(|card| card.card == cardsim_testcards::PICK_ENEMY_SPELL))
+                            .is_some_and(|card| card.card() == cardsim_testcards::PICK_ENEMY_SPELL))
                     })
             });
             if !ready {
@@ -191,7 +191,7 @@ fn a_cpu_choosing_play_hides_the_card_and_restores_the_public_values() {
                         .player(Seat::Second)
                         .hand
                         .get(*hand)
-                        .is_some_and(|card| card.card == cardsim_testcards::PICK_ENEMY_SPELL))
+                        .is_some_and(|card| card.card() == cardsim_testcards::PICK_ENEMY_SPELL))
                 })?;
             let name = cards
                 .catalog()

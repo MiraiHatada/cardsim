@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 
 use cardsim_gui_parts::palette;
+use cardsim_gui_parts::widgets::CardFrame;
 
 use super::view::{Metrics, PlayView};
 
@@ -77,8 +78,8 @@ impl Render for DragPreview {
             .h(px(48.))
             .rounded(px(6.))
             .border_2()
-            .border_color(palette.picked)
-            .bg(palette.overlay)
+            .border_color(CardFrame::Picked.color(palette))
+            .bg(palette.panel2)
             .opacity(0.9)
             .flex()
             .items_center()

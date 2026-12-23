@@ -70,12 +70,32 @@ fn broken_event_lines() -> Vec<(&'static str, &'static str)> {
             "hand.count",
         ),
         (
-            "0 0 reading turn_button.green_ring=true board.slots=0\n",
-            "together",
+            "0 0 reading turn_button.green_ring=true board.my_count=0\n",
+            "board.cards",
         ),
         (
-            "0 0 reading turn_button.green_ring=true turn_button.side=up\n",
+            "0 0 reading turn_button.green_ring=true board.cards=0 board.enemy_count=6\n",
+            "more than 5",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hud.extra_pp_side=up\n",
             "unknown side",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hud.extra_pp_state=spent\n",
+            "unknown extra PP state",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hud.my_life=minus\n",
+            "number",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hud.enemy_life=40000\n",
+            "number",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hud.my_ep_unlock=-1\n",
+            "number",
         ),
     ]
 }
@@ -123,32 +143,33 @@ fn broken_commands_are_errors() {
     }
 }
 
-/// 盤面の項目を持つ読みの行。`items` は `board.slot=…` などの欄を空白で並べたもの。
-fn board_line(slots: usize, amulets: usize, items: &str) -> String {
+/// 盤面の項目を持つ読みの行。`counts` は枚数の欄、`items` は `board.card=…` の欄を空白で並べたもの。
+fn board_line(cards: usize, counts: &str, items: &str) -> String {
+    let counts = if counts.is_empty() {
+        String::new()
+    } else {
+        format!(" {counts}")
+    };
     format!(
-        "0 0 reading board.slots={slots} board.amulets={amulets} board.gate=23 \
-         {items} turn_button.green_ring=false\n"
+        "0 0 reading board.cards={cards}{counts} {items} \
+         turn_button.green_ring=false\n"
     )
 }
 
-const SLOT: &str = "1.5,2.25,3.75,4,10721120,25.5,false,index,-,gold,-,green,last_words";
+/// 側と番号の後の、盤面の項目の残りの値。
+const CARD: &str = "1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-,-";
 
 /// 項目の値が足りなければ誤り（余分な値の読み飛ばしは unknown.rs）。
 #[test]
 fn an_item_with_too_few_values_is_an_error() {
     let hand = "0 0 reading hand.count=1 hand=0,10122130,\"a\",\"b\",0.5,-,0,0.12 \
                 turn_button.green_ring=false\n";
-    let slot = board_line(
+    let card = board_line(
         1,
-        0,
-        "board.slot=enemy,0,1.5,2.25,3.75,4,10721120,25.5,false,index,-,gold,-,green",
+        "",
+        "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-",
     );
-    let amulet = board_line(0, 1, "board.amulet=me,0,0,1,2,3");
-    for (line, want) in [
-        (hand.to_string(), "want 9"),
-        (slot, "want 15"),
-        (amulet, "want 7"),
-    ] {
+    for (line, want) in [(hand.to_string(), "want 9"), (card, "want 22")] {
         let error = read_event(&line).expect_err("the item is short");
         assert!(
             error.to_string().contains(want),
@@ -157,22 +178,27 @@ fn an_item_with_too_few_values_is_an_error() {
     }
 }
 
-/// 手札の項目の番号は手札の中の位置、盤面の番号は側ごとに0からの連番。並びが違えば誤り。
+/// 手札の項目の番号は手札の中の位置、盤面の番号は枚数の分かる側だけの0からの連番。違えば誤り。
 #[test]
 fn item_indexes_out_of_order_are_errors() {
     let hand = "0 0 reading hand.count=2 hand=1,-,-,\"a\",0.5,-,0,-,- \
                 hand=0,-,-,\"b\",0.5,-,0,-,- turn_button.green_ring=false\n"
         .to_string();
-    let slots = board_line(
+    let repeated = board_line(
         2,
-        0,
-        &format!("board.slot=enemy,0,{SLOT} board.slot=enemy,0,{SLOT}"),
+        "board.enemy_count=2",
+        &format!("board.card=enemy,0,{CARD} board.card=enemy,0,{CARD}"),
     );
-    let amulets = board_line(0, 1, "board.amulet=me,1,0,1,2,3,-");
+    let numbered_without_a_count = board_line(1, "", &format!("board.card=me,0,{CARD}"));
+    let count_without_cards = board_line(1, "board.my_count=2", &format!("board.card=me,0,{CARD}"));
+    // 枚数が分からない側も、見えているカードは5枚まで。
+    let six_cards = board_line(6, "", &vec![format!("board.card=me,-,{CARD}"); 6].join(" "));
     for (line, want) in [
         (hand, "the card's position"),
-        (slots, "the side's next position"),
-        (amulets, "the side's next position"),
+        (repeated, "the side's next position"),
+        (numbered_without_a_count, "the side's next position"),
+        (count_without_cards, "does not match"),
+        (six_cards, "more than 5"),
     ] {
         let error = read_event(&line).expect_err("the indexes are out of order");
         assert!(
@@ -183,8 +209,45 @@ fn item_indexes_out_of_order_are_errors() {
     // 側が違えば、どちらも0から数える。
     let both_sides = board_line(
         2,
-        0,
-        &format!("board.slot=enemy,0,{SLOT} board.slot=me,0,{SLOT}"),
+        "board.my_count=1 board.enemy_count=1",
+        &format!("board.card=enemy,0,{CARD} board.card=me,0,{CARD}"),
     );
     assert!(read_event(&both_sides).is_ok(), "{both_sides:?}");
+}
+
+/// 値の無い色の別は誤り。
+#[test]
+fn a_tone_without_a_value_is_an_error() {
+    let line = board_line(
+        1,
+        "",
+        "board.card=me,-,1,2,3,4,follower,false,-,-,base,-,-,-,-,-,-,-,-,-,-,-",
+    );
+    let error = read_event(&line).expect_err("a tone without a value");
+    assert!(error.to_string().contains("no tone"), "{error}");
+}
+
+/// 照合した項目には点とカードIDまたは理由がある。照合していない項目にはいずれも無い。
+#[test]
+fn a_card_id_a_reason_and_the_score_go_together() {
+    let line = |values: &str| {
+        board_line(
+            1,
+            "",
+            &format!("board.card=me,-,1,2,3,4,follower,false,-,-,-,-,-,-,-,{values},-,-,-,-"),
+        )
+    };
+    for values in ["-,-,-", "10722120,31,-", "-,3,no_match", "-,14,unclear"] {
+        let parsed = read_event(&line(values));
+        assert!(parsed.is_ok(), "{values}: {parsed:?}");
+    }
+    for values in [
+        "10722120,31,unclear",
+        "10722120,-,-",
+        "-,31,-",
+        "-,-,unclear",
+        "-,3,missing",
+    ] {
+        assert!(read_event(&line(values)).is_err(), "{values}");
+    }
 }

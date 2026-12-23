@@ -284,7 +284,7 @@ fn katze_triggers_once_per_turn_on_spell_played() {
         game.player(Seat::First)
             .hand
             .iter()
-            .filter(|h| h.card == CardId::new(GOLD_COIN))
+            .filter(|h| h.card() == CardId::new(GOLD_COIN))
             .count(),
         1,
         "one coin on evolve"

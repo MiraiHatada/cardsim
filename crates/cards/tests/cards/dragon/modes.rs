@@ -31,7 +31,7 @@ fn silver_frost_breath_both_modes() {
     g.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
     assert_eq!(
         g.player(Seat::Second).hand[0]
-            .state
+            .state()
             .cost
             .until(Seat::Second),
         1,
@@ -41,7 +41,7 @@ fn silver_frost_breath_both_modes() {
     g.step(&db, Action::EndTurn).unwrap();
     assert_eq!(
         g.player(Seat::Second).hand[0]
-            .state
+            .state()
             .cost
             .until(Seat::Second),
         0,

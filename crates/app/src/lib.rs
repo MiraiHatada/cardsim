@@ -26,6 +26,7 @@
 mod archetype;
 mod board;
 mod cards;
+mod cue;
 mod deck;
 mod eye;
 mod interaction;
@@ -61,6 +62,7 @@ pub use board::{
 };
 pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError};
 pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
+pub use cue::{ActionCue, action_cues};
 pub use deck::{
     deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
     save_deck,
@@ -112,10 +114,10 @@ pub use cardsim_files::{
 // 目とappの1行の契約（`cardsim-nerve`）。画面はこの crate だけを読み、契約の crate を直に読まない。
 // `EyePort`・`Eye`・`EyeUpdate` の公開の型に現れるものを含め、契約の型と版の定数を出し直す。
 pub use cardsim_nerve::{
-    AbilityBadge, Artifact, Board, BoardAmulet, BoardSlot, Colour, Command, CommandLine, Decision,
-    Envelope, ErrorMessage, Event, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, LineError,
-    Overlay, PROTOCOL_VERSION, Reading, Scene, SceneState, SessionMode, Side, Status, TurnButton,
-    TurnClue,
+    AbilityBadge, Artifact, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope,
+    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud,
+    LineError, Overlay, PROTOCOL_VERSION, Reading, Scene, SceneState, SessionMode, Side, Status,
+    Tone, TurnButton, TurnClue, Unidentified,
 };
 
 // 利用者のデータディレクトリのAPI（`cardsim-files`）と、画面の言語（`cardsim-locale`）・取得物の言語（`cardsim-data`）。

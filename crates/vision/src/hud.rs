@@ -1,219 +1,824 @@
-//! HUDから手番・数値・ボタンの状態を認識する。
+//! HUDの数値とPP+1ボタンの状態を読む。
+//!
+//! 欄を1080pの大きさにそろえ、決まった場所に数字の見本を当てる。
+//! 1枚だけから決め、前のフレームでは補わない。読めない値は `None` にする。
+//! 桁の一部だけが見えているときは、残りの桁で答えない。
 
-use crate::glyph::{Digits, Font, Glyph, Ink, JUNK, SizeRule, segment, segment_counting};
-use crate::layout::{self, Region, crop};
-use crate::trace::{ExtraPpTrace, GlyphDiag, RegionNote, RegionTrace, Reject, Trace, TurnTrace};
+use cardsim_cv::imgproc::rgb_to_gray;
+use cardsim_cv::{Image8, Image8Buf};
+use cardsim_nerve::{ExtraPpState, Hud, Side};
 use image::RgbaImage;
-use serde::{Deserialize, Serialize};
 
-/// ターン終了ボタンの色から判定した手番。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Turn {
-    Me,
-    Enemy,
+use crate::digits::{DigitKind, Digits, Number, strip};
+use crate::layout::{self, Region, crop};
+
+/// 枚数・PP・進化の解禁・PP+1の再使用までのターン数に使う照合スコアの下限。
+const LOW: f32 = 0.72;
+/// 減った体力の点の下限。
+const LIFE_LOW: f32 = 0.76;
+/// 金色の体力の点の下限。
+const GOLD_LOW: f32 = 0.85;
+/// 体力の盾の中心（欄内のx座標）と、字の並びの中心に許すずれ。ずれが大きければ桁の欠けとみなす。
+const SHIELD_CENTRE: f32 = 51.0;
+const SHIELD_CENTRE_TOLERANCE: f32 = 7.0;
+/// 読めた数字の外に、これ以上の数の画素が残っていれば、記号か桁が欠けている。
+const BLOB_MIN: usize = 40;
+/// 字の残りとみなす画素と背景との明るさの差の下限。
+const BLOB_CONTRAST: u8 = 25;
+/// 点の上の縁の内側の溝は、これより暗い。
+const GROOVE_DARK: u8 = 105;
+/// 解禁の数字と進化の点の中点に許す横方向のずれ。ずれが大きければ重なった別の数字とみなす。
+const BADGE_CENTRE_TOLERANCE: usize = 4;
+/// ボタンの「PP+1」の字の点の下限。
+const WORD_LOW: f32 = 0.5;
+/// ボタンの中で「PP+1」の字を探す範囲（左・上・右・下）。
+const WORD_WINDOW: (usize, usize, usize, usize) = (75, 1, 175, 65);
+
+/// 手札の上限 [rule:zones.hand-limit]。超える値は、HUDでない画面の字などの読み違い。
+const HAND_LIMIT: u8 = 9;
+/// PPの最大値の上限 [rule:zones.pp]。
+const PP_MAX_LIMIT: u8 = 10;
+/// 今のPPの上限。エクストラPPで最大値の上限を1超えうる [rule:extra-pp.rights]。
+const PP_LIMIT: u8 = PP_MAX_LIMIT + 1;
+
+/// 枚数を表示する範囲と左詰めの判定基準。
+#[derive(Clone, Copy)]
+struct Slot {
+    /// 欄の中の矩形（左・上・右・下）。
+    rect: (usize, usize, usize, usize),
+    /// 左詰めの数字の1文字目が、これより右なら左の桁が隠れている。
+    limit: usize,
 }
 
-/// エクストラPPボタンを使用するプレイヤー。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Side {
-    Me,
-    Enemy,
+const fn slot(rect: (usize, usize, usize, usize), limit: usize) -> Slot {
+    Slot { rect, limit }
 }
 
-/// 画像から認識したHUDの数値とボタンの状態。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hud {
-    pub enemy_hand: Option<u8>,
-    pub enemy_deck: Option<u8>,
-    pub enemy_grave: Option<u8>,
-    pub enemy_pp: Option<u8>,
-    pub enemy_pp_max: Option<u8>,
-    pub turn: Option<Turn>,
-    pub my_pp: Option<u8>,
-    pub my_pp_max: Option<u8>,
-    pub combo: Option<u8>,
-    pub my_hand: Option<u8>,
-    pub my_deck: Option<u8>,
-    pub my_grave: Option<u8>,
-    pub enemy_life: Option<u8>,
-    pub my_life: Option<u8>,
-    pub enemy_ep: Option<u8>,
-    pub enemy_sep: Option<u8>,
-    pub my_ep: Option<u8>,
-    pub my_sep: Option<u8>,
-    pub extra_pp_cooldown: Option<u8>,
-    pub extra_pp_side: Option<Side>,
+const MY_HAND: Slot = slot((48, 10, 104, 66), 23);
+const MY_DECK: Slot = slot((136, 10, 198, 66), 19);
+const MY_GRAVE: Slot = slot((232, 10, 315, 66), 23);
+const ENEMY_HAND: Slot = slot((36, 4, 92, 66), 21);
+const ENEMY_DECK: Slot = slot((126, 4, 190, 66), 15);
+const ENEMY_GRAVE: Slot = slot((222, 4, 295, 66), 19);
+/// 相手の墓場が専用パネルに移ると、手札とデッキの欄は右へ1枠ずれる。
+const ENEMY_HAND_SHIFTED: Slot = slot((126, 4, 182, 66), 21);
+const ENEMY_DECK_SHIFTED: Slot = slot((216, 4, 286, 66), 15);
+/// 専用パネルの数字が始まるxの上限。パネルの見出しの長さが中身で違うので、数字の位置も違う。
+#[derive(Clone, Copy)]
+struct PanelLimits {
+    grave: usize,
+    combo: usize,
 }
 
-impl Hud {
-    /// 対戦中の画面とみなせるだけの値が読めているか。
-    ///
-    /// デッキ編成などの画面ではHUDの値がすべて `null` になる。
-    /// 盤面の枠が1つも無いときに `board` を出すかどうかの判定に使う。
-    /// 欄を足したときに見落とさないよう、全欄を分解して見る。
-    pub fn has_battle_info(&self) -> bool {
-        let Hud {
-            enemy_hand,
-            enemy_deck,
-            enemy_grave,
-            enemy_pp,
-            enemy_pp_max,
-            turn,
-            my_pp,
-            my_pp_max,
-            combo,
-            my_hand,
-            my_deck,
-            my_grave,
-            enemy_life,
-            my_life,
-            enemy_ep,
-            enemy_sep,
-            my_ep,
-            my_sep,
-            extra_pp_cooldown,
-            extra_pp_side,
-        } = self;
-        enemy_hand.is_some()
-            || enemy_deck.is_some()
-            || enemy_grave.is_some()
-            || enemy_pp.is_some()
-            || enemy_pp_max.is_some()
-            || turn.is_some()
-            || my_pp.is_some()
-            || my_pp_max.is_some()
-            || combo.is_some()
-            || my_hand.is_some()
-            || my_deck.is_some()
-            || my_grave.is_some()
-            || enemy_life.is_some()
-            || my_life.is_some()
-            || enemy_ep.is_some()
-            || enemy_sep.is_some()
-            || my_ep.is_some()
-            || my_sep.is_some()
-            || extra_pp_cooldown.is_some()
-            || extra_pp_side.is_some()
+const MY_PANEL_LIMITS: PanelLimits = PanelLimits {
+    grave: 20,
+    combo: 44,
+};
+const ENEMY_PANEL_LIMITS: PanelLimits = PanelLimits {
+    grave: 34,
+    combo: 57,
+};
+
+/// 専用パネルの中身。色で見分ける。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    Grave(u8),
+    Combo(u8),
+}
+
+/// 欄の絵。
+struct Field {
+    rgb: Image8Buf,
+    gray: Image8Buf,
+}
+
+impl Field {
+    fn cut(frame: &RgbaImage, region: &Region) -> Option<Self> {
+        let rgb = layout::normalized(frame, region)?;
+        let gray = rgb_to_gray(rgb.view())?;
+        Some(Self { rgb, gray })
+    }
+
+    fn strip(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Option<Image8Buf> {
+        strip(self.gray.view(), x0, y0, x1, y1)
+    }
+
+    /// 矩形の画素の色の、チャンネルごとの中央値（RGB）。
+    fn median(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Option<[f32; 3]> {
+        median_colour(self.rgb.view(), x0, y0, x1, y1)
     }
 }
 
-/// 横の隙間で隣り合う数字を数にまとめる。
-/// 各まとまりは `digits` の索引を持つ。
-/// `digits` は `x0` の順に並んでいることを前提とする。
-pub fn join_groups(digits: &[(u32, u32, u8)], max_gap: u32) -> Vec<Vec<usize>> {
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut last_x1: Option<u32> = None;
-    for (i, &(x0, x1, _)) in digits.iter().enumerate() {
-        match last_x1 {
-            Some(prev) if x0 <= prev + max_gap => groups
-                .last_mut()
-                .expect("a group exists when a last x1 does")
-                .push(i),
-            _ => groups.push(vec![i]),
+fn median_colour(rgb: Image8<'_>, x0: usize, y0: usize, x1: usize, y1: usize) -> Option<[f32; 3]> {
+    if x1 > rgb.width() || y1 > rgb.height() || x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let mut channels = [Vec::new(), Vec::new(), Vec::new()];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let at = (y * rgb.width() + x) * 3;
+            for (channel, values) in channels.iter_mut().enumerate() {
+                values.push(rgb.data()[at + channel]);
+            }
         }
-        last_x1 = Some(x1);
     }
-    groups
+    Some(channels.map(|mut values| {
+        values.sort_unstable();
+        f32::from(values[values.len() / 2])
+    }))
 }
 
-/// `group` が作る数の値。数字を順につなぎ、255で頭打ちにする。
-fn group_value(digits: &[(u32, u32, u8)], group: &[usize]) -> u8 {
-    let mut val: u32 = 0;
-    for &i in group {
-        val = val * 10 + u32::from(digits[i].2);
+/// 色相（0〜360）と彩度・明度（0〜1）。
+fn hsv([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let hue = if delta <= 0.0 {
+        0.0
+    } else if max == r {
+        (60.0 * (g - b) / delta).rem_euclid(360.0)
+    } else if max == g {
+        60.0 * (b - r) / delta + 120.0
+    } else {
+        60.0 * (r - g) / delta + 240.0
+    };
+    let saturation = if max <= 0.0 { 0.0 } else { delta / max };
+    (hue, saturation, max / 255.0)
+}
+
+/// 数字の外の画素を「字の残り」と数える明るさ。地（帯の中央値）と読めた字の中間にする。
+/// 暗くした画面や光の演出でも同じ基準になる。
+fn leftover_threshold(
+    strip: Image8<'_>,
+    number: Number,
+    width: usize,
+    rows: std::ops::Range<usize>,
+) -> Option<u8> {
+    let mut all = strip.data().to_vec();
+    all.sort_unstable();
+    let ground = *all.get(all.len() / 2)?;
+    let mut ink: Vec<u8> = rows
+        .filter(|&y| y < strip.height())
+        .flat_map(|y| {
+            (number.first..(number.last + width).min(strip.width()))
+                .map(move |x| strip.data()[y * strip.width() + x])
+        })
+        .collect();
+    ink.sort_unstable();
+    let bright = *ink.get(ink.len() * 9 / 10)?;
+    let half = bright.saturating_sub(ground) / 2;
+    Some(ground.saturating_add(half.max(BLOB_CONTRAST)))
+}
+
+/// `columns`・`rows` の範囲に、字の残りらしい明るい塊があるか。
+fn has_leftover(
+    strip: Image8<'_>,
+    columns: std::ops::Range<usize>,
+    rows: std::ops::Range<usize>,
+    threshold: u8,
+) -> bool {
+    let columns = columns.start..columns.end.min(strip.width());
+    rows.filter(|&y| y < strip.height())
+        .flat_map(|y| {
+            columns
+                .clone()
+                .map(move |x| strip.data()[y * strip.width() + x])
+        })
+        .filter(|&value| value > threshold)
+        .count()
+        >= BLOB_MIN
+}
+
+/// 欄の `slot` の数。左詰めの位置に無ければ、左の桁が隠れているので `None`。
+fn count(digits: &Digits, field: &Field, slot: Slot, most: usize) -> Option<u8> {
+    let (x0, y0, x1, y1) = slot.rect;
+    let strip = field.strip(x0, y0, x1, y1)?;
+    let number = digits.number(strip.view(), DigitKind::Count, LOW, most)?;
+    if number.first > slot.limit {
+        return None;
     }
-    val.min(255) as u8
+    let width = digits.width(DigitKind::Count);
+    let threshold = leftover_threshold(strip.view(), number, width, 12..46)?;
+    // 欄のアイコンや背景を拾わないよう、読み取った数字の両脇だけで欠けた桁を探す。
+    let left = number.first.saturating_sub(8)..number.first;
+    let right = number.last + width..number.last + width + 8;
+    if [left, right]
+        .into_iter()
+        .any(|columns| has_leftover(strip.view(), columns, 12..46, threshold))
+    {
+        return None;
+    }
+    u8::try_from(number.value).ok()
 }
 
-/// 隣り合う分類済みの数字を横の隙間で複数桁の数につなぐ。
-/// `digits` は `x0` で並んでいること。
-pub fn join_numbers(digits: &[(u32, u32, u8)], max_gap: u32) -> Vec<u8> {
-    join_groups(digits, max_gap)
-        .iter()
-        .map(|g| group_value(digits, g))
-        .collect()
-}
-
-/// 領域内で分類した数字、結合した数値、グリフごとの診断記録。
-struct DigitRun {
-    /// 受け入れた数字。左から右：(x0, x1, class)。
-    hits: Vec<(u32, u32, u8)>,
-    /// つないだ数。
-    numbers: Vec<u8>,
-    /// 分類器に届いたすべてのグリフの診断。同じ順。
-    diags: Vec<GlyphDiag>,
-}
-
-/// 1つの領域のグリフを分類する。
-///
-/// `margin` が `None` なら距離の上限とJUNKクラスで判定する。
-/// `Some((min_margin, min_ratio))` なら `Digits::classify_with_rejection` のマージンと比の条件も使う。
-fn digit_run(
-    glyphs: &[Glyph],
+/// 専用パネルの数字と中身。臙脂の地は墓場、緑の地はコンボ数。
+fn panel(
     digits: &Digits,
-    fonts: &[(Font, f32)],
-    max_dist: f32,
-    margin: Option<(f32, f32)>,
-    max_gap: u32,
-) -> DigitRun {
-    let (min_margin, min_ratio) = margin.unwrap_or((0.0, 1.0));
-    let mut hits = Vec::new();
-    let mut hit_diags = Vec::new();
-    let mut diags = Vec::with_capacity(glyphs.len());
-    for g in glyphs {
-        let ex = digits.explain(&g.feat, fonts);
-        let mut d = GlyphDiag {
-            x0: g.x0,
-            x1: g.x1,
-            class: ex.map_or(255, |e| e.class),
-            dist: ex.map_or(f32::INFINITY, |e| e.dist),
-            other: ex.map_or(f32::INFINITY, |e| e.other_dist),
-            used: false,
-            number: None,
-            reject: None,
-        };
-        match digits.classify_with_rejection(&g.feat, fonts, max_dist, min_margin, min_ratio) {
-            Some(m) if m.class != JUNK => {
-                d.class = m.class;
-                d.dist = m.dist;
-                d.used = true;
-                hit_diags.push(diags.len());
-                hits.push((g.x0, g.x1, m.class));
-            }
-            Some(_) => d.reject = Some(Reject::Junk),
-            None => {
-                d.reject = Some(if !d.dist.is_finite() {
-                    Reject::NoTemplate
-                } else if d.dist > max_dist {
-                    Reject::MaxDist
-                } else {
-                    Reject::Margin
-                });
+    frame: &RgbaImage,
+    region: &Region,
+    limits: PanelLimits,
+) -> Option<Panel> {
+    let field = Field::cut(frame, region)?;
+    let [r, g, _] = field.median(5, 50, 60, 55)?;
+    let (limit, kind): (usize, fn(u8) -> Panel) = if r > 1.8 * g {
+        (limits.grave, Panel::Grave)
+    } else if g > 1.4 * r {
+        (limits.combo, Panel::Combo)
+    } else {
+        return None;
+    };
+    let whole = slot((0, 0, field.gray.width(), field.gray.height()), limit);
+    count(digits, &field, whole, 3).map(kind)
+}
+
+fn read_my_counts(digits: &Digits, frame: &RgbaImage, hud: &mut Hud) {
+    let panel = panel(digits, frame, &layout::MY_PANEL, MY_PANEL_LIMITS);
+    let counts = Field::cut(frame, &layout::MY_COUNTS);
+    if let Some(counts) = &counts {
+        hud.my_hand = count(digits, counts, MY_HAND, 2).filter(|&n| n <= HAND_LIMIT);
+        hud.my_deck = count(digits, counts, MY_DECK, 2);
+    }
+    match panel {
+        Some(Panel::Grave(value)) => hud.my_grave = Some(value),
+        other => {
+            hud.my_grave = counts
+                .as_ref()
+                .and_then(|counts| count(digits, counts, MY_GRAVE, 3));
+            if let Some(Panel::Combo(value)) = other {
+                hud.my_combo = Some(value);
             }
         }
-        diags.push(d);
-    }
-    let groups = join_groups(&hits, max_gap);
-    let numbers = groups.iter().map(|g| group_value(&hits, g)).collect();
-    for (gi, group) in groups.iter().enumerate() {
-        for &hi in group {
-            diags[hit_diags[hi]].number = Some(gi);
-        }
-    }
-    DigitRun {
-        hits,
-        numbers,
-        diags,
     }
 }
 
-/// `glyphs` のうち領域の形の規則が残したグリフの数（呼び出し側を見る）。
-fn shape_kept(glyphs: &[Glyph], keep: impl Fn(&Glyph) -> bool) -> (Vec<Glyph>, usize) {
-    let kept: Vec<Glyph> = glyphs.iter().filter(|g| keep(g)).cloned().collect();
-    let dropped = glyphs.len() - kept.len();
-    (kept, dropped)
+fn read_enemy_counts(digits: &Digits, frame: &RgbaImage, hud: &mut Hud) {
+    let panel = panel(digits, frame, &layout::ENEMY_PANEL, ENEMY_PANEL_LIMITS);
+    let counts = Field::cut(frame, &layout::ENEMY_COUNTS);
+    if let Some(Panel::Grave(value)) = panel {
+        hud.enemy_grave = Some(value);
+        if let Some(counts) = &counts {
+            hud.enemy_hand =
+                count(digits, counts, ENEMY_HAND_SHIFTED, 2).filter(|&n| n <= HAND_LIMIT);
+            hud.enemy_deck = count(digits, counts, ENEMY_DECK_SHIFTED, 2);
+        }
+        return;
+    }
+    if let Some(Panel::Combo(value)) = panel {
+        hud.enemy_combo = Some(value);
+    }
+    let Some(counts) = &counts else {
+        return;
+    };
+    // 1枠目が読めないときは、墓場がパネルへ移った並びかもしれないので、残りの枠も答えない。
+    let Some(hand) = count(digits, counts, ENEMY_HAND, 2).filter(|&n| n <= HAND_LIMIT) else {
+        return;
+    };
+    hud.enemy_hand = Some(hand);
+    hud.enemy_deck = count(digits, counts, ENEMY_DECK, 2);
+    hud.enemy_grave = count(digits, counts, ENEMY_GRAVE, 3);
+}
+
+/// PPの欄の橙の「+1」の左右の端（x）。見えなければ `None`。
+fn plus_one(field: &Field) -> Option<(usize, usize)> {
+    let rgb = field.rgb.view();
+    let width = rgb.width();
+    let mut columns = vec![0usize; width];
+    for y in 14..80.min(rgb.height()) {
+        for x in 100..225.min(width) {
+            let at = (y * width + x) * 3;
+            let [r, g, b] = [rgb.data()[at], rgb.data()[at + 1], rgb.data()[at + 2]];
+            if r > 200 && g > 90 && g < 190 && b < 110 {
+                columns[x] += 1;
+            }
+        }
+    }
+    if columns.iter().sum::<usize>() < 120 {
+        return None;
+    }
+    let first = columns.iter().position(|&n| n >= 2)?;
+    let last = columns.iter().rposition(|&n| n >= 2)?;
+    (20..=70).contains(&(last - first)).then_some((first, last))
+}
+
+/// PPの欄の「+1」の見え方。橙の絵が欄を覆うこともあるので、左右の数字まで読めたかを分ける。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlusSign {
+    Absent,
+    Read,
+    Unread,
+}
+
+/// PPの欄の現在値と最大値。どちらも読めたときだけ返す。
+fn pp(digits: &Digits, frame: &RgbaImage, region: &Region) -> (Option<(u8, u8)>, PlusSign) {
+    let Some(field) = Field::cut(frame, region) else {
+        return (None, PlusSign::Absent);
+    };
+    let plus = plus_one(&field);
+    let (current, max) = match plus {
+        // 「8+1/10」の形では、「+1」の左が今のPP、右が最大値。「+1」は今のPPに足さない。
+        Some((first, last)) => (
+            field.strip(first.saturating_sub(62), 14, first + 1, 80),
+            field.strip(last + 2, 20, (last + 90).min(field.gray.width()), 80),
+        ),
+        None => (field.strip(104, 14, 176, 80), field.strip(176, 20, 236, 80)),
+    };
+    let read = |strip: Option<Image8Buf>, kind| {
+        let number = digits.number(strip?.view(), kind, LOW, 2)?;
+        u8::try_from(number.value).ok()
+    };
+    let both = match (read(current, DigitKind::Pp), read(max, DigitKind::PpMax)) {
+        (Some(current), Some(max)) if current <= PP_LIMIT && max <= PP_MAX_LIMIT => {
+            Some((current, max))
+        }
+        _ => None,
+    };
+    let sign = match (plus, both) {
+        (None, _) => PlusSign::Absent,
+        (Some(_), Some(_)) => PlusSign::Read,
+        (Some(_), None) => PlusSign::Unread,
+    };
+    (both, sign)
+}
+
+/// 盾の画像から体力と照合スコアを返す。
+fn shield_life(digits: &Digits, field: &Field) -> Option<(i16, f32)> {
+    // 下の位置の盾が数画素ずれても字が切れないよう、上下に余白を取る。
+    let strip = field.strip(14, 20, 90, 88)?;
+    let mut best: Option<(i16, f32)> = None;
+    for (kind, low) in [(DigitKind::Life, LIFE_LOW), (DigitKind::LifeFull, GOLD_LOW)] {
+        let Some(number) = digits.number(strip.view(), kind, low, 2) else {
+            continue;
+        };
+        let minus = (kind == DigitKind::Life)
+            .then(|| minus_sign(digits, strip.view(), number.first))
+            .flatten();
+        let width = digits.width(kind) as f32;
+        let left = minus.unwrap_or(number.first) as f32;
+        let centre = (left + number.last as f32 + width) / 2.0 + 14.0;
+        if (centre - SHIELD_CENTRE).abs() > SHIELD_CENTRE_TOLERANCE {
+            continue;
+        }
+        // 盾の縁を避けるため、左右の端と下の丸みは見ない。
+        let digit = digits.width(kind);
+        let threshold = leftover_threshold(strip.view(), number, digit, 18..42)?;
+        let inner = 14..strip.width() - 14;
+        let left = number.first.saturating_sub(20).max(inner.start)..number.first;
+        let right = number.last + digit..(number.last + digit + 20).min(inner.end);
+        if (minus.is_none() && has_leftover(strip.view(), left, 18..42, threshold))
+            || has_leftover(strip.view(), right, 18..42, threshold)
+        {
+            continue;
+        }
+        let Ok(value) = i16::try_from(number.value) else {
+            continue;
+        };
+        let value = if minus.is_some() { -value } else { value };
+        if best.is_none_or(|(_, score)| number.score > score) {
+            best = Some((value, number.score));
+        }
+    }
+    best
+}
+
+/// 1文字目の左にあるマイナスの記号の位置。
+fn minus_sign(digits: &Digits, strip: Image8<'_>, first: usize) -> Option<usize> {
+    let from = first.saturating_sub(30);
+    let region = crate::digits::strip(
+        strip,
+        from,
+        0,
+        (first + 2).min(strip.width()),
+        strip.height(),
+    )?;
+    digits
+        .find(region.view(), DigitKind::Minus, LIFE_LOW)
+        .first()
+        .map(|found| from + found.x)
+}
+
+/// このスコア以上で体力が読めれば、残りの位置は照合しない。
+const LIFE_SURE: f32 = 0.9;
+
+/// 盾の候補位置から体力を読む。早期終了しなければ照合スコアが最も高い値を返す。
+fn life(digits: &Digits, frame: &RgbaImage, regions: &[Region]) -> Option<i16> {
+    let mut best: Option<(i16, f32)> = None;
+    for region in regions {
+        let Some(found) = Field::cut(frame, region).and_then(|field| shield_life(digits, &field))
+        else {
+            continue;
+        };
+        if best.is_none_or(|(_, score)| found.1 > score) {
+            best = Some(found);
+        }
+        if found.1 >= LIFE_SURE {
+            break;
+        }
+    }
+    best.map(|(value, _)| value)
+}
+
+/// 進化の丸の下の2つの点の色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Diamond {
+    /// まだ使っていない。
+    Left,
+    /// 解禁の前の淡い色。まだ使っていない。
+    Pale,
+    Used,
+}
+
+/// 進化の丸の形。点の中心は欄の中の座標。
+#[derive(Clone, Copy)]
+struct Badge {
+    points: [(usize, usize); 2],
+    /// 超進化（紫）か、進化（橙）か。
+    super_evolve: bool,
+    kind: DigitKind,
+}
+
+const ENEMY_EP_BADGE: Badge = Badge {
+    points: [(26, 70), (58, 70)],
+    super_evolve: false,
+    kind: DigitKind::BadgeEnemy,
+};
+const ENEMY_SEP_BADGE: Badge = Badge {
+    points: [(32, 70), (64, 70)],
+    super_evolve: true,
+    kind: DigitKind::BadgeEnemy,
+};
+const MY_EP_BADGE: Badge = Badge {
+    points: [(31, 85), (63, 85)],
+    super_evolve: false,
+    kind: DigitKind::BadgeMy,
+};
+const MY_SEP_BADGE: Badge = Badge {
+    points: [(32, 85), (64, 85)],
+    super_evolve: true,
+    kind: DigitKind::BadgeMy,
+};
+
+/// (x, y) を中心にした3×3の明るさの平均。はみ出すなら `None`。
+fn mean3(gray: Image8<'_>, x: usize, y: usize) -> Option<f32> {
+    if x == 0 || y == 0 || x + 1 >= gray.width() || y + 1 >= gray.height() {
+        return None;
+    }
+    let sum: u32 = (y - 1..=y + 1)
+        .flat_map(|y| (x - 1..=x + 1).map(move |x| u32::from(gray.data()[y * gray.width() + x])))
+        .sum();
+    Some(sum as f32 / 9.0)
+}
+
+/// 点の色を分ける。中が暗く縁が明るければ使用済み、橙か紫の鮮やかな色か解禁前の淡い色なら残っている。
+/// 点が見えていないときは `None`。
+fn diamond(field: &Field, (x, y): (usize, usize), super_evolve: bool) -> Option<Diamond> {
+    let centre = field.median(x.checked_sub(2)?, y.checked_sub(2)?, x + 3, y + 3)?;
+    let gray = field.gray.view();
+    let brightest = |x: usize, y: usize| -> Option<u8> {
+        if x == 0 || y == 0 || x + 1 >= gray.width() || y + 1 >= gray.height() {
+            return None;
+        }
+        (y - 1..=y + 1)
+            .flat_map(|y| (x - 1..=x + 1).map(move |x| gray.data()[y * gray.width() + x]))
+            .max()
+    };
+    // 点の縁の4か所。1か所が隠れても、残りの3か所が明るければ点とみなす。
+    let mut rim = [
+        brightest(x, y.checked_sub(15)?)?,
+        brightest(x.checked_sub(12)?, y)?,
+        brightest(x + 12, y)?,
+        brightest(x, y + 14)?,
+    ];
+    rim.sort_unstable();
+    let rim = f32::from(rim[1]);
+    let mut middle = field.strip(x - 2, y - 2, x + 3, y + 3)?.data().to_vec();
+    middle.sort_unstable();
+    let middle = f32::from(middle[middle.len() / 2]);
+    let (hue, saturation, value) = hsv(centre);
+    // 点の上の縁の内側には暗い溝がある。無ければ、画面の揺れなどで丸がずれて地を見ている。
+    let groove = strip(gray, x.checked_sub(3)?, y.checked_sub(18)?, x + 4, y - 10)?;
+    if groove.data().iter().all(|&value| value >= GROOVE_DARK) {
+        return None;
+    }
+    // 鮮やかな色は解禁の後の点、淡い色は解禁の前の点。
+    let (vivid, pale) = if super_evolve {
+        (
+            (245.0..=285.0).contains(&hue) && saturation >= 0.4 && value >= 0.7,
+            (235.0..=300.0).contains(&hue) && (0.05..0.4).contains(&saturation) && value >= 0.45,
+        )
+    } else {
+        (
+            (20.0..=45.0).contains(&hue) && saturation >= 0.75 && value >= 0.7,
+            (30.0..=50.0).contains(&hue) && (0.25..0.65).contains(&saturation) && value >= 0.45,
+        )
+    };
+    let bright = rim >= 140.0 && rim >= 1.05 * middle;
+    // 淡い色は白や薄紫の絵にも揃う。点の外の斜め4か所が、縁より暗いことも確かめる。
+    let framed = || -> Option<bool> {
+        let mut outside = [
+            mean3(gray, x.checked_sub(10)?, y.checked_sub(11)?)?,
+            mean3(gray, x + 10, y.checked_sub(11)?)?,
+            mean3(gray, x.checked_sub(10)?, y + 11)?,
+            mean3(gray, x + 10, y + 11)?,
+        ];
+        outside.sort_by(f32::total_cmp);
+        Some(rim > outside[2] + 3.0)
+    };
+    if bright && vivid {
+        return Some(Diamond::Left);
+    }
+    if bright && pale && framed()? {
+        return Some(Diamond::Pale);
+    }
+    let dark =
+        (200.0..=260.0).contains(&hue) && saturation <= 0.45 && (0.15..=0.4).contains(&value);
+    (dark && rim >= 90.0 && rim >= 2.0 * middle).then_some(Diamond::Used)
+}
+
+/// 進化の丸1つ分。解禁までのターン数と、残りの回数。
+#[derive(Clone, Copy, Debug, Default)]
+struct BadgeRead {
+    unlock: Option<u8>,
+    left: Option<u8>,
+}
+
+/// 進化の丸の候補位置から解禁までのターン数と残りの回数を読む。
+fn badge(digits: &Digits, frame: &RgbaImage, regions: &[Region], badge: Badge) -> BadgeRead {
+    let mut best: Option<(f32, BadgeRead)> = None;
+    for region in regions {
+        let Some(field) = Field::cut(frame, region) else {
+            continue;
+        };
+        let diamonds = badge
+            .points
+            .map(|point| diamond(&field, point, badge.super_evolve));
+        // 点が定位置にあるのに数字が中央からずれていれば、重なった別の数字とみなす。
+        // 画面が揺れると丸全体がずれるため、点も定位置から外れる。
+        let middle = usize::midpoint(badge.points[0].0, badge.points[1].0);
+        let aligned = diamonds.iter().all(Option::is_some);
+        let number = field
+            .strip(0, 8, field.gray.width(), 78)
+            .and_then(|strip| digits.number(strip.view(), badge.kind, LOW, 1))
+            .filter(|number| {
+                let centre = number.first + digits.width(badge.kind) / 2;
+                !aligned || centre.abs_diff(middle) <= BADGE_CENTRE_TOLERANCE
+            });
+        // 2つとも点と分かるときだけ数える。
+        // 淡い点は解禁の前にだけ出るので、解禁のターン数が読めないときは、点と同じ色の別の絵とみなす。
+        let left = match diamonds {
+            [Some(a), Some(b)] if number.is_some() || ![a, b].contains(&Diamond::Pale) => {
+                Some(u8::from(a != Diamond::Used) + u8::from(b != Diamond::Used))
+            }
+            _ => None,
+        };
+        let score = match (number, left) {
+            (Some(number), _) => number.score,
+            (None, Some(_)) => 0.5,
+            (None, None) => continue,
+        };
+        let read = BadgeRead {
+            unlock: number.and_then(|number| u8::try_from(number.value).ok()),
+            left,
+        };
+        if best.is_none_or(|(other, _)| score > other) {
+            best = Some((score, read));
+        }
+        // 丸は1か所にしか無い。点が定位置に揃えば、下の位置は見ない。
+        if aligned {
+            break;
+        }
+    }
+    best.map(|(_, read)| read).unwrap_or_default()
+}
+
+/// PP+1のボタンの色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Orange,
+    Gray,
+}
+
+/// PP+1ボタンの色を返す。暗い背景でも帯の色の条件を満たすことがある。
+/// 再使用までのターン数 `turns` か「PP+1」の文字が読めた帯だけをボタンとみなす。
+fn button(
+    digits: &Digits,
+    frame: &RgbaImage,
+    region: &Region,
+    turns: Option<u8>,
+) -> Option<Button> {
+    let field = Field::cut(frame, region)?;
+    let colour = band(&field)?;
+    (turns.is_some() || has_word(digits, &field)?).then_some(colour)
+}
+
+/// 再使用までのターン数の表示有無で「PP+1」の高さが変わるため、両方の高さを含む範囲を照合する。
+fn has_word(digits: &Digits, field: &Field) -> Option<bool> {
+    let (x0, y0, x1, y1) = WORD_WINDOW;
+    let strip = field.strip(x0, y0, x1, y1)?;
+    Some(
+        !digits
+            .find(strip.view(), DigitKind::ButtonWord, WORD_LOW)
+            .is_empty(),
+    )
+}
+
+/// ボタンの帯の色。左右が揃っていて中央も大きく違わなければ、一様な帯とみなす。
+fn band(field: &Field) -> Option<Button> {
+    let left = field.median(20, 2, 60, 8)?;
+    let middle = field.median(110, 2, 150, 8)?;
+    let right = field.median(170, 2, 210, 8)?;
+    let side: [f32; 3] = std::array::from_fn(|i| f32::midpoint(left[i], right[i]));
+    let uneven = (0..3).any(|i| (left[i] - right[i]).abs() > 12.0)
+        || (0..3).any(|i| (middle[i] - side[i]).abs() > 30.0);
+    if uneven {
+        return None;
+    }
+    let [r, g, b] = side;
+    if r > 2.2 * b && r > 1.5 * g && r > 60.0 && b < 70.0 {
+        return Some(Button::Orange);
+    }
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    (max - min < 22.0 && max > 45.0 && max < 235.0).then_some(Button::Gray)
+}
+
+/// 「Nターン後に再使用可」の先頭の数字。
+fn cooldown(digits: &Digits, frame: &RgbaImage, region: &Region) -> Option<u8> {
+    let field = Field::cut(frame, region)?;
+    let number = digits.number(field.gray.view(), DigitKind::Cooldown, LOW, 1)?;
+    u8::try_from(number.value).ok()
+}
+
+/// PP+1の持ち主を選ぶ。PP欄に「+1」が出ている側 `armed` を優先する。
+/// それ以外はボタンか再使用までのターン数が読めた側を候補にする。暗い画面では数字だけが読めることがある。
+/// 両側が候補なら、数字を片側だけで読めたときに限り、その側を返す。
+fn extra_pp_side(
+    armed: Option<Side>,
+    top: (Option<Button>, Option<u8>),
+    bottom: (Option<Button>, Option<u8>),
+) -> Option<Side> {
+    if armed.is_some() {
+        return armed;
+    }
+    let seen =
+        |(button, cooldown): (Option<Button>, Option<u8>)| button.is_some() || cooldown.is_some();
+    match (seen(top), seen(bottom)) {
+        (true, false) => Some(Side::Enemy),
+        (false, true) => Some(Side::Me),
+        (true, true) => match (top.1, bottom.1) {
+            (Some(_), None) => Some(Side::Enemy),
+            (None, Some(_)) => Some(Side::Me),
+            _ => None,
+        },
+        (false, false) => None,
+    }
+}
+
+/// PP+1の持ち主・状態・残り。`my_plus`・`enemy_plus` はPPの欄の「+1」の見え方。
+fn read_extra_pp(
+    digits: &Digits,
+    frame: &RgbaImage,
+    my_plus: PlusSign,
+    enemy_plus: PlusSign,
+    hud: &mut Hud,
+) {
+    // 「+1」を片側だけで読めたとき、その側を有効とする。
+    let armed = match (my_plus == PlusSign::Read, enemy_plus == PlusSign::Read) {
+        (true, false) => Some(Side::Me),
+        (false, true) => Some(Side::Enemy),
+        _ => None,
+    };
+    let [top, bottom] = [
+        (&layout::TOP_BUTTON, &layout::TOP_COOLDOWN),
+        (&layout::BOTTOM_BUTTON, &layout::BOTTOM_COOLDOWN),
+    ]
+    .map(|(button_region, turns_region)| {
+        let turns = cooldown(digits, frame, turns_region);
+        (button(digits, frame, button_region, turns), turns)
+    });
+    let Some(side) = extra_pp_side(armed, top, bottom) else {
+        return;
+    };
+    let ((color, turns), plus) = match side {
+        Side::Enemy => (top, enemy_plus),
+        Side::Me => (bottom, my_plus),
+    };
+    hud.extra_pp_side = Some(side);
+    hud.extra_pp_state = match color {
+        _ if armed.is_some() => Some(ExtraPpState::Armed),
+        // 「+1」らしい橙があるのに数字が読めないときは、ボタンの色だけでは決めない。
+        _ if plus == PlusSign::Unread => None,
+        Some(Button::Orange) => Some(ExtraPpState::Ready),
+        Some(Button::Gray) => Some(ExtraPpState::Used),
+        None => None,
+    };
+    hud.extra_pp_cooldown = turns;
+}
+
+/// HUDの全部の欄を読む。
+pub fn read_hud(frame: &RgbaImage, digits: &Digits) -> Hud {
+    let mut hud = Hud::default();
+    read_my_counts(digits, frame, &mut hud);
+    read_enemy_counts(digits, frame, &mut hud);
+
+    let (my_pp, my_plus) = pp(digits, frame, &layout::MY_PP);
+    let (enemy_pp, enemy_plus) = pp(digits, frame, &layout::ENEMY_PP);
+    if let Some((current, max)) = my_pp {
+        hud.my_pp = Some(current);
+        hud.my_pp_max = Some(max);
+    }
+    if let Some((current, max)) = enemy_pp {
+        hud.enemy_pp = Some(current);
+        hud.enemy_pp_max = Some(max);
+    }
+
+    hud.enemy_life = life(digits, frame, &[layout::ENEMY_SHIELD]);
+    hud.my_life = life(digits, frame, &[layout::MY_SHIELD, layout::MY_SHIELD_LOW]);
+
+    let enemy_ep = badge(digits, frame, &[layout::ENEMY_EP], ENEMY_EP_BADGE);
+    let enemy_sep = badge(digits, frame, &[layout::ENEMY_SEP], ENEMY_SEP_BADGE);
+    let my_ep = badge(
+        digits,
+        frame,
+        &[layout::MY_EP, layout::MY_EP_LOW],
+        MY_EP_BADGE,
+    );
+    let my_sep = badge(
+        digits,
+        frame,
+        &[layout::MY_SEP, layout::MY_SEP_LOW],
+        MY_SEP_BADGE,
+    );
+    (hud.enemy_ep, hud.enemy_ep_unlock) = (enemy_ep.left, enemy_ep.unlock);
+    (hud.enemy_sep, hud.enemy_sep_unlock) = (enemy_sep.left, enemy_sep.unlock);
+    (hud.my_ep, hud.my_ep_unlock) = (my_ep.left, my_ep.unlock);
+    (hud.my_sep, hud.my_sep_unlock) = (my_sep.left, my_sep.unlock);
+
+    read_extra_pp(digits, frame, my_plus, enemy_plus, &mut hud);
+    hud
+}
+
+/// 対戦中の画面とみなせるだけの値が読めているか。
+///
+/// デッキ編成などの画面ではHUDの値がすべて `None` になる。
+/// 盤面の枠が1つも無いときに `board` を出すかどうかの判定に使う。
+/// 欄を足したときに見落とさないよう、全欄を分解して見る。
+pub fn has_battle_info(hud: &Hud) -> bool {
+    let Hud {
+        enemy_hand,
+        enemy_deck,
+        enemy_grave,
+        enemy_pp,
+        enemy_pp_max,
+        my_pp,
+        my_pp_max,
+        my_combo,
+        enemy_combo,
+        my_hand,
+        my_deck,
+        my_grave,
+        enemy_life,
+        my_life,
+        enemy_ep,
+        enemy_sep,
+        my_ep,
+        my_sep,
+        enemy_ep_unlock,
+        enemy_sep_unlock,
+        my_ep_unlock,
+        my_sep_unlock,
+        extra_pp_cooldown,
+        extra_pp_side,
+        extra_pp_state,
+    } = hud;
+    [
+        enemy_hand,
+        enemy_deck,
+        enemy_grave,
+        enemy_pp,
+        enemy_pp_max,
+        my_pp,
+        my_pp_max,
+        my_combo,
+        enemy_combo,
+        my_hand,
+        my_deck,
+        my_grave,
+        enemy_ep,
+        enemy_sep,
+        my_ep,
+        my_sep,
+        enemy_ep_unlock,
+        enemy_sep_unlock,
+        my_ep_unlock,
+        my_sep_unlock,
+        extra_pp_cooldown,
+    ]
+    .iter()
+    .any(|value| value.is_some())
+        || enemy_life.is_some()
+        || my_life.is_some()
+        || extra_pp_side.is_some()
+        || extra_pp_state.is_some()
 }
 
 /// ターンのボタンの輪。
@@ -287,878 +892,413 @@ pub fn read_turn_ring(frame: &RgbaImage) -> TurnRing {
     }
     ring
 }
-/// ターンのボタンの領域から手番を検出する。
-pub fn extract_turn(frame: &RgbaImage) -> Option<Turn> {
-    extract_turn_traced(frame, None)
-}
-
-fn extract_turn_traced(frame: &RgbaImage, mut trace: Option<&mut Trace>) -> Option<Turn> {
-    let crop = crop(frame, &layout::TURN);
-    let (w, h) = (crop.width(), crop.height());
-    if w == 0 || h == 0 {
-        if let Some(t) = trace.as_deref_mut() {
-            t.turn = Some(TurnTrace {
-                value: None,
-                blue: 0,
-                red: 0,
-            });
-        }
-        return None;
-    }
-    let cx = w as f32 / 2.0;
-    let cy = h as f32 / 2.0;
-    let r_max = (w.min(h) as f32) * 0.35;
-    let r_min = (w.min(h) as f32) * 0.05;
-
-    let mut red_sum: u64 = 0;
-    let mut blue_sum: u64 = 0;
-    let mut count: u64 = 0;
-
-    for y in 0..h {
-        let dy = y as f32 - cy;
-        for x in 0..w {
-            let dx = x as f32 - cx;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist >= r_min && dist <= r_max {
-                let p = crop.get_pixel(x, y);
-                red_sum += u64::from(p[0]);
-                blue_sum += u64::from(p[2]);
-                count += 1;
-            }
-        }
-    }
-
-    if count == 0 {
-        if let Some(t) = trace.as_deref_mut() {
-            t.turn = Some(TurnTrace {
-                value: None,
-                blue: 0,
-                red: 0,
-            });
-        }
-        return None;
-    }
-
-    let avg_r = red_sum / count;
-    let avg_b = blue_sum / count;
-
-    let value = if avg_b > (avg_r * 12) / 10 && avg_b >= 80 {
-        Some(Turn::Me)
-    } else if avg_r > (avg_b * 12) / 10 && avg_r >= 80 {
-        Some(Turn::Enemy)
-    } else {
-        None
-    };
-    if let Some(t) = trace {
-        t.turn = Some(TurnTrace {
-            value,
-            blue: avg_b as u32,
-            red: avg_r as u32,
-        });
-    }
-    value
-}
-
-/// `digits` の最近傍分類で、`frame` 内のHUDの数値を認識する。
-pub fn read_hud(frame: &RgbaImage, digits: &Digits) -> Hud {
-    read_hud_traced(frame, digits, None)
-}
-
-/// 手札・デッキ・墓場の数の帯で、数字とみなすグリフの最小の幅（フレームの高さに対する割合）。
-///
-/// 帯の右端の縁は細い縦の断片になり、形が「1」に似る。
-/// 幅に対する規則が無いと、照合の距離が遠くても（誤読した3枚で約19〜20）「1」と分類され、隣の数に結合するか数をもう1つ作る。
-/// 撮影では縁の断片の幅はフレームの高さの0.0083以下、本物の数字の「1」は0.0111以上。
-const COUNTS_MIN_WIDTH: f32 = 0.0095;
-
-/// 数の帯のグリフが数字として扱える幅か。縁の細い断片を除く。
-fn counts_glyph_wide_enough(g: &Glyph, frame_h: u32) -> bool {
-    g.width() as f32 >= COUNTS_MIN_WIDTH * frame_h as f32
-}
-
-/// HUDの値を認識し、`trace` があれば画像分割・分類・拒否理由を記録する。
-/// 診断記録の有無で認識結果は変わらない。
-pub fn read_hud_traced(frame: &RgbaImage, digits: &Digits, mut trace: Option<&mut Trace>) -> Hud {
-    let fh = frame.height();
-    let serif_fonts = [(Font::Serif, 1.0)];
-    let life_fonts = [(Font::Life, 1.0), (Font::Serif, 1.05)];
-    let small_fonts = [(Font::Small, 1.0), (Font::Serif, 1.2)];
-    let hud_size = SizeRule {
-        h_min: 0.020,
-        h_max: 0.035,
-        max_aspect: 1.0,
-    };
-    let pp_size = SizeRule {
-        h_min: 0.018,
-        h_max: 0.040,
-        max_aspect: 1.0,
-    };
-    let max_gap = (0.015 * fh as f32).round() as u32;
-
-    let mut hud = Hud {
-        turn: extract_turn_traced(frame, trace.as_deref_mut()),
-        ..Default::default()
-    };
-
-    // 2. 自分の数：手札、デッキ、墓場
-    {
-        let crop = crop(frame, &layout::MY_COUNTS);
-        let (glyphs, size_dropped) = segment_counting(&crop, fh, Ink::Hud, hud_size);
-        let (glyphs, narrow_dropped) = shape_kept(&glyphs, |g| counts_glyph_wide_enough(g, fh));
-        let run = digit_run(&glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-        if run.numbers.len() == 3 {
-            hud.my_hand = Some(run.numbers[0]);
-            hud.my_deck = Some(run.numbers[1]);
-            hud.my_grave = Some(run.numbers[2]);
-        }
-        if let Some(t) = trace.as_deref_mut() {
-            t.region(RegionTrace {
-                region: "my_counts",
-                fields: vec!["my_hand", "my_deck", "my_grave"],
-                numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-                value: None,
-                glyphs: run.diags,
-                shape_dropped: size_dropped + narrow_dropped,
-                thresholds: (25.0, 0.0, 1.0),
-                note: RegionNote::None,
-            });
-        }
-    }
-
-    // 3. 相手の数：手札、デッキ、[墓場]
-    {
-        let crop = crop(frame, &layout::ENEMY_COUNTS);
-        let (glyphs, size_dropped) = segment_counting(&crop, fh, Ink::Hud, hud_size);
-        let (glyphs, narrow_dropped) = shape_kept(&glyphs, |g| counts_glyph_wide_enough(g, fh));
-        let run = digit_run(&glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-        let mut bar_run: Option<DigitRun> = None;
-        let mut bar_size_dropped = 0usize;
-        if run.numbers.len() == 3 {
-            hud.enemy_hand = Some(run.numbers[0]);
-            hud.enemy_deck = Some(run.numbers[1]);
-            hud.enemy_grave = Some(run.numbers[2]);
-        } else if run.numbers.len() == 2 {
-            hud.enemy_hand = Some(run.numbers[0]);
-            hud.enemy_deck = Some(run.numbers[1]);
-            // 墓場の数は下の墓場の帯にある。
-            let gbar = layout::crop(frame, &layout::ENEMY_GRAVE_BAR);
-            let (g_glyphs, bar_dropped) = segment_counting(&gbar, fh, Ink::Hud, hud_size);
-            let (g_glyphs, bar_narrow_dropped) =
-                shape_kept(&g_glyphs, |g| counts_glyph_wide_enough(g, fh));
-            bar_size_dropped = bar_dropped + bar_narrow_dropped;
-            let g = digit_run(&g_glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-            if !g.numbers.is_empty() {
-                hud.enemy_grave = Some(g.numbers[0]);
-            }
-            bar_run = Some(g);
-        }
-        if let Some(t) = trace.as_deref_mut() {
-            t.region(RegionTrace {
-                region: "enemy_counts",
-                fields: vec!["enemy_hand", "enemy_deck", "enemy_grave"],
-                numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-                value: None,
-                glyphs: run.diags,
-                shape_dropped: size_dropped + narrow_dropped,
-                thresholds: (25.0, 0.0, 1.0),
-                note: RegionNote::None,
-            });
-            if let Some(g) = bar_run {
-                t.region(RegionTrace {
-                    region: "enemy_grave_bar",
-                    fields: vec!["enemy_grave"],
-                    numbers: g.numbers.iter().map(|&n| u32::from(n)).collect(),
-                    value: None,
-                    glyphs: g.diags,
-                    shape_dropped: bar_size_dropped,
-                    thresholds: (25.0, 0.0, 1.0),
-                    note: RegionNote::None,
-                });
-            }
-        }
-    }
-
-    // 4. 相手のPP
-    {
-        let crop = crop(frame, &layout::ENEMY_PP);
-        let (glyphs, size_dropped) = segment_counting(&crop, fh, Ink::Pp, pp_size);
-        let min_x = (crop.width() as f32 * 0.34) as u32;
-        let max_x = (crop.width() as f32 * 0.88) as u32;
-        let (right_glyphs, shape_dropped) = shape_kept(&glyphs, |g| g.x0 >= min_x && g.x1 <= max_x);
-        let run = digit_run(&right_glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-        if run.numbers.len() == 2 {
-            hud.enemy_pp = Some(run.numbers[0]);
-            hud.enemy_pp_max = Some(run.numbers[1]);
-        }
-        if let Some(t) = trace.as_deref_mut() {
-            t.region(RegionTrace {
-                region: "enemy_pp",
-                fields: vec!["enemy_pp", "enemy_pp_max"],
-                numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-                value: None,
-                glyphs: run.diags,
-                shape_dropped: size_dropped + shape_dropped,
-                thresholds: (25.0, 0.0, 1.0),
-                note: RegionNote::None,
-            });
-        }
-    }
-
-    // 5. 自分のPP
-    {
-        let crop = crop(frame, &layout::MY_PP);
-        let (glyphs, size_dropped) = segment_counting(&crop, fh, Ink::Pp, pp_size);
-        let min_x = (crop.width() as f32 * 0.34) as u32;
-        let max_x = (crop.width() as f32 * 0.88) as u32;
-        let (right_glyphs, shape_dropped) = shape_kept(&glyphs, |g| g.x0 >= min_x && g.x1 <= max_x);
-        let run = digit_run(&right_glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-        if run.numbers.len() == 2 {
-            hud.my_pp = Some(run.numbers[0]);
-            hud.my_pp_max = Some(run.numbers[1]);
-        }
-        if let Some(t) = trace.as_deref_mut() {
-            t.region(RegionTrace {
-                region: "my_pp",
-                fields: vec!["my_pp", "my_pp_max"],
-                numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-                value: None,
-                glyphs: run.diags,
-                shape_dropped: size_dropped + shape_dropped,
-                thresholds: (25.0, 0.0, 1.0),
-                note: RegionNote::None,
-            });
-        }
-    }
-
-    // 6. コンボ
-    {
-        let crop = crop(frame, &layout::COMBO);
-        let (glyphs, size_dropped) = segment_counting(&crop, fh, Ink::Hud, hud_size);
-        let run = digit_run(&glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-        if !run.numbers.is_empty() {
-            hud.combo = Some(run.numbers[0]);
-        }
-        if let Some(t) = trace.as_deref_mut() {
-            t.region(RegionTrace {
-                region: "combo",
-                fields: vec!["combo"],
-                numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-                value: None,
-                glyphs: run.diags,
-                shape_dropped: size_dropped,
-                thresholds: (25.0, 0.0, 1.0),
-                note: RegionNote::None,
-            });
-        }
-    }
-
-    // 7. 追加PPのボタン（位置、クールダウン、側）
-    let (extra_side, extra_cd) =
-        extract_extra_pp_traced(frame, digits, &small_fonts, trace.as_deref_mut());
-    hud.extra_pp_side = extra_side;
-    hud.extra_pp_cooldown = extra_cd;
-
-    // 8. 相手のライフ
-    hud.enemy_life = extract_shield_life_traced(
-        frame,
-        &layout::ENEMY_LIFE_SEARCH,
-        digits,
-        &life_fonts,
-        max_gap,
-        "enemy_life",
-        trace.as_deref_mut(),
-    );
-
-    // 9. 自分のライフ
-    hud.my_life = extract_shield_life_traced(
-        frame,
-        &layout::MY_LIFE_SEARCH,
-        digits,
-        &life_fonts,
-        max_gap,
-        "my_life",
-        trace.as_deref_mut(),
-    );
-
-    // 10. 進化のバッジ：enemy_ep、enemy_sep、my_ep、my_sep
-    hud.enemy_ep = extract_evolve_badge_digit_traced(
-        frame,
-        &layout::ENEMY_EP,
-        digits,
-        "enemy_ep",
-        trace.as_deref_mut(),
-        max_gap,
-    );
-    hud.enemy_sep = extract_evolve_badge_digit_traced(
-        frame,
-        &layout::ENEMY_SEP,
-        digits,
-        "enemy_sep",
-        trace.as_deref_mut(),
-        max_gap,
-    );
-    hud.my_ep = extract_evolve_badge_digit_traced(
-        frame,
-        &layout::MY_EP,
-        digits,
-        "my_ep",
-        trace.as_deref_mut(),
-        max_gap,
-    );
-    hud.my_sep =
-        extract_evolve_badge_digit_traced(frame, &layout::MY_SEP, digits, "my_sep", trace, max_gap);
-
-    hud
-}
-
-/// 検索の切り出しの中でリーダーのライフの盾を探す。(inner_x, inner_y, inner_w, inner_h) を返す。
-pub fn find_shield(crop: &RgbaImage, fh: u32) -> Option<(u32, u32, u32, u32)> {
-    let (cw, ch) = (crop.width(), crop.height());
-    let sw = (72.0 * fh as f32 / 1080.0).round() as u32;
-    let sh = (84.0 * fh as f32 / 1080.0).round() as u32;
-    if cw < sw || ch < sh {
-        return None;
-    }
-
-    let mut best_score = -999999i32;
-    let mut best_pos = (0u32, 0u32);
-
-    for y in 0..=(ch - sh) {
-        for x in 0..=(cw - sw) {
-            let mut score = 0i32;
-            let cx = x + sw / 2;
-            let cy = y + sh / 2;
-            let p_c = crop.get_pixel(cx, cy);
-            let (r, g, b) = (i32::from(p_c[0]), i32::from(p_c[1]), i32::from(p_c[2]));
-            let is_red = (130..=225).contains(&r) && g <= 90 && b <= 95 && r - g >= 55;
-            let is_cream = r >= 190 && g >= 150;
-            if is_red || is_cream {
-                score += 10;
-            }
-
-            let p_top = crop.get_pixel(cx, y + sh * 20 / 100);
-            let (tr, tg, tb) = (
-                i32::from(p_top[0]),
-                i32::from(p_top[1]),
-                i32::from(p_top[2]),
-            );
-            if (135..=185).contains(&tr)
-                && (45..=75).contains(&tg)
-                && (45..=85).contains(&tb)
-                && tr - tg >= 65
-            {
-                score += 30;
-            }
-
-            let p_tl = crop.get_pixel(x + sw * 15 / 100, y + sh * 20 / 100);
-            let (tlr, tlg, tlb) = (i32::from(p_tl[0]), i32::from(p_tl[1]), i32::from(p_tl[2]));
-            if tlr >= 170 && tlg >= 140 && tlb <= 160 && tlr >= tlg && tlg - tlb >= 20 {
-                score += 15;
-            }
-
-            let p_tr = crop.get_pixel(x + sw * 85 / 100, y + sh * 20 / 100);
-            let (trr, trg, trb) = (i32::from(p_tr[0]), i32::from(p_tr[1]), i32::from(p_tr[2]));
-            if trr >= 170 && trg >= 140 && trb <= 160 && trr >= trg && trg - trb >= 20 {
-                score += 15;
-            }
-
-            if score > best_score {
-                best_score = score;
-                best_pos = (x, y);
-            }
-        }
-    }
-
-    if best_score >= 65 {
-        let inner_w = sw * 64 / 100;
-        let inner_x = best_pos.0 + (sw - inner_w) / 2;
-        let inner_y = best_pos.1 + sh * 24 / 100;
-        let inner_h = sh * 52 / 100;
-        Some((inner_x, inner_y, inner_w, inner_h))
-    } else {
-        None
-    }
-}
-
-/// リーダーのライフ認識に使う距離上限・最小マージン・最小距離比。
-const LIFE_THRESHOLDS: (f32, f32, f32) = (42.0, 6.0, 1.15);
-/// PP+1のクールダウン読取に使う距離上限。
-/// 数字の断片を誤採用しないよう、読取件数だけを目的に上限を緩めない。
-const COOLDOWN_THRESHOLDS: (f32, f32, f32) = (34.0, 5.0, 1.15);
-/// 大きさの規則と縦横比の絞り込みが受け入れる最大のリーダーのライフのグリフ（幅／高さ）。
-/// 赤い輪郭の「7」や「9」は幅が約0.97なので、0.95では分類器に届く前に落ちていた。
-const LIFE_MAX_ASPECT: f32 = 1.05;
-
-/// 検索の領域からリーダーのライフの数字を取り出す。
-pub fn extract_shield_life(
-    frame: &RgbaImage,
-    search_region: &Region,
-    digits: &Digits,
-    life_fonts: &[(Font, f32)],
-    max_gap: u32,
-) -> Option<u8> {
-    extract_shield_life_traced(
-        frame,
-        search_region,
-        digits,
-        life_fonts,
-        max_gap,
-        "life",
-        None,
-    )
-}
-
-/// リーダーのライフの数字を取り出し、`field` の下に記録する。
-fn extract_shield_life_traced(
-    frame: &RgbaImage,
-    search_region: &Region,
-    digits: &Digits,
-    life_fonts: &[(Font, f32)],
-    max_gap: u32,
-    field: &'static str,
-    trace: Option<&mut Trace>,
-) -> Option<u8> {
-    let crop_img = crop(frame, search_region);
-    let fh = frame.height();
-    let Some((inner_x, inner_y, inner_w, inner_h)) = find_shield(&crop_img, fh) else {
-        if let Some(t) = trace {
-            t.region(RegionTrace {
-                region: field,
-                fields: vec![field],
-                numbers: Vec::new(),
-                value: None,
-                glyphs: Vec::new(),
-                shape_dropped: 0,
-                thresholds: LIFE_THRESHOLDS,
-                note: RegionNote::Life { shield: false },
-            });
-        }
-        return None;
-    };
-    let shield_crop =
-        image::imageops::crop_imm(&crop_img, inner_x, inner_y, inner_w, inner_h).to_image();
-
-    let life_size = SizeRule {
-        h_min: 0.020,
-        h_max: 0.048,
-        max_aspect: LIFE_MAX_ASPECT,
-    };
-    let (glyphs, size_dropped) = segment_counting(&shield_crop, fh, Ink::Life, life_size);
-    let (valid_glyphs, shape_dropped) = shape_kept(&glyphs, |g| {
-        let aspect = g.width() as f32 / g.height() as f32;
-        (0.22..=LIFE_MAX_ASPECT).contains(&aspect)
-    });
-
-    let (max_dist, min_margin, min_ratio) = LIFE_THRESHOLDS;
-    let run = digit_run(
-        &valid_glyphs,
-        digits,
-        life_fonts,
-        max_dist,
-        Some((min_margin, min_ratio)),
-        max_gap,
-    );
-    // 桁の一部だけを読んだ値を返さない。分割した全グリフを採用でき、数が1つにまとまることを要する。
-    let value = if run.diags.iter().all(|d| d.used) && run.numbers.len() == 1 {
-        let n = run.numbers[0];
-        if (1..=30).contains(&n) { Some(n) } else { None }
-    } else {
-        None
-    };
-    if let Some(t) = trace {
-        t.region(RegionTrace {
-            region: field,
-            fields: vec![field],
-            numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-            value: value.map(u32::from),
-            glyphs: run.diags,
-            shape_dropped: size_dropped + shape_dropped,
-            thresholds: LIFE_THRESHOLDS,
-            note: RegionNote::Life { shield: true },
-        });
-    }
-    value
-}
-
-/// PP+1のボタンの一致の情報。
-#[derive(Clone, Copy, Debug)]
-pub struct PpButtonMatch {
-    pub score: i32,
-    pub best_y: u32,
-    pub btn_w: u32,
-    pub btn_h: u32,
-}
-
-/// PP+1ボタンの所有側と、相手側・自分側の検出スコア。
-/// 検出できなかった場合も両スコアを保持し、原因の分析に使う。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ButtonFound {
-    pub side: Option<Side>,
-    pub scores: (i32, i32),
-}
-
-pub fn locate_pp_button(crop: &RgbaImage, fh: u32) -> Option<PpButtonMatch> {
-    let (w, h) = (crop.width(), crop.height());
-    let btn_h = (72.0 * fh as f32 / 1080.0).round() as u32;
-    let btn_w = (280.0 * fh as f32 / 1080.0).round() as u32;
-    if h < btn_h || w < btn_w {
-        return None;
-    }
-
-    let mut best_score = -999i32;
-    let mut best_y = 0;
-
-    for y in 0..=(h - btn_h) {
-        let cy = y + btn_h * 28 / 100;
-        let mut min_r = 255;
-        let mut max_r = 0;
-        let mut fill_matches = 0;
-        for fx in [0.35, 0.45, 0.55, 0.65, 0.75] {
-            let px = (fx * btn_w as f32).round() as u32;
-            let p = crop.get_pixel(px, cy);
-            min_r = min_r.min(p[0]);
-            max_r = max_r.max(p[0]);
-            let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
-            let is_orange = r >= 140 && g >= 60 && b <= 110 && r > g;
-            let is_dark_orange =
-                (60..=145).contains(&r) && (25..=85).contains(&g) && b <= 50 && r > g;
-            // 使ったボタンは灰色（薄い灰色の塗り、約125〜160）にもなる。
-            // オレンジや濃いオレンジだけではない。
-            // この状態ではボタンが見つからないことがある。
-            let is_grey = (40..=175).contains(&r) && (r - g).abs() <= 20 && (g - b).abs() <= 20;
-            if is_orange || is_dark_orange || is_grey {
-                fill_matches += 1;
-            }
-        }
-
-        let mut score = 0;
-        if fill_matches >= 4 && (max_r - min_r) <= 28 {
-            score += 30;
-        } else if fill_matches >= 3 && (max_r - min_r) <= 35 {
-            score += 15;
-        }
-
-        if score > 0 {
-            // 球を確かめる。
-            let orb_x = (0.075 * btn_w as f32).round() as u32;
-            let orb_cy = y + btn_h / 2;
-            let p_orb = crop.get_pixel(orb_x, orb_cy);
-            let (or, og, ob) = (
-                i32::from(p_orb[0]),
-                i32::from(p_orb[1]),
-                i32::from(p_orb[2]),
-            );
-            let orb_orange = or >= 130 && og >= 65 && or > og;
-            let orb_grey =
-                (35..=160).contains(&or) && (or - og).abs() <= 25 && (og - ob).abs() <= 25;
-            if orb_orange || orb_grey {
-                score += 20;
-            }
-
-            // 下の文字（クールダウンの行）を確かめる。
-            let line_y = y + (btn_h as f32 * 0.45).round() as u32;
-            let line_h_sz = (btn_h as f32 * 0.48).round() as u32;
-            let line_x = (btn_w as f32 * 0.18).round() as u32;
-            let line_w_sz = (btn_w as f32 * 0.78).round() as u32;
-            let line_sub =
-                image::imageops::crop_imm(crop, line_x, line_y, line_w_sz, line_h_sz).to_image();
-            let small_size = SizeRule {
-                h_min: 0.010,
-                h_max: 0.025,
-                max_aspect: 1.3,
-            };
-            let glyphs = segment(&line_sub, fh, Ink::Small, small_size);
-            let g_len = glyphs.len();
-            if g_len >= 4 {
-                score += 40 + (g_len.min(10) as i32 * 3);
-            } else if g_len >= 1 {
-                score += 10;
-            }
-
-            // 上の文字（「PP+1」の行）を確かめる。
-            let top_line_y = y + (btn_h as f32 * 0.12).round() as u32;
-            let top_line_h = (btn_h as f32 * 0.38).round() as u32;
-            let top_sub =
-                image::imageops::crop_imm(crop, line_x, top_line_y, line_w_sz, top_line_h)
-                    .to_image();
-            let top_glyphs = segment(&top_sub, fh, Ink::Small, small_size);
-            if (2..=6).contains(&top_glyphs.len()) {
-                score += 20;
-            }
-
-            if score > best_score {
-                best_score = score;
-                best_y = y;
-            }
-        }
-    }
-
-    if best_score >= 40 {
-        Some(PpButtonMatch {
-            score: best_score,
-            best_y,
-            btn_w,
-            btn_h,
-        })
-    } else {
-        None
-    }
-}
-
-pub fn pp_button_line_crop(crop: &RgbaImage, btn: &PpButtonMatch) -> (RgbaImage, u32) {
-    let line_y = btn.best_y + (btn.btn_h as f32 * 0.45).round() as u32;
-    let line_h = (btn.btn_h as f32 * 0.48).round() as u32;
-    let line_x = (btn.btn_w as f32 * 0.18).round() as u32;
-    let line_w = (btn.btn_w as f32 * 0.78).round() as u32;
-    (
-        image::imageops::crop_imm(crop, line_x, line_y, line_w, line_h).to_image(),
-        line_w,
-    )
-}
-
-/// クールダウンの先頭数字として許容する位置・寸法・縦横比か。
-/// 細い縁や横に広い断片を除く。
-/// 認識処理と診断テストで同じ判定を使う。
-fn cooldown_lead_ok(x0: u32, w: u32, h: u32, fh: u32, line_w: u32) -> bool {
-    let aspect = w as f32 / h as f32;
-    let w_min = (3.0 * fh as f32 / 1080.0).round() as u32;
-    let h_min = (7.0 * fh as f32 / 1080.0).round() as u32;
-    (0.20..=0.88).contains(&aspect)
-        && w >= w_min
-        && h >= h_min
-        && (x0 as f32) < 0.22 * line_w as f32
-}
-
-/// クールダウンの数値を認識し、診断記録先があればグリフと形状の判定結果を記録する。
-fn read_pp_cooldown_traced(
-    crop: &RgbaImage,
-    btn: &PpButtonMatch,
-    fh: u32,
-    digits: &Digits,
-    small_fonts: &[(Font, f32)],
-    found: ButtonFound,
-    trace: Option<&mut Trace>,
-) -> Option<u8> {
-    let (line_crop, line_w) = pp_button_line_crop(crop, btn);
-    let small_size = SizeRule {
-        h_min: 0.010,
-        h_max: 0.025,
-        max_aspect: 1.3,
-    };
-    let (glyphs, size_dropped) = segment_counting(&line_crop, fh, Ink::Small, small_size);
-    let line_h = btn.btn_h as f32 * 0.48;
-    let (text_glyphs, shape_dropped) = shape_kept(&glyphs, |g| {
-        !(g.x0 == 0 && (g.y0 <= 3 || g.height() as f32 > line_h * 0.70))
-    });
-
-    let (max_dist, min_margin, min_ratio) = COOLDOWN_THRESHOLDS;
-    let lead_aspect = text_glyphs
-        .first()
-        .map_or(0.0, |g| g.width() as f32 / g.height() as f32);
-    let mut note = RegionNote::Cooldown {
-        side: found.side,
-        line_glyphs: text_glyphs.len(),
-        lead_ok: false,
-        lead_aspect,
-        button_scores: found.scores,
-    };
-    let mut run = DigitRun {
-        hits: Vec::new(),
-        numbers: Vec::new(),
-        diags: Vec::new(),
-    };
-    let mut value = None;
-
-    // 「Nターン後に再使用可」の行には少なくとも4つの文字のグリフが要る。
-    if text_glyphs.len() >= 4 {
-        let first = &text_glyphs[0];
-        let lead_ok = cooldown_lead_ok(first.x0, first.width(), first.height(), fh, line_w);
-        note = RegionNote::Cooldown {
-            side: found.side,
-            line_glyphs: text_glyphs.len(),
-            lead_ok,
-            lead_aspect,
-            button_scores: found.scores,
-        };
-        if lead_ok {
-            run = digit_run(
-                std::slice::from_ref(first),
-                digits,
-                small_fonts,
-                max_dist,
-                Some((min_margin, min_ratio)),
-                0,
-            );
-            // 数字によって縦横比が異なるため、分類後に形状条件を追加しない。
-            // 断片の拒否は分類器の距離とマージンで判定する。
-            if let Some(&(_, _, class)) = run.hits.first()
-                && (1..=9).contains(&class)
-            {
-                value = Some(class);
-            }
-        }
-    }
-
-    if let Some(t) = trace {
-        t.region(RegionTrace {
-            region: "extra_pp_cooldown",
-            fields: vec!["extra_pp_cooldown"],
-            numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-            value: value.map(u32::from),
-            glyphs: run.diags,
-            shape_dropped: size_dropped + shape_dropped,
-            thresholds: COOLDOWN_THRESHOLDS,
-            note,
-        });
-    }
-    value
-}
-
-/// 追加PPのボタン（持ち主の側とクールダウン）を検出する。
-fn extract_extra_pp_traced(
-    frame: &RgbaImage,
-    digits: &Digits,
-    small_fonts: &[(Font, f32)],
-    mut trace: Option<&mut Trace>,
-) -> (Option<Side>, Option<u8>) {
-    let fh = frame.height();
-    let c_top = crop(frame, &layout::EXTRA_PP_TOP_SEARCH);
-    let c_bot = crop(frame, &layout::EXTRA_PP_BOT_SEARCH);
-
-    let m_top = locate_pp_button(&c_top, fh);
-    let m_bot = locate_pp_button(&c_bot, fh);
-
-    let s_top = m_top.as_ref().map_or(-999, |m| m.score);
-    let s_bot = m_bot.as_ref().map_or(-999, |m| m.score);
-    let scores = (s_top, s_bot);
-
-    let (side, cd) = if s_top >= 40 && s_top > s_bot {
-        let cd = m_top.and_then(|btn| {
-            read_pp_cooldown_traced(
-                &c_top,
-                &btn,
-                fh,
-                digits,
-                small_fonts,
-                ButtonFound {
-                    side: Some(Side::Enemy),
-                    scores,
-                },
-                trace.as_deref_mut(),
-            )
-        });
-        (Some(Side::Enemy), cd)
-    } else if s_bot >= 40 && s_bot > s_top {
-        let cd = m_bot.and_then(|btn| {
-            read_pp_cooldown_traced(
-                &c_bot,
-                &btn,
-                fh,
-                digits,
-                small_fonts,
-                ButtonFound {
-                    side: Some(Side::Me),
-                    scores,
-                },
-                trace.as_deref_mut(),
-            )
-        });
-        (Some(Side::Me), cd)
-    } else {
-        (None, None)
-    };
-
-    if let Some(t) = trace {
-        t.extra_pp = Some(ExtraPpTrace {
-            value: side,
-            top: s_top,
-            bottom: s_bot,
-        });
-        if side.is_none() {
-            // 使えるボタンが無い。クールダウンはまったく読めない。
-            t.region(RegionTrace {
-                region: "extra_pp_cooldown",
-                fields: vec!["extra_pp_cooldown"],
-                numbers: Vec::new(),
-                value: None,
-                glyphs: Vec::new(),
-                shape_dropped: 0,
-                thresholds: COOLDOWN_THRESHOLDS,
-                note: RegionNote::Cooldown {
-                    side: None,
-                    line_glyphs: 0,
-                    lead_ok: false,
-                    lead_aspect: 0.0,
-                    button_scores: scores,
-                },
-            });
-        }
-    }
-    (side, cd)
-}
-
-fn extract_evolve_badge_digit_traced(
-    frame: &RgbaImage,
-    region: &Region,
-    digits: &Digits,
-    field: &'static str,
-    trace: Option<&mut Trace>,
-    max_gap: u32,
-) -> Option<u8> {
-    let crop = crop(frame, region);
-    let fh = frame.height();
-    let evolve_badge_size = SizeRule {
-        h_min: 0.018,
-        h_max: 0.042,
-        max_aspect: 1.0,
-    };
-    let (cw, ch) = (crop.width() as f32, crop.height() as f32);
-    let (glyphs, size_dropped) = segment_counting(&crop, fh, Ink::EvolveBadge, evolve_badge_size);
-    // 進化のバッジの中央の数字：y0は0.10..0.60、xは0.20..0.80
-    let (center_glyphs, shape_dropped) = shape_kept(&glyphs, |g| {
-        let cy = g.y0 as f32 + g.height() as f32 / 2.0;
-        let cx = g.x0 as f32 + g.width() as f32 / 2.0;
-        cy >= 0.15 * ch && cy <= 0.65 * ch && cx >= 0.20 * cw && cx <= 0.80 * cw
-    });
-    let serif_fonts = [(Font::Serif, 1.0)];
-    let run = digit_run(&center_glyphs, digits, &serif_fonts, 25.0, None, max_gap);
-    let value = if run.hits.len() == 1 {
-        Some(run.hits[0].2)
-    } else {
-        None
-    };
-    if let Some(t) = trace {
-        t.region(RegionTrace {
-            region: field,
-            fields: vec![field],
-            numbers: run.numbers.iter().map(|&n| u32::from(n)).collect(),
-            value: value.map(u32::from),
-            glyphs: run.diags,
-            shape_dropped: size_dropped + shape_dropped,
-            thresholds: (25.0, 0.0, 1.0),
-            note: RegionNote::None,
-        });
-    }
-    value
-}
 
 #[cfg(test)]
 mod tests {
+    use image::Rgba;
+
     use super::*;
+    use crate::digits::{DIGIT_KINDS, DigitSample};
 
     #[test]
     fn a_screen_without_hud_values_is_not_a_battle() {
         // デッキ編成などの画面は、HUDのどの値も読めない。
         let mut hud = Hud::default();
-        assert!(!hud.has_battle_info());
+        assert!(!has_battle_info(&hud));
         hud.my_life = Some(20);
-        assert!(hud.has_battle_info());
+        assert!(has_battle_info(&hud));
         hud.my_life = None;
-        hud.turn = Some(Turn::Enemy);
-        assert!(hud.has_battle_info());
-        hud.turn = None;
         // 墓場だけが読める場合も対戦中とする。
         hud.my_grave = Some(3);
-        assert!(hud.has_battle_info());
+        assert!(has_battle_info(&hud));
+    }
+
+    /// 0〜9の5×7の字形。合成の見本と絵に使う。
+    const FONT: [[u8; 7]; 10] = [
+        [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e],
+        [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e],
+        [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f],
+        [0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e],
+        [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02],
+        [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e],
+        [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e],
+        [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
+        [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
+    ];
+    const INK: u8 = 230;
+    const PAPER: u8 = 30;
+    /// 字の幅と高さ、マイナスの記号の幅、ボタンの字の幅と高さ。
+    const GLYPH: (u32, u32) = (20, 28);
+    const MINUS: u32 = 14;
+    const WORD: (u32, u32) = (80, 32);
+    /// 上と下のPP+1ボタンの左上のy。
+    const BUTTONS: [u32; 2] = [168, 733];
+
+    /// 合成のボタンの字。縦の棒と横の棒。
+    fn word_inked(x: u32, y: u32) -> bool {
+        x % 20 < 6 || (12..18).contains(&y)
+    }
+
+    fn inked(digit: u8, x: u32, y: u32) -> bool {
+        FONT[usize::from(digit)][(y / 4) as usize] >> (4 - x / 4) & 1 == 1
+    }
+
+    fn synthetic_digits() -> Digits {
+        let mut samples = Vec::new();
+        for kind in DIGIT_KINDS {
+            if kind == DigitKind::Minus {
+                let gray = (0..MINUS * GLYPH.1)
+                    .map(|i| {
+                        if (12..16).contains(&(i / MINUS)) {
+                            INK
+                        } else {
+                            PAPER
+                        }
+                    })
+                    .collect();
+                let sample = DigitSample {
+                    digit: 0,
+                    width: MINUS,
+                    height: GLYPH.1,
+                    gray,
+                };
+                samples.push((kind, sample));
+                continue;
+            }
+            if kind == DigitKind::ButtonWord {
+                let gray = (0..WORD.0 * WORD.1)
+                    .map(|i| {
+                        if word_inked(i % WORD.0, i / WORD.0) {
+                            INK
+                        } else {
+                            PAPER
+                        }
+                    })
+                    .collect();
+                let sample = DigitSample {
+                    digit: 0,
+                    width: WORD.0,
+                    height: WORD.1,
+                    gray,
+                };
+                samples.push((kind, sample));
+                continue;
+            }
+            for digit in 0..10 {
+                let gray = (0..GLYPH.0 * GLYPH.1)
+                    .map(|i| {
+                        if inked(digit, i % GLYPH.0, i / GLYPH.0) {
+                            INK
+                        } else {
+                            PAPER
+                        }
+                    })
+                    .collect();
+                let sample = DigitSample {
+                    digit,
+                    width: GLYPH.0,
+                    height: GLYPH.1,
+                    gray,
+                };
+                samples.push((kind, sample));
+            }
+        }
+        Digits::new(samples).expect("the synthetic samples")
+    }
+
+    /// 1920×1080の合成の画面。欄の矩形は1080pの座標がそのまま画素になる。
+    struct Screen(RgbaImage);
+
+    impl Screen {
+        fn new() -> Self {
+            Self(RgbaImage::from_pixel(
+                1920,
+                1080,
+                Rgba([PAPER, PAPER, PAPER, 255]),
+            ))
+        }
+
+        fn fill(&mut self, x: u32, y: u32, width: u32, height: u32, [r, g, b]: [u8; 3]) {
+            for y in y..y + height {
+                for x in x..x + width {
+                    self.0.put_pixel(x, y, Rgba([r, g, b, 255]));
+                }
+            }
+        }
+
+        /// 欄の中の (x, y) に数を描く。
+        fn number(&mut self, region: &Region, (x, y): (u32, u32), text: &str) {
+            let place = layout::Place::new(1920, 1080);
+            let rect = place.rect(region).expect("inside the screen");
+            let mut left = rect.x0 + x;
+            for ch in text.chars() {
+                let width = if ch == '-' { MINUS } else { GLYPH.0 };
+                for dy in 0..GLYPH.1 {
+                    for dx in 0..width {
+                        let ink = match ch.to_digit(10) {
+                            Some(digit) => inked(digit as u8, dx, dy),
+                            None => (12..16).contains(&dy),
+                        };
+                        if ink {
+                            self.fill(left + dx, rect.y0 + y + dy, 1, 1, [INK; 3]);
+                        }
+                    }
+                }
+                left += if ch == '-' { 18 } else { 22 };
+            }
+        }
+
+        /// 上端が `y` のPP+1ボタンの帯を塗る。
+        fn band(&mut self, y: u32, colour: [u8; 3]) {
+            self.fill(1625, y, 235, 82, colour);
+        }
+
+        /// 上端が `y` のPP+1ボタンの帯に字を描く。
+        fn word(&mut self, y: u32) {
+            for dy in 0..WORD.1 {
+                for dx in 0..WORD.0 {
+                    if word_inked(dx, dy) {
+                        self.fill(1625 + 85 + dx, y + 25 + dy, 1, 1, [INK; 3]);
+                    }
+                }
+            }
+        }
+
+        fn read(&self) -> Hud {
+            read_hud(&self.0, &synthetic_digits())
+        }
+    }
+
+    /// 左詰めの枚数で、左の桁が隠れたら、残りの右の桁では答えない。
+    #[test]
+    fn a_count_with_a_hidden_left_digit_has_no_answer() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_COUNTS, (144, 24), "12");
+        assert_eq!(screen.read().my_deck, Some(12));
+        screen.fill(30 + 144, 985 + 24, GLYPH.0, GLYPH.1, [PAPER; 3]);
+        assert_eq!(screen.read().my_deck, None);
+    }
+
+    /// 右の桁が覆われたら、左詰めの位置にある左の桁だけでは答えない。
+    #[test]
+    fn a_count_with_a_covered_right_digit_has_no_answer() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_COUNTS, (144, 24), "12");
+        screen.fill(30 + 166, 985 + 24, GLYPH.0, GLYPH.1, [INK; 3]);
+        assert_eq!(screen.read().my_deck, None);
+    }
+
+    /// 隣の桁が下限に届かなくても字の形が残っていれば、残りの桁では答えない。
+    #[test]
+    fn a_number_beside_a_faint_digit_has_no_answer() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_COUNTS, (56, 24), "12");
+        // 右の「2」の下の棒と1ますを消し、下限には届かないが字に似た形にする。
+        screen.fill(30 + 78, 985 + 24 + 24, GLYPH.0, 4, [PAPER; 3]);
+        screen.fill(30 + 78, 985 + 24 + 4, 4, 4, [PAPER; 3]);
+        let digits = synthetic_digits();
+        let field = Field::cut(&screen.0, &layout::MY_COUNTS).expect("inside the screen");
+        let strip = field.strip(48, 10, 104, 66).expect("inside the field");
+        let strong = digits.find(strip.view(), DigitKind::Count, LOW);
+        assert_eq!(strong.iter().map(|f| f.digit).collect::<Vec<_>>(), [1]);
+        assert_eq!(digits.number(strip.view(), DigitKind::Count, LOW, 2), None);
+    }
+
+    /// 体力の字は盾の真ん中に並ぶ。中央からずれた字は、片側の桁が欠けている。
+    #[test]
+    fn a_life_off_the_centre_of_the_shield_has_no_answer() {
+        let mut screen = Screen::new();
+        screen.number(&layout::ENEMY_SHIELD, (30, 30), "20");
+        assert_eq!(screen.read().enemy_life, Some(20));
+        screen.fill(1080 + 52, 40 + 30, GLYPH.0, GLYPH.1, [PAPER; 3]);
+        assert_eq!(screen.read().enemy_life, None);
+    }
+
+    /// 自分の体力の盾は、下がった位置も読む。
+    #[test]
+    fn my_life_is_read_at_the_lower_shield() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_SHIELD_LOW, (41, 40), "7");
+        assert_eq!(screen.read().my_life, Some(7));
+    }
+
+    /// 負けた瞬間の体力は負になる。
+    #[test]
+    fn a_negative_life_is_read_with_its_sign() {
+        let mut screen = Screen::new();
+        screen.number(&layout::ENEMY_SHIELD, (32, 30), "-1");
+        assert_eq!(screen.read().enemy_life, Some(-1));
+    }
+
+    /// PPは現在値と最大値の両方が読めたときだけ答える。
+    #[test]
+    fn pp_is_answered_only_with_both_numbers() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_PP, (130, 30), "8");
+        screen.number(&layout::MY_PP, (186, 30), "10");
+        let hud = screen.read();
+        assert_eq!((hud.my_pp, hud.my_pp_max), (Some(8), Some(10)));
+        screen.fill(1610 + 186, 605 + 30, 42, GLYPH.1, [PAPER; 3]);
+        let hud = screen.read();
+        assert_eq!((hud.my_pp, hud.my_pp_max), (None, None));
+    }
+
+    /// ルールの上限を超える手札やPPは、対戦の画面でない字の読み違いなので答えない。
+    #[test]
+    fn values_beyond_the_limits_of_the_game_have_no_answer() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_COUNTS, (56, 24), "70");
+        screen.number(&layout::MY_PP, (130, 30), "34");
+        screen.number(&layout::MY_PP, (186, 30), "7");
+        let hud = screen.read();
+        assert_eq!((hud.my_hand, hud.my_pp, hud.my_pp_max), (None, None, None));
+    }
+
+    /// 「8+1/10」の形は、「+1」の左が今のPP、右が最大値。
+    #[test]
+    fn the_numbers_around_the_plus_are_current_and_maximum() {
+        let mut screen = Screen::new();
+        screen.number(&layout::MY_PP, (125, 30), "8");
+        screen.fill(1610 + 150, 605 + 30, 25, 30, [240, 140, 40]);
+        screen.number(&layout::MY_PP, (182, 30), "10");
+        let hud = screen.read();
+        assert_eq!((hud.my_pp, hud.my_pp_max), (Some(8), Some(10)));
+        assert_eq!(hud.extra_pp_side, Some(Side::Me));
+        assert_eq!(hud.extra_pp_state, Some(ExtraPpState::Armed));
+    }
+
+    const ORANGE: [u8; 3] = [200, 100, 20];
+    const GRAY: [u8; 3] = [120; 3];
+
+    /// ボタンと同じ色の一様な帯だけでは、上も下もボタンと見ない。
+    #[test]
+    fn a_flat_band_of_the_button_colour_is_not_a_button() {
+        for y in BUTTONS {
+            for colour in [ORANGE, GRAY] {
+                let mut screen = Screen::new();
+                screen.band(y, colour);
+                let hud = screen.read();
+                assert_eq!(
+                    (hud.extra_pp_side, hud.extra_pp_state),
+                    (None, None),
+                    "{y} {colour:?}"
+                );
+            }
+        }
+    }
+
+    /// 帯に「PP+1」の字があれば、その側のボタン。色が状態を決める。
+    #[test]
+    fn a_band_with_the_word_is_the_button_of_its_side() {
+        for (y, side) in BUTTONS.into_iter().zip([Side::Enemy, Side::Me]) {
+            for (colour, state) in [(ORANGE, ExtraPpState::Ready), (GRAY, ExtraPpState::Used)] {
+                let mut screen = Screen::new();
+                screen.band(y, colour);
+                screen.word(y);
+                let hud = screen.read();
+                assert_eq!(
+                    (hud.extra_pp_side, hud.extra_pp_state),
+                    (Some(side), Some(state)),
+                    "{y} {colour:?}"
+                );
+            }
+        }
+    }
+
+    /// 残りのターンの数字が読めれば、字が隠れていてもボタンと見る。
+    #[test]
+    fn a_band_with_a_cooldown_number_is_a_button_without_the_word() {
+        let mut screen = Screen::new();
+        screen.band(BUTTONS[1], GRAY);
+        screen.number(&layout::BOTTOM_COOLDOWN, (10, 10), "3");
+        let hud = screen.read();
+        assert_eq!(
+            (hud.extra_pp_side, hud.extra_pp_state, hud.extra_pp_cooldown),
+            (Some(Side::Me), Some(ExtraPpState::Used), Some(3))
+        );
+    }
+
+    /// 欄を覆う橙の絵を「+1」と見ても、PPの数字が読めなければ `armed` にもボタンの色の状態にもしない。
+    #[test]
+    fn an_orange_cover_without_pp_numbers_gives_no_extra_pp_state() {
+        let mut screen = Screen::new();
+        // 下のボタンは橙。
+        screen.band(BUTTONS[1], ORANGE);
+        screen.word(BUTTONS[1]);
+        assert_eq!(screen.read().extra_pp_state, Some(ExtraPpState::Ready));
+        screen.fill(1610 + 150, 605 + 30, 25, 30, [240, 140, 40]);
+        let hud = screen.read();
+        assert_eq!(hud.extra_pp_side, Some(Side::Me));
+        assert_eq!(hud.extra_pp_state, None);
+    }
+
+    /// 墓場が専用パネルに移ると、相手の手札とデッキの欄は右へ1枠ずれる。
+    #[test]
+    fn enemy_counts_move_right_when_the_grave_is_in_the_panel() {
+        let mut screen = Screen::new();
+        screen.number(&layout::ENEMY_COUNTS, (44, 14), "4");
+        screen.number(&layout::ENEMY_COUNTS, (134, 14), "30");
+        screen.number(&layout::ENEMY_COUNTS, (236, 14), "7");
+        let hud = screen.read();
+        assert_eq!(
+            (hud.enemy_hand, hud.enemy_deck, hud.enemy_grave),
+            (Some(4), Some(30), Some(7))
+        );
+
+        let mut screen = Screen::new();
+        // 臙脂の地の専用パネル。
+        screen.fill(1780, 95, 100, 65, [90, 20, 30]);
+        screen.number(&layout::ENEMY_PANEL, (20, 10), "12");
+        screen.number(&layout::ENEMY_COUNTS, (134, 14), "4");
+        screen.number(&layout::ENEMY_COUNTS, (224, 14), "30");
+        let hud = screen.read();
+        assert_eq!(
+            (hud.enemy_hand, hud.enemy_deck, hud.enemy_grave),
+            (Some(4), Some(30), Some(12))
+        );
+    }
+
+    /// 相手の進化の丸に、解禁の前の淡い点を2つ描く。
+    fn pale_points() -> Screen {
+        let mut screen = Screen::new();
+        for x in [26, 58] {
+            let (x, y) = (790 + x, 115 + 70);
+            screen.fill(x - 3, y - 3, 7, 7, [204, 173, 112]);
+            for (rx, ry) in [(x, y - 15), (x - 12, y), (x + 12, y), (x, y + 14)] {
+                screen.fill(rx - 1, ry - 1, 3, 3, [250, 250, 250]);
+            }
+        }
+        screen
+    }
+
+    /// 点が定位置にあるのに真ん中からずれた数字は、上に重なった別の字。
+    #[test]
+    fn a_digit_off_the_middle_of_the_points_is_not_the_unlock_count() {
+        let mut screen = pale_points();
+        screen.number(&layout::ENEMY_EP, (10, 14), "4");
+        assert_eq!(screen.read().enemy_ep_unlock, None);
+    }
+
+    /// 点の上の縁の内側の溝が無ければ、丸がずれて地を見ている。
+    #[test]
+    fn points_without_the_groove_are_not_counted() {
+        let mut screen = pale_points();
+        screen.number(&layout::ENEMY_EP, (32, 14), "6");
+        assert_eq!(screen.read().enemy_ep, Some(2));
+        for x in [26, 58] {
+            screen.fill(790 + x - 3, 115 + 70 - 18, 7, 8, [200; 3]);
+        }
+        assert_eq!(screen.read().enemy_ep, None);
+    }
+
+    /// 解禁の前の淡い点は、解禁のターン数が読めるときだけ数える。
+    #[test]
+    fn pale_points_count_only_with_the_unlock_digit() {
+        let mut screen = pale_points();
+        assert_eq!(screen.read().enemy_ep, None);
+        screen.number(&layout::ENEMY_EP, (34, 14), "6");
+        let hud = screen.read();
+        assert_eq!((hud.enemy_ep, hud.enemy_ep_unlock), (Some(2), Some(6)));
     }
 }

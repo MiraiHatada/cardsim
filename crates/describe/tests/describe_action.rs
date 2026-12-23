@@ -40,7 +40,7 @@ fn the_action_text_names_the_acting_seat_and_what_it_does() {
     assert_eq!(end_turn_desc, "[先攻] ターン終了");
 
     if !game.player(Seat::First).hand.is_empty() {
-        let card_id = game.player(Seat::First).hand[0].card;
+        let card_id = game.player(Seat::First).hand[0].card();
         let card_name = catalog.get(card_id).map(|m| m.def.name.as_str()).unwrap();
         let play_desc = describe_action(&game, &catalog, Action::Play { hand: 0 }, Locale::Ja);
         assert_eq!(play_desc, format!("[先攻] プレイ: {card_name}"));
@@ -75,7 +75,7 @@ fn the_action_text_names_the_acting_seat_and_what_it_does() {
     let choose_hand_desc =
         describe_action(&game, &catalog, Action::Choose(Pick::Hand(0)), Locale::Ja);
     let expected_hand_card_name = catalog
-        .get(game.player(Seat::Second).hand[0].card)
+        .get(game.player(Seat::Second).hand[0].card())
         .unwrap()
         .def
         .name

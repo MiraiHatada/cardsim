@@ -6,7 +6,7 @@ mod zone_moves {
     use cardsim_core::state::MAX_HAND;
     use cardsim_core::{
         Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Held, Keywords,
-        Pick, Seat, Trigger, ViewEvent, Watch,
+        Pick, ReserveCard, Seat, Trigger, ViewEvent, Watch,
     };
 
     /// コピーに与えられたテキストとして写す能力を持つカード。
@@ -18,13 +18,13 @@ mod zone_moves {
         let db = stat_up_and_copy_db();
         let mut g = setup(&db, &[326]);
         let mut h = make_hand_card(800, 11);
-        h.state.cost = cardsim_core::Timed::settled(-2);
+        h.state_mut().cost = cardsim_core::Timed::settled(-2);
         player_mut(&mut g, Seat::Second).hand = vec![h];
         play(&mut g, &db, 0);
         assert_eq!(g.player(Seat::Second).hand.len(), 1);
         let copy = &g.player(Seat::First).hand[0];
         assert_eq!(
-            (copy.card, copy.state.cost.permanent()),
+            (copy.card(), copy.state().cost.permanent()),
             (CardId::new(11), -2),
             "a copy keeps its changes"
         );
@@ -36,7 +36,7 @@ mod zone_moves {
         assert_eq!(g.player(Seat::First).hand.len(), 5);
 
         // コピーしたカードは自分のターンに自分のPPを払ってプレイできる。
-        let copied = g.player(Seat::First).hand[0].card;
+        let copied = g.player(Seat::First).hand[0].card();
         let pp = g.player(Seat::First).pp;
         play(&mut g, &db, 0);
         let me = g.player(Seat::First);
@@ -65,18 +65,18 @@ mod zone_moves {
         let mut card = deck_card(&mut g, 11);
         let deck_id = card.id;
         // 手札から戻したカードの変化・デッキで受けた変化・デッキ全体のコストの変化を重ねる。
-        card.state.atk_mod = 2;
-        card.state.life_mod = 1;
-        card.state.deck_atk_mod = 1;
-        card.state.deck_life_mod = 2;
-        card.state.cost = cardsim_core::Timed::settled(-2);
-        card.state.deck_halvings = 1;
-        card.state.deck_cost_add = -1;
-        card.state.spellboosts = 2;
-        card.state.evolutions_seen = 3;
-        card.state.keywords = Keywords::RUSH;
-        card.state.held = Held::ALL.without(Held::of_last_words(&db, CardId::new(308)));
-        card.state.granted = Some(Box::new(vec![(CardId::new(GIVEN_TEXT), 0)]));
+        card.state_mut().atk_mod = 2;
+        card.state_mut().life_mod = 1;
+        card.state_mut().deck_atk_mod = 1;
+        card.state_mut().deck_life_mod = 2;
+        card.state_mut().cost = cardsim_core::Timed::settled(-2);
+        card.state_mut().deck_halvings = 1;
+        card.state_mut().deck_cost_add = -1;
+        card.state_mut().spellboosts = 2;
+        card.state_mut().evolutions_seen = 3;
+        card.state_mut().keywords = Keywords::RUSH;
+        card.state_mut().held = Held::ALL.without(Held::of_last_words(&db, CardId::new(308)));
+        card.state_mut().granted = Some(Box::new(vec![(CardId::new(GIVEN_TEXT), 0)]));
         player_mut(&mut g, Seat::Second).deck = vec![card.clone()].into();
 
         play(&mut g, &db, 0);
@@ -92,36 +92,37 @@ mod zone_moves {
             "the copy counts as a created card"
         );
         let copy = &g.player(Seat::First).hand[0];
-        assert_eq!(copy.card, CardId::new(11));
+        assert_eq!(copy.card(), CardId::new(11));
         assert_ne!(copy.id, deck_id, "the copy gets a new identity");
         assert_eq!(
             (
-                copy.state.atk_mod,
-                copy.state.life_mod,
-                copy.state.deck_atk_mod,
-                copy.state.deck_life_mod
+                copy.state().atk_mod,
+                copy.state().life_mod,
+                copy.state().deck_atk_mod,
+                copy.state().deck_life_mod
             ),
             (2, 1, 1, 2),
             "the stats and the deck buffs are kept"
         );
         assert_eq!(
-            (copy.state.spellboosts, copy.state.evolutions_seen),
+            (copy.state().spellboosts, copy.state().evolutions_seen),
             (2, 3),
             "the spellboost count and the gauge are kept"
         );
-        assert_eq!(copy.state.keywords, Keywords::RUSH);
+        assert_eq!(copy.state().keywords, Keywords::RUSH);
         assert_eq!(
-            copy.state.held, card.state.held,
+            copy.state().held,
+            card.state().held,
             "the lost abilities are kept"
         );
         assert_eq!(copy.granted(), &[(CardId::new(GIVEN_TEXT), 0)]);
         assert_eq!(
-            copy.cost(db.get(copy.card)),
+            copy.cost(db.get(copy.card())),
             0,
             "the deck cost (4 - 2, halved, - 1) becomes the cost in hand"
         );
         assert_eq!(
-            (copy.state.deck_halvings, copy.state.deck_cost_add),
+            (copy.state().deck_halvings, copy.state().deck_cost_add),
             (0, 0),
             "the copy is not in the deck any more"
         );
@@ -133,21 +134,21 @@ mod zone_moves {
         let db = stat_up_and_copy_db();
         let mut g = setup(&db, &[327]);
         let mut first = deck_card(&mut g, 11);
-        first.state.atk_mod = 1;
+        first.state_mut().atk_mod = 1;
         let mut second = deck_card(&mut g, 11);
-        second.state.atk_mod = 2;
+        second.state_mut().atk_mod = 2;
         player_mut(&mut g, Seat::Second).deck = vec![first, second].into();
 
         play(&mut g, &db, 0);
 
         let hand = &g.player(Seat::First).hand;
         assert_eq!(
-            hand.iter().map(|h| h.card).collect::<Vec<_>>(),
+            hand.iter().map(ReserveCard::card).collect::<Vec<_>>(),
             vec![CardId::new(11), CardId::new(11)],
             "both copies of the same card are made"
         );
         assert_ne!(hand[0].id, hand[1].id, "each copy has its own identity");
-        let mut mods = hand.iter().map(|h| h.state.atk_mod).collect::<Vec<_>>();
+        let mut mods = hand.iter().map(|h| h.state().atk_mod).collect::<Vec<_>>();
         mods.sort_unstable();
         assert_eq!(mods, vec![1, 2], "the two different cards were copied");
         assert_eq!(g.player(Seat::First).cards_created, 2);
@@ -172,7 +173,7 @@ mod zone_moves {
                 .player(Seat::First)
                 .hand
                 .iter()
-                .map(|h| h.card.raw())
+                .map(|h| h.card().raw())
                 .collect();
             copied.sort_unstable();
             assert_eq!(copied.len(), 5, "five cards are copied");
@@ -236,13 +237,13 @@ mod zone_moves {
         let copies: Vec<_> = me
             .hand
             .iter()
-            .filter(|h| h.card == CardId::new(10) || h.card == CardId::new(11))
+            .filter(|h| h.card() == CardId::new(10) || h.card() == CardId::new(11))
             .collect();
         assert_eq!(copies.len(), 1, "one copy fits");
         let copy = copies[0];
         assert!(!deck_ids.contains(&copy.id), "the copy has a new identity");
         assert!(me.banished.is_empty(), "the other copy is not banished");
-        assert_ne!(burned, copy.card, "the burned copy is a different kind");
+        assert_ne!(burned, copy.card(), "the burned copy is a different kind");
         assert!(
             burned == CardId::new(10) || burned == CardId::new(11),
             "the burned copy is one of the deck cards"
@@ -298,7 +299,7 @@ mod zone_moves {
                 .player(Seat::First)
                 .hand
                 .iter()
-                .map(|h| h.card.raw())
+                .map(|h| h.card().raw())
                 .collect();
             cards.sort_unstable();
             assert_eq!(cards.len(), 2, "two cards are copied");
@@ -321,7 +322,7 @@ mod zone_moves {
         let enemy_hand: Vec<_> = (0..3)
             .map(|i| {
                 let mut h = make_hand_card(800 + i, 11);
-                h.state.atk_mod = i as i32 + 1;
+                h.state_mut().atk_mod = i as i32 + 1;
                 h
             })
             .collect();
@@ -329,7 +330,7 @@ mod zone_moves {
         play(&mut g, &db, 0);
         let hand = &g.player(Seat::First).hand;
         assert_eq!(hand.len(), 2, "two distinct copies");
-        let mut mods: Vec<i32> = hand.iter().map(|h| h.state.atk_mod).collect();
+        let mut mods: Vec<i32> = hand.iter().map(|h| h.state().atk_mod).collect();
         mods.sort_unstable();
         assert_eq!(mods.len(), 2);
         assert_ne!(mods[0], mods[1], "the same card is not copied twice");
@@ -407,10 +408,10 @@ mod zone_moves {
         let mut g = setup(&db, &[COPY_HAND_TO_BOARD, COPY_FROM_HAND]);
         {
             let h = &mut player_mut(&mut g, Seat::First).hand[1];
-            h.state.atk_mod = 2;
-            h.state.life_mod = 1;
-            h.state.keywords = Keywords::RUSH;
-            h.state.fused = vec![CardId::new(1), CardId::new(2)];
+            h.state_mut().atk_mod = 2;
+            h.state_mut().life_mod = 1;
+            h.state_mut().keywords = Keywords::RUSH;
+            h.state_mut().fused = vec![CardId::new(1), CardId::new(2)];
         }
         play(&mut g, &db, 0);
         g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
@@ -423,7 +424,7 @@ mod zone_moves {
         assert!(
             me.hand
                 .iter()
-                .any(|h| h.card == CardId::new(COPY_FROM_HAND)),
+                .any(|h| h.card() == CardId::new(COPY_FROM_HAND)),
             "the chosen card stays in hand"
         );
         assert_eq!(

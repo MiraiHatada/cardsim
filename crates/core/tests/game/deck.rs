@@ -123,7 +123,7 @@ fn a_draw_is_uniform_over_the_deck() {
             );
             game.step(&db, Action::EndTurn).unwrap();
             game.step(&db, Action::EndTurn).unwrap();
-            let drawn = game.player(Seat::First).hand[0].card;
+            let drawn = game.player(Seat::First).hand[0].card();
             if drawn == cardsim_core::CardId::new(1) {
                 same += 1;
             }
@@ -176,7 +176,7 @@ fn a_draw_is_uniform_between_returned_and_remaining_cards() {
         );
         game.step(&db, Action::EndTurn).unwrap();
         game.step(&db, Action::EndTurn).unwrap();
-        let drawn = game.player(Seat::First).hand[0].card;
+        let drawn = game.player(Seat::First).hand[0].card();
         if drawn == cardsim_core::CardId::new(1) {
             returned += 1;
         }

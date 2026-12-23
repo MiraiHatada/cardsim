@@ -506,7 +506,7 @@ mod turn_end_direct_summon {
             g.player(Seat::First)
                 .hand
                 .iter()
-                .any(|h| h.card == CardId::new(TURN_END_SUMMONER))
+                .any(|h| h.card() == CardId::new(TURN_END_SUMMONER))
         );
         assert!(!summoned(&g));
     }

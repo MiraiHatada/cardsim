@@ -1,7 +1,8 @@
 //! `gui-ctl`: `--control` 付きで起動した `cardsim-gui` のウィンドウを操作する（機能 `control`）。
 //!
 //! コマンドごとにTCP接続を1本張る。
-//! JSONを1行送り、1行の応答を受け取ってそのまま表示する（`ok` が false なら終了コード1、使い方か接続の誤りなら2）。
+//! JSONを1行送り、1行の応答をそのまま表示する。`ok` が偽なら終了コード1、使い方か接続の誤りなら2。
+//! `tree --text` が成功したときだけ、テキストを改行も含めて表示する。
 //! 使い方は `gui-ctl --help`。
 //!
 //! ポートは `--port`、次に `CARDSIM_GUI_PORT`、どちらも無ければ7351。
@@ -189,7 +190,9 @@ enum Request {
         #[arg(value_name = "HEIGHT")]
         height: f32,
     },
-    #[command(about = "Minimize, activate or tell the window that the mouse left it")]
+    #[command(
+        about = "Minimize, activate, pretend the window is active or tell it that the mouse left it"
+    )]
     Window {
         #[arg(value_enum, value_name = "OP")]
         op: WindowOp,
@@ -235,6 +238,7 @@ enum ImeOp {
 
 // `activate` は見えない状態で開いたウィンドウを表示する。
 // `mouse-exit` はマウスの位置を変えずにウィンドウから出たことを伝える。
+// `pretend-active`・`pretend-inactive` は、OSの前面やウィンドウの表示を変えずに、アプリが参照するウィンドウのアクティブ状態を切り替えるために使う。
 #[derive(Clone, Copy, ValueEnum)]
 enum WindowOp {
     #[value(help = "Minimize the window")]
@@ -243,6 +247,12 @@ enum WindowOp {
     Activate,
     #[value(help = "Tell the window that the mouse left it, without moving the mouse")]
     MouseExit,
+    #[value(help = "Make the app act as if the window were active, without showing or raising it")]
+    PretendActive,
+    #[value(
+        help = "Make the app act as if the window were inactive, without showing or raising it"
+    )]
+    PretendInactive,
 }
 
 impl WindowOp {
@@ -252,6 +262,8 @@ impl WindowOp {
             Self::Minimize => "minimize",
             Self::Activate => "activate",
             Self::MouseExit => "mouse-exit",
+            Self::PretendActive => "pretend-active",
+            Self::PretendInactive => "pretend-inactive",
         }
     }
 }
@@ -300,13 +312,22 @@ fn main() {
     }
     let answer: Value = serde_json::from_str(line)
         .unwrap_or_else(|error| fail(&format!("bad answer ({error}): {line}")));
-    // `tree --text` の応答文字列を改行を保って表示する。
-    match answer.pointer("/result/text").and_then(Value::as_str) {
+    match raw_text(&cli.command, &answer) {
         Some(text) => print!("{text}"),
         None => println!("{line}"),
     }
     if answer.get("ok").and_then(Value::as_bool) != Some(true) {
         std::process::exit(1);
+    }
+}
+
+/// JSONの代わりに出力するテキスト。`tree --text` への応答からだけ取り出す。
+///
+/// `ime` なども `result.text` を返すため、欄の有無だけで出力形式を決めない。
+fn raw_text<'a>(request: &Request, answer: &'a Value) -> Option<&'a str> {
+    match request {
+        Request::Tree { text: true } => answer.pointer("/result/text").and_then(Value::as_str),
+        _ => None,
     }
 }
 
@@ -481,5 +502,32 @@ mod tests {
     #[test]
     fn the_argument_declaration_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    /// JSONをそのまま出さないのは `tree --text` が成功したときだけ。
+    #[test]
+    fn only_the_text_tree_prints_the_answer_text_as_it_is() {
+        let text = json!({ "ok": true, "result": { "text": "elements 0\n" } });
+        let printed = |args: &[&str], answer: &Value| {
+            let cli = Cli::parse_from(std::iter::once("gui-ctl").chain(args.iter().copied()));
+            raw_text(&cli.command, answer).map(str::to_owned)
+        };
+        assert_eq!(
+            printed(&["tree", "--text"], &text),
+            Some("elements 0\n".to_string())
+        );
+        // 応答に `result.text` があっても、ほかのコマンドはJSONのまま。
+        for args in [
+            &["tree"][..],
+            &["ime", "records-name", "commit", "abc"][..],
+            &["type", "abc"][..],
+            &["raw", r#"{"cmd":"tree","format":"text"}"#][..],
+            &["batch", r#"[{"cmd":"tree","format":"text"}]"#][..],
+        ] {
+            assert_eq!(printed(args, &text), None, "{args:?}");
+        }
+        // `tree --text` が失敗したときもJSONを出す。
+        let failed = json!({ "ok": false, "error": "no size" });
+        assert_eq!(printed(&["tree", "--text"], &failed), None);
     }
 }

@@ -24,7 +24,7 @@ fn siete_evolves_all_at_10_and_super_evolves_at_15_including_itself() {
         1,
     )];
     let mut siete = common::make_hand_card(100, SIETE);
-    siete.state.evolutions_seen = 3;
+    siete.state_mut().evolutions_seen = 3;
     p1.hand = vec![siete];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert!(
@@ -48,7 +48,7 @@ fn siete_evolves_all_at_10_and_super_evolves_at_15_including_itself() {
         common::make_unit(2, QUICKBLADER, CardKind::Follower, 1, 1, Keywords::NONE, 1),
     ];
     let mut siete = common::make_hand_card(100, SIETE);
-    siete.state.evolutions_seen = 4;
+    siete.state_mut().evolutions_seen = 4;
     let watcher = common::make_hand_card(101, MEG);
     p1.hand = vec![siete, watcher];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -63,7 +63,7 @@ fn siete_evolves_all_at_10_and_super_evolves_at_15_including_itself() {
     assert_eq!(b[2].atk, 6);
     assert_eq!(b[2].life, 5);
     assert_eq!(
-        game.player(Seat::First).hand[0].state.evolutions_seen,
+        game.player(Seat::First).hand[0].state().evolutions_seen,
         2,
         "two followers evolved while watcher was in hand"
     );
@@ -84,7 +84,7 @@ fn siete_evolves_all_at_10_and_super_evolves_at_15_including_itself() {
         1,
     )];
     let mut siete = common::make_hand_card(100, SIETE);
-    siete.state.evolutions_seen = 5;
+    siete.state_mut().evolutions_seen = 5;
     p1.hand = vec![siete];
     game.step(&db, Action::Play { hand: 0 }).unwrap();
 

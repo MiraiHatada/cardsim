@@ -89,8 +89,8 @@ fn ravage_oni_boosts_the_hand_when_it_dies() {
         g.player(Seat::First).board.is_empty(),
         "ravage oni is destroyed"
     );
-    assert_eq!(hand_card(&g, BLAZE).state.spellboosts, 1);
-    assert_eq!(hand_card(&g, FEELING).state.spellboosts, 1);
+    assert_eq!(hand_card(&g, BLAZE).state().spellboosts, 1);
+    assert_eq!(hand_card(&g, FEELING).state().spellboosts, 1);
 }
 
 /// 《文面:90034130》

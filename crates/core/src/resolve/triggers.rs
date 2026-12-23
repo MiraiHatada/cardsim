@@ -8,13 +8,14 @@ use alloc::vec::Vec;
 use super::{
     AbilityHome, Actor, CardDb, CardFilter, CardId, CardKind, Ctx, DirectSummonKind, Effect,
     FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId, MAX_BOARD,
-    PlayFacts, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveMutation, ReserveZone, Seat,
-    Selector, Settled, Trigger, Unit, WatchCommon, WatchEvent,
+    PlayFacts, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveCard, ReserveMutation,
+    ReserveZone, Seat, Selector, Settled, Trigger, Unit, Unseen, WatchCommon, WatchEvent,
 };
 use crate::effect::{
     AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
 };
 use crate::occurrence::{BoardLeave, Occurrence};
+use crate::reserve::try_any;
 use crate::state::{Evolution, Faith};
 
 /// 同じ契機の段の片側。手札 → 信仰 → クレスト → 場のカードの順に積む [rule:resolve.same-trigger-order]。
@@ -83,7 +84,7 @@ impl FaithStage {
 }
 
 /// 誘発の契機と、その契機を見張るカードの範囲。
-#[derive(Default, Clone, Copy)]
+#[derive(Default)]
 enum WatchStage<'a> {
     #[default]
     None,
@@ -92,8 +93,8 @@ enum WatchStage<'a> {
         event: WatchEvent,
         skip: Option<InstanceId>,
     },
-    /// ターン終了時の能力。条件はターン終了を押した時点で判定する [rule:turn-end.settled]。
-    TurnEnd { turn: Seat, common: WatchCommon },
+    /// ターン終了時の能力の項目。条件はターン終了を押した時点で判定済み [rule:turn-end.settled]。
+    TurnEnd(Vec<QueueEntry>),
     /// 場で消滅したカード `gone` を見張る能力。消える直前の姿を渡す [rule:leave.banished-watchers]。
     Banished {
         owner: Seat,
@@ -207,8 +208,8 @@ impl Game {
                 };
                 self.push_watched_abilities(queue, db, watcher, skip, call);
             }
-            WatchStage::TurnEnd { turn, common } => {
-                self.push_turn_end_abilities(queue, db, watcher, turn, common);
+            WatchStage::TurnEnd(entries) => {
+                queue.extend(entries.into_iter().map(QueueItem::Ability));
             }
             WatchStage::Banished { owner, gone, event } => {
                 let extra = WatchExtra::Banished {
@@ -381,12 +382,14 @@ impl Game {
         card: CardId,
         event: &WatchEvent,
         mut visit: impl FnMut(QueueEntry),
-    ) {
+    ) -> Result<(), Unseen> {
+        let mut result = Ok(());
         self.visit_own_abilities(db, source, card, |given, ai, own| {
             let ability = &db.get(given).abilities[usize::from(ai)];
-            if own
-                .fires(db, source, controller, ability.home, Zone::FIELD, event)
-                .is_none()
+            if result.is_err()
+                || own
+                    .fires(db, source, controller, ability.home, Zone::FIELD, event)
+                    .is_none()
             {
                 return;
             }
@@ -398,7 +401,14 @@ impl Game {
                 .settled()
                 .into_iter()
                 .map(|settled| self.eval_settled(db, settled, &ctx))
-                .collect();
+                .collect::<Result<Vec<bool>, Unseen>>();
+            let settled = match settled {
+                Ok(settled) => settled,
+                Err(Unseen) => {
+                    result = Err(Unseen);
+                    return;
+                }
+            };
             let q = Queued {
                 controller,
                 source,
@@ -413,38 +423,27 @@ impl Game {
                 visit(entry);
             }
         });
+        result
     }
 
-    fn push_turn_end_abilities(
+    /// `seat` のクレストと場のカードが持つ、`turn` のターン終了時の能力の項目（クレスト → 場の順）。
+    fn turn_end_entries(
         &self,
-        queue: &mut VecDeque<QueueItem>,
         db: &CardDb,
         seat: Seat,
         turn: Seat,
         common: WatchCommon,
-    ) {
+    ) -> Result<Vec<QueueEntry>, Unseen> {
         let event = turn_end_watch(seat, turn, common);
         let p = self.player(seat);
-        for crest in &p.leader_area.crests {
-            self.push_turn_end_source(queue, db, seat, crest.id, crest.card, &event);
+        let crests = p.leader_area.crests.iter().map(|c| (c.id, c.card));
+        let mut entries = Vec::new();
+        for (source, card) in crests.chain(p.board.iter().map(|u| (u.id, u.card))) {
+            self.visit_turn_end_entries(db, seat, source, card, &event, |entry| {
+                entries.push(entry);
+            })?;
         }
-        for unit in &p.board {
-            self.push_turn_end_source(queue, db, seat, unit.id, unit.card, &event);
-        }
-    }
-
-    fn push_turn_end_source(
-        &self,
-        queue: &mut VecDeque<QueueItem>,
-        db: &CardDb,
-        controller: Seat,
-        source: InstanceId,
-        card: CardId,
-        event: &WatchEvent,
-    ) {
-        self.visit_turn_end_entries(db, controller, source, card, event, |entry| {
-            queue.push_back(QueueItem::Ability(entry));
-        });
+        Ok(entries)
     }
 
     /// `seat` のクレストが、そのプレイヤーのフォロワーの【ファンファーレ】と【エンハンス】を止めるか [rule:play.fanfare-enhance-suppressed]。
@@ -635,7 +634,7 @@ impl Game {
             self.player(seat)
                 .hand
                 .iter()
-                .map(|h| (h.id, h.card))
+                .filter_map(ReserveCard::as_hidden_source)
                 .collect()
         });
         HandGroup {
@@ -680,12 +679,17 @@ impl Game {
 
     /// `seat` の手札で働く自分のターン終了時の能力の起点グループを作る [rule:in-hand.turn-end]。
     /// 条件と「信仰値を-nして」を払えるかはこの時点で判定し、解決では判定し直さない [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。
-    fn hand_turn_end_group(&mut self, db: &CardDb, seat: Seat, common: WatchCommon) -> HandGroup {
+    fn hand_turn_end_group(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        common: WatchCommon,
+    ) -> Result<HandGroup, Unseen> {
         let snapshot: Vec<(InstanceId, CardId)> = self
             .player(seat)
             .hand
             .iter()
-            .map(|h| (h.id, h.card))
+            .filter_map(ReserveCard::as_hidden_source)
             .collect();
         let mut settled = Vec::new();
         let turn_end = turn_end_watch(seat, seat, common);
@@ -706,16 +710,16 @@ impl Game {
                     .settled()
                     .into_iter()
                     .map(|settled| self.eval_settled(db, settled, &ctx))
-                    .collect();
+                    .collect::<Result<_, Unseen>>()?;
                 settled.push(((id, ai), values));
             }
         }
-        self.hand_group(
+        Ok(self.hand_group(
             seat,
             Some(snapshot),
             None,
             HandOrigin::OwnTurnEnd { settled },
-        )
+        ))
     }
 
     /// 自分のターン終了時の能力を手札 → 自分のクレスト → 場のカードの順に積む [rule:in-hand.turn-end] [rule:resolve.same-trigger-order]。
@@ -724,12 +728,14 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         common: WatchCommon,
-    ) {
-        let group = self.hand_turn_end_group(db, seat, common);
+    ) -> Result<(), Unseen> {
+        let group = self.hand_turn_end_group(db, seat, common)?;
+        let entries = self.turn_end_entries(db, seat, seat, common)?;
         let mut stage = Stage::of(seat);
         stage.side(seat).hand = Some(group);
-        stage.side(seat).watchers = WatchStage::TurnEnd { turn: seat, common };
+        stage.side(seat).watchers = WatchStage::TurnEnd(entries);
         self.queue_stage(db, stage);
+        Ok(())
     }
 
     /// ターンを終えるプレイヤーの相手が持つ「相手のターン終了時」の能力を積む [rule:turn-end.order] [rule:turn-end.enemy-crests]。
@@ -738,13 +744,12 @@ impl Game {
         db: &CardDb,
         opponent: Seat,
         common: WatchCommon,
-    ) {
+    ) -> Result<(), Unseen> {
+        let entries = self.turn_end_entries(db, opponent, opponent.other(), common)?;
         let mut stage = Stage::of(opponent);
-        stage.side(opponent).watchers = WatchStage::TurnEnd {
-            turn: opponent.other(),
-            common,
-        };
+        stage.side(opponent).watchers = WatchStage::TurnEnd(entries);
         self.queue_stage(db, stage);
+        Ok(())
     }
 
     // ----- スペルブースト -----------------------------------------------
@@ -755,29 +760,29 @@ impl Game {
     pub(super) fn queue_spellboosted(&mut self, db: &CardDb, seat: Seat, ids: &[InstanceId]) {
         let snapshot: Vec<(InstanceId, CardId)> = ids
             .iter()
-            .filter_map(|&id| self.card_in_hand_or_deck(seat, id).map(|h| (id, h.card)))
+            .filter_map(|&id| self.card_in_hand_or_deck(seat, id)?.as_hidden_source())
             .collect();
         self.queue_hand_triggers(db, seat, Some(snapshot), HandOrigin::Spellboosted);
     }
 
     /// スペルのプレイ時、手札すべてが1回スペルブーストする [rule:spellboost.each-spell]。
-    /// `hand` はスペルをプレイしたときに取った手札のコピーなので、スペルが後で引いたカードはこのブーストを受けない [rule:spellboost.new-cards-not-boosted]。
+    /// `ids` はスペルのプレイ時に残っていた手札の個体ID。スペルの効果で引いたカードはこのブーストを受けない [rule:spellboost.new-cards-not-boosted]。
     /// 回数はこの時点で上がり、【スペルブースト時】の能力は処理待ちで待つ [rule:resolve.queue-order]。
     pub(super) fn spellboost_played_hand(
         &mut self,
         db: &CardDb,
         seat: Seat,
-        hand: &[(InstanceId, CardId)],
-    ) {
+        ids: &[InstanceId],
+    ) -> Result<(), Unseen> {
         // 回数はこの時点で上がり、【スペルブースト時】の能力は処理待ちで待つ [rule:resolve.queue-order]。手札を1つの `Mutate` として積む。
-        let ids: Vec<InstanceId> = hand.iter().map(|&(id, _)| id).collect();
         let at = Selector::Zone {
             seat,
             zone: ReserveZone::Hand,
             filter: Box::new(CardFilter::ANY),
         };
-        let boosted = self.mutate_reserve(db, Some(at), &ids, ReserveMutation::AddSpellboosts(1));
+        let boosted = self.mutate_reserve(db, Some(at), ids, ReserveMutation::AddSpellboosts(1))?;
         self.queue_spellboosted(db, seat, &boosted);
+        Ok(())
     }
 
     /// 自分のフォロワーの進化の段を積む [rule:evolve.ally-evolved-order]。
@@ -891,7 +896,11 @@ impl Game {
     }
 
     /// 両者のリーダー・場のユニット・手札とデッキのカードから、ターンを終えた `seat` を期限とする変更を取り除く [rule:grant.expiry-seat]。
-    pub(crate) fn expire_until_end_of_turn(&mut self, db: &CardDb, seat: Seat) {
+    pub(crate) fn expire_until_end_of_turn(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+    ) -> Result<(), Unseen> {
         for player_seat in [Seat::First, Seat::Second] {
             self.player_mut(player_seat).leader_marks.end_turn(seat);
         }
@@ -923,9 +932,10 @@ impl Game {
                     zone,
                     CardFilter::ANY,
                     ReserveMutation::Expire { seat },
-                );
+                )?;
             }
         }
+        Ok(())
     }
 
     /// `seat` が直前に引いた手札のカード `id` の「これを引いたとき」を処理待ちに積む。
@@ -989,8 +999,8 @@ impl Game {
         self.queue_stage(db, stage);
     }
     /// 処理待ちの項目を順に解決する。解決の途中で積まれたものも含む。
-    pub(crate) fn drain_queue(&mut self, db: &CardDb) {
-        self.drain_queue_until_knockback(db, None);
+    pub(crate) fn drain_queue(&mut self, db: &CardDb) -> Result<(), Unseen> {
+        self.drain_queue_until_knockback(db, None)
     }
 
     /// 攻撃に伴う処理待ちを解決する。
@@ -1002,33 +1012,33 @@ impl Game {
         attacker: InstanceId,
         target: Option<InstanceId>,
         opponent: Seat,
-    ) {
+    ) -> Result<(), Unseen> {
         let mut knockout = AttackKnockback {
             attacker,
             target,
             opponent,
             dealt: false,
         };
-        self.drain_queue_until_knockback(db, Some(&mut knockout));
+        self.drain_queue_until_knockback(db, Some(&mut knockout))
     }
 
     fn drain_queue_until_knockback(
         &mut self,
         db: &CardDb,
         mut knockout: Option<&mut AttackKnockback>,
-    ) {
+    ) -> Result<(), Unseen> {
         while let Some(item) = self.queue.pop_front() {
             if self.is_over() {
                 self.queue.clear();
-                return;
+                return Ok(());
             }
             let resolved = matches!(&item, QueueItem::Ability(_));
             match item {
-                QueueItem::Ability(entry) => self.resolve_queued(db, entry),
+                QueueItem::Ability(entry) => self.resolve_queued(db, entry)?,
                 QueueItem::HandGroup(group) => self.expand_hand_group(db, group),
-                QueueItem::DirectSummon(seat, kind) => self.direct_summon(db, seat, kind),
+                QueueItem::DirectSummon(seat, kind) => self.direct_summon(db, seat, kind)?,
                 QueueItem::TurnEndDirectSummon(seat, candidates) => {
-                    self.direct_summon_settled(db, seat, &candidates);
+                    self.direct_summon_settled(db, seat, &candidates)?;
                 }
                 QueueItem::FaithGain(seat, source) => self.gain_faith(seat, source),
                 QueueItem::CrestCountdown(seat, id, card) => {
@@ -1049,17 +1059,18 @@ impl Game {
                 QueueItem::SigilMerge(seat, id) => self.merge_sigils(db, seat, id),
             }
             if resolved && let Some(knockout) = knockout.as_deref_mut() {
-                self.apply_attack_knockback(knockout);
+                self.apply_attack_knockback(db, knockout);
             }
             if self.is_over() {
                 self.queue.clear();
-                return;
+                return Ok(());
             }
         }
+        Ok(())
     }
 
     /// 攻撃対象が死に、超進化した攻撃側が生きていれば、ぶっとびで相手リーダーにダメージを与える [rule:evolve.knockout-timing]。
-    fn apply_attack_knockback(&mut self, knockout: &mut AttackKnockback) {
+    fn apply_attack_knockback(&mut self, db: &CardDb, knockout: &mut AttackKnockback) {
         if knockout.dealt || self.is_over() {
             return;
         }
@@ -1068,7 +1079,7 @@ impl Game {
         };
         if self.knockback_happens(knockout.attacker, target) {
             knockout.dealt = true;
-            self.damage_leader(knockout.opponent, 1);
+            self.damage_leader(db, knockout.opponent, 1);
             self.check_leaders();
         }
     }
@@ -1080,7 +1091,7 @@ impl Game {
         card: CardId,
         kind: DirectSummonKind,
         ctx: &Ctx,
-    ) -> bool {
+    ) -> Result<bool, Unseen> {
         let mut event = WatchEvent::without_actor(
             match kind {
                 DirectSummonKind::TurnStart => Event::TurnStart(TurnSide::Own),
@@ -1090,8 +1101,8 @@ impl Game {
         );
         event.turn = Some(ctx.controller);
         let def = db.get(card);
-        def.card_abilities().any(|(_, ability)| {
-            ability
+        try_any(def.card_abilities(), |(_, ability)| {
+            let fires = ability
                 .trigger
                 .fires(
                     db,
@@ -1101,13 +1112,13 @@ impl Game {
                     Zone::DECK,
                     &event,
                 )
-                .is_some()
-                && match &ability.effect {
-                    Effect::If(cond, inner) => {
-                        matches!(**inner, Effect::DirectSummon) && self.eval_cond(db, cond, ctx)
-                    }
-                    _ => false,
+                .is_some();
+            match &ability.effect {
+                Effect::If(cond, inner) if fires && matches!(**inner, Effect::DirectSummon) => {
+                    self.eval_cond(db, cond, ctx)
                 }
+                _ => Ok(false),
+            }
         })
     }
 
@@ -1116,21 +1127,28 @@ impl Game {
         &self,
         db: &CardDb,
         seat: Seat,
-    ) -> Vec<(InstanceId, CardId)> {
+    ) -> Result<Vec<(InstanceId, CardId)>, Unseen> {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.player(seat)
-            .deck
-            .iter()
-            .filter(|c| self.direct_summon_matches(db, c.card, DirectSummonKind::TurnEnd, &ctx))
-            .map(|c| (c.id, c.card))
-            .collect()
+        let mut found = Vec::new();
+        let deck = self.player(seat).deck.iter();
+        for (id, card) in deck.filter_map(ReserveCard::as_hidden_source) {
+            if self.direct_summon_matches(db, card, DirectSummonKind::TurnEnd, &ctx)? {
+                found.push((id, card));
+            }
+        }
+        Ok(found)
     }
 
     /// 【直接召喚】：デッキから `kind` の条件を満たすカードを1種類につき1枚ずつ出す。場が埋まれば止める [rule:zones.board-overflow-direct-summon]。
     /// 順はランダムで、同名のカードが多いほど選ばれやすい 《用語集:直接召喚》。プレイではないので【ファンファーレ】は働かない。
-    pub(crate) fn direct_summon(&mut self, db: &CardDb, seat: Seat, kind: DirectSummonKind) {
+    pub(crate) fn direct_summon(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        kind: DirectSummonKind,
+    ) -> Result<(), Unseen> {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.direct_summon_with(db, seat, kind, &ctx, None);
+        self.direct_summon_with(db, seat, kind, &ctx, None)
     }
 
     /// ターン終了ボタンを押した時点の候補だけから【直接召喚】する [rule:turn-end.settled]。
@@ -1140,9 +1158,9 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         candidates: &[(InstanceId, CardId)],
-    ) {
+    ) -> Result<(), Unseen> {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.direct_summon_with(db, seat, DirectSummonKind::TurnEnd, &ctx, Some(candidates));
+        self.direct_summon_with(db, seat, DirectSummonKind::TurnEnd, &ctx, Some(candidates))
     }
 
     fn direct_summon_with(
@@ -1152,40 +1170,40 @@ impl Game {
         kind: DirectSummonKind,
         ctx: &Ctx,
         settled: Option<&[(InstanceId, CardId)]>,
-    ) {
+    ) -> Result<(), Unseen> {
         let mut cards: Vec<CardId> = Vec::new();
         loop {
             if self.player(seat).board.len() >= MAX_BOARD {
-                return;
+                return Ok(());
             }
-            let pool: Vec<usize> = self
-                .player(seat)
-                .deck
-                .iter()
-                .enumerate()
-                .filter(|&(_, c)| {
-                    !cards.contains(&c.card)
-                        && match settled {
-                            Some(candidates) => candidates
-                                .iter()
-                                .any(|&(id, card)| id == c.id && card == c.card),
-                            None => self.direct_summon_matches(db, c.card, kind, ctx),
-                        }
-                })
-                .map(|(i, _)| i)
-                .collect();
+            let mut pool: Vec<usize> = Vec::new();
+            for (i, c) in self.player(seat).deck.iter().enumerate() {
+                let Some((id, card)) = c.as_hidden_source() else {
+                    continue;
+                };
+                if cards.contains(&card) {
+                    continue;
+                }
+                let matched = match settled {
+                    Some(candidates) => candidates.contains(&(id, card)),
+                    None => self.direct_summon_matches(db, card, kind, ctx)?,
+                };
+                if matched {
+                    pool.push(i);
+                }
+            }
             if pool.is_empty() {
-                return;
+                return Ok(());
             }
             // 【直接召喚】の候補は山札の集まり。中から乱数で1枚選ぶ [fact:deck.draw-random]。
-            let Some(mut card) = self.take_deck_card(seat, &pool, false) else {
-                return;
+            let Some(mut card) = self.take_deck_card(seat, &pool, false)? else {
+                return Ok(());
             };
-            cards.push(card.card);
+            let (entered_card, _) = card.seen()?;
+            cards.push(entered_card);
             let id = self.alloc_id();
             let old = card.id;
             card.id = id;
-            let entered_card = card.card;
             let entered = self.enter_board_from(
                 db,
                 seat,
@@ -1196,7 +1214,7 @@ impl Game {
                     known_to: crate::SeatSet::ALL,
                     kinds_known_to: crate::SeatSet::ALL,
                 },
-            );
+            )?;
             let event = entered.event(Event::DirectSummoned);
             self.queue_triggers(db, seat, id, entered_card, &event, false);
         }
@@ -1217,7 +1235,7 @@ impl Game {
     }
 
     /// 処理待ちの能力の項目を1つ解決する。
-    fn resolve_queued(&mut self, db: &CardDb, entry: QueueEntry) {
+    fn resolve_queued(&mut self, db: &CardDb, entry: QueueEntry) -> Result<(), Unseen> {
         let QueueEntry {
             q,
             on_field,
@@ -1229,7 +1247,7 @@ impl Game {
         // 場を離れたカード（クレストならリーダーエリア）はもう何もしない [rule:resolve.left-field]。
         // たとえば、処理待ちの前の方で破壊されたユニットの【交戦時】。
         if on_field && !self.on_field(q.source) {
-            return;
+            return Ok(());
         }
         // 手札で働く能力と【スペルブースト時】は、処理待ちの間にカードが手札からデッキへ戻っても働く。
         // プレイ・破棄・変身などで本人が手札にもデッキにもなければ働かない [rule:in-hand.held-at-resolve]。
@@ -1237,10 +1255,10 @@ impl Game {
         if in_hand {
             match self.card_in_hand_or_deck(q.controller, q.source) {
                 Some(h) if ability.trigger.is_spellboosted() => {
-                    spellboosts = h.state.spellboosts;
+                    spellboosts = h.seen()?.1.spellboosts;
                 }
                 Some(_) => {}
-                None => return,
+                None => return Ok(()),
             }
         }
         // 働いた能力は対象を聞かない。選択の枠は空のまま。
@@ -1301,10 +1319,11 @@ impl Game {
         // 手札で働く能力の結果は持ち主だけが知る [rule:visible.hand-events]。
         let private = ctx.source_selector.is_some().then_some(q.controller);
         let before = self.history.set_private_to(private);
-        self.exec(db, &ability.effect, &mut ctx);
+        self.exec(db, &ability.effect, &mut ctx)?;
         self.history.set_private_to(before);
         self.collect_deaths(db);
         self.moments.set_private_to(previous);
+        Ok(())
     }
 
     /// 起点グループを、積んだ時点の定義の能力の項目に展開して処理待ちの先頭へ戻す。
@@ -1638,7 +1657,7 @@ mod tests {
             matches!(game.queue.front(), Some(QueueItem::HandGroup(_))),
             "the group is queued"
         );
-        game.drain_queue(&db);
+        game.drain_queue(&db).expect("a seen card");
         assert!(
             game.queue.is_empty(),
             "the group disappears without working"
@@ -1664,7 +1683,7 @@ mod tests {
             matches!(game.queue.front(), Some(QueueItem::HandGroup(_))),
             "the group is queued"
         );
-        game.drain_queue(&db);
+        game.drain_queue(&db).expect("a seen card");
         assert!(game.queue.is_empty());
         assert_eq!(game, before);
     }
@@ -1703,6 +1722,7 @@ mod tests {
         game.phase = crate::state::Phase::Main(Seat::First);
         let unit = |game: &Game, raw: u32, card: CardId| {
             game.fresh_unit(&db, &ReserveCard::new(InstanceId(raw), card))
+                .expect("a seen card")
         };
         let first = unit(&game, 10, CardId::new(2));
         let second = unit(&game, 20, CardId::new(2));
@@ -1860,6 +1880,7 @@ mod tests {
         let mut game = Game::new(&db, [deck.clone(), deck.clone()], 1).expect("a valid deck");
         let unit = |game: &Game, raw: u32, card: CardId| {
             game.fresh_unit(&db, &ReserveCard::new(InstanceId(raw), card))
+                .expect("a seen card")
         };
 
         // 手札で働く誘発の起点（`HandOrigin::fires`）。
@@ -1963,7 +1984,8 @@ mod tests {
             .push(ReserveCard::new(hand_id, CardId::new(1)));
         game.queue_drawn_triggers(&db, stored(seat, Some(hand_id), CardId::new(1)));
         let mut ctx = game.eval_ctx(seat, 0, false);
-        game.discard(&db, &mut ctx, |_| true, SeatSet::ALL);
+        game.discard(&db, &mut ctx, |_| true, SeatSet::ALL)
+            .expect("a seen card");
         game.queue_amulet_engaged(&db, stored(seat, None, CardId::new(2)));
         game.queue_ally_fused(
             &db,
@@ -2042,8 +2064,10 @@ mod tests {
             .map(|i| ReserveCard::new(InstanceId(1000 + i), CardId::new(4)))
             .collect::<Vec<_>>()
             .into();
-        game.direct_summon(&db, seat, DirectSummonKind::TurnStart);
-        let _ = game.turn_end_direct_summon_candidates(&db, seat);
+        game.direct_summon(&db, seat, DirectSummonKind::TurnStart)
+            .expect("a seen card");
+        game.turn_end_direct_summon_candidates(&db, seat)
+            .expect("a seen card");
 
         // 破壊されたフォロワーとアミュレット。
         let mut dead_follower = unit(&game, 940, CardId::new(1));

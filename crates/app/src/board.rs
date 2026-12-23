@@ -14,8 +14,8 @@
 //! 名前・文面・画像のキー・タイプの名前は目録から読む。
 
 use cardsim_core::{
-    Action, CardDb, CardDef, CardId, CardKind, Evolution, Game, InstanceId, Keywords, Outcome,
-    Phase, Seat, SigilKind, Tribes, ViewEvent,
+    Action, CardDb, CardDef, CardId, CardKind, Class, Evolution, Game, InstanceId, Keywords,
+    Outcome, Phase, Seat, SigilKind, Tribes, ViewEvent,
 };
 use cardsim_data::{CardCatalog, CardMeta};
 
@@ -197,10 +197,10 @@ pub struct BoardCardView {
     pub name: String,
     /// 読み込む絵（進化していれば進化後の絵）。知らないカードなら `None`。
     pub image_key: Option<String>,
+    /// カードのクラス。定義が無ければ `None`。
+    pub class: Option<Class>,
     pub evolution: Evolution,
     pub keywords: Keywords,
-    /// このターンの攻撃回数を使い切ったか。表示方法はGUIが決める。
-    pub dimmed: bool,
     pub is_follower: bool,
     /// 場のカードの種類。数の代わりに種類の名前を出すときに使う。
     pub kind: CardKind,
@@ -242,6 +242,8 @@ pub struct HandCardView {
     pub id: CardId,
     pub name: String,
     pub image_key: Option<String>,
+    /// カードのクラス。定義が無ければ `None`。
+    pub class: Option<Class>,
     /// 手札のカードを描く数値。カードデータが無ければ `None`。
     pub stats: Option<HandStats>,
     pub info: Option<CardInfo>,
@@ -441,7 +443,7 @@ pub(crate) fn played_cards(
         };
         plays[seat.index()].push(PlayedCardView {
             turn: before.game.player(seat).turns_taken,
-            card: ListedCardView::new(db, catalog, card.card),
+            card: ListedCardView::new(db, catalog, card.card()),
         });
     }
     plays
@@ -653,9 +655,9 @@ fn seat_view(
                 id: unit.card,
                 name: card_name(db, meta, unit.card),
                 image_key: image_key(meta, unit.evolution),
+                class: def.map(|def| def.class),
                 evolution: unit.evolution,
                 keywords: unit.keywords,
-                dimmed: unit.out_of_attacks(),
                 is_follower: unit.is_follower(),
                 kind: unit.kind,
                 stats: BoardStats {
@@ -682,8 +684,8 @@ fn seat_view(
             if !visibility.hand_face_up[seat.index()] {
                 return HandView::Hidden;
             }
-            let meta = catalog.get(card.card);
-            let def = db.contains(card.card).then(|| db.get(card.card));
+            let meta = catalog.get(card.card());
+            let def = db.contains(card.card()).then(|| db.get(card.card()));
             let stats = def.map(|def| HandStats {
                 cost: i32::from(card.cost(def)),
                 printed_cost: i32::from(def.cost),
@@ -695,11 +697,12 @@ fn seat_view(
                 kind: def.kind,
             });
             HandView::FaceUp(HandCardView {
-                id: card.card,
-                name: card_name(db, meta, card.card),
+                id: card.card(),
+                name: card_name(db, meta, card.card()),
                 image_key: meta.map(|meta| meta.image_hash.clone()),
+                class: def.map(|def| def.class),
                 stats,
-                info: card_info(db, catalog, meta, card.card),
+                info: card_info(db, catalog, meta, card.card()),
             })
         })
         .collect();

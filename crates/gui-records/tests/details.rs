@@ -20,7 +20,7 @@ fn row_of(opened: &common::OpenedRecords, cx: &gpui_kit::TestAppContext, name: &
     screen(opened, cx)
         .rows
         .iter()
-        .position(|row| row.name == name)
+        .position(|row| row.name.text == name)
         .unwrap_or_else(|| panic!("the record {name} is listed"))
 }
 
@@ -376,9 +376,9 @@ fn the_memo_is_not_saved_while_the_ime_is_composing(cx: &mut gpui_kit::TestAppCo
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 空のメモで変換の途中にフォーカスが外れても、変換の途中の文字は保存しない。
+/// 空のメモに入力して変換中にフォーカスを移すと、画面に見えている文字が保存される。
 #[gpui_kit::test]
-fn the_memo_is_not_saved_when_the_focus_leaves_while_composing(cx: &mut gpui_kit::TestAppContext) {
+fn the_memo_is_saved_when_the_focus_leaves_while_composing(cx: &mut gpui_kit::TestAppContext) {
     let (opened, root, records, db) = opened(cx, "memo-ime-blur");
     // フォーカスが外れた知らせは、前にあるウィンドウにだけ届く。
     cx.update_window(opened.handle, |_, window, _| window.activate_window())
@@ -402,15 +402,15 @@ fn the_memo_is_not_saved_when_the_focus_leaves_while_composing(cx: &mut gpui_kit
     focus_input(&opened, cx, ids::RECORDS_NAME_INPUT);
     assert_eq!(
         memo_in_store(&db, a_id),
-        "",
-        "nothing is saved when the focus leaves while composing"
+        "にほんご",
+        "the visible text is saved when the focus leaves"
     );
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 変換が終わっていなくても、確定していた文字は別の記録を選んだときに保存する。
+/// 変換中に別の記録を選ぶと、フォーカスが外れた通知が届く前でも画面に見えている文字が元の記録に保存される。
 #[gpui_kit::test]
-fn the_committed_text_of_the_memo_is_saved_when_another_record_is_picked(
+fn the_visible_text_of_the_memo_is_saved_to_its_record_when_another_record_is_picked(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let (opened, root, records, db) = opened(cx, "memo-ime-switch");
@@ -443,13 +443,50 @@ fn the_committed_text_of_the_memo_is_saved_when_another_record_is_picked(
     opened.click(cx, ids::row(b));
     assert_eq!(
         memo_in_store(&db, a_id),
-        "前置き",
-        "the committed text is saved to the record where the typing started"
+        "前置きにほんご",
+        "the visible text is saved to the record where the typing started"
     );
     assert_eq!(
         memo_in_store(&db, b_id),
         "",
         "the clicked record's memo is unchanged"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 変換中に別の画面へ移ると、フォーカスが外れた通知が届く前でも画面に見えている文字が元の記録に保存される。
+#[gpui_kit::test]
+fn the_visible_text_of_the_memo_is_saved_when_another_screen_comes_to_the_front(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (opened, root, records, db) = opened(cx, "memo-ime-screen");
+    let a = row_of(&opened, cx, "A");
+    opened.click(cx, ids::row(a));
+    let a_id = records
+        .iter()
+        .find(|record| record.name == "A")
+        .expect("the record is listed")
+        .id;
+    focus_input(&opened, cx, ids::RECORDS_MEMO_INPUT);
+    type_text(&opened, cx, "前置き");
+    let memo = memo_value(&opened, cx);
+    cx.update_window(opened.handle, |_, window, cx| {
+        let bounds = window.find(ids::RECORDS_MEMO_INPUT).bounds();
+        let mut input = TestInput::new(ElementInputHandler::new(bounds, memo), window);
+        input.compose_text(None, "にほんご", Some(4..4), cx);
+    })
+    .expect("the window is open");
+    // 0.5秒待たずに、画面を移る。
+    cx.dispatch_action(
+        opened.handle,
+        cardsim_gui_frame::ShowScreen(cardsim_app::ScreenName::Play),
+    );
+    cx.run_until_parked();
+    assert_eq!(opened.front(cx), cardsim_app::ScreenName::Play);
+    assert_eq!(
+        memo_in_store(&db, a_id),
+        "前置きにほんご",
+        "the visible text is saved to the record where the typing started"
     );
     let _ = std::fs::remove_dir_all(root);
 }
@@ -484,11 +521,9 @@ fn the_committed_text_of_the_memo_is_saved_when_the_app_quits(cx: &mut gpui_kit:
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 変換が終わっていなくても、確定していた文字はフォーカスが外れたときに保存する。
+/// 変換中にフォーカスを移すと、確定済みの文字と変換中の文字がともに保存される。
 #[gpui_kit::test]
-fn the_committed_text_of_the_memo_is_saved_when_the_focus_leaves(
-    cx: &mut gpui_kit::TestAppContext,
-) {
+fn the_memo_is_saved_when_the_focus_leaves(cx: &mut gpui_kit::TestAppContext) {
     let (opened, root, records, db) = opened(cx, "memo-ime-prefix-blur");
     // フォーカスが外れた知らせは、前にあるウィンドウにだけ届く。
     cx.update_window(opened.handle, |_, window, _| window.activate_window())
@@ -514,8 +549,8 @@ fn the_committed_text_of_the_memo_is_saved_when_the_focus_leaves(
     focus_input(&opened, cx, ids::RECORDS_NAME_INPUT);
     assert_eq!(
         memo_in_store(&db, a_id),
-        "前置き",
-        "the committed text is saved when the focus leaves"
+        "前置きにほんご",
+        "the visible text is saved when the focus leaves"
     );
     let _ = std::fs::remove_dir_all(root);
 }
@@ -550,7 +585,9 @@ fn the_name_is_saved_on_enter_and_cancelled_on_escape(cx: &mut gpui_kit::TestApp
     );
     let view = screen(&opened, cx);
     assert!(
-        view.rows.iter().any(|row| row.name == "決勝 第3ゲーム"),
+        view.rows
+            .iter()
+            .any(|row| row.name.text == "決勝 第3ゲーム"),
         "the row shows the new name"
     );
 

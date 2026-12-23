@@ -260,7 +260,7 @@ pub(super) fn hand_index(g: &Game, card: u32) -> usize {
     g.player(Seat::First)
         .hand
         .iter()
-        .position(|h| h.card == CardId::new(card))
+        .position(|h| h.card() == CardId::new(card))
         .unwrap_or_else(|| panic!("card {card} is not in the hand"))
 }
 
@@ -269,7 +269,7 @@ pub(super) fn hand_card(g: &Game, card: u32) -> &ReserveCard {
     g.player(Seat::First)
         .hand
         .iter()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .unwrap_or_else(|| panic!("card {card} is not in the hand"))
 }
 
@@ -278,7 +278,7 @@ pub(super) fn hand_card_mut(g: &mut Game, card: u32) -> &mut ReserveCard {
     g.players[Seat::First.index()]
         .hand
         .iter_mut()
-        .find(|h| h.card == CardId::new(card))
+        .find(|h| h.card() == CardId::new(card))
         .unwrap_or_else(|| panic!("card {card} is not in the hand"))
 }
 
@@ -287,12 +287,12 @@ pub(super) fn hand_has(g: &Game, card: u32) -> bool {
     g.player(Seat::First)
         .hand
         .iter()
-        .any(|h| h.card == CardId::new(card))
+        .any(|h| h.card() == CardId::new(card))
 }
 
 /// `seat` の手札のカードIDの並び。
 pub(super) fn hand_ids(g: &Game, seat: Seat) -> Vec<u32> {
-    g.player(seat).hand.iter().map(|h| h.card.raw()).collect()
+    g.player(seat).hand.iter().map(|h| h.card().raw()).collect()
 }
 
 /// 先攻の手札の `card` のコスト（コスト変更を含む）。
@@ -302,7 +302,7 @@ pub(super) fn hand_cost(db: &CardDb, g: &Game, card: u32) -> u8 {
 
 /// 先攻の手札の `card` のスペルブーストの回数。
 pub(super) fn spellboosts(g: &Game, card: u32) -> u8 {
-    hand_card(g, card).state.spellboosts
+    hand_card(g, card).state().spellboosts
 }
 
 /// キーワード `keywords` を持ち、`entered_turn` に場に出たフォロワー。
@@ -405,8 +405,8 @@ pub(super) fn return_blaze_to_deck(db: &CardDb) -> Game {
     let mut g = setup(db, &Setup::main(vec![MIND_SHIFT, BLAZE, WISDOM], 10));
     common::player_mut(&mut g, Seat::First).deck.clear();
     let blaze = hand_card_mut(&mut g, BLAZE);
-    blaze.state.spellboosts = 4;
-    blaze.state.cost = cardsim_core::Timed::settled(-4); // 4回ぶんのコスト-1
+    blaze.state_mut().spellboosts = 4;
+    blaze.state_mut().cost = cardsim_core::Timed::settled(-4); // 4回ぶんのコスト-1
 
     step(&mut g, db, Action::Play { hand: 0 });
     step(&mut g, db, Action::Choose(Pick::Hand(0)));

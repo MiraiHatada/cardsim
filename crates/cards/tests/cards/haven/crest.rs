@@ -334,7 +334,7 @@ fn unity_crest_draws_a_four_life_follower() {
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
     assert_eq!(
-        me.hand[0].card,
+        me.hand[0].card(),
         CardId::new(AFFIRMER),
         "a follower with 4 life"
     );
@@ -385,7 +385,7 @@ fn marwyn_fanfare_adds_the_torrent_and_evolve_gains_the_crest() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 1);
-    assert_eq!(me.hand[0].card, CardId::new(DESPAIR_TORRENT));
+    assert_eq!(me.hand[0].card(), CardId::new(DESPAIR_TORRENT));
     g.step(&db, Action::Evolve { unit: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.leader_area.crests.len(), 1);
@@ -484,7 +484,7 @@ fn barren_testimony_crest_heals_and_adds_evidence_at_turn_start() {
     let me = g.player(Seat::First);
     assert_eq!(me.life, 16, "1 healed");
     assert!(
-        me.hand.iter().any(|h| h.card == CardId::new(90001210)),
+        me.hand.iter().any(|h| h.card() == CardId::new(90001210)),
         "one evidence"
     );
 }
@@ -535,7 +535,7 @@ fn barren_testimony_crest_heals_before_the_countdowns_and_member_evolves_before_
     assert_eq!(me.board[0].card, CardId::new(ORDINANCE_MEMBER));
     assert_eq!(me.board[0].evolution, Evolution::Evolved);
     assert!(
-        me.hand.iter().any(|h| h.card == CardId::new(90001210)),
+        me.hand.iter().any(|h| h.card() == CardId::new(90001210)),
         "the evidence is in the hand"
     );
     assert_eq!(me.leader_area.crests.len(), 1);

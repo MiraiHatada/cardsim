@@ -170,7 +170,7 @@ pub fn card_names(catalog: &CardCatalog, game: &Game, seat: Seat) -> String {
         .iter()
         .map(|card| {
             catalog
-                .get(card.card)
+                .get(card.card())
                 .map_or("?", |meta| meta.def.name.as_str())
                 .to_string()
         })

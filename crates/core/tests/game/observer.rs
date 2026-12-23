@@ -254,6 +254,7 @@ fn render_value(value: &Value, numbers: &mut Numbers) -> String {
         Value::DeckBanishedCount => "DeckBanishedCount".to_string(),
         Value::DiscardedCount => "DiscardedCount".to_string(),
         Value::EnemyLeaderMissingLife => "EnemyLeaderMissingLife".to_string(),
+        Value::ThisCountdown => "ThisCountdown".to_string(),
     }
 }
 
@@ -642,6 +643,7 @@ fn render_reserve_mutation(
         }
         ReserveMutation::HalveDeckCost => "HalveDeckCost".to_string(),
         ReserveMutation::AddDeckCost(delta) => format!("AddDeckCost({delta})"),
+        ReserveMutation::SetDeckCost(n) => format!("SetDeckCost({n})"),
         ReserveMutation::EnterHandFromDeck => "EnterHandFromDeck".to_string(),
         ReserveMutation::GrantKeywords(keywords) => {
             format!("GrantKeywords({})", keyword_flags(*keywords))
@@ -1071,7 +1073,7 @@ fn render_own_hand(player: &Player, db: &CardDb) -> String {
     let hand = player
         .hand
         .iter()
-        .map(|card| format!("{}({})", card.card, card.cost(db.get(card.card))))
+        .map(|card| format!("{}({})", card.card(), card.cost(db.get(card.card()))))
         .collect::<Vec<_>>()
         .join(",");
     format!("    own_hand=[{hand}]\n")

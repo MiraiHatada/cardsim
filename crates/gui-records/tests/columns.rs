@@ -55,7 +55,7 @@ fn opened_with_columns(
     }
     drop(store);
     let settings_path = root.join("settings.toml");
-    let text = format!("theme = \"light\"\n\n[records.columns]\n{columns}");
+    let text = format!("theme = \"github-light\"\n\n[records.columns]\n{columns}");
     std::fs::write(&settings_path, text).expect("the settings are written");
     let db = root.join("user").join("cardsim.db");
     let opened = common::open_records_with_settings(cx, Arc::new(cards), db, &settings_path);
@@ -178,7 +178,10 @@ fn the_widths_survive_a_reload_an_import_a_theme_switch_and_a_visit_to_another_s
     assert_eq!(width(&opened, cx, "name"), 210., "an import keeps it");
 
     // テーマを替える。
-    cx.dispatch_action(opened.handle, cardsim_gui_frame::ThemeDark);
+    cx.dispatch_action(
+        opened.handle,
+        cardsim_gui_frame::ChooseTheme(cardsim_app::Theme::GitHubLight),
+    );
     opened.render(cx);
     assert_eq!(width(&opened, cx, "name"), 210., "a theme switch keeps it");
 
@@ -211,7 +214,7 @@ fn fitting_the_name_column_fits_the_longest_name(cx: &mut TestAppContext) {
     }
     drop(store);
     let settings = root.join("settings.toml");
-    std::fs::write(&settings, "theme = \"light\"\n").expect("the settings are written");
+    std::fs::write(&settings, "theme = \"github-light\"\n").expect("the settings are written");
     let db = root.join("user").join("cardsim.db");
     let opened = common::open_records_with_settings(cx, Arc::new(cards), db, &settings);
     opened.render(cx);

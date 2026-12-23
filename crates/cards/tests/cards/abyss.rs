@@ -171,6 +171,6 @@ pub(super) fn hand_ids(game: &cardsim_core::Game, seat: Seat) -> Vec<u32> {
     game.player(seat)
         .hand
         .iter()
-        .map(|h| h.card.raw())
+        .map(|h| h.card().raw())
         .collect()
 }

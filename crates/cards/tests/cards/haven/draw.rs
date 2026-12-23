@@ -49,7 +49,11 @@ fn prism_priest_draws_an_amulet_and_cheapens_one() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 2, "the amulet in hand and the drawn amulet");
-    assert!(me.hand.iter().all(|h| h.card == CardId::new(GENTLE_CHURCH)));
+    assert!(
+        me.hand
+            .iter()
+            .all(|h| h.card() == CardId::new(GENTLE_CHURCH))
+    );
     let church = db.get(CardId::new(GENTLE_CHURCH));
     assert_eq!(me.hand[0].cost(church), 1);
     assert_eq!(me.hand[1].cost(church), 1);
@@ -179,7 +183,7 @@ fn kukishiro_crest_uses_the_cost_before_getenou_lowers_it() {
     let mut costs: Vec<_> = me
         .hand
         .iter()
-        .map(|card| (card.card.raw(), card.cost(db.get(card.card))))
+        .map(|card| (card.card().raw(), card.cost(db.get(card.card()))))
         .collect();
     costs.sort_unstable();
     assert_eq!(

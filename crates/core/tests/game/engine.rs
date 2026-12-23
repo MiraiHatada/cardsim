@@ -1,7 +1,7 @@
 //! エンジンの決定性と、試し打ちが終わること。
 
 use crate::common::*;
-use cardsim_core::{CardId, Game, Rng, Seat};
+use cardsim_core::{CardId, Game, ReserveCard, Rng, Seat};
 
 // 決定性：同じ seed・同じランダムな行動の並びのゲームは、同じ `Game` になる。
 // seed を変えると初期の手札が変わる。
@@ -45,7 +45,7 @@ fn determinism_and_seed_diversity() {
             .player(Seat::First)
             .hand
             .iter()
-            .map(|hand_card| hand_card.card)
+            .map(ReserveCard::card)
             .collect();
         opening_hands.push(hand);
     }
