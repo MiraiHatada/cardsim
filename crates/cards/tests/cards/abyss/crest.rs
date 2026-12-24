@@ -298,3 +298,43 @@ fn doomsday_change_crest_adds_two_to_the_cemetery_at_turn_end() {
 
     assert_eq!(g.player(Seat::First).cemetery, 2);
 }
+
+// (card:11154112) は、自分のターン中にリーダーがダメージを受けると【突進】つきの(card:90051120) を出す。
+// 【ファンファーレ】でクレストを得た直後のダメージにも反応する [rule:damage.leader-damaged-trigger]。
+#[test]
+fn vania_crest_summons_a_rushing_bat_for_damage_on_the_own_turn() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[VANIA], 5);
+    let own = g.player(Seat::First).life;
+    let enemy = g.player(Seat::Second).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, own - 1);
+    assert_eq!(g.player(Seat::Second).life, enemy - 1);
+    let me = g.player(Seat::First);
+    assert_eq!(me.leader_area.crests[0].card, CardId::new(VANIA_CREST));
+    assert_eq!(me.leader_area.crests[0].countdown, Some(3));
+    assert_eq!(me.board.len(), 2);
+    assert_eq!(me.board[1].card, CardId::new(BAT));
+    assert!(me.board[1].keywords.contains(Keywords::RUSH));
+}
+
+#[test]
+fn vania_crest_is_silent_for_damage_on_the_opponents_turn() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[VANIA], 5);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    common::player_mut(&mut g, Seat::First).board.clear();
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(950, QUICKBLADER, 2, 2)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let own = g.player(Seat::First).life;
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Leader,
+        },
+    )
+    .unwrap();
+    assert_eq!(g.player(Seat::First).life, own - 2);
+    assert!(g.player(Seat::First).board.is_empty());
+}

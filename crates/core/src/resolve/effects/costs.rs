@@ -50,49 +50,34 @@ impl Game {
                 }
             }
             Effect::SetCost(t, n) => {
-                let ids = self.target_units(db, t, ctx)?;
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCost(*n))?;
+                let ids = self.change_targets(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCost(*n));
             }
             Effect::ModifyCost(t, n) => {
-                let ids = self.target_units(db, t, ctx)?;
-                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCost(*n))?;
+                let ids = self.change_targets(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCost(*n));
             }
             Effect::ModifyCostUntilEndOfTurn(t, n) => {
                 let seat = Until::EndOfTurn
                     .expiry_seat(self.active(), ctx.controller)
                     .expect("an until-turn-end change has an expiry seat");
-                let ids = self.target_units(db, t, ctx)?;
-                self.change_hand_cost(
-                    db,
-                    ctx,
-                    &ids,
-                    ReserveMutation::AddCostUntil { n: *n, seat },
-                )?;
+                let ids = self.change_targets(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntil { n: *n, seat });
             }
             Effect::ModifyCostUntilOpponentTurnEnd(t, n) => {
                 // 「相手のターン終了まで」 [rule:grant.until-opponent-turn-end]。
                 let seat = Until::OpponentTurnEnd
                     .expiry_seat(self.active(), ctx.controller)
                     .expect("an opponent-turn-end change has an expiry seat");
-                let ids = self.target_units(db, t, ctx)?;
-                self.change_hand_cost(
-                    db,
-                    ctx,
-                    &ids,
-                    ReserveMutation::AddCostUntil { n: *n, seat },
-                )?;
+                let ids = self.change_targets(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::AddCostUntil { n: *n, seat });
             }
             Effect::SetCostUntilEndOfTurn(t, n) => {
                 let seat = Until::EndOfTurn
                     .expiry_seat(self.active(), ctx.controller)
                     .expect("an until-turn-end change has an expiry seat");
-                let ids = self.target_units(db, t, ctx)?;
-                self.change_hand_cost(
-                    db,
-                    ctx,
-                    &ids,
-                    ReserveMutation::SetCostUntil { n: *n, seat },
-                )?;
+                let ids = self.change_targets(db, t, ctx)?;
+                self.change_hand_cost(db, ctx, &ids, ReserveMutation::SetCostUntil { n: *n, seat });
             }
             Effect::HalveDeckCosts => {
                 // この時点でデッキにあるカードに働く。後からデッキに入れたカードは半分にならない [rule:cost.halve-deck]。
@@ -107,7 +92,7 @@ impl Game {
                     ReserveZone::Deck,
                     CardFilter::ANY,
                     ReserveMutation::HalveDeckCost,
-                )?;
+                );
             }
             Effect::ModifyDeckCosts { filter, change } => {
                 // どちらの変更も解決時点でデッキにあるカードだけに働き、引いた後も残る [rule:cost.deck-mod-and-halve] [rule:cost.deck-set]。
@@ -116,7 +101,7 @@ impl Game {
                     CostChange::Add(n) => ReserveMutation::AddDeckCost(n),
                     CostChange::Set(n) => ReserveMutation::SetDeckCost(n),
                 };
-                self.mutate_reserve_zone(db, seat, ReserveZone::Deck, filter.clone(), op)?;
+                self.mutate_reserve_zone(db, seat, ReserveZone::Deck, filter.clone(), op);
             }
             Effect::Necromancy { cost, then } => {
                 let seat = ctx.controller;

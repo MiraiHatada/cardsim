@@ -252,3 +252,44 @@ fn heavenly_axe_abyss_needs_a_big_follower() {
         "a spell with no selectable target is not playable"
     );
 }
+
+/// 《文面:11173110》
+///
+/// 複数の【エンハンス】は、払う値以下のものがすべて働く《用語集:エンハンス》。
+#[test]
+fn pleasure_lazuli_enhances_by_the_pp_left() {
+    let db = card_db();
+    for (pp, evolved, drawn) in [
+        (3, Evolution::None, false),
+        (4, Evolution::Evolved, false),
+        (9, Evolution::Evolved, false),
+        (10, Evolution::Evolved, true),
+    ] {
+        let mut g = setup(&db, &Setup::new(&[PLEASURE_LAZULI], pp));
+        common::set_deck(&mut g, Seat::First, &[common::QUICKBLADER, IRON_BEAST]);
+        play(&mut g, &db, PLEASURE_LAZULI);
+
+        let lazuli = &g.player(Seat::First).board[0];
+        assert_eq!(lazuli.evolution, evolved, "pp {pp}");
+        assert!(lazuli.keywords.contains(Keywords::WARD), "pp {pp}");
+        let expected: &[u32] = if drawn { &[IRON_BEAST] } else { &[] };
+        assert_eq!(hand_ids(&g, Seat::First), expected, "pp {pp}");
+    }
+}
+
+/// 引くのはフォロワーだけで、コスト0はターン終了まで。
+#[test]
+fn pleasure_lazuli_draws_a_follower_that_is_free_until_end_of_turn() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[PLEASURE_LAZULI], 10));
+    common::set_deck(&mut g, Seat::First, &[EXCAVATION, IRON_BEAST, EXCAVATION]);
+    play(&mut g, &db, PLEASURE_LAZULI);
+
+    let cost = |g: &Game| {
+        let h = &g.player(Seat::First).hand[0];
+        (h.card().raw(), h.cost(db.get(h.card())))
+    };
+    assert_eq!(cost(&g), (IRON_BEAST, 0));
+    end_turn(&mut g, &db);
+    assert_eq!(cost(&g), (IRON_BEAST, 6));
+}

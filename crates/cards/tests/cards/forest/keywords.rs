@@ -61,3 +61,20 @@ fn wild_girl_is_rush_vanilla() {
     assert!(me.board[0].keywords.contains(Keywords::RUSH), "rush");
     assert!(db.get(CardId::new(WILD_GIRL)).abilities.is_empty());
 }
+
+// 《文面:11112110》
+#[test]
+fn midwinter_leafman_shields_another_follower() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11112110], 3);
+    add_follower(&mut g, Seat::First, 701, QUICKBLADER, 1, 1);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert!(
+        !g.legal_actions(&db)
+            .contains(&Action::Choose(Pick::Ally(1)))
+    );
+    choose(&mut g, &db, Pick::Ally(0));
+    let board = &g.player(Seat::First).board;
+    assert!(board[0].keywords.contains(cardsim_core::Keywords::BARRIER));
+    assert!(!board[1].keywords.contains(cardsim_core::Keywords::BARRIER));
+}

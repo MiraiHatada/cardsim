@@ -192,6 +192,32 @@ pub(super) const HIMEKA: u32 = 10364110;
 /// (card:10364112)。
 pub(super) const HIMEKA_CREST: u32 = 10364112;
 
+/// (card:11161110)。
+pub(super) const SNOWBOUND_SPRINTER: u32 = 11161110;
+/// (card:11161120)。
+pub(super) const REINDEER: u32 = 11161120;
+/// (card:11161310)。
+pub(super) const FOUNT: u32 = 11161310;
+/// (card:11162110)。
+pub(super) const CRAFTY_MERCHANT: u32 = 11162110;
+/// (card:11162120)。
+pub(super) const CUDGEL_PRIEST: u32 = 11162120;
+/// (card:11162310)。
+pub(super) const PUNISHMENT: u32 = 11162310;
+/// (card:11163110)。
+pub(super) const UNICA: u32 = 11163110;
+/// (card:11163310)。
+pub(super) const REFINED_BAKING: u32 = 11163310;
+/// (card:11163312)。
+pub(super) const REFINED_BAKING_CREST: u32 = 11163312;
+/// (card:11164110)。
+pub(super) const ELANA_WINTER: u32 = 11164110;
+/// (card:11164120)。
+pub(super) const AETHER_SNOW: u32 = 11164120;
+/// (card:90064220)。
+pub(super) const ELANAS_PRAYER: u32 = 90064220;
+/// (card:90001130)。
+pub(super) const SNOW_KNIGHT: u32 = 90001130;
 /// 手札とPPを指定し、両者の盤面を空にしたゲーム。両者とも進化できる状態にしてある。
 pub(super) fn setup(db: &CardDb, hand: &[u32], pp: u8) -> Game {
     let mut g = common::init_game(db);

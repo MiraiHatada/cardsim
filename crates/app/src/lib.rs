@@ -26,6 +26,7 @@
 mod archetype;
 mod board;
 mod cards;
+mod counts;
 mod cue;
 mod deck;
 mod eye;
@@ -62,6 +63,7 @@ pub use board::{
 };
 pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError};
 pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
+pub use counts::{CountKind, CountRow, NamedEntered, SeatDetail, XForm, seat_details};
 pub use cue::{ActionCue, action_cues};
 pub use deck::{
     deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
@@ -115,9 +117,9 @@ pub use cardsim_files::{
 // `EyePort`・`Eye`・`EyeUpdate` の公開の型に現れるものを含め、契約の型と版の定数を出し直す。
 pub use cardsim_nerve::{
     AbilityBadge, Artifact, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope,
-    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud,
-    LineError, Overlay, PROTOCOL_VERSION, Reading, Scene, SceneState, SessionMode, Side, Status,
-    Tone, TurnButton, TurnClue, Unidentified,
+    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, HandLayout, Handshake, Heartbeat,
+    Hud, LineError, Overlay, PROTOCOL_VERSION, Reading, Scene, SceneState, SessionMode, Side,
+    Status, Tone, TurnButton, TurnClue, Unidentified,
 };
 
 // 利用者のデータディレクトリのAPI（`cardsim-files`）と、画面の言語（`cardsim-locale`）・取得物の言語（`cardsim-data`）。
@@ -172,8 +174,8 @@ pub use cardsim_kamo::{
 
 // 上のビューが持つ core の型。画面はこのクレートだけに依存し、`Game` に触れない。
 pub use cardsim_core::{
-    Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, Keywords, Outcome,
-    Rarity, Seat, Tribes,
+    Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, KeywordChange, Keywords,
+    Outcome, Rarity, Seat, StatsChange, Tribes,
 };
 
 // 記録の種類（再現できる記録と観測の記録）。記録の文法の型なので、記録の側から再エクスポートする。

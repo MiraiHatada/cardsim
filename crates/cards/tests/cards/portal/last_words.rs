@@ -288,3 +288,24 @@ fn butler_last_words_adds_two_clues() {
     end_turn(&mut g, &db);
     assert_eq!(hand_ids(&g, Seat::First), vec![CLUE, CLUE]);
 }
+
+/// 《文面:11174120》
+///
+/// 能力で場に出たので【ファンファーレ】は働かず、手札は残る。
+#[test]
+fn still_vesha_returns_from_its_last_words_without_discarding() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[CAT], 10));
+    let mut vesha = board_card(&db, 950, STILL_VESHA);
+    vesha.life = 1;
+    common::player_mut(&mut g, Seat::First).board.push(vesha);
+    add_follower(&mut g, Seat::Second, 951, CAT, 5, 100);
+    attack_follower(&mut g, &db, 0, 0);
+
+    let board = &g.player(Seat::First).board;
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].card, CardId::new(STILL_VESHA));
+    assert_ne!(board[0].id, common::test_id(950));
+    assert_eq!((board[0].atk, board[0].life), (15, 15));
+    assert_eq!(hand_ids(&g, Seat::First), [CAT]);
+}

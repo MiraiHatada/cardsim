@@ -335,6 +335,30 @@ const DIMENSION_STRANGER: u32 = 11074120;
 const DIMENSION_STRANGER_CREST: u32 = 11074122;
 /// (card:90001210)。
 const CLUE: u32 = 90001210;
+/// (card:11171110)。
+const FESTIVAL_PUP: u32 = 11171110;
+/// (card:11171120)。
+const RESTING_MECHANIC: u32 = 11171120;
+/// (card:11171310)。
+const EXCAVATION: u32 = 11171310;
+/// (card:11172110)。
+const PUPPETEER: u32 = 11172110;
+/// (card:11172120)。
+const DEVOTION_JASPER: u32 = 11172120;
+/// (card:11172310)。
+const PUPPET_PRODUCTION: u32 = 11172310;
+/// (card:11173110)。
+const PLEASURE_LAZULI: u32 = 11173110;
+/// (card:11173310)。
+const SHOPPING: u32 = 11173310;
+/// (card:11174110)。
+const WINTRY_ORCHIS: u32 = 11174110;
+/// (card:11174112)。
+const WINTRY_CREST: u32 = 11174112;
+/// (card:11174120)。
+const STILL_VESHA: u32 = 11174120;
+/// (card:90001130)。
+const SNOW_KNIGHT: u32 = 90001130;
 
 /// テストの盤面。`Default` はターン10・最大PP10（EP 2・SEP 2）。
 pub(super) struct Setup {

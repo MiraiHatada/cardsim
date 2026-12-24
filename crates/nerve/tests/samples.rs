@@ -3,9 +3,9 @@
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
     AbilityBadge, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope, Event,
-    ExtraPpState, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay, Reading, Scene,
-    SceneState, SessionMode, Side, Status, Tone, TurnButton, TurnClue, read_command, read_event,
-    write_command, write_event,
+    ExtraPpState, EyeLine, Hand, HandCard, HandLayout, Handshake, Heartbeat, Hud, Overlay, Reading,
+    Scene, SceneState, SessionMode, Side, Status, Tone, TurnButton, TurnClue, read_command,
+    read_event, write_command, write_event,
 };
 
 fn envelope(seq: u64, time_ms: u64) -> Envelope {
@@ -31,8 +31,10 @@ fn sample_reading() -> Reading {
             ..Hud::default()
         },
         hand: Some(Hand {
+            layout: HandLayout::Raised,
             cards: vec![HandCard {
                 index: 0,
+                seen: true,
                 card: Some(CardId::new(10122130)),
                 name: Some("妖精".to_string()),
                 ocr: "妖精".to_string(),
@@ -103,8 +105,8 @@ fn the_writer_matches_hand_written_samples() {
                 "9 1400 reading hud.my_pp=3 hud.my_pp_max=5 hud.my_combo=2 hud.enemy_combo=0 ",
                 "hud.my_hand=5 hud.my_deck=30 hud.enemy_life=-1 hud.my_life=20 hud.my_ep=2 ",
                 "hud.my_sep_unlock=3 hud.extra_pp_cooldown=4 hud.extra_pp_side=me ",
-                "hud.extra_pp_state=used hand.count=1 ",
-                "hand=0,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
+                "hud.extra_pp_state=used hand.layout=raised hand.count=1 ",
+                "hand=0,true,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
                 "board.cards=1 board.my_count=0 ",
                 "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
                 "10721120,42,-,gold,-,green,last_words|turn_flag ",
@@ -202,8 +204,8 @@ fn the_hand_written_samples_read_back() {
         "9 1400 reading hud.my_pp=3 hud.my_pp_max=5 hud.my_combo=2 hud.enemy_combo=0 ",
         "hud.my_hand=5 hud.my_deck=30 hud.enemy_life=-1 hud.my_life=20 hud.my_ep=2 ",
         "hud.my_sep_unlock=3 hud.extra_pp_cooldown=4 hud.extra_pp_side=me ",
-        "hud.extra_pp_state=used hand.count=1 ",
-        "hand=0,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
+        "hud.extra_pp_state=used hand.layout=raised hand.count=1 ",
+        "hand=0,true,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
         "board.cards=1 board.my_count=0 ",
         "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
         "10721120,42,-,gold,-,green,last_words|turn_flag ",

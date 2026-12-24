@@ -129,7 +129,7 @@ pub struct CandidateRecord {
 /// セッションを記録に書けない理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordError {
-    /// 対局が [`GameSetup`] から始まっていない（見出しに書くものが無い）。
+    /// 対局が [`GameSetup`] から始まっていないか、中身の無い札の値を含む。
     NotRecordable,
     /// まだ1手も進んでいない。
     NoSteps,
@@ -171,6 +171,7 @@ impl From<RecorderError> for RecordError {
     fn from(error: RecorderError) -> Self {
         match error {
             RecorderError::Unsealed | RecorderError::OpeningValue(_) => RecordError::Unsealed,
+            RecorderError::UnseenValue(_) => RecordError::NotRecordable,
         }
     }
 }

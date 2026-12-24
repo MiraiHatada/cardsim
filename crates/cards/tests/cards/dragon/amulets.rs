@@ -52,3 +52,37 @@ fn fan_engages_with_an_empty_hand() {
     assert_eq!(me.board[1].card, CardId::new(90043110));
     assert_eq!(me.pp, 0);
 }
+
+// (card:11144120) は残り2PPでは本体を出せず、【結晶】のアミュレットとして場に出る。
+#[test]
+fn filene_whitefrost_is_played_as_its_crystal_when_short_of_pp() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 2);
+    play(&db, &mut g, Seat::First, FILENE_WHITEFROST, 2);
+    assert_eq!(board_ids(&g, Seat::First), vec![FILENE_CRYSTAL]);
+    assert_eq!(g.player(Seat::First).pp, 0);
+}
+
+// (card:11144122) の【アクト】は自身を破壊して、選んだ相手のフォロワーに3ダメージ。
+#[test]
+fn filene_crystal_destroys_itself_and_deals_3() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 2);
+    enemy_follower(&mut g, 1, 5, Keywords::NONE);
+    play(&db, &mut g, Seat::First, FILENE_WHITEFROST, 2);
+    g.step(&db, Action::Engage { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert!(g.player(Seat::First).board.is_empty());
+    assert_eq!(g.player(Seat::Second).board[0].life, 2);
+}
+
+// 相手のフォロワーがいなくても【アクト】は使え、自身を破壊するだけ [rule:amulet.act-choose-empty]。
+#[test]
+fn filene_crystal_engages_without_a_target() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 2);
+    play(&db, &mut g, Seat::First, FILENE_WHITEFROST, 2);
+    assert_eq!(engages(&db, &g), vec![0]);
+    g.step(&db, Action::Engage { unit: 0 }).unwrap();
+    assert!(g.player(Seat::First).board.is_empty());
+}

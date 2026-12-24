@@ -167,3 +167,36 @@ fn silent_siege_gives_rushing_knights_that_keep_rush_on_the_board() {
         "carried onto the board"
     );
 }
+
+// 《文面:11124110》
+#[test]
+fn albert_gains_the_sweeping_strike_only_when_enhanced() {
+    let db = card_db();
+    for (pp, board_len, lives) in [(5, 1, vec![4, 5]), (9, 3, vec![1, 2])] {
+        let mut game = evolvable_game(&db, &[11124110], pp);
+        set_enemy_lives(&db, &mut game, &[4, 5]);
+        common::player_mut(&mut game, Seat::Second).board[0] = common::make_unit(
+            900,
+            QUICKBLADER,
+            CardKind::Follower,
+            1,
+            4,
+            Keywords::WARD,
+            0,
+        );
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(game.player(Seat::First).board.len(), board_len, "pp {pp}");
+        game.step(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: AttackTarget::Leader,
+            },
+        )
+        .unwrap();
+        let opp = game.player(Seat::Second);
+        assert_eq!(opp.life, 17);
+        let left: Vec<_> = opp.board.iter().map(|u| u.life).collect();
+        assert_eq!(left, lives, "pp {pp}");
+    }
+}

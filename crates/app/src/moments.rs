@@ -4,7 +4,8 @@
 //! 説明文は変換の後の [`MomentEvent`] から作るので、伏せた値を説明文に書く経路が無い。
 
 use cardsim_core::{
-    AttackTarget, CardDb, CardDef, CardId, Game, InstanceId, Moment, Seat, SeatSet, ViewEvent,
+    AttackTarget, CardDb, CardDef, CardId, Game, InstanceId, KeywordChange, Moment, Seat, SeatSet,
+    StatsChange, ViewEvent,
 };
 use cardsim_data::CardCatalog;
 use cardsim_describe::card_name;
@@ -32,6 +33,17 @@ pub enum MomentEvent {
     AbilityFired {
         seat: Seat,
         source: Option<InstanceId>,
+        card: CardId,
+    },
+    /// 行動で直接働いた能力の始まり。スペルと手札のカードでは `source` は `None`。
+    DirectAbilityStarted {
+        seat: Seat,
+        source: Option<InstanceId>,
+        card: CardId,
+    },
+    /// 能力の終わり。始まりと1手の中で対になる。
+    AbilityEnded {
+        seat: Seat,
         card: CardId,
     },
     Played {
@@ -101,13 +113,26 @@ pub enum MomentEvent {
     },
     StatsChanged {
         unit: InstanceId,
+        change: StatsChange,
     },
     KeywordsChanged {
+        unit: InstanceId,
+        change: KeywordChange,
+    },
+    /// ユニットへの能力の付与。`card` は付与元、`ability` は与えた能力の番号。
+    TextGranted {
+        unit: InstanceId,
+        card: CardId,
+        ability: u8,
+    },
+    /// ユニットに【ラストワード】を失わせる効果が働いた。
+    LastWordsLost {
         unit: InstanceId,
     },
     /// 場のユニットかクレストのカウントダウンが変わった。
     CountdownChanged {
         unit: InstanceId,
+        countdown: u8,
     },
     /// 印の数が変わった（土の印・証拠）。
     SigilsChanged {
@@ -170,11 +195,11 @@ pub enum MomentEvent {
 
 /// 画面へ渡す経過の1つ。
 /// 画面は `event` で何が起きたかを知り、`board` をそのまま描く。
-/// `description` はログに出す文で、処理の分岐に使わない。
+/// `description` はログに出す文で、処理の分岐に使わない。ログに行を出さない経過では `None`。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MomentView {
     pub event: MomentEvent,
-    pub description: String,
+    pub description: Option<String>,
     /// 出来事の直後の盤面。
     pub board: BoardView,
 }
@@ -204,7 +229,7 @@ pub(crate) fn visible_event(
     catalog: &CardCatalog,
     visibility: Visibility,
     labels: Labels,
-) -> Option<(MomentEvent, String)> {
+) -> Option<(MomentEvent, Option<String>)> {
     if !shows_moment(moment, visibility) {
         return None;
     }
@@ -224,6 +249,10 @@ impl MomentEvent {
             ViewEvent::AbilityFired { seat, source, card } => {
                 Self::AbilityFired { seat, source, card }
             }
+            ViewEvent::DirectAbilityStarted { seat, source, card } => {
+                Self::DirectAbilityStarted { seat, source, card }
+            }
+            ViewEvent::AbilityEnded { seat, card } => Self::AbilityEnded { seat, card },
             ViewEvent::Played { seat, card } => Self::Played { seat, card },
             ViewEvent::Attacked { attacker, target } => Self::Attacked { attacker, target },
             ViewEvent::UnitDamaged { unit, amount } => Self::UnitDamaged { unit, amount },
@@ -241,9 +270,21 @@ impl MomentEvent {
             ViewEvent::Entered { seat, unit, card } => Self::Entered { seat, unit, card },
             ViewEvent::Transformed { from, to, card } => Self::Transformed { from, to, card },
             ViewEvent::Evolved { unit, super_evolve } => Self::Evolved { unit, super_evolve },
-            ViewEvent::StatsChanged { unit } => Self::StatsChanged { unit },
-            ViewEvent::KeywordsChanged { unit } => Self::KeywordsChanged { unit },
-            ViewEvent::CountdownChanged { unit } => Self::CountdownChanged { unit },
+            ViewEvent::StatsChanged { unit, change } => Self::StatsChanged { unit, change },
+            ViewEvent::KeywordsChanged { unit, change } => Self::KeywordsChanged { unit, change },
+            ViewEvent::TextGranted {
+                unit,
+                card,
+                ability,
+            } => Self::TextGranted {
+                unit,
+                card,
+                ability,
+            },
+            ViewEvent::LastWordsLost { unit } => Self::LastWordsLost { unit },
+            ViewEvent::CountdownChanged { unit, countdown } => {
+                Self::CountdownChanged { unit, countdown }
+            }
             ViewEvent::SigilsChanged { unit } => Self::SigilsChanged { unit },
             ViewEvent::CrestGained { seat, card } => Self::CrestGained { seat, card },
             ViewEvent::CrestLost { seat, card } => Self::CrestLost { seat, card },
@@ -273,11 +314,25 @@ impl MomentEvent {
         }
     }
 
-    /// ログに出す文。ユニットの名前は出来事の直後の盤面 `game` から引く。
-    fn describe(self, game: &Game, db: &CardDb, catalog: &CardCatalog, labels: Labels) -> String {
+    /// ログに出す文。ユニットの名前は出来事の直後の盤面 `game` から引く。行を出さない経過は `None`。
+    fn describe(
+        self,
+        game: &Game,
+        db: &CardDb,
+        catalog: &CardCatalog,
+        labels: Labels,
+    ) -> Option<String> {
         let card = |id: CardId| card_name(catalog, id);
         let unit = |id: InstanceId| board_card(game, id).map_or("?", card);
-        match self {
+        Some(match self {
+            Self::DirectAbilityStarted { .. }
+            | Self::AbilityEnded { .. }
+            | Self::TextGranted { .. }
+            | Self::LastWordsLost { .. }
+            | Self::KeywordsChanged {
+                change: KeywordChange::BarrierSpent,
+                ..
+            } => return None,
             Self::TurnStarted { seat } => labels.moment_turn_started(seat),
             Self::TurnEnded { seat } => labels.moment_turn_ended(seat),
             Self::AbilityFired { seat, card: id, .. } => labels.moment_ability(seat, card(id)),
@@ -303,9 +358,9 @@ impl MomentEvent {
                 unit: id,
                 super_evolve,
             } => labels.moment_evolved(unit(id), super_evolve),
-            Self::StatsChanged { unit: id } => labels.moment_stats(unit(id)),
-            Self::KeywordsChanged { unit: id } => labels.moment_keywords(unit(id)),
-            Self::CountdownChanged { unit: id } => labels.moment_countdown(unit(id)),
+            Self::StatsChanged { unit: id, .. } => labels.moment_stats(unit(id)),
+            Self::KeywordsChanged { unit: id, .. } => labels.moment_keywords(unit(id)),
+            Self::CountdownChanged { unit: id, .. } => labels.moment_countdown(unit(id)),
             Self::SigilsChanged { unit: id } => {
                 let kind = board_card(game, id)
                     .and_then(|card| db.contains(card).then(|| db.get(card)))
@@ -325,7 +380,7 @@ impl MomentEvent {
             Self::Discarded { seat, card: id } => labels.moment_discarded(seat, id.map(card)),
             Self::BanishedFromHand { seat, count } => labels.moment_banished_from_hand(seat, count),
             Self::HandReduced { seat, count } => labels.moment_hand_reduced(seat, count),
-        }
+        })
     }
 }
 

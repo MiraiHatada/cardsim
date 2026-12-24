@@ -279,6 +279,19 @@ enum TokenTrigger {
     Other(&'static str),
 }
 
+/// 【ファンファーレ】の `Seq` 直下にある【エンハンス】条件つきの段を除く。
+/// 【進化時】が【ファンファーレ】を参照しても【エンハンス】の効果は働かない 《カードQ&A:11103110》。
+fn without_enhanced_steps(effect: Effect) -> Effect {
+    let Effect::Seq(mut steps) = effect else {
+        return effect;
+    };
+    steps.retain(|step| !matches!(step, Effect::If(Cond::Enhanced(_), _)));
+    match steps.len() {
+        1 => steps.remove(0),
+        _ => Effect::Seq(steps),
+    }
+}
+
 fn trigger_of_token(token: &str) -> TokenTrigger {
     match token {
         "ファンファーレ" => TokenTrigger::Trigger(Trigger::Fanfare),
@@ -430,12 +443,18 @@ pub(crate) fn parse_card(meta: &CardMeta, names: &Names) -> Outcome {
                         });
                         continue;
                     }
+                    let copied =
+                        if source_trigger == Trigger::Fanfare && trigger != Trigger::Fanfare {
+                            without_enhanced_steps(referenced.effect)
+                        } else {
+                            referenced.effect
+                        };
                     let effect = if prefix.is_empty() {
-                        referenced.effect
+                        copied
                     } else {
                         // 参照の前の段は文面の位置に残し、参照した効果をその後に置く。
                         let mut steps = prefix;
-                        steps.push(referenced.effect);
+                        steps.push(copied);
                         Effect::Seq(steps)
                     };
                     card.abilities.push(Ability {

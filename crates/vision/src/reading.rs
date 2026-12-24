@@ -19,7 +19,7 @@ use crate::overlay;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeenFrame {
     pub hud: Hud,
-    /// 手札を読んだときだけ `Some`。空の手札と、読んでいない手札を区別する。
+    /// 手札の並びを認識できたときだけ `Some`。
     pub hand: Option<hand::Hand>,
     /// 盤面を読んだときだけ `Some`。
     pub board: Option<SeenBoard>,
@@ -61,11 +61,13 @@ impl SeenFrame {
 
 fn nerve_hand(hand: &hand::Hand) -> Hand {
     Hand {
+        layout: hand.layout,
         cards: hand
             .cards
             .iter()
             .map(|card| HandCard {
                 index: card.index as u32,
+                seen: card.seen,
                 card: card.card_id.map(CardId::new),
                 name: card.name.clone(),
                 ocr: card.ocr.clone(),

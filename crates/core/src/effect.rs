@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::card::{CardDb, CardId, CardKind, Class, Keywords, SigilKind, Tribes};
-use crate::occurrence::Occurrence;
+use crate::occurrence::{DrawnCard, Occurrence};
 use crate::state::{InstanceId, Seat};
 
 /// 出来事に反応するための誘発条件。
@@ -317,6 +317,34 @@ pub struct SubjectFilter {
 }
 
 impl SubjectFilter {
+    /// 出来事の主体となったカードの中身で絞り込むか。
+    /// 欄を追加したら、カードの中身と出来事の性質のどちらを参照するかここで区別する。
+    pub(crate) fn asks_card(&self) -> bool {
+        let Self {
+            kind,
+            tribe,
+            keyword,
+            card,
+            class,
+            min_original_cost,
+            original_cost,
+            cost_in,
+            super_evolved: _,
+            cost_changed: _,
+            enhanced: _,
+            loot: _,
+            amulet_material: _,
+        } = *self;
+        kind != SubjectKind::Any
+            || tribe != Tribes::NONE
+            || keyword != Keywords::NONE
+            || card.is_some()
+            || class.is_some()
+            || min_original_cost.is_some()
+            || original_cost.is_some()
+            || cost_in.is_some()
+    }
+
     pub const ANY: Self = Self {
         kind: SubjectKind::Any,
         tribe: Tribes::NONE,
@@ -525,6 +553,7 @@ impl WatchCommon {
                     tribes,
                     keywords,
                     super_evolved,
+                    ..
                 } => (
                     *seat,
                     Some(*unit),
@@ -568,26 +597,39 @@ impl WatchCommon {
                     *super_evolved,
                 ),
                 Occurrence::Drawn {
-                    seat,
-                    id,
-                    card,
-                    kind,
-                    class,
-                    tribes,
-                    cost,
-                    keywords,
-                    ..
-                } => (
-                    *seat,
-                    Some(*id),
-                    Some(*card),
-                    Some(*kind),
-                    Some(*class),
-                    *tribes,
-                    *keywords,
-                    Some(*cost),
-                    false,
-                ),
+                    seat, id, drawn, ..
+                } => match *drawn {
+                    DrawnCard::Seen {
+                        card,
+                        kind,
+                        class,
+                        tribes,
+                        cost,
+                        keywords,
+                    } => (
+                        *seat,
+                        Some(*id),
+                        Some(card),
+                        Some(kind),
+                        Some(class),
+                        tribes,
+                        keywords,
+                        Some(cost),
+                        false,
+                    ),
+                    // 欄が空なので、中身で絞る見張りは `Trigger::asks_about_card` で先に止める。
+                    DrawnCard::Unseen => (
+                        *seat,
+                        Some(*id),
+                        None,
+                        None,
+                        None,
+                        Tribes::NONE,
+                        Keywords::NONE,
+                        None,
+                        false,
+                    ),
+                },
                 Occurrence::Discarded {
                     seat,
                     id,
@@ -1047,6 +1089,30 @@ impl Trigger {
         }
     }
 
+    /// 中身の無い札に関する `event` で、この見張りの判定にカードの中身が要るか。
+    /// 絞り込みを外すと適合し、元の絞り込みがカードの中身を参照するなら要る。
+    pub(crate) fn asks_about_card(
+        &self,
+        db: &CardDb,
+        source: InstanceId,
+        controller: Seat,
+        home: AbilityHome,
+        actual_zone: Zone,
+        event: &WatchEvent,
+    ) -> bool {
+        let Self::On(watch) = self else {
+            return false;
+        };
+        watch.actor != Actor::This
+            && watch.filter.asks_card()
+            && Watch {
+                filter: SubjectFilter::ANY,
+                ..*watch
+            }
+            .fires(db, source, controller, home, actual_zone, event)
+            .is_some()
+    }
+
     /// 誘発条件が出来事に適合すれば、能力に渡す対象を返す。
     pub(crate) fn fires(
         &self,
@@ -1362,7 +1428,7 @@ pub enum Cond {
     ThisCostIs(u8),
     /// 「これのコストがn以下なら」。プレイしたか捨てた時点の手札でのコストを参照する [rule:cost.own-cost-at-play]。
     ThisCostAtMost(u8),
-    /// このターン中に自分のリーダーがダメージを受けたなら [rule:damage.leader-damaged-this-turn]。
+    /// 自分のリーダーが今のターンに1度でもダメージを受けたか [rule:damage.leader-damaged-this-turn]。
     OwnLeaderDamagedThisTurn,
     /// 「フォロワーへの攻撃なら」（【攻撃時】の能力の中で）。
     AttackingFollower,
@@ -1612,7 +1678,7 @@ impl ChoiceFilter {
         )
     }
     /// 手札かデッキのカードがこのフィルターの候補になるか。
-    /// [crate::trace::Selector::Choice] の判定は `Game::candidates` の手札とデッキの分と同じ規則で、選んだカード・能力の発生源を除くかは呼び出し側が決める。
+    /// [crate::trace::Selector::Choice] の判定は `Game::candidates_excluding` の手札とデッキの分と同じ規則で、選んだカード・能力の発生源を除くかは呼び出し側が決める。
     ///
     /// # Panics
     ///
@@ -2632,6 +2698,9 @@ impl Cond {
         match self {
             Cond::Chose(_) | Cond::ChoseAlly(..) | Cond::DiscardedKind(_) => true,
             Cond::Not(inner) => inner.reads_resolution(),
+            Cond::HandAndDeckAtLeast(filter, _) => {
+                filter.cost.as_deref().is_some_and(Value::reads_resolution)
+            }
             // ほかの条件は前の段を読まない。新しい条件を足したらここでコンパイルが止まる。
             Cond::Enhanced(_)
             | Cond::Overflow
@@ -2666,7 +2735,6 @@ impl Cond {
             | Cond::HandSameCostAtLeast(_)
             | Cond::OwnLifeAboveEnemy
             | Cond::OwnLifeBelowEnemy
-            | Cond::HandAndDeckAtLeast(..)
             | Cond::OwnLastWordsCard
             | Cond::SpellboostsAtLeast(_)
             | Cond::EnteredThisBattleNamedAtLeast(..)
@@ -2683,6 +2751,428 @@ impl Cond {
             | Cond::PlayedOriginalCostsInclude(_)
             | Cond::OtherCardOfOriginalCostOnBoard(_)
             | Cond::DeckHighlanderAtPlay => false,
+        }
+    }
+}
+
+/// 能力が読む条件・値と、実行する段。[`Ability::reads`] が文面の順に並べる。
+#[derive(Clone, Copy, Debug)]
+pub enum AbilityRead<'a> {
+    Cond(&'a Cond),
+    Value(&'a Value),
+    /// ここで段が働く。後に並ぶ読みは、この段の結果を見る。
+    Step(&'a Effect),
+}
+
+impl Ability {
+    /// 能力が読む条件と値を、段（`AbilityRead::Step`）とともに文面の順に返す。
+    /// 選択の枚数、`Effect` の値、フィルターのコストも含む。入れ子の条件と値は外側から内側の順に返す。
+    pub fn reads(&self) -> Vec<AbilityRead<'_>> {
+        let mut out = Vec::new();
+        for ChoiceSpec { filter: _, count } in &self.choices {
+            count.collect_reads(&mut out);
+        }
+        self.effect.collect_reads(&mut out);
+        out
+    }
+}
+
+impl Value {
+    /// 能力の前の段か選択の結果を読むため、解決前には値が決まらないか。
+    pub fn reads_resolution(&self) -> bool {
+        match self {
+            Value::DiscardedCost
+            | Value::AddedCost
+            | Value::LastHealed
+            | Value::FusedCost
+            | Value::ReturnedCount
+            | Value::FaithSplit(_)
+            | Value::ChosenAttack(_)
+            | Value::ChosenLife(_)
+            | Value::DestroyedCount
+            | Value::DeckBanishedCount
+            | Value::DiscardedCount => true,
+            Value::Neg(inner) => inner.reads_resolution(),
+            Value::If(cond, then, otherwise) => {
+                cond.reads_resolution() || then.reads_resolution() || otherwise.reads_resolution()
+            }
+            Value::HandCount(filter) => filter.cost.as_deref().is_some_and(Value::reads_resolution),
+            // ほかの値は前の段を読まない。新しい値を足したらここでコンパイルが止まる。
+            Value::Const(_)
+            | Value::ThisCost
+            | Value::AllyFollowerCount
+            | Value::AllFollowerCount
+            | Value::Combo
+            | Value::ThisAtk
+            | Value::ThisLife
+            | Value::OtherAllyFollowerCount
+            | Value::ArtifactKinds
+            | Value::FusedKinds
+            | Value::AllyWardFollowerCount
+            | Value::HandAmuletCount
+            | Value::SpellboostsFrom(_)
+            | Value::AllySigils(_)
+            | Value::EnteredThisBattleNamed(_)
+            | Value::EnemyMinusAllyFollowerCount
+            | Value::AllyFollowersOfOriginalCostAtLeast(_)
+            | Value::AllyFollowerCountOfTribe(_)
+            | Value::OtherAllyCardCount
+            | Value::CrestCount
+            | Value::DestroyedTribeAtkThisTurn(_)
+            | Value::DestroyedTribeLifeThisTurn(_)
+            | Value::EnemyLeaderMissingLife
+            | Value::ThisCountdown => false,
+        }
+    }
+
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        out.push(AbilityRead::Value(self));
+        match self {
+            Value::Neg(inner) => inner.collect_reads(out),
+            Value::If(cond, then, otherwise) => {
+                cond.collect_reads(out);
+                then.collect_reads(out);
+                otherwise.collect_reads(out);
+            }
+            Value::HandCount(filter) => filter.collect_reads(out),
+            // 中に読むものの無い値。新しい値を足したらここでコンパイルが止まる。
+            Value::Const(_)
+            | Value::DiscardedCost
+            | Value::ThisCost
+            | Value::AllyFollowerCount
+            | Value::AllFollowerCount
+            | Value::AddedCost
+            | Value::LastHealed
+            | Value::Combo
+            | Value::ThisAtk
+            | Value::ThisLife
+            | Value::OtherAllyFollowerCount
+            | Value::ArtifactKinds
+            | Value::FusedCost
+            | Value::FusedKinds
+            | Value::AllyWardFollowerCount
+            | Value::HandAmuletCount
+            | Value::ReturnedCount
+            | Value::SpellboostsFrom(_)
+            | Value::AllySigils(_)
+            | Value::EnteredThisBattleNamed(_)
+            | Value::FaithSplit(_)
+            | Value::EnemyMinusAllyFollowerCount
+            | Value::ChosenAttack(_)
+            | Value::AllyFollowersOfOriginalCostAtLeast(_)
+            | Value::AllyFollowerCountOfTribe(_)
+            | Value::OtherAllyCardCount
+            | Value::CrestCount
+            | Value::DestroyedCount
+            | Value::ChosenLife(_)
+            | Value::DestroyedTribeAtkThisTurn(_)
+            | Value::DestroyedTribeLifeThisTurn(_)
+            | Value::DeckBanishedCount
+            | Value::DiscardedCount
+            | Value::EnemyLeaderMissingLife
+            | Value::ThisCountdown => {}
+        }
+    }
+}
+
+impl CardFilter {
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        // 欄を足したらここでコンパイルが止まる。
+        let CardFilter {
+            kind: _,
+            class: _,
+            tribe: _,
+            min_cost: _,
+            max_cost: _,
+            cost,
+            card: _,
+            keywords: _,
+            life: _,
+            fusion: _,
+            min_original_cost: _,
+        } = self;
+        if let Some(cost) = cost {
+            cost.collect_reads(out);
+        }
+    }
+}
+
+impl Cond {
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        out.push(AbilityRead::Cond(self));
+        match self {
+            Cond::Not(inner) => inner.collect_reads(out),
+            Cond::HandAndDeckAtLeast(filter, _) => filter.collect_reads(out),
+            // 中に読むものの無い条件。新しい条件を足したらここでコンパイルが止まる。
+            Cond::Enhanced(_)
+            | Cond::Overflow
+            | Cond::SuperEvolving
+            | Cond::MaxPpAtLeast(_)
+            | Cond::OwnLeaderLifeAtMost(_)
+            | Cond::SuperEvolveTurn
+            | Cond::HandSpellsAtLeast(_)
+            | Cond::OwnBoardAtLeast(_)
+            | Cond::OwnSuperEvolvedFollower
+            | Cond::OwnEvolvedFollower
+            | Cond::ThisEvolved
+            | Cond::DiscardedKind(_)
+            | Cond::ThisCostIs(_)
+            | Cond::ThisCostAtMost(_)
+            | Cond::OwnLeaderDamagedThisTurn
+            | Cond::AttackingFollower
+            | Cond::EngagedDamaged
+            | Cond::HandTopOriginalCostsExceed(_)
+            | Cond::AttackedLeaderLastTurn
+            | Cond::RallyAtLeast(_)
+            | Cond::OwnTurn
+            | Cond::GaugeAtLeast(_)
+            | Cond::ComboAtLeast(_)
+            | Cond::ArtifactKindsAtLeast(_)
+            | Cond::OwnFollowerOriginalCostAtLeast(_)
+            | Cond::FusedCostAtLeast(_)
+            | Cond::FusedKindsAtLeast(_)
+            | Cond::DeckHighlander
+            | Cond::OwnAmuletsAtLeast(_)
+            | Cond::OwnCardOriginalCostAtLeast(_)
+            | Cond::OwnCardsOfOriginalCostAtLeast { .. }
+            | Cond::Chose(_)
+            | Cond::ChoseAlly(..)
+            | Cond::HandSameCostAtLeast(_)
+            | Cond::OwnLifeAboveEnemy
+            | Cond::OwnLifeBelowEnemy
+            | Cond::OwnLastWordsCard
+            | Cond::SpellboostsAtLeast(_)
+            | Cond::EnteredThisBattleNamedAtLeast(..)
+            | Cond::OwnNamedOnBoard(_)
+            | Cond::BothMaxPpAtLeast(_)
+            | Cond::NoAllyFollowerAttackedThisTurn
+            | Cond::ThisLifeAtMost(_)
+            | Cond::ThisAtkLessThanLife
+            | Cond::ThisAtkGreaterThanLife
+            | Cond::ActedAmuletThisTurn(_)
+            | Cond::HandCountAtLeast(_)
+            | Cond::ThisSuperEvolved
+            | Cond::BattleEvolvesAtLeast(_)
+            | Cond::PlayedOriginalCostsInclude(_)
+            | Cond::OtherCardOfOriginalCostOnBoard(_)
+            | Cond::DeckHighlanderAtPlay => {}
+        }
+    }
+}
+
+impl Target {
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        match self {
+            Target::AllyHandCardsMatching(filter)
+            | Target::RandomAllyHandCardsMatching(filter, _) => filter.collect_reads(out),
+            Target::RandomEnemyFollowersAtkAtMost(_, value) => value.collect_reads(out),
+            // 値を持たない対象。新しい対象を足したらここでコンパイルが止まる。
+            Target::Chosen(_)
+            | Target::AllChosen
+            | Target::This
+            | Target::Summoned
+            | Target::EnemyFollowers
+            | Target::RandomEnemyFollowers(_)
+            | Target::RandomEnemyFollowersNotChosen(..)
+            | Target::RandomAllyFollowers(_)
+            | Target::RandomAllySuperEvolved(_)
+            | Target::AllyFollowers
+            | Target::OtherAllyFollowers
+            | Target::AllyUnevolvedFollowers
+            | Target::OtherAllyFollowersOfClass(_)
+            | Target::AllyFollowersOfTribe(_)
+            | Target::AllyNamed(_)
+            | Target::AllFollowers
+            | Target::AllFollowersNotOfTribe(_)
+            | Target::OtherFollowers
+            | Target::AllAmulets
+            | Target::Entering
+            | Target::Added
+            | Target::LinkedFaith
+            | Target::AddedThisActivation
+            | Target::Engaged
+            | Target::MaxLifeFollowers
+            | Target::MaxLifeLeaders
+            | Target::RandomEnemyMaxAtk(_)
+            | Target::RandomMaxAtkFollowers(_)
+            | Target::RandomEnemyFollowersWith(..)
+            | Target::EnemyHandFollowers
+            | Target::AllyHandFollowers
+            | Target::EnemyFollowersWithLife(_)
+            | Target::EnemyDamagedFollowers
+            | Target::EnemyFollowersLifeAtMost(_)
+            | Target::AllyAmulets
+            | Target::AllyAmuletsOfTribe(_)
+            | Target::RandomAllyNamed(..)
+            | Target::RandomAllyWhere(..)
+            | Target::RandomOtherFollowers(_)
+            | Target::RandomAllyWithLastWords(_)
+            | Target::AllyHandCardsOfClass(_)
+            | Target::AllyHandSpellsOfTribe(_)
+            | Target::AllyHandCards
+            | Target::Remembered
+            | Target::EnemyLeader
+            | Target::OwnLeader
+            | Target::AllLeaders
+            | Target::MinLifeLeaders
+            | Target::OtherAllyCards
+            | Target::EnemyHandCards
+            | Target::RandomEnemyFollowersExceptEngaged(_)
+            | Target::AllyHandFollowersOfTribe(_)
+            | Target::EnemySameNameAsChosen
+            | Target::EnemyFollowersAndLeader
+            | Target::EnemyFollowersAndAllLeaders
+            | Target::AllyFollowersAndLeader
+            | Target::LeftmostAllyFollowerOfClass(_)
+            | Target::LeftmostAllyFollowers(_) => {}
+        }
+    }
+}
+
+impl Effect {
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        match self {
+            Effect::Damage(target, value)
+            | Effect::SplitDamage(target, value)
+            | Effect::Heal(target, value)
+            | Effect::CopyToBoard(target, value)
+            | Effect::Spellboost(target, value) => {
+                target.collect_reads(out);
+                value.collect_reads(out);
+            }
+            Effect::BuffX(target, atk, life) => {
+                target.collect_reads(out);
+                atk.collect_reads(out);
+                life.collect_reads(out);
+            }
+            Effect::SetStats { target, atk, life } => {
+                target.collect_reads(out);
+                for value in [atk, life].into_iter().flatten() {
+                    value.collect_reads(out);
+                }
+            }
+            Effect::Summon(_, value)
+            | Effect::SummonForOpponent(_, value)
+            | Effect::AddToHand(_, value)
+            | Effect::AddToOpponentHand(_, value)
+            | Effect::Draw(value)
+            | Effect::RecoverPp(value)
+            | Effect::RepeatX(value, _)
+            | Effect::AddCountdown(value)
+            | Effect::AddAllCrestCountdown(value)
+            | Effect::DestroyRandomEnemyFollowers(value) => value.collect_reads(out),
+            Effect::If(cond, _) | Effect::IfElse(cond, _, _) => cond.collect_reads(out),
+            Effect::Buff(target, _, _)
+            | Effect::SwapStats(target)
+            | Effect::Grant(target, _)
+            | Effect::HealToFull(target)
+            | Effect::EvolveTargets(target, _)
+            | Effect::Destroy(target)
+            | Effect::Banish(target)
+            | Effect::ReturnToHand(target)
+            | Effect::BuffUntilEndOfTurn(target, _)
+            | Effect::Lose(target, _)
+            | Effect::LoseAbilities(target)
+            | Effect::Transform(target, _)
+            | Effect::AddCountdownTo(target, _)
+            | Effect::SetCost(target, _)
+            | Effect::ModifyCost(target, _)
+            | Effect::ModifyCostUntilEndOfTurn(target, _)
+            | Effect::SetCostUntilEndOfTurn(target, _)
+            | Effect::GrantText(target, _)
+            | Effect::LoseLastWords(target)
+            | Effect::Remember(target)
+            | Effect::StealCopy(target)
+            | Effect::DoubleStats(target)
+            | Effect::ModifyCostUntilOpponentTurnEnd(target, _)
+            | Effect::GrantTribes(target, _) => target.collect_reads(out),
+            Effect::PutOnBoard(target, filter) => {
+                target.collect_reads(out);
+                filter.collect_reads(out);
+            }
+            Effect::DrawFiltered(filter, _)
+            | Effect::DrawFilteredDistinct(filter, _)
+            | Effect::DrawHighestCost(filter)
+            | Effect::DiscardHandMatching(filter)
+            | Effect::ModifyDeckCosts { filter, change: _ }
+            | Effect::SummonFromDeck {
+                filter,
+                count: _,
+                distinct: _,
+            }
+            | Effect::DiscardRandomHandMatching { filter, then: _ } => filter.collect_reads(out),
+            // 値も対象も持たない段。新しい段を足したらここでコンパイルが止まる。
+            Effect::Seq(_)
+            | Effect::Afterwards(_)
+            | Effect::RaiseMaxPp(_)
+            | Effect::BanishCheapestHandCard
+            | Effect::Repeat(..)
+            | Effect::Modes(_)
+            | Effect::Discard(_)
+            | Effect::DiscardHand
+            | Effect::PutFromHand(_)
+            | Effect::HandToDeck(_)
+            | Effect::InTurn(_)
+            | Effect::NextUnusedOption(_)
+            | Effect::CopyHandLeft(_)
+            | Effect::CopyEnemyHand(_)
+            | Effect::CopyEnemyDeck(_)
+            | Effect::HalveDeckCosts
+            | Effect::GainCrest { .. }
+            | Effect::AddCrestCountdown(..)
+            | Effect::BanishAllCrests
+            | Effect::OncePerTurn(_)
+            | Effect::AddCombo(_)
+            | Effect::TransformThis(_)
+            | Effect::PayFaith { .. }
+            | Effect::GrantFaith(_)
+            | Effect::SetOwnLeaderMaxLife(_)
+            | Effect::AddGaugeToHand(_)
+            | Effect::AddDestroyedCopies { .. }
+            | Effect::RandomHandToDeck(_)
+            | Effect::HandAllToDeck
+            | Effect::AddToDeck(..)
+            | Effect::SummonOneOf { .. }
+            | Effect::SummonDestroyedAmulets { .. }
+            | Effect::Necromancy { .. }
+            | Effect::Reanimate(_)
+            | Effect::AddCemetery(_)
+            | Effect::RecoverEp(_)
+            | Effect::SummonDeadCard
+            | Effect::DestroyOwnCrest(_)
+            | Effect::AddEarthSigils { .. }
+            | Effect::ConsumeSigil { .. }
+            | Effect::EarthRite { .. }
+            | Effect::DrawForOpponent(_)
+            | Effect::LowerEnemyLeaderMaxLife(_)
+            | Effect::RandomOptions(..)
+            | Effect::TransformAllToDeckFollower
+            | Effect::PayPp { .. }
+            | Effect::SplitFaith
+            | Effect::BuffDeckFollowers(..)
+            | Effect::CopyChosenToBoard(_)
+            | Effect::AddChosenCardToHand(_)
+            | Effect::RandomUnusedOption(_)
+            | Effect::CopyBanishedToBoard
+            | Effect::SetEnemyLeaderMaxLife(_)
+            | Effect::DedupeDeck
+            | Effect::DirectSummon
+            | Effect::DamageRandom { .. }
+            | Effect::RecoverSep(_)
+            | Effect::BanishDeck(_)
+            | Effect::SummonDestroyedFollowers { .. }
+            | Effect::AddDestroyedHighestCostToDeck
+            | Effect::TransformHandAndDeck { .. }
+            | Effect::TransformChosenToEnemyDeckCopy(_)
+            | Effect::ActivateOwnFanfare
+            | Effect::ReplaceDeck(_)
+            | Effect::TransformDeckBottomToVictory
+            | Effect::DiscardHandExcept(_)
+            | Effect::HalveEnemyLeaderMaxLife => {}
+        }
+        out.push(AbilityRead::Step(self));
+        for inner in self.nested() {
+            inner.collect_reads(out);
         }
     }
 }
@@ -3440,6 +3930,11 @@ mod tests {
             tribes: Tribes::PIXIE,
             keywords: Keywords::STORM,
             super_evolved: true,
+            change: crate::StatsChange::Added {
+                atk: 1,
+                life: 1,
+                until: None,
+            },
         };
         let expected_stats = expected(
             Event::StatRaised,
@@ -3525,13 +4020,15 @@ mod tests {
             seat: second,
             id,
             at: 0,
-            card: AMULET,
-            kind: CardKind::Amulet,
-            class: Class::Rune,
-            tribes: Tribes::EARTH_SIGIL,
-            cost: 2,
-            keywords: Keywords::WARD,
-            filter: None,
+            drawn: DrawnCard::Seen {
+                card: AMULET,
+                kind: CardKind::Amulet,
+                class: Class::Rune,
+                tribes: Tribes::EARTH_SIGIL,
+                cost: 2,
+                keywords: Keywords::WARD,
+            },
+            method: crate::DrawMethod::Any,
         };
         assert_eq!(
             WatchEvent::from_occurrence(Event::Drawn, &drawn),

@@ -44,7 +44,7 @@ use cardsim_probe::positions::{Candidate, candidate_board, card_names, collect_b
 #[derive(Clone, Debug, Parser)]
 #[command(
     about = "Compares the number of in-turn plans between the enumeration methods",
-    long_about = "Compares the number of in-turn plans between the enumeration methods.\n\nPlays greedy agents against each other with the decks of the newest environment and with random fuzz decks, collects the board at the start of each turn, and prints the distribution and the tables."
+    long_about = "Compares the number of in-turn plans between the enumeration methods.\n\nPlays greedy agents against each other with the decks of the tenth environment and with random fuzz decks, collects the board at the start of each turn, and prints the distribution and the tables."
 )]
 struct Options {
     #[arg(

@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use super::super::targets::UnseenTargets;
 use super::super::{
     CardDb, CardFilter, CardId, CardKind, Ctx, Effect, Game, InstanceId, Latent, MAX_BOARD,
     RandomValue, ReserveCard, ReserveMutation, ReserveZone, Seat, SigilKind, Tribes, Unit, Unseen,
@@ -12,7 +13,7 @@ use crate::reserve::{try_card_ids, try_filter};
 
 use crate::effect::DeckBanish;
 use crate::occurrence::{BoardLeave, EnterSpec, Occurrence};
-use crate::trace::{Picker, SeatSet, Selector};
+use crate::trace::{DrawMethod, Picker, SeatSet, Selector};
 
 impl Game {
     /// 選択の枠 `slot` で選んだ手札のカードを、手札の左からの順に並べ直す [rule:order.multi-enter]。
@@ -108,11 +109,11 @@ impl Game {
                 for _ in 0..step_count(self.eval_value(db, n, ctx)?) {
                     let seat = ctx.controller;
                     // 山札は順の無い集まりなので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
-                    let Some(card) = self.take_deck_card_any(seat)? else {
+                    let Some(card) = self.take_deck_card_any(seat) else {
                         self.deck_out(seat);
                         break;
                     };
-                    self.draw_into(db, ctx, card, None)?;
+                    self.draw_into(db, ctx, card, DrawMethod::Any)?;
                 }
             }
             Effect::DrawFiltered(filter, n) => {
@@ -129,9 +130,9 @@ impl Game {
                     }
                     // 条件に合うカードの中からランダムに1枚引く [fact:deck.draw-random]。
                     let card = self
-                        .take_deck_card(ctx.controller, &candidates, true)?
+                        .take_deck_card(ctx.controller, &candidates, true)
                         .expect("a candidate exists");
-                    self.draw_into(db, ctx, card, Some(filter))?;
+                    self.draw_into(db, ctx, card, DrawMethod::Matching(filter))?;
                 }
             }
             Effect::DrawHighestCost(filter) => {
@@ -156,9 +157,9 @@ impl Game {
                     .filter_map(|(i, cost)| (cost == highest).then_some(i))
                     .collect();
                 let card = self
-                    .take_deck_card(seat, &top, true)?
+                    .take_deck_card(seat, &top, true)
                     .expect("a candidate exists");
-                self.draw_into(db, ctx, card, Some(filter))?;
+                self.draw_into(db, ctx, card, DrawMethod::HighestCost(filter))?;
             }
             Effect::TransformThis(new) => {
                 let Some(id) = ctx.source else { return Ok(()) };
@@ -170,7 +171,7 @@ impl Game {
                 {
                     let at = ctx.source_selector.clone();
                     let into = Latent::new(*new, SeatSet::of(ctx.controller));
-                    self.transform_reserve_cards(ctx, at, &[id], into);
+                    self.transform_reserve_cards(db, ctx, at, &[id], into)?;
                 }
             }
             Effect::AddGaugeToHand(n) => {
@@ -180,7 +181,7 @@ impl Game {
                     ReserveZone::Hand,
                     CardFilter::ANY,
                     ReserveMutation::AddEvolutions(*n),
-                )?;
+                );
             }
             Effect::AddDestroyedCopies {
                 tribe,
@@ -222,7 +223,7 @@ impl Game {
                     self.transform_unit(db, id, *card)?;
                 }
                 // 公開の能力なので変身先は公開。
-                self.transform_reserve_cards(ctx, at, &hand, Latent::public(*card));
+                self.transform_reserve_cards(db, ctx, at, &hand, Latent::public(*card))?;
             }
             Effect::ReplaceDeck(cards) => {
                 // 元のデッキの枚数は公開で、中身は誰も知らない。カードの数の勘定は消滅の欄で取る [rule:deck.replaced]。
@@ -261,6 +262,7 @@ impl Game {
                         known_to: SeatSet::ALL,
                     });
                 }
+                self.settle_deck(db, seat)?;
             }
             Effect::TransformDeckBottomToVictory => {
                 self.player_mut(ctx.controller).deck_bottom = crate::state::DeckBottom::Victory;
@@ -360,6 +362,7 @@ impl Game {
                         ids: &[id],
                         known_to: SeatSet::of(seat),
                     });
+                    self.settle_deck(db, seat)?;
                 }
             }
             Effect::TransformHandAndDeck { from, into } => {
@@ -394,6 +397,7 @@ impl Game {
                     into: *into,
                     ids,
                 });
+                self.settle_deck(db, seat)?;
             }
             Effect::TransformChosenToEnemyDeckCopy(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
@@ -411,7 +415,7 @@ impl Game {
                     let at = group.map(|group| Selector::Element { group, index });
                     // 変身先は相手のデッキのカードで、持ち主だけが知る。
                     let into = Latent::new(card, SeatSet::of(ctx.controller));
-                    self.transform_reserve_cards(ctx, at, &[id], into);
+                    self.transform_reserve_cards(db, ctx, at, &[id], into)?;
                 }
             }
             Effect::DedupeDeck => {
@@ -450,7 +454,7 @@ impl Game {
                             .min()
                             .expect("the group is not empty")
                     } else {
-                        let candidates = self.deck_values(seat, &positions)?;
+                        let candidates = self.deck_values(seat, &positions);
                         let position = self.pick_constrained(seat, &candidates);
                         self.player(seat).deck[positions[position]].id
                     };
@@ -487,7 +491,8 @@ impl Game {
                 self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::ALL)?;
             }
             Effect::DiscardHandExcept(keep) => {
-                let ids = self.hand_ids_where(ctx.controller, |c| c != *keep)?;
+                let ids =
+                    self.hand_ids_where(ctx.controller, UnseenTargets::Fail, |c| c != *keep)?;
                 self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::ALL)?;
             }
             Effect::DiscardHand => self.discard(db, ctx, |_| true, SeatSet::ALL)?,
@@ -527,11 +532,8 @@ impl Game {
                 }
                 let candidates: Vec<RandomValue> = matching
                     .iter()
-                    .map(|&(i, _)| {
-                        let (card, _) = self.player(seat).hand[i].seen()?;
-                        Ok(RandomValue::hand_card(seat, i, card))
-                    })
-                    .collect::<Result<_, Unseen>>()?;
+                    .map(|&(i, _)| self.hand_value(seat, i))
+                    .collect();
                 let id = matching[self.pick_private(seat, &candidates)].1;
                 let ids: Vec<InstanceId> = matching.iter().map(|&(_, id)| id).collect();
                 // 候補の条件は文面で公開、選んだ個体は持ち主だけが知る。
@@ -588,7 +590,7 @@ impl Game {
             Effect::HandToDeck(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
                 // 手札の順は左から。山札は順の無い集まりなので位置は関係ない。カードは手札での変化を保つ [rule:hand-to-deck.keeps]。
-                self.hand_to_deck(ctx.controller, |h| ids.contains(&h.id));
+                self.hand_to_deck(db, ctx.controller, |h| ids.contains(&h.id))?;
             }
             Effect::CopyHandLeft(n) => {
                 // コピーはコスト変更を含む手札での変化を引き継ぐ [rule:copy.hand-left]。
@@ -626,8 +628,8 @@ impl Game {
                     // 位置は相手の手札の位置を表す。コピーした側が知るのは、コピーしたカードだけ。
                     let candidates: Vec<RandomValue> = pool
                         .iter()
-                        .map(|&(i, ref card)| Ok(RandomValue::hand_card(enemy, i, card.seen()?.0)))
-                        .collect::<Result<_, Unseen>>()?;
+                        .map(|&(i, _)| self.hand_value(enemy, i))
+                        .collect();
                     let position = self.pick_constrained(enemy, &candidates);
                     let (_, original) = pool.remove(position);
                     self.add_copy(
@@ -662,7 +664,7 @@ impl Game {
                     }
                     // 候補は相手のデッキの残りのカード。コピーした側が知るのは、コピーしたカードだけ。
                     let indices: Vec<usize> = pool.iter().map(|&(i, _)| i).collect();
-                    let candidates = self.deck_values(enemy, &indices)?;
+                    let candidates = self.deck_values(enemy, &indices);
                     let position = self.pick_constrained(enemy, &candidates);
                     let (_, mut original) = pool.remove(position);
                     original.try_apply_mutation(
@@ -706,7 +708,7 @@ impl Game {
                         break;
                     }
                     // カードはデッキにある姿で出る。手札で受けたステータスとキーワードの変化も一緒に来る [rule:hand-to-deck.keeps]。
-                    let Some(mut card) = self.take_deck_card(seat, &candidates, false)? else {
+                    let Some(mut card) = self.take_deck_card(seat, &candidates, false) else {
                         unreachable!("the candidates are not empty")
                     };
                     cards.push(card.seen()?.0);
@@ -744,11 +746,8 @@ impl Game {
                 while gone.len() < usize::from(*n) && !pool.is_empty() {
                     let values: Vec<RandomValue> = pool
                         .iter()
-                        .map(|&(i, _)| {
-                            let (card, _) = self.player(seat).hand[i].seen()?;
-                            Ok(RandomValue::hand_card(seat, i, card))
-                        })
-                        .collect::<Result<_, Unseen>>()?;
+                        .map(|&(i, _)| self.hand_value(seat, i))
+                        .collect();
                     let position = self.pick_private(seat, &values);
                     gone.push(pool.remove(position).1);
                 }
@@ -766,12 +765,12 @@ impl Game {
                     &candidates,
                     false,
                 );
-                self.hand_to_deck(seat, |h| gone.contains(&h.id));
+                self.hand_to_deck(db, seat, |h| gone.contains(&h.id))?;
             }
             Effect::HandAllToDeck => {
                 // この段だけを数える（「…を2回行う」は毎回数え直す）。
                 ctx.returned = self.player(ctx.controller).hand.len();
-                self.hand_to_deck(ctx.controller, |_| true);
+                self.hand_to_deck(db, ctx.controller, |_| true)?;
             }
             Effect::AddToDeck(card, n) => {
                 let seat = ctx.controller;
@@ -790,6 +789,7 @@ impl Game {
                         known_to: SeatSet::of(seat),
                     });
                 }
+                self.settle_deck(db, seat)?;
             }
             Effect::SummonOneOf { cards, enemy } => {
                 let seat = if *enemy {
@@ -848,14 +848,14 @@ impl Game {
             Effect::DrawForOpponent(n) => {
                 let opp = ctx.controller.other();
                 for _ in 0..*n {
-                    let Some(card) = self.take_deck_card_any(opp)? else {
+                    let Some(card) = self.take_deck_card_any(opp) else {
                         // デッキが0枚で引く [rule:zones.deck-out]。
                         self.deck_out(opp);
                         break;
                     };
                     // ふつうのドローと同じく、これを引いたとき・カードを引いたときの能力が働き、手札が上限なら燃える [rule:draw.when-drawn-by-opponent] [rule:zones.hand-limit]。
-                    if let Some((_, drawn)) = self.deck_to_hand(db, opp, card, None)? {
-                        self.queue_drawn_triggers(db, drawn);
+                    if let Some((_, drawn)) = self.deck_to_hand(db, opp, card, DrawMethod::Any)? {
+                        self.queue_drawn_triggers(db, drawn)?;
                     }
                 }
             }
@@ -892,10 +892,10 @@ impl Game {
                         break;
                     }
                     let card = self
-                        .take_deck_card(seat, &candidates, true)?
+                        .take_deck_card(seat, &candidates, true)
                         .expect("a candidate exists");
                     cards.push(card.seen()?.0);
-                    self.draw_into(db, ctx, card, Some(filter))?;
+                    self.draw_into(db, ctx, card, DrawMethod::Matching(filter))?;
                 }
             }
             Effect::CopyChosenToBoard(slot) => {

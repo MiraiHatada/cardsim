@@ -124,17 +124,17 @@ fn table_through_nine() -> cardsim_cards::CardIdTable {
 #[test]
 fn the_record_selects_the_data_of_its_format() {
     let today = common::table_cards(None);
-    assert_eq!(today.data_environment(), Environment::new(10, 1));
+    assert_eq!(today.data_environment(), Environment::new(11, 0));
     let record = a_record(&today);
-    assert_eq!(record.format.value.environment, Environment::new(10, 1));
+    assert_eq!(record.format.value.environment, Environment::new(11, 0));
 
     // カードIDテーブルの最新と同じリビジョン。巻き戻さないデータをそのまま使う。
     let newest = today
         .clone()
         .for_record(&record)
         .expect("the newest revision");
-    assert_eq!(newest.data_environment(), Environment::new(10, 1));
-    assert_eq!(newest.format(), Format::rotation(Environment::new(10, 1)));
+    assert_eq!(newest.data_environment(), Environment::new(11, 0));
+    assert_eq!(newest.format(), Format::rotation(Environment::new(11, 0)));
     assert_eq!(newest.db().get(SCOUT).life, 2);
     assert_eq!(newest.db().get(SPELL).cost, 3);
 
@@ -151,7 +151,7 @@ fn the_record_selects_the_data_of_its_format() {
     // カードIDテーブルの最新より新しい。
     let error = today
         .clone()
-        .for_record(&at(&record, 11, 0))
+        .for_record(&at(&record, 12, 0))
         .expect_err("a newer environment");
     assert!(matches!(&error, RecordDataError::Newer { .. }), "{error}");
     assert!(
@@ -169,7 +169,7 @@ fn the_record_selects_the_data_of_its_format() {
         "{error}"
     );
     assert!(
-        error.to_string().contains("has card sets 1..=10"),
+        error.to_string().contains("has card sets 1..=11"),
         "{error}"
     );
 
@@ -203,7 +203,7 @@ fn the_record_selects_the_data_of_its_format() {
         FormatKind::Unlimited {
             limits: LimitId::new(200),
         },
-        Environment::new(10, 1),
+        Environment::new(11, 0),
     );
     let error = today
         .clone()

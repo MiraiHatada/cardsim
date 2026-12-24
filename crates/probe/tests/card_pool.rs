@@ -32,14 +32,16 @@ fn the_table_keeps_alt_forms_out_of_the_pools() {
             assert!(!pool.contains(&form), "{form} is in the {class:?} pool");
         }
     }
-    // 親は自分のクラスのプールにある（ニュートラルは全クラス）。
+    // 親カードはスクリプトがある場合に限り、自分のクラスのプールに入る。ニュートラルなら全クラスに入る。
+    let scripted: BTreeSet<CardId> = cardsim_cards::scripted().into_iter().collect();
     for def in db.iter() {
         for &form in &def.alt_forms {
             assert!(forms.contains(&form));
             let class = def.class;
-            assert!(
+            assert_eq!(
                 fuzz::card_pool(&db, class).contains(&def.id),
-                "{} is missing from {class:?}",
+                scripted.contains(&def.id),
+                "{} is in the {class:?} pool only when it has a script",
                 def.id
             );
         }

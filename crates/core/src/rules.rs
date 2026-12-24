@@ -11,13 +11,13 @@ use crate::effect::{
 };
 use crate::enact::{Enactment, Ledger};
 use crate::moments::AttackTarget;
-use crate::occurrence::{EnterSpec, Occurrence};
+use crate::occurrence::{DrawnCard, EnterSpec, Occurrence};
 use crate::state::{
     Activation, DirectSummonKind, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP,
     OPENING_HAND, Outcome, Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat,
     Unit, Unseen,
 };
-use crate::trace::{EntryView, PublicPlay, SeatSet};
+use crate::trace::{DrawMethod, EntryView, PublicPlay, SeatSet};
 
 /// 進化が解禁される席ごとの自分のターン数 [rule:evolve.unlock]。
 pub const EVOLVE_TURN: [u32; 2] = [5, 4];
@@ -109,9 +109,7 @@ impl Game {
             return Ok(false);
         };
         Ok(state.fused_turn != self.turn
-            && !self
-                .candidates(db, seat, filter, &[hand_card.id], false, &[])?
-                .is_empty())
+            && self.can_choose(db, seat, filter, &[hand_card.id], 1)?)
     }
 
     fn main_actions(&self, db: &CardDb, seat: Seat) -> (Vec<Action>, bool) {
@@ -187,8 +185,7 @@ impl Game {
         let ctx = self.eval_ctx(seat, enhance, false);
         for spec in form.abilities(Trigger::Spell).flat_map(|a| &a.choices) {
             let need = self.eval_value(db, &spec.count, &ctx)?.max(0) as usize;
-            let found = self.candidates(db, seat, spec.filter, &[hand_card.id], false, &[])?;
-            if found.len() < need {
+            if !self.can_choose(db, seat, spec.filter, &[hand_card.id], need)? {
                 return Ok(false);
             }
         }
@@ -207,7 +204,7 @@ impl Game {
     }
 
     /// プレイする別の形を返す。中身の無い札では `Unseen` を返す。
-    fn try_played_form(
+    pub(crate) fn try_played_form(
         &self,
         db: &CardDb,
         seat: Seat,
@@ -229,6 +226,16 @@ impl Game {
             .copied()
             .filter(|&f| db.get(f).cost <= budget)
             .max_by_key(|&f| db.get(f).cost)
+    }
+
+    /// 後攻が使ったPP+1の権利を取り戻すまでに残る自分のターン数 [rule:extra-pp.turn-count]。
+    /// 先攻、権利が未使用、または権利が戻るターン以降なら `None`。
+    pub fn extra_pp_returns_in(&self, seat: Seat) -> Option<u32> {
+        let p = self.player(seat);
+        if seat != Seat::Second || p.extra_pp || p.turns_taken >= EXTRA_PP_REFRESH_TURN {
+            return None;
+        }
+        Some(EXTRA_PP_REFRESH_TURN - p.turns_taken)
     }
 
     /// 【アクト】：1ターンに1回、コストの分のPPがあれば [rule:amulet.act]。スペルと違い、対象が無くても止まらない。
@@ -403,10 +410,10 @@ impl Game {
             }
             // 引き直すカードは、戻すカードを山札に入れる前に選ぶ（戻したカードは候補に入らない）。
             let card = self
-                .take_deck_card_any(seat)?
+                .take_deck_card_any(seat)
                 .expect("deck has cards after the opening draw");
             let mut fresh = card;
-            fresh.try_apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck)?;
+            fresh.apply_if_seen(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck);
             let old = core::mem::replace(&mut self.player_mut(seat).hand[i], fresh);
             // 戻したカードはデッキで同一性を保つ。
             returned.push(old);
@@ -421,13 +428,16 @@ impl Game {
                 seat,
                 zone: ReserveZone::Hand,
                 at: i,
-                source: EnterSpec::Drawn { filter: None },
+                source: EnterSpec::Drawn {
+                    method: DrawMethod::Any,
+                },
                 ids: &[id],
                 known_to: SeatSet::of(seat),
             });
         }
         // 戻したカードは山札の集まりに加えるだけ。山札は順の無い集まりなので、混ぜる操作は無い。
         self.player_mut(seat).deck.extend(returned);
+        self.settle_deck(db, seat)?;
 
         match seat {
             Seat::First => self.phase = Phase::Mulligan(Seat::Second),
@@ -524,7 +534,7 @@ impl Game {
         }
         // 両方のプレイヤーが毎ターン引く。先攻の1ターン目も [rule:turn.first-draw]。
         if let Some((_, drawn)) = self.draw(db, seat)? {
-            self.queue_drawn_triggers(db, drawn);
+            self.queue_drawn_triggers(db, drawn)?;
             self.drain_queue(db)?;
         }
         Ok(())
@@ -552,7 +562,7 @@ impl Game {
             return Ok(());
         }
         // 「ターン終了まで」はターン終了時の処理がすべて終わった後に切れる [rule:stats.until-turn-end]。
-        self.expire_until_end_of_turn(db, seat)?;
+        self.expire_until_end_of_turn(db, seat);
         // 使わなかった有効化はここで解除する。権利は残る [rule:extra-pp.commit]。
         self.player_mut(seat).extra_pp_armed = false;
         self.start_turn(db, seat.other())
@@ -579,11 +589,11 @@ impl Game {
         db: &CardDb,
         seat: Seat,
     ) -> Result<Option<(InstanceId, WatchCommon)>, Unseen> {
-        let Some(card) = self.take_deck_card_any(seat)? else {
+        let Some(card) = self.take_deck_card_any(seat) else {
             self.deck_out(seat);
             return Ok(None);
         };
-        self.deck_to_hand(db, seat, card, None)
+        self.deck_to_hand(db, seat, card, DrawMethod::Any)
     }
 
     /// デッキから取ったカードを手札に加える。デッキでの半減と補正によるコスト差を永続の分に移し、期限つきの分は保つ。
@@ -596,7 +606,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         mut card: ReserveCard,
-        filter: Option<&CardFilter>,
+        method: DrawMethod<&CardFilter>,
     ) -> Result<Option<(InstanceId, WatchCommon)>, Unseen> {
         if self.player(seat).hand.len() >= MAX_HAND {
             // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
@@ -612,24 +622,29 @@ impl Game {
             return Ok(None);
         }
         let id = card.id;
-        card.try_apply_mutation(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck)?;
-        let (card_id, state) = card.seen()?;
-        let cost = state.cost(db.get(card_id));
-        let keywords = db.get(card_id).marks() | state.keywords;
+        card.apply_if_seen(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck);
+        let drawn = if card.is_unseen() {
+            DrawnCard::Unseen
+        } else {
+            let (card_id, state) = card.seen()?;
+            let def = db.get(card_id);
+            DrawnCard::Seen {
+                card: card_id,
+                kind: def.kind,
+                class: def.class,
+                tribes: def.tribes,
+                cost: state.cost(def),
+                keywords: def.marks() | state.keywords,
+            }
+        };
         self.player_mut(seat).hand.push(card);
         let at = self.player(seat).hand.len() - 1;
-        let def = db.get(card_id);
         let occurrence = Occurrence::Drawn {
             seat,
             id,
             at,
-            card: card_id,
-            kind: def.kind,
-            class: def.class,
-            tribes: def.tribes,
-            cost,
-            keywords,
-            filter,
+            drawn,
+            method,
         };
         let common = WatchCommon::from_occurrence(&occurrence);
         self.commit(occurrence);
@@ -864,7 +879,7 @@ impl Game {
             ReserveZone::Hand,
             &CardFilter::ANY,
             &ReserveMutation::AddEvolutions(1),
-        )?;
+        );
         let (card, kind, class, tribes, keywords, _) = self.unit_watch_facts(db, id);
         let occurrence = Occurrence::Evolved {
             seat,
@@ -895,7 +910,10 @@ impl Game {
         if c == 0 {
             u.destroyed = true;
         }
-        self.commit(Occurrence::CountdownChanged { unit: id });
+        self.commit(Occurrence::CountdownChanged {
+            unit: id,
+            countdown: c,
+        });
     }
 
     fn attack(
@@ -1340,12 +1358,21 @@ mod tests {
             let mut game = Game::new(&db, [deck.clone(), deck], 1).expect("a valid deck");
             game.step(&db, Action::Mulligan { swap: 0 })
                 .expect("a mulligan");
-            game.give_values(Vec::new());
-            // 後攻の引き直しの確定で相手（先攻）の最初のターンに入り、そのドローが中身の無い札を尋ねる。
-            let id = game.alloc_id();
-            game.player_mut(Seat::First)
-                .deck
-                .push(ReserveCard::unseen(id));
+            // 後攻の引き直しを確定すると先攻の最初のターンに入る。
+            // 先攻の手札を埋めておき、開始時に引いた札が燃えるときに中身を参照させる。
+            while game.player(Seat::First).hand.len() < MAX_HAND {
+                let id = game.alloc_id();
+                let card = ReserveCard::new(id, CardId::new(PLAIN));
+                game.player_mut(Seat::First).hand.push(card);
+            }
+            let ids: Vec<InstanceId> = (0..game.player(Seat::First).deck.len())
+                .map(|_| game.alloc_id())
+                .collect();
+            let unseen: Vec<ReserveCard> = ids.into_iter().map(ReserveCard::unseen).collect();
+            game.player_mut(Seat::First).deck = crate::deck::Deck::from(unseen);
+            game.give_values(vec![crate::random::RandomValue::UnseenDeckCard {
+                seat: Seat::First,
+            }]);
             let before = game.clone();
             let error = game
                 .step(&db, Action::Mulligan { swap: 0 })
@@ -1400,17 +1427,32 @@ mod tests {
         #[test]
         fn only_the_candidates_that_ask_an_unseen_card_are_dropped() {
             let db = db();
-            let hand = [Some(CHOOSE_FOLLOWER), Some(PLAIN), None];
-            let (game, _) = table(&db, &[], &hand);
+            // 見える札にフォロワーがいない。中身の無い札が候補になるか判定できない。
+            let (game, _) = table(&db, &[], &[Some(CHOOSE_FOLLOWER), None]);
             let (actions, dropped) = game.legal_actions_with_dropped(&db);
             assert!(dropped);
             assert_eq!(game.legal_actions(&db), actions);
-            assert_eq!(actions, vec![Action::Play { hand: 1 }, Action::EndTurn]);
+            assert_eq!(actions, vec![Action::EndTurn]);
 
-            let (game, _) = table(&db, &[], &hand[..2]);
+            // 見える札だけで足りるので選択を始められる。
+            let hand = [Some(CHOOSE_FOLLOWER), Some(PLAIN), None];
+            let (game, _) = table(&db, &[], &hand);
+            let (actions, dropped) = game.legal_actions_with_dropped(&db);
+            assert!(dropped, "the unseen card cannot be played");
+            assert_eq!(
+                actions,
+                vec![
+                    Action::Play { hand: 0 },
+                    Action::Play { hand: 1 },
+                    Action::EndTurn
+                ]
+            );
+
+            // 選択対象が無く、中身の無い札のために除外した行動も無い。
+            let (game, _) = table(&db, &[], &[Some(CHOOSE_FOLLOWER)]);
             let (actions, dropped) = game.legal_actions_with_dropped(&db);
             assert!(!dropped, "nothing is dropped without an unseen card");
-            assert!(actions.contains(&Action::Play { hand: 0 }));
+            assert_eq!(actions, vec![Action::EndTurn]);
         }
 
         #[test]

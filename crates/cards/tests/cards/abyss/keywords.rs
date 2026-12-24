@@ -284,3 +284,36 @@ fn love_flight_grants_storm_to_the_chosen_one() {
     assert!(!me.board[0].keywords.contains(Keywords::STORM));
     assert!(me.board[1].keywords.contains(Keywords::STORM));
 }
+
+// (card:11152110) の【進化時】で選ばれたフォロワーは相手のターンが終わるまで攻撃できない。
+#[test]
+fn seductive_spideress_locks_the_chosen_follower_until_the_enemy_turn_ends() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[SPIDERESS], 2);
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(950, QUICKBLADER, 1, 5)];
+    let own = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, own - 1);
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::WARD)
+    );
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    let locked = |g: &Game| {
+        g.player(Seat::Second).board[0]
+            .keywords
+            .contains(Keywords::CANNOT_ATTACK)
+    };
+    assert!(locked(&g));
+    g.step(&db, Action::EndTurn).unwrap();
+    assert!(locked(&g), "still locked on the opponent's turn");
+    assert!(
+        !g.legal_actions(&db)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { .. }))
+    );
+    g.step(&db, Action::EndTurn).unwrap();
+    assert!(!locked(&g), "freed when the opponent's turn ends");
+}

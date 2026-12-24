@@ -1,42 +1,42 @@
-//! 自分の手札の位置とカードIDを認識する。
+//! 自分の手札のカードIDを認識する。
 //!
-//! 緑のコストバッジでカードの位置を検出し、その右側の名前をOCRで認識してカタログと照合する。
-//! 名前の表示領域は、次のカードのコストバッジまでの範囲から求める。
-//! 位置と寸法をコストバッジの直径に対する比率で表し、手札の拡大表示と縮小表示の両方に対応する。
+//! 手札の並びとコストバッジの位置は [`crate::hand_layout`] が求める。
+//! バッジの右側の名前をOCRで認識してカタログと照合し、画像照合の結果と組み合わせる。
+//! 名前の帯は次のカードのコストバッジの手前で切る。
+//! 位置と寸法をバッジの直径に対する比率で表し、大きい並びと小さい並びの両方に対応する。
 
+use crate::hand_layout::{self, Position};
 use crate::names::NameMatcher;
 use crate::ocr::Ocr;
+use cardsim_nerve::HandLayout;
 use image::RgbaImage;
-use serde::{Deserialize, Serialize};
 
 /// 手札の位置ごとのカード識別結果。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HandCard {
-    /// 手札の左からの位置（0オリジン）。持ち上げられたカードの穴も1枚として数える。
+    /// 手札の左からの位置（0オリジン）。コストのバッジが見えない位置も1枚として数える。
     pub index: usize,
+    /// コストのバッジが見えたか（[`crate::hand_layout::Position::seen`]）。偽の位置は同定しない。
+    pub seen: bool,
     /// 同定したカードID（スタイル名は親カード）。同定できなければ `None`。
     pub card_id: Option<u32>,
     /// 一致した名前。表示どおり（カタログ名かスタイル名）。
     pub name: Option<String>,
     /// 名前の帯の見える部分の生のOCRテキスト。
     pub ocr: String,
-    /// コストバッジの中心のx座標。フレーム幅に対する割合（間隔の穴は補間する）。
+    /// コストバッジの中心のx座標。フレーム幅に対する割合。
     pub cost_badge_x: f32,
     /// 画像照合によるカードID。マージンが `ART_MIN_MARGIN` 以上の場合に採用する。
-    #[serde(default)]
     pub art_id: Option<u32>,
     /// 画像照合のマージン。他のカードの最良距離から、最良候補の距離を引いた値。
-    #[serde(default)]
     pub art_conf: f32,
     /// OCRテキスト1文字あたりの名前照合コスト。
     /// 採用条件は0.42以下。
     /// 不採用の場合も記録し、採用条件との差を調べられるようにする。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_rate: Option<f32>,
     /// 一致した名前の、別カードの最良候補に対するマージン（大きいほどよい）。
     /// 受入閾値は0.9。
     /// `name_rate` と一緒に記録する。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_margin: Option<f32>,
 }
 
@@ -59,13 +59,14 @@ pub fn fuse(
     }
 }
 
-/// 画像から認識した自分の手札。カードは左から右の順。
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// 画像から認識した自分の手札。カードは左から右の順で、件数が手札の枚数。
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hand {
+    pub layout: HandLayout,
     pub cards: Vec<HandCard>,
 }
 
-/// フレームの画素で見つけたコストバッジ。
+/// カードのコストのバッジ。名前と絵はここを基準に切り出す。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CostBadge {
     pub cx: f32,
@@ -73,15 +74,6 @@ pub struct CostBadge {
     /// 直径（画素）。
     pub d: f32,
 }
-
-/// コストバッジの検索領域。フレームに対する割合。
-const AREA_X0: f32 = 0.17;
-const AREA_X1: f32 = 0.90;
-const AREA_Y0: f32 = 0.78;
-
-/// 1080pの画素でのコストバッジの直径の範囲（上げた手札は約48、下げた手札は約31）。
-const MIN_D_1080: f32 = 22.0;
-const MAX_D_1080: f32 = 62.0;
 
 /// 名前の帯の範囲。
 /// コストバッジの中心を原点に、コストバッジの直径を単位とした座標（右向きのu、下向きのv）。
@@ -93,192 +85,6 @@ const BAR_V1: f32 = 0.38;
 /// OCR画像のコストバッジ直径あたりの出力画素（文字の高さは約0.3 d）。
 const OCR_PX_PER_D: f32 = 135.0;
 
-fn is_cost_badge_green(p: &[u8]) -> bool {
-    let (r, g, b) = (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]));
-    g > 140 && g - b > 80 && g - r > 25
-}
-
-fn is_digit_white(p: &[u8]) -> bool {
-    p[0].min(p[1]).min(p[2]) > 165
-}
-
-/// 自分の手札のコストバッジを求める。左から右に並べる。
-pub fn find_cost_badges(frame: &RgbaImage) -> Vec<CostBadge> {
-    let (w, h) = frame.dimensions();
-    if w == 0 || h == 0 {
-        return Vec::new();
-    }
-    let k = h as f32 / 1080.0;
-    let x0 = (AREA_X0 * w as f32) as u32;
-    let x1 = ((AREA_X1 * w as f32) as u32).min(w);
-    let y0 = (AREA_Y0 * h as f32) as u32;
-    let (aw, ah) = ((x1 - x0) as usize, (h - y0) as usize);
-    let raw = frame.as_raw();
-    let px = |x: usize, y: usize| {
-        let i = ((y + y0 as usize) * w as usize + x + x0 as usize) * 4;
-        &raw[i..i + 4]
-    };
-
-    // 緑のマスクの連結成分（4連結、反復の塗りつぶし）。
-    let mut label = vec![0u32; aw * ah];
-    let mut boxes: Vec<[usize; 5]> = Vec::new(); // x0, y0, x1 (excl), y1 (excl), area
-    let mut stack = Vec::new();
-    for y in 0..ah {
-        for x in 0..aw {
-            if label[y * aw + x] != 0 || !is_cost_badge_green(px(x, y)) {
-                continue;
-            }
-            let id = boxes.len() as u32 + 1;
-            let mut bb = [x, y, x + 1, y + 1, 0];
-            label[y * aw + x] = id;
-            stack.push((x, y));
-            while let Some((cx, cy)) = stack.pop() {
-                bb[0] = bb[0].min(cx);
-                bb[1] = bb[1].min(cy);
-                bb[2] = bb[2].max(cx + 1);
-                bb[3] = bb[3].max(cy + 1);
-                bb[4] += 1;
-                let mut visit = |nx: usize, ny: usize| {
-                    let j = ny * aw + nx;
-                    if label[j] == 0 && is_cost_badge_green(px(nx, ny)) {
-                        label[j] = id;
-                        stack.push((nx, ny));
-                    }
-                };
-                if cx > 0 {
-                    visit(cx - 1, cy);
-                }
-                if cx + 1 < aw {
-                    visit(cx + 1, cy);
-                }
-                if cy > 0 {
-                    visit(cx, cy - 1);
-                }
-                if cy + 1 < ah {
-                    visit(cx, cy + 1);
-                }
-            }
-            boxes.push(bb);
-        }
-    }
-
-    // 数字がコストバッジを複数の成分に分ける。矩形が接する成分をマージする。
-    let min_area = (12.0 * k * k) as usize;
-    let mut groups: Vec<[usize; 5]> = boxes.into_iter().filter(|b| b[4] >= min_area).collect();
-    let pad = (2.0 * k).ceil() as usize;
-    loop {
-        let mut merged = false;
-        'outer: for i in 0..groups.len() {
-            for j in i + 1..groups.len() {
-                let (a, b) = (groups[i], groups[j]);
-                let touch = a[0] <= b[2] + pad
-                    && b[0] <= a[2] + pad
-                    && a[1] <= b[3] + pad
-                    && b[1] <= a[3] + pad;
-                if touch {
-                    let nw = a[2].max(b[2]) - a[0].min(b[0]);
-                    let nh = a[3].max(b[3]) - a[1].min(b[1]);
-                    if nw as f32 <= MAX_D_1080 * k && nh as f32 <= MAX_D_1080 * k {
-                        groups[i] = [
-                            a[0].min(b[0]),
-                            a[1].min(b[1]),
-                            a[2].max(b[2]),
-                            a[3].max(b[3]),
-                            a[4] + b[4],
-                        ];
-                        groups.swap_remove(j);
-                        merged = true;
-                        break 'outer;
-                    }
-                }
-            }
-        }
-        if !merged {
-            break;
-        }
-    }
-
-    let mut cost_badges = Vec::new();
-    for g in groups {
-        let (gw, gh) = ((g[2] - g[0]) as f32, (g[3] - g[1]) as f32);
-        let d = f32::midpoint(gw, gh);
-        if d < MIN_D_1080 * k || d > MAX_D_1080 * k {
-            continue;
-        }
-        let aspect = gw / gh;
-        if !(0.75..=1.33).contains(&aspect) {
-            continue;
-        }
-        let bbox_area = gw * gh;
-        if (g[4] as f32) < 0.3 * bbox_area {
-            continue;
-        }
-        // コストバッジは緑と白い数字で塗られた円なので、外接矩形内の占有率で候補を絞る。
-        let mut disc = 0usize;
-        for y in g[1]..g[3] {
-            for x in g[0]..g[2] {
-                let p = px(x, y);
-                if is_cost_badge_green(p) || is_digit_white(p) {
-                    disc += 1;
-                }
-            }
-        }
-        if (disc as f32) < 0.55 * bbox_area {
-            continue;
-        }
-        cost_badges.push(CostBadge {
-            cx: x0 as f32 + (g[0] + g[2]) as f32 / 2.0,
-            cy: y0 as f32 + (g[1] + g[3]) as f32 / 2.0,
-            d,
-        });
-    }
-
-    // 手札の配置は1つずつ。大きさが中央値と合うコストバッジだけ残す。
-    if cost_badges.len() > 1 {
-        let mut ds: Vec<f32> = cost_badges.iter().map(|b| b.d).collect();
-        ds.sort_by(f32::total_cmp);
-        let med = ds[ds.len() / 2];
-        cost_badges.retain(|b| (b.d / med - 1.0).abs() <= 0.2);
-    }
-    cost_badges.sort_by(|a, b| a.cx.total_cmp(&b.cx));
-    cost_badges
-}
-
-/// 手札の枠。見つけたコストバッジか、穴の場所（マウスで持ち上げたカード）。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Slot {
-    Card(CostBadge),
-    Gap(f32),
-}
-
-/// コストバッジの間隔が普段よりずっと広いところに穴を入れる。
-pub fn slots(cost_badges: &[CostBadge]) -> Vec<Slot> {
-    let Some(first) = cost_badges.first() else {
-        return Vec::new();
-    };
-    let d = cost_badges.iter().map(|b| b.d).sum::<f32>() / cost_badges.len() as f32;
-    // カードの重なりは間隔が約4.45dで止まる。これより広い間隔は想定しない。
-    let mut gaps: Vec<f32> = cost_badges.windows(2).map(|p| p[1].cx - p[0].cx).collect();
-    gaps.sort_by(f32::total_cmp);
-    let typical = gaps
-        .get(gaps.len() / 2)
-        .copied()
-        .unwrap_or(4.45 * d)
-        .min(4.45 * d);
-    let mut out = vec![Slot::Card(*first)];
-    for pair in cost_badges.windows(2) {
-        let s = pair[1].cx - pair[0].cx;
-        if s > 1.6 * typical {
-            let missing = ((s / typical).round() as usize).saturating_sub(1).max(1);
-            for m in 1..=missing {
-                out.push(Slot::Gap(pair[0].cx + s * m as f32 / (missing + 1) as f32));
-            }
-        }
-        out.push(Slot::Card(pair[1]));
-    }
-    out
-}
-
 /// OCRに渡すカード名の画像。RGBAのピクセルと、末尾が他のカードに隠れている可能性を保持する。
 pub struct Bar {
     pub rgba: Vec<u8>,
@@ -287,19 +93,14 @@ pub struct Bar {
     pub truncated: bool,
 }
 
-/// `cost_badges[i]` の右側からカード名の画像を切り出し、OCR用に拡大する。
-pub fn sample_bar(
-    frame: &RgbaImage,
-    cost_badges: &[CostBadge],
-    i: usize,
-    next_adjacent: bool,
-) -> Bar {
-    let b = cost_badges[i];
+/// `badge` の右側からカード名の画像を切り出し、OCR用に拡大する。
+/// 次の位置 `next` があれば、そのバッジの手前で切る。
+pub fn sample_bar(frame: &RgbaImage, badge: &CostBadge, next: Option<&CostBadge>) -> Bar {
+    let b = *badge;
     let d = b.d;
     let mut u1 = BAR_U_END * d;
     let mut truncated = false;
-    if next_adjacent && i + 1 < cost_badges.len() {
-        let n = cost_badges[i + 1];
+    if let Some(n) = next {
         let along = n.cx - b.cx - BAR_NEXT_MARGIN * d;
         if along < u1 {
             u1 = along;
@@ -346,7 +147,51 @@ fn bilinear(raw: &[u8], w: u32, h: u32, x: f32, y: f32) -> [u8; 4] {
     out
 }
 
-/// コストバッジからカードの位置を求め、名前をまとめてOCR処理してカタログと照合する。
+/// バッジが見えた位置の名前の帯を左から順に切り出す。
+/// 次のカードの名前が混ざらないよう、そのバッジが見えない場合も推定位置の手前で切る。
+fn name_bars(frame: &RgbaImage, positions: &[Position]) -> Vec<Bar> {
+    positions
+        .iter()
+        .enumerate()
+        .filter(|(_, position)| position.seen)
+        .map(|(i, position)| {
+            let next = positions.get(i + 1).map(|next| &next.badge);
+            sample_bar(frame, &position.badge, next)
+        })
+        .collect()
+}
+
+/// 手札の認識結果を左から順に作る。カードと名前の欄はバッジが見えた位置に限り `identify` で書き込む。
+fn cards_at(
+    positions: &[Position],
+    frame_width: f32,
+    mut identify: impl FnMut(&Position, &mut HandCard),
+) -> Vec<HandCard> {
+    positions
+        .iter()
+        .enumerate()
+        .map(|(index, position)| {
+            let mut card = HandCard {
+                index,
+                seen: position.seen,
+                card_id: None,
+                name: None,
+                ocr: String::new(),
+                cost_badge_x: position.badge.cx / frame_width,
+                art_id: None,
+                art_conf: 0.0,
+                name_rate: None,
+                name_margin: None,
+            };
+            if position.seen {
+                identify(position, &mut card);
+            }
+            card
+        })
+        .collect()
+}
+
+/// 手札の並びを選び、見えた位置の名前をまとめてOCR処理してカタログと照合する。
 /// 画像照合が有効なら、その結果と名前照合の候補を組み合わせる。
 pub struct HandReader {
     ocr: Ocr,
@@ -381,72 +226,31 @@ impl HandReader {
         self.art.as_ref()
     }
 
-    pub fn allowed(&self) -> Option<&std::collections::HashSet<u32>> {
-        self.allowed.as_ref()
-    }
-
     pub fn names(&self) -> &NameMatcher {
         &self.names
     }
 
-    /// 手札を認識する。名前を認識できない場合やカタログと照合できない場合は `card_id: None`。
-    pub fn read(&self, frame: &RgbaImage) -> Hand {
-        self.read_with_allowed(frame, self.allowed.as_ref())
-    }
-
-    /// 手札を認識し、`timing` があれば計測の行も書く。出すかどうかは呼んだ側が決める。
-    pub fn read_with_timing(
-        &self,
-        frame: &RgbaImage,
-        timing: Option<&mut dyn std::io::Write>,
-    ) -> Hand {
-        self.read_allowed(frame, self.allowed.as_ref(), timing)
-    }
-
-    /// 指定した候補カードIDの集合を使って手札を認識する。
-    pub fn read_with_allowed(
-        &self,
-        frame: &RgbaImage,
-        allowed: Option<&std::collections::HashSet<u32>>,
-    ) -> Hand {
-        self.read_allowed(frame, allowed, None)
-    }
-
-    /// 指定した候補カードIDの集合を使って手札を認識し、`timing` があれば計測の行も書く。
-    pub fn read_with_allowed_timing(
-        &self,
-        frame: &RgbaImage,
-        allowed: Option<&std::collections::HashSet<u32>>,
-        timing: Option<&mut dyn std::io::Write>,
-    ) -> Hand {
-        self.read_allowed(frame, allowed, timing)
-    }
-
-    /// 手札を認識する。`timing` を渡すと、計測の行をそこへ書く。
-    fn read_allowed(
-        &self,
-        frame: &RgbaImage,
-        allowed: Option<&std::collections::HashSet<u32>>,
-        timing: Option<&mut dyn std::io::Write>,
-    ) -> Hand {
+    /// 手札を認識する。並びを言い切れなければ `None`。
+    /// 名前を認識できない場合やカタログと照合できない場合は `card_id: None`。
+    /// `timing` があれば計測結果も書き込む。
+    pub fn read(&self, frame: &RgbaImage, timing: Option<&mut dyn std::io::Write>) -> Option<Hand> {
+        let allowed = self.allowed.as_ref();
         let t0 = std::time::Instant::now();
-        let cost_badges = find_cost_badges(frame);
-        let t_cost_badges = t0.elapsed();
-        let slots = slots(&cost_badges);
-        if cost_badges.is_empty() {
-            return Hand::default();
-        }
-        let t1 = std::time::Instant::now();
-        // 穴の場所が次に来るカードは全体が見える（次のカードが持ち上げられている）。
-        let mut bars = Vec::with_capacity(cost_badges.len());
-        let mut bi = 0;
-        for (si, s) in slots.iter().enumerate() {
-            if let Slot::Card(_) = s {
-                let next_adjacent = matches!(slots.get(si + 1), Some(Slot::Card(_)));
-                bars.push(sample_bar(frame, &cost_badges, bi, next_adjacent));
-                bi += 1;
+        let arrangement = hand_layout::find(frame);
+        let t_layout = t0.elapsed();
+        let Some(arrangement) = arrangement else {
+            if let Some(out) = timing {
+                let _ = writeln!(
+                    out,
+                    "TIMING: layout {:.2}ms, no hand",
+                    t_layout.as_secs_f64() * 1000.0
+                );
             }
-        }
+            return None;
+        };
+        let t1 = std::time::Instant::now();
+        let positions = &arrangement.positions;
+        let mut bars = name_bars(frame, positions);
         let t_sample = t1.elapsed();
         let t2 = std::time::Instant::now();
         let texts = self.recognize_bars(&mut bars);
@@ -454,76 +258,48 @@ impl HandReader {
 
         let t3 = std::time::Instant::now();
 
-        let fw = frame.width() as f32;
-        let mut cards = Vec::with_capacity(slots.len());
-        let mut bi = 0;
-        for s in &slots {
-            match *s {
-                Slot::Card(b) => {
-                    let ocr = texts[bi].clone();
-                    // 採用・不採用にかかわらずスコアを記録し、閾値との差を後から調べられるようにする。
-                    let ranked = self.names.rank(&ocr, bars[bi].truncated);
-                    let m = ranked
-                        .as_ref()
-                        .filter(|(nm, _)| nm.accepted(&ocr))
-                        .map(|(nm, _)| nm.clone());
-                    let (name_rate, name_margin) =
-                        ranked.as_ref().map_or((None, None), |(nm, _)| {
-                            (Some(nm.rate(&ocr)), Some(nm.margin()))
-                        });
+        let mut read = bars.iter().zip(texts);
+        let cards = cards_at(positions, frame.width() as f32, |position, card| {
+            let (bar, ocr) = read.next().expect("a bar for every visible position");
+            // 採用・不採用にかかわらずスコアを記録し、閾値との差を後から調べられるようにする。
+            let ranked = self.names.rank(&ocr, bar.truncated);
+            let m = ranked
+                .as_ref()
+                .filter(|(nm, _)| nm.accepted(&ocr))
+                .map(|(nm, _)| nm.clone());
+            (card.name_rate, card.name_margin) = ranked.as_ref().map_or((None, None), |(nm, _)| {
+                (Some(nm.rate(&ocr)), Some(nm.margin()))
+            });
 
-                    let (art_id, art_conf) = if let Some(art) = &self.art {
-                        let (accepted, margin, _) = art.classify(frame, &b, allowed);
-                        (accepted, margin)
-                    } else {
-                        (None, 0.0)
-                    };
+            (card.art_id, card.art_conf) = if let Some(art) = &self.art {
+                let (accepted, margin, _) = art.classify(frame, &position.badge, allowed);
+                (accepted, margin)
+            } else {
+                (None, 0.0)
+            };
 
-                    let fused_id = fuse(&m, art_id, &self.names, allowed.is_some());
-
-                    let name = m
-                        .map(|m| m.name)
-                        .or_else(|| fused_id.and_then(|id| self.names.name_of_id(id)));
-
-                    cards.push(HandCard {
-                        index: cards.len(),
-                        card_id: fused_id,
-                        name,
-                        ocr,
-                        cost_badge_x: b.cx / fw,
-                        art_id,
-                        art_conf,
-                        name_rate,
-                        name_margin,
-                    });
-                    bi += 1;
-                }
-                Slot::Gap(x) => cards.push(HandCard {
-                    index: cards.len(),
-                    card_id: None,
-                    name: None,
-                    ocr: String::new(),
-                    cost_badge_x: x / fw,
-                    art_id: None,
-                    art_conf: 0.0,
-                    name_rate: None,
-                    name_margin: None,
-                }),
-            }
-        }
+            card.card_id = fuse(&m, card.art_id, &self.names, allowed.is_some());
+            card.name = m
+                .map(|m| m.name)
+                .or_else(|| card.card_id.and_then(|id| self.names.name_of_id(id)));
+            card.ocr = ocr;
+        });
         let t_match = t3.elapsed();
         if let Some(out) = timing {
             let _ = writeln!(
                 out,
-                "TIMING: cost_badges {:.2}ms, sample {:.2}ms, ocr {:.2}ms, match {:.2}ms, total {:.2}ms",
-                t_cost_badges.as_secs_f64() * 1000.0,
+                "TIMING: layout {:.2}ms, sample {:.2}ms, ocr {:.2}ms, match {:.2}ms, total {:.2}ms",
+                t_layout.as_secs_f64() * 1000.0,
                 t_sample.as_secs_f64() * 1000.0,
                 t_ocr.as_secs_f64() * 1000.0,
                 t_match.as_secs_f64() * 1000.0,
                 t0.elapsed().as_secs_f64() * 1000.0,
             );
         }
-        Hand { cards }
+        Some(Hand {
+            layout: arrangement.layout,
+            cards,
+        })
     }
 
     /// OCRのエンジンで各名前の帯を認識する。
@@ -578,7 +354,7 @@ impl From<HandBuildError> for String {
     }
 }
 
-/// カタログから手札の認識器と、採点用の全カード名の照合器を作る。
+/// カタログから手札の認識器を作る。
 /// 日本語OCRを利用できなければ `Ok(None)`。
 /// 読み込みの警告は `warnings` に足し、呼んだ側が示す。
 /// デッキや索引を読めなければエラーを返す。
@@ -589,7 +365,7 @@ pub fn build_hand_reader(
     class: Option<cardsim_core::Class>,
     index: Option<&std::path::Path>,
     warnings: &mut Vec<String>,
-) -> Result<Option<(HandReader, NameMatcher)>, HandBuildError> {
+) -> Result<Option<HandReader>, HandBuildError> {
     // 索引はOCRの有無によらず先に開けるか見る。壊れた成果物は、手札を読めなくても伝える。
     let art = if let Some(idx_path) = index {
         if idx_path.exists() {
@@ -617,82 +393,71 @@ pub fn build_hand_reader(
     };
 
     let names = NameMatcher::from_candidate_ids(catalog, allowed.as_ref());
-    let full = NameMatcher::from_catalog(catalog, None);
 
     let reader = HandReader::new(ocr, names)
         .with_art(art)
         .with_allowed(allowed);
-    Ok(Some((reader, full)))
+    Ok(Some(reader))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cost_badge(cx: f32) -> CostBadge {
-        CostBadge {
-            cx,
-            cy: 900.0,
-            d: 48.0,
-        }
-    }
-
-    #[test]
-    fn slots_insert_a_gap_for_a_lifted_card() {
-        let b = [
-            cost_badge(439.0),
-            cost_badge(634.0),
-            cost_badge(832.0),
-            cost_badge(1230.0),
-            cost_badge(1430.0),
-        ];
-        let s = slots(&b);
-        assert_eq!(s.len(), 6);
-        assert!(matches!(s[3], Slot::Gap(x) if (x - 1031.0).abs() < 1.0));
-    }
-
-    #[test]
-    fn slots_keep_an_evenly_spaced_hand() {
-        let b = [
-            cost_badge(611.0),
-            cost_badge(824.0),
-            cost_badge(1038.0),
-            cost_badge(1252.0),
-        ];
-        assert_eq!(slots(&b).len(), 4);
-    }
-
-    #[test]
-    fn every_hand_card_serialises_its_position() {
-        // 位置は穴のカードにも付く。nerve の `hand` の項目が並びの位置で復元できること。
-        let hand = Hand {
-            cards: vec![
-                HandCard {
-                    index: 0,
-                    card_id: Some(1),
-                    name: None,
-                    ocr: String::new(),
-                    cost_badge_x: 0.1,
-                    art_id: None,
-                    art_conf: 0.0,
-                    name_rate: None,
-                    name_margin: None,
+    /// 中心のx座標とバッジが見えたかどうかを指定する。直径は48画素。
+    fn positions_of(items: &[(f32, bool)]) -> Vec<Position> {
+        items
+            .iter()
+            .map(|&(cx, seen)| Position {
+                badge: CostBadge {
+                    cx,
+                    cy: 100.0,
+                    d: 48.0,
                 },
-                HandCard {
-                    index: 1,
-                    card_id: None,
-                    name: None,
-                    ocr: String::new(),
-                    cost_badge_x: 0.2,
-                    art_id: None,
-                    art_conf: 0.0,
-                    name_rate: None,
-                    name_margin: None,
-                },
-            ],
-        };
-        let value = serde_json::to_value(&hand).unwrap();
-        assert_eq!(value["cards"][0]["index"], 0);
-        assert_eq!(value["cards"][1]["index"], 1);
+                seen,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_position_without_a_visible_badge_has_no_card_and_no_name() {
+        let positions = positions_of(&[(100.0, true), (250.0, false), (400.0, true)]);
+        let cards = cards_at(&positions, 1000.0, |_, card| {
+            card.card_id = Some(1);
+            card.name = Some("name".to_string());
+            card.ocr = "name".to_string();
+            card.art_id = Some(1);
+            card.art_conf = 2.0;
+            card.name_rate = Some(0.1);
+            card.name_margin = Some(3.0);
+        });
+        assert_eq!(cards.len(), 3);
+        assert_eq!(
+            cards[1],
+            HandCard {
+                index: 1,
+                seen: false,
+                card_id: None,
+                name: None,
+                ocr: String::new(),
+                cost_badge_x: 0.25,
+                art_id: None,
+                art_conf: 0.0,
+                name_rate: None,
+                name_margin: None,
+            }
+        );
+        assert_eq!((cards[0].card_id, cards[2].card_id), (Some(1), Some(1)));
+    }
+
+    /// 帯は中心の右24画素（直径の半分）から始まり、直径あたり135画素に拡大する。
+    /// 次の位置が150画素先にあれば、その24画素手前で切る。拡大後の幅は `(126 - 24) * 135 / 48` を丸めた287画素。
+    /// 次の位置が無ければ、直径の4.15倍の199.2画素先まで取る。拡大後の幅は `(199.2 - 24) * 135 / 48` を丸めた493画素。
+    #[test]
+    fn a_name_bar_stops_before_the_next_position_even_if_its_badge_is_not_seen() {
+        let positions = positions_of(&[(100.0, true), (250.0, false), (400.0, true)]);
+        let bars = name_bars(&RgbaImage::new(1000, 200), &positions);
+        let widths: Vec<(u32, bool)> = bars.iter().map(|bar| (bar.w, bar.truncated)).collect();
+        assert_eq!(widths, [(287, true), (493, false)]);
     }
 }

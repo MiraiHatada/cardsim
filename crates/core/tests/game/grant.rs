@@ -641,7 +641,7 @@ mod timed_grants {
         let changed: Vec<_> = moments
             .iter()
             .filter_map(|moment| match moment.event {
-                ViewEvent::KeywordsChanged { unit } => Some(unit),
+                ViewEvent::KeywordsChanged { unit, .. } => Some(unit),
                 _ => None,
             })
             .collect();

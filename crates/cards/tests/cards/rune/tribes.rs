@@ -142,3 +142,36 @@ fn tempest_ruler_evolve_summons_another_golem() {
         "3 damage for each golem"
     );
 }
+
+// 《文面:11134110》
+//
+// 《文面:11134112》
+#[test]
+fn bergent_festival_turns_onions_into_snowmen_that_grow_on_attack() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolve(vec![11134110], 6, 10));
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    assert_eq!(crest_countdown(&g, Seat::First, 11134112), Some(3));
+
+    step(&mut g, &db, Action::EndTurn);
+    step(&mut g, &db, Action::EndTurn);
+    let board = &g.player(Seat::First).board;
+    assert_eq!(board.len(), 5);
+    for u in &board[1..] {
+        assert_eq!(u.card.raw(), 90032110);
+        assert!(u.tribes.matches(cardsim_core::Tribes::SNOWMAN));
+    }
+
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 1,
+            target: cardsim_core::Target::Leader,
+        },
+    );
+    let onion = &g.player(Seat::First).board[1];
+    assert_eq!((onion.atk, onion.life), (2, 1));
+    assert_eq!(g.player(Seat::Second).life, 18);
+}

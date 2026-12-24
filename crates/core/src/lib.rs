@@ -15,6 +15,7 @@ pub mod deck;
 pub mod effect;
 pub mod enact;
 pub mod hash;
+mod hidden;
 pub mod moments;
 mod occurrence;
 mod random;
@@ -35,14 +36,15 @@ pub use card::{
 };
 pub use deck::Deck;
 pub use effect::{
-    Ability, AbilityHome, Actor, AllyFilter, AtTrigger, AttackTargetKind, CardFilter, ChoiceFilter,
-    ChoiceSpec, Cond, CostChange, DeckBanish, Effect, EvolutionKind, EvolutionMethod, EvolveKind,
-    FusionFilter, Gift, GiftItem, GrantReceiver, GrantShape, NotAFieldMark, OptionReveal,
-    PlayFacts, Rewrite, Stacking, SubjectFilter, SubjectKind, Trigger, TurnSide, Until, Value,
-    Watch, Zone,
+    Ability, AbilityHome, AbilityRead, Actor, AllyFilter, AtTrigger, AttackTargetKind, CardFilter,
+    ChoiceFilter, ChoiceSpec, Cond, CostChange, DeckBanish, Effect, EvolutionKind, EvolutionMethod,
+    EvolveKind, FusionFilter, Gift, GiftItem, GrantReceiver, GrantShape, NotAFieldMark,
+    OptionReveal, PlayFacts, Rewrite, Stacking, SubjectFilter, SubjectKind, Trigger, TurnSide,
+    Until, Value, Watch, Zone,
 };
 pub use enact::{Enactment, Ledger, LedgerUnit, PendingDraft};
-pub use moments::{AttackTarget, Moment, ViewEvent};
+pub use hidden::{HiddenGame, HiddenSide, HideError};
+pub use moments::{AttackTarget, KeywordChange, Moment, StatsChange, ViewEvent};
 pub use random::{RandomRequest, RandomValue};
 pub use rng::Rng;
 pub use rules::{EVOLVE_TURN, SUPER_EVOLVE_TURN};
@@ -55,7 +57,7 @@ pub use state::{
 pub use tally::Tally;
 pub use timed::{Timed, TimedValue};
 pub use trace::{
-    EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker, PublicPlay,
-    RandomClass, SeatSet, Selector, Trace,
+    DrawMethod, EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker,
+    PublicPlay, RandomClass, SeatSet, Selector, Trace,
 };
 pub use unordered::{UnordMap, UnordSet};

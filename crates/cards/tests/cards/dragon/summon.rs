@@ -315,3 +315,55 @@ fn carrier_destroys_two_chosen_followers_and_adds_two_clues() {
     );
     assert_eq!(hand_ids(&game, Seat::First), vec![CLUE, CLUE]);
 }
+
+// (card:11141120) は(card:90041130) を2枚出し、進化時は海洋フォロワーすべてを+0/+2する。
+#[test]
+fn mermaid_summons_two_orcas_and_buffs_marine_followers() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 4);
+    play(&db, &mut g, Seat::First, MERMAID, 4);
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        vec![MERMAID, ORCA.raw(), ORCA.raw()]
+    );
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let stats: Vec<(i32, i32)> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| (u.atk, u.life))
+        .collect();
+    assert_eq!(stats, vec![(3, 3), (2, 4), (2, 4)]);
+}
+
+// (card:11143110) は【覚醒】のときだけ(card:90001140) を出す。
+#[test]
+fn eyfa_mistralrider_summons_a_wild_snowman_only_in_overflow() {
+    let db = card_db();
+    for (pp, expected) in [(6, vec![EYFA]), (7, vec![EYFA, WILD_SNOWMAN])] {
+        let mut g = setup(&db, &[], pp);
+        play(&db, &mut g, Seat::First, EYFA, pp);
+        assert_eq!(board_ids(&g, Seat::First), expected, "max PP {pp}");
+        assert!(
+            g.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::RUSH)
+        );
+    }
+}
+
+// (card:11144120) は(card:11144122) を出し、【覚醒】なら2枚。進化時はさらに1枚。
+#[test]
+fn filene_whitefrost_summons_one_crystal_or_two_in_overflow() {
+    let db = card_db();
+    for (pp, crystals) in [(6, 1), (7, 2)] {
+        let mut g = setup(&db, &[], pp);
+        play(&db, &mut g, Seat::First, FILENE_WHITEFROST, pp);
+        let mut expected = vec![FILENE_WHITEFROST];
+        expected.resize(1 + crystals, FILENE_CRYSTAL);
+        assert_eq!(board_ids(&g, Seat::First), expected, "max PP {pp}");
+        g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        expected.push(FILENE_CRYSTAL);
+        assert_eq!(board_ids(&g, Seat::First), expected, "max PP {pp}");
+    }
+}

@@ -90,3 +90,20 @@ fn imari_discards_a_hand_card_and_draws_a_spell() {
     assert_eq!(hand.len(), 1, "draw one spell from the deck");
     assert_eq!(db.get(CardId::new(hand[0])).kind, CardKind::Spell);
 }
+
+/// 《文面:11174120》
+#[test]
+fn still_vesha_discards_the_whole_hand() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[STILL_VESHA, CAT, SUBSTITUTE], 10));
+    let theirs = g.player(Seat::Second).hand.len();
+    play(&mut g, &db, STILL_VESHA);
+
+    assert!(g.player(Seat::First).hand.is_empty());
+    assert_eq!(g.player(Seat::Second).hand.len(), theirs);
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::AURA)
+    );
+}

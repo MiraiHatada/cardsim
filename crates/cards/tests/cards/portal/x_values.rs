@@ -178,3 +178,34 @@ fn kamishira_super_evolve_counts_big_followers() {
     // 元のコストが5以上のフォロワーは3体。
     assert_eq!(g.player(Seat::Second).life, 17, "X=3 damage");
 }
+
+/// 《文面:11171110》
+#[test]
+fn festival_pup_gains_no_life_before_any_artifact_entered() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[FESTIVAL_PUP], 1));
+    play(&mut g, &db, FESTIVAL_PUP);
+
+    let pup = &g.player(Seat::First).board[0];
+    assert_eq!((pup.atk, pup.life), (1, 1));
+    assert!(pup.keywords.contains(Keywords::WARD));
+}
+
+/// 数えるのは種類なので、同じアーティファクトが2回出ても増えない。場を離れた分も数える。
+#[test]
+fn festival_pup_counts_each_artifact_kind_once() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[EXCAVATION, EXCAVATION, FESTIVAL_PUP], 7));
+    play(&mut g, &db, EXCAVATION);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.board.clear();
+    me.pp = 7;
+    play(&mut g, &db, EXCAVATION);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.board.clear();
+    me.pp = 1;
+    play(&mut g, &db, FESTIVAL_PUP);
+
+    let pup = &g.player(Seat::First).board[0];
+    assert_eq!((pup.atk, pup.life), (1, 4));
+}

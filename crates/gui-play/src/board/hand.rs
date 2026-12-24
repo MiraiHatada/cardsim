@@ -231,6 +231,7 @@ mod tests {
                 text: String::new(),
                 evo_text: None,
             }),
+            counts: Vec::new(),
         })
     }
 

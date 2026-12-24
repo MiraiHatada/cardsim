@@ -56,7 +56,7 @@ enum DeckSource {
 #[derive(Parser)]
 #[command(
     about = "Measures the candidates the belief makes",
-    long_about = "Measures the candidates the belief makes.\n\nGames are independent greedy-against-greedy games with different seeds (even numbers use two decks of the newest environment, odd numbers random decks)."
+    long_about = "Measures the candidates the belief makes.\n\nGames are independent greedy-against-greedy games with different seeds (even numbers use two decks of the tenth environment, odd numbers random decks)."
 )]
 struct Cli {
     #[arg(
@@ -84,7 +84,7 @@ struct Cli {
         help = "Play every game with two different decks of this directory in turn and break the results down by the opponent's deck"
     )]
     decks_dir: Option<String>,
-    #[arg(long = "env", value_name = "N[.R]", requires = "decks_dir", value_parser = parse_environment, help = "Play in environment N.R (card set N at revision R); needs --decks, because the default decks are of the newest environment")]
+    #[arg(long = "env", value_name = "N[.R]", requires = "decks_dir", value_parser = parse_environment, help = "Play in environment N.R (card set N at revision R); needs --decks, because the default decks are of the tenth environment")]
     environment: Option<Environment>,
 }
 

@@ -20,6 +20,7 @@ use cardsim_loadout::{Environment, Format, FormatWord, LimitId};
 use cardsim_record::PlayerRecord;
 
 use crate::board::{BoardView, ListedCardView, PlayedCardView, Visibility, played_cards};
+use crate::counts::{SeatDetail, seat_details};
 use crate::cue::{ActionCue, action_cues};
 use crate::deck::deck_player;
 use crate::interaction::{Interaction, Zone};
@@ -525,6 +526,13 @@ impl Cards {
     /// 対局の有無は [`Session::is_empty`] で確認できる。
     pub fn board(&self, session: &Session, visibility: Visibility) -> BoardView {
         BoardView::build(session.game(), &self.db, &self.catalog, visibility)
+    }
+
+    /// 両方の席の対局中の集計（先攻・後攻の順）。
+    ///
+    /// `session` に対局がなければパニックする。
+    pub fn details(&self, session: &Session) -> [SeatDetail; 2] {
+        seat_details(session.game(), &self.db, &self.catalog)
     }
 
     /// 盤面の操作と合法手の対応を構築する。

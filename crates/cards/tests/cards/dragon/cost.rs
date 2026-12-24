@@ -336,3 +336,69 @@ fn negative_raw_cost_is_kept() {
     assert_eq!(h.cost(db.get(h.card())), 0);
     assert_eq!(h.state().cost.permanent(), -4, "raw cost -1");
 }
+
+// (card:11143310) は選んだ手札のコストを-2する。0より下がらない。
+#[test]
+fn gifts_of_fellowship_lowers_the_chosen_card_by_2() {
+    let db = card_db();
+    for (card, cost) in [(WINGED_DRAGON.raw(), 3), (QUICKBLADER, 0)] {
+        let mut g = setup(&db, &[GIFTS, card], 3);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+        assert_eq!(costs(&db, &g, Seat::First), vec![(card, cost)]);
+    }
+}
+
+// (card:11144110) はデッキのコスト6以上をすべて5にする。コスト7のまま出したので、相手のフォロワーは無傷。
+#[test]
+fn fennie_sets_the_expensive_deck_cards_to_5() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 7);
+    common::set_deck(
+        &mut g,
+        Seat::First,
+        &[FROST_DRAGON, CRAFTSMAN, WINGED_DRAGON.raw(), ZELL_MISTRAL],
+    );
+    enemy_follower(&mut g, 1, 10, Keywords::NONE);
+    play(&db, &mut g, Seat::First, FENNIE, 7);
+    let mut deck: Vec<(u32, u8)> = g
+        .player(Seat::First)
+        .deck
+        .iter()
+        .map(|h| (h.card().raw(), h.cost(db.get(h.card()))))
+        .collect();
+    deck.sort_unstable();
+    let mut expected = vec![
+        (FROST_DRAGON, 5),
+        (CRAFTSMAN, 5),
+        (WINGED_DRAGON.raw(), 5),
+        (ZELL_MISTRAL, 2),
+    ];
+    expected.sort_unstable();
+    assert_eq!(deck, expected);
+    assert_eq!(g.player(Seat::Second).board[0].life, 10);
+}
+
+// コストを5以下にしてから出すと、相手のフォロワーすべてに5ダメージ [rule:cost.own-cost-at-play]。
+#[test]
+fn fennie_played_at_cost_5_damages_the_enemy_followers() {
+    let db = card_db();
+    let mut g = setup(&db, &[GIFTS, FENNIE], 8);
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        follower(900, QUICKBLADER, 1, 5),
+        follower(901, QUICKBLADER, 1, 6),
+    ];
+    let enemy_life = g.player(Seat::Second).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    assert_eq!(costs(&db, &g, Seat::First), vec![(FENNIE, 5)]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let enemy: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(enemy, vec![1]);
+    assert_eq!(g.player(Seat::Second).life, enemy_life);
+}

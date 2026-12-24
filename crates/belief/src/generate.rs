@@ -12,9 +12,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    BoardLoss, CardDb, CardId, EnterSource, Event, Game, HandOrigin, Held, InstanceId, Latent,
-    LeaveTo, Picker, ReserveCard, ReserveMutation, ReserveZone, Rng, Seat, SeatSet, Selector,
-    Trace, UnordMap, UnordSet, Zone,
+    BoardLoss, CardDb, CardId, DrawMethod, EnterSource, Event, Game, HandOrigin, Held, InstanceId,
+    Latent, LeaveTo, Picker, ReserveCard, ReserveMutation, ReserveZone, Rng, Seat, SeatSet,
+    Selector, Trace, UnordMap, UnordSet, Zone,
 };
 
 use crate::HandStep;
@@ -375,8 +375,8 @@ struct Prepared {
     returned_positions: UnordSet<(Seat, usize)>,
     /// 席ごとの、マリガンで手札を戻す最後の出来事の番号。これより前の引きだけが、戻る位置に当たりうる。
     mulligan_end: [usize; 2],
-    /// 相手の非公開の引きの枠。1枚ごとに出来事の番号とフィルターを持つ。
-    slots: Vec<(usize, Option<cardsim_core::CardFilter>)>,
+    /// 相手の非公開の引きの枠。1枚ごとに出来事の番号と引き方を持つ。
+    slots: Vec<(usize, DrawMethod)>,
     /// 種類を公開して領域を出た個体の種類と出来事の番号。
     leave_kinds: UnordMap<InstanceId, CardId>,
     leave_at: UnordMap<InstanceId, usize>,
@@ -1018,7 +1018,7 @@ impl Prepared {
         let mut named_buf: Vec<InstanceId> = Vec::new();
         let mut returned_positions: UnordSet<(Seat, usize)> = UnordSet::new();
         let mut mulligan_end = [0usize; 2];
-        let mut slots: Vec<(usize, Option<cardsim_core::CardFilter>)> = Vec::new();
+        let mut slots: Vec<(usize, DrawMethod)> = Vec::new();
         let mut hidden_initial_hand = 0usize;
         let mut hidden_initial_deck = 0usize;
         let mut pool: Vec<InstanceId> = Vec::new();
@@ -1088,8 +1088,8 @@ impl Prepared {
                         }
                     } else if *seat == opp {
                         match source {
-                            KnowledgeSource::Drawn { filter } => {
-                                slots.extend(core::iter::repeat_n((at, filter.clone()), *len));
+                            KnowledgeSource::Drawn { method } => {
+                                slots.extend(core::iter::repeat_n((at, method.clone()), *len));
                             }
                             KnowledgeSource::Initial { .. } if *zone == ReserveZone::Hand => {
                                 hidden_initial_hand += len;
@@ -2259,13 +2259,13 @@ impl<'a> Gen<'a> {
                 KnowledgeEvent::Enter {
                     seat,
                     zone: ReserveZone::Hand,
-                    source: KnowledgeSource::Drawn { filter },
+                    source: KnowledgeSource::Drawn { method },
                     cards: Reveal::Hidden,
                     len,
                     ..
                 } if *seat == self.opp => {
                     for _ in 0..*len {
-                        drawn.push((at, filter.is_none()));
+                        drawn.push((at, *method == DrawMethod::Any));
                     }
                 }
                 KnowledgeEvent::Leave {
@@ -3323,7 +3323,7 @@ impl<'a> Gen<'a> {
                 };
                 EnterSource::Generated { card: kind }
             }
-            KnowledgeSource::Drawn { filter } => {
+            KnowledgeSource::Drawn { method } => {
                 if !ids_known {
                     let pos = pos.unwrap_or(0);
                     let protect = (0..len).any(|i| {
@@ -3331,10 +3331,10 @@ impl<'a> Gen<'a> {
                             && self.prep.returned_positions.contains(&(seat, pos + i))
                             && pos + i >= self.replay.reserves()[seat.index()].hand.len()
                     });
-                    ids = self.draw(at, seat, len, filter.as_ref(), protect);
+                    ids = self.draw(at, seat, len, method, protect);
                 }
                 EnterSource::Drawn {
-                    filter: filter.clone(),
+                    method: method.clone(),
                 }
             }
             KnowledgeSource::CopyOf { from, of } => {
@@ -3388,26 +3388,55 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// 仮説のデッキで `filter` に適合するカードの現在の最大コスト。すでに引いた `drawn` は除く。
+    /// 適合するカードが無いか、条件にコストの式があって適合を判定できなければ `None`。
+    fn highest_deck_cost(
+        &self,
+        seat: Seat,
+        filter: &cardsim_core::CardFilter,
+        drawn: &[InstanceId],
+    ) -> Option<u8> {
+        if filter.cost.is_some() {
+            return None;
+        }
+        self.replay.reserves()[seat.index()]
+            .deck
+            .iter()
+            .filter(|card| !drawn.contains(&card.id))
+            .filter_map(|card| {
+                let def = self.db.get(card.card());
+                let cost = cardsim_core::state::deck_card_cost(card, def);
+                filter.matches_at(def, cost).then_some(cost)
+            })
+            .max()
+    }
+
     /// 相手のデッキから `len` 枚を隠れて引く。公開される前に引かなければならない個体は、余裕が無くなったときに引く。
     /// 残りは絞りに適合するものから一様に選ぶ。
+    /// 最大コストの引きでは、求めた最大コストで候補を絞る [rule:deck.draw-highest-cost]。
     fn draw(
         &mut self,
         at: usize,
         seat: Seat,
         len: usize,
-        filter: Option<&cardsim_core::CardFilter>,
+        method: &DrawMethod,
         protect: bool,
     ) -> Vec<InstanceId> {
+        let filter = method.filter();
         let mut out = Vec::with_capacity(len);
         for _ in 0..len {
+            let highest = match method {
+                DrawMethod::HighestCost(filter) => self.highest_deck_cost(seat, filter, &out),
+                DrawMethod::Any | DrawMethod::Matching(_) => None,
+            };
             let matches = |this: &Self, id: InstanceId| {
                 let Some((_, card)) = this.replay.reserves()[seat.index()].get(id) else {
                     return false;
                 };
                 let def = this.db.get(card.card());
-                filter.is_none_or(|f| {
-                    f.matches_at(def, cardsim_core::state::deck_card_cost(card, def))
-                })
+                let cost = cardsim_core::state::deck_card_cost(card, def);
+                filter.is_none_or(|f| f.matches_at(def, cost))
+                    && highest.is_none_or(|highest| cost == highest)
             };
             let deck_ids: Vec<InstanceId> = self.replay.reserves()[seat.index()]
                 .deck
@@ -3494,7 +3523,7 @@ impl<'a> Gen<'a> {
                     .copied()
                     .filter(|&id| matches(self, id) && (!protect || !needed.contains(&id)))
                     .collect();
-                if candidates.is_empty() && protect {
+                if candidates.is_empty() && protect && highest.is_none() {
                     candidates = deck_ids.clone();
                 }
                 if candidates.is_empty() {
@@ -3503,6 +3532,16 @@ impl<'a> Gen<'a> {
                         .copied()
                         .filter(|&id| matches(self, id))
                         .collect();
+                }
+                // 最大コストの個体がすべて後までデッキに残る必要があっても、引き方を優先し、試行に矛盾を記録する。
+                if candidates.is_empty() && highest.is_some() {
+                    candidates = self.replay.reserves()[seat.index()]
+                        .deck
+                        .iter()
+                        .map(|c| c.id)
+                        .filter(|&id| !out.contains(&id) && matches(self, id))
+                        .collect();
+                    self.mismatches += 1;
                 }
                 if candidates.is_empty() && filter.is_some() {
                     self.note(ApproxKind::DrawRelaxed, at);
@@ -3524,7 +3563,41 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// 個体 `id` が `slots[k]` で最大コストになりうるか、現在のデッキから見積もる。
+    /// `cost` より高く条件に適合するカードが、`slots[k]` より前のドローで引き切れるかを調べる。
+    /// より高い適合カードが `slots[k]` より後までデッキに残る必要があれば、対象から外す。
+    fn may_be_highest_at(
+        &self,
+        k: usize,
+        filter: &cardsim_core::CardFilter,
+        id: InstanceId,
+        cost: u8,
+    ) -> bool {
+        if filter.cost.is_some() {
+            return true;
+        }
+        let until = self.prep.slots[k].0;
+        let mut higher = 0usize;
+        for card in &self.replay.reserves()[self.opp.index()].deck {
+            let def = self.db.get(card.card());
+            let other = cardsim_core::state::deck_card_cost(card, def);
+            if card.id == id || other <= cost || !filter.matches_at(def, other) {
+                continue;
+            }
+            if self
+                .keep_in_deck
+                .iter()
+                .any(|&(d, n)| n == card.id && d > until)
+            {
+                return false;
+            }
+            higher += 1;
+        }
+        higher <= k.saturating_sub(self.slot_cursor)
+    }
+
     /// 公開される個体（`needed_pool` の並び）ごとに、今の1枚より後の引きのうち、期限より前で、絞りに適合する引きの番号（`slots` の添字の昇順）を返す。
+    /// 最大コストの引きは、その時点で最大コストになりえないと見積もった個体の候補から外す。
     fn reach_rows(&self) -> Vec<(InstanceId, Vec<usize>)> {
         let from = (self.slot_cursor + 1).min(self.prep.slots.len());
         // マリガンで戻す位置への引きには、公開される個体を割り当てられない。
@@ -3549,10 +3622,16 @@ impl<'a> Gen<'a> {
                     .iter()
                     .copied()
                     .filter(|&k| {
-                        let (slot, filter) = &self.prep.slots[k];
+                        let (slot, method) = &self.prep.slots[k];
                         *slot < deadline
-                            && match (&basis, filter) {
+                            && match (&basis, method.filter()) {
                                 (Some((def, cost)), Some(f)) => f.matches_at(def, *cost),
+                                _ => true,
+                            }
+                            && match (&basis, method) {
+                                (Some((_, cost)), DrawMethod::HighestCost(filter)) => {
+                                    self.may_be_highest_at(k, filter, id, *cost)
+                                }
                                 _ => true,
                             }
                     })
@@ -3861,6 +3940,21 @@ impl<'a> Gen<'a> {
                 }
             },
         };
+        // 最大コストの引きがある場合、手札から出るはずの個体がデッキに残っていれば、試行に矛盾を記録する。
+        if from == ReserveZone::Hand
+            && seat == self.opp
+            && self
+                .prep
+                .slots
+                .iter()
+                .any(|(_, method)| matches!(method, DrawMethod::HighestCost(_)))
+            && self.replay.reserves()[seat.index()]
+                .deck
+                .iter()
+                .any(|card| ids.contains(&card.id))
+        {
+            self.mismatches += 1;
+        }
         // 出る個体の種類（仮説の個体の種類）。
         let reserve_kinds: Vec<CardId> = ids
             .iter()

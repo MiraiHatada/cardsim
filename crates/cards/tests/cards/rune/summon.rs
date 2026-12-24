@@ -159,3 +159,26 @@ fn workshop_move_enhance_eight_gives_storm_to_all_three() {
         "all three have storm"
     );
 }
+
+// 《文面:11132110》
+#[test]
+fn glorious_witch_fills_the_board_with_snowmen_and_buffs_them() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolve(vec![11132110], 8, 10));
+    step(&mut g, &db, Action::Play { hand: 0 });
+    let cards: Vec<u32> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.card.raw())
+        .collect();
+    assert_eq!(cards, [11132110, 90001140, 90001140, 90001130, 90001130]);
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    let stats: Vec<_> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| (u.atk, u.life))
+        .collect();
+    assert_eq!(stats, [(7, 7), (3, 2), (3, 2), (2, 4), (2, 4)]);
+}

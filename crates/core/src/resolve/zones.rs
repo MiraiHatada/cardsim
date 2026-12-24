@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 
+use super::triggers::has_direct_summon;
 use super::{
     CardDb, CardFilter, CardId, Ctx, Evolution, Game, Held, InstanceId, MAX_BOARD, MAX_HAND,
     PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes, Unit, WatchCommon,
@@ -13,7 +14,7 @@ use crate::state::Unseen;
 use crate::effect::{Event, Zone};
 use crate::occurrence::{AddedSource, BoardLeave, Occurrence};
 use crate::state::BoardLoss;
-use crate::trace::{Latent, LeaveTo, SeatSet, Selector};
+use crate::trace::{DrawMethod, Latent, LeaveTo, SeatSet, Selector};
 
 /// プレイしたカードが場に出るときに渡す、プレイの情報と手札のスナップショット。
 pub(super) struct PlayEntry {
@@ -161,7 +162,7 @@ impl Game {
     /// ユニットを `seat` の場に出し、場に出たカードの履歴を更新する。
     /// 誘発した能力と印の合算は呼び出し側が積む。
     /// 照合の共通の欄は、`commit` した `Occurrence` から作って返す。
-    fn arrive_unit(
+    pub(super) fn arrive_unit(
         &mut self,
         db: &CardDb,
         seat: Seat,
@@ -342,11 +343,12 @@ impl Game {
     /// 封をしていない盤面は記録を積まないだけで、同じ状態になる。
     pub(super) fn transform_reserve_cards(
         &mut self,
+        db: &CardDb,
         ctx: &mut Ctx,
         at: Option<Selector>,
         ids: &[InstanceId],
         into: Latent<CardId>,
-    ) {
+    ) -> Result<(), Unseen> {
         let owner = ctx.controller;
         let remembered_target = at.is_some() && at == ctx.remembered_at;
         let mut from = Vec::with_capacity(ids.len());
@@ -406,6 +408,7 @@ impl Game {
                     .map(Selector::Group)
             };
         }
+        self.settle_deck(db, owner)
     }
     // ----- トリガー -------------------------------------------------------
 
@@ -632,24 +635,33 @@ impl Game {
         db: &CardDb,
         ctx: &mut Ctx,
         card: ReserveCard,
-        filter: Option<&CardFilter>,
+        method: DrawMethod<&CardFilter>,
     ) -> Result<(), Unseen> {
         let seat = ctx.controller;
-        // 手札が埋まっていて燃えるときのための、デッキでのコスト。
-        let (card_id, state) = card.seen()?;
-        let cost = state.deck_cost(db.get(card_id));
-        if let Some((id, drawn)) = self.deck_to_hand(db, seat, card, filter)? {
-            self.queue_drawn_triggers(db, drawn);
+        // 手札が上限に達して燃えるときだけ、デッキでのコストを参照する。
+        let burned_cost = if self.player(seat).hand.len() >= MAX_HAND {
+            let (card_id, state) = card.seen()?;
+            state.deck_cost(db.get(card_id))
+        } else {
+            0
+        };
+        if let Some((id, drawn)) = self.deck_to_hand(db, seat, card, method)? {
+            self.queue_drawn_triggers(db, drawn)?;
             ctx.push_added(id, SeatSet::of(seat));
         } else {
-            ctx.overflow_cost += i32::from(cost);
+            ctx.overflow_cost += i32::from(burned_cost);
         }
         Ok(())
     }
 
     /// 適合する手札のカードをデッキの集まりに加える。
     /// カードは手札で受けた変化すべて [rule:hand-to-deck.keeps] と `InstanceId` を保つので、もう処理待ちにある【スペルブースト時】がそこでも見つけられる。
-    pub(super) fn hand_to_deck(&mut self, seat: Seat, pick: impl Fn(&ReserveCard) -> bool) {
+    pub(super) fn hand_to_deck(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        pick: impl Fn(&ReserveCard) -> bool,
+    ) -> Result<(), Unseen> {
         let p = self.player_mut(seat);
         let (gone, kept): (Vec<ReserveCard>, Vec<ReserveCard>) = core::mem::take(&mut p.hand)
             .into_iter()
@@ -666,6 +678,31 @@ impl Game {
                 ids: &ids,
             });
         }
+        self.settle_deck(db, seat)
+    }
+
+    /// デッキへの追加・置き換えの直後に呼ぶ。
+    /// 次の効果や誘発がデッキを参照する前に、中身の無い札が1枚でもあればデッキ全体の中身を抜く。
+    /// デッキには順序がなく、引く札は乱数で決まるため、見える札と中身の無い札を混ぜない。
+    ///
+    /// 抜く札が【直接召喚】を持つなら、抜かずに失敗する。
+    /// 存在が確定しているカードの能力を省略しないため。
+    pub(crate) fn settle_deck(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
+        let cards = self.player(seat).deck.cards();
+        if !cards.iter().any(ReserveCard::is_unseen) {
+            return Ok(());
+        }
+        let direct = cards
+            .iter()
+            .filter_map(ReserveCard::as_hidden_source)
+            .any(|(_, card)| has_direct_summon(db.get(card)));
+        if direct {
+            return Err(Unseen);
+        }
+        for card in &mut self.player_mut(seat).deck {
+            card.blank();
+        }
+        Ok(())
     }
 
     /// 適合する手札のカードを左から墓場に動かし、その「これが捨てられたとき」を処理待ちに積む [rule:discard.left-order] [rule:resolve.queue-order]。

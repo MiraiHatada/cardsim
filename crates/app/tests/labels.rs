@@ -339,6 +339,7 @@ fn sigil_amulet(name: &str, sigil_kind: Option<SigilKind>) -> BoardCardView {
         has_sigils: true,
         sigil_kind,
         info: None,
+        counts: Vec::new(),
     }
 }
 

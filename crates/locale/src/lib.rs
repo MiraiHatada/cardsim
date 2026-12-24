@@ -19,8 +19,8 @@ use alloc::string::String;
 mod screen;
 
 pub use screen::{
-    CARD_BACK, CardKindName, ClassName, ExtraPpName, KeywordName, MatchKindName, MenuName,
-    ScreenName, SigilName, StatRow,
+    CARD_BACK, CardKindName, ClassName, CountName, ExtraPpName, KeywordName, MatchKindName,
+    MenuName, ScreenName, SigilName, StatRow,
 };
 
 /// 画面の言語。既定は日本語。

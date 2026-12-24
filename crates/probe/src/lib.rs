@@ -25,6 +25,8 @@ pub use run::{Failure, Report, Request, run};
 
 /// 第10弾環境のデッキを収めたディレクトリ。リポジトリのルートからの相対パス。
 pub const NEWEST_DECKS: &str = "fixtures/decks/env10/r1";
-/// 最新の環境のデッキなら何でもよいツールとテストが使う2つ（ロイヤルとドラゴン）。新しい弾では、ここを差し替える。
+/// デッキを問わないツールとテスト用の見本（ロイヤルとドラゴン）。
 pub const SWORD_DECK: &str = "fixtures/decks/env10/r1/sword_rally.damo";
 pub const DRAGON_DECK: &str = "fixtures/decks/env10/r1/dragon_ramp.damo";
+/// 見本のデッキを組んだ環境。見本と同じ環境で対局するときに指定する。
+pub const DECKS_ENVIRONMENT: Environment = Environment::new(10, 1);

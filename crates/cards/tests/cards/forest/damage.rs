@@ -416,3 +416,18 @@ fn ungia_raises_damage_after_a_leader_attack() {
         assert_eq!(opp.board[0].life, 1);
     }
 }
+
+// 《文面:11114120》
+#[test]
+fn queen_piercy_draws_recovers_and_strikes_on_other_plays() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11114120], 6);
+    add_follower(&mut g, Seat::Second, 801, QUICKBLADER, 1, 9);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    let me = g.player(Seat::First);
+    assert_eq!((me.hand.len(), me.pp), (2, 3));
+    assert_eq!(stats(&g, Seat::Second), [(1, 9)], "not for itself");
+
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(stats(&g, Seat::Second), [(1, 7)]);
+}

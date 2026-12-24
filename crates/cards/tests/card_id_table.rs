@@ -188,12 +188,29 @@ fn cards_without_script(table: &CardIdTable, scripted: &[CardId]) -> Vec<CardId>
         .collect()
 }
 
+/// カードIDテーブルにあってスクリプトの無いカードの一覧。
+/// クラスごとにカードID順で1行に1件を書く。スクリプトを登録したら取り除く。
+#[rustfmt::skip]
+const UNWRITTEN: &[u32] = &[
+];
+
 #[test]
-fn every_card_in_the_table_has_a_script() {
-    let missing = cards_without_script(&card_id_table(), &cardsim_cards::scripted());
+fn the_cards_without_a_script_are_exactly_the_unwritten_list() {
+    let missing: BTreeSet<CardId> =
+        cards_without_script(&card_id_table(), &cardsim_cards::scripted())
+            .into_iter()
+            .collect();
+    let listed: BTreeSet<CardId> = UNWRITTEN.iter().copied().map(CardId::new).collect();
+    assert_eq!(listed.len(), UNWRITTEN.len(), "an id is listed twice");
+    let unlisted: Vec<_> = missing.difference(&listed).collect();
     assert!(
-        missing.is_empty(),
-        "cards in the card ID table without a script: {missing:?}"
+        unlisted.is_empty(),
+        "cards without a script that are not listed: {unlisted:?}"
+    );
+    let written: Vec<_> = listed.difference(&missing).collect();
+    assert!(
+        written.is_empty(),
+        "listed cards that have a script or are not in the table: {written:?}"
     );
 }
 

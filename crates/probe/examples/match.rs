@@ -22,7 +22,7 @@ use cardsim_probe::{
 #[command(
     name = "match",
     about = "Plays `games` games between two agents on the card ID table built into the build, with names, texts and images from fetched/cards.json (the card catalog is cached in cache/)",
-    long_about = "Plays `games` games between two agents on the card ID table built into the build, with names, texts and images from fetched/cards.json (the card catalog is cached in cache/).\n\nThe card ID table decides the usable sets and the card numbers. --env chooses the environment and its revision. --format chooses the format word. What is not given comes from the format rows of the two decks: the words must agree; without --env the newest form of that word is played. A deck's format row names the format it was built for and the environment it was built in; the environment does not decide the game's. Decks without a format row mean unlimited. The record says which format it was played in."
+    long_about = "Plays `games` games between two agents on the card ID table built into the build, with names, texts and images from fetched/cards.json (the card catalog is cached in cache/).\n\nThe card ID table decides the usable sets and the card numbers. --env chooses the environment and its revision. --format chooses the format word. What is not given comes from the format rows of the two decks: the words must agree; without --env the newest form of that word is played, except that the two default decks are played in the environment they were built in. A deck's format row names the format it was built for and the environment it was built in; the environment does not decide the game's. Decks without a format row mean unlimited. The record says which format it was played in."
 )]
 struct Cli {
     #[arg(
@@ -63,7 +63,7 @@ struct Cli {
         help = "Deck on side B"
     )]
     deck_b: String,
-    #[arg(long, value_name = "N[.R]", value_parser = parse_environment, help = "Play in environment N.R (the Nth card set at revision R); R defaults to the newest revision of N. Without it the newest form of the decks' format word is played")]
+    #[arg(long, value_name = "N[.R]", value_parser = parse_environment, help = "Play in environment N.R (the Nth card set at revision R); R defaults to the newest revision of N. Without it the newest form of the decks' format word is played, except that the two default decks are played in the environment they were built in")]
     env: Option<Environment>,
     #[arg(long, value_name = "word", value_parser = parse_format, help = "Format of the games: rotation, unlimited or infinity; unlimited reads the newest banned/restricted list. Without it the decks' format rows decide (their words must agree)")]
     format: Option<FormatWord>,
@@ -187,6 +187,14 @@ impl Cli {
         Ok(())
     }
 
+    /// `--env` を優先する。指定が無く両方が既定のデッキなら、デッキを組んだ環境を使う。
+    fn environment(&self) -> Option<Environment> {
+        let default_decks =
+            self.deck_a == cardsim_probe::SWORD_DECK && self.deck_b == cardsim_probe::DRAGON_DECK;
+        self.env
+            .or_else(|| default_decks.then_some(cardsim_probe::DECKS_ENVIRONMENT))
+    }
+
     /// 対局を回す依頼。
     fn request(&self) -> Request {
         Request {
@@ -195,7 +203,7 @@ impl Cli {
             agent_b: self.agent_b,
             deck_a: PathBuf::from(&self.deck_a),
             deck_b: PathBuf::from(&self.deck_b),
-            environment: self.env,
+            environment: self.environment(),
             format: self.format,
             seed_offset: self.seed_offset,
             record: self.record.as_ref().map(PathBuf::from),

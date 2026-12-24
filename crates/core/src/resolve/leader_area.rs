@@ -59,7 +59,10 @@ impl Game {
         self.player_mut(seat).leader_area.crests[i].countdown = Some(c);
         let lost = c == 0;
         // 0になったクレストも、カウントが0の盤面を写してから取り除く。
-        self.commit(Occurrence::CountdownChanged { unit: id });
+        self.commit(Occurrence::CountdownChanged {
+            unit: id,
+            countdown: c,
+        });
         if !lost {
             return None;
         }

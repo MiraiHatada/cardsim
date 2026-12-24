@@ -17,4 +17,6 @@ extern crate alloc;
 
 mod describe;
 
-pub use describe::{card_name, describe_action, describe_candidate, describe_step};
+pub use describe::{
+    card_name, describe_action, describe_candidate, describe_step, short_card_name,
+};

@@ -5,6 +5,7 @@ use super::{
     ReserveZone, Seat, Unseen, WatchCommon,
 };
 use crate::effect::{Event, EvolutionKind, EvolutionMethod};
+use crate::moments::StatsChange;
 
 impl Game {
     pub(super) fn evolve_by_effect(
@@ -63,8 +64,13 @@ impl Game {
             u.life += life;
             u.max_life += life;
             // 能力を積んでからステータス変更を記録する。照合と `commit` には同じ `Occurrence` を使う。
+            let change = StatsChange::Added {
+                atk,
+                life,
+                until: None,
+            };
             let occurrence = self
-                .stats_changed_occurrence(db, id)
+                .stats_changed_occurrence(db, id, change)
                 .expect("the buffed unit is on the board");
             let common = WatchCommon::from_occurrence(&occurrence);
             if atk > 0 || life > 0 {
@@ -102,7 +108,7 @@ impl Game {
             u.max_life = life;
             u.life = life;
         }
-        self.commit_stats_changed(db, id);
+        self.commit_stats_changed(db, id, StatsChange::Set { atk, life });
     }
 
     /// 手札・デッキのカードのコストを変える操作を、1つの `Mutate` として積む。
@@ -119,20 +125,13 @@ impl Game {
         ctx: &Ctx,
         ids: &[InstanceId],
         op: ReserveMutation,
-    ) -> Result<(), Unseen> {
-        self.mutate_reserve(db, ctx.reserve_at.clone(), ids, op)?;
-        Ok(())
+    ) {
+        self.mutate_reserve(db, ctx.reserve_at.clone(), ids, op);
     }
 
     /// デッキにある自分のフォロワー全体のステータスを変える。変化はデッキのフォロワーだけが受ける。
     /// 1つの `Mutate` として積む（(card:10714112)）。
-    pub(super) fn buff_deck_followers(
-        &mut self,
-        db: &CardDb,
-        seat: Seat,
-        atk: i32,
-        life: i32,
-    ) -> Result<(), Unseen> {
+    pub(super) fn buff_deck_followers(&mut self, db: &CardDb, seat: Seat, atk: i32, life: i32) {
         let filter = CardFilter {
             kind: Some(CardKind::Follower),
             ..CardFilter::ANY
@@ -143,7 +142,6 @@ impl Game {
             ReserveZone::Deck,
             filter,
             ReserveMutation::Buff { atk, life },
-        )?;
-        Ok(())
+        );
     }
 }

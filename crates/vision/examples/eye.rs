@@ -246,7 +246,8 @@ fn run_index(args: IndexArgs, dirs: &cardsim_files::DataDirs) -> Result<(), Stri
     )?;
 
     let t0 = std::time::Instant::now();
-    let index = cardsim_vision::art::ArtIndex::build(&catalog, &images_path)?;
+    let table = cardsim_cards::card_id_table();
+    let index = cardsim_vision::art::ArtIndex::build(&catalog, &table, &images_path)?;
     index
         .save(&out_path)
         .map_err(|e| format!("failed to save index to '{}': {e}", out_path.display()))?;
@@ -294,6 +295,7 @@ fn run_gallery(args: GalleryArgs, dirs: &cardsim_files::DataDirs) -> Result<(), 
     let t0 = std::time::Instant::now();
     let built = cardsim_vision::gallery::Gallery::build(
         &catalog,
+        &table,
         |id| table.contains(id) && !without.contains(&id.raw()),
         &images_path,
     )?;
@@ -308,9 +310,10 @@ fn run_gallery(args: GalleryArgs, dirs: &cardsim_files::DataDirs) -> Result<(), 
         hash = hash.wrapping_mul(0x100000001b3);
     }
     println!(
-        "saved {} looks (missing {}) to {} in {:.2}s; {} bytes, fnv1a64 {:016x}",
+        "saved {} looks (missing {}, skipped {} with the same art) to {} in {:.2}s; {} bytes, fnv1a64 {:016x}",
         built.gallery.len(),
         built.missing,
+        built.same_art,
         out_path.display(),
         elapsed.as_secs_f64(),
         bytes.len(),
@@ -549,7 +552,7 @@ mod tests {
         image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 50, 255]))
             .save(images.join("test-card.png"))
             .expect("the card image");
-        cardsim_vision::art::ArtIndex::build(&catalog, &images)
+        cardsim_vision::art::ArtIndex::build(&catalog, &cardsim_cards::card_id_table(), &images)
             .expect("the test catalog has its image")
             .save(&dirs.eye_index())
             .expect("the art index is saved");

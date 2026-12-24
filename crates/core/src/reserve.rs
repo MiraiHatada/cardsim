@@ -207,6 +207,30 @@ impl ReserveCard {
         }
     }
 
+    /// カードIDと状態を消す。個体IDは保つ。
+    pub(crate) fn blank(&mut self) {
+        self.card = UNSEEN_CARD;
+        self.state = ReserveState::default();
+    }
+
+    /// 中身が無いか。中身そのものが必要なら [`ReserveCard::seen`] で失敗を返す。
+    pub(crate) fn is_unseen(&self) -> bool {
+        self.card == UNSEEN_CARD
+    }
+
+    /// 見えている札だけに `mutation` を適用する。
+    /// 一度抜いた中身は復元しないため、元の札に対する変化は後から参照されない。
+    pub(crate) fn apply_if_seen(
+        &mut self,
+        db: &CardDb,
+        zone: ReserveZone,
+        mutation: &ReserveMutation,
+    ) {
+        if let Ok((card, state)) = self.seen_mut() {
+            state.apply(db, card, zone, mutation);
+        }
+    }
+
     /// カードIDと状態の可変参照。中身の無い札では `Unseen` を返す。
     pub(crate) fn seen_mut(&mut self) -> Result<(CardId, &mut ReserveState), Unseen> {
         if self.card == UNSEEN_CARD {

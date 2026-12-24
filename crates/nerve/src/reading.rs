@@ -204,24 +204,52 @@ pub struct Hud {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
     pub hud: Hud,
-    /// 手札を読んだときだけ `Some`。空の手札と、読んでいない手札を区別する。
+    /// 認識した手札の並び。未読や判定不能は `None` で、手札0枚を意味しない。
     pub hand: Option<Hand>,
     /// 盤面を読んだときだけ `Some`。
     pub board: Option<Board>,
     pub turn_button: TurnButton,
 }
 
-/// 自分の手札。カードは左から右の順。
-#[derive(Clone, Debug, Default, PartialEq)]
+/// 自分の手札の並び方。上げた形では大きな弧を描き、下げた形では右下に小さく並ぶ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandLayout {
+    Raised,
+    Lowered,
+}
+
+impl HandLayout {
+    pub fn name(self) -> &'static str {
+        match self {
+            HandLayout::Raised => "raised",
+            HandLayout::Lowered => "lowered",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            "raised" => Some(HandLayout::Raised),
+            "lowered" => Some(HandLayout::Lowered),
+            _ => None,
+        }
+    }
+}
+
+/// 認識した自分の手札。カードは画面の左から順に並び、件数が手札の枚数を表す。
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hand {
+    pub layout: HandLayout,
     pub cards: Vec<HandCard>,
 }
 
 /// 手札の位置ごとのカードの読み。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandCard {
-    /// 手札の左からの位置（0オリジン）。持ち上げられたカードの穴も1枚として数える。
+    /// 手札の左からの位置（0オリジン）。コストのバッジが見えない位置も1枚として数える。
     pub index: u32,
+    /// コストバッジが見えたか。偽はバッジが見えなかったことだけを表し、カードIDと名前の欄は空。
+    /// カードの持ち上げ、覆い、暗転など、見えなかった理由は区別しない。
+    pub seen: bool,
     /// 同定したカードID。同定できなければ `None`。
     pub card: Option<CardId>,
     /// 一致した名前。表示どおり（カタログ名かスタイル名）。
@@ -358,6 +386,7 @@ pub struct TurnButton {
 pub(crate) fn write(writer: &mut Writer, reading: &Reading) {
     write_hud(writer, &reading.hud);
     if let Some(hand) = &reading.hand {
+        writer.word("hand.layout", hand.layout.name());
         writer.number("hand.count", hand.cards.len());
         for card in &hand.cards {
             writer.item("hand", &hand_card_item(card));
@@ -485,6 +514,7 @@ fn read_hud(parsed: &Parsed<'_>) -> Result<Hud, LineError> {
 fn hand_card_item(card: &HandCard) -> Item {
     let mut item = Item::new();
     item.number(card.index);
+    item.flag(card.seen);
     item.optional_number(card.card.map(CardId::raw));
     item.optional_text(card.name.as_deref());
     item.text(&card.ocr);
@@ -502,11 +532,17 @@ fn read_hand(parsed: &Parsed<'_>) -> Result<Option<Hand>, LineError> {
         .iter()
         .filter(|field| field.name() == "hand")
         .collect();
+    let layout = optional(parsed, "hand.layout", |field| {
+        enum_word(field, HandLayout::parse, "hand layout")
+    })?;
     let Some(count) = optional(parsed, "hand.count", Field::number::<usize>)? else {
-        if items.is_empty() {
+        if items.is_empty() && layout.is_none() {
             return Ok(None);
         }
-        return Err(parsed.bad("a hand card without the field 'hand.count'"));
+        return Err(parsed.bad("a hand without the field 'hand.count'"));
+    };
+    let Some(layout) = layout else {
+        return Err(parsed.bad("a hand without the field 'hand.layout'"));
     };
     if items.len() != count {
         return Err(parsed.bad(format!(
@@ -518,26 +554,37 @@ fn read_hand(parsed: &Parsed<'_>) -> Result<Option<Hand>, LineError> {
     for (position, field) in items.iter().enumerate() {
         cards.push(read_hand_card(field, position)?);
     }
-    Ok(Some(Hand { cards }))
+    Ok(Some(Hand { layout, cards }))
 }
 
 fn read_hand_card(field: &Field<'_>, position: usize) -> Result<HandCard, LineError> {
-    need_values(field, 9)?;
+    need_values(field, 10)?;
     let index = item_number(field, 0)?;
     if index != position as u32 {
         return Err(item_error(field, 0, "the card's position"));
     }
-    Ok(HandCard {
+    let card = HandCard {
         index,
-        card: item_optional_number::<u32>(field, 1)?.map(CardId::new),
-        name: item_optional_text(field, 2)?.map(str::to_string),
-        ocr: item_text(field, 3)?.to_string(),
-        cost_badge_x: item_float(field, 4)?,
-        art: item_optional_number::<u32>(field, 5)?.map(CardId::new),
-        art_conf: item_float(field, 6)?,
-        name_rate: item_optional_float(field, 7)?,
-        name_margin: item_optional_float(field, 8)?,
-    })
+        seen: item_flag(field, 1)?,
+        card: item_optional_number::<u32>(field, 2)?.map(CardId::new),
+        name: item_optional_text(field, 3)?.map(str::to_string),
+        ocr: item_text(field, 4)?.to_string(),
+        cost_badge_x: item_float(field, 5)?,
+        art: item_optional_number::<u32>(field, 6)?.map(CardId::new),
+        art_conf: item_float(field, 7)?,
+        name_rate: item_optional_float(field, 8)?,
+        name_margin: item_optional_float(field, 9)?,
+    };
+    let identified = card.card.is_some()
+        || card.name.is_some()
+        || !card.ocr.is_empty()
+        || card.art.is_some()
+        || card.name_rate.is_some()
+        || card.name_margin.is_some();
+    if !card.seen && identified {
+        return Err(item_error(field, 1, "true for an identified card"));
+    }
+    Ok(card)
 }
 
 fn board_card_item(card: &BoardCard) -> Item {

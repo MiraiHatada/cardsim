@@ -1082,30 +1082,30 @@ fn hovering_an_action_row_reports_it_and_hovering_away_clears_it() {
     let state = gui.state();
     assert_eq!(state["screen"].as_str(), Some("game"));
     assert_eq!(state["operable"].as_bool(), Some(true));
-    assert_eq!(state["hovered_action"], Value::Null);
     let tree = gui.tree();
     assert!(
         gui.element(&tree, "play-action-0").is_some(),
         "the actions list is drawn"
     );
 
-    ctl(gui.port, &["hover", "play-action-0"]);
-    assert!(
-        !gui.state()["hovered_action"].is_null(),
-        "hovering an action row reports the action"
-    );
-
-    // 行の外（対戦ログの欄の中心）へ動かすと消える。
+    // 起動した直後は、本物のマウスが行の上にあることがある。先に行の外（対戦ログの欄の中心）へ動かす。
+    // 1回の `batch` にまとめる。別々の呼び出しにすると、間に届くウィンドウの通知が本物のマウスの位置へ戻しうる。
     let log = gui.element(&tree, ids::PLAY_LOG).expect("the log pane");
     let bound = |index: usize| log["bounds"][index].as_f64().expect("a bound");
     let x = bound(0) + bound(2) / 2.0;
     let y = bound(1) + bound(3) / 2.0;
-    ctl(
-        gui.port,
-        &["hover-at", &format!("{x:.1}"), &format!("{y:.1}")],
+    let away = format!(r#"{{"cmd":"hover-at","x":{x:.1},"y":{y:.1}}}"#);
+    let state = r#"{"cmd":"state"}"#;
+    let on_row = r#"{"cmd":"hover","id":"play-action-0"}"#;
+    let steps = format!("[{away},{state},{on_row},{state},{away},{state}]");
+    let batch = ctl(gui.port, &["batch", &steps]);
+    let hovered = |step: usize| &batch["steps"][step]["hovered_action"];
+    assert_eq!(*hovered(1), Value::Null, "the pointer is outside the rows");
+    assert!(
+        hovered(3).is_string(),
+        "hovering an action row reports the action: {batch}"
     );
-    assert_eq!(gui.state()["hovered_action"], Value::Null);
-
+    assert_eq!(*hovered(5), Value::Null, "hovering away clears it");
     // 無い要素への hover は click と同じく失敗する。
     let output = run_ctl(gui.port, &["hover", "no-such-element"]);
     let answer: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())

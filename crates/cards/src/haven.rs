@@ -11,8 +11,8 @@ use cardsim_core::{
 };
 
 use crate::Registry;
-use crate::revision::PATCH_6_2;
-use crate::tokens::CLUE;
+use crate::revision::{PATCH_6_2, PATCH_11_0};
+use crate::tokens::{CLUE, SNOW_KNIGHT};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -1745,7 +1745,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         &[],
         vec![Ability::new(
             Watch::on(Event::StatRaised),
-            Heal(OwnLeader, 1.into()),
+            OncePerTurn(Box::new(Heal(OwnLeader, 1.into()))),
         )],
     )
     .keywords(Keywords::WARD);
@@ -2176,6 +2176,165 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(Trigger::last_words(), Damage(EnemyLeader, 2.into())),
         ],
     );
+
+    // 《文面:11161110》
+    r.script(
+        11161110,
+        &[],
+        vec![Ability::new(Fanfare, Summon(SNOW_KNIGHT, 2.into()))],
+    )
+    .keywords(Keywords::STORM);
+
+    // 《文面:11161120》
+    r.script(
+        11161120,
+        &[6],
+        vec![Ability::new(
+            Fanfare,
+            If(
+                Cond::Enhanced(6),
+                Box::new(Seq(vec![
+                    Buff(This, 2, 2),
+                    Grant(This, Keywords::STORM.into()),
+                ])),
+            ),
+        )],
+    )
+    .keywords(Keywords::RUSH);
+
+    // 《文面:11161310》
+    r.script(
+        11161310,
+        &[3],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                Heal(OwnLeader, 1.into()),
+                If(Cond::Enhanced(3), Box::new(Draw(2.into()))),
+            ]),
+        )],
+    );
+
+    // 《文面:11162110》
+    r.script(
+        11162110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Heal(OwnLeader, 1.into())),
+            Ability::new(
+                Watch::on(Event::LeaderHealed).by(Actor::Ally),
+                If(
+                    Cond::OwnTurn,
+                    Box::new(Damage(RandomEnemyFollowers(1), 3.into())),
+                ),
+            ),
+        ],
+    );
+
+    // 《文面:11162120》
+    r.script(
+        11162120,
+        &[],
+        vec![Ability::new(Fanfare, Banish(EnemyFollowersLifeAtMost(3)))],
+    );
+
+    // 《文面:11162310》
+    r.script(
+        11162310,
+        &[],
+        vec![Ability::new(Spell, Destroy(RandomMaxAtkFollowers(1)))],
+    );
+
+    // 《文面:11163110》
+    r.script(
+        11163110,
+        &[6],
+        vec![
+            Ability::new(
+                Fanfare,
+                If(
+                    Cond::Enhanced(6),
+                    Box::new(EvolveTargets(This, EvolveKind::SuperEvolve)),
+                ),
+            ),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Heal(OwnLeader, Value::when(Cond::ThisEvolved, 2, 1)),
+            ),
+        ],
+    );
+
+    // 《文面:11163310》
+    r.script(
+        11163310,
+        &[],
+        vec![
+            Ability::new(
+                Spell,
+                Seq(vec![
+                    HandToDeck(0),
+                    GainCrest {
+                        crest: REFINED_BAKING_CREST,
+                        enemy: false,
+                    },
+                ]),
+            )
+            .choose(AllyHandCard, 1),
+        ],
+    );
+
+    // 《文面:11163312》
+    r.script(
+        REFINED_BAKING_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
+            Seq(vec![Draw(1.into()), Heal(OwnLeader, 1.into())]),
+        )],
+    )
+    .countdown(3);
+
+    // 《文面:11164110》
+    r.script(
+        11164110,
+        &[],
+        vec![
+            Ability::new(Evolve, Summon(ELANAS_PRAYER, 1.into())),
+            Ability::new(SuperEvolve, Heal(OwnLeader, 3.into())),
+        ],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11164120》
+    r.script(
+        11164120,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                DrawFiltered(
+                    CardFilter {
+                        kind: Some(CardKind::Follower),
+                        min_cost: Some(5),
+                        ..CardFilter::ANY
+                    },
+                    1,
+                ),
+            ),
+            Ability::new(Evolve, Damage(Chosen(0), 2.into())).choose(EnemyFollower, 1),
+        ],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:90064220》
+    r.script(
+        ELANAS_PRAYER.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::LeaderHealed).by(Actor::Ally),
+            If(Cond::OwnTurn, Box::new(Buff(AllyFollowers, 1, 1))),
+        )],
+    );
 }
 /// 過去の版（パッチを戻したときの姿）。
 /// 今の版は `register` にあり、旧版は丸ごと書く（`Ability` の木構造の差分は表現できない）。
@@ -2203,9 +2362,24 @@ pub(crate) fn register_environments(r: &mut impl Registry) {
     )
     .faith(0, FaithGain::AmuletDestroyed);
     // 【守護】はこの版には無い。`keywords` を書かない（`CardDef::default()` の `Keywords::NONE`）。
+
+    // 《文面:10361120》
+    // `PATCH_11_0` の変更前。+されるたびに回復する。
+    r.environment(
+        PATCH_11_0,
+        10361120,
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::StatRaised),
+            Heal(OwnLeader, 1.into()),
+        )],
+    )
+    .keywords(Keywords::WARD);
 }
 
 // クレスト：クレストを持つカードの id の末尾を2にしたもの。
+const REFINED_BAKING_CREST: CardId = CardId::new(11163312);
+const ELANAS_PRAYER: CardId = CardId::new(90064220);
 const LITHELIEL_CREST: CardId = CardId::new(10864122);
 const VERDILIA_CASTEL_CREST: CardId = CardId::new(10864112);
 const ELLERDE_CREST: CardId = CardId::new(10964112);

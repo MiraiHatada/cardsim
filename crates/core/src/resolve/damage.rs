@@ -4,6 +4,7 @@ use super::{
     CardDb, Ctx, Evolution, Game, InstanceId, Keywords, Queued, Seat, SigilKind, Unit, WatchEvent,
 };
 use crate::effect::Event;
+use crate::moments::KeywordChange;
 use crate::occurrence::Occurrence;
 use crate::state::LeaderMarks;
 
@@ -177,7 +178,12 @@ impl Game {
             return;
         }
         u.strip_keywords(Keywords::AMBUSH);
-        self.commit(Occurrence::KeywordsChanged { unit: id });
+        self.commit(Occurrence::KeywordsChanged {
+            unit: id,
+            change: KeywordChange::Lost {
+                keywords: Keywords::AMBUSH,
+            },
+        });
     }
 
     /// 場のユニットにダメージを与える。実際に与えたダメージを返す。
@@ -201,8 +207,12 @@ impl Game {
         let u = &mut self.player_mut(seat).board[i];
         if lost_barrier {
             u.strip_keywords(Keywords::BARRIER);
+            self.commit(Occurrence::KeywordsChanged {
+                unit: id,
+                change: KeywordChange::BarrierSpent,
+            });
         }
-        u.life -= dealt;
+        self.player_mut(seat).board[i].life -= dealt;
         self.commit(Occurrence::UnitDamaged {
             unit: id,
             amount: dealt,

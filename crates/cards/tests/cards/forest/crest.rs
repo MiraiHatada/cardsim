@@ -445,3 +445,33 @@ fn beast_memoir_summons_evidence_and_the_crest_summons_a_rat_at_turn_start() {
         "the crest summons the rat at the start of the turn"
     );
 }
+
+// 《文面:11111310》
+//
+// 《文面:11111312》
+#[test]
+fn scale_spread_lowers_enemy_life_on_its_owners_two_turn_ends() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11111310], 7);
+    add_follower(&mut g, Seat::First, 701, QUICKBLADER, 1, 9);
+    add_follower(&mut g, Seat::Second, 801, QUICKBLADER, 3, 12);
+    add_follower(&mut g, Seat::Second, 802, QUICKBLADER, 3, 5);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(stats(&g, Seat::Second), [(3, 12), (3, 5)]);
+
+    end_turn(&mut g, &db);
+    assert_eq!(stats(&g, Seat::Second), [(3, 7)], "a 3/5 follower dies");
+    assert_eq!(stats(&g, Seat::First), [(1, 9)]);
+
+    step(&mut g, &db, Action::EndTurn);
+    assert_eq!(
+        stats(&g, Seat::Second),
+        [(3, 7)],
+        "not at the enemy turn end"
+    );
+    end_turn(&mut g, &db);
+    assert_eq!(stats(&g, Seat::Second), [(3, 2)]);
+
+    step(&mut g, &db, Action::EndTurn);
+    assert!(g.player(Seat::First).leader_area.crests.is_empty());
+}

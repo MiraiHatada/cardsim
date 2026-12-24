@@ -726,3 +726,38 @@ fn a_banish_all_amulets_removes_the_sigil_amulet() {
         "only the abomination remains"
     );
 }
+
+// 《文面:11133110》
+#[test]
+fn starry_princess_melvie_spends_two_sigils_and_leaves_one_behind() {
+    let db = common::card_db();
+    for (sigils, drawn, life, left) in [(1, 0, 10, Some(1)), (2, 2, 12, None)] {
+        let mut g = setup(&db, &Setup::evolve(Vec::new(), 10, 10));
+        common::player_mut(&mut g, Seat::First).life = 10;
+        common::player_mut(&mut g, Seat::First).board = vec![
+            unit_from_db(&db, 700, 11133110),
+            earth_sigil_amulet(701, sigils),
+        ];
+        step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+        let me = g.player(Seat::First);
+        assert_eq!((me.hand.len(), me.life), (drawn, life), "{sigils} sigils");
+        let amulet = me.board.iter().find(|u| u.kind == CardKind::Amulet);
+        assert_eq!(amulet.map(|u| u.sigils), left, "{sigils} sigils");
+    }
+
+    let mut g = setup(&db, &Setup::main(Vec::new(), 10));
+    common::player_mut(&mut g, Seat::First).board = vec![unit_from_db(&db, 700, 11133110)];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(950, QUICKBLADER, 5, 5, Keywords::NONE, 0)];
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    );
+    let board = &g.player(Seat::First).board;
+    assert_eq!(board.len(), 1);
+    assert_eq!((board[0].kind, board[0].sigils), (CardKind::Amulet, 1));
+}

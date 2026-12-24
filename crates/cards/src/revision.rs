@@ -43,6 +43,7 @@ pub const PATCH_7_2: Environment = Environment::new(7, 2);
 pub const PATCH_9_0: Environment = Environment::new(9, 0);
 pub const PATCH_9_1: Environment = Environment::new(9, 1);
 pub const PATCH_10_1: Environment = Environment::new(10, 1);
+pub const PATCH_11_0: Environment = Environment::new(11, 0);
 
 /// 印を立てたパッチの、能力か印刷された性質の変わったカードの「変更前」の文面のハッシュ。
 ///
@@ -495,6 +496,15 @@ pub static PATCHES: &[Patch] = &[
                 .script_changed(),
             // (card:10554120)：コスト10 → 9。
             CardChange::new(CardId::new(10554120)).cost(10, 9),
+        ],
+    },
+    Patch {
+        id: PATCH_11_0,
+        applied_on: "2026-12-24",
+        data: DataStatus::Current,
+        changes: &[
+            // (card:10361120)：回復を自分のターン中の1回に制限する [rule:crest.once-per-own-turn]。
+            CardChange::new(CardId::new(10361120)).script_changed(),
         ],
     },
 ];

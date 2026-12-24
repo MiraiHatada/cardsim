@@ -143,51 +143,6 @@ pub struct NameMatcher {
 }
 
 impl NameMatcher {
-    /// カタログから候補を作る。`deck` があればデッキ内のカードIDとトークンだけを候補にする。
-    pub fn from_catalog(catalog: &CardCatalog, deck: Option<&HashSet<u32>>) -> Self {
-        let group_map = build_group_map();
-        // id の優先：デッキにある、トークンでない、ローテーションにある、次に小さい id。
-        let mut by_norm: HashMap<Vec<char>, Entry> = HashMap::new();
-        let mut rank: HashMap<u32, (bool, bool, bool, u32)> = HashMap::new();
-        for meta in catalog.iter() {
-            let id = meta.def.id.raw();
-            let in_deck = deck.is_some_and(|d| d.contains(&id));
-            if deck.is_some() && !in_deck && !meta.is_token {
-                continue;
-            }
-            rank.insert(id, (!in_deck, meta.is_token, !meta.rotation, id));
-            let names = std::iter::once(meta.def.name.as_str())
-                .chain(meta.styles.iter().map(|s| s.name.as_str()));
-            for name in names {
-                let norm = normalize(name);
-                if norm.is_empty() {
-                    continue;
-                }
-                let e = by_norm.entry(norm.clone()).or_insert_with(|| {
-                    let groups = norm
-                        .iter()
-                        .map(|c| group_map.get(c).copied().unwrap_or(0))
-                        .collect();
-                    Entry {
-                        name: name.to_string(),
-                        norm,
-                        groups,
-                        ids: Vec::new(),
-                    }
-                });
-                if !e.ids.contains(&id) {
-                    e.ids.push(id);
-                }
-            }
-        }
-        let mut entries: Vec<Entry> = by_norm.into_values().collect();
-        for e in &mut entries {
-            e.ids.sort_by_key(|id| rank[id]);
-        }
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Self { entries, group_map }
-    }
-
     /// 候補名の数。
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -197,16 +152,9 @@ impl NameMatcher {
         self.entries.is_empty()
     }
 
-    /// `ocr` を照合する。
-    /// `truncated` は名前の末尾が隠れうることを表す。
-    /// テキストが短すぎる、どの名前からも遠すぎる、曖昧なら `None`。
-    pub fn best(&self, ocr: &str, truncated: bool) -> Option<NameMatch> {
-        let (m, _) = self.rank(ocr, truncated)?;
-        m.accepted(ocr).then_some(m)
-    }
-
     /// 最良候補と別カードの次点候補。
-    /// 受入判定はしない（診断用）。
+    /// `truncated` は名前の末尾が隠れている可能性を表す。
+    /// テキストが短すぎれば `None`。候補を採用できるかは [`NameMatch::accepted`] で判定する。
     /// 2つ目の値は次点候補の名前。
     pub fn rank(&self, ocr: &str, truncated: bool) -> Option<(NameMatch, String)> {
         let q = normalize(ocr);

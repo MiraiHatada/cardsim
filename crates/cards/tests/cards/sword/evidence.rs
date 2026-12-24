@@ -454,6 +454,28 @@ fn no_life_detective_copy_gains_ward_and_it_gains_storm_when_attack_is_higher() 
     assert!(!board[1].keywords.contains(Keywords::STORM));
 }
 
+/// (card:11101310) で7/7にした(card:11024110) をプレイすると、コピーだけが出る 《カードQ&A:11101310》。
+#[test]
+fn no_life_detective_with_equal_attack_and_life_only_puts_a_copy() {
+    let db = card_db();
+    let mut game = hand_game(&db, &[NO_LIFE_DETECTIVE, 11101310], 10);
+    common::player_mut(&mut game, Seat::First).board = vec![amulet(&db, 600, CLUE)];
+    game.step(&db, Action::Engage { unit: 0 }).unwrap();
+    game.step(&db, Action::Play { hand: 1 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    assert_eq!(hand_stats(&db, &game, NO_LIFE_DETECTIVE), (7, 7));
+
+    common::player_mut(&mut game, Seat::First).pp = 10;
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+
+    let board = &game.player(Seat::First).board;
+    assert_eq!(board.len(), 2);
+    for u in board {
+        assert_eq!(u.card, CardId::new(NO_LIFE_DETECTIVE));
+        assert_eq!((u.atk, u.life), (7, 7));
+        assert_eq!(u.keywords, Keywords::RUSH);
+    }
+}
 /// (card:11024120) の【ファンファーレ】は(card:90021350) を加え、【進化時】は(card:11024122) をカウント2で与える。
 #[test]
 fn almerize_fanfare_adds_a_coin_and_evolve_gives_the_crest() {

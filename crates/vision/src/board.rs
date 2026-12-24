@@ -7,6 +7,8 @@
 //! 1080pでの表示領域は約165×235px。楕円形のカードフレームと装飾を含む。
 //! 領域の上部に絵があり、下部には攻撃力と体力のバッジが重なる。
 
+use std::collections::BTreeSet;
+
 use cardsim_cards::CardIdTable;
 use cardsim_core::{CardDef, CardId, CardKind};
 use cardsim_nerve::{BoardKind, Unidentified};
@@ -225,9 +227,27 @@ fn placed(matched: &Matched, rect: &Rect, screen: f32) -> bool {
         && (SCALE_RANGE[0]..=SCALE_RANGE[1]).contains(&scale)
 }
 
+/// `def` の【結晶】の形（`alt_forms` のうちアミュレットのもの）。
+fn crystal_form(def: &CardDef, cards: &CardIdTable) -> Option<CardId> {
+    def.alt_forms.iter().copied().find(|&form| {
+        cards
+            .get(form)
+            .is_some_and(|form| form.kind == CardKind::Amulet)
+    })
+}
+
+/// カードIDテーブルにある【結晶】の形のID。本体と絵が同じため、見本と索引から除く。
+pub(crate) fn crystal_forms(cards: &CardIdTable) -> BTreeSet<CardId> {
+    cards
+        .iter()
+        .filter_map(|card| crystal_form(&card.def, cards))
+        .collect()
+}
+
 /// 照合したカード `def` と絵の種別 `look` を、種類 `kind` と超進化の認識結果に照らして、場のカードを決める。
 /// 照合結果と認識結果が矛盾すれば答えない。
-/// 【結晶】の形には専用の絵がない。本体の進化前の絵に合い、アミュレットと読めたら結晶の形のIDを返す。
+/// 【結晶】の形は枠の違う画像があっても本体の進化前と絵が同じなので、見本に入れない。
+/// 本体の進化前の絵に一致し、枠の種類がアミュレットなら【結晶】の形のIDを返す。
 /// 【結晶】を持つカードで種類が読めないときは、進化後の絵なら本体と答える。進化前の絵では本体と結晶の形を区別できない。
 fn on_board(
     def: &CardDef,
@@ -240,11 +260,7 @@ fn on_board(
     if super_evolved && look == Look::Normal {
         return None;
     }
-    let crystal = def.alt_forms.iter().copied().find(|&form| {
-        cards
-            .get(form)
-            .is_some_and(|form| form.kind == CardKind::Amulet)
-    });
+    let crystal = crystal_form(def, cards);
     let (id, kind) = match (def.kind, kind) {
         (CardKind::Follower, Some(BoardKind::Follower)) => (def.id, BoardKind::Follower),
         // 結晶の形は進化しないので、進化後の絵には合わない。
@@ -265,11 +281,11 @@ fn on_board(
 mod tests {
     use super::*;
 
-    /// (card:10001110)（フォロワー）、アミュレット、【結晶】を持つフォロワーとその結晶の形。
     const FIGHTER: u32 = 10_001_110;
     const AMULET: u32 = 90_021_210;
     const CRYSTAL_FOLLOWER: u32 = 10_661_110;
     const CRYSTAL_FORM: u32 = 10_661_112;
+    const ACCELERATE_FOLLOWER: u32 = 10_671_110;
 
     const RECT: Rect = Rect {
         x0: 100.0,
@@ -389,6 +405,9 @@ mod tests {
             (CRYSTAL_FOLLOWER, amulet, Ok(CRYSTAL_FORM)),
             (CRYSTAL_FOLLOWER, follower, Ok(CRYSTAL_FOLLOWER)),
             (CRYSTAL_FOLLOWER, None, unclear),
+            // 【アクセラレート】の形はスペルで、場に出ない。
+            (ACCELERATE_FOLLOWER, amulet, unclear),
+            (ACCELERATE_FOLLOWER, None, Ok(ACCELERATE_FOLLOWER)),
         ] {
             assert_eq!(
                 answer(Some(matched(card, 100)), kind),

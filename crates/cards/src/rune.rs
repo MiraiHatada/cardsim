@@ -23,6 +23,7 @@ use cardsim_core::{
 
 use crate::Registry;
 use crate::revision::{PATCH_9_0, PATCH_9_1, PATCH_10_1};
+use crate::tokens::{SNOW_KNIGHT, SNOWMAN, WILD_SNOWMAN};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -2190,6 +2191,187 @@ pub(crate) fn register(r: &mut impl Registry) {
             ]),
         )],
     );
+
+    // 《文面:11131110》
+    // Xはスペルブースト回数そのものなので、別に持たない。
+    r.script(
+        11131110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Summon(SNOWMAN, Value::SpellboostsFrom(0))),
+            Ability::new(Trigger::last_words(), Spellboost(AllyHandCards, 1.into())),
+        ],
+    )
+    .spellboost();
+
+    // 《文面:11131120》
+    r.script(
+        11131120,
+        &[],
+        vec![
+            Ability::new(Fanfare, Summon(SNOWMAN, 2.into())),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Spellboost(
+                    AllyHandCards,
+                    Value::AllyFollowerCountOfTribe(Tribes::SNOWMAN),
+                ),
+            ),
+            Ability::new(Evolve, Summon(SNOW_KNIGHT, 1.into())),
+        ],
+    );
+
+    // 《文面:11131310》
+    r.script(
+        11131310,
+        &[],
+        vec![
+            Ability::new(Trigger::spellboosted(), ModifyCost(This, -1)),
+            Ability::new(Spell, Destroy(Chosen(0))).choose(EnemyFollower, 1),
+        ],
+    )
+    .spellboost();
+
+    // 《文面:11132110》
+    r.script(
+        11132110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    Summon(WILD_SNOWMAN, 2.into()),
+                    Summon(SNOW_KNIGHT, 2.into()),
+                ]),
+            ),
+            Ability::new(
+                SuperEvolve,
+                Buff(AllyFollowersOfTribe(Tribes::SNOWMAN), 1, 1),
+            ),
+        ],
+    );
+
+    // 《文面:11132120》
+    fn frozen_owl() -> Effect {
+        Seq(vec![Draw(1.into()), Spellboost(AllyHandCards, 1.into())])
+    }
+    r.script(
+        11132120,
+        &[],
+        vec![
+            Ability::new(Fanfare, frozen_owl()),
+            Ability::new(Evolve, frozen_owl()),
+        ],
+    );
+
+    // 《文面:11132310》
+    r.script(
+        11132310,
+        &[],
+        vec![
+            Ability::new(Trigger::spellboosted(), ModifyCost(This, -1)),
+            Ability::new(Spell, Grant(Chosen(0), Rewrite::IgnoreWard.into()))
+                .choose(AllyFollower, 1),
+        ],
+    )
+    .spellboost();
+
+    // 《文面:11133110》
+    r.script(
+        11133110,
+        &[],
+        vec![
+            Ability::new(Trigger::last_words(), sigils(1)),
+            Ability::new(
+                SuperEvolve,
+                EarthRite {
+                    cost: 2,
+                    then: Box::new(Seq(vec![Draw(2.into()), Heal(OwnLeader, 2.into())])),
+                },
+            ),
+        ],
+    );
+
+    // 《文面:11133310》
+    // Xはスペルブースト回数そのものなので、別に持たない。
+    r.script(
+        11133310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            IfElse(
+                Cond::SpellboostsAtLeast(5),
+                Box::new(Summon(WILD_SNOWMAN, 1.into())),
+                Box::new(Summon(SNOW_KNIGHT, 1.into())),
+            ),
+        )],
+    )
+    .spellboost();
+
+    // 《文面:11134110》
+    r.script(
+        11134110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    Summon(ONION_CORPS, 3.into()),
+                    GrantTribes(Summoned, Tribes::SNOWMAN),
+                ]),
+            ),
+            Ability::new(
+                Evolve,
+                GainCrest {
+                    crest: BERGENT_FESTIVAL_CREST,
+                    enemy: false,
+                },
+            ),
+        ],
+    );
+
+    // 《文面:11134112》
+    r.script(
+        BERGENT_FESTIVAL_CREST.raw(),
+        &[],
+        vec![
+            Ability::new(
+                Watch::on(Event::Attacked {
+                    target: AttackTargetKind::Either,
+                })
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::SNOWMAN),
+                Buff(Entering, 1, 0),
+            ),
+            Ability::new(
+                Watch::on(Event::TurnStart(TurnSide::Own)),
+                Seq(vec![
+                    Summon(ONION_CORPS, 1.into()),
+                    GrantTribes(Summoned, Tribes::SNOWMAN),
+                ]),
+            ),
+        ],
+    )
+    .countdown(3);
+
+    // 《文面:11134120》
+    r.script(
+        11134120,
+        &[],
+        vec![
+            Ability::new(Trigger::spellboosted(), ModifyCost(This, -1)),
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    HandAllToDeck,
+                    Draw(6.into()),
+                    Spellboost(AllyHandCards, 6.into()),
+                ]),
+            ),
+        ],
+    )
+    .spellboost();
 }
 
 /// 過去の版（パッチを戻したときの姿）。
@@ -2341,6 +2523,7 @@ const NONO_CREST: CardId = CardId::new(10133112);
 const PAMELA_CREST: CardId = CardId::new(10233312);
 const KATASHIRO: CardId = CardId::new(90031130);
 const ONION_CORPS: CardId = CardId::new(90032110);
+const BERGENT_FESTIVAL_CREST: CardId = CardId::new(11134112);
 const GROWN_DESU: CardId = CardId::new(90033310);
 const TENKOU: CardId = CardId::new(90034110);
 const KIJIN: CardId = CardId::new(90034120);

@@ -39,8 +39,8 @@ pub use record::{
     AttackRow, AttackTarget, BodyLine, CardEvent, ChoosePick, ChooseRow, DealtCards, DealtRow,
     EndRow, EventKind, EventRow, FuseRow, HandVisibility, MulliganCards, MulliganRow, OpeningRow,
     Origin, PlayRow, Record, RecordKind, ResultRow, ResultValue, Row, SeatClass, SeatEntry,
-    TurnRow, UnitRow, ValueRow, Via, Viewpoint, Visibility, parse_record, record_hash, row_text,
-    write_record,
+    TurnRow, UnitRow, UnseenValue, ValueRow, Via, Viewpoint, Visibility, parse_record, record_hash,
+    row_text, write_record,
 };
 pub use syntax::{Annotated, Annotations, CardValue, Generated, Position};
 

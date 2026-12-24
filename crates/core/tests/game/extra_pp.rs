@@ -354,3 +354,29 @@ fn an_unarmed_extra_pp_is_not_spent_on_a_play_or_an_enhance() {
     assert!(!p2.extra_pp, "the extra PP was spent on the enhance");
     assert_eq!(p2.pp, 0);
 }
+
+// 権利が戻るまでのターン数は、後攻が自分のターンで数える [rule:extra-pp.turn-count]。
+#[test]
+fn turns_until_the_extra_pp_returns_are_counted_only_after_it_was_used() {
+    let db = db();
+    let game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+    // （権利を持っているか、後攻の自分のターン数）と、戻るまでのターン数。
+    for (held, turns, expected) in [
+        (true, 1, None),
+        (false, 2, Some(4)),
+        (false, 5, Some(1)),
+        (false, 6, None),
+    ] {
+        let mut game = game.clone();
+        let second = player_mut(&mut game, Seat::Second);
+        second.extra_pp = held;
+        second.turns_taken = turns;
+        assert_eq!(
+            game.extra_pp_returns_in(Seat::Second),
+            expected,
+            "held {held}, turn {turns}"
+        );
+    }
+    // 先攻には権利が無い。
+    assert_eq!(game.extra_pp_returns_in(Seat::First), None);
+}

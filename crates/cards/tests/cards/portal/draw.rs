@@ -107,3 +107,22 @@ fn imari_super_evolve_draws_two_kinds_of_one_cost_spells() {
         assert_eq!(db.get(CardId::new(*card)).cost, 1, "a 1-cost spell");
     }
 }
+
+/// コスト最大のフォロワーが複数あるときは、そのどれも引かれうる [rule:deck.draw-highest-cost]。
+/// (card:11174120) と(card:90074110) はどちらもコスト10。
+#[test]
+fn pleasure_lazuli_draws_any_of_the_followers_tied_for_the_highest_cost() {
+    let db = card_db();
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 1..=40u64 {
+        let mut g = setup(&db, &Setup::new(&[PLEASURE_LAZULI], 10));
+        common::set_deck(&mut g, Seat::First, &[CAT, STILL_VESHA, OMEGA]);
+        g.detach_with_seed(seed);
+        play(&mut g, &db, PLEASURE_LAZULI);
+
+        let hand = hand_ids(&g, Seat::First);
+        assert_eq!(hand.len(), 1, "seed {seed}");
+        seen.insert(hand[0]);
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [STILL_VESHA, OMEGA]);
+}

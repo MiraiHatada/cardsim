@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::hash::{Hash, Hasher};
 
 use crate::action::{Action, ActionError};
-use crate::card::{CardDb, CardId};
+use crate::card::{CardDb, CardId, Keywords};
 use crate::state::{Game, InstanceId, Seat};
 use crate::trace::{Latent, SeatSet};
 
@@ -21,6 +21,42 @@ use crate::trace::{Latent, SeatSet};
 pub enum AttackTarget {
     Leader,
     Unit(InstanceId),
+}
+
+/// 場のユニットの攻撃力・体力の変化。進化による増加は [`ViewEvent::Evolved`] が表す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StatsChange {
+    /// 攻撃力・体力の増減。`until` は期限の席で、永続なら `None` [rule:grant.expiry-seat]。
+    /// 2倍にする効果は足した量で持つ [rule:stats.double]。
+    Added {
+        atk: i32,
+        life: i32,
+        until: Option<Seat>,
+    },
+    /// 攻撃力・体力の指定 [rule:stats.set-overrides]。指定しない方は `None`。
+    Set { atk: Option<i32>, life: Option<i32> },
+    /// 回復で実際に戻った体力。
+    Healed { amount: i32 },
+    /// `seat` のターン終了で切れた攻撃力の増減。`atk` は期限切れ前の攻撃力から期限切れ後の攻撃力を引いた値。
+    Expired { seat: Seat, atk: i32 },
+}
+
+/// 場のユニットのキーワードの変化。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeywordChange {
+    /// 効果が与えたキーワード。付与前から持っていたものも含む。`until` は期限の席で、永続なら `None`。
+    Gained {
+        keywords: Keywords,
+        until: Option<Seat>,
+    },
+    /// 効果で失ったキーワード。攻撃やダメージによる【潜伏】の解除も含む。
+    Lost { keywords: Keywords },
+    /// ダメージを防いで【バリア】を消費した。
+    BarrierSpent,
+    /// すべての能力を失った。キーワードも付与されたテキストも外れる。
+    AllAbilitiesLost,
+    /// `seat` のターン終了で `keywords` が外れた。
+    Expired { seat: Seat, keywords: Keywords },
 }
 
 /// 1手の中の経過の出来事。
@@ -41,6 +77,20 @@ pub enum ViewEvent {
     AbilityFired {
         seat: Seat,
         source: Option<InstanceId>,
+        card: CardId,
+    },
+    /// 行動で直接働いた能力の始まり。スペル・【ファンファーレ】・【進化時】・【アクト】・【融合】の能力が対象。
+    /// 能力がいくつ働いても行動ごとに1回だけ記録する。働く能力がなければ記録しない。
+    /// `source` は能力が働いた公開の個体ID。スペルや手札のカード（融合先）では `None`。
+    DirectAbilityStarted {
+        seat: Seat,
+        source: Option<InstanceId>,
+        card: CardId,
+    },
+    /// [`ViewEvent::AbilityFired`] か [`ViewEvent::DirectAbilityStarted`] で始まった能力の終わり。
+    /// 1手の中で始まりと対になる。`seat`・`card`・`Moment::known_to` は始まりと同じ。
+    AbilityEnded {
+        seat: Seat,
         card: CardId,
     },
     Played {
@@ -109,13 +159,26 @@ pub enum ViewEvent {
     },
     StatsChanged {
         unit: InstanceId,
+        change: StatsChange,
     },
     KeywordsChanged {
         unit: InstanceId,
+        change: KeywordChange,
     },
-    /// 場のユニットかクレストのカウントダウンが変わった。
+    /// ユニットへの能力の付与。`card` と `ability` は `Unit::granted` に追加した付与元のカードIDと能力番号。
+    TextGranted {
+        unit: InstanceId,
+        card: CardId,
+        ability: u8,
+    },
+    /// ユニットに【ラストワード】を失わせる効果が働いた。失う能力がなくても記録する。
+    LastWordsLost {
+        unit: InstanceId,
+    },
+    /// 場のユニットかクレストのカウントダウンが変わった。`countdown` は変わった後の数。
     CountdownChanged {
         unit: InstanceId,
+        countdown: u8,
     },
     /// 印の数が変わった（土の印・証拠）。
     SigilsChanged {

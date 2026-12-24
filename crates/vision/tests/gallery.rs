@@ -107,6 +107,154 @@ fn area() -> [u32; 4] {
     ]
 }
 
+/// 内側に `art`、外側に `frame` の模様を使う。枠だけが違う画像を作るため。
+fn framed(art: u64, frame: u64) -> RgbImage {
+    let inner = pattern(art);
+    let mut image = pattern(frame);
+    let (width, height) = OFFICIAL;
+    for y in height * 21 / 100..height * 76 / 100 {
+        for x in width * 14 / 100..width * 86 / 100 {
+            image.put_pixel(x, y, *inner.get_pixel(x, y));
+        }
+    }
+    image
+}
+
+/// 見本と索引にどの画像が入るかを確かめる。
+mod build {
+    use super::*;
+    use cardsim_cards::{CardIdTable, TableCard};
+    use cardsim_core::{CardDef, CardKind};
+    use cardsim_data::{CardCatalog, ImportedCard, ImportedCatalog, ImportedStyle};
+    use cardsim_vision::art::ArtIndex;
+    use std::path::PathBuf;
+
+    /// 枠違いと絵違いのスタイルを持つカード、同じ絵の別のカード、【結晶】を持つカードとその形。
+    const STYLED: u32 = 1000;
+    const TWIN: u32 = 1001;
+    const PARENT: u32 = 1002;
+    const FORM: u32 = 1003;
+
+    /// 名前、絵の模様、枠の模様。
+    const IMAGES: [(&str, u64, u64); 8] = [
+        ("styled", 1, 11),
+        ("styled-evo", 1, 11),
+        ("reframed", 1, 12),
+        ("reframed-evo", 1, 12),
+        ("redrawn", 2, 11),
+        ("twin", 1, 11),
+        ("parent", 3, 11),
+        ("form", 3, 12),
+    ];
+
+    fn card(id: u32, kind: CardKind, image: &str) -> ImportedCard {
+        ImportedCard {
+            id,
+            base_card_id: id,
+            kind,
+            image_hash: image.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn catalog() -> CardCatalog {
+        let style = |image: &str, evo: Option<&str>| ImportedStyle {
+            image_hash: image.to_string(),
+            evo_image_hash: evo.map(str::to_string),
+            ..Default::default()
+        };
+        CardCatalog::from_import(ImportedCatalog {
+            fetched_at: None,
+            cards: vec![
+                ImportedCard {
+                    evo_image_hash: Some("styled-evo".to_string()),
+                    styles: vec![
+                        style("reframed", Some("reframed-evo")),
+                        style("redrawn", None),
+                    ],
+                    ..card(STYLED, CardKind::Follower, "styled")
+                },
+                card(TWIN, CardKind::Follower, "twin"),
+                ImportedCard {
+                    alt_forms: vec![FORM],
+                    ..card(PARENT, CardKind::Follower, "parent")
+                },
+                card(FORM, CardKind::Amulet, "form"),
+            ],
+        })
+        .expect("the test catalog is valid")
+    }
+
+    fn table() -> CardIdTable {
+        let card = |id, kind, alt_forms: &[u32]| TableCard {
+            def: CardDef {
+                id: CardId::new(id),
+                kind,
+                alt_forms: alt_forms.iter().map(|&form| CardId::new(form)).collect(),
+                ..Default::default()
+            },
+            is_token: false,
+        };
+        CardIdTable::from_parts(
+            [
+                card(STYLED, CardKind::Follower, &[]),
+                card(TWIN, CardKind::Follower, &[]),
+                card(PARENT, CardKind::Follower, &[FORM]),
+                card(FORM, CardKind::Amulet, &[]),
+            ],
+            [],
+        )
+        .expect("the test table is valid")
+    }
+
+    /// `name` ごとの作業ディレクトリに [`IMAGES`] を置く。
+    fn images(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::create_dir_all(&dir).expect("the image directory");
+        for (hash, art, frame) in IMAGES {
+            framed(art, frame)
+                .save(dir.join(format!("{hash}.png")))
+                .expect("the card image");
+        }
+        dir
+    }
+
+    #[test]
+    fn the_same_art_of_a_card_is_kept_once_and_other_looks_stay() {
+        let dir = images("gallery-build");
+        let built =
+            Gallery::build(&catalog(), &table(), |_| true, &dir).expect("the images are read");
+        assert_eq!((built.missing, built.same_art), (0, 2));
+        // 同じカード・同じ進化段階で絵が同じなら先頭だけを残す。
+        // 絵の違うスタイル、進化後の絵、別のカードの同じ絵は残す。【結晶】の形は除く。
+        let kept = |card, look, art, frame| Source {
+            card: CardId::new(card),
+            look,
+            image: framed(art, frame),
+        };
+        let expected = Gallery::from_sources(&[
+            kept(STYLED, Look::Normal, 1, 11),
+            kept(STYLED, Look::Evolved, 1, 11),
+            kept(STYLED, Look::Normal, 2, 11),
+            kept(TWIN, Look::Normal, 1, 11),
+            kept(PARENT, Look::Normal, 3, 11),
+        ]);
+        assert_eq!(built.gallery.len(), expected.len());
+        assert!(built.gallery.to_bytes() == expected.to_bytes());
+    }
+
+    #[test]
+    fn the_art_index_leaves_out_the_crystal_form() {
+        let dir = images("art-index-build");
+        let index = ArtIndex::build(&catalog(), &table(), &dir).expect("the images are read");
+        let cards: Vec<u32> = index.entries.iter().map(|entry| entry.card_id).collect();
+        assert_eq!(
+            cards,
+            [STYLED, STYLED, STYLED, STYLED, STYLED, TWIN, PARENT]
+        );
+    }
+}
+
 #[test]
 fn a_shrunk_piece_of_a_gallery_image_is_found_with_its_placement() {
     let matched = gallery()

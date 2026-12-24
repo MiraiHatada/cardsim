@@ -448,3 +448,16 @@ fn life_sowing_aberration_leaves_other_drawn_cards_in_hand() {
     assert_eq!(me.hand.len(), 1);
     assert_eq!(me.hand[0].card(), CardId::new(QUICKBLADER));
 }
+
+// 《文面:11112310》
+#[test]
+fn passing_lessons_deals_four_and_draws_a_spell() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11112310], 3);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER, 11113310, QUICKBLADER]);
+    add_follower(&mut g, Seat::Second, 801, QUICKBLADER, 1, 5);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    choose(&mut g, &db, cardsim_core::Pick::Enemy(0));
+    assert_eq!(stats(&g, Seat::Second), [(1, 1)]);
+    assert_eq!(hand_ids(&g, Seat::First), [11113310]);
+}

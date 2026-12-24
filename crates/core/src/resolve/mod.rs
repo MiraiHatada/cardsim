@@ -19,6 +19,7 @@
 //! - `filters` は `FusionFilter`・`CardFilter` への適合を扱う。
 //! - `effects` は `Game::exec_step` のケースを、効果の種類でまとめたもの。
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, SigilKind, Tribes};
@@ -41,6 +42,7 @@ mod choosing;
 mod damage;
 mod eval;
 mod filters;
+mod inspect;
 mod leader_area;
 mod referent;
 mod stats;
@@ -70,6 +72,8 @@ pub(crate) fn step_count(n: i32) -> u8 {
 pub(crate) struct Ctx {
     pub controller: Seat,
     pub source: Option<InstanceId>,
+    /// プレイ時の値の見積もりで場に置けなかったカード。「これ」の攻撃力などを読むために保持する。
+    pub unplaced: Option<Box<Unit>>,
     pub enhance: u8,
     /// プレイしているカードの【奥義】／【解放奥義】のゲージ（`turns_taken + evolutions_seen`）。
     pub gauge: Option<u32>,
@@ -201,7 +205,7 @@ impl Game {
         ctx: &Ctx,
         ids: &[InstanceId],
         op: ReserveMutation,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Vec<InstanceId> {
         // 当て先を書けない（封をしていない盤面の、まとまりや加えたカード）ときも、適用はする。
         self.mutate_reserve(db, ctx.reserve_at.clone(), ids, op)
     }
@@ -214,9 +218,8 @@ impl Game {
         ids: &[InstanceId],
         atk: i32,
         life: i32,
-    ) -> Result<(), Unseen> {
-        self.mutate_targets(db, ctx, ids, ReserveMutation::Buff { atk, life })?;
-        Ok(())
+    ) {
+        self.mutate_targets(db, ctx, ids, ReserveMutation::Buff { atk, life });
     }
 
     pub(crate) fn exec(

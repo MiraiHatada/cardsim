@@ -70,3 +70,23 @@ fn goddess_copies_keep_cost_changes() {
     assert_eq!(hand[1].state().cost.permanent(), -2);
     assert_ne!(hand[1].id, hand[0].id);
 }
+
+/// 《文面:11104110》
+#[test]
+fn alice_turns_an_enemy_follower_into_a_snowman() {
+    let db = card_db();
+    let mut g = setup(&db, &[11104110], 5);
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        unit(900, QUICKBLADER, 7, 7, Keywords::WARD),
+        unit(901, QUICKBLADER, 3, 3, Keywords::NONE),
+    ];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    let board = &g.player(Seat::Second).board;
+    assert_eq!(
+        (board[0].card.raw(), board[0].atk, board[0].life),
+        (90001120, 1, 1)
+    );
+    assert!(!board[0].keywords.contains(Keywords::WARD));
+    assert_eq!((board[1].atk, board[1].life), (3, 3));
+}

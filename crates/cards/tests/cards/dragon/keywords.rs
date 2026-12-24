@@ -71,3 +71,34 @@ fn irantsa_evolve_swaps_ward_for_intimidate() {
     assert!(!k.contains(Keywords::WARD));
     assert!(k.contains(Keywords::INTIMIDATE));
 }
+
+// (card:11141310) が出した(card:90041120) は、覚醒していない間は攻撃できない [rule:keyword.cannot-attack-without-overflow]。
+#[test]
+fn let_sleeping_dragons_lie_grants_the_attack_lock_to_its_dragon_only() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 3);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(&db, 1, WINGED_DRAGON.raw())];
+    play(&db, &mut g, Seat::First, SLEEPING_DRAGONS, 3);
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    let attackers = |game: &Game| -> Vec<usize> {
+        let mut found: Vec<usize> = game
+            .legal_actions(&db)
+            .into_iter()
+            .filter_map(|a| match a {
+                Action::Attack { attacker, .. } => Some(attacker),
+                _ => None,
+            })
+            .collect();
+        found.dedup();
+        found
+    };
+    assert_eq!(g.player(Seat::First).max_pp, 4);
+    assert_eq!(
+        attackers(&g),
+        vec![0],
+        "only the dragon that was already there"
+    );
+    common::player_mut(&mut g, Seat::First).max_pp = 7;
+    assert_eq!(attackers(&g), vec![0, 1]);
+}

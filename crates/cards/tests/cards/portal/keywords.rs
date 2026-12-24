@@ -483,3 +483,53 @@ fn assembly_failure_hides_the_chosen_keyword_from_the_opponent() {
     play(&mut g, &db, ASSEMBLY_FAILURE);
     common::assert_options_hidden_from_opponent(&g, start);
 }
+
+/// 《文面:11172120》
+#[test]
+fn devotion_jasper_adds_a_castle_with_barrier_and_copies_it_on_super_evolve() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[DEVOTION_JASPER], 2));
+    play(&mut g, &db, DEVOTION_JASPER);
+    assert_eq!(hand_ids(&g, Seat::First), [CASTLE_ARTIFACT]);
+    assert!(
+        g.player(Seat::First).hand[0]
+            .state()
+            .keywords
+            .contains(Keywords::BARRIER)
+    );
+
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    choose(&mut g, &db, Pick::Hand(0));
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        [DEVOTION_JASPER, CASTLE_ARTIFACT]
+    );
+    assert!(
+        g.player(Seat::First).board[1]
+            .keywords
+            .contains(Keywords::BARRIER)
+    );
+    assert_eq!(hand_ids(&g, Seat::First), [CASTLE_ARTIFACT]);
+}
+
+/// コスト5のアーティファクトフォロワーは選べる。コスト10やアーティファクトタイプでないフォロワーは選べない。
+#[test]
+fn devotion_jasper_copies_only_artifacts_costing_five_or_less() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[DEVOTION_JASPER], 2));
+    play(&mut g, &db, DEVOTION_JASPER);
+    give_hand(&mut g, OMEGA);
+    give_hand(&mut g, DESTROY_ARTIFACT_ALPHA);
+    give_hand(&mut g, CAT);
+
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    let picks: Vec<Action> = g
+        .legal_actions(&db)
+        .into_iter()
+        .filter(|a| matches!(a, Action::Choose(_)))
+        .collect();
+    assert_eq!(
+        picks,
+        [Action::Choose(Pick::Hand(0)), Action::Choose(Pick::Hand(2))]
+    );
+}

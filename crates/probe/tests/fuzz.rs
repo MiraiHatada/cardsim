@@ -1,7 +1,7 @@
 //! 短く回すルールの fuzz：ランダムなデッキと `Agent` で数十局。
 //! 長く回すのは `cargo run -p cardsim-probe --release --example fuzz`。
 
-use cardsim_core::{Action, CardDb, Game, Moment, Phase, Rng, Seat, ViewEvent};
+use cardsim_core::{Action, CardDb, Game, Moment, Phase, Rng, Seat, StatsChange, ViewEvent};
 use cardsim_probe::fuzz::{self, FuzzOptions, Policy, Setup};
 
 mod common;
@@ -113,16 +113,11 @@ fn fuzz_mcts_games_keep_the_invariants() {
 const GAMES: u64 = 100;
 const MCTS_GAMES: u64 = 4;
 
-/// 経過の検査が働くこと：正しい列は通り、わざと誤らせた列は落ちる。
-/// 誤らせ方は次の7通り。
-/// 破壊の出来事を抜く・リーダーへのダメージの量を1増やす・ドローの出来事を抜く・手札の値の出来事を抜く。
-/// `Entered` の盤面を前の盤面に差し替える・カウントダウンの出来事を抜く・`HandReduced` の枚数を1増やす。
-#[test]
-fn check_moments_catches_missing_events() {
-    let db = common::card_db();
+/// 1局を行動ごとに区切り、各区切りの前後の盤面と経過を返す。どの区切りも `check_moments` を通る。
+fn recorded_steps(db: &CardDb) -> Vec<(Game, Game, Vec<Moment>)> {
     // この検査に要る出来事がすべて出る seed。
-    let setup = Setup::from_seed(&db, 7);
-    let mut game = Game::new(&db, setup.decks.clone(), setup.seed).expect("the decks are valid");
+    let setup = Setup::from_seed(db, 7);
+    let mut game = Game::new(db, setup.decks.clone(), setup.seed).expect("the decks are valid");
     let mut rng = Rng::new(setup.seed ^ 0xC0FF_EE01);
     let mut steps: Vec<(Game, Game, Vec<Moment>)> = Vec::new();
     let mut boundary: Option<(Game, Vec<Moment>)> = None;
@@ -130,12 +125,12 @@ fn check_moments_catches_missing_events() {
         if game.is_over() {
             break;
         }
-        let legal = game.legal_actions(&db);
+        let legal = game.legal_actions(db);
         let action: Action = legal[rng.below(legal.len())];
         let (before, mut moments) = boundary
             .take()
             .unwrap_or_else(|| (game.clone(), Vec::new()));
-        let step_moments = game.step_recording(&db, action).expect("a legal action");
+        let step_moments = game.step_recording(db, action).expect("a legal action");
         moments.extend(step_moments);
         if matches!(game.phase, Phase::Choosing(_)) || game.is_over() {
             // 対局が終わった区切りはループの後で検査する。
@@ -151,6 +146,17 @@ fn check_moments_catches_missing_events() {
         fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
         steps.push((before, game.clone(), moments));
     }
+    steps
+}
+
+/// 経過の検査が働くこと：正しい列は通り、わざと誤らせた列は落ちる。
+/// 誤らせ方は次の7通り。
+/// 破壊の出来事を抜く・リーダーへのダメージの量を1増やす・ドローの出来事を抜く・手札の値の出来事を抜く。
+/// `Entered` の盤面を前の盤面に差し替える・カウントダウンの出来事を抜く・`HandReduced` の枚数を1増やす。
+#[test]
+fn check_moments_catches_missing_events() {
+    let db = common::card_db();
+    let steps = recorded_steps(&db);
 
     // 破壊の出来事を1つ抜く：手の前に場にいたユニットの破壊を選ぶ。
     let (before, after, moments) = steps
@@ -233,7 +239,7 @@ fn check_moments_catches_missing_events() {
         .iter()
         .find(|(before, after, moments)| {
             moments.iter().any(|moment| {
-                let ViewEvent::StatsChanged { unit } = moment.event else {
+                let ViewEvent::StatsChanged { unit, .. } = moment.event else {
                     return false;
                 };
                 let (Some((was_seat, was_at)), Some((seat, at))) =
@@ -293,7 +299,7 @@ fn check_moments_catches_missing_events() {
         .iter()
         .find(|(before, after, moments)| {
             moments.iter().any(|moment| {
-                let ViewEvent::CountdownChanged { unit } = moment.event else {
+                let ViewEvent::CountdownChanged { unit, .. } = moment.event else {
                     return false;
                 };
                 let (Some((was_seat, was_at)), Some((seat, at))) =
@@ -305,7 +311,7 @@ fn check_moments_catches_missing_events() {
                     != after.player(seat).board[at].countdown
                     && moments
                         .iter()
-                        .filter(|m| matches!(m.event, ViewEvent::CountdownChanged { unit: id } if id == unit))
+                        .filter(|m| matches!(m.event, ViewEvent::CountdownChanged { unit: id, .. } if id == unit))
                         .count()
                         == 1
             })
@@ -423,6 +429,103 @@ fn check_moments_catches_missing_events() {
     };
     let error = fuzz::check_moments(before, after, &broken).expect_err("the hidden source");
     assert!(error.contains("hidden card"), "{error}");
+
+    // 行動で直接働いた能力の始まりでも同じ。
+    let (before, after, moments, at, hidden) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            moments.iter().enumerate().find_map(|(at, m)| {
+                let ViewEvent::DirectAbilityStarted { seat, .. } = m.event else {
+                    return None;
+                };
+                let hand = m.game.player(seat).hand.first()?;
+                Some((before, after, moments, at, hand.id))
+            })
+        })
+        .expect("a direct ability starts with a card in hand");
+    let mut broken: Vec<Moment> = moments.clone();
+    let ViewEvent::DirectAbilityStarted { seat, card, .. } = broken[at].event else {
+        unreachable!("the moment at `at` is the start found above");
+    };
+    broken[at].event = ViewEvent::DirectAbilityStarted {
+        seat,
+        source: Some(hidden),
+        card,
+    };
+    let error = fuzz::check_moments(before, after, &broken).expect_err("the hidden source");
+    assert!(error.contains("hidden card"), "{error}");
+}
+
+/// 能力の終わりを1つ抜くか、終わりのカードを替えると落ちる。
+#[test]
+fn a_section_that_does_not_close_is_reported() {
+    let db = common::card_db();
+    let steps = recorded_steps(&db);
+    let (moments, at) = steps
+        .iter()
+        .find_map(|(_, _, moments)| {
+            fuzz::check_sections(moments).expect("the recorded sections pass");
+            let at = moments
+                .iter()
+                .position(|m| matches!(m.event, ViewEvent::AbilityEnded { .. }))?;
+            Some((moments, at))
+        })
+        .expect("an ability ends");
+
+    let mut broken = moments.clone();
+    broken.remove(at);
+    fuzz::check_sections(&broken).expect_err("a missing end");
+
+    let mut broken = moments.clone();
+    let ViewEvent::AbilityEnded { seat, .. } = broken[at].event else {
+        unreachable!("the moment at `at` is the end found above");
+    };
+    broken[at].event = ViewEvent::AbilityEnded {
+        seat,
+        card: cardsim_core::CardId::new(1),
+    };
+    fuzz::check_sections(&broken).expect_err("an end of another card");
+}
+
+/// 体力の増加量を変えると、作り直した値が手の後の盤面と一致しない。
+#[test]
+fn a_wrong_amount_of_a_change_is_reported() {
+    let db = common::card_db();
+    let steps = recorded_steps(&db);
+    let (before, after, moments, at) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            fuzz::check_rebuild(&db, before, after, moments).expect("the recorded changes pass");
+            let at = moments.iter().position(|m| {
+                matches!(
+                    m.event,
+                    ViewEvent::StatsChanged {
+                        unit,
+                        change: StatsChange::Added { .. },
+                    } if after.find_unit(unit).is_some()
+                )
+            })?;
+            Some((before, after, moments, at))
+        })
+        .expect("a unit that stays on the board is buffed");
+    let mut broken = moments.clone();
+    let ViewEvent::StatsChanged {
+        unit,
+        change: StatsChange::Added { atk, life, until },
+    } = broken[at].event
+    else {
+        unreachable!("the moment at `at` is the change found above");
+    };
+    broken[at].event = ViewEvent::StatsChanged {
+        unit,
+        change: StatsChange::Added {
+            atk,
+            life: life + 1,
+            until,
+        },
+    };
+    let error = fuzz::check_rebuild(&db, before, after, &broken).expect_err("the wrong amount");
+    assert!(error.contains("rebuilt"), "{error}");
 }
 
 /// 手の前後でこのIDの値の変化を説明できる出来事の数。
@@ -432,8 +535,8 @@ fn count_events(moments: &[Moment], unit: cardsim_core::InstanceId) -> usize {
         .filter(|moment| {
             matches!(
                 moment.event,
-                cardsim_core::ViewEvent::StatsChanged { unit: id }
-                    | cardsim_core::ViewEvent::KeywordsChanged { unit: id }
+                cardsim_core::ViewEvent::StatsChanged { unit: id, .. }
+                    | cardsim_core::ViewEvent::KeywordsChanged { unit: id, .. }
                     | cardsim_core::ViewEvent::UnitDamaged { unit: id, .. }
                     | cardsim_core::ViewEvent::Evolved { unit: id, .. }
                     if id == unit
@@ -587,7 +690,7 @@ fn a_boundary_that_ends_the_game_on_its_confirming_choose_is_checked() {
     assert!(matches!(game.phase, Phase::Choosing(Seat::First)));
     assert!(moments.is_empty());
     boundary
-        .push(before.clone(), &game, moments)
+        .push(&db, before.clone(), &game, moments)
         .expect("the choosing declaration is deferred");
     assert!(
         boundary.is_pending(),
@@ -611,25 +714,35 @@ fn a_boundary_that_ends_the_game_on_its_confirming_choose_is_checked() {
                 ViewEvent::PutInCemetery { seat, card } => {
                     format!("cemetery {seat:?} {}", card.raw())
                 }
+                ViewEvent::DirectAbilityStarted {
+                    seat,
+                    source: None,
+                    card,
+                } => format!("ability starts {seat:?} {}", card.raw()),
+                ViewEvent::AbilityEnded { seat, card } => {
+                    format!("ability ends {seat:?} {}", card.raw())
+                }
                 other => format!("{other:?}"),
             })
             .collect::<Vec<_>>(),
         vec![
             format!("played First {SPELL}"),
+            format!("ability starts First {SPELL}"),
             "leader damaged Second 5".to_string(),
             format!("cemetery First {SPELL}"),
+            format!("ability ends First {SPELL}"),
         ],
-        "the confirmation holds the declaration and the damage in order"
+        "the confirmation holds the declaration, the spell's section and the damage in order"
     );
     boundary
-        .push(before.clone(), &game, step_moments.clone())
+        .push(&db, before.clone(), &game, step_moments.clone())
         .expect("the game-ending boundary is deferred");
     assert!(
         boundary.is_pending(),
         "the final boundary waits for the flush after the loop"
     );
     boundary
-        .finish(&game)
+        .finish(&db, &game)
         .expect("the final boundary passes the check");
     assert!(!boundary.is_pending());
     // 確定の手の検査が働くこと：リーダーへのダメージの量を1増やすと落ちる。

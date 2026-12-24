@@ -11,6 +11,11 @@ pub fn card_name(catalog: &CardCatalog, id: CardId) -> &str {
     catalog.get(id).map_or("?", |m| m.def.name.as_str())
 }
 
+/// カード名の最後の「・」より後ろ。「・」がなければ名前全体。
+pub fn short_card_name(name: &str) -> &str {
+    name.rsplit_once('・').map_or(name, |(_, short)| short)
+}
+
 /// 行動ログに表示する手札のカード情報。
 #[derive(Clone, Copy)]
 struct HandNames {

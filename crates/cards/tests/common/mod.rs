@@ -11,8 +11,8 @@
 use cardsim_core::effect;
 use cardsim_core::{
     Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Effect, Event, Evolution, Game,
-    Held, InstanceId, Keywords, Moment, Phase, Player, RandomClass, RandomValue, ReserveCard, Seat,
-    Trigger, Unit, ViewEvent, Watch,
+    Held, InstanceId, KeywordChange, Keywords, Moment, Phase, Player, RandomClass, RandomValue,
+    ReserveCard, Seat, Trigger, Unit, ViewEvent, Watch,
 };
 
 /// (card:10021110)。【疾走】を持つ1/1のロイヤル・フォロワー。
@@ -286,9 +286,23 @@ fn unit_name(game: &Game, id: InstanceId) -> String {
 
 /// `step_recording` が返した出来事を、順序を保ったまま比較用の文字列に変換する。
 /// 個体IDからカードIDを引くときだけ `Moment::game` を参照する。
+/// 能力の段の区切り、テキストの付与、【ラストワード】の喪失、【バリア】の消費は順序の比較に含めない。
 pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
     moments
         .iter()
+        .filter(|m| {
+            !matches!(
+                m.event,
+                ViewEvent::DirectAbilityStarted { .. }
+                    | ViewEvent::AbilityEnded { .. }
+                    | ViewEvent::TextGranted { .. }
+                    | ViewEvent::LastWordsLost { .. }
+                    | ViewEvent::KeywordsChanged {
+                        change: KeywordChange::BarrierSpent,
+                        ..
+                    }
+            )
+        })
         .map(|m| match m.event {
             ViewEvent::TurnStarted { seat } => format!("turn started {seat:?}"),
             ViewEvent::TurnEnded { seat } => format!("turn ended {seat:?}"),
@@ -330,13 +344,13 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
             ViewEvent::Evolved { unit, super_evolve } => {
                 format!("evolved {} super={super_evolve}", unit_name(&m.game, unit))
             }
-            ViewEvent::StatsChanged { unit } => {
+            ViewEvent::StatsChanged { unit, .. } => {
                 format!("stats changed {}", unit_name(&m.game, unit))
             }
-            ViewEvent::KeywordsChanged { unit } => {
+            ViewEvent::KeywordsChanged { unit, .. } => {
                 format!("keywords changed {}", unit_name(&m.game, unit))
             }
-            ViewEvent::CountdownChanged { unit } => {
+            ViewEvent::CountdownChanged { unit, .. } => {
                 format!("countdown changed {}", unit_name(&m.game, unit))
             }
             ViewEvent::SigilsChanged { unit } => {
@@ -375,6 +389,10 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
             ViewEvent::HandReduced { seat, count } => {
                 format!("hand reduced {seat:?} {count}")
             }
+            ViewEvent::DirectAbilityStarted { .. }
+            | ViewEvent::AbilityEnded { .. }
+            | ViewEvent::TextGranted { .. }
+            | ViewEvent::LastWordsLost { .. } => unreachable!("filtered out above"),
         })
         .collect()
 }

@@ -161,6 +161,14 @@ pub(crate) const BIG: u32 = 76;
 pub(crate) const DISCARD_CHOICE_SPELL: u32 = 77;
 /// コスト0のスペル：手札のフォロワーを1枚選び、場に出す（選んだ個体は持ち主だけが知る）。
 pub(crate) const PUT_HAND_SPELL: u32 = 93;
+/// コスト0のスペル：デッキからコストが最大のフォロワーを1枚引く。
+pub(crate) const HIGHEST_DRAW_SPELL: u32 = 94;
+/// コスト0のスペル：デッキの `COSTLY` のコストを1にする。
+pub(crate) const DECK_SET_SPELL: u32 = 95;
+/// コスト0のスペル：式が指定するコストに適合するカードをデッキから1枚引く。
+pub(crate) const COST_VALUE_DRAW_SPELL: u32 = 96;
+/// コスト0のスペル：デッキ内で式が指定するコストに適合するカードのうち、コストが最大のものを1枚引く。
+pub(crate) const COST_VALUE_HIGHEST_DRAW_SPELL: u32 = 97;
 
 /// 【必殺】か【守護】からランダム1つを、手札に加えたカードに与える [rule:visible.random-option-hidden]。
 fn hidden_keyword(reveal: OptionReveal) -> Effect {
@@ -322,6 +330,48 @@ pub(crate) fn db() -> CardDb {
         FREE_DRAW_SPELL,
         0,
         vec![Ability::new(Trigger::Spell, Effect::Draw(Value::Const(1)))],
+    ));
+    db.insert(spell(
+        HIGHEST_DRAW_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::DrawHighestCost(CardFilter {
+                kind: Some(CardKind::Follower),
+                ..CardFilter::ANY
+            }),
+        )],
+    ));
+    let cost_value = CardFilter {
+        cost: Some(Box::new(Value::Const(1))),
+        ..CardFilter::ANY
+    };
+    db.insert(spell(
+        COST_VALUE_DRAW_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::DrawFiltered(cost_value.clone(), 1),
+        )],
+    ));
+    db.insert(spell(
+        COST_VALUE_HIGHEST_DRAW_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::DrawHighestCost(cost_value),
+        )],
+    ));
+    db.insert(spell(
+        DECK_SET_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::ModifyDeckCosts {
+                filter: only(COSTLY),
+                change: CostChange::Set(1),
+            },
+        )],
     ));
     db.insert(spell(
         CHEAP_DRAW_SPELL,

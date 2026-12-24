@@ -12,7 +12,7 @@ use cardsim_core::{
 
 use crate::Registry;
 use crate::revision::{PATCH_4_2, PATCH_5_2, PATCH_6_2, PATCH_10_1};
-use crate::tokens::CLUE;
+use crate::tokens::{CLUE, SNOW_KNIGHT, SNOWMAN, WILD_SNOWMAN};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -1781,6 +1781,177 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(SuperEvolve, draw_and_put_forest_followers()),
         ],
     );
+
+    // 《文面:11111110》
+    r.script(
+        11111110,
+        &[],
+        vec![
+            Ability::new(Fanfare, AddToHand(FAIRY, 2.into())),
+            Ability::new(
+                Evolve,
+                BuffX(This, Value::OtherAllyCardCount, Value::OtherAllyCardCount),
+            ),
+        ],
+    );
+
+    // 《文面:11111120》
+    r.script(
+        11111120,
+        &[],
+        vec![Ability::new(
+            Trigger::last_words(),
+            Damage(EnemyLeader, 6.into()),
+        )],
+    )
+    .keywords(Keywords::RUSH);
+
+    // 《文面:11111310》
+    r.script(
+        11111310,
+        &[],
+        vec![Ability::new(Spell, gain(SCALE_SPREAD_CREST))],
+    );
+
+    // 《文面:11111312》
+    r.script(
+        SCALE_SPREAD_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::TurnEnd(TurnSide::Own)),
+            Buff(EnemyFollowers, 0, -5),
+        )],
+    )
+    .countdown(2);
+
+    // 《文面:11112110》
+    r.script(
+        11112110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Grant(Chosen(0), Keywords::BARRIER.into()))
+                .choose(OtherAllyFollower, 1),
+        ],
+    );
+
+    // 《文面:11112120》
+    r.script(
+        11112120,
+        &[2],
+        vec![Ability::new(
+            Fanfare,
+            If(Cond::Enhanced(2), Box::new(Summon(SNOWMAN, 1.into()))),
+        )],
+    );
+
+    // 《文面:11112310》
+    r.script(
+        11112310,
+        &[],
+        vec![
+            Ability::new(
+                Spell,
+                Seq(vec![
+                    Damage(Chosen(0), 4.into()),
+                    DrawFiltered(
+                        CardFilter {
+                            kind: Some(CardKind::Spell),
+                            ..CardFilter::ANY
+                        },
+                        1,
+                    ),
+                ]),
+            )
+            .choose(EnemyFollower, 1),
+        ],
+    );
+
+    // 《文面:11113110》
+    r.script(
+        11113110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Summon(SNOWMAN, 1.into())),
+            Ability::new(
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower)
+                    .tribe(Tribes::SNOWMAN),
+                Seq(vec![
+                    Buff(Entering, 1, 0),
+                    Grant(Entering, Keywords::RUSH.into()),
+                ]),
+            ),
+            Ability::new(
+                Evolve,
+                Seq(vec![
+                    AddToHand(WILD_SNOWMAN, 1.into()),
+                    AddToHand(SNOW_KNIGHT, 1.into()),
+                ]),
+            ),
+        ],
+    );
+
+    // 《文面:11113310》
+    r.script(
+        11113310,
+        &[],
+        vec![
+            Ability::new(
+                Spell,
+                Seq(vec![
+                    ReturnToHand(Chosen(0)),
+                    If(Cond::ComboAtLeast(3), Box::new(Draw(1.into()))),
+                ]),
+            )
+            .choose(AllyCard, 1),
+        ],
+    );
+
+    // 《文面:11114110》
+    r.script(
+        11114110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    Summon(SNOWMAN, 1.into()),
+                    EvolveTargets(Summoned, EvolveKind::Evolve),
+                ]),
+            ),
+            Ability::new(Evolve, gain(RAYNE_CREST)),
+            Ability::new(SuperEvolve, AddCrestCountdown(RAYNE_CREST, -2)),
+        ],
+    );
+
+    // 《文面:11114112》
+    r.script(
+        RAYNE_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Trigger::last_words(),
+            Seq(vec![
+                Summon(SNOWMAN, 1.into()),
+                EvolveTargets(Summoned, EvolveKind::Evolve),
+                Grant(Summoned, Keywords::STORM.into()),
+            ]),
+        )],
+    )
+    .countdown(2);
+
+    // 《文面:11114120》
+    r.script(
+        11114120,
+        &[],
+        vec![
+            Ability::new(Fanfare, Seq(vec![Draw(2.into()), RecoverPp(2.into())])),
+            Ability::new(
+                Watch::on(Event::Played).by(Actor::OtherAlly),
+                Damage(RandomEnemyFollowers(1), 2.into()),
+            ),
+        ],
+    );
 }
 
 /// (card:11014120) で、デッキから引いたエルフ・フォロワーを場に出すことを2回行う効果。
@@ -1968,6 +2139,8 @@ const MITZELL: CardId = CardId::new(10813110);
 const GENTLE_TRENT: CardId = CardId::new(10011130);
 const BABY_CARBUNCLE: CardId = CardId::new(10112130);
 const FOREST_MYSTERY: CardId = CardId::new(90011310);
+const SCALE_SPREAD_CREST: CardId = CardId::new(11111312);
+const RAYNE_CREST: CardId = CardId::new(11114112);
 const FAIRY: CardId = CardId::new(90011110);
 const VERDANT_FAIRY: CardId = CardId::new(90011120);
 const ABYSS_OF_HEAVENLY_SPEAR: CardId = CardId::new(90014330);

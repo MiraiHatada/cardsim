@@ -1972,6 +1972,29 @@ mod tests {
     }
 
     #[test]
+    fn an_ability_copying_the_fanfare_leaves_out_its_enhance_step() {
+        let text = [
+            "【ファンファーレ】",
+            "自分のリーダーを1回復。",
+            "\n【エンハンス_5】",
+            "自分のデッキから1枚を引く。",
+            "\n<hr><ev>【進化時】",
+            "【ファンファーレ】",
+            "と同じ能力が働く。</ev>",
+        ]
+        .concat();
+        let meta = meta(5000007, Class::Sword, CardKind::Follower, &text, None);
+        let outcome = parsed(&meta);
+        assert!(outcome.failures.is_empty(), "{:?}", outcome.failures);
+        let evolve = &outcome.card.abilities[1];
+        assert_eq!(evolve.trigger, Trigger::Evolve);
+        assert_eq!(
+            evolve.effect,
+            Effect::Heal(cardsim_core::effect::Target::OwnLeader, 1.into())
+        );
+    }
+
+    #[test]
     fn an_unknown_keyword_and_an_unknown_sentence_are_left_as_todos() {
         let meta = meta(
             5000002,

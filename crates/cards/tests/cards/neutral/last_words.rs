@@ -175,3 +175,23 @@ fn funikal_last_words_need_the_evolved_form() {
         "no 4 damage before evolution"
     );
 }
+
+/// 《文面:11101110》
+/// コスト1と3のフォロワー、コスト2のスペルは引かない。
+#[test]
+fn delivery_goblin_mage_draws_only_a_two_cost_follower() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 10);
+    common::set_deck(
+        &mut g,
+        Seat::First,
+        &[QUICKBLADER, 11101110, 11103310, 10001110],
+    );
+    common::player_mut(&mut g, Seat::First).board = vec![unit(700, 11101110, 2, 2, Keywords::NONE)];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(900, QUICKBLADER, 5, 5, Keywords::NONE)];
+    attack_follower(&mut g, &db, 0, 0);
+    assert!(g.player(Seat::First).board.is_empty());
+    assert_eq!(hand_ids(&g, Seat::First), [10001110]);
+    assert_eq!(g.player(Seat::First).deck.len(), 3);
+}

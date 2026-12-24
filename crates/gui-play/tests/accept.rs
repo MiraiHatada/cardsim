@@ -161,15 +161,17 @@ fn a_record_opens_in_a_new_tab_and_leaves_the_unsaved_game(cx: &mut gpui_kit::Te
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// 過去の環境の記録を開いてから「新しい対局」で始めると、最新の環境の対局になる。
+/// 旧環境の記録を開いた後も「新しい対局」は起動時の環境で始まる。
 #[gpui_kit::test]
-fn a_new_game_after_a_record_of_an_old_environment_is_played_in_the_latest(
+fn a_new_game_after_a_record_of_an_old_environment_is_played_in_the_startup_environment(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     let old = Environment::new(6, 2);
-    let latest = Arc::new(Cards::from_table(None).expect("the latest card data"));
-    let latest_environment = latest.data_environment();
-    assert_ne!(latest_environment, old, "the two environments differ");
+    // 起動時の環境は対局に使うデッキに合わせて第10弾にする。
+    let startup_environment = Environment::new(10, 1);
+    let startup =
+        Arc::new(Cards::from_table(Some(startup_environment)).expect("the startup card data"));
+    assert_ne!(startup_environment, old, "the two environments differ");
     let record = {
         let cards = Arc::new(Cards::from_table(Some(old)).expect("the old card data"));
         let decks = ["env06/r2/sword_aggro", "env06/r2/dragon_ramp"].map(common::require_deck);
@@ -178,7 +180,7 @@ fn a_new_game_after_a_record_of_an_old_environment_is_played_in_the_latest(
     let decks = [common::SWORD_DECK, common::DRAGON_DECK].map(common::require_deck);
     let opened = common::open_play(
         cx,
-        latest,
+        startup,
         options(common::stored(decks), None, None),
         None,
         std::path::PathBuf::new(),
@@ -209,6 +211,6 @@ fn a_new_game_after_a_record_of_an_old_environment_is_played_in_the_latest(
         let view = front.read(cx);
         let session = view.session().expect("the new game started");
         assert!(!session.is_read_only(), "the new game is played");
-        assert_eq!(view.cards().data_environment(), latest_environment);
+        assert_eq!(view.cards().data_environment(), startup_environment);
     });
 }

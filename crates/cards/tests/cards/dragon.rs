@@ -184,6 +184,31 @@ const DRAGONIC_FEAR_GILVA: u32 = 11044120;
 /// (card:90001210)。
 const CLUE: u32 = 90001210;
 
+/// (card:11141110)。
+const FROST_DRAGON: u32 = 11141110;
+/// (card:11141120)。
+const MERMAID: u32 = 11141120;
+/// (card:11141310)。
+const SLEEPING_DRAGONS: u32 = 11141310;
+/// (card:11142110)。
+const CRAFTSMAN: u32 = 11142110;
+/// (card:11142120)。
+const ZELL_MISTRAL: u32 = 11142120;
+/// (card:11142310)。
+const FIERCE_LANDING: u32 = 11142310;
+/// (card:11143110)。
+const EYFA: u32 = 11143110;
+/// (card:11143310)。
+const GIFTS: u32 = 11143310;
+/// (card:11144110)。
+const FENNIE: u32 = 11144110;
+/// (card:11144120)。
+const FILENE_WHITEFROST: u32 = 11144120;
+/// (card:11144122)。
+const FILENE_CRYSTAL: u32 = 11144122;
+/// (card:90001140)。
+const WILD_SNOWMAN: u32 = 90001140;
+
 /// 手札を `cards` にする。インスタンスIDは席ごとに重ならない。
 pub(super) fn set_hand(game: &mut Game, seat: Seat, cards: &[u32]) {
     let base = 500 + 100 * seat.index() as u32;

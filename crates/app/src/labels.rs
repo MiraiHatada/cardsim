@@ -5,13 +5,15 @@
 //! 英語を足すときは `cardsim-locale` の `Locale::Ja | Locale::En` のケースを言語ごとに分け、値を書き足す。
 //! カードの名前・文面・タイプ名はカードのデータから来るので、ここには置かない。
 
-use cardsim_core::{CardKind, Class, Keywords, Outcome, Seat, SigilKind};
+use cardsim_core::{CardFilter, CardKind, Class, Keywords, Outcome, Seat, SigilKind};
 pub use cardsim_locale::{CARD_BACK, MenuName, ScreenName, StatRow};
 use cardsim_locale::{
-    CardKindName, ClassName, ExtraPpName, KeywordName, Locale, MatchKindName, SeatName, SigilName,
+    CardKindName, ClassName, CountName, ExtraPpName, KeywordName, Locale, MatchKindName, SeatName,
+    SigilName,
 };
 
 use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
+use crate::counts::{CountKind, CountRow, XForm};
 use crate::interaction::{Button, ModePrompt};
 use crate::notice::{DeckRejection, Notice, RecordProblem};
 use crate::timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry};
@@ -89,6 +91,67 @@ impl Labels {
             Some(SigilKind::Clue) => SigilName::Clue,
             Some(SigilKind::EarthSigil) | None => SigilName::Earth,
         }
+    }
+
+    /// カード情報の行の名前。
+    pub fn count_row_name(self, row: &CountRow) -> String {
+        match row.x {
+            None | Some(XForm::Unlettered) => self.count_name(&row.kind),
+            Some(XForm::Named) => self.lang.x_of(&self.count_name(&row.kind)),
+            Some(XForm::PlayNow) => self.lang.x_if_played().to_string(),
+            Some(XForm::Bare) => self.lang.x().to_string(),
+        }
+    }
+
+    /// カード情報の行の値。条件の数があれば「今の値/条件の数」。
+    pub fn count_row_value(self, row: &CountRow) -> String {
+        match (row.goal, &row.kind) {
+            (Some(goal), _) => format!("{}/{goal}", row.value),
+            (None, CountKind::Spellboost) => self.lang.times(row.value),
+            (None, _) => row.value.to_string(),
+        }
+    }
+
+    fn count_name(self, kind: &CountKind) -> String {
+        let tribes;
+        let name = match kind {
+            CountKind::Ougi => CountName::Ougi,
+            CountKind::KaihouOugi => CountName::KaihouOugi,
+            CountKind::Rally => CountName::Rally,
+            CountKind::BattleEvolves => CountName::BattleEvolves,
+            CountKind::PlayedOriginalCosts { .. } => CountName::PlayedOriginalCosts,
+            CountKind::EnteredNamed { name: None, .. } => CountName::SameNameEntered,
+            CountKind::EnteredNamed {
+                name: Some(name), ..
+            } => CountName::NamedEntered(name),
+            CountKind::ArtifactKinds => CountName::ArtifactKinds,
+            CountKind::FusedKinds => CountName::FusedKinds,
+            CountKind::Spellboost => CountName::Spellboost,
+            CountKind::SpellboostX => CountName::SpellboostX,
+            CountKind::ThisCost => CountName::ThisCost,
+            CountKind::AllyFollowers => CountName::AllyFollowers,
+            CountKind::AllFollowers => CountName::AllFollowers,
+            CountKind::Combo => CountName::Combo,
+            CountKind::ThisAtk => CountName::ThisAtk,
+            CountKind::ThisLife => CountName::ThisLife,
+            CountKind::OtherAllyFollowers => CountName::OtherAllyFollowers,
+            CountKind::AllyWardFollowers => CountName::AllyWardFollowers,
+            CountKind::HandAmulets => CountName::HandAmulets,
+            CountKind::Sigils(sigil) => CountName::Sigils(self.sigil_name(Some(*sigil))),
+            CountKind::FollowerDifference => CountName::FollowerDifference,
+            CountKind::OriginalCostFollowers(cost) => CountName::OriginalCostFollowers(*cost),
+            CountKind::HandCards(filter) if *filter == CardFilter::ANY => CountName::HandCards,
+            CountKind::HandCards(_) => CountName::MatchingHandCards,
+            CountKind::TribeFollowers { names, .. } => {
+                tribes = names.join("／");
+                CountName::TribeFollowers(&tribes)
+            }
+            CountKind::OtherAllyCards => CountName::OtherAllyCards,
+            CountKind::Crests => CountName::Crests,
+            CountKind::EnemyMissingLife => CountName::EnemyMissingLife,
+            CountKind::Countdown => CountName::Countdown,
+        };
+        self.lang.count_name(name)
     }
 
     /// 席の名前。

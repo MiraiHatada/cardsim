@@ -113,3 +113,25 @@ fn white_chapter_heals_and_summons_black_chapter() {
     assert_eq!(board_ids(&g, Seat::First), vec![BLACK_CHAPTER]);
     assert_eq!(me.board[0].countdown, Some(1));
 }
+
+/// 《文面:11173310》
+///
+/// 両リーダーの体力が等しければダメージも回復もない 《カードQ&A:11173310》。
+#[test]
+fn innocent_shopping_damages_or_heals_by_comparing_leader_life() {
+    let db = card_db();
+    for (mine, theirs, mine_after, theirs_after) in
+        [(16, 15, 16, 13), (14, 15, 17, 15), (15, 15, 15, 15)]
+    {
+        let mut g = setup(&db, &Setup::new(&[SHOPPING], 2));
+        common::player_mut(&mut g, Seat::First).life = mine;
+        common::player_mut(&mut g, Seat::Second).life = theirs;
+        play(&mut g, &db, SHOPPING);
+
+        assert_eq!(
+            (g.player(Seat::First).life, g.player(Seat::Second).life),
+            (mine_after, theirs_after),
+            "life {mine} vs {theirs}"
+        );
+    }
+}

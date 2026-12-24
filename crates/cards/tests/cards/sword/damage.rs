@@ -342,3 +342,18 @@ fn evolved_orlorn_redraws_each_of_the_three_hits() {
         assert_eq!((total - after) / 7 + followers, 3, "seed {seed}");
     }
 }
+
+// 《文面:11122310》
+#[test]
+fn covert_intrusion_destroys_a_follower_and_brings_the_ninja_master() {
+    let db = card_db();
+    let mut game = evolvable_game(&db, &[11122310], 7);
+    set_enemy_lives(&db, &mut game, &[9, 8]);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Enemy(1))).unwrap();
+    let enemies = &game.player(Seat::Second).board;
+    assert_eq!(enemies.len(), 1);
+    assert_eq!(enemies[0].life, 9);
+    let ninja = &game.player(Seat::First).board[0];
+    assert_eq!((ninja.card.raw(), ninja.atk, ninja.life), (10221120, 4, 5));
+}

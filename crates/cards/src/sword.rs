@@ -14,7 +14,8 @@ use crate::Registry;
 use crate::revision::PATCH_9_1;
 use crate::tokens::{
     ABOMINATION, CLUE, DESPERADO_SHOT, GOLDEN_CUP, GOLDEN_NECKLACE, GOLDEN_SHOES, GOLDEN_SWORD,
-    KNIGHT, NACHT_SOLDIER, PIRATE_FLAG, SHINING_COIN, STEEL_KNIGHT,
+    KNIGHT, NACHT_SOLDIER, PIRATE_FLAG, SHINING_COIN, SNOW_KNIGHT, SNOWMAN, STEEL_KNIGHT,
+    WILD_SNOWMAN,
 };
 
 pub(crate) fn install(db: &mut CardDb) {
@@ -1940,6 +1941,200 @@ pub(crate) fn register(r: &mut impl Registry) {
         )],
     );
 
+    // 《文面:11121110》
+    r.script(
+        11121110,
+        &[],
+        vec![Ability::new(
+            Fanfare,
+            Seq(vec![
+                AddToHand(GOLDEN_SHOES, 1.into()),
+                AddToHand(GOLDEN_NECKLACE, 1.into()),
+                AddToOpponentHand(SHINING_COIN, 1.into()),
+            ]),
+        )],
+    );
+
+    // 《文面:11121120》
+    r.script(
+        11121120,
+        &[],
+        vec![Ability::new(
+            Fanfare,
+            Seq(vec![
+                Draw(1.into()),
+                DrawForOpponent(1),
+                Heal(AllLeaders, 2.into()),
+            ]),
+        )],
+    );
+
+    // 《文面:11121310》
+    r.script(
+        11121310,
+        &[2],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                Draw(1.into()),
+                If(
+                    Cond::Enhanced(2),
+                    Box::new(AddToHand(GOLDEN_SWORD, 1.into())),
+                ),
+            ]),
+        )],
+    );
+
+    // 《文面:11122110》
+    r.script(
+        11122110,
+        &[3],
+        vec![Ability::new(
+            Fanfare,
+            Summon(SNOWMAN, Value::when(Cond::Enhanced(3), 2, 1)),
+        )],
+    );
+
+    // 《文面:11122120》
+    r.script(
+        11122120,
+        &[7],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    Summon(SNOW_KNIGHT, Value::when(Cond::Enhanced(7), 2, 1)),
+                    EvolveTargets(Summoned, EvolveKind::Evolve),
+                ]),
+            ),
+            Ability::new(
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower)
+                    .tribe(Tribes::SNOWMAN),
+                Draw(1.into()),
+            ),
+        ],
+    )
+    .keywords(Keywords::BANE);
+
+    // 《文面:11122310》
+    r.script(
+        11122310,
+        &[],
+        vec![
+            Ability::new(
+                Spell,
+                Seq(vec![Destroy(Chosen(0)), Summon(NINJA_MASTER, 1.into())]),
+            )
+            .choose(EnemyFollower, 1),
+        ],
+    );
+
+    // 《文面:11123110》
+    r.script(
+        11123110,
+        &[4, 6],
+        vec![Ability::new(
+            Fanfare,
+            If(
+                Cond::Enhanced(4),
+                Box::new(Seq(vec![
+                    RecoverPp(Value::when(Cond::Enhanced(6), 3, 1)),
+                    AddToHand(SNOW_KNIGHT, 1.into()),
+                    If(
+                        Cond::Enhanced(6),
+                        Box::new(AddToHand(WILD_SNOWMAN, 1.into())),
+                    ),
+                ])),
+            ),
+        )],
+    )
+    .keywords(Keywords::RUSH);
+
+    // 《文面:11123310》
+    r.script(
+        11123310,
+        &[3, 5],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                Summon(SNOWMAN, Value::when(Cond::Enhanced(5), 2, 1)),
+                If(
+                    Cond::Enhanced(3),
+                    Box::new(EvolveTargets(Summoned, EvolveKind::Evolve)),
+                ),
+                If(
+                    Cond::Enhanced(5),
+                    Box::new(Buff(AllyFollowersOfTribe(Tribes::SNOWMAN), 1, 1)),
+                ),
+            ]),
+        )],
+    );
+
+    // 《文面:11124110》
+    r.script(
+        11124110,
+        &[9],
+        vec![
+            Ability::new(
+                Fanfare,
+                If(
+                    Cond::Enhanced(9),
+                    Box::new(Seq(vec![
+                        Summon(WILD_SNOWMAN, 1.into()),
+                        Summon(SNOW_KNIGHT, 1.into()),
+                        GrantText(This, 1),
+                    ])),
+                ),
+            ),
+            // 【エンハンス_9】で自身に付与する能力。
+            Ability::granted(Trigger::strike(), Damage(EnemyFollowers, Value::ThisAtk)),
+        ],
+    )
+    .keywords(Keywords::STORM)
+    .rewrite(Rewrite::IgnoreWard);
+
+    // 《文面:11124120》
+    r.script(
+        11124120,
+        &[4],
+        vec![
+            Ability::new(
+                Fanfare,
+                If(
+                    Cond::Enhanced(4),
+                    Box::new(GainCrest {
+                        crest: LECIA_NANO_CREST,
+                        enemy: false,
+                    }),
+                ),
+            ),
+            Ability::new(Evolve, Summon(SNOWMAN, 1.into())),
+        ],
+    )
+    .keywords(Keywords::BANE);
+
+    // 《文面:11124122》
+    r.script(
+        LECIA_NANO_CREST.raw(),
+        &[],
+        vec![
+            Ability::new(
+                Watch::on(Event::Entered)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Follower)
+                    .tribe(Tribes::SNOWMAN),
+                AddCrestCountdown(LECIA_NANO_CREST, 1),
+            ),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Damage(RandomEnemyFollowers(1), Value::ThisCountdown),
+            ),
+        ],
+    )
+    .countdown(2);
+
     register_crests(r);
 }
 /// クレスト自体のスクリプトと、クレストを持つカード。
@@ -2159,6 +2354,8 @@ const MAX_FUSION_MATERIALS: i32 = 8;
 
 // クレスト：クレストを持つカードの id の末尾を2にしたもの。
 const UNKEI_CREST: CardId = CardId::new(10524122);
+const LECIA_NANO_CREST: CardId = CardId::new(11124122);
+const NINJA_MASTER: CardId = CardId::new(10221120);
 const MARCH_CREST: CardId = CardId::new(10622312);
 const GILDARIA_CREST: CardId = CardId::new(10724112);
 const KAGEMITSU_CREST: CardId = CardId::new(10124132);

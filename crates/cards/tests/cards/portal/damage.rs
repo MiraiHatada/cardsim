@@ -579,3 +579,23 @@ fn marsha_wins_or_loses_by_which_leader_reaches_zero() {
     assert_eq!(game.phase, Phase::Over(Outcome::Win(Seat::First)));
     assert_eq!(game.player(Seat::First).life, 4);
 }
+
+/// 《文面:11174120》
+#[test]
+fn still_vesha_destroys_only_enemy_followers_at_own_turn_end() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[STILL_VESHA], 10));
+    add_follower(&mut g, Seat::First, 950, CAT, 1, 1);
+    add_follower(&mut g, Seat::Second, 951, CAT, 1, 1);
+    add_follower(&mut g, Seat::Second, 952, IRON_BEAST, 4, 9);
+    play(&mut g, &db, STILL_VESHA);
+    assert_eq!(g.player(Seat::Second).board.len(), 2);
+
+    end_turn(&mut g, &db);
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(board_ids(&g, Seat::First), [CAT, STILL_VESHA]);
+
+    add_follower(&mut g, Seat::Second, 953, CAT, 1, 1);
+    end_turn(&mut g, &db);
+    assert_eq!(board_ids(&g, Seat::Second), [CAT]);
+}

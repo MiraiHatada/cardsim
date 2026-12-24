@@ -189,11 +189,12 @@ fn print_hud(hud: &Hud) {
 }
 
 fn print_hand(hand: &Hand) {
-    println!("hand: {} card(s)", hand.cards.len());
+    println!("hand: {} card(s), {}", hand.cards.len(), hand.layout.name());
     for card in &hand.cards {
         println!(
-            "  {}: card={}, name={}, ocr={:?}, cost_badge_x={}, art={}, art_conf={}, name_rate={}, name_margin={}",
+            "  {}: seen={}, card={}, name={}, ocr={:?}, cost_badge_x={}, art={}, art_conf={}, name_rate={}, name_margin={}",
             card.index,
+            card.seen,
             card_id(card.card),
             optional_text(card.name.as_deref()),
             card.ocr,

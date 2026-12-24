@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Target};
 use crate::effect::{Event, RandomDamagePool, WatchEvent};
+use crate::moments::StatsChange;
 use crate::occurrence::Occurrence;
 use crate::state::Unseen;
 
@@ -131,9 +132,11 @@ impl Game {
                     if let Some(u) = self.unit_mut(id) {
                         let before = u.life;
                         u.life = (u.life + amount.max(0)).min(u.max_life);
-                        healed += u.life - before;
-                        if u.life != before {
-                            self.commit_stats_changed(db, id);
+                        let restored = u.life - before;
+                        healed += restored;
+                        if restored != 0 {
+                            let change = StatsChange::Healed { amount: restored };
+                            self.commit_stats_changed(db, id, change);
                         }
                     }
                 }
@@ -149,9 +152,11 @@ impl Game {
                     if let Some(u) = self.unit_mut(id) {
                         let before = u.life;
                         u.life = u.max_life.max(u.life);
-                        healed += u.life - before;
-                        if u.life != before {
-                            self.commit_stats_changed(db, id);
+                        let restored = u.life - before;
+                        healed += restored;
+                        if restored != 0 {
+                            let change = StatsChange::Healed { amount: restored };
+                            self.commit_stats_changed(db, id, change);
                         }
                     }
                 }
@@ -254,7 +259,7 @@ impl Game {
                     .collect();
                 let candidates: Vec<RandomValue> = matching
                     .iter()
-                    .map(|&(i, _)| RandomValue::hand_card(seat, i, costs[i].0))
+                    .map(|&(i, _)| self.hand_value(seat, i))
                     .collect();
                 let id = matching[self.pick_private(seat, &candidates)].1;
                 let Some(i) = self.player(seat).hand.iter().position(|h| h.id == id) else {

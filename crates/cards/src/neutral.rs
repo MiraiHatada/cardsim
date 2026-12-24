@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use cardsim_core::effect::{Event, EvolveKind, RandomDamagePool, Target::*};
+use cardsim_core::effect::{AttackTargetKind, Event, EvolveKind, RandomDamagePool, Target::*};
 use cardsim_core::{
     Ability, Actor, AtTrigger, CardDb, CardFilter, CardId, CardKind, ChoiceFilter::*, Class, Cond,
     Effect::*, EvolutionKind, EvolutionMethod, Keywords, OptionReveal, Rewrite, SigilKind, Tribes,
@@ -13,7 +13,7 @@ use cardsim_core::{
 
 use crate::Registry;
 use crate::revision::PATCH_5_1;
-use crate::tokens::CLUE;
+use crate::tokens::{CLUE, SNOWMAN};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -22,6 +22,15 @@ pub(crate) fn install(db: &mut CardDb) {
 pub(crate) fn register(r: &mut impl Registry) {
     // (card:90001110) 1コスト1/2：文面なし。場に出すスクリプトがあるので登録する。
     r.vanilla(GOBLIN.raw());
+
+    // (card:90001120) は1コストの1/1。文面なし。
+    r.vanilla(90001120);
+
+    // 《文面:90001130》
+    r.card(90001130).keywords(Keywords::WARD);
+
+    // 《文面:90001140》
+    r.card(90001140).keywords(Keywords::STORM);
 
     // 《文面:10104120》
     r.script(
@@ -1184,6 +1193,163 @@ pub(crate) fn register(r: &mut impl Registry) {
         )],
     )
     .countdown(3);
+
+    // 《文面:11101110》
+    r.script(
+        MINI_GOBLIN_MAGE.raw(),
+        &[],
+        vec![Ability::new(
+            Trigger::last_words(),
+            DrawFiltered(
+                CardFilter {
+                    kind: Some(CardKind::Follower),
+                    min_cost: Some(2),
+                    max_cost: Some(2),
+                    ..CardFilter::ANY
+                },
+                1,
+            ),
+        )],
+    );
+
+    // 《文面:11101310》
+    r.script(
+        11101310,
+        &[],
+        vec![Ability::new(Spell, Buff(Chosen(0), 0, 2)).choose(AllyHandFollower, 1)],
+    );
+
+    // 《文面:11102110》
+    r.script(
+        11102110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Summon(LIGHTFOOTED_REINDEER, 2.into())),
+            Ability::new(Evolve, Grant(Chosen(0), Keywords::BARRIER.into()))
+                .choose(OtherAllyFollower, 1),
+        ],
+    );
+
+    // 《文面:11102310》
+    r.script(
+        11102310,
+        &[],
+        vec![Ability::new(Spell, Damage(Chosen(0), 1.into())).choose(EnemyFollowerOrLeader, 1)],
+    );
+
+    // 《文面:11103110》
+    // 【進化時】に働くのは【ファンファーレ】だけで、【エンハンス_5】の効果は含まない 《カードQ&A:11103110》。
+    r.script(
+        11103110,
+        &[5],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    Damage(Chosen(0), 3.into()),
+                    If(
+                        Cond::Enhanced(5),
+                        Box::new(Summon(MINI_GOBLIN_MAGE, 1.into())),
+                    ),
+                ]),
+            )
+            .choose(EnemyFollower, 1),
+            Ability::new(Evolve, Damage(Chosen(0), 3.into())).choose(EnemyFollower, 1),
+        ],
+    );
+
+    // 《文面:11103310》
+    r.script(
+        11103310,
+        &[],
+        vec![
+            Ability::new(
+                Spell,
+                Modes(vec![
+                    Summon(SNOWMAN, 2.into()),
+                    GainCrest {
+                        crest: SNACK_CREST,
+                        enemy: false,
+                    },
+                ]),
+            )
+            .choose(Mode(2), 1),
+        ],
+    );
+
+    // 《文面:11103312》
+    // 「自分のターンごとに1回」は持ち主のターンだけで数える [rule:crest.once-per-own-turn]。
+    r.script(
+        SNACK_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::Attacked {
+                target: AttackTargetKind::Either,
+            })
+            .by(Actor::Ally)
+            .kind(CardKind::Follower),
+            OncePerTurn(Box::new(Heal(OwnLeader, 1.into()))),
+        )],
+    )
+    .countdown(4);
+
+    // 《文面:11104110》
+    r.script(
+        11104110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Transform(Chosen(0), SNOWMAN)).choose(EnemyFollower, 1),
+            Ability::new(
+                Evolve,
+                If(
+                    Cond::HandAndDeckAtLeast(
+                        CardFilter {
+                            class: Some(Class::Neutral),
+                            ..CardFilter::ANY
+                        },
+                        12,
+                    ),
+                    Box::new(GainCrest {
+                        crest: ALICE_CREST,
+                        enemy: false,
+                    }),
+                ),
+            ),
+        ],
+    );
+
+    // 《文面:11104112》
+    // 「自分のターンごとに1回」は持ち主のターンだけで数える [rule:crest.once-per-own-turn]。
+    r.script(
+        ALICE_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::Evolved {
+                kind: EvolutionKind::Either,
+                method: EvolutionMethod::Either,
+            })
+            .by(Actor::Ally)
+            .kind(CardKind::Follower)
+            .class(Class::Neutral),
+            OncePerTurn(Box::new(Seq(vec![Buff(AllyFollowers, 1, 1), RecoverEp(1)]))),
+        )],
+    );
+
+    // 《文面:11104120》
+    r.script(
+        11104120,
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::Played)
+                .by(Actor::OtherAlly)
+                .kind(CardKind::Follower),
+            NextUnusedOption(vec![
+                Grant(Entering, Keywords::RUSH.into()),
+                Grant(Entering, (Keywords::WARD | Keywords::BARRIER).into()),
+                Buff(Entering, 3, 3),
+            ]),
+        )],
+    );
 }
 
 /// (card:10604110) の【ファンファーレ】と【超進化時】に共通の選択肢。
@@ -1261,6 +1427,11 @@ const COSTS_ONE_TO_EIGHT: u16 = 0b1_1111_1110;
 const GODS_REPORTER: CardId = CardId::new(10702110);
 const GOBLIN: CardId = CardId::new(90001110);
 const DETECTIVE_LOUPE: CardId = CardId::new(10001210);
+const MINI_GOBLIN_MAGE: CardId = CardId::new(11101110);
+const SNACK_CREST: CardId = CardId::new(11103312);
+const ALICE_CREST: CardId = CardId::new(11104112);
+/// (card:11161120)。ビショップ・フォロワー。
+const LIGHTFOOTED_REINDEER: CardId = CardId::new(11161120);
 const SILENT_WARLORD: CardId = CardId::new(90004110);
 const SATANS_SERVANT: CardId = CardId::new(90004120);
 const ABYSSAL_DEMON: CardId = CardId::new(90004130);

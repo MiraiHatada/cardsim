@@ -3,7 +3,7 @@
 //! 手札の秘密だけが違う2つの対局を作り、相手プレイヤーの `Visibility` で作った経過の並びが等しいこと、持ち主では違うことを確かめる。
 //! 手札の能力は片方の対局でだけ働かせる。
 
-use cardsim_app::{AttackTarget, Labels, MomentEvent, MomentView, Visibility};
+use cardsim_app::{AttackTarget, Labels, MomentEvent, MomentView, StatsChange, Visibility};
 use cardsim_core::Timed;
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
@@ -137,7 +137,7 @@ fn descriptions(
     moments
         .iter()
         .filter_map(|moment| MomentView::build(moment, db, catalog, visibility, Labels::JA))
-        .map(|view| view.description)
+        .filter_map(|view| view.description)
         .collect()
 }
 
@@ -215,6 +215,77 @@ fn the_view_of_the_opponent_hides_a_hand_ability() {
     assert!(
         mine.iter().any(|line| line.contains("the hand ability")),
         "the owner sees the card name: {mine:?}"
+    );
+}
+
+/// 手札で働く能力の段も、その中の変化も、手札を裏にした側には見えない [rule:visible.hand-events]。
+#[test]
+fn the_section_of_a_hand_ability_is_hidden_from_the_opponent() {
+    let mut db = db();
+    db.insert(card(
+        HAND_ABILITY,
+        "the hand ability",
+        3,
+        1,
+        1,
+        vec![Ability::new(
+            Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
+            Effect::Buff(EffectTarget::AllyFollowers, 1, 1),
+        )],
+    ));
+    let catalog = catalog();
+    let (mut fired, _) = game(&db, HAND_ABILITY, 43);
+    let fired = play_the_first_card(&db, &mut fired);
+    let unit = fired
+        .iter()
+        .find_map(|moment| match moment.event {
+            ViewEvent::Entered { unit, .. } => Some(unit),
+            _ => None,
+        })
+        .expect("the played card enters");
+    let (viewer, owner) = visibilities();
+    let in_section = |view: &MomentView| {
+        matches!(
+            view.event,
+            MomentEvent::AbilityFired { .. }
+                | MomentEvent::DirectAbilityStarted { .. }
+                | MomentEvent::AbilityEnded { .. }
+                | MomentEvent::StatsChanged { .. }
+        )
+    };
+    let theirs: Vec<MomentEvent> = views(&fired, &db, &catalog, viewer)
+        .iter()
+        .filter(|view| in_section(view))
+        .map(|view| view.event)
+        .collect();
+    assert_eq!(theirs, Vec::new(), "nothing of the hand ability is shown");
+    let mine: Vec<MomentEvent> = views(&fired, &db, &catalog, owner)
+        .iter()
+        .filter(|view| in_section(view))
+        .map(|view| view.event)
+        .collect();
+    let card = CardId::new(HAND_ABILITY);
+    assert_eq!(
+        mine,
+        vec![
+            MomentEvent::AbilityFired {
+                seat: Seat::Second,
+                source: None,
+                card,
+            },
+            MomentEvent::StatsChanged {
+                unit,
+                change: StatsChange::Added {
+                    atk: 1,
+                    life: 1,
+                    until: None,
+                },
+            },
+            MomentEvent::AbilityEnded {
+                seat: Seat::Second,
+                card,
+            },
+        ]
     );
 }
 
@@ -409,7 +480,10 @@ fn a_moment_carries_the_board_right_after_its_event() {
             options_used: 0,
         });
     let crest_moment = Moment {
-        event: ViewEvent::CountdownChanged { unit: crest_id },
+        event: ViewEvent::CountdownChanged {
+            unit: crest_id,
+            countdown: 1,
+        },
         known_to: SeatSet::ALL,
         game: with_crest,
     };
@@ -623,7 +697,7 @@ fn the_sigils_changed_description_names_the_kind_of_sigil() {
         };
         let view = MomentView::build(&moment, &db, &catalog, visibility, Labels::JA)
             .expect("the moment is visible");
-        assert_eq!(view.description, expected);
+        assert_eq!(view.description.as_deref(), Some(expected));
     }
 }
 
@@ -655,10 +729,10 @@ fn a_kind_that_nobody_knows_is_hidden_from_everyone() {
             }
             _ => panic!("the moment is a draw"),
         }
+        let description = view.description.as_deref().expect("a draw has a log line");
         assert!(
-            !view.description.contains("filler"),
-            "the description does not name the card: {}",
-            view.description
+            !description.contains("filler"),
+            "the description does not name the card: {description}"
         );
     }
 }

@@ -273,3 +273,39 @@ fn world_reveal_loses_on_the_draw_before_the_later_steps() {
     assert_eq!(opp.life, 4, "the enhanced damage never happens");
     assert_eq!(opp.board.len(), 1, "the destroy never happens");
 }
+
+/// 《文面:11102310》
+#[test]
+fn cupid_strike_hits_a_follower_or_the_leader_for_one() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 2);
+    hand(&mut g, Seat::First, 600, &[11102310, 11102310]);
+    enemy_followers(&db, &mut g, &[2, 2]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(1))).unwrap();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::EnemyLeader)).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!((opp.board[0].life, opp.board[1].life), (2, 1));
+    assert_eq!(opp.life, 19);
+}
+
+/// 《文面:11103110》
+/// 【エンハンス_5】でプレイした後に進化しても、追加のフォロワーは出ない 《カードQ&A:11103110》。
+#[test]
+fn feena_adds_the_goblin_mage_only_on_an_enhanced_fanfare() {
+    let db = card_db();
+    for (pp, board_size) in [(4, 1), (5, 2)] {
+        let mut g = setup(&db, &[11103110], pp);
+        enemy_followers(&db, &mut g, &[10]);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+        assert_eq!(g.player(Seat::Second).board[0].life, 7);
+        assert_eq!(g.player(Seat::First).board.len(), board_size, "pp {pp}");
+
+        g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+        assert_eq!(g.player(Seat::Second).board[0].life, 4);
+        assert_eq!(g.player(Seat::First).board.len(), board_size, "pp {pp}");
+    }
+}

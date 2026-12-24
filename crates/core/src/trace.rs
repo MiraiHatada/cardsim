@@ -14,7 +14,6 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardId, CardKind, Keywords};
 use crate::effect::{CardFilter, ChoiceFilter, Effect};
 use crate::occurrence::Occurrence;
-use crate::reserve::try_filter;
 use crate::state::{
     Game, HandOrigin, InstanceId, ReserveCard, ReserveMutation, ReserveZone, Seat, Unseen,
 };
@@ -134,6 +133,39 @@ pub enum Selector {
     FuseTarget { seat: Seat, card: CardId, turn: u32 },
 }
 
+/// デッキからの引き方。引き方は両者に見え、引いたカードは持ち主だけに見える。
+/// 効果の解決中は [`CardFilter`] を借用し、記録では所有する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawMethod<F = CardFilter> {
+    /// 絞りなし。
+    Any,
+    /// 条件に適合するカードから。
+    Matching(F),
+    /// 条件に適合するカードのうち、デッキでの現在のコストが最大のものから [rule:deck.draw-highest-cost]。
+    HighestCost(F),
+}
+
+impl<F> DrawMethod<F> {
+    /// 引くカードを絞る条件。絞りなしは `None`。
+    pub fn filter(&self) -> Option<&F> {
+        match self {
+            DrawMethod::Any => None,
+            DrawMethod::Matching(filter) | DrawMethod::HighestCost(filter) => Some(filter),
+        }
+    }
+}
+
+impl DrawMethod<&CardFilter> {
+    /// 記録が条件を所有できるように複製する。
+    pub(crate) fn owned(self) -> DrawMethod {
+        match self {
+            DrawMethod::Any => DrawMethod::Any,
+            DrawMethod::Matching(filter) => DrawMethod::Matching(filter.clone()),
+            DrawMethod::HighestCost(filter) => DrawMethod::HighestCost(filter.clone()),
+        }
+    }
+}
+
 /// 隠れた領域に入った由来。
 #[derive(Clone, Debug, PartialEq)]
 pub enum EnterSource {
@@ -141,8 +173,8 @@ pub enum EnterSource {
     Initial { card: Latent<CardId> },
     /// 文面が名指ししたカード（`Effect::AddToHand` など）。
     Generated { card: CardId },
-    /// デッキから引いた。`filter` は絞って引いたときの条件。
-    Drawn { filter: Option<CardFilter> },
+    /// デッキから引いた。
+    Drawn { method: DrawMethod },
     /// ほかのカードのコピー。`from` が元の集まり（手札・デッキ）、`of` がコピー元の個体。
     CopyOf {
         from: Selector,
@@ -925,15 +957,16 @@ impl Game {
         trace.push(Event::TurnStart { seat });
     }
 
-    /// `seat` の `zone` の `cards` のうち、`filter` に適合するカードの位置。`card` は位置からカードを引く。
+    /// `seat` の `zone` で `filter` に適合する札の位置。絞り込みがあるときは中身の無い札を除く。
+    /// 変化の適用先を選ぶためだけに使い、対象を確定する判定には使わない。
     /// `filter` のコストの式（`CardFilter::cost`）は記録する側の選択肢に無いので、あってはならない。
-    fn matching_indices(
+    fn visible_matching_indices(
         &self,
         db: &CardDb,
         seat: Seat,
         zone: ReserveZone,
         filter: &CardFilter,
-    ) -> Result<Vec<usize>, Unseen> {
+    ) -> Vec<usize> {
         debug_assert!(
             filter.cost.is_none(),
             "the recorded selector's filter has a cost expression"
@@ -945,17 +978,20 @@ impl Game {
         };
         // すべてが対象のときは、カードを読まずに位置を返す（探索のロールアウトで毎ターン呼ばれる）。
         if *filter == CardFilter::ANY {
-            return Ok((0..cards.len()).collect());
+            return (0..cards.len()).collect();
         }
-        try_filter(0..cards.len(), |i| {
-            let (card, state) = cards[i].seen()?;
-            let def = db.get(card);
-            let cost = match zone {
-                ReserveZone::Hand => state.cost(def),
-                ReserveZone::Deck => state.deck_cost(def),
-            };
-            Ok(filter.matches_at(def, cost))
-        })
+        (0..cards.len())
+            .filter(|&i| {
+                cards[i].seen().is_ok_and(|(card, state)| {
+                    let def = db.get(card);
+                    let cost = match zone {
+                        ReserveZone::Hand => state.cost(def),
+                        ReserveZone::Deck => state.deck_cost(def),
+                    };
+                    filter.matches_at(def, cost)
+                })
+            })
+            .collect()
     }
 
     /// 手札・デッキのカードの可変状態へ `op` を当て、1つの `Mutate` として積む。
@@ -963,7 +999,7 @@ impl Game {
     /// 当てるのは `ids`（呼んだ側が選んだ個体）。`at` は記録の当て先で、当てた個体が無くても積む。
     /// 候補の世界では同じ当て先が別のカードに当たりうるため。
     /// 記録の当て先を実際の変更に使わないのは、記録の誤りが対局に出たり、たどり直しが同じ誤りで見逃したりしないため。
-    /// 選んだ個体のうち手札・デッキにあるものを返す。操作を適用できなかったカードも含む。
+    /// 選んだ個体のうち手札・デッキにあるものを返す。操作を適用できなかったカードと中身の無い札も含む。
     /// 適用できなかったカードを除くと、記録の `Selector` を評価した集合と真の当て先が食い違う。
     pub(crate) fn mutate_reserve(
         &mut self,
@@ -971,7 +1007,7 @@ impl Game {
         at: Option<Selector>,
         ids: &[InstanceId],
         op: ReserveMutation,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Vec<InstanceId> {
         // 当て先はゲームの意味（呼んだ側が選んだ個体）で決める。
         // 記録の `Selector` はそれとは別に作り、確かめるときにだけ評価する（記録が誤っていてもゲームの振る舞いを変えない）。
         let mut applied = Vec::with_capacity(ids.len());
@@ -983,7 +1019,7 @@ impl Game {
                 ReserveZone::Hand => &mut self.player_mut(seat).hand[index],
                 ReserveZone::Deck => &mut self.player_mut(seat).deck[index],
             };
-            card.try_apply_mutation(db, zone, &op)?;
+            card.apply_if_seen(db, zone, &op);
             applied.push(id);
         }
         if let Some(at) = at {
@@ -993,7 +1029,7 @@ impl Game {
                 applied: &applied,
             });
         }
-        Ok(applied)
+        applied
     }
 
     /// `seat` の `zone` の `filter` に適合するカードに `op` を当て、`Selector::Zone` で積む。
@@ -1007,12 +1043,12 @@ impl Game {
         zone: ReserveZone,
         filter: CardFilter,
         op: ReserveMutation,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Vec<InstanceId> {
         let sealed = self.is_sealed();
-        let applied = self.apply_reserve_mutation_zone(db, seat, zone, &filter, &op)?;
+        let applied = self.apply_reserve_mutation_zone(db, seat, zone, &filter, &op);
         // 適合するカードが無くても積む（候補の世界では当たりうる）。封をしていない盤面は積まない。
         if !sealed {
-            return Ok(applied);
+            return applied;
         }
         let at = Selector::Zone {
             seat,
@@ -1024,10 +1060,11 @@ impl Game {
             op,
             applied: &applied,
         });
-        Ok(applied)
+        applied
     }
 
-    /// `seat` の `zone` にある `filter` に適合するカードに `op` を適用する。封をしていれば適用した個体を返す。
+    /// `seat` の `zone` にある `filter` に適合するカードに `op` を適用する。中身の無い札は飛ばす。
+    /// 封をしていれば適用した個体を返す。
     pub(crate) fn apply_reserve_mutation_zone(
         &mut self,
         db: &CardDb,
@@ -1035,7 +1072,7 @@ impl Game {
         zone: ReserveZone,
         filter: &CardFilter,
         op: &ReserveMutation,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Vec<InstanceId> {
         let sealed = self.is_sealed();
         let mut applied = Vec::new();
         if *filter == CardFilter::ANY {
@@ -1049,25 +1086,25 @@ impl Game {
                     ReserveZone::Hand => &mut self.player_mut(seat).hand[i],
                     ReserveZone::Deck => &mut self.player_mut(seat).deck[i],
                 };
-                card.try_apply_mutation(db, zone, op)?;
+                card.apply_if_seen(db, zone, op);
                 if sealed {
                     applied.push(card.id);
                 }
             }
         } else {
-            let indices = self.matching_indices(db, seat, zone, filter)?;
+            let indices = self.visible_matching_indices(db, seat, zone, filter);
             for i in indices {
                 let card = match zone {
                     ReserveZone::Hand => &mut self.player_mut(seat).hand[i],
                     ReserveZone::Deck => &mut self.player_mut(seat).deck[i],
                 };
-                card.try_apply_mutation(db, zone, op)?;
+                card.apply_if_seen(db, zone, op);
                 if sealed {
                     applied.push(card.id);
                 }
             }
         }
-        Ok(applied)
+        applied
     }
 
     /// `Mutate` を積む。検証が有効なら、操作を適用できなかったカードも含め、選んだ個体を真の当て先として別に記録する。

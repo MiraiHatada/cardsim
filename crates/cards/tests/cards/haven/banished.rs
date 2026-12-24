@@ -116,3 +116,26 @@ fn earth_bane_rabbit_without_hand_still_evolves() {
     assert!(me.banished.is_empty());
     assert_eq!(me.board[0].evolution, cardsim_core::Evolution::Evolved);
 }
+
+// (card:11162120) は相手の体力3以下のフォロワーすべてを消滅させる。体力4と自分のフォロワーは残る。
+#[test]
+fn holy_cudgel_priest_banishes_followers_with_3_or_less_life() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[CUDGEL_PRIEST], 6);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, QUICKBLADER, 1, 1)];
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        unit(950, QUICKBLADER, 1, 3),
+        unit(951, QUICKBLADER, 1, 4),
+        unit(952, QUICKBLADER, 1, 1),
+    ];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let lives: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(lives, vec![4]);
+    assert_eq!(g.player(Seat::Second).banished.len(), 2);
+    assert_eq!(g.player(Seat::First).board.len(), 2);
+}

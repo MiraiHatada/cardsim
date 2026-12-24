@@ -94,3 +94,28 @@ fn goblin_raid_summons_five_goblins() {
         assert_eq!(u.life, 2);
     }
 }
+
+/// 《文面:11102110》
+#[test]
+fn rosso_brings_two_reindeer_and_shields_another_follower() {
+    let db = card_db();
+    let mut g = setup(&db, &[11102110], 6);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board = &g.player(Seat::First).board;
+    assert_eq!(board.len(), 3);
+    for u in &board[1..] {
+        assert_eq!((u.card.raw(), u.atk, u.life), (11161120, 2, 4));
+        assert!(u.keywords.contains(Keywords::RUSH));
+    }
+
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert!(
+        !g.legal_actions(&db)
+            .contains(&Action::Choose(cardsim_core::Pick::Ally(0)))
+    );
+    g.step(&db, Action::Choose(cardsim_core::Pick::Ally(2)))
+        .unwrap();
+    let board = &g.player(Seat::First).board;
+    assert!(board[2].keywords.contains(Keywords::BARRIER));
+    assert!(!board[1].keywords.contains(Keywords::BARRIER));
+}

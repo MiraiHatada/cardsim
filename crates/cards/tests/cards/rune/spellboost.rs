@@ -582,3 +582,159 @@ fn onion_corps_boosts_the_hand_when_it_attacks() {
         "the attack trigger boosts once"
     );
 }
+
+// 《文面:11131110》
+#[test]
+fn spirit_charmer_brings_snowmen_by_its_spellboosts_and_boosts_on_death() {
+    let db = common::card_db();
+    let mut g = setup(
+        &db,
+        &Setup::main(vec![WISDOM, WISDOM, 11131110, 11131310], 10),
+    );
+    for _ in 0..2 {
+        let hand = hand_index(&g, WISDOM);
+        step(&mut g, &db, Action::Play { hand });
+    }
+    let hand = hand_index(&g, 11131110);
+    step(&mut g, &db, Action::Play { hand });
+    let board: Vec<u32> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.card.raw())
+        .collect();
+    assert_eq!(board, [11131110, 90001120, 90001120]);
+
+    assert_eq!(spellboosts(&g, 11131310), 2);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(950, QUICKBLADER, 5, 5, Keywords::STORM, 0)];
+    step(&mut g, &db, Action::EndTurn);
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: Target::Follower(0),
+        },
+    );
+    assert!(board_unit(&g, Seat::First, 11131110).is_none());
+    assert_eq!(spellboosts(&g, 11131310), 3);
+}
+
+// 《文面:11131120》
+#[test]
+fn snow_statue_witch_boosts_by_the_snowmen_at_turn_end() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::evolve(vec![11131120, 11131310], 4, 10));
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    let board: Vec<u32> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.card.raw())
+        .collect();
+    assert_eq!(board, [11131120, 90001120, 90001120, 90001130]);
+    assert_eq!(spellboosts(&g, 11131310), 0);
+    step(&mut g, &db, Action::EndTurn);
+    assert_eq!(spellboosts(&g, 11131310), 3);
+}
+
+// 《文面:11131310》
+#[test]
+fn mirage_strike_gets_cheaper_and_destroys() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![WISDOM, WISDOM, 11131310], 10));
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(950, QUICKBLADER, 9, 9, Keywords::NONE, 0)];
+    for _ in 0..2 {
+        let hand = hand_index(&g, WISDOM);
+        step(&mut g, &db, Action::Play { hand });
+    }
+    assert_eq!(hand_cost(&db, &g, 11131310), 5);
+    let hand = hand_index(&g, 11131310);
+    step(&mut g, &db, Action::Play { hand });
+    step(&mut g, &db, Action::Choose(Pick::Enemy(0)));
+    assert!(g.player(Seat::Second).board.is_empty());
+}
+
+// 《文面:11132120》
+// 直前に引いたカードもスペルブーストされる。
+#[test]
+fn frozen_sky_owl_draws_then_boosts_on_fanfare_and_evolve() {
+    let db = common::card_db();
+    let spec = Setup {
+        deck: 11131310,
+        ..Setup::evolve(vec![11132120], 2, 10)
+    };
+    let mut g = setup(&db, &spec);
+    let boosts = |g: &Game| -> Vec<u8> {
+        g.player(Seat::First)
+            .hand
+            .iter()
+            .map(|h| h.state().spellboosts)
+            .collect()
+    };
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(boosts(&g), [1]);
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    assert_eq!(boosts(&g), [2, 1]);
+}
+
+// 《文面:11133310》
+#[test]
+fn cotton_snow_guidance_turns_wild_at_five_spellboosts() {
+    let db = common::card_db();
+    for (boosts, summoned) in [(4, 90001130), (5, 90001140)] {
+        let mut g = setup(&db, &Setup::main(vec![11133310], 2));
+        hand_card_mut(&mut g, 11133310).state_mut().spellboosts = boosts;
+        step(&mut g, &db, Action::Play { hand: 0 });
+        let board: Vec<u32> = g
+            .player(Seat::First)
+            .board
+            .iter()
+            .map(|u| u.card.raw())
+            .collect();
+        assert_eq!(board, [summoned], "{boosts} boosts");
+    }
+}
+
+// 《文面:11134120》
+#[test]
+fn polar_night_dorothy_exchanges_her_hand_for_six_boosted_cards() {
+    let db = common::card_db();
+    let spec = Setup {
+        deck: 11131310,
+        ..Setup::main(vec![11134120, WISDOM], 10)
+    };
+    let mut g = setup(&db, &spec);
+    assert_eq!(hand_cost(&db, &g, 11134120), 12);
+    hand_card_mut(&mut g, 11134120).state_mut().cost = cardsim_core::Timed::settled(-2);
+    let deck_len = g.player(Seat::First).deck.len();
+    step(&mut g, &db, Action::Play { hand: 0 });
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 6);
+    assert_eq!(me.deck.len(), deck_len + 1 - 6);
+    for h in &me.hand {
+        if h.card() == CardId::new(11131310) {
+            assert_eq!(h.state().spellboosts, 6);
+            assert_eq!(h.cost(db.get(h.card())), 1);
+        }
+    }
+    assert!(me.hand.iter().any(|h| h.card() == CardId::new(11131310)));
+}
+
+/// 手札でスペルをプレイするたびに、【スペルブースト時】でコストが1下がる。
+/// (card:11132310) は3、(card:11134120) は12から始まる。
+#[test]
+fn marine_walk_and_dorothy_get_cheaper_with_each_spellboost() {
+    let db = common::card_db();
+    for (card, cost) in [(11132310, 3), (11134120, 12)] {
+        let mut g = setup(&db, &Setup::main(vec![card, WISDOM, WISDOM], 10));
+        assert_eq!(hand_cost(&db, &g, card), cost);
+        for boosts in 1..=2 {
+            step(&mut g, &db, Action::Play { hand: 1 });
+            assert_eq!(hand_cost(&db, &g, card), cost - boosts, "{boosts} spells");
+        }
+    }
+}

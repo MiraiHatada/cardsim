@@ -1707,7 +1707,7 @@ struct EffectSummary {
     add_to_opponent_hand: f32,
     /// 場のカードにタイプを与える段の数。
     grant_tribes: f32,
-    /// このターン中に自分のリーダーがダメージを受けたかを判定する条件の有無。
+    /// 自分のリーダーが今のターンにダメージを受けたかを判定する条件の有無。
     leader_damaged_this_turn: f32,
 }
 

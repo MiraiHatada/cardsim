@@ -61,13 +61,47 @@ fn broken_event_lines() -> Vec<(&'static str, &'static str)> {
         ("0 0 reading\n", "green_ring"),
         (
             "0 0 reading turn_button.green_ring=true \
-             hand=0,1,\"x\",\"y\",0.5,-,0,-,-\n",
+             hand=0,true,1,\"x\",\"y\",0.5,-,0,-,-\n",
             "hand.count",
         ),
         (
-            "0 0 reading turn_button.green_ring=true hand.count=2 \
-             hand=0,1,\"x\",\"y\",0.5,-,0,-,-\n",
+            "0 0 reading turn_button.green_ring=true hand.layout=raised hand.count=2 \
+             hand=0,true,1,\"x\",\"y\",0.5,-,0,-,-\n",
             "hand.count",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hand.count=0\n",
+            "hand.layout",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hand.layout=raised\n",
+            "hand.count",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hand.layout=sideways hand.count=0\n",
+            "unknown hand layout",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hand.layout=raised hand.count=1 \
+             hand=0,maybe,-,-,\"\",0.5,-,0,-,-\n",
+            "true or false",
+        ),
+        (
+            // バッジが見えたかどうかは真偽値で指定し、省略できない。
+            "0 0 reading turn_button.green_ring=true hand.layout=raised hand.count=1 \
+             hand=0,-,-,-,\"\",0.5,-,0,-,-\n",
+            "true or false",
+        ),
+        (
+            // バッジが見えない位置のカードは同定しない。
+            "0 0 reading turn_button.green_ring=true hand.layout=raised hand.count=1 \
+             hand=0,false,10122130,-,\"\",0.5,-,0,-,-\n",
+            "true for an identified card",
+        ),
+        (
+            "0 0 reading turn_button.green_ring=true hand.layout=raised hand.count=1 \
+             hand=0,false,-,-,\"x\",0.5,-,0,-,-\n",
+            "true for an identified card",
         ),
         (
             "0 0 reading turn_button.green_ring=true board.my_count=0\n",
@@ -162,14 +196,14 @@ const CARD: &str = "1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-,-";
 /// 項目の値が足りなければ誤り（余分な値の読み飛ばしは unknown.rs）。
 #[test]
 fn an_item_with_too_few_values_is_an_error() {
-    let hand = "0 0 reading hand.count=1 hand=0,10122130,\"a\",\"b\",0.5,-,0,0.12 \
-                turn_button.green_ring=false\n";
+    let hand = "0 0 reading hand.layout=raised hand.count=1 \
+                hand=0,true,10122130,\"a\",\"b\",0.5,-,0,0.12 turn_button.green_ring=false\n";
     let card = board_line(
         1,
         "",
         "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-",
     );
-    for (line, want) in [(hand.to_string(), "want 9"), (card, "want 22")] {
+    for (line, want) in [(hand.to_string(), "want 10"), (card, "want 22")] {
         let error = read_event(&line).expect_err("the item is short");
         assert!(
             error.to_string().contains(want),
@@ -181,8 +215,8 @@ fn an_item_with_too_few_values_is_an_error() {
 /// 手札の項目の番号は手札の中の位置、盤面の番号は枚数の分かる側だけの0からの連番。違えば誤り。
 #[test]
 fn item_indexes_out_of_order_are_errors() {
-    let hand = "0 0 reading hand.count=2 hand=1,-,-,\"a\",0.5,-,0,-,- \
-                hand=0,-,-,\"b\",0.5,-,0,-,- turn_button.green_ring=false\n"
+    let hand = "0 0 reading hand.layout=raised hand.count=2 hand=1,true,-,-,\"a\",0.5,-,0,-,- \
+                hand=0,true,-,-,\"b\",0.5,-,0,-,- turn_button.green_ring=false\n"
         .to_string();
     let repeated = board_line(
         2,

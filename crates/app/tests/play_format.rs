@@ -47,7 +47,7 @@ fn the_play_format_selects_the_data_and_checks_the_deck_in_it() {
     let newest = common::table_cards(None);
     assert_eq!(
         newest.game_format(),
-        Format::rotation(Environment::new(10, 1))
+        Format::rotation(Environment::new(11, 0))
     );
     assert!(
         !newest.deck_rejections(decks).is_empty(),
@@ -70,7 +70,7 @@ fn the_play_format_selects_the_data_and_checks_the_deck_in_it() {
         .for_format(unlimited_format)
         .expect("the newest unlimited");
     assert_eq!(unlimited.game_format(), unlimited_format);
-    assert_eq!(unlimited.data_environment(), Environment::new(10, 1));
+    assert_eq!(unlimited.data_environment(), Environment::new(11, 0));
     assert_eq!(unlimited.deck_rejections(decks), Vec::new());
 }
 
@@ -82,12 +82,12 @@ fn selecting_a_format_of_the_same_environment_keeps_the_database() {
     let format = newest_format(FormatWord::Unlimited, cards.table());
     let unlimited = cards.for_format(format).expect("the same environment");
     assert_eq!(unlimited.format(), format);
-    assert_eq!(unlimited.data_environment(), Environment::new(10, 1));
+    assert_eq!(unlimited.data_environment(), Environment::new(11, 0));
     let after: Vec<String> = unlimited.db().iter().map(|def| def.name.clone()).collect();
     assert_eq!(after, before);
     // 合法の集合は形式から作る。アンリミテッドはローテーションの外のカードも入る。
     assert!(
-        unlimited.legal_cards().len() > legal_cards_in(CardSet::new(10), unlimited.table()).len()
+        unlimited.legal_cards().len() > legal_cards_in(CardSet::new(11), unlimited.table()).len()
     );
 }
 
@@ -96,14 +96,14 @@ fn selecting_a_format_of_the_same_environment_keeps_the_database() {
 fn a_format_that_the_card_id_table_cannot_build_is_refused() {
     let cards = common::table_cards(None);
     let rejected = [
-        Format::rotation(Environment::new(11, 0)),
+        Format::rotation(Environment::new(12, 0)),
         Format::rotation(Environment::new(0, 0)),
         Format::rotation(Environment::new(10, 2)),
         Format::new(
             FormatKind::Unlimited {
                 limits: LimitId::new(200),
             },
-            Environment::new(10, 1),
+            Environment::new(11, 0),
         ),
     ];
     for format in rejected {
@@ -120,9 +120,9 @@ fn a_format_that_the_card_id_table_cannot_build_is_refused() {
     assert!(error.to_string().contains("0..=1"), "{error}");
     let error = cards
         .clone()
-        .for_format(Format::rotation(Environment::new(11, 0)))
-        .expect_err("environment 11 is not in the table");
-    assert!(error.to_string().contains("environment 11"), "{error}");
+        .for_format(Format::rotation(Environment::new(12, 0)))
+        .expect_err("environment 12 is not in the table");
+    assert!(error.to_string().contains("environment 12"), "{error}");
 }
 
 /// `from_catalog`・`from_table` の `None` は、カードIDテーブルの最新のローテーションを遊ぶ形式にする。

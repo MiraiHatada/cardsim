@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    CardDb, CardId, EnterSource, EntryView, Event, Game, GroupRef, InstanceId, LeaveTo,
+    CardDb, CardId, DrawMethod, EnterSource, EntryView, Event, Game, GroupRef, InstanceId, LeaveTo,
     ReserveMutation, ReserveZone, Seat, Selector, Trace, UnordMap,
 };
 
@@ -73,6 +73,8 @@ pub enum CheckKind {
     PublishedKind,
     /// 絞って引いた個体が、絞りの条件に適合しない。
     FilteredDraw,
+    /// 引く直前の仮説のデッキに、引いたカードよりコストが高く条件にも適合するカードがある [rule:deck.draw-highest-cost]。
+    NotHighestCost,
     /// 引けなかったときに、その時点の仮説のデッキに適合するカードが残っている。
     FilteredMiss,
     /// 払ったPPが、仮説の種類とその個体に届いた操作から決まる値と違う。
@@ -109,6 +111,8 @@ pub enum UncheckedKind {
     HiddenPick,
     /// 絞って引けなかったことのうち、同名を除く条件や状況で決まるコストの式を含むもの。
     MissContext,
+    /// 非公開のドローで、条件にコストの式を含むもの。
+    DrawContext,
     /// 非公開で加えたカードの種類。
     GeneratedKind,
     /// コピー元の個体。
@@ -641,16 +645,18 @@ fn check_before(
         }
         (
             Event::Enter {
-                source:
-                    EnterSource::Drawn {
-                        filter: Some(filter),
-                    },
+                seat,
+                source: EnterSource::Drawn { method },
                 cards,
                 ..
             },
             _,
         ) => {
-            for &id in &cards.truth {
+            let Some(filter) = method.filter() else {
+                return;
+            };
+            let deck = &replay.reserves()[seat.index()].deck;
+            for (i, &id) in cards.truth.iter().enumerate() {
                 let Some(card) = find(replay, id) else {
                     continue;
                 };
@@ -658,6 +664,22 @@ fn check_before(
                 let cost = cardsim_core::state::deck_card_cost(card, def);
                 if !filter.matches_at(def, cost) {
                     fail(report, CheckKind::FilteredDraw);
+                    continue;
+                }
+                // 条件にコストの式がある場合、仮説の記録だけではどのカードが適合するか判定できない。
+                if !matches!(method, DrawMethod::HighestCost(_)) || filter.cost.is_some() {
+                    continue;
+                }
+                // 同じ出来事で先に引いた個体は、もうデッキに無い。
+                let higher = deck.iter().any(|other| {
+                    let def = db.get(other.card());
+                    let other_cost = cardsim_core::state::deck_card_cost(other, def);
+                    !cards.truth[..i].contains(&other.id)
+                        && filter.matches_at(def, other_cost)
+                        && other_cost > cost
+                });
+                if higher {
+                    fail(report, CheckKind::NotHighestCost);
                 }
             }
         }
@@ -826,6 +848,12 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                     KnowledgeSource::CopyOf {
                         of: Reveal::Hidden, ..
                     } => add(UncheckedKind::CopySource, at),
+                    KnowledgeSource::Drawn { method }
+                        if matches!(cards, Reveal::Hidden)
+                            && method.filter().is_some_and(|f| f.cost.is_some()) =>
+                    {
+                        add(UncheckedKind::DrawContext, at);
+                    }
                     _ => {}
                 }
                 // 相手の初期デッキの個体IDは見えない。種類と枚数はデッキリストの多重集合で確かめる。

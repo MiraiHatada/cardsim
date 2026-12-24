@@ -8,8 +8,8 @@
 use cardsim_cards::{
     CardChange, CardIdTable, ChangedCard, DataStatus, EnvironmentError, PATCH_3_1, PATCH_4_2,
     PATCH_5_2, PATCH_6_0, PATCH_6_1, PATCH_6_2, PATCH_7_1, PATCH_7_2, PATCH_9_0, PATCH_9_1,
-    PATCH_10_1, PATCHES, Patch, TableCard, TablePrinting, card_db_at, changed_cards, check_current,
-    install_at, last_serial, missing_environments, newest_format, newest_format_at,
+    PATCH_10_1, PATCH_11_0, PATCHES, Patch, TableCard, TablePrinting, card_db_at, changed_cards,
+    check_current, install_at, last_serial, missing_environments, newest_format, newest_format_at,
     restore_numbers, undo,
 };
 use cardsim_core::effect::Event;
@@ -23,7 +23,7 @@ mod common;
 
 #[test]
 fn patch_table_is_ordered_and_counts_its_changes() {
-    assert_eq!(PATCHES.len(), 13, "patch count mismatch");
+    assert_eq!(PATCHES.len(), 14, "patch count mismatch");
     // 古い順（`undo` が後ろから引き、その順に当てる）
     assert!(
         PATCHES.windows(2).all(|pair| pair[0].id < pair[1].id),
@@ -34,7 +34,7 @@ fn patch_table_is_ordered_and_counts_its_changes() {
         "a patch must change at least one card"
     );
     let changes: usize = PATCHES.iter().map(|patch| patch.changes.len()).sum();
-    assert_eq!(changes, 35, "patch change count mismatch");
+    assert_eq!(changes, 36, "patch change count mismatch");
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn every_script_change_has_its_old_version() {
         .flat_map(|patch| patch.changes.iter())
         .filter(|change| change.script)
         .count();
-    assert_eq!(scripted_changes, 19, "19 cards need an old version");
+    assert_eq!(scripted_changes, 20, "20 cards need an old version");
 }
 
 #[test]
@@ -235,6 +235,8 @@ fn assert_today(db: &CardDb) {
     );
     // (card:10554120)：コスト9
     assert_eq!(def(db, 10554120).cost, 9);
+    // (card:10361120)：回復は自分のターン中に1回まで [rule:crest.once-per-own-turn]。
+    assert_eq!(count(&abilities(db, 10361120), "OncePerTurn"), 1);
 }
 
 #[test]
@@ -647,8 +649,26 @@ fn patching_10_1_restores_the_four_scripts_and_two_costs() {
     // 数値だけの2枚も戻る（(card:10554120) 9 → 10、(card:10734110) 6 → 7）。
     assert_eq!(def(&old, 10554120).cost, 10);
     assert_eq!(def(&old, 10734110).cost, 7);
+}
 
-    // `PATCH_10_1` は最後のパッチなので、巻き戻すパッチが無い最新の版は今のスクリプトのまま。
+#[test]
+fn patching_11_0_restores_the_heal_on_every_buff() {
+    let now = common::card_db();
+    let mut old = now.clone();
+    install_at(&mut old, &[PATCH_11_0]).expect("the old version exists");
+
+    // (card:10361120)：旧版は回復にターンごとの上限が無い。
+    let member = abilities(&old, 10361120);
+    assert_eq!(count(&member, "OncePerTurn"), 0, "{member}");
+    assert_eq!(count(&member, "Heal(OwnLeader, Const(1))"), 1, "{member}");
+    assert_eq!(def(&old, 10361120).keywords, Keywords::WARD);
+    assert_eq!(
+        table_fields(def(&now, 10361120)),
+        table_fields(def(&old, 10361120))
+    );
+    assert_same_references(def(&now, 10361120), def(&old, 10361120));
+
+    // 巻き戻すパッチが無ければ最新版のスクリプトを使う。
     let mut latest = now.clone();
     install_at(&mut latest, &[]).expect("the latest revision keeps today's scripts");
     assert_today(&latest);
@@ -658,7 +678,7 @@ fn patching_10_1_restores_the_four_scripts_and_two_costs() {
 fn the_sixth_environment_last_revision_restores_its_cards() {
     let now = common::card_db();
     let mut old = now.clone();
-    // 第6弾環境のリビジョン2はPATCH(7,1)・(7,2)・(9,0)・(9,1) を新しい順に戻したもの（`undo(Environment::new(6, 2))`。このテストは `crates/app` を使わないのでパッチを並べる）。
+    // 第6弾環境のリビジョン2に戻すため、検査対象のカードを変更したパッチだけを新しい順に戻す。
     install_at(&mut old, &[PATCH_9_1, PATCH_9_0, PATCH_7_2, PATCH_7_1])
         .expect("the old versions of the sixth environment revision 2 exist");
 
@@ -722,7 +742,7 @@ fn every_old_version_keeps_the_table_fields_and_names_registered_cards() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 19, "`script: true` card count");
+    assert_eq!(checked, 20, "`script: true` card count");
 }
 
 #[test]
@@ -771,18 +791,20 @@ fn unknown_and_repeated_patches_are_refused() {
 
 #[test]
 fn sixth_environment_revisions_undo_the_right_patches() {
-    // 第6弾環境のリビジョン0（環境の開始）は7パッチ・24枚、リビジョン2では5パッチ・19枚を巻き戻す。
+    // 第6弾環境の開始時点に戻すには8パッチ・25枚、リビジョン2に戻すには6パッチ・20枚を巻き戻す。
     let start = undo(Environment::new(6, 0));
-    assert_eq!(start.len(), 7);
-    assert_eq!(patches_with_cards(&start), 24);
+    assert_eq!(start.len(), 8);
+    assert_eq!(patches_with_cards(&start), 25);
     let last = undo(Environment::new(6, 2));
-    assert_eq!(last.len(), 5);
-    assert_eq!(patches_with_cards(&last), 19);
+    assert_eq!(last.len(), 6);
+    assert_eq!(patches_with_cards(&last), 20);
     // 新しい順（`install_at` がそのまま当てる順）
-    assert_eq!(start[0], cardsim_cards::PATCH_10_1);
-    assert_eq!(start[6], cardsim_cards::PATCH_6_1);
-    // 最新のリビジョン（第10弾環境のリビジョン1）より後のパッチが無いため巻き戻しは空。
-    assert!(undo(Environment::new(10, 1)).is_empty());
+    assert_eq!(start[0], PATCH_11_0);
+    assert_eq!(start[7], PATCH_6_1);
+    // 最新のリビジョンより後にパッチは無い。
+    assert!(undo(Environment::new(11, 0)).is_empty());
+    // 第10弾環境のリビジョン1は、第11弾環境の調整だけを巻き戻す。
+    assert_eq!(undo(PATCH_10_1), vec![PATCH_11_0]);
 }
 
 /// `patches` のパッチが変えるカードの数。
@@ -1050,8 +1072,8 @@ fn every_environment_and_revision_loads() {
             loaded += 1;
         }
     }
-    // 第1〜10弾環境のリビジョンの総数を下限として検査する。
-    assert!(loaded >= 19, "environment/revision pairs: {loaded}");
+    // 第1〜11弾環境で既知のリビジョンの総数を下限とする。
+    assert!(loaded >= 20, "environment/revision pairs: {loaded}");
 }
 
 #[test]
@@ -1061,10 +1083,10 @@ fn revisions_that_do_not_exist_are_refused() {
     let error = card_db_at(Some(Environment::new(6, 3)), &table)
         .expect_err("a revision that does not exist");
     assert!(error.to_string().contains("0..=2"), "{error}");
-    // 第11弾はカードIDテーブルに無い。最寄りに丸めない。
-    let error = card_db_at(Some(Environment::new(11, 0)), &table)
+    // 第12弾はカードIDテーブルに無い。最寄りに丸めない。
+    let error = card_db_at(Some(Environment::new(12, 0)), &table)
         .expect_err("an environment not in the card ID table");
-    assert!(error.to_string().contains("environment 11"), "{error}");
+    assert!(error.to_string().contains("environment 12"), "{error}");
     // 第0弾環境は無い
     assert!(card_db_at(Some(Environment::new(0, 0)), &table).is_err());
 }
@@ -1072,8 +1094,8 @@ fn revisions_that_do_not_exist_are_refused() {
 #[test]
 fn an_undecided_format_word_takes_the_newest_environment_and_the_newest_limits() {
     let table = cardsim_cards::card_id_table();
-    // 今のカードIDテーブルの最新は第10弾環境のリビジョン1（実装の `latest_card_set` から組まない）。
-    let newest = Environment::new(10, 1);
+    // 期待値は `latest_card_set` から求めず、第11弾環境のリビジョン0を指定する。
+    let newest = Environment::new(11, 0);
     assert_eq!(cardsim_cards::newest_environment(&table), newest);
     for word in [
         FormatWord::Rotation,

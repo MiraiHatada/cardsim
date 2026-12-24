@@ -114,3 +114,24 @@ fn luminous_knight_grows_when_soldiers_enter_and_evolve_summons_a_knight() {
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(game.player(Seat::First).board[0].atk, 3, "1 + evolve 2");
 }
+
+// 《文面:11123310》
+// すでに場にいたスノーマンフォロワーも強化されるが、他のタイプのフォロワーは強化されない。
+#[test]
+fn monica_tasting_grows_with_each_enhance_step() {
+    let db = card_db();
+    for (pp, expected) in [
+        (1, vec![(1, 1), (1, 1), (1, 1)]),
+        (3, vec![(1, 1), (1, 1), (3, 3)]),
+        (5, vec![(1, 1), (2, 2), (4, 4), (4, 4)]),
+    ] {
+        let mut game = evolvable_game(&db, &[], pp);
+        common::player_mut(&mut game, Seat::First).board =
+            vec![follower(1, QUICKBLADER, 1, 1), card_unit(&db, 2, 90001120)];
+        put_in_hand(&mut game, Seat::First, &[11123310], pp);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let board = &game.player(Seat::First).board;
+        let stats: Vec<_> = board.iter().map(|u| (u.atk, u.life)).collect();
+        assert_eq!(stats, expected, "pp {pp}");
+    }
+}

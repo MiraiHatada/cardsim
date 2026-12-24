@@ -7,10 +7,13 @@
 use std::io::Read as _;
 use std::path::Path;
 
+use cardsim_cards::CardIdTable;
 use cardsim_core::CardId;
 use cardsim_cv::features::DESCRIPTOR_DIM;
 use cardsim_cv::flann::{DescriptorIndex, IndexConfig};
 use image::{RgbImage, RgbaImage};
+
+use crate::board::crystal_forms;
 
 /// 公式カード画像内の絵の領域（画像全体に対する相対座標）。名前やコストの帯を除く。
 const OFFICIAL_ART: [f32; 4] = [0.07, 0.18, 0.93, 0.81];
@@ -26,6 +29,14 @@ const CONTRAST_THRESHOLD: f32 = 0.01;
 const EDGE_THRESHOLD: f32 = 12.0;
 const SIGMA: f32 = 1.6;
 const INDEX_SEED: u64 = 0x5eed_5eed_5eed_5eed;
+
+/// 絵の比較範囲（画像全体に対する相対座標）。枠・名前・数値の欄を避ける。
+const SAME_ART_AREA: [f32; 4] = [0.15, 0.22, 0.85, 0.75];
+/// 比べる前に縮める一辺の画素数。縦横比は保たず、正方形にする。
+const SAME_ART_SIDE: u32 = 32;
+/// 縮小した絵の相関がこの値以上なら同じ絵とみなす。
+/// 枠だけが違う絵の相関は0.999を超え、異なる絵では0.8未満だったため、間の値を使う。
+const SAME_ART_CORRELATION: f32 = 0.9;
 
 const MAGIC: &[u8; 8] = b"SVGALLRY";
 const VERSION: u32 = 1;
@@ -128,6 +139,8 @@ pub struct Built {
     pub gallery: Gallery,
     /// 元の画像が無く、見本を作れなかった件数。
     pub missing: usize,
+    /// 同じカード・同じ進化段階の絵がすでにあり、見本から除いた画像の数。
+    pub same_art: usize,
 }
 
 /// 絵の特徴を取る。`features` は残す数で、境目と応答が同じ特徴は全部残る。
@@ -152,22 +165,56 @@ fn quantized(descriptors: &[f32]) -> Vec<u8> {
     descriptors.iter().map(|&value| value as u8).collect()
 }
 
-/// 見本1枚の特徴と、票を集める索引の特徴。
-fn entry(source: &Source) -> (Entry, Vec<u8>) {
-    let (width, height) = source.image.dimensions();
-    let [x0, y0, x1, y1] = OFFICIAL_ART;
+/// 相対座標で指定した領域を切り出し、左上の画素座標とともに返す。
+fn crop(image: &RgbImage, [x0, y0, x1, y1]: [f32; 4]) -> ([u32; 2], RgbImage) {
+    let (width, height) = image.dimensions();
     let x = (x0 * width as f32).round() as u32;
     let y = (y0 * height as f32).round() as u32;
     let right = ((x1 * width as f32).round() as u32).min(width);
     let bottom = ((y1 * height as f32).round() as u32).min(height);
-    let art = image::imageops::crop_imm(
-        &source.image,
+    let part = image::imageops::crop_imm(
+        image,
         x,
         y,
         right.saturating_sub(x),
         bottom.saturating_sub(y),
     )
     .to_image();
+    ([x, y], part)
+}
+
+/// 絵の内側を縮小し、色成分ごとに平均を引いて正規化する。得られたベクトル同士の内積が相関になる。
+fn art_signature(image: &RgbImage) -> Vec<f32> {
+    let (_, art) = crop(image, SAME_ART_AREA);
+    let small = image::imageops::thumbnail(&art, SAME_ART_SIDE, SAME_ART_SIDE);
+    let mut values: Vec<f32> = small.as_raw().iter().map(|&v| f32::from(v)).collect();
+    for channel in 0..3 {
+        let of_channel = || values.iter().skip(channel).step_by(3);
+        let mean = of_channel().sum::<f32>() / of_channel().count() as f32;
+        values
+            .iter_mut()
+            .skip(channel)
+            .step_by(3)
+            .for_each(|v| *v -= mean);
+    }
+    let length = values.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if length > 0.0 {
+        for v in &mut values {
+            *v /= length;
+        }
+    }
+    values
+}
+
+/// [`art_signature`] どうしを比べる。
+fn same_art(a: &[f32], b: &[f32]) -> bool {
+    a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() >= SAME_ART_CORRELATION
+}
+
+/// 見本1枚の特徴と、票を集める索引の特徴。
+fn entry(source: &Source) -> (Entry, Vec<u8>) {
+    let (width, height) = source.image.dimensions();
+    let ([x, y], art) = crop(&source.image, OFFICIAL_ART);
     let gray = cardsim_cv::Image8::rgb(art.as_raw(), art.width() as usize, art.height() as usize)
         .and_then(cardsim_cv::imgproc::rgb_to_gray);
     let extract = |features| {
@@ -219,17 +266,23 @@ impl Gallery {
         Self::with_index(entries, offsets, votes)
     }
 
-    /// 目録の全カードの見た目から作る。`listed` が偽のカードは入れない。
+    /// 目録の画像から見本を作る。`listed` が偽のカードと、`cards` で【結晶】の形と判定したカードは除く。
+    /// 同じカード・同じ進化段階で絵が同じなら、並びの先頭だけを残す。
+    /// ハッシュでなく絵の内側を比べるため、枠だけが違う画像もまとめる。
+    /// 同じ絵を重ねて入れると近い特徴が1位と2位に並び、比の検定で票が落ちる。
+    /// 別のカードの絵は、どちらのカードかを決め打ちしないよう、同じ絵でも両方残す。
     /// 画像は `images_dir` の `<ハッシュ>.png`。無い画像は数えて飛ばし、壊れた画像はエラーにする。
     /// 見本は目録順に並べる。スレッド数にはよらない。
     pub fn build(
         catalog: &cardsim_data::CardCatalog,
+        cards: &CardIdTable,
         listed: impl Fn(CardId) -> bool,
         images_dir: &Path,
     ) -> Result<Built, String> {
+        let forms = crystal_forms(cards);
         let looks: Vec<(CardId, Look, String)> = catalog
             .iter()
-            .filter(|meta| listed(meta.def.id))
+            .filter(|meta| listed(meta.def.id) && !forms.contains(&meta.def.id))
             .flat_map(|meta| {
                 card_looks(catalog, meta)
                     .into_iter()
@@ -238,7 +291,7 @@ impl Gallery {
             .collect();
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let chunk = looks.len().div_ceil(threads).max(1);
-        type Made = Result<Option<(Entry, Vec<u8>)>, String>;
+        type Made = Result<Option<(Entry, Vec<u8>, Vec<f32>)>, String>;
         let one = |(card, look, hash): &(CardId, Look, String)| -> Made {
             let path = images_dir.join(format!("{hash}.png"));
             if !path.exists() {
@@ -247,11 +300,13 @@ impl Gallery {
             let image = image::open(&path)
                 .map_err(|e| format!("failed to read card image '{}': {e}", path.display()))?
                 .into_rgb8();
-            Ok(Some(entry(&Source {
+            let signature = art_signature(&image);
+            let (entry, votes) = entry(&Source {
                 card: *card,
                 look: *look,
                 image,
-            })))
+            });
+            Ok(Some((entry, votes, signature)))
         };
         let parts: Vec<Vec<Made>> = std::thread::scope(|scope| {
             let workers: Vec<_> = looks
@@ -269,11 +324,24 @@ impl Gallery {
         });
         let mut entries = Vec::with_capacity(looks.len());
         let mut missing = 0;
+        let mut same = 0;
+        // 同じカードの画像は目録順で連続するため、そのカードの採用済みの絵だけを保持する。
+        let mut kept: Vec<(CardId, Look, Vec<f32>)> = Vec::new();
         for found in parts.into_iter().flatten() {
-            match found? {
-                Some(entry) => entries.push(entry),
-                None => missing += 1,
+            let Some((entry, votes, signature)) = found? else {
+                missing += 1;
+                continue;
+            };
+            kept.retain(|&(card, ..)| card == entry.card);
+            if kept
+                .iter()
+                .any(|(_, look, other)| *look == entry.look && same_art(other, &signature))
+            {
+                same += 1;
+                continue;
             }
+            kept.push((entry.card, entry.look, signature));
+            entries.push((entry, votes));
         }
         if entries.is_empty() {
             return Err(format!(
@@ -284,6 +352,7 @@ impl Gallery {
         Ok(Built {
             gallery: Self::from_entries(entries),
             missing,
+            same_art: same,
         })
     }
 

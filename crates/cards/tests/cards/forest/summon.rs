@@ -476,3 +476,36 @@ fn detective_noshe_summons_the_dog_and_the_rat_without_their_fanfares() {
         "the summoned dog's fanfare does not work"
     );
 }
+
+// 《文面:11112120》
+#[test]
+fn reindeer_mademoiselle_brings_a_snowman_only_when_enhanced() {
+    let db = card_db();
+    for (pp, board) in [(1, vec![11112120]), (2, vec![11112120, 90001120])] {
+        let mut g = setup_hand(&db, &[11112120], pp);
+        step(&mut g, &db, Action::Play { hand: 0 });
+        assert_eq!(board_cards(&g, Seat::First), board, "pp {pp}");
+    }
+}
+
+// 《文面:11113110》
+#[test]
+fn icy_lily_sharpens_arriving_snowmen_and_hands_over_two_more() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11113110, QUICKBLADER], 10);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Play { hand: 0 });
+    // スノーマンフォロワーだけが強化される。
+    assert_eq!(stats(&g, Seat::First), [(1, 3), (2, 1), (1, 1)]);
+    assert!(
+        g.player(Seat::First).board[1]
+            .keywords
+            .contains(cardsim_core::Keywords::RUSH)
+    );
+
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    assert_eq!(hand_ids(&g, Seat::First), [90001140, 90001130]);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    let wild = &g.player(Seat::First).board[3];
+    assert_eq!((wild.card.raw(), wild.atk, wild.life), (90001140, 3, 1));
+}

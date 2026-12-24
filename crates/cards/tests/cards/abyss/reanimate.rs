@@ -217,3 +217,19 @@ fn fresh_gravekeeper_enhance_reanimates_two() {
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(g.player(Seat::First).board.len(), 1);
 }
+
+// (card:11152310) は【リアニメイト_7】をしてから自分のリーダーに3ダメージ。
+#[test]
+fn monstrous_resurrection_reanimates_up_to_cost_7_and_hurts_the_caster() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[MONSTROUS_RESURRECTION], 3);
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![CardId::new(SNOWBALL_SCAMPS), CardId::new(FATAL_TAKER)];
+    let own = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(SNOWBALL_SCAMPS));
+    assert_eq!(me.life, own - 3);
+}

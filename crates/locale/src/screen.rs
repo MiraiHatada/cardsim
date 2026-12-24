@@ -23,6 +23,44 @@ pub enum SigilName {
     Clue,
 }
 
+/// カード情報に表示する数の名前。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountName<'a> {
+    Ougi,
+    KaihouOugi,
+    Rally,
+    BattleEvolves,
+    PlayedOriginalCosts,
+    /// 能力を持つカードと同名で、場に出たカードの数。
+    SameNameEntered,
+    /// 場に出た別名のカードの数。引数は数えるカードの名前。
+    NamedEntered(&'a str),
+    ArtifactKinds,
+    FusedKinds,
+    Spellboost,
+    SpellboostX,
+    ThisCost,
+    AllyFollowers,
+    AllFollowers,
+    Combo,
+    ThisAtk,
+    ThisLife,
+    OtherAllyFollowers,
+    AllyWardFollowers,
+    HandAmulets,
+    Sigils(SigilName),
+    FollowerDifference,
+    OriginalCostFollowers(u8),
+    HandCards,
+    MatchingHandCards,
+    /// 中身はタイプの名前。
+    TribeFollowers(&'a str),
+    OtherAllyCards,
+    Crests,
+    EnemyMissingLife,
+    Countdown,
+}
+
 /// クラスの呼び名。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClassName {
@@ -164,6 +202,74 @@ impl Locale {
         match (self, sigil) {
             (Locale::Ja | Locale::En, SigilName::Earth) => "土の印",
             (Locale::Ja | Locale::En, SigilName::Clue) => "証拠",
+        }
+    }
+
+    /// カードが読む数の名前。
+    pub fn count_name(self, count: CountName<'_>) -> String {
+        match self {
+            Locale::Ja | Locale::En => match count {
+                CountName::Ougi => "奥義".to_string(),
+                CountName::KaihouOugi => "解放奥義".to_string(),
+                CountName::Rally => "連携".to_string(),
+                CountName::BattleEvolves => "進化した回数".to_string(),
+                CountName::PlayedOriginalCosts => "プレイした元のコスト".to_string(),
+                CountName::SameNameEntered => "場に出た同名カードの数".to_string(),
+                CountName::NamedEntered(name) => format!("場に出た{name}の数"),
+                CountName::ArtifactKinds => "アーティファクトの種類".to_string(),
+                CountName::FusedKinds => "融合".to_string(),
+                CountName::Spellboost => "スペルブースト".to_string(),
+                CountName::SpellboostX => "スペルブーストで増える数".to_string(),
+                CountName::ThisCost => "これのコスト".to_string(),
+                CountName::AllyFollowers => "自分の場のフォロワーの数".to_string(),
+                CountName::AllFollowers => "場のフォロワーの数".to_string(),
+                CountName::Combo => "コンボ".to_string(),
+                CountName::ThisAtk => "これの攻撃力".to_string(),
+                CountName::ThisLife => "これの体力".to_string(),
+                CountName::OtherAllyFollowers => "自分の場の他のフォロワーの数".to_string(),
+                CountName::AllyWardFollowers => "自分の場の【守護】フォロワーの数".to_string(),
+                CountName::HandAmulets => "手札のアミュレットの枚数".to_string(),
+                CountName::Sigils(sigil) => format!("{}の数", self.sigil(sigil)),
+                CountName::FollowerDifference => "場のフォロワーの数の差".to_string(),
+                CountName::OriginalCostFollowers(cost) => {
+                    format!("自分の場の元のコスト{cost}以上のフォロワーの数")
+                }
+                CountName::HandCards => "手札の枚数".to_string(),
+                CountName::MatchingHandCards => "手札のうち条件に合うカードの枚数".to_string(),
+                CountName::TribeFollowers(tribe) => format!("自分の場の{tribe}フォロワーの数"),
+                CountName::OtherAllyCards => "自分の場の他のカードの数".to_string(),
+                CountName::Crests => "クレストの数".to_string(),
+                CountName::EnemyMissingLife => "相手のリーダーの減った体力".to_string(),
+                CountName::Countdown => "これのカウント".to_string(),
+            },
+        }
+    }
+
+    /// 文面のXを、数の名前を添えて表示する。
+    pub fn x_of(self, name: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("X（{name}）"),
+        }
+    }
+
+    /// 今プレイしたときの値を示すXのラベル。
+    pub fn x_if_played(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "X（今プレイすると）",
+        }
+    }
+
+    /// 数の名前を添えないXのラベル。
+    pub fn x(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "X",
+        }
+    }
+
+    /// 回数。
+    pub fn times(self, count: i32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{count}回"),
         }
     }
 

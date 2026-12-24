@@ -34,6 +34,7 @@ pub enum TimelineEntry {
     /// 消費が確定した、隠していたエクストラPPの有効化。手ではないので手の番号を持たない [rule:extra-pp.arm-hidden]。
     ExtraPpArmed { description: String },
     /// 手の途中の経過。`step` は表示上の手の添え字、`index` は見える経過の中の添え字。
+    /// `index` は `Cards::moments` が返す並びの位置。ログに行を出さない経過も数える。
     Moment {
         step: usize,
         index: usize,
@@ -247,18 +248,20 @@ impl TimelineView {
                 current_move = moves;
             }
             // その手の中の経過を、起きた順に行動の下へ出す。
-            // 見る側が知らない経過は出さず、添え字も出した経過だけで数える（隠した経過の数を添え字から読ませない）。
+            // 添え字から隠した経過の数が分からないよう、見る側が知る経過だけを数える。
             let mut shown = 0;
             for moment in &step.moments {
                 if let Some((event, description)) =
                     visible_event(moment, db, catalog, visibility, labels)
                 {
-                    entries.push(TimelineEntry::Moment {
-                        step: display,
-                        index: shown,
-                        event,
-                        description,
-                    });
+                    if let Some(description) = description {
+                        entries.push(TimelineEntry::Moment {
+                            step: display,
+                            index: shown,
+                            event,
+                            description,
+                        });
+                    }
                     shown += 1;
                 }
             }

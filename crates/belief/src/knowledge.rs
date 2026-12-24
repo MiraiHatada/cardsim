@@ -7,9 +7,9 @@
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    CardFilter, CardId, EnterSource, Event, Game, GroupRef, HandOrigin, HandPublic, InstanceId,
-    Latent, LeaveTo, Picker, PublicPlay, RandomClass, ReserveMutation, ReserveZone, Seat, Selector,
-    Trace, UnordMap,
+    CardFilter, CardId, DrawMethod, EnterSource, Event, Game, GroupRef, HandOrigin, HandPublic,
+    InstanceId, Latent, LeaveTo, Picker, PublicPlay, RandomClass, ReserveMutation, ReserveZone,
+    Seat, Selector, Trace, UnordMap,
 };
 
 use crate::public::{OwnZones, PublicBoard};
@@ -46,8 +46,8 @@ pub enum KnowledgeSource {
     Initial { card: Reveal<CardId> },
     /// 文面が名指ししたカード。非公開で加えたカードの種類は観測者に分からない。
     Generated { card: Reveal<CardId> },
-    /// デッキから引いた。`filter` は絞って引いたときの条件で、効果の文面から決まる。
-    Drawn { filter: Option<CardFilter> },
+    /// デッキから引いた。引き方は効果の文面から決まり、両者に見える。
+    Drawn { method: DrawMethod },
     /// ほかのカードのコピー。`from` は文面が決めるコピー元の集まり。
     CopyOf {
         from: Selector,
@@ -408,8 +408,8 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
                         Reveal::Hidden
                     },
                 },
-                EnterSource::Drawn { filter } => KnowledgeSource::Drawn {
-                    filter: filter.clone(),
+                EnterSource::Drawn { method } => KnowledgeSource::Drawn {
+                    method: method.clone(),
                 },
                 EnterSource::CopyOf { from, of } => KnowledgeSource::CopyOf {
                     from: hidden.selector(from, seat),

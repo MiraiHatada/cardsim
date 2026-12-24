@@ -13,6 +13,7 @@ use cardsim_core::effect::Event;
 
 const HAND_TRIGGER: u32 = 901;
 const HAND_PLAIN: u32 = 902;
+const HAND_ACTING: u32 = 903;
 
 fn hidden_db() -> CardDb {
     let mut db = crate::common::db();
@@ -182,4 +183,72 @@ fn hand_groups_seen_by_the_opponent_keep_their_count_order_and_origin() {
         with_groups, without_groups,
         "the opponent sees the same hand groups regardless of the hidden hand content"
     );
+}
+
+/// 手札で働く能力は、盤面を変える場合でも段と変化の出来事を持ち主だけに知らせる [rule:visible.hand-events]。
+#[test]
+fn the_section_of_a_hand_ability_and_what_it_changes_are_known_only_to_the_owner() {
+    let mut db = hidden_db();
+    let mut acting = db.get(CardId::new(HAND_TRIGGER)).clone();
+    acting.id = CardId::new(HAND_ACTING);
+    acting.abilities[0].effect = Effect::Seq(vec![
+        Effect::Buff(EffectTarget::AllyFollowers, 1, 1),
+        Effect::Grant(EffectTarget::AllyFollowers, Keywords::RUSH.into()),
+    ]);
+    db.insert(acting);
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+    let own_id = game.alloc_id();
+    let first = player_mut(&mut game, Seat::First);
+    first.hand = vec![make_hand_card(500, HAND_ACTING)];
+    first.board.push(make_unit_with_id(
+        own_id,
+        1,
+        CardKind::Follower,
+        1,
+        1,
+        Keywords::NONE,
+        0,
+    ));
+    let evolving_id = game.alloc_id();
+    let second = player_mut(&mut game, Seat::Second);
+    second.board.push(make_unit_with_id(
+        evolving_id,
+        1,
+        CardKind::Follower,
+        1,
+        3,
+        Keywords::NONE,
+        0,
+    ));
+    second.turns_taken = 6;
+    second.sep = 2;
+    game.phase = Phase::Main(Seat::Second);
+    game.turn = 8;
+    let moments = game
+        .step_recording(&db, Action::SuperEvolve { unit: 0 })
+        .expect("super evolve");
+    let of_the_hand_ability = |moment: &&Moment| {
+        matches!(
+            moment.event,
+            ViewEvent::AbilityFired { card, .. } | ViewEvent::AbilityEnded { card, .. }
+                if card == CardId::new(HAND_ACTING)
+        ) || matches!(
+            moment.event,
+            ViewEvent::StatsChanged { unit, .. } | ViewEvent::KeywordsChanged { unit, .. }
+                if unit == own_id
+        )
+    };
+    let hidden: Vec<&Moment> = moments.iter().filter(of_the_hand_ability).collect();
+    assert_eq!(
+        hidden.len(),
+        4,
+        "the start, the stats, the keywords and the end"
+    );
+    for moment in hidden {
+        assert!(
+            moment.known_to.contains(Seat::First) && !moment.known_to.contains(Seat::Second),
+            "{:?} is known only to the owner",
+            moment.event
+        );
+    }
 }

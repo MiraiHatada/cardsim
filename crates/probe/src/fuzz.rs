@@ -17,15 +17,17 @@
 //! - 隠れた領域の記録：封をした対局では、真の値で `Trace` をたどり直した手札・デッキが実際と一致する。
 //! - 探索のルート：手番のプレイヤーの決定点で観測者の知識がいつも作れ、真のリストから作った候補の合法手が真の盤面の合法手と順まで一致する。
 //!   MCTSどうしの全局が、panic せず不変条件を保って終局する。
+//! - 経過：能力の始まりと終わりが対になり、出来事の中身だけで手の前の値から手の後の値が作り直せる（`check_moments`・`check_sections`・`check_rebuild`）。
 //! - ゲームが `max_steps` 以内に終わる。
 //! - 同じ seed をもう一度プレイすると、同じ行動と同じ最終状態になる。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use cardsim_core::state::{LeaderArea, MAX_BOARD, MAX_HAND, MAX_PP};
+use cardsim_core::state::{LeaderArea, MAX_BOARD, MAX_HAND, MAX_PP, Unit};
 use cardsim_core::{
-    ACTION_SPACE, Action, Activation, CardDb, CardId, CardKind, Class, Game, InstanceId, Moment,
-    Pending, Phase, Rng, Seat, SigilKind,
+    ACTION_SPACE, AbilityHome, Action, Activation, CardDb, CardId, CardKind, Class, Game,
+    InstanceId, KeywordChange, Keywords, Moment, Pending, Phase, Rng, Seat, SigilKind, StatsChange,
+    Timed,
 };
 use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, RandomAgent};
 
@@ -196,12 +198,15 @@ impl MomentBoundary {
     }
 
     /// 手の前後の盤面とその手の経過を受け取る。選択が続くか終局したなら検査を保留し、それ以外ではここで検査する。
+    /// 能力の段は1手の中で閉じるので、対応する始まりと終わりは保留せずに確かめる。
     pub fn push(
         &mut self,
+        db: &CardDb,
         step_before: Game,
         after: &Game,
         moments: Vec<Moment>,
     ) -> Result<(), String> {
+        check_sections(&moments)?;
         let (before, mut collected) = self
             .pending
             .take()
@@ -211,14 +216,18 @@ impl MomentBoundary {
             self.pending = Some((before, collected));
             Ok(())
         } else {
-            check_moments(&before, after, &collected)
+            check_moments(&before, after, &collected)?;
+            check_rebuild(db, &before, after, &collected)
         }
     }
 
     /// ループの後に残った区切りを検査する。
-    pub fn finish(&mut self, after: &Game) -> Result<(), String> {
+    pub fn finish(&mut self, db: &CardDb, after: &Game) -> Result<(), String> {
         match self.pending.take() {
-            Some((before, moments)) => check_moments(&before, after, &moments),
+            Some((before, moments)) => {
+                check_moments(&before, after, &moments)?;
+                check_rebuild(db, &before, after, &moments)
+            }
             None => Ok(()),
         }
     }
@@ -363,7 +372,7 @@ fn play_checked(
             .step_recording(db, a)
             .map_err(|e| fail(&actions, format!("{a:?} rejected: {e:?}")))?;
         boundary
-            .push(step_before.clone(), &game, moments)
+            .push(db, step_before.clone(), &game, moments)
             .map_err(|m| fail(&actions, m))?;
         if matches!(game.phase, Phase::Choosing(_)) {
             let before = choosing_before.get_or_insert_with(|| step_before.clone());
@@ -376,7 +385,7 @@ fn play_checked(
             .map_err(|m| fail(&actions, m))?;
         checked += 1;
     }
-    boundary.finish(&game).map_err(|m| fail(&actions, m))?;
+    boundary.finish(db, &game).map_err(|m| fail(&actions, m))?;
     Ok((game, actions, checked))
 }
 
@@ -750,6 +759,10 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
         if let ViewEvent::AbilityFired {
             source: Some(source),
             ..
+        }
+        | ViewEvent::DirectAbilityStarted {
+            source: Some(source),
+            ..
         } = moment.event
             && !on_board_or_crest(before, source)
             && !moments[..=at]
@@ -848,8 +861,8 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
             let was = &before.player(was_seat).board[at];
             let changed = (was.atk, was.life, was.keywords) != (unit.atk, unit.life, unit.keywords);
             let has_event = moments.iter().any(|moment| match moment.event {
-                ViewEvent::StatsChanged { unit: id }
-                | ViewEvent::KeywordsChanged { unit: id }
+                ViewEvent::StatsChanged { unit: id, .. }
+                | ViewEvent::KeywordsChanged { unit: id, .. }
                 | ViewEvent::UnitDamaged { unit: id, .. }
                 | ViewEvent::Evolved { unit: id, .. } => id == unit.id,
                 _ => false,
@@ -863,7 +876,7 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
             if was.countdown != unit.countdown
                 && !moments
                     .iter()
-                    .any(|moment| matches!(moment.event, ViewEvent::CountdownChanged { unit: id } if id == unit.id))
+                    .any(|moment| matches!(moment.event, ViewEvent::CountdownChanged { unit: id, .. } if id == unit.id))
             {
                 return Err(format!(
                     "unit {:?} changed its countdown without a moment",
@@ -935,6 +948,210 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
                     faith.source, faith.value
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// 能力の始まりと終わりが1手の中で対になり、席・カード・`known_to` が一致することを確かめる。
+/// テキストの付与元は、その出来事を囲む最も内側の段のカードと一致する。
+pub fn check_sections(moments: &[Moment]) -> Result<(), String> {
+    use cardsim_core::ViewEvent;
+    let mut open = Vec::new();
+    for (index, moment) in moments.iter().enumerate() {
+        match moment.event {
+            ViewEvent::AbilityFired { seat, card, .. }
+            | ViewEvent::DirectAbilityStarted { seat, card, .. } => {
+                open.push((seat, card, moment.known_to));
+            }
+            ViewEvent::AbilityEnded { seat, card } => {
+                let end = (seat, card, moment.known_to);
+                let start = open.pop();
+                if start != Some(end) {
+                    return Err(format!(
+                        "moment {index}: the ability ends as {end:?} but started as {start:?}"
+                    ));
+                }
+            }
+            ViewEvent::TextGranted { card, .. } => {
+                let section = open.last().map(|&(_, card, _)| card);
+                if section != Some(card) {
+                    return Err(format!(
+                        "moment {index}: {card:?} grants a text inside the ability of {section:?}"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(left) = open.last() {
+        return Err(format!("an ability never ends: {left:?}"));
+    }
+    Ok(())
+}
+
+/// 出来事から作り直す場のユニットの値。
+#[derive(Debug, PartialEq, Eq)]
+struct Rebuilt {
+    atk_parts: Timed<i32>,
+    keyword_parts: Timed<Keywords>,
+    max_life: i32,
+    life: i32,
+    granted: Vec<(CardId, u8)>,
+}
+
+impl Rebuilt {
+    fn of(unit: &Unit) -> Self {
+        Self {
+            atk_parts: unit.atk_parts,
+            keyword_parts: unit.keyword_parts,
+            max_life: unit.max_life,
+            life: unit.life,
+            granted: unit.granted.clone(),
+        }
+    }
+
+    fn current_atk(&self) -> i32 {
+        self.atk_parts.current(0)
+    }
+
+    fn current_keywords(&self) -> Keywords {
+        self.keyword_parts.current(Keywords::NONE)
+    }
+
+    fn change_stats(&mut self, change: StatsChange) -> Result<(), String> {
+        match change {
+            StatsChange::Added { atk, life, until } => {
+                match until {
+                    Some(seat) => self.atk_parts.grant(seat, atk, 0),
+                    None => self.atk_parts.add(atk),
+                }
+                self.life += life;
+                self.max_life += life;
+            }
+            StatsChange::Set { atk, life } => {
+                if let Some(atk) = atk {
+                    self.atk_parts.set(0, atk);
+                }
+                if let Some(life) = life {
+                    self.max_life = life;
+                    self.life = life;
+                }
+            }
+            StatsChange::Healed { amount } => self.life += amount,
+            StatsChange::Expired { seat, atk } => {
+                let was = self.current_atk();
+                self.atk_parts.end_turn(seat);
+                let gone = was - self.current_atk();
+                if gone != atk {
+                    return Err(format!("{gone} attack expired, not {atk}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn change_keywords(&mut self, change: KeywordChange) -> Result<(), String> {
+        match change {
+            KeywordChange::Gained { keywords, until } => match until {
+                Some(seat) => self.keyword_parts.grant(seat, keywords, Keywords::NONE),
+                None => self.keyword_parts.add(keywords),
+            },
+            KeywordChange::Lost { keywords } => self.keyword_parts.strip(keywords),
+            KeywordChange::BarrierSpent => self.keyword_parts.strip(Keywords::BARRIER),
+            KeywordChange::AllAbilitiesLost => {
+                self.keyword_parts.strip(self.current_keywords());
+                self.granted.clear();
+            }
+            KeywordChange::Expired { seat, keywords } => {
+                let was = self.current_keywords();
+                self.keyword_parts.end_turn(seat);
+                let gone = was.without(self.current_keywords());
+                if gone != keywords {
+                    return Err(format!("{gone:?} expired, not {keywords:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 手の前の値に各出来事の変化を順に適用し、手の後も場にいるユニットの値と照合する。
+/// 手の途中で場に出たユニットは、`Entered` か `Transformed` の直後の盤面を起点にする。
+pub fn check_rebuild(
+    db: &CardDb,
+    before: &Game,
+    after: &Game,
+    moments: &[Moment],
+) -> Result<(), String> {
+    use cardsim_core::ViewEvent;
+    let mut units: HashMap<InstanceId, Rebuilt> = before
+        .players
+        .iter()
+        .flat_map(|p| p.board.iter())
+        .map(|u| (u.id, Rebuilt::of(u)))
+        .collect();
+    for (index, moment) in moments.iter().enumerate() {
+        let at = |m: String| format!("moment {index} {:?}: {m}", moment.event);
+        match moment.event {
+            ViewEvent::Entered { unit, .. } | ViewEvent::Transformed { to: unit, .. } => {
+                if let Some((seat, i)) = moment.game.find_unit(unit) {
+                    units.insert(unit, Rebuilt::of(&moment.game.player(seat).board[i]));
+                }
+            }
+            ViewEvent::Evolved { unit, super_evolve } => {
+                if let Some(u) = units.get_mut(&unit) {
+                    let bonus = if super_evolve { 3 } else { 2 };
+                    u.atk_parts.add(bonus);
+                    u.life += bonus;
+                    u.max_life += bonus;
+                }
+            }
+            ViewEvent::StatsChanged { unit, change } => {
+                if let Some(u) = units.get_mut(&unit) {
+                    u.change_stats(change).map_err(at)?;
+                }
+            }
+            ViewEvent::KeywordsChanged { unit, change } => {
+                if let Some(u) = units.get_mut(&unit) {
+                    u.change_keywords(change).map_err(at)?;
+                }
+            }
+            ViewEvent::UnitDamaged { unit, amount } => {
+                if let Some(u) = units.get_mut(&unit) {
+                    u.life -= amount;
+                }
+            }
+            ViewEvent::TextGranted {
+                unit,
+                card,
+                ability,
+            } => {
+                if let Some(u) = units.get_mut(&unit) {
+                    u.granted.push((card, ability));
+                }
+            }
+            ViewEvent::LastWordsLost { unit } => {
+                if let Some(u) = units.get_mut(&unit) {
+                    u.granted.retain(|&(card, ai)| {
+                        let text = &db.get(card).abilities[usize::from(ai)];
+                        !(text.home == AbilityHome::Granted && text.trigger.is_last_words())
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    for unit in after.players.iter().flat_map(|p| p.board.iter()) {
+        let Some(rebuilt) = units.get(&unit.id) else {
+            continue;
+        };
+        let actual = Rebuilt::of(unit);
+        if *rebuilt != actual {
+            return Err(format!(
+                "unit {:?} ({:?}) rebuilt from the moments differs:\n  actual {actual:?}\n  rebuilt {rebuilt:?}",
+                unit.id, unit.card
+            ));
         }
     }
     Ok(())
@@ -1047,9 +1264,39 @@ fn check_moment_board(
                 ));
             }
         }
-        ViewEvent::CountdownChanged { unit } => {
-            if !on_board_or_crest(current, unit) {
-                return Err(format!("{unit:?} is not on the board"));
+        ViewEvent::CountdownChanged { unit, countdown } => {
+            let now = current
+                .find_unit(unit)
+                .map(|(seat, at)| current.player(seat).board[at].countdown)
+                .or_else(|| {
+                    [Seat::First, Seat::Second].into_iter().find_map(|seat| {
+                        current
+                            .player(seat)
+                            .leader_area
+                            .crests
+                            .iter()
+                            .find(|c| c.id == unit)
+                            .map(|c| c.countdown)
+                    })
+                });
+            if now != Some(Some(countdown)) {
+                return Err(format!(
+                    "{unit:?}: the countdown is {now:?}, not {countdown}"
+                ));
+            }
+        }
+        ViewEvent::TextGranted {
+            unit,
+            card,
+            ability,
+        } => {
+            let last = current
+                .find_unit(unit)
+                .and_then(|(seat, at)| current.player(seat).board[at].granted.last().copied());
+            if last != Some((card, ability)) {
+                return Err(format!(
+                    "{unit:?}: the last granted text is {last:?}, not {card:?} {ability}"
+                ));
             }
         }
         ViewEvent::Drawn { seat, .. } | ViewEvent::AddedToHand { seat, .. } => {

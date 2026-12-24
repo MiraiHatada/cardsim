@@ -89,3 +89,51 @@ fn restless_centaur_uses_necromancy_on_attack() {
     assert_eq!(opp.board.len(), 1, "the 3-life follower is destroyed");
     assert_eq!(opp.board[0].life, 2, "4 damage to the other");
 }
+
+// (card:11153110) はリーダーへの攻撃では自分のリーダーに1ダメージを与えるだけで、続けて攻撃できない。
+#[test]
+fn wishful_twins_attack_on_the_leader_grants_no_second_attack() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[WISHFUL_TWINS], 4);
+    let own = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Leader,
+        },
+    )
+    .unwrap();
+    assert_eq!(g.player(Seat::First).life, own - 1);
+    assert!(
+        !g.legal_actions(&db)
+            .iter()
+            .any(|a| matches!(a, Action::Attack { .. }))
+    );
+}
+
+// フォロワーを攻撃したターンはもう1回攻撃できる。
+#[test]
+fn wishful_twins_attack_on_a_follower_grants_a_second_attack_until_end_of_turn() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[WISHFUL_TWINS], 4);
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(950, QUICKBLADER, 1, 20)];
+    let own = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let attack = Action::Attack {
+        attacker: 0,
+        target: cardsim_core::Target::Follower(0),
+    };
+    g.step(&db, attack).unwrap();
+    assert!(g.legal_actions(&db).contains(&attack));
+    g.step(&db, attack).unwrap();
+    assert!(!g.legal_actions(&db).contains(&attack), "only twice");
+    assert_eq!(g.player(Seat::First).life, own - 2);
+    g.step(&db, Action::EndTurn).unwrap();
+    assert!(
+        !g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::DOUBLE_ATTACK)
+    );
+}

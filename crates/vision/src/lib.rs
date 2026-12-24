@@ -19,6 +19,7 @@ pub mod detect;
 pub mod digits;
 pub mod gallery;
 pub mod hand;
+pub mod hand_layout;
 pub mod hud;
 pub mod identify;
 pub mod layout;

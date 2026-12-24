@@ -362,3 +362,14 @@ fn bored_gaze_ids_stay_with_the_owner_and_candidates_survive_the_reveal() {
         assert!(report.passed(), "seed {seed}: {report:?}");
     }
 }
+
+// (card:11142120) の【ファンファーレ】は【覚醒】のときだけ1枚引く。
+#[test]
+fn zell_mistralreader_draws_only_in_overflow() {
+    let db = card_db();
+    for (pp, drawn) in [(6, 0), (7, 1)] {
+        let mut g = setup(&db, &[], pp);
+        play(&db, &mut g, Seat::First, ZELL_MISTRAL, pp);
+        assert_eq!(g.player(Seat::First).hand.len(), drawn, "max PP {pp}");
+    }
+}

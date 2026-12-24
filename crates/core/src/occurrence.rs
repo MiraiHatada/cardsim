@@ -10,11 +10,11 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardId, CardKind, Class, Keywords, Tribes};
 use crate::effect::{CardFilter, WatchCommon};
 use crate::enact::Enactment;
-use crate::moments::{AttackTarget, ViewEvent};
+use crate::moments::{AttackTarget, KeywordChange, StatsChange, ViewEvent};
 use crate::random::RandomValue;
 use crate::state::{Evolution, Game, InstanceId, ReserveMutation, ReserveZone, Seat};
 use crate::trace::{
-    EnterSource, GroupRef, Latent, LeaveTo, PublicPlay, RandomClass, SeatSet, Selector,
+    DrawMethod, EnterSource, GroupRef, Latent, LeaveTo, PublicPlay, RandomClass, SeatSet, Selector,
 };
 
 /// 場に出たカードが手札・デッキを離れたときの記録に使う値。
@@ -34,7 +34,7 @@ pub(crate) enum EnterSpec<'a> {
         card_known_to: SeatSet,
     },
     Drawn {
-        filter: Option<&'a CardFilter>,
+        method: DrawMethod<&'a CardFilter>,
     },
     Generated {
         card: CardId,
@@ -50,6 +50,20 @@ pub(crate) enum AddedSource<'a> {
         source: InstanceId,
         source_known_to: SeatSet,
     },
+}
+
+/// 手札に入った札の中身。中身が無くても引いたプレイヤーと個体は `Occurrence::Drawn` が持つ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawnCard {
+    Seen {
+        card: CardId,
+        kind: CardKind,
+        class: Class,
+        tribes: Tribes,
+        cost: u8,
+        keywords: Keywords,
+    },
+    Unseen,
 }
 
 /// 知識・再生・履歴の数の元になる、実機で起きたこと。
@@ -125,8 +139,18 @@ pub(crate) enum Occurrence<'a> {
         tribes: Tribes,
         keywords: Keywords,
         super_evolved: bool,
+        change: StatsChange,
     },
     KeywordsChanged {
+        unit: InstanceId,
+        change: KeywordChange,
+    },
+    TextGranted {
+        unit: InstanceId,
+        card: CardId,
+        ability: u8,
+    },
+    LastWordsLost {
         unit: InstanceId,
     },
     LeaderLifeSet {
@@ -179,13 +203,8 @@ pub(crate) enum Occurrence<'a> {
         seat: Seat,
         id: InstanceId,
         at: usize,
-        card: CardId,
-        kind: CardKind,
-        class: Class,
-        tribes: Tribes,
-        cost: u8,
-        keywords: Keywords,
-        filter: Option<&'a CardFilter>,
+        drawn: DrawnCard,
+        method: DrawMethod<&'a CardFilter>,
     },
     AddedToHand {
         seat: Seat,
@@ -285,10 +304,20 @@ pub(crate) enum Occurrence<'a> {
     },
     CountdownChanged {
         unit: InstanceId,
+        countdown: u8,
     },
     AbilityFired {
         seat: Seat,
         source: Option<InstanceId>,
+        card: CardId,
+    },
+    DirectAbilityStarted {
+        seat: Seat,
+        source: Option<InstanceId>,
+        card: CardId,
+    },
+    AbilityEnded {
+        seat: Seat,
         card: CardId,
     },
     /// ターン開始（知識・ターンごとの数の初期化・再生）。
@@ -473,11 +502,12 @@ impl Game {
         common
     }
 
-    /// 場のユニットのステータスが変わったことの `Occurrence`。
+    /// 場のユニットの攻撃力・体力の変化を表す `Occurrence`。`change` は値を変えた処理が渡す。
     pub(crate) fn stats_changed_occurrence(
         &self,
         db: &CardDb,
         unit: InstanceId,
+        change: StatsChange,
     ) -> Option<Occurrence<'static>> {
         let (seat, i) = self.find_unit(unit)?;
         let u = &self.players[seat.index()].board[i];
@@ -490,6 +520,7 @@ impl Game {
             tribes: u.tribes,
             keywords: u.keywords,
             super_evolved: u.evolution == Evolution::SuperEvolved,
+            change,
         })
     }
 
@@ -498,8 +529,9 @@ impl Game {
         &mut self,
         db: &CardDb,
         unit: InstanceId,
+        change: StatsChange,
     ) -> Option<WatchCommon> {
-        let occurrence = self.stats_changed_occurrence(db, unit)?;
+        let occurrence = self.stats_changed_occurrence(db, unit, change)?;
         let common = WatchCommon::from_occurrence(&occurrence);
         self.commit(occurrence);
         Some(common)
@@ -593,7 +625,12 @@ impl Game {
                 ambushed,
             } => {
                 if ambushed {
-                    self.record(|| ViewEvent::KeywordsChanged { unit: attacker });
+                    self.record(|| ViewEvent::KeywordsChanged {
+                        unit: attacker,
+                        change: KeywordChange::Lost {
+                            keywords: Keywords::AMBUSH,
+                        },
+                    });
                 }
                 self.record(|| ViewEvent::Attacked { attacker, target });
                 None
@@ -619,12 +656,29 @@ impl Game {
                 tribes: _,
                 keywords: _,
                 super_evolved: _,
+                change,
             } => {
-                self.record(|| ViewEvent::StatsChanged { unit });
+                self.record(|| ViewEvent::StatsChanged { unit, change });
                 None
             }
-            Occurrence::KeywordsChanged { unit } => {
-                self.record(|| ViewEvent::KeywordsChanged { unit });
+            Occurrence::KeywordsChanged { unit, change } => {
+                self.record(|| ViewEvent::KeywordsChanged { unit, change });
+                None
+            }
+            Occurrence::TextGranted {
+                unit,
+                card,
+                ability,
+            } => {
+                self.record(|| ViewEvent::TextGranted {
+                    unit,
+                    card,
+                    ability,
+                });
+                None
+            }
+            Occurrence::LastWordsLost { unit } => {
+                self.record(|| ViewEvent::LastWordsLost { unit });
                 None
             }
             Occurrence::LeaderLifeSet { seat, life } => {
@@ -696,13 +750,8 @@ impl Game {
                 seat,
                 id,
                 at,
-                card,
-                kind: _,
-                class: _,
-                tribes: _,
-                cost: _,
-                keywords: _,
-                filter,
+                drawn,
+                method,
             } => {
                 let mut out = None;
                 if self.is_sealed() {
@@ -711,16 +760,19 @@ impl Game {
                         ReserveZone::Hand,
                         at,
                         EnterSource::Drawn {
-                            filter: filter.cloned(),
+                            method: method.owned(),
                         },
                         &[id],
                         SeatSet::of(seat),
                     );
                 }
-                self.record(|| ViewEvent::Drawn {
-                    seat,
-                    card: Latent::new(card, SeatSet::of(seat)),
-                });
+                // 中身の無い札を持つ盤面は経過を記録しない。
+                if let DrawnCard::Seen { card, .. } = drawn {
+                    self.record(|| ViewEvent::Drawn {
+                        seat,
+                        card: Latent::new(card, SeatSet::of(seat)),
+                    });
+                }
                 out
             }
             Occurrence::AddedToHand {
@@ -916,12 +968,20 @@ impl Game {
                 self.record(|| ViewEvent::SigilsChanged { unit });
                 None
             }
-            Occurrence::CountdownChanged { unit } => {
-                self.record(|| ViewEvent::CountdownChanged { unit });
+            Occurrence::CountdownChanged { unit, countdown } => {
+                self.record(|| ViewEvent::CountdownChanged { unit, countdown });
                 None
             }
             Occurrence::AbilityFired { seat, source, card } => {
                 self.record(|| ViewEvent::AbilityFired { seat, source, card });
+                None
+            }
+            Occurrence::DirectAbilityStarted { seat, source, card } => {
+                self.record(|| ViewEvent::DirectAbilityStarted { seat, source, card });
+                None
+            }
+            Occurrence::AbilityEnded { seat, card } => {
+                self.record(|| ViewEvent::AbilityEnded { seat, card });
                 None
             }
             Occurrence::TurnStarted { seat } => {
@@ -952,8 +1012,8 @@ impl Game {
                         } => EnterSource::Initial {
                             card: Latent::new(card, card_known_to),
                         },
-                        EnterSpec::Drawn { filter } => EnterSource::Drawn {
-                            filter: filter.cloned(),
+                        EnterSpec::Drawn { method } => EnterSource::Drawn {
+                            method: method.owned(),
                         },
                         EnterSpec::Generated { card } => EnterSource::Generated { card },
                     };

@@ -122,3 +122,26 @@ fn great_return_keeps_a_super_evolved_armes_at_three_attacks() {
         "three attacks, not four"
     );
 }
+
+// 《文面:11132310》
+#[test]
+fn marine_walk_lets_the_chosen_follower_ignore_ward() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![11132310], 3));
+    common::player_mut(&mut g, Seat::First).board = vec![
+        unit(700, QUICKBLADER, 1, 1, Keywords::NONE, 0),
+        unit(701, QUICKBLADER, 1, 1, Keywords::NONE, 0),
+    ];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(950, QUICKBLADER, 1, 1, Keywords::WARD, 0)];
+    let at_leader = |attacker| Action::Attack {
+        attacker,
+        target: Target::Leader,
+    };
+    assert!(!g.legal_actions(&db).contains(&at_leader(0)));
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Choose(Pick::Ally(0)));
+    let legal = g.legal_actions(&db);
+    assert!(legal.contains(&at_leader(0)));
+    assert!(!legal.contains(&at_leader(1)));
+}

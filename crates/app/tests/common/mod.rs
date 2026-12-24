@@ -137,7 +137,7 @@ pub(crate) fn root() -> &'static Path {
     })
 }
 
-/// 最新の環境のデッキなら何でもよいテストが使う2つ（ロイヤルとドラゴン）。新しい弾では、ここを差し替える。
+/// デッキを問わないテスト用の見本。第10弾環境で組んだロイヤルとドラゴン。
 pub(crate) const SWORD_DECK: &str = "env10/r1/sword_rally";
 pub(crate) const DRAGON_DECK: &str = "env10/r1/dragon_ramp";
 

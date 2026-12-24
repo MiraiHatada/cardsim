@@ -148,3 +148,20 @@ fn earth_bane_corrector_draws_and_heals_on_super_evolve() {
     assert_eq!(me.hand.len(), hand_before + 2, "two cards drawn");
     assert_eq!(me.life, 17, "2 healed");
 }
+
+// (card:11161110) は(card:90001130) を2枚出し、【疾走】を持つ。
+#[test]
+fn snowbound_sprinter_summons_two_snow_knights() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[SNOWBOUND_SPRINTER], 8);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        vec![SNOWBOUND_SPRINTER, SNOW_KNIGHT, SNOW_KNIGHT]
+    );
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::STORM)
+    );
+}

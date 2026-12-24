@@ -6,12 +6,28 @@ use alloc::vec::Vec;
 
 use super::{
     CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, Game, InstanceId, RandomValue,
-    ReserveZone, Seat, Target, Tribes, Unit,
+    ReserveCard, ReserveZone, Seat, Target, Tribes, Unit,
 };
 
 use crate::reserve::try_filter;
 use crate::state::Unseen;
 use crate::trace::{Picker, SeatSet, Selector};
+
+/// 手札を絞り込むときの中身の無い札の扱い。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnseenTargets {
+    /// 対象を確定するには中身が要る。中身の無い札があれば失敗する。
+    Fail,
+    /// 変化を適用するだけなら中身の無い札は除く。抜いた中身への変化を後から参照することはない。
+    Skip,
+}
+
+impl UnseenTargets {
+    /// この扱いで札の中身を参照するか。
+    fn asks(self, card: &ReserveCard) -> bool {
+        self == Self::Fail || !card.is_unseen()
+    }
+}
 
 impl Game {
     pub(super) fn living_followers(&self, seat: Seat) -> impl Iterator<Item = &Unit> {
@@ -41,14 +57,16 @@ impl Game {
     pub(super) fn hand_ids_where(
         &self,
         seat: Seat,
+        unseen: UnseenTargets,
         accepts: impl Fn(CardId) -> bool,
     ) -> Result<Vec<InstanceId>, Unseen> {
-        let found = try_filter(&self.player(seat).hand, |h| Ok(accepts(h.seen()?.0)))?;
+        let hand = self.player(seat).hand.iter().filter(|h| unseen.asks(h));
+        let found = try_filter(hand, |h| Ok(accepts(h.seen()?.0)))?;
         Ok(found.into_iter().map(|h| h.id).collect())
     }
 
     /// `seat` の手札のうち、`pick` が選んで `filter` に適合するカードの位置と個体ID（手札の並び順）。
-    /// `pick` が外した札の中身は尋ねない。
+    /// `pick` が外した札と、絞り込みの無いときの札の中身は尋ねない。
     pub(super) fn hand_matches(
         &self,
         db: &CardDb,
@@ -62,11 +80,14 @@ impl Game {
             if !pick(h.id) {
                 continue;
             }
-            let (card, state) = h.seen()?;
-            let def = db.get(card);
-            if self.filter_matches(db, filter, def, state.cost(def), ctx)? {
-                found.push((i, h.id));
+            if *filter != CardFilter::ANY {
+                let (card, state) = h.seen()?;
+                let def = db.get(card);
+                if !self.filter_matches(db, filter, def, state.cost(def), ctx)? {
+                    continue;
+                }
             }
+            found.push((i, h.id));
         }
         Ok(found)
     }
@@ -101,6 +122,27 @@ impl Game {
         t: &Target,
         ctx: &mut Ctx,
     ) -> Result<Vec<InstanceId>, Unseen> {
+        self.target_units_with(db, t, ctx, UnseenTargets::Fail)
+    }
+
+    /// 変化を適用するだけの効果の対象。条件で手札を絞るときは中身の無い札を除く。
+    /// 対象の枚数や中身を参照する効果には使わない。
+    pub(super) fn change_targets(
+        &mut self,
+        db: &CardDb,
+        t: &Target,
+        ctx: &mut Ctx,
+    ) -> Result<Vec<InstanceId>, Unseen> {
+        self.target_units_with(db, t, ctx, UnseenTargets::Skip)
+    }
+
+    fn target_units_with(
+        &mut self,
+        db: &CardDb,
+        t: &Target,
+        ctx: &mut Ctx,
+        unseen: UnseenTargets,
+    ) -> Result<Vec<InstanceId>, Unseen> {
         // 同じ段で加えたカードのまとまりは、使う時点の加えたカード全部で作る。
         if matches!(t, Target::Added)
             && ctx.added_group.is_none()
@@ -117,7 +159,7 @@ impl Game {
             ctx.activation_added_at =
                 self.trace_gathered(&ctx.activation_added, SeatSet::of(ctx.controller));
         }
-        let out = self.target_units_inner(db, t, ctx)?;
+        let out = self.target_units_inner(db, t, ctx, unseen)?;
         // 封をしていない盤面（探索の複製）は記録を積まないので、当て先を組み立てない。
         ctx.reserve_at = if self.is_sealed() {
             Self::reserve_selector(t, ctx)
@@ -194,6 +236,7 @@ impl Game {
         db: &CardDb,
         t: &Target,
         ctx: &mut Ctx,
+        unseen: UnseenTargets,
     ) -> Result<Vec<InstanceId>, Unseen> {
         let opp = ctx.controller.other();
         let t = t.clone();
@@ -375,7 +418,7 @@ impl Game {
                 } else {
                     ctx.controller
                 };
-                self.hand_ids_where(seat, |c| db.get(c).kind == CardKind::Follower)?
+                self.hand_ids_where(seat, unseen, |c| db.get(c).kind == CardKind::Follower)?
             }
             Target::EnemyFollowersLifeAtMost(n) => self
                 .living_followers(opp)
@@ -453,13 +496,15 @@ impl Game {
                 self.pick_random(pool, n)
             }
             Target::AllyHandCardsOfClass(class) => {
-                self.hand_ids_where(ctx.controller, |c| db.get(c).class == class)?
+                self.hand_ids_where(ctx.controller, unseen, |c| db.get(c).class == class)?
             }
             // 「自分の手札の（タイプ）・スペルすべて」（マナリア・スペル。タイプと種類の両方で絞る）。
-            Target::AllyHandSpellsOfTribe(tribe) => self.hand_ids_where(ctx.controller, |c| {
-                let def = db.get(c);
-                def.kind == CardKind::Spell && def.tribes.matches(tribe)
-            })?,
+            Target::AllyHandSpellsOfTribe(tribe) => {
+                self.hand_ids_where(ctx.controller, unseen, |c| {
+                    let def = db.get(c);
+                    def.kind == CardKind::Spell && def.tribes.matches(tribe)
+                })?
+            }
             Target::AllyHandCards => self
                 .player(ctx.controller)
                 .hand
@@ -501,7 +546,7 @@ impl Game {
             }
             // 「自分の手札の（タイプ）・フォロワーすべて」（(card:10172130)）：「自分の手札の（タイプ）・スペルすべて」と対で、どちらもタイプと種類で絞る。
             Target::AllyHandFollowersOfTribe(tribe) => {
-                self.hand_ids_where(ctx.controller, |c| {
+                self.hand_ids_where(ctx.controller, unseen, |c| {
                     let def = db.get(c);
                     def.kind == CardKind::Follower && def.tribes.matches(tribe)
                 })?
@@ -531,11 +576,14 @@ impl Game {
                 .map(|u| u.id)
                 .collect(),
             // 「自分の手札の（条件）・カードすべて」（(card:10114120)）。
-            Target::AllyHandCardsMatching(filter) => self
-                .hand_matches(db, ctx.controller, &filter, ctx, |_| true)?
-                .into_iter()
-                .map(|(_, id)| id)
-                .collect(),
+            Target::AllyHandCardsMatching(filter) => {
+                let hand = &self.player(ctx.controller).hand;
+                let asked = |id| hand.iter().any(|h| h.id == id && unseen.asks(h));
+                self.hand_matches(db, ctx.controller, &filter, ctx, asked)?
+                    .into_iter()
+                    .map(|(_, id)| id)
+                    .collect()
+            }
             // 「自分の手札の（条件）・カードからランダムn枚」（(card:10334120)）。
             Target::RandomAllyHandCardsMatching(filter, n) => {
                 let seat = ctx.controller;
@@ -546,11 +594,8 @@ impl Game {
                 while out.len() < usize::from(n) && !pool.is_empty() {
                     let values: Vec<RandomValue> = pool
                         .iter()
-                        .map(|&(i, _)| {
-                            let (card, _) = self.player(seat).hand[i].seen()?;
-                            Ok(RandomValue::hand_card(seat, i, card))
-                        })
-                        .collect::<Result<_, Unseen>>()?;
+                        .map(|&(i, _)| self.hand_value(seat, i))
+                        .collect();
                     let position = self.pick_private(seat, &values);
                     out.push(pool.remove(position).1);
                 }

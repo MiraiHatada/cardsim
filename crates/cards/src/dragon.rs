@@ -6,14 +6,15 @@ use alloc::vec;
 use cardsim_core::effect::{Event, EvolveKind, Target::*};
 use cardsim_core::{
     Ability, Actor, AllyFilter, AttackTargetKind, CardDb, CardFilter, CardId, CardKind,
-    ChoiceFilter::*, Class, Cond, DeckBanish, Effect::*, EvolutionKind, EvolutionMethod, Keywords,
-    Rewrite, Tribes, Trigger, Trigger::*, TurnSide, Until, Value, Watch, Zone,
+    ChoiceFilter::*, Class, Cond, CostChange, DeckBanish, Effect::*, EvolutionKind,
+    EvolutionMethod, Keywords, Rewrite, Tribes, Trigger, Trigger::*, TurnSide, Until, Value, Watch,
+    Zone,
 };
 
 use crate::Registry;
 use crate::forest::CURIOUS_RAT;
 use crate::revision::PATCH_10_1;
-use crate::tokens::{CLUE, WINGED_DRAGON};
+use crate::tokens::{CLUE, WILD_SNOWMAN, WINGED_DRAGON};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -718,6 +719,7 @@ pub(crate) fn register(r: &mut impl Registry) {
         .keywords(Keywords::STORM | Keywords::INTIMIDATE);
 
     // 《文面:10842310》
+    // フォロワーへのダメージと破壊を処理してからリーダーにダメージを与える [rule:damage.simultaneous-trigger-order]。
     r.script(
         10842310,
         &[],
@@ -1863,6 +1865,144 @@ pub(crate) fn register(r: &mut impl Registry) {
             ),
         ],
     );
+
+    // 《文面:11141110》
+    r.script(
+        11141110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![Damage(Chosen(0), 9.into()), Draw(2.into())]),
+            )
+            .choose(EnemyFollower, 2),
+        ],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11141120》
+    r.script(
+        11141120,
+        &[],
+        vec![
+            Ability::new(Fanfare, Summon(ORCA, 2.into())),
+            Ability::new(Evolve, Buff(AllyFollowersOfTribe(Tribes::MARINE), 0, 2)),
+        ],
+    );
+
+    // 《文面:11141310》
+    // 【覚醒】は攻撃しようとする時点で見る [rule:keyword.cannot-attack-without-overflow]。
+    r.script(
+        11141310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                Summon(WINGED_DRAGON, 1.into()),
+                Grant(Summoned, Rewrite::CannotAttackWithoutOverflow.into()),
+            ]),
+        )],
+    );
+
+    // 《文面:11142110》
+    r.script(
+        11142110,
+        &[],
+        vec![
+            Ability::new(Fanfare, RaiseMaxPp(1)),
+            Ability::new(Evolve, RaiseMaxPp(1)),
+        ],
+    );
+
+    // 《文面:11142120》
+    r.script(
+        11142120,
+        &[],
+        vec![
+            Ability::new(Fanfare, If(Cond::Overflow, Box::new(Draw(1.into())))),
+            Ability::new(Evolve, Damage(Chosen(0), 2.into())).choose(EnemyFollower, 1),
+        ],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11142310》
+    r.script(
+        11142310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                Summon(WINGED_DRAGON, 1.into()),
+                Damage(EnemyFollowersAndLeader, 5.into()),
+            ]),
+        )],
+    );
+
+    // 《文面:11143110》
+    r.script(
+        11143110,
+        &[],
+        vec![Ability::new(
+            Fanfare,
+            If(Cond::Overflow, Box::new(Summon(WILD_SNOWMAN, 1.into()))),
+        )],
+    )
+    .keywords(Keywords::RUSH);
+
+    // 《文面:11143310》
+    r.script(
+        11143310,
+        &[],
+        vec![Ability::new(Spell, ModifyCost(Chosen(0), -2)).choose(AllyHandCard, 1)],
+    );
+
+    // 《文面:11144110》
+    r.script(
+        11144110,
+        &[],
+        vec![Ability::new(
+            Fanfare,
+            Seq(vec![
+                ModifyDeckCosts {
+                    filter: CardFilter {
+                        min_cost: Some(6),
+                        ..CardFilter::ANY
+                    },
+                    change: CostChange::Set(5),
+                },
+                If(
+                    Cond::ThisCostAtMost(5),
+                    Box::new(Damage(EnemyFollowers, 5.into())),
+                ),
+            ]),
+        )],
+    );
+
+    // 《文面:11144120》
+    r.script(
+        11144120,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Summon(FILENE_CRYSTAL, Value::when(Cond::Overflow, 2, 1)),
+            ),
+            Ability::new(Evolve, Summon(FILENE_CRYSTAL, 1.into())),
+        ],
+    );
+
+    // 《文面:11144122》
+    r.script(
+        FILENE_CRYSTAL.raw(),
+        &[],
+        vec![
+            Ability::new(
+                Engage(0),
+                Seq(vec![Destroy(This), Damage(Chosen(0), 3.into())]),
+            )
+            .choose(EnemyFollower, 1),
+        ],
+    );
 }
 
 /// 過去の版（パッチを戻したときの姿）。
@@ -1951,6 +2091,7 @@ const DRAGON_FOLLOWER: CardFilter = CardFilter {
     ..CardFilter::ANY
 };
 
+const FILENE_CRYSTAL: CardId = CardId::new(11144122);
 const DRAKE_ALZARD: CardId = CardId::new(10844110);
 const DRAKE_ALZARD_CREST: CardId = CardId::new(10844112);
 const DRAGON_NAP: CardId = CardId::new(10742310);

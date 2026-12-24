@@ -345,3 +345,36 @@ fn bunny_devil_summons_bats_only_when_own_life_is_greater() {
         assert!(board[1..].iter().all(|u| u.card == CardId::new(BAT)));
     }
 }
+
+// (card:11153310) が出すのは(card:90001130)。
+// そのターンに自分のリーダーへのダメージがあれば(card:90001140) に替わる。
+#[test]
+fn hellhounds_snow_day_swaps_the_token_after_own_leader_damage() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[SNOW_DAY], 2);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board: Vec<CardId> = g.player(Seat::First).board.iter().map(|u| u.card).collect();
+    assert_eq!(board, vec![CardId::new(SNOW_KNIGHT)]);
+
+    let mut g = setup(&db, &[SPIDERESS, SNOW_DAY], 4);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board: Vec<CardId> = g.player(Seat::First).board.iter().map(|u| u.card).collect();
+    assert_eq!(
+        board,
+        vec![CardId::new(SPIDERESS), CardId::new(WILD_SNOWMAN)]
+    );
+}
+
+// (card:11152120) の【進化時】は(card:11161120) を出す。
+#[test]
+fn almina_evolve_summons_the_reindeer() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[ALMINA], 3);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let reindeer = &g.player(Seat::First).board[1];
+    assert_eq!(reindeer.card, CardId::new(11161120));
+    assert_eq!((reindeer.atk, reindeer.life), (2, 4));
+    assert!(reindeer.keywords.contains(Keywords::RUSH));
+}

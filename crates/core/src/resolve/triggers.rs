@@ -6,14 +6,17 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
-    AbilityHome, Actor, CardDb, CardFilter, CardId, CardKind, Ctx, DirectSummonKind, Effect,
-    FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId, MAX_BOARD,
-    PlayFacts, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveCard, ReserveMutation,
-    ReserveZone, Seat, Selector, Settled, Trigger, Unit, Unseen, WatchCommon, WatchEvent,
+    AbilityHome, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, Cond, Ctx, DirectSummonKind,
+    Effect, FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId,
+    MAX_BOARD, PlayFacts, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveCard,
+    ReserveMutation, ReserveZone, Seat, Selector, Settled, Trigger, Unit, Unseen, WatchCommon,
+    WatchEvent,
 };
+use crate::card::Keywords;
 use crate::effect::{
     AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
 };
+use crate::moments::{KeywordChange, StatsChange};
 use crate::occurrence::{BoardLeave, Occurrence};
 use crate::reserve::try_any;
 use crate::state::{Evolution, Faith};
@@ -127,6 +130,20 @@ struct WatchCall<'a> {
     controller: Seat,
     event: &'a WatchEvent,
     extra: WatchExtra<'a>,
+}
+
+/// 【直接召喚】を行う `Effect::If` から条件を取り出す。
+fn direct_summon_cond(effect: &Effect) -> Option<&Cond> {
+    match effect {
+        Effect::If(cond, inner) if matches!(**inner, Effect::DirectSummon) => Some(cond),
+        _ => None,
+    }
+}
+
+/// カードが【直接召喚】を持つか。
+pub(super) fn has_direct_summon(def: &CardDef) -> bool {
+    def.card_abilities()
+        .any(|(_, ability)| direct_summon_cond(&ability.effect).is_some())
 }
 
 /// `watcher` の側のターン終了の照合。`turn` はターンを終える席。
@@ -768,21 +785,15 @@ impl Game {
     /// スペルのプレイ時、手札すべてが1回スペルブーストする [rule:spellboost.each-spell]。
     /// `ids` はスペルのプレイ時に残っていた手札の個体ID。スペルの効果で引いたカードはこのブーストを受けない [rule:spellboost.new-cards-not-boosted]。
     /// 回数はこの時点で上がり、【スペルブースト時】の能力は処理待ちで待つ [rule:resolve.queue-order]。
-    pub(super) fn spellboost_played_hand(
-        &mut self,
-        db: &CardDb,
-        seat: Seat,
-        ids: &[InstanceId],
-    ) -> Result<(), Unseen> {
+    pub(super) fn spellboost_played_hand(&mut self, db: &CardDb, seat: Seat, ids: &[InstanceId]) {
         // 回数はこの時点で上がり、【スペルブースト時】の能力は処理待ちで待つ [rule:resolve.queue-order]。手札を1つの `Mutate` として積む。
         let at = Selector::Zone {
             seat,
             zone: ReserveZone::Hand,
             filter: Box::new(CardFilter::ANY),
         };
-        let boosted = self.mutate_reserve(db, Some(at), ids, ReserveMutation::AddSpellboosts(1))?;
+        let boosted = self.mutate_reserve(db, Some(at), ids, ReserveMutation::AddSpellboosts(1));
         self.queue_spellboosted(db, seat, &boosted);
-        Ok(())
     }
 
     /// 自分のフォロワーの進化の段を積む [rule:evolve.ally-evolved-order]。
@@ -896,28 +907,25 @@ impl Game {
     }
 
     /// 両者のリーダー・場のユニット・手札とデッキのカードから、ターンを終えた `seat` を期限とする変更を取り除く [rule:grant.expiry-seat]。
-    pub(crate) fn expire_until_end_of_turn(
-        &mut self,
-        db: &CardDb,
-        seat: Seat,
-    ) -> Result<(), Unseen> {
+    pub(crate) fn expire_until_end_of_turn(&mut self, db: &CardDb, seat: Seat) {
         for player_seat in [Seat::First, Seat::Second] {
             self.player_mut(player_seat).leader_marks.end_turn(seat);
         }
         for board_seat in [Seat::First, Seat::Second] {
             for i in 0..self.player(board_seat).board.len() {
-                let (id, stats, keywords) = {
+                let (id, atk, keywords) = {
                     let u = &mut self.player_mut(board_seat).board[i];
                     let (atk, words) = (u.atk, u.keywords);
                     u.end_atk_turn(seat);
                     u.end_keywords_turn(seat);
-                    (u.id, u.atk != atk, u.keywords != words)
+                    (u.id, atk - u.atk, words.without(u.keywords))
                 };
-                if stats {
-                    self.commit_stats_changed(db, id);
+                if atk != 0 {
+                    self.commit_stats_changed(db, id, StatsChange::Expired { seat, atk });
                 }
-                if keywords {
-                    self.commit(Occurrence::KeywordsChanged { unit: id });
+                if keywords != Keywords::NONE {
+                    let change = KeywordChange::Expired { seat, keywords };
+                    self.commit(Occurrence::KeywordsChanged { unit: id, change });
                 }
             }
         }
@@ -932,34 +940,70 @@ impl Game {
                     zone,
                     CardFilter::ANY,
                     ReserveMutation::Expire { seat },
-                )?;
+                );
             }
         }
-        Ok(())
     }
 
     /// `seat` が直前に引いた手札のカード `id` の「これを引いたとき」を処理待ちに積む。
-    pub(crate) fn queue_drawn_triggers(&mut self, db: &CardDb, common: WatchCommon) {
+    ///
+    /// 中身の無い札を引いたとき、その札自身の能力は積まない。
+    /// クレストや場のカードの見張りの判定に引いた札の中身が要るなら失敗する。
+    pub(crate) fn queue_drawn_triggers(
+        &mut self,
+        db: &CardDb,
+        common: WatchCommon,
+    ) -> Result<(), Unseen> {
         let seat = common.seat;
         let id = common.actor().expect("a drawn event has an actor");
-        let card = common.card.expect("a drawn event has a card");
-        let hand_group = self.hand_group(
-            seat,
-            Some(vec![(id, card)]),
-            Some(id),
-            HandOrigin::Drawn {
-                card: Some(card),
-                cost: common.cost,
-                keywords: common.keywords,
-            },
-        );
         // クレストと場のカードが持つ、カードを引いたときに働く能力。「これを引いたとき」の後 [rule:draw.ally-drew]。
         let mut event = common.event(Event::Drawn);
         event.subject = Some(id);
+        let hand_group = match common.card {
+            Some(card) => Some(self.hand_group(
+                seat,
+                Some(vec![(id, card)]),
+                Some(id),
+                HandOrigin::Drawn {
+                    card: Some(card),
+                    cost: common.cost,
+                    keywords: common.keywords,
+                },
+            )),
+            None => {
+                if self.watch_asks_about_drawn_card(db, seat, &event) {
+                    return Err(Unseen);
+                }
+                None
+            }
+        };
         let mut stage = Stage::of(seat);
-        stage.side(seat).hand = Some(hand_group);
+        stage.side(seat).hand = hand_group;
         stage.side(seat).watchers = WatchStage::Seat { event, skip: None };
         self.queue_stage(db, stage);
+        Ok(())
+    }
+
+    /// `seat` のクレストや場のカードに、引いた札の中身を判定に使う見張りがあるか。
+    /// `Game::push_watched_abilities` が積む見張りと同じ範囲を調べる。
+    fn watch_asks_about_drawn_card(&self, db: &CardDb, seat: Seat, event: &WatchEvent) -> bool {
+        let p = self.player(seat);
+        let crests = p.leader_area.crests.iter().map(|c| (c.id, c.card));
+        let units = p
+            .board
+            .iter()
+            .filter(|u| !u.is_dead())
+            .map(|u| (u.id, u.card));
+        crests.chain(units).any(|(source, card)| {
+            let mut asks = false;
+            if self.on_field(source) {
+                self.visit_own_abilities(db, source, card, |given, ai, own| {
+                    let home = db.get(given).abilities[usize::from(ai)].home;
+                    asks |= own.asks_about_card(db, source, seat, home, Zone::FIELD, event);
+                });
+            }
+            asks
+        })
     }
 
     /// `seat` の場に直前に出た `entered` の「…が場に出たとき」の段を積む [rule:play.stage] [rule:resolve.same-trigger-order]。
@@ -1113,10 +1157,8 @@ impl Game {
                     &event,
                 )
                 .is_some();
-            match &ability.effect {
-                Effect::If(cond, inner) if fires && matches!(**inner, Effect::DirectSummon) => {
-                    self.eval_cond(db, cond, ctx)
-                }
+            match direct_summon_cond(&ability.effect) {
+                Some(cond) if fires => self.eval_cond(db, cond, ctx),
                 _ => Ok(false),
             }
         })
@@ -1196,7 +1238,7 @@ impl Game {
                 return Ok(());
             }
             // 【直接召喚】の候補は山札の集まり。中から乱数で1枚選ぶ [fact:deck.draw-random]。
-            let Some(mut card) = self.take_deck_card(seat, &pool, false)? else {
+            let Some(mut card) = self.take_deck_card(seat, &pool, false) else {
                 return Ok(());
             };
             let (entered_card, _) = card.seen()?;
@@ -1273,6 +1315,7 @@ impl Game {
         let mut ctx = Ctx {
             controller: q.controller,
             source: Some(q.source),
+            unplaced: None,
             enhance: 0,
             gauge: None,
             super_evolving: q.super_evolving,
@@ -1322,6 +1365,11 @@ impl Game {
         self.exec(db, &ability.effect, &mut ctx)?;
         self.history.set_private_to(before);
         self.collect_deaths(db);
+        // 段の終わりを記録してから公開範囲を戻す。手札の能力では始まりも終わりも持ち主だけが知る。
+        self.commit(Occurrence::AbilityEnded {
+            seat: q.controller,
+            card: q.card,
+        });
         self.moments.set_private_to(previous);
         Ok(())
     }
@@ -1982,7 +2030,8 @@ mod tests {
         game.player_mut(seat)
             .hand
             .push(ReserveCard::new(hand_id, CardId::new(1)));
-        game.queue_drawn_triggers(&db, stored(seat, Some(hand_id), CardId::new(1)));
+        game.queue_drawn_triggers(&db, stored(seat, Some(hand_id), CardId::new(1)))
+            .expect("a seen card");
         let mut ctx = game.eval_ctx(seat, 0, false);
         game.discard(&db, &mut ctx, |_| true, SeatSet::ALL)
             .expect("a seen card");
@@ -2131,23 +2180,25 @@ mod tests {
     #[test]
     fn a_drawn_group_keeps_the_drawn_card_as_its_actor() {
         use crate::card::Class;
-        use crate::occurrence::Occurrence;
+        use crate::occurrence::{DrawnCard, Occurrence};
         let (db, mut game) = game();
         let drawn = InstanceId(777);
         let occurrence = Occurrence::Drawn {
             seat: Seat::First,
             id: drawn,
             at: 0,
-            card: CardId::new(1),
-            kind: CardKind::Follower,
-            class: Class::Neutral,
-            tribes: crate::card::Tribes::NONE,
-            cost: 1,
-            keywords: Keywords::NONE,
-            filter: None,
+            drawn: DrawnCard::Seen {
+                card: CardId::new(1),
+                kind: CardKind::Follower,
+                class: Class::Neutral,
+                tribes: crate::card::Tribes::NONE,
+                cost: 1,
+                keywords: Keywords::NONE,
+            },
+            method: crate::trace::DrawMethod::Any,
         };
         let common = WatchCommon::from_occurrence(&occurrence);
-        game.queue_drawn_triggers(&db, common);
+        game.queue_drawn_triggers(&db, common).expect("a seen card");
         let Some(QueueItem::HandGroup(group)) = game.queue.front() else {
             panic!("a hand group is queued");
         };

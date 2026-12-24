@@ -171,3 +171,29 @@ fn marlon_does_nothing_when_the_difference_is_not_positive() {
     );
     assert_eq!(g.player(Seat::Second).cemetery, 0);
 }
+
+// 《文面:11111110》
+// 自身は数えず、アミュレットも数える。
+#[test]
+fn dress_up_elf_adds_two_fairies_and_grows_by_the_other_cards() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11111110], 2);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(hand_ids(&g, Seat::First), [FAIRY, FAIRY]);
+
+    add_follower(&mut g, Seat::First, 701, QUICKBLADER, 1, 1);
+    add_unit(
+        &mut g,
+        Seat::First,
+        702,
+        10002210,
+        CardKind::Amulet,
+        0,
+        0,
+        Keywords::NONE,
+        Evolution::None,
+    );
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    // 進化で3/3になり、場の他のカード2枚で5/5になる。
+    assert_eq!(stats(&g, Seat::First)[0], (5, 5));
+}

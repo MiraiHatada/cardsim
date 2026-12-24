@@ -3,7 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::QUICKBLADER;
-use cardsim_core::{Action, Keywords, Phase, Pick, Seat};
+use cardsim_core::{Action, Keywords, Phase, Pick, Seat, ViewEvent};
 
 /// 《文面:10552310》
 /// 体力が同じなら両方のリーダーが3ダメージを受ける《カードQ&A:10552310#2》。
@@ -149,4 +149,102 @@ fn tyrant_march_damages_two_picked_and_the_leader() {
         "no follower takes 4 damage"
     );
     assert_eq!(opp.life, 18);
+}
+
+/// 《文面:10953110》
+///
+/// フォロワーの破壊より先に両方のリーダーがダメージを受ける [rule:damage.followers-and-all-leaders]。
+#[test]
+fn fierce_vice_captain_damages_the_followers_and_the_leaders_in_one_step() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10953110], 6);
+    common::player_mut(&mut g, Seat::First).life = 20;
+    common::player_mut(&mut g, Seat::Second).life = 20;
+    let follower = unit(700, QUICKBLADER, 1, 1);
+    let follower_id = follower.id;
+    common::player_mut(&mut g, Seat::Second).board = vec![follower];
+
+    let moments = g
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the card is playable");
+    let events: Vec<ViewEvent> = moments.iter().map(|moment| moment.event).collect();
+    let index = |predicate: &dyn Fn(&ViewEvent) -> bool| {
+        events
+            .iter()
+            .position(predicate)
+            .expect("the event is recorded")
+    };
+    let destroyed =
+        index(&|event| matches!(*event, ViewEvent::Destroyed { unit, .. } if unit == follower_id));
+    for seat in [Seat::First, Seat::Second] {
+        let leader = index(
+            &|event| matches!(*event, ViewEvent::LeaderDamaged { seat: damaged, amount: 3 } if damaged == seat),
+        );
+        assert!(
+            leader < destroyed,
+            "{seat:?}: the leader takes damage before the follower is destroyed"
+        );
+    }
+    assert_eq!(g.player(Seat::First).life, 17);
+    assert_eq!(g.player(Seat::Second).life, 17);
+}
+
+// (card:11151110) は出すと自分のリーダーに1ダメージ。【突進】で攻撃して破壊されると、相手のリーダーに5ダメージ。
+#[test]
+fn snowball_scamps_hurts_its_leader_and_then_the_enemy_leader() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[SNOWBALL_SCAMPS], 7);
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(950, QUICKBLADER, 3, 20)];
+    let own = g.player(Seat::First).life;
+    let enemy = g.player(Seat::Second).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, own - 1);
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    )
+    .unwrap();
+    assert!(g.player(Seat::First).board.is_empty());
+    assert_eq!(g.player(Seat::Second).life, enemy - 5);
+}
+
+// (card:11151120) は相手のフォロワー1枚を破壊し、【守護】を持つ。
+#[test]
+fn frozen_depths_fiend_destroys_the_chosen_follower() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[FROZEN_FIEND], 6);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(950, QUICKBLADER, 1, 20), unit(951, QUICKBLADER, 1, 30)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(1))).unwrap();
+    let lives: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(lives, vec![20]);
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::WARD)
+    );
+}
+
+// (card:11151310) は相手のフォロワー1枚に4ダメージ、自分のリーダーに1ダメージ。
+// 選べる相手がいなければプレイできない [rule:choose.not-enough]。
+#[test]
+fn bladebound_deals_4_and_1_and_needs_a_target() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[BLADEBOUND], 1);
+    assert!(!g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(950, QUICKBLADER, 1, 5)];
+    let own = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert_eq!(g.player(Seat::Second).board[0].life, 1);
+    assert_eq!(g.player(Seat::First).life, own - 1);
 }

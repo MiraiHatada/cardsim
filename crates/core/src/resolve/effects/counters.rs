@@ -135,14 +135,14 @@ impl Game {
             }
             Effect::Spellboost(t, v) => {
                 let n = self.eval_value(db, v, ctx)?.clamp(0, i32::from(u8::MAX)) as u8;
-                let ids = self.target_units(db, t, ctx)?;
+                let ids = self.change_targets(db, t, ctx)?;
                 if n == 0 {
                     return Ok(());
                 }
                 // 回数はその場で増やし、【スペルブースト時】は「手札の左から1周」をn回積む [rule:spellboost.n-times-order]。
                 // 選んだカードが手札から離れていれば何もしない（選択の仕組みでは起きない）。
                 let applied =
-                    self.mutate_targets(db, ctx, &ids, ReserveMutation::AddSpellboosts(n))?;
+                    self.mutate_targets(db, ctx, &ids, ReserveMutation::AddSpellboosts(n));
                 for _ in 0..n {
                     self.queue_spellboosted(db, ctx.controller, &applied);
                 }

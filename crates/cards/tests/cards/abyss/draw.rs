@@ -109,3 +109,32 @@ fn soul_predation_can_choose_a_super_evolved_follower_and_still_draws_two() {
     assert_eq!(me.hand.len(), 2, "draw two");
     assert_eq!(me.deck.len(), 8);
 }
+
+// (card:11152120) のドローは通常1枚。そのターンに自分のリーダーへのダメージがあれば2枚。
+#[test]
+fn almina_draws_two_after_the_own_leader_was_damaged() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[ALMINA], 3);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).hand.len(), 1);
+
+    let mut g = setup(&db, &[SPIDERESS, ALMINA], 5);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).hand.len(), 2);
+}
+
+// (card:11154120) は【ファンファーレ】と【進化時】でそれぞれ自分のリーダーに1ダメージを与える。
+// 手札に加えるのは順に(card:90054120) と(card:90054110)。
+#[test]
+fn festive_cerberus_adds_coco_then_mimi() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[FESTIVE_CERBERUS], 2);
+    let own = g.player(Seat::First).life;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(hand_ids(&g, Seat::First), vec![COCO]);
+    assert_eq!(g.player(Seat::First).life, own - 1);
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(hand_ids(&g, Seat::First), vec![COCO, MIMI]);
+    assert_eq!(g.player(Seat::First).life, own - 2);
+}

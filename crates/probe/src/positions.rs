@@ -35,7 +35,7 @@ pub struct Candidate {
 pub fn collect_boards(db: &CardDb, seed: u64) -> Vec<Candidate> {
     let mut out = Vec::new();
     let decks: Vec<DeckFile> = list_decks(Path::new(crate::NEWEST_DECKS))
-        .expect("read the decks of the newest environment")
+        .expect("read the decks of the tenth environment")
         .into_iter()
         .map(|(_, deck)| deck)
         .collect();

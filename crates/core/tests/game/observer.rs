@@ -13,8 +13,8 @@ use cardsim_core::state::{
     ReserveZone, Seat, Unit,
 };
 use cardsim_core::trace::{
-    EnterSource, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker, PublicPlay, RandomClass,
-    SeatSet, Selector, Trace,
+    DrawMethod, EnterSource, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker, PublicPlay,
+    RandomClass, SeatSet, Selector, Trace,
 };
 use cardsim_core::{EvolutionKind, EvolutionMethod, RandomValue};
 
@@ -438,9 +438,14 @@ fn render_enter_source(
             }
             ViewMode::Observer(_) => format!("Generated({card})"),
         },
-        EnterSource::Drawn { filter } => match filter {
-            Some(filter) => format!("Drawn({})", render_card_filter(filter, numbers)),
-            None => "Drawn(none)".to_string(),
+        EnterSource::Drawn { method } => match method {
+            DrawMethod::Any => "Drawn(none)".to_string(),
+            DrawMethod::Matching(filter) => {
+                format!("Drawn({})", render_card_filter(filter, numbers))
+            }
+            DrawMethod::HighestCost(filter) => {
+                format!("Drawn(highest {})", render_card_filter(filter, numbers))
+            }
         },
         EnterSource::CopyOf { from, of } => format!(
             "CopyOf(from={},of=[{}])",
@@ -622,6 +627,9 @@ fn render_random_value(value: &RandomValue, _view: ViewMode, numbers: &mut Numbe
         RandomValue::Leader(seat) => format!("Leader({})", seat_name(*seat)),
         RandomValue::Choice(index) => format!("Choice({index})"),
         RandomValue::Faith(index) => format!("Faith({index})"),
+        RandomValue::UnseenDeckCard { .. } | RandomValue::UnseenHandCard { .. } => {
+            unreachable!("an observed game has no unseen card")
+        }
     }
 }
 
@@ -968,14 +976,36 @@ fn render_view_event(event: &ViewEvent, view: ViewMode, numbers: &mut Numbers) -
         ViewEvent::Evolved { unit, super_evolve } => {
             format!("Evolved(unit={},super={super_evolve})", numbers.id(*unit))
         }
-        ViewEvent::StatsChanged { unit } => {
-            format!("StatsChanged(unit={})", numbers.id(*unit))
+        ViewEvent::StatsChanged { unit, change } => {
+            format!("StatsChanged(unit={},{change:?})", numbers.id(*unit))
         }
-        ViewEvent::KeywordsChanged { unit } => {
-            format!("KeywordsChanged(unit={})", numbers.id(*unit))
+        ViewEvent::KeywordsChanged { unit, change } => {
+            format!("KeywordsChanged(unit={},{change:?})", numbers.id(*unit))
         }
-        ViewEvent::CountdownChanged { unit } => {
-            format!("CountdownChanged(unit={})", numbers.id(*unit))
+        ViewEvent::CountdownChanged { unit, countdown } => {
+            format!(
+                "CountdownChanged(unit={},count={countdown})",
+                numbers.id(*unit)
+            )
+        }
+        ViewEvent::TextGranted {
+            unit,
+            card,
+            ability,
+        } => format!(
+            "TextGranted(unit={},card={card},ability={ability})",
+            numbers.id(*unit)
+        ),
+        ViewEvent::LastWordsLost { unit } => {
+            format!("LastWordsLost(unit={})", numbers.id(*unit))
+        }
+        ViewEvent::DirectAbilityStarted { seat, source, card } => format!(
+            "DirectAbilityStarted(seat={},source={},card={card})",
+            seat_name(*seat),
+            source.map_or_else(|| "-".into(), |id| numbers.id(id))
+        ),
+        ViewEvent::AbilityEnded { seat, card } => {
+            format!("AbilityEnded(seat={},card={card})", seat_name(*seat))
         }
         ViewEvent::SigilsChanged { unit } => {
             format!("SigilsChanged(unit={})", numbers.id(*unit))

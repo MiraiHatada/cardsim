@@ -148,3 +148,33 @@ fn reanimate_weighs_each_destroyed_follower_once() {
     let rate = f64::from(a_count) / games as f64;
     assert!((0.74..=0.86).contains(&rate), "rate {rate}");
 }
+
+/// 《文面:11103310》
+#[test]
+fn lazy_snack_summons_snowmen_or_grants_its_crest() {
+    let db = card_db();
+    let mut g = setup(&db, &[11103310, 11103310], 4);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(modes(&g, &db), [0, 1]);
+    g.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    let board: Vec<u32> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.card.raw())
+        .collect();
+    assert_eq!(board, [90001120, 90001120]);
+    assert!(g.player(Seat::First).leader_area.crests.is_empty());
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 2);
+    let crests: Vec<_> = me
+        .leader_area
+        .crests
+        .iter()
+        .map(|c| (c.card.raw(), c.countdown))
+        .collect();
+    assert_eq!(crests, [(11103312, Some(4))]);
+}

@@ -19,6 +19,7 @@ use cardsim_core::{
 };
 use cardsim_data::{CardCatalog, CardMeta};
 
+use crate::counts::{CountRow, Counter};
 use crate::interaction::Zone;
 use crate::moments::shows_hand_card;
 use crate::session::{Session, Step};
@@ -75,6 +76,8 @@ pub struct CrestView {
     /// カード名から「クレスト：」を外したもの。
     pub name: String,
     pub countdown: Option<u8>,
+    /// カードが読む数。
+    pub counts: Vec<CountRow>,
 }
 
 /// リーダーエリアの【信仰】。クレストと同じく両方のプレイヤーに見える。
@@ -144,7 +147,7 @@ fn card_info(
 }
 
 /// `tribes` のビットに対応するタイプ名を目録から引く。目録のどのカードにも無いビットは出さない。
-fn tribe_names(tribes: Tribes, catalog: &CardCatalog) -> Vec<String> {
+pub(crate) fn tribe_names(tribes: Tribes, catalog: &CardCatalog) -> Vec<String> {
     let mut names = std::collections::BTreeMap::new();
     // 目録の名前の並びはタイプIDの順を約束しないので、タイプを1つだけ持つカードから名前を引く。
     for meta in catalog.iter() {
@@ -159,7 +162,7 @@ fn tribe_names(tribes: Tribes, catalog: &CardCatalog) -> Vec<String> {
         .collect()
 }
 
-fn card_name(db: &CardDb, meta: Option<&CardMeta>, id: CardId) -> String {
+pub(crate) fn card_name(db: &CardDb, meta: Option<&CardMeta>, id: CardId) -> String {
     meta.map_or_else(
         || {
             if db.contains(id) {
@@ -211,6 +214,8 @@ pub struct BoardCardView {
     /// 印の種類（土の印・証拠）。印を持たないカードか、カードを知らなければ `None`。
     pub sigil_kind: Option<SigilKind>,
     pub info: Option<CardInfo>,
+    /// カードが読む数。
+    pub counts: Vec<CountRow>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +252,8 @@ pub struct HandCardView {
     /// 手札のカードを描く数値。カードデータが無ければ `None`。
     pub stats: Option<HandStats>,
     pub info: Option<CardInfo>,
+    /// カードが読む数。裏の手札は [`HandView::Hidden`] なので持たない。
+    pub counts: Vec<CountRow>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -613,6 +620,12 @@ fn seat_view(
     } else {
         ExtraPp::None
     };
+    let counter = Counter {
+        game,
+        db,
+        catalog,
+        visibility,
+    };
     let crests = player
         .leader_area
         .crests
@@ -625,6 +638,7 @@ fn seat_view(
                 |meta| meta.def.name.trim_start_matches("クレスト：").to_string(),
             ),
             countdown: crest.countdown,
+            counts: counter.crest(seat, crest.card, crest.id),
         })
         .collect();
     let faiths = player
@@ -674,6 +688,7 @@ fn seat_view(
                 has_sigils: unit.has_sigils(),
                 sigil_kind: def.and_then(CardDef::sigil_kind),
                 info: card_info(db, catalog, meta, unit.card),
+                counts: counter.unit(seat, unit),
             }
         })
         .collect();
@@ -703,6 +718,7 @@ fn seat_view(
                 class: def.map(|def| def.class),
                 stats,
                 info: card_info(db, catalog, meta, card.card()),
+                counts: counter.hand(seat, card.id),
             })
         })
         .collect();

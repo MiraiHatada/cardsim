@@ -1604,3 +1604,75 @@ fn two_surviving_followers_run_each_own_ability_before_its_crest_watcher() {
     );
     assert_eq!(hand_ids(&g, Seat::First), vec![GARMIYU_FANG]);
 }
+
+// (card:11141110) は相手のフォロワー2枚に9ダメージを与えてから2枚を引く。選ばなかったフォロワーは無傷。
+#[test]
+fn frost_dragon_deals_9_to_two_and_draws_2() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 9);
+    common::player_mut(&mut g, Seat::Second).board = [9, 10, 5]
+        .iter()
+        .enumerate()
+        .map(|(i, &life)| follower(900 + i as u32, QUICKBLADER, 1, life))
+        .collect();
+    let deck_before = g.player(Seat::First).deck.len();
+    play(&db, &mut g, Seat::First, FROST_DRAGON, 9);
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(1))).unwrap();
+    let enemy: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(enemy, vec![1, 5]);
+    assert_eq!(g.player(Seat::First).hand.len(), 2);
+    assert_eq!(g.player(Seat::First).deck.len(), deck_before - 2);
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::WARD)
+    );
+}
+
+// 選べる相手のフォロワーが1枚でもプレイでき、2枚を引く [rule:choose.not-enough]。
+#[test]
+fn frost_dragon_draws_with_a_single_target() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 9);
+    enemy_follower(&mut g, 1, 3, Keywords::NONE);
+    play(&db, &mut g, Seat::First, FROST_DRAGON, 9);
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(g.player(Seat::First).hand.len(), 2);
+}
+
+// (card:11142310) は(card:90041120) を出し、相手のフォロワーとリーダー全員に5ダメージを与える。
+// 自分のフォロワーとリーダーは無傷。
+#[test]
+fn fierce_landing_summons_and_hits_every_enemy() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 10);
+    common::player_mut(&mut g, Seat::First).board = vec![follower(1, QUICKBLADER, 1, 5)];
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        follower(900, QUICKBLADER, 1, 6),
+        follower(901, QUICKBLADER, 1, 5),
+    ];
+    let enemy_life = g.player(Seat::Second).life;
+    let own_life = g.player(Seat::First).life;
+    play(&db, &mut g, Seat::First, FIERCE_LANDING, 10);
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        vec![QUICKBLADER, WINGED_DRAGON.raw()]
+    );
+    assert_eq!(g.player(Seat::First).board[0].life, 5);
+    let enemy: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(enemy, vec![1]);
+    assert_eq!(g.player(Seat::Second).life, enemy_life - 5);
+    assert_eq!(g.player(Seat::First).life, own_life);
+}

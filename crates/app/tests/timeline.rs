@@ -256,7 +256,7 @@ fn the_log_shows_the_moments_of_a_step() {
     );
 }
 
-/// 手の途中の盤面でも画面の盤面を作れる。ログの経過と `Cards::moments` の出来事と説明文は同じ。
+/// 手の途中の盤面を画面に出せる。ログには説明文がある経過だけを出し、添え字は `Cards::moments` が返す並びでの位置を保つ。
 #[test]
 fn every_moment_of_a_real_game_builds_a_view() {
     let cards = common::test_cards();
@@ -272,19 +272,28 @@ fn every_moment_of_a_real_game_builds_a_view() {
         all,
         cardsim_app::Labels::JA,
     );
-    let logged: Vec<(MomentEvent, &str)> = timeline
+    let logged: Vec<(usize, usize, MomentEvent, &str)> = timeline
         .entries
         .iter()
         .filter_map(|entry| match entry {
             TimelineEntry::Moment {
-                event, description, ..
-            } => Some((*event, description.as_str())),
+                step,
+                index,
+                event,
+                description,
+            } => Some((*step, *index, *event, description.as_str())),
             _ => None,
         })
         .collect();
     let mut built = Vec::new();
     for step in 0..session.steps().len() {
-        built.extend(cards.moments(&session, step, all, cardsim_app::Labels::JA));
+        let moments = cards.moments(&session, step, all, cardsim_app::Labels::JA);
+        built.extend(
+            moments
+                .into_iter()
+                .enumerate()
+                .map(|(index, view)| (step, index, view)),
+        );
         // 手札を隠す見え方でも作れる。
         let _ = cards.moments(
             &session,
@@ -294,9 +303,12 @@ fn every_moment_of_a_real_game_builds_a_view() {
         );
     }
     assert!(!built.is_empty(), "the game has moments");
-    let views: Vec<(MomentEvent, &str)> = built
+    // 説明文の無い経過は、ログに行を出さない。
+    let views: Vec<(usize, usize, MomentEvent, &str)> = built
         .iter()
-        .map(|view| (view.event, view.description.as_str()))
+        .filter_map(|(step, index, view)| {
+            Some((*step, *index, view.event, view.description.as_deref()?))
+        })
         .collect();
     assert_eq!(logged, views);
 }

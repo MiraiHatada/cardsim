@@ -3,9 +3,9 @@
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
     AbilityBadge, Artifact, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope,
-    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, Handshake, Heartbeat, Hud, Overlay,
-    Reading, Scene, SceneState, SessionMode, Side, Status, Tone, TurnButton, TurnClue,
-    Unidentified, read_command, read_event, write_command, write_event,
+    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, HandLayout, Handshake, Heartbeat,
+    Hud, Overlay, Reading, Scene, SceneState, SessionMode, Side, Status, Tone, TurnButton,
+    TurnClue, Unidentified, read_command, read_event, write_command, write_event,
 };
 
 fn round_trip_event(event: Event) {
@@ -97,9 +97,11 @@ fn every_event_kind() {
     round_trip_event(Event::Reading(Reading {
         hud: every_hud_value(),
         hand: Some(Hand {
+            layout: HandLayout::Raised,
             cards: vec![
                 HandCard {
                     index: 0,
+                    seen: true,
                     card: Some(CardId::new(10122130)),
                     name: Some("妖精".to_string()),
                     ocr: "妖精 \"quoted\" \\ line".to_string(),
@@ -111,10 +113,23 @@ fn every_event_kind() {
                 },
                 HandCard {
                     index: 1,
+                    seen: false,
                     card: None,
                     name: None,
                     ocr: String::new(),
                     cost_badge_x: 100.0,
+                    art: None,
+                    art_conf: 0.0,
+                    name_rate: None,
+                    name_margin: None,
+                },
+                HandCard {
+                    index: 2,
+                    seen: true,
+                    card: None,
+                    name: None,
+                    ocr: String::new(),
+                    cost_badge_x: 0.75,
                     art: None,
                     art_conf: 0.0,
                     name_rate: None,
@@ -268,12 +283,16 @@ fn every_command_kind_returns_to_the_same_value() {
 #[test]
 fn a_dash_in_an_item_returns_as_none() {
     let line = "0 0 reading turn_button.green_ring=false \
-                hand.count=1 hand=0,-,-,\"\",0,-,0,-,-\n";
+                hand.layout=lowered hand.count=2 hand=0,false,-,-,\"\",0,-,0,-,- \
+                hand=1,true,-,-,\"\",0,-,0,-,-\n";
     let parsed = read_event(line).expect("the line is valid");
     let Event::Reading(reading) = parsed.event else {
         panic!("expected a reading");
     };
     let hand = reading.hand.expect("a hand");
+    assert_eq!(hand.layout, HandLayout::Lowered);
+    assert!(!hand.cards[0].seen);
+    assert!(hand.cards[1].seen);
     assert_eq!(hand.cards[0].card, None);
     assert_eq!(hand.cards[0].name, None);
     assert_eq!(hand.cards[0].art, None);
@@ -315,18 +334,28 @@ fn empty_board() -> Board {
     }
 }
 
-/// 読んでいない手札と、空の手札は別の値として往復する。
+/// 手札を認識できなかった場合は欄を書かず、0枚の手札と区別する。
 #[test]
 fn an_unread_hand_is_not_an_empty_hand() {
     let unread = reading_with(None, None);
-    let empty = reading_with(Some(Hand::default()), None);
+    let empty = reading_with(Some(empty_hand()), None);
     let unread_line = line_of(&unread);
     let empty_line = line_of(&empty);
-    assert!(!unread_line.contains("hand.count"), "{unread_line:?}");
-    assert!(empty_line.contains("hand.count=0"), "{empty_line:?}");
+    assert!(!unread_line.contains("hand."), "{unread_line:?}");
+    assert!(
+        empty_line.contains("hand.layout=raised hand.count=0"),
+        "{empty_line:?}"
+    );
     assert_ne!(unread_line, empty_line);
     assert_eq!(read_reading(&unread_line), unread);
     assert_eq!(read_reading(&empty_line), empty);
+}
+
+fn empty_hand() -> Hand {
+    Hand {
+        layout: HandLayout::Raised,
+        cards: Vec::new(),
+    }
 }
 
 /// 読んでいない盤面と、カードの無い盤面は別の値として往復する。
@@ -351,8 +380,8 @@ fn the_hand_written_lines_of_absent_and_empty_zones_read_back() {
         reading_with(None, None)
     );
     assert_eq!(
-        read_reading("0 0 reading hand.count=0 turn_button.green_ring=false\n"),
-        reading_with(Some(Hand::default()), None)
+        read_reading("0 0 reading hand.layout=raised hand.count=0 turn_button.green_ring=false\n"),
+        reading_with(Some(empty_hand()), None)
     );
     assert_eq!(
         read_reading(

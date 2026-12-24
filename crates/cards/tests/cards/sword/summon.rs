@@ -303,3 +303,34 @@ fn lord_noel_summons_soldiers_with_different_keywords_by_enhance() {
         }
     }
 }
+
+// 《文面:11122110》
+#[test]
+fn floating_scout_brings_a_second_snowman_when_enhanced() {
+    let db = card_db();
+    for (pp, snowmen) in [(2, 1), (3, 2)] {
+        let mut game = evolvable_game(&db, &[11122110], pp);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let board = &game.player(Seat::First).board;
+        assert_eq!(board.len(), 1 + snowmen, "pp {pp}");
+        assert!(board[1..].iter().all(|u| u.card.raw() == 90001120));
+    }
+}
+
+// 《文面:11122120》
+#[test]
+fn lucius_evolves_his_snow_knights_and_draws_for_each() {
+    let db = card_db();
+    for (pp, knights) in [(5, 1), (7, 2)] {
+        let mut game = evolvable_game(&db, &[11122120], pp);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let me = game.player(Seat::First);
+        assert!(me.board[0].keywords.contains(Keywords::BANE));
+        assert_eq!(me.board.len(), 1 + knights, "pp {pp}");
+        for u in &me.board[1..] {
+            assert_eq!((u.card.raw(), u.atk, u.life), (90001130, 3, 5));
+            assert_eq!(u.evolution, Evolution::Evolved);
+        }
+        assert_eq!(me.hand.len(), knights, "one card per snowman");
+    }
+}

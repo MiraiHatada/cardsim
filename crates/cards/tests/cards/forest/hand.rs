@@ -377,3 +377,20 @@ fn noshe_interrogation_damages_and_gives_the_rat_storm_with_two_original_cost_on
         assert!(hand[0].state().keywords.contains(Keywords::STORM));
     }
 }
+
+// 《文面:11113310》
+#[test]
+fn sacred_tree_hues_returns_a_card_and_draws_at_combo_three() {
+    let db = card_db();
+    for (played_before, hand_len) in [(1, 1), (2, 2)] {
+        let mut g = setup_hand(&db, &[11113310], 1);
+        common::player_mut(&mut g, Seat::First).combo = played_before;
+        add_follower(&mut g, Seat::First, 701, QUICKBLADER, 1, 1);
+        step(&mut g, &db, Action::Play { hand: 0 });
+        choose(&mut g, &db, cardsim_core::Pick::Ally(0));
+        assert!(g.player(Seat::First).board.is_empty());
+        let hand = hand_ids(&g, Seat::First);
+        assert_eq!(hand.len(), hand_len, "combo {played_before}+1");
+        assert_eq!(hand[0], QUICKBLADER);
+    }
+}

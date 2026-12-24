@@ -192,3 +192,46 @@ fn rusty_draws_every_copy_with_storm_on_super_evolve() {
         assert!(card.state().keywords.contains(Keywords::STORM));
     }
 }
+
+// 《文面:11121110》
+#[test]
+fn donation_thief_takes_treasures_and_pays_the_opponent_a_coin() {
+    let db = card_db();
+    let mut game = evolvable_game(&db, &[11121110], 2);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(
+        hand_ids(&game, Seat::First),
+        [GOLDEN_SHOES, GOLDEN_NECKLACE]
+    );
+    assert_eq!(hand_ids(&game, Seat::Second), [GOLD_COIN]);
+}
+
+// 《文面:11121310》
+#[test]
+fn appraisal_of_arms_adds_a_golden_sword_only_when_enhanced() {
+    let db = card_db();
+    for (pp, expected) in [(1, vec![QUICKBLADER]), (2, vec![QUICKBLADER, GOLDEN_SWORD])] {
+        let mut game = evolvable_game(&db, &[11121310], pp);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(hand_ids(&game, Seat::First), expected, "pp {pp}");
+    }
+}
+
+// 《文面:11123110》
+#[test]
+fn tina_recovers_and_adds_snowmen_to_the_hand_by_the_enhance_paid() {
+    let db = card_db();
+    // `(開始時のPP, 回復後のPP, 手札)`
+    for (pp, left, hand) in [
+        (3, 0, vec![]),
+        (4, 1, vec![90001130]),
+        (7, 4, vec![90001130, 90001140]),
+    ] {
+        let mut game = evolvable_game(&db, &[11123110], pp);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let me = game.player(Seat::First);
+        assert!(me.board[0].keywords.contains(Keywords::RUSH));
+        assert_eq!(me.pp, left, "pp {pp}");
+        assert_eq!(hand_ids(&game, Seat::First), hand, "pp {pp}");
+    }
+}

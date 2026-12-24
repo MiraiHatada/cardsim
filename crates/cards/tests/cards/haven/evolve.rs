@@ -183,3 +183,53 @@ fn aether_super_evolve_buffs_others_and_grants_aura() {
         "the other followers only: Aether itself does not gain aura"
     );
 }
+
+// (card:11163110) は【エンハンス_6】で超進化し、自分のターン終了時の回復が1から2になる。
+#[test]
+fn unica_super_evolves_when_enhanced_and_heals_2_after_that() {
+    let db = common::card_db();
+    for (pp, evolution, healed) in [(2, Evolution::None, 1), (6, Evolution::SuperEvolved, 2)] {
+        let mut g = setup(&db, &[UNICA], pp);
+        common::player_mut(&mut g, Seat::First).life = 10;
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        assert_eq!(
+            g.player(Seat::First).board[0].evolution,
+            evolution,
+            "PP {pp}"
+        );
+        g.step(&db, Action::EndTurn).unwrap();
+        assert_eq!(g.player(Seat::First).life, 10 + healed, "PP {pp}");
+    }
+}
+
+// (card:11164110) は進化で(card:90064220) を出す。超進化では続く3回復に祈祷が反応する。
+#[test]
+fn elana_winter_prayer_summons_her_prayer_and_heals_on_super_evolve() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[ELANA_WINTER], 5);
+    common::player_mut(&mut g, Seat::First).life = 10;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        vec![ELANA_WINTER, ELANAS_PRAYER]
+    );
+    let me = g.player(Seat::First);
+    assert_eq!(me.life, 13);
+    // 超進化で5/5から8/8、祈祷で9/9。
+    assert_eq!((me.board[0].atk, me.board[0].life), (9, 9));
+}
+
+#[test]
+fn elana_winter_prayer_evolve_summons_the_prayer_without_healing() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[ELANA_WINTER], 5);
+    common::player_mut(&mut g, Seat::First).life = 10;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        vec![ELANA_WINTER, ELANAS_PRAYER]
+    );
+    assert_eq!(g.player(Seat::First).life, 10);
+}

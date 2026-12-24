@@ -845,3 +845,67 @@ fn gentleman_fanfare_adds_two_clues_and_it_has_ward() {
             .contains(Keywords::WARD)
     );
 }
+
+/// 《文面:11171120》
+#[test]
+fn resting_mechanic_adds_an_artifact_and_summons_a_snow_knight_on_evolve() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[RESTING_MECHANIC], 3));
+    play(&mut g, &db, RESTING_MECHANIC);
+    assert_eq!(hand_ids(&g, Seat::First), [MYSTIC_ARTIFACT]);
+    assert_eq!(board_ids(&g, Seat::First), [RESTING_MECHANIC]);
+
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    assert_eq!(board_ids(&g, Seat::First), [RESTING_MECHANIC, SNOW_KNIGHT]);
+}
+
+/// 《文面:11171310》
+#[test]
+fn menacing_excavation_summons_three_artifacts_in_order() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[EXCAVATION], 7));
+    play(&mut g, &db, EXCAVATION);
+
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        [RADIANT_ARTIFACT, ANCIENT_ARTIFACT, MYSTIC_ARTIFACT]
+    );
+}
+
+/// 《文面:11172110》
+#[test]
+fn iceberg_puppeteer_wards_only_allied_puppets_on_evolve() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[PUPPETEER], 4));
+    add_follower(&mut g, Seat::First, 950, CAT, 1, 1);
+    play(&mut g, &db, PUPPETEER);
+    assert_eq!(
+        board_ids(&g, Seat::First),
+        [CAT, PUPPETEER, IMPROVED_PUPPET]
+    );
+    assert_eq!(hand_ids(&g, Seat::First), [IMPROVED_PUPPET]);
+    assert!(
+        g.player(Seat::First).board[1]
+            .keywords
+            .contains(Keywords::AURA)
+    );
+
+    step(&mut g, &db, Action::Evolve { unit: 1 });
+    let ward: Vec<bool> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.keywords.contains(Keywords::WARD))
+        .collect();
+    assert_eq!(ward, [false, false, true]);
+}
+
+/// 《文面:11172310》
+#[test]
+fn puppet_production_adds_three_puppets() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[PUPPET_PRODUCTION], 2));
+    play(&mut g, &db, PUPPET_PRODUCTION);
+
+    assert_eq!(hand_ids(&g, Seat::First), [PUPPET; 3]);
+}

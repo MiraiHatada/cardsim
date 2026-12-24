@@ -81,3 +81,55 @@ fn blade_angel_buffs_two_followers() {
     assert_eq!(p1.board[2].atk, 6);
     assert_eq!(p1.board[2].life, 6);
 }
+
+/// 《文面:11101310》
+/// スペルは選べない。体力の増加はフォロワーをプレイしても残る。
+#[test]
+fn escort_duty_raises_the_life_of_a_follower_in_hand() {
+    let db = card_db();
+    let mut g = setup(&db, &[11101310, 11103310, 10001110], 1);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(
+        !g.legal_actions(&db)
+            .contains(&Action::Choose(Pick::Hand(0)))
+    );
+    g.step(&db, Action::Choose(Pick::Hand(1))).unwrap();
+    common::player_mut(&mut g, Seat::First).pp = 2;
+    g.step(&db, Action::Play { hand: 1 }).unwrap();
+    let fighter = &g.player(Seat::First).board[0];
+    assert_eq!((fighter.atk, fighter.life), (2, 4));
+}
+
+/// 《文面:11104120》
+/// 自身のプレイでは働かず、3つの能力を使い切った後も働かない。
+#[test]
+fn gabriel_blesses_the_next_three_followers_in_order() {
+    let db = card_db();
+    let goblin = GOBLIN.raw();
+    let mut g = setup(&db, &[11104120, goblin, goblin, goblin, goblin], 10);
+    for _ in 0..5 {
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+    }
+    let board = &g.player(Seat::First).board;
+    let seen: Vec<_> = board[1..]
+        .iter()
+        .map(|u| {
+            (
+                u.atk,
+                u.life,
+                u.keywords.contains(Keywords::RUSH),
+                u.keywords.contains(Keywords::WARD),
+                u.keywords.contains(Keywords::BARRIER),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (1, 2, true, false, false),
+            (1, 2, false, true, true),
+            (4, 5, false, false, false),
+            (1, 2, false, false, false),
+        ]
+    );
+}

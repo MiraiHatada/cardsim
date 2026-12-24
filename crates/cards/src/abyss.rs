@@ -11,7 +11,7 @@ use cardsim_core::{
 };
 
 use crate::Registry;
-use crate::tokens::CLUE;
+use crate::tokens::{CLUE, SNOW_KNIGHT, WILD_SNOWMAN};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -1781,17 +1781,12 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:10953110》
+    // フォロワーと両方のリーダーへのダメージを同じ段で処理する [rule:damage.followers-and-all-leaders]。
     r.script(
         10953110,
         &[],
         vec![
-            Ability::new(
-                Fanfare,
-                Seq(vec![
-                    Damage(EnemyFollowers, 3.into()),
-                    Damage(AllLeaders, 3.into()),
-                ]),
-            ),
+            Ability::new(Fanfare, Damage(EnemyFollowersAndAllLeaders, 3.into())),
             Ability::new(
                 SuperEvolve,
                 Seq(vec![Draw(2.into()), Damage(AllLeaders, 1.into())]),
@@ -2052,6 +2047,177 @@ pub(crate) fn register(r: &mut impl Registry) {
             AddCemetery(2),
         )],
     );
+
+    // 《文面:11151110》
+    r.script(
+        11151110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Damage(OwnLeader, 1.into())),
+            Ability::new(Trigger::last_words(), Damage(EnemyLeader, 5.into())),
+        ],
+    )
+    .keywords(Keywords::RUSH);
+
+    // 《文面:11151120》
+    r.script(
+        11151120,
+        &[],
+        vec![Ability::new(Fanfare, Destroy(Chosen(0))).choose(EnemyFollower, 1)],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11151310》
+    r.script(
+        11151310,
+        &[],
+        vec![
+            Ability::new(
+                Spell,
+                Seq(vec![
+                    Damage(Chosen(0), 4.into()),
+                    Damage(OwnLeader, 1.into()),
+                ]),
+            )
+            .choose(EnemyFollower, 1),
+        ],
+    );
+
+    // 《文面:11152110》
+    r.script(
+        11152110,
+        &[],
+        vec![
+            Ability::new(Fanfare, Damage(OwnLeader, 1.into())),
+            Ability::new(
+                Evolve,
+                Grant(
+                    Chosen(0),
+                    Rewrite::CannotAttack.until(Until::OpponentTurnEnd),
+                ),
+            )
+            .choose(EnemyFollower, 1),
+        ],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11152120》
+    // 0ダメージも「ダメージを受けた」に数える [rule:damage.leader-damaged-zero]。
+    r.script(
+        11152120,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Draw(Value::when(Cond::OwnLeaderDamagedThisTurn, 2, 1)),
+            ),
+            Ability::new(Evolve, Summon(LIGHTFOOTED_REINDEER, 1.into())),
+        ],
+    );
+
+    // 《文面:11152310》
+    r.script(
+        11152310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![Reanimate(7), Damage(OwnLeader, 3.into())]),
+        )],
+    );
+
+    // 《文面:11153110》
+    r.script(
+        11153110,
+        &[],
+        vec![Ability::new(
+            Trigger::strike(),
+            Seq(vec![
+                Damage(OwnLeader, 1.into()),
+                If(
+                    Cond::AttackingFollower,
+                    Box::new(Grant(
+                        This,
+                        Rewrite::AttacksPerTurn(2).until(Until::EndOfTurn),
+                    )),
+                ),
+            ]),
+        )],
+    )
+    .keywords(Keywords::STORM);
+
+    // 《文面:11153310》
+    // 0ダメージも「ダメージを受けた」に数える [rule:damage.leader-damaged-zero]。
+    r.script(
+        11153310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            IfElse(
+                Cond::OwnLeaderDamagedThisTurn,
+                Box::new(Summon(WILD_SNOWMAN, 1.into())),
+                Box::new(Summon(SNOW_KNIGHT, 1.into())),
+            ),
+        )],
+    );
+
+    // 《文面:11154110》
+    r.script(
+        11154110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    GainCrest {
+                        crest: VANIA_CREST,
+                        enemy: false,
+                    },
+                    Damage(AllLeaders, 1.into()),
+                ]),
+            ),
+            Ability::new(
+                Evolve,
+                RepeatX(
+                    Value::when(Cond::SuperEvolving, 2, 1),
+                    Box::new(Damage(AllLeaders, 1.into())),
+                ),
+            ),
+        ],
+    );
+
+    // 《文面:11154112》
+    // 0ダメージも「ダメージを受けた」に数える [rule:damage.leader-damaged-zero]。
+    r.script(
+        VANIA_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::LeaderDamaged).by(Actor::Ally),
+            If(
+                Cond::OwnTurn,
+                Box::new(Seq(vec![
+                    Summon(BAT, 1.into()),
+                    Grant(Summoned, Keywords::RUSH.into()),
+                ])),
+            ),
+        )],
+    )
+    .countdown(3);
+
+    // 《文面:11154120》
+    r.script(
+        11154120,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![Damage(OwnLeader, 1.into()), AddToHand(COCO, 1.into())]),
+            ),
+            Ability::new(
+                Evolve,
+                Seq(vec![Damage(OwnLeader, 1.into()), AddToHand(MIMI, 1.into())]),
+            ),
+        ],
+    );
 }
 
 // クレスト：クレストを持つカードの id の末尾を2にしたもの。
@@ -2065,6 +2231,10 @@ const MILTEO_LUZON_CREST: CardId = CardId::new(10554112);
 const MULTILGATE_CREST: CardId = CardId::new(10954112);
 const GREMORY_CREST: CardId = CardId::new(11054122);
 const LAST_WILL_HEARING: CardId = CardId::new(11052310);
+
+const VANIA_CREST: CardId = CardId::new(11154112);
+/// (card:11161120)。
+const LIGHTFOOTED_REINDEER: CardId = CardId::new(11161120);
 
 const SKELETON: CardId = CardId::new(90051110);
 const BAT: CardId = CardId::new(90051120);

@@ -356,3 +356,41 @@ fn lholesforce_super_evolve_discounts_the_six_copies() {
         "copying does not take the cards"
     );
 }
+
+// 《文面:11114110》
+//
+// 《文面:11114112》
+// SEPを使った超進化では【進化時】も働く [rule:evolve.on-evolve-triggers]。
+#[test]
+fn illumination_smith_rayne_gains_and_hurries_her_crest() {
+    let db = card_db();
+    let has_storm = |g: &cardsim_core::Game, i: usize| {
+        g.player(Seat::First).board[i]
+            .keywords
+            .contains(cardsim_core::Keywords::STORM)
+    };
+
+    // 進化ではクレストを持ち、次から数えて自分の2回目のターン開始時に【ラストワード】が働く。
+    let mut g = setup_hand(&db, &[11114110], 4);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(board_cards(&g, Seat::First), [11114110, 90001120]);
+    assert_eq!(stats(&g, Seat::First)[1], (3, 3));
+    step(&mut g, &db, Action::Evolve { unit: 0 });
+    assert!(has_crest(&g, 11114112));
+    for _ in 0..4 {
+        step(&mut g, &db, Action::EndTurn);
+    }
+    assert!(!has_crest(&g, 11114112));
+    assert_eq!(board_cards(&g, Seat::First), [11114110, 90001120, 90001120]);
+    assert_eq!(stats(&g, Seat::First)[2], (3, 3));
+    assert!(has_storm(&g, 2) && !has_storm(&g, 1));
+
+    // 超進化では持ったクレストのカウントがすぐに0になる。
+    let mut g = setup_game(&db);
+    give_hand(&mut g, Seat::First, 11114110);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    assert!(!has_crest(&g, 11114112));
+    assert_eq!(board_cards(&g, Seat::First), [11114110, 90001120, 90001120]);
+    assert!(has_storm(&g, 2));
+}

@@ -145,3 +145,28 @@ fn grave_keeper_summons_evidence_on_evolve() {
         "the evidence comes to the board"
     );
 }
+
+// (card:11154110) の進化は「リーダーすべてに1ダメージ。」を1回、超進化は2回行う。
+// 1回ごとにクレストが働き、(card:90051120) が1枚ずつ出る。
+#[test]
+fn vania_evolve_repeats_the_damage_once_and_super_evolve_twice() {
+    let db = common::card_db();
+    for (action, hits) in [
+        (Action::Evolve { unit: 0 }, 1),
+        (Action::SuperEvolve { unit: 0 }, 2),
+    ] {
+        let mut g = setup(&db, &[VANIA], 5);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let bats = |g: &Game| {
+            let board = &g.player(Seat::First).board;
+            board.iter().filter(|u| u.card == CardId::new(BAT)).count()
+        };
+        let own = g.player(Seat::First).life;
+        let enemy = g.player(Seat::Second).life;
+        assert_eq!(bats(&g), 1, "the fanfare damage");
+        g.step(&db, action).unwrap();
+        assert_eq!(g.player(Seat::First).life, own - hits, "{action:?}");
+        assert_eq!(g.player(Seat::Second).life, enemy - hits, "{action:?}");
+        assert_eq!(bats(&g), 1 + hits as usize, "{action:?}");
+    }
+}

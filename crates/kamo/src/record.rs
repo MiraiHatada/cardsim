@@ -405,8 +405,12 @@ impl ValueRow {
     }
 
     /// `value` を値の行にする。`drew` は山札から引いたカードとして選んだか（`DeckCard` のときだけ使う）。
-    pub fn from_random(value: RandomValue, drew: bool) -> Self {
-        match value {
+    ///
+    /// # Errors
+    ///
+    /// `value` が中身の無い札の値（記録に書けない）。
+    pub fn from_random(value: RandomValue, drew: bool) -> Result<Self, UnseenValue> {
+        Ok(match value {
             RandomValue::DeckCard { seat, card, state } if drew => Self::Drew { seat, card, state },
             RandomValue::DeckCard { seat, card, state } => Self::Deck { seat, card, state },
             RandomValue::DeckOut { seat, bottom } => Self::DeckOut { seat, bottom },
@@ -432,9 +436,24 @@ impl ValueRow {
             RandomValue::Leader(seat) => Self::Leader(seat),
             RandomValue::Choice(number) => Self::Choice(number),
             RandomValue::Faith(part) => Self::Faith(part),
-        }
+            RandomValue::UnseenDeckCard { .. } | RandomValue::UnseenHandCard { .. } => {
+                return Err(UnseenValue);
+            }
+        })
     }
 }
+
+/// 中身の無い札の値は、記録に書けない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnseenValue;
+
+impl core::fmt::Display for UnseenValue {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "a value of an unseen card cannot be written to a record")
+    }
+}
+
+impl core::error::Error for UnseenValue {}
 
 /// 本体の行。
 #[derive(Clone, Debug, PartialEq, Eq)]

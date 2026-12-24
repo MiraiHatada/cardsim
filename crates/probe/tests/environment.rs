@@ -73,7 +73,7 @@ fn an_environment_or_a_revision_outside_the_card_id_table_is_refused() {
     let table = cardsim_cards::card_id_table();
     let latest = table.latest_card_set();
     // カードIDテーブルに無い弾と、弾が持たなかったリビジョン。
-    for text in ["0", "11", "6.3"] {
+    for text in ["0", "12", "6.3"] {
         let environment = parse_environment(text).expect("the value is an environment");
         assert!(
             check_environment(environment, &table).is_err(),

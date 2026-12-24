@@ -686,3 +686,31 @@ fn verdilia_castel_crest_keeps_armes_at_three_attacks() {
         "three attacks, not four"
     );
 }
+
+// (card:11163310) は手札をデッキに戻してクレストを得る。
+// クレストは自分のターン終了時にドローと回復を行う。
+// 選べる手札が無ければプレイできない [rule:hand-to-deck.choose]。
+#[test]
+fn refined_baking_returns_a_card_and_grants_the_crest() {
+    let db = common::card_db();
+    let g = setup(&db, &[REFINED_BAKING], 3);
+    assert!(!g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
+
+    let mut g = setup(&db, &[REFINED_BAKING, QUICKBLADER], 3);
+    common::player_mut(&mut g, Seat::First).life = 10;
+    let deck = g.player(Seat::First).deck.len();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.hand.is_empty());
+    assert_eq!(me.deck.len(), deck + 1);
+    assert_eq!(
+        me.leader_area.crests[0].card,
+        CardId::new(REFINED_BAKING_CREST)
+    );
+    assert_eq!(me.leader_area.crests[0].countdown, Some(3));
+    g.step(&db, Action::EndTurn).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 1);
+    assert_eq!(me.life, 11);
+}

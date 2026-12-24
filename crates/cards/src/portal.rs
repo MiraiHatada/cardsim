@@ -13,7 +13,7 @@ use cardsim_core::{
 
 use crate::Registry;
 use crate::revision::{PATCH_3_1, PATCH_7_2, PATCH_9_1};
-use crate::tokens::CLUE;
+use crate::tokens::{CLUE, SNOW_KNIGHT};
 
 pub(crate) fn install(db: &mut CardDb) {
     register(db);
@@ -2168,6 +2168,191 @@ pub(crate) fn register(r: &mut impl Registry) {
         ],
     )
     .countdown(2);
+
+    // 《文面:11171110》
+    r.script(
+        11171110,
+        &[],
+        vec![Ability::new(
+            Fanfare,
+            BuffX(This, 0.into(), Value::ArtifactKinds),
+        )],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11171120》
+    r.script(
+        11171120,
+        &[],
+        vec![
+            Ability::new(Fanfare, AddToHand(MYSTIC_ARTIFACT, 1.into())),
+            Ability::new(Evolve, Summon(SNOW_KNIGHT, 1.into())),
+        ],
+    );
+
+    // 《文面:11171310》
+    r.script(
+        11171310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                Summon(RADIANT_ARTIFACT, 1.into()),
+                Summon(ANCIENT_ARTIFACT, 1.into()),
+                Summon(MYSTIC_ARTIFACT, 1.into()),
+            ]),
+        )],
+    );
+
+    // 《文面:11172110》
+    r.script(
+        11172110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    Summon(IMPROVED_PUPPET, 1.into()),
+                    AddToHand(IMPROVED_PUPPET, 1.into()),
+                ]),
+            ),
+            Ability::new(
+                Evolve,
+                Grant(
+                    AllyFollowersOfTribe(Tribes::PUPPETRY),
+                    Keywords::WARD.into(),
+                ),
+            ),
+        ],
+    )
+    .keywords(Keywords::AURA);
+
+    // 《文面:11172120》
+    r.script(
+        11172120,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    AddToHand(CASTLE_ARTIFACT, 1.into()),
+                    Grant(Added, Keywords::BARRIER.into()),
+                ]),
+            ),
+            Ability::new(SuperEvolve, CopyChosenToBoard(0)).choose(
+                AllyHandFollowerOfTribe {
+                    tribe: Tribes::ARTIFACT,
+                    max_cost: Some(5),
+                },
+                1,
+            ),
+        ],
+    );
+
+    // 《文面:11172310》
+    r.script(
+        11172310,
+        &[],
+        vec![Ability::new(Spell, AddToHand(PUPPET, 3.into()))],
+    );
+
+    // 《文面:11173110》
+    r.script(
+        11173110,
+        &[4, 10],
+        vec![Ability::new(
+            Fanfare,
+            Seq(vec![
+                If(
+                    Cond::Enhanced(4),
+                    Box::new(EvolveTargets(This, EvolveKind::Evolve)),
+                ),
+                If(
+                    Cond::Enhanced(10),
+                    Box::new(Seq(vec![
+                        DrawHighestCost(CardFilter {
+                            kind: Some(CardKind::Follower),
+                            ..CardFilter::ANY
+                        }),
+                        SetCostUntilEndOfTurn(Added, 0),
+                    ])),
+                ),
+            ]),
+        )],
+    )
+    .keywords(Keywords::WARD);
+
+    // 《文面:11173310》
+    // 両リーダーの体力が等しければダメージも回復もない 《カードQ&A:11173310》。
+    r.script(
+        11173310,
+        &[],
+        vec![Ability::new(
+            Spell,
+            Seq(vec![
+                If(
+                    Cond::OwnLifeAboveEnemy,
+                    Box::new(Damage(EnemyLeader, 2.into())),
+                ),
+                If(Cond::OwnLifeBelowEnemy, Box::new(Heal(OwnLeader, 3.into()))),
+            ]),
+        )],
+    );
+
+    // 《文面:11174110》
+    r.script(
+        11174110,
+        &[],
+        vec![
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    GainCrest {
+                        crest: WINTRY_HEARTS_CREST,
+                        enemy: false,
+                    },
+                    Summon(LOID, 1.into()),
+                    Summon(VICTORIA, 1.into()),
+                ]),
+            ),
+            Ability::new(
+                SuperEvolve,
+                Seq(vec![
+                    AddToHand(IMPROVED_PUPPET, 1.into()),
+                    AddToHand(PUPPET, 1.into()),
+                    Grant(Added, Keywords::BANE.into()),
+                ]),
+            ),
+        ],
+    );
+
+    // 《文面:11174112》
+    r.script(
+        WINTRY_HEARTS_CREST.raw(),
+        &[],
+        vec![Ability::new(
+            Watch::on(Event::Entered)
+                .by(Actor::Ally)
+                .kind(CardKind::Follower)
+                .tribe(Tribes::PUPPETRY),
+            Grant(Entering, (Keywords::STORM | Keywords::WARD).into()),
+        )],
+    );
+
+    // 《文面:11174120》
+    r.script(
+        VESHA.raw(),
+        &[],
+        vec![
+            Ability::new(Fanfare, DiscardHand),
+            Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Destroy(EnemyFollowers),
+            ),
+            Ability::new(Trigger::last_words(), Summon(VESHA, 1.into())),
+        ],
+    )
+    .keywords(Keywords::AURA);
 }
 
 /// 過去の版（パッチを戻したときの姿）。
@@ -2339,6 +2524,8 @@ fn transform_by_fused_cost() -> Effect {
 const MAX_MATERIALS: i32 = 8;
 
 // クレスト：クレストを持つカードの id の末尾を2にしたもの。
+const WINTRY_HEARTS_CREST: CardId = CardId::new(11174112);
+const VESHA: CardId = CardId::new(11174120);
 const CUTTHROAT_CREST: CardId = CardId::new(10974112);
 const LO_CREST: CardId = CardId::new(10474112);
 const SLOW_CREST: CardId = CardId::new(10574112);

@@ -43,3 +43,28 @@ fn deep_forest_warrior_last_words_adds_two() {
     .unwrap();
     assert_eq!(hand_ids(&g, Seat::First), vec![FOREST_MYSTERY, FAIRY]);
 }
+
+/// 《文面:11111120》
+#[test]
+fn flashy_trent_hits_the_enemy_leader_for_six_when_it_dies() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[11111120], 9);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(cardsim_core::Keywords::RUSH)
+    );
+
+    add_follower(&mut g, Seat::Second, 801, QUICKBLADER, 99, 99);
+    step(
+        &mut g,
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    );
+    assert!(g.player(Seat::First).board.is_empty());
+    assert_eq!(g.player(Seat::Second).life, 14);
+}

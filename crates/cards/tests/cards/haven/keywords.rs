@@ -119,3 +119,17 @@ fn false_idol_cannot_attack() {
         "it cannot attack"
     );
 }
+
+// (card:11161120) は【エンハンス_6】のときだけ+2/+2して【疾走】を持つ。
+#[test]
+fn lightfooted_reindeer_is_buffed_only_when_enhanced() {
+    let db = common::card_db();
+    for (pp, stats, storm) in [(5, (2, 4), false), (6, (4, 6), true)] {
+        let mut g = setup(&db, &[REINDEER], pp);
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let u = &g.player(Seat::First).board[0];
+        assert_eq!((u.atk, u.life), stats, "PP {pp}");
+        assert_eq!(u.keywords.contains(Keywords::STORM), storm, "PP {pp}");
+        assert!(u.keywords.contains(Keywords::RUSH));
+    }
+}

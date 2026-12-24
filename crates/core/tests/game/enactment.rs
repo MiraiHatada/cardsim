@@ -452,10 +452,21 @@ fn a_fusion_writes_target_material_leave_and_mutate_in_order_at_confirmation() {
                         other => format!("{other:?}"),
                     })
                     .collect();
+                // 【融合】の能力の段には融合先の個体IDを出さない。
                 assert_eq!(
                     names,
-                    vec![format!("HandReduced(First, {materials})")],
-                    "the confirmation writes the fusion materials' hand reduction"
+                    vec![
+                        format!("HandReduced(First, {materials})"),
+                        format!(
+                            "DirectAbilityStarted {{ seat: First, source: None, card: {:?} }}",
+                            CardId::new(FUSER)
+                        ),
+                        format!(
+                            "AbilityEnded {{ seat: First, card: {:?} }}",
+                            CardId::new(FUSER)
+                        ),
+                    ],
+                    "the confirmation writes the hand reduction and the fused section"
                 );
             }
         }
@@ -719,11 +730,25 @@ fn an_engage_counts_at_confirmation_not_while_choosing() {
             other => format!("{other:?}"),
         })
         .collect();
+    let amulet_id = g.player(Seat::First).board[0].id;
+    // 【アクト】の段が閉じてから、【アクト】に反応した能力の段が開く。
     assert_eq!(
         names,
-        vec![format!(
-            "AbilityFired(First, Some({watcher_id:?}), {ENGAGED_WATCHER})"
-        )],
+        vec![
+            format!(
+                "DirectAbilityStarted {{ seat: First, source: Some({amulet_id:?}), card: {:?} }}",
+                CardId::new(AMULET)
+            ),
+            format!(
+                "AbilityEnded {{ seat: First, card: {:?} }}",
+                CardId::new(AMULET)
+            ),
+            format!("AbilityFired(First, Some({watcher_id:?}), {ENGAGED_WATCHER})"),
+            format!(
+                "AbilityEnded {{ seat: First, card: {:?} }}",
+                CardId::new(ENGAGED_WATCHER)
+            ),
+        ],
         "the act stage fires the watcher at confirmation"
     );
 }
@@ -864,11 +889,24 @@ fn an_engage_that_skips_choosing_commits_before_its_ability_like_one_that_choose
             other => format!("{other:?}"),
         })
         .collect();
+    let amulet_id = g.player(Seat::First).board[0].id;
     assert_eq!(
         names,
         vec![
+            format!(
+                "DirectAbilityStarted {{ seat: First, source: Some({amulet_id:?}), card: {:?} }}",
+                CardId::new(CHOOSELESS_AMULET)
+            ),
             "LeaderDamaged(Second, 3)".to_string(),
+            format!(
+                "AbilityEnded {{ seat: First, card: {:?} }}",
+                CardId::new(CHOOSELESS_AMULET)
+            ),
             format!("AbilityFired(First, Some({watcher_id:?}), {ENGAGED_WATCHER})"),
+            format!(
+                "AbilityEnded {{ seat: First, card: {:?} }}",
+                CardId::new(ENGAGED_WATCHER)
+            ),
         ]
     );
 }

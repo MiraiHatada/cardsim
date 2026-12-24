@@ -71,11 +71,14 @@ fn an_unknown_field_must_still_be_well_formed() {
 /// 項目の後ろに足された知らない値は読み飛ばし、知っている値だけを読む。
 #[test]
 fn extra_values_at_the_end_of_an_item_are_skipped() {
-    let item = "hand=0,10122130,\"a\",\"b\",0.5,-,0,0.12,-";
+    let item = "hand=0,true,10122130,\"a\",\"b\",0.5,-,0,0.12,-";
     let line = |extra: &str| {
-        format!("0 0 reading hand.count=1 {item}{extra} turn_button.green_ring=false\n")
+        format!(
+            "0 0 reading hand.layout=raised hand.count=1 {item}{extra} \
+             turn_button.green_ring=false\n"
+        )
     };
-    let plain = read_event(&line("")).expect("nine values read");
+    let plain = read_event(&line("")).expect("ten values read");
     let longer = read_event(&line(",7,\"later\"")).expect("extra values are skipped");
     assert_eq!(longer.event, plain.event);
 }

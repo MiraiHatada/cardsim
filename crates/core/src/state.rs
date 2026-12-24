@@ -18,7 +18,7 @@ use crate::occurrence::{EnterSpec, Occurrence};
 use crate::random::{GameRng, GivenValues, RandomValue};
 use crate::tally::Tally;
 use crate::timed::Timed;
-use crate::trace::{GroupRef, History, SeatSet};
+use crate::trace::{DrawMethod, GroupRef, History, SeatSet};
 
 use crate::reserve::try_card_ids;
 pub use crate::reserve::{
@@ -1524,7 +1524,6 @@ impl Game {
             for at in 0..OPENING_HAND {
                 let card = game
                     .take_deck_card_any(seat)
-                    .expect("the initial deck has no unseen card")
                     .expect("deck size checked above");
                 let id = card.id;
                 game.player_mut(seat).hand.push(card);
@@ -1532,7 +1531,9 @@ impl Game {
                     seat,
                     zone: ReserveZone::Hand,
                     at,
-                    source: EnterSpec::Drawn { filter: None },
+                    source: EnterSpec::Drawn {
+                        method: DrawMethod::Any,
+                    },
                     ids: &[id],
                     known_to: SeatSet::of(seat),
                 });

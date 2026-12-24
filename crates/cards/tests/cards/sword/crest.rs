@@ -346,3 +346,42 @@ fn the_march_crest_summons_before_the_destroyed_followers_last_words() {
         "the crest summons the soldier before the enemy draws"
     );
 }
+
+// 《文面:11124120》
+//
+// 《文面:11124122》
+#[test]
+fn twilight_gift_crest_grows_with_snowmen_and_hits_by_its_count() {
+    let db = card_db();
+    let countdown = |game: &Game| {
+        game.player(Seat::First)
+            .leader_area
+            .crests
+            .first()
+            .and_then(|c| c.countdown)
+    };
+
+    let mut game = evolvable_game(&db, &[11124120], 1);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(
+        game.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::BANE)
+    );
+    assert_eq!(countdown(&game), None, "no crest without enhance");
+
+    let mut game = evolvable_game(&db, &[11124120], 4);
+    set_enemy_lives(&db, &mut game, &[9]);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(countdown(&game), Some(2));
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(game.player(Seat::First).board[1].card.raw(), 90001120);
+    assert_eq!(countdown(&game), Some(3));
+
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(game.player(Seat::Second).board[0].life, 6);
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(countdown(&game), Some(2));
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(game.player(Seat::Second).board[0].life, 4);
+}

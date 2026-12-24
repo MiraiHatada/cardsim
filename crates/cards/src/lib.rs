@@ -51,7 +51,7 @@ pub use neutral::{apocalypse_deck, mazelbane_deck};
 pub use revision::{
     BeforeText, CardChange, DataStatus, EnvironmentError, GapMatch, NumberField, OpenNumbers,
     OpenText, PATCH_3_1, PATCH_4_1, PATCH_4_2, PATCH_5_1, PATCH_5_2, PATCH_6_0, PATCH_6_1,
-    PATCH_6_2, PATCH_7_1, PATCH_7_2, PATCH_9_0, PATCH_9_1, PATCH_10_1, PATCHES, Patch,
+    PATCH_6_2, PATCH_7_1, PATCH_7_2, PATCH_9_0, PATCH_9_1, PATCH_10_1, PATCH_11_0, PATCHES, Patch,
     check_current, install_at, missing_environments, open_numbers, open_text, restore_numbers,
 };
 pub use text_fingerprints::{TextFingerprints, text_fingerprints};

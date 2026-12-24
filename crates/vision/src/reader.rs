@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use cardsim_core::Class;
-use cardsim_nerve::{Artifact, BoardKind, Scene, SceneState, TurnClue};
+use cardsim_nerve::{Artifact, BoardKind, Overlay, Scene, SceneState, TurnClue};
 
 use crate::board_read::{self, BoardModel};
 use crate::digits::Digits;
@@ -77,7 +77,7 @@ pub struct BuiltReader {
 /// 1枚を読むもの。`serve` の読みのスレッドと、`read` が使う。
 struct EyeReader {
     digits: Option<Digits>,
-    /// 盤面は場面が対戦中だと分かるときだけ読む。
+    /// 手札と盤面は場面が対戦中だと分かるときだけ読む。
     marks: Option<Marks>,
     board_model: Option<BoardModel>,
     hand: Option<hand::HandReader>,
@@ -261,7 +261,7 @@ impl ReaderConfig {
                 index_path.as_deref(),
                 &mut warnings,
             ) {
-                Ok(Some((reader, _))) => Some(reader),
+                Ok(Some(reader)) => Some(reader),
                 Ok(None) => None,
                 Err(error) => {
                     // 壊れた索引は成果物の不足。デッキは利用者の入力なので、成果物には数えない。
@@ -335,21 +335,21 @@ impl Reader for EyeReader {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
-        let hand = if *skip_hand {
+        // 目印の見本が無ければ場面が分からないので、手札も盤面も読まない。
+        let state = marks.as_ref().map(|marks| scene::read_scene(frame, marks));
+        let hand = if *skip_hand || !state.as_ref().is_some_and(hand_visible) {
             None
         } else {
-            hand.as_ref().map(|reader| {
+            hand.as_ref().and_then(|reader| {
                 // 計測は入口が頼んだときだけ `log` に出す。
-                if *timing {
-                    reader.read_with_timing(&image, Some(&mut **log))
-                } else {
-                    reader.read(&image)
-                }
+                let timing_log: Option<&mut dyn Write> =
+                    if *timing { Some(&mut **log) } else { None };
+                reader.read(&image, timing_log)
             })
         };
-        let board = match (board_model, marks) {
+        let board = match board_model {
             _ if *skip_board => None,
-            (Some(model), Some(marks)) if board_visible(&scene::read_scene(frame, marks)) => {
+            Some(model) if state.as_ref().is_some_and(board_visible) => {
                 let layout = board_read::read_layout(&image, model, digits.as_ref());
                 let turn = scene::button_side(frame, &Place::new(frame.width, frame.height));
                 let seen_cards = layout
@@ -405,6 +405,17 @@ impl Reader for EyeReader {
     }
 }
 
+/// 場面から手札の認識を試みてよいかを判定する。
+/// 融合画面やダイアログでは手札の位置が変わるか覆われるので試みない。
+/// バトルログ・モード・対象選択では通常の位置に手札が出ることがあるので試みる。
+fn hand_visible(state: &SceneState) -> bool {
+    state.scene == Scene::Battle
+        && !state
+            .overlays
+            .iter()
+            .any(|overlay| matches!(overlay, Overlay::Fuse | Overlay::Dialog))
+}
+
 /// 対戦中で盤面を読めるか。盤面に重なる覆いがあるときは読まない。
 /// ターンの帯も盤面を隠すため、検出したら読まない。
 /// 対象選択中も、手札の選択肢と場のカードを区別できないので読まない。
@@ -417,7 +428,31 @@ fn board_visible(state: &SceneState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cardsim_nerve::Overlay;
+
+    /// 手札は融合の画面とダイアログの下では読まず、バトルログ・モード・対象選択の間は読む。
+    #[test]
+    fn the_hand_is_read_only_on_a_battle_screen_without_a_dialog_or_a_fusion() {
+        let state = |scene, overlays| SceneState {
+            scene,
+            overlays,
+            ..SceneState::default()
+        };
+        for overlays in [
+            Vec::new(),
+            vec![Overlay::BattleLog],
+            vec![Overlay::Mode],
+            vec![Overlay::TargetSelect],
+            vec![Overlay::Evolve],
+        ] {
+            assert!(hand_visible(&state(Scene::Battle, overlays)));
+        }
+        for overlay in [Overlay::Fuse, Overlay::Dialog] {
+            assert!(!hand_visible(&state(Scene::Battle, vec![overlay])));
+        }
+        for scene in [Scene::Mulligan, Scene::Result, Scene::Unseen] {
+            assert!(!hand_visible(&state(scene, Vec::new())));
+        }
+    }
 
     /// 盤面を隠す覆い（進化・超進化の帯を含む）が出ている間や対象選択中は盤面を読まない。
     #[test]

@@ -3,8 +3,8 @@
 use alloc::vec::Vec;
 
 use super::{
-    CardDb, CardId, CardKind, Cond, Ctx, Evolution, Game, InstanceId, Keywords, ReferentGroups,
-    SUPER_EVOLVE_TURN, Seat, Settled, Tribes, Unit, Value,
+    CardDb, CardFilter, CardId, CardKind, Cond, Ctx, Evolution, Game, InstanceId, Keywords,
+    ReferentGroups, SUPER_EVOLVE_TURN, Seat, Settled, Tribes, Unit, Value,
 };
 use crate::reserve::try_count;
 use crate::state::Unseen;
@@ -25,10 +25,19 @@ impl Game {
         })
     }
 
+    /// 「これ」が指すユニット。プレイ時の値の見積もりで場に置けなかったカードは `ctx.unplaced` から読む。
+    fn this_unit<'a>(&'a self, ctx: &'a Ctx) -> Option<&'a Unit> {
+        match ctx.source.and_then(|id| self.find_unit(id)) {
+            Some((seat, i)) => Some(&self.player(seat).board[i]),
+            None => ctx.unplaced.as_deref(),
+        }
+    }
+
     pub(crate) fn eval_ctx(&self, controller: Seat, enhance: u8, super_evolving: bool) -> Ctx {
         Ctx {
             controller,
             source: None,
+            unplaced: None,
             enhance,
             gauge: None,
             super_evolving,
@@ -149,6 +158,10 @@ impl Game {
             // 自分の手札の枚数がX（(card:10111130) ほか）。
             // プレイしたカードはもう手札に無く、同じ能力の前の段で引いたカードは数える（《カードQ&A:10111130》）。
             // 絞り込みは `CardFilter`（タイプと種類。「コストXの…」も読む）。コストは現時点での手札のコスト。
+            // 絞り込みが無ければ枚数だけなので、中身を尋ねない。
+            Value::HandCount(filter) if *filter == CardFilter::ANY => {
+                self.player(ctx.controller).hand.len() as i32
+            }
             Value::HandCount(filter) => try_count(&self.player(ctx.controller).hand, |h| {
                 let (card, state) = h.seen()?;
                 let def = db.get(card);
@@ -174,6 +187,7 @@ impl Game {
             Value::ThisCountdown => ctx
                 .source
                 .and_then(|id| self.countdown_of(id))
+                .or_else(|| ctx.unplaced.as_ref().and_then(|u| u.countdown))
                 .map_or(0, i32::from),
             Value::EnemyLeaderMissingLife => {
                 let p = self.player(ctx.controller.other());
@@ -202,14 +216,8 @@ impl Game {
             Value::DestroyedTribeLifeThisTurn(tribe) => {
                 self.destroyed_tribe_stats_this_turn(db, ctx.controller, *tribe, |def| def.life)
             }
-            Value::ThisAtk => ctx
-                .source
-                .and_then(|id| self.find_unit(id))
-                .map_or(0, |(s, i)| self.player(s).board[i].atk.max(0)),
-            Value::ThisLife => ctx
-                .source
-                .and_then(|id| self.find_unit(id))
-                .map_or(0, |(s, i)| self.player(s).board[i].life.max(0)),
+            Value::ThisAtk => self.this_unit(ctx).map_or(0, |u| u.atk.max(0)),
+            Value::ThisLife => self.this_unit(ctx).map_or(0, |u| u.life.max(0)),
             Value::If(c, a, b) => {
                 if self.eval_cond(db, c, ctx)? {
                     self.eval_value(db, a, ctx)?
@@ -282,6 +290,9 @@ impl Game {
             Cond::ThisCostAtMost(n) => ctx.this_cost.is_some_and(|c| c <= *n),
             Cond::OwnLeaderDamagedThisTurn => me.tally.leader_damaged_this_turn,
             Cond::OwnLifeBelowEnemy => me.life < self.player(ctx.controller.other()).life,
+            Cond::HandAndDeckAtLeast(filter, n) if *filter == CardFilter::ANY => {
+                me.hand.len() + me.deck.len() >= usize::from(*n)
+            }
             Cond::HandAndDeckAtLeast(filter, n) => {
                 let mut count = 0;
                 for card in &me.hand {
@@ -409,25 +420,9 @@ impl Game {
                 me.max_pp >= *n && self.player(ctx.controller.other()).max_pp >= *n
             }
             Cond::NoAllyFollowerAttackedThisTurn => !me.tally.follower_attacked_this_turn,
-            Cond::ThisLifeAtMost(n) => ctx
-                .source
-                .and_then(|id| self.find_unit(id))
-                .is_some_and(|(s, i)| self.player(s).board[i].life <= *n),
-            Cond::ThisAtkLessThanLife => {
-                ctx.source
-                    .and_then(|id| self.find_unit(id))
-                    .is_some_and(|(s, i)| {
-                        let u = &self.player(s).board[i];
-                        u.atk < u.life
-                    })
-            }
-            Cond::ThisAtkGreaterThanLife => ctx
-                .source
-                .and_then(|id| self.find_unit(id))
-                .is_some_and(|(s, i)| {
-                    let u = &self.player(s).board[i];
-                    u.atk > u.life
-                }),
+            Cond::ThisLifeAtMost(n) => self.this_unit(ctx).is_some_and(|u| u.life <= *n),
+            Cond::ThisAtkLessThanLife => self.this_unit(ctx).is_some_and(|u| u.atk < u.life),
+            Cond::ThisAtkGreaterThanLife => self.this_unit(ctx).is_some_and(|u| u.atk > u.life),
             Cond::ActedAmuletThisTurn(tribe) => me
                 .tally
                 .engaged_amulets_this_turn

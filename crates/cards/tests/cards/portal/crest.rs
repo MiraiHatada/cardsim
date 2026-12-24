@@ -465,3 +465,61 @@ fn slow_crest_reveals_the_worked_option_to_the_opponent() {
     end_turn(&mut g, &db); // 自分のターン開始（選択肢が1つ働く）
     common::assert_options_revealed_to_both(&g, start);
 }
+
+/// 《文面:11174110》
+/// 《文面:11174112》
+///
+/// 【ファンファーレ】で得たクレストは直後に場に出る2枚にも働く。
+#[test]
+fn wintry_orchis_crest_gives_storm_and_ward_to_puppets() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[WINTRY_ORCHIS], 9));
+    play(&mut g, &db, WINTRY_ORCHIS);
+    assert_eq!(board_ids(&g, Seat::First), [WINTRY_ORCHIS, LOID, VICTORIA]);
+    let crests = &g.player(Seat::First).leader_area.crests;
+    assert_eq!(crests.len(), 1);
+    assert_eq!(crests[0].card, CardId::new(WINTRY_CREST));
+    let both = Keywords::STORM | Keywords::WARD;
+    let has_both: Vec<bool> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.keywords.contains(both))
+        .collect();
+    assert_eq!(has_both, [false, true, true]);
+
+    step(&mut g, &db, Action::SuperEvolve { unit: 0 });
+    assert_eq!(hand_ids(&g, Seat::First), [IMPROVED_PUPPET, PUPPET]);
+    let bane = |g: &Game| -> Vec<bool> {
+        g.player(Seat::First)
+            .hand
+            .iter()
+            .map(|h| h.state().keywords.contains(Keywords::BANE))
+            .collect()
+    };
+    assert_eq!(bane(&g), [true, true]);
+
+    play(&mut g, &db, PUPPET);
+    let puppet = &g.player(Seat::First).board[3];
+    assert!(puppet.keywords.contains(both | Keywords::BANE));
+}
+
+/// 人形タイプでないフォロワーと相手の人形フォロワーには【疾走】も【守護】も付与しない。
+#[test]
+fn wintry_orchis_crest_ignores_other_followers() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::new(&[CAT], 10));
+    push_crest(&mut g, Seat::First, WINTRY_CREST, None);
+    play(&mut g, &db, CAT);
+    let keywords = g.player(Seat::First).board[0].keywords;
+    assert!(!keywords.contains(Keywords::STORM));
+    assert!(!keywords.contains(Keywords::WARD));
+
+    let mut g = setup(&db, &Setup::new(&[], 10));
+    push_crest(&mut g, Seat::Second, WINTRY_CREST, None);
+    give_hand(&mut g, PUPPET);
+    play(&mut g, &db, PUPPET);
+    let keywords = g.player(Seat::First).board[0].keywords;
+    assert!(!keywords.contains(Keywords::STORM));
+    assert!(!keywords.contains(Keywords::WARD));
+}

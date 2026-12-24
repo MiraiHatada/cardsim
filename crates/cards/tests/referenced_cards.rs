@@ -64,3 +64,15 @@ fn card_ids(debug: &str) -> Vec<u32> {
     out.dedup();
     out
 }
+
+/// 同じカードを2回登録すると後の登録で上書きされるため、重複を検査する。
+#[test]
+fn no_card_is_scripted_twice() {
+    let mut seen = BTreeSet::new();
+    let twice: Vec<u32> = cardsim_cards::scripted()
+        .iter()
+        .map(|c| c.raw())
+        .filter(|&id| !seen.insert(id))
+        .collect();
+    assert_eq!(twice, Vec::<u32>::new());
+}

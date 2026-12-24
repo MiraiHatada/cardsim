@@ -517,3 +517,20 @@ mod this_countdown {
         assert_eq!(g.player(Seat::Second).life, 15, "the countdown is now 2");
     }
 }
+
+/// 条件のフィルターのコストが選んだカードを読むなら、その条件で分かれる値も解決前には決まらない。
+#[test]
+fn a_condition_whose_filter_reads_a_choice_is_decided_during_the_resolution() {
+    use cardsim_core::effect::CardFilter;
+    use cardsim_core::{Cond, Value};
+
+    let value = |cost: Value| {
+        let filter = CardFilter {
+            cost: Some(Box::new(cost)),
+            ..CardFilter::ANY
+        };
+        Value::when(Cond::HandAndDeckAtLeast(filter, 1), 2, 1)
+    };
+    assert!(value(Value::ChosenAttack(0)).reads_resolution());
+    assert!(!value(Value::Combo).reads_resolution());
+}

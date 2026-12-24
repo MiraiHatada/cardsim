@@ -1,12 +1,13 @@
 //! 手札のカードの絵の特徴の抽出・索引の構築・照合。
 
+use cardsim_cards::CardIdTable;
 use cardsim_core::Class;
 use cardsim_data::CardCatalog;
 use image::RgbaImage;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::board::Rect;
+use crate::board::{Rect, crystal_forms};
 
 /// 公式のカード画像の幅（画素）。
 pub const OFFICIAL_WIDTH: f32 = 530.0;
@@ -263,23 +264,30 @@ impl ArtIndex {
     /// 出力を決定的にするためカードIDの昇順でたどる。
     /// 画像は通常・進化後・各スタイルの通常と進化後の順。
     /// 目録の `fetched_at`（無ければ空）を引き継ぐ。
+    /// `cards` で【結晶】の形と判定したカードは索引に入れない。本体と絵が同じため、照合時に本体と僅差になる。
     /// 読めた絵が1枚も無ければエラーにする。
-    pub fn build(catalog: &CardCatalog, images_dir: &Path) -> Result<Self, String> {
+    pub fn build(
+        catalog: &CardCatalog,
+        cards: &CardIdTable,
+        images_dir: &Path,
+    ) -> Result<Self, String> {
         let fetched_at = catalog.fetched_at().unwrap_or_default().to_string();
-        Self::build_with_fetched_at(catalog, images_dir, fetched_at)
+        Self::build_with_fetched_at(catalog, cards, images_dir, fetched_at)
     }
 
     /// 明示した `fetched_at` で絵の索引を作る。
     /// 読めた絵が1枚も無ければエラーにする。
     pub fn build_with_fetched_at(
         catalog: &CardCatalog,
+        cards: &CardIdTable,
         images_dir: &Path,
         fetched_at: String,
     ) -> Result<Self, String> {
         let mut tasks = Vec::new();
         let mut missing = 0u32;
+        let forms = crystal_forms(cards);
 
-        for meta in catalog.iter() {
+        for meta in catalog.iter().filter(|meta| !forms.contains(&meta.def.id)) {
             let card_id = meta.def.id.raw();
             let mut add_hash = |hash: &str| {
                 if hash.is_empty() {
@@ -718,8 +726,12 @@ mod tests {
     #[test]
     fn a_catalog_without_images_has_no_art_index() {
         let catalog = catalog_with_one_image("missing-image");
-        let error = ArtIndex::build(&catalog, std::path::Path::new("missing-images"))
-            .expect_err("an index without art is an error");
+        let error = ArtIndex::build(
+            &catalog,
+            &CardIdTable::default(),
+            std::path::Path::new("missing-images"),
+        )
+        .expect_err("an index without art is an error");
         assert!(error.contains("no card images"), "{error}");
     }
 
@@ -734,7 +746,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temporary directory");
         std::fs::write(dir.join("broken-image.png"), b"not a PNG").expect("the broken image");
         let catalog = catalog_with_one_image("broken-image");
-        let error = ArtIndex::build(&catalog, &dir).expect_err("an unreadable image is an error");
+        let error = ArtIndex::build(&catalog, &CardIdTable::default(), &dir)
+            .expect_err("an unreadable image is an error");
         assert!(error.contains("no card images could be read"), "{error}");
         std::fs::remove_dir_all(&dir).ok();
     }

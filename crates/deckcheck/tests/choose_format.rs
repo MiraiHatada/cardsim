@@ -45,7 +45,7 @@ fn without_the_flag_the_newest_form_of_the_decks_word_is_played() {
     let format = choose_format(None, None, [first, second], &table())
         .expect("the decks name the same format word");
     assert_eq!(format, newest_format(FormatWord::Rotation, &table()));
-    assert_eq!(format.environment, Environment::new(10, 1));
+    assert_eq!(format.environment, Environment::new(11, 0));
 }
 
 /// 形式の語が違えば、どちらを使うか決められない。`--format` を足せば通る。

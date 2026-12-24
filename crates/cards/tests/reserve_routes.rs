@@ -47,11 +47,14 @@ const ALLOWED_VALUES: &[&str] = &[
     "OtherAllyFollowerCount",
     "OtherAllyCardCount",
     "AllyWardFollowerCount",
+    "AllyFollowerCountOfTribe",
     "DestroyedTribeAtkThisTurn",
     "DestroyedTribeLifeThisTurn",
     "ReturnedCount",
     // このバトルで場に出た同名のカードの数（出たカードは公開）。
     "EnteredThisBattleNamed",
+    // このバトルで場に出たアーティファクトの種類の数（出たカードは公開）。
+    "ArtifactKinds",
 ];
 /// 手札・デッキへ届く変化を囲む条件として許可するケース。
 ///
@@ -74,6 +77,8 @@ const ALLOWED_CONDS: &[&str] = &[
     // 自分の場の元のコストnのカードの枚数（場のカードは公開）。
     "OwnCardsOfOriginalCostAtLeast",
     "OwnLeaderLifeAtMost",
+    // このターンにリーダーがダメージを受けたか（ダメージは公開）。
+    "OwnLeaderDamagedThisTurn",
     "NoAllyFollowerAttackedThisTurn",
     "AttackedLeaderLastTurn",
     "ArtifactKindsAtLeast",

@@ -3,6 +3,7 @@
 use super::super::{CardDb, Ctx, Effect, Game, ReserveMutation};
 use crate::card::CardKind;
 use crate::effect::{Gift, GrantReceiver, GrantShape, Until};
+use crate::moments::{KeywordChange, StatsChange};
 use crate::occurrence::Occurrence;
 use crate::state::Gained;
 use crate::state::LeaderMarks;
@@ -18,11 +19,11 @@ impl Game {
     ) -> Result<(), Unseen> {
         match effect {
             Effect::Buff(t, atk, life) => {
-                let ids = self.target_units(db, t, ctx)?;
+                let ids = self.change_targets(db, t, ctx)?;
                 for &id in &ids {
                     self.buff(db, id, *atk, *life);
                 }
-                self.buff_reserve(db, ctx, &ids, *atk, *life)?;
+                self.buff_reserve(db, ctx, &ids, *atk, *life);
                 if *life < 0 {
                     // ダメージと同じく、-x/-yはすぐ殺す [rule:resolve.die-at-once-debuff]。
                     self.collect_deaths(db);
@@ -33,19 +34,19 @@ impl Game {
                     self.eval_value(db, atk, ctx)?,
                     self.eval_value(db, life, ctx)?,
                 );
-                let ids = self.target_units(db, t, ctx)?;
+                let ids = self.change_targets(db, t, ctx)?;
                 for &id in &ids {
                     self.buff(db, id, atk, life);
                 }
-                self.buff_reserve(db, ctx, &ids, atk, life)?;
+                self.buff_reserve(db, ctx, &ids, atk, life);
                 if life < 0 {
                     self.collect_deaths(db);
                 }
             }
             Effect::SwapStats(t) => {
                 // `mutate_targets` で手札・デッキのカードの攻撃力と体力を入れ替える。場のユニットは対象外。
-                let ids = self.target_units(db, t, ctx)?;
-                self.mutate_targets(db, ctx, &ids, ReserveMutation::SwapStats)?;
+                let ids = self.change_targets(db, t, ctx)?;
+                self.mutate_targets(db, ctx, &ids, ReserveMutation::SwapStats);
             }
             Effect::SetStats { target, atk, life } => {
                 let (atk, life) = (
@@ -139,7 +140,7 @@ impl Game {
                         }
                     }
                     GrantReceiver::Field | GrantReceiver::FieldAmulets | GrantReceiver::Reserve => {
-                        let ids = self.target_units(db, to, ctx)?;
+                        let ids = self.change_targets(db, to, ctx)?;
                         let field_marks = match shape {
                             GrantShape::FieldKeywords(marks) => Some(marks),
                             GrantShape::ReserveKeywords(_) => None,
@@ -176,7 +177,12 @@ impl Game {
                                         }
                                     }
                                 }
-                                self.commit(Occurrence::KeywordsChanged { unit: id });
+                                // 期限の席が決まらない一時付与は記録しない。ここで `expiry` が `None` なのは永続付与だけ。
+                                let change = KeywordChange::Gained {
+                                    keywords: marks,
+                                    until: expiry,
+                                };
+                                self.commit(Occurrence::KeywordsChanged { unit: id, change });
                             }
                         }
                         // 手札・デッキのカードはプレイされるまでキーワードを保つ [rule:grant.hand-keyword]。
@@ -189,7 +195,7 @@ impl Game {
                                 ctx,
                                 &ids,
                                 ReserveMutation::GrantKeywords(marks),
-                            )?;
+                            );
                         }
                     }
                 }
@@ -221,11 +227,16 @@ impl Game {
                 let Some(card) = ctx.source_card else {
                     return Ok(());
                 };
-                let ids = self.target_units(db, t, ctx)?;
+                let ids = self.change_targets(db, t, ctx)?;
                 for &id in &ids {
                     if let Some(u) = self.unit_mut(id) {
                         // 与えた順に積み、この順に働く [rule:text.granted-after-printed]。
                         u.granted.push((card, *ability));
+                        self.commit(Occurrence::TextGranted {
+                            unit: id,
+                            card,
+                            ability: *ability,
+                        });
                     }
                 }
                 // 「自分の手札の…1枚を選ぶ。それは…「【ラストワード】…」を持つ」（(card:10272310)）。
@@ -238,18 +249,19 @@ impl Game {
                         card,
                         ability: *ability,
                     },
-                )?;
+                );
             }
             Effect::LoseLastWords(t) => {
-                let ids = self.target_units(db, t, ctx)?;
+                let ids = self.change_targets(db, t, ctx)?;
                 for &id in &ids {
                     if let Some(u) = self.unit_mut(id) {
                         u.lose_last_words(db);
+                        self.commit(Occurrence::LastWordsLost { unit: id });
                     }
                 }
                 // 「【ラストワード】を失う」は与えられたものも外す [rule:grant.lose-lastword]。
                 // 場に出たときにそのビットが0のまま出る。
-                self.mutate_targets(db, ctx, &ids, ReserveMutation::LoseLastWords)?;
+                self.mutate_targets(db, ctx, &ids, ReserveMutation::LoseLastWords);
             }
             Effect::LoseAbilities(t) => {
                 for id in self.target_units(db, t, ctx)? {
@@ -258,15 +270,22 @@ impl Game {
                         let held = u.keywords;
                         u.strip_keywords(held);
                         u.lose_all_abilities();
-                        self.commit(Occurrence::KeywordsChanged { unit: id });
+                        self.commit(Occurrence::KeywordsChanged {
+                            unit: id,
+                            change: KeywordChange::AllAbilitiesLost,
+                        });
                     }
                 }
             }
             Effect::Lose(t, kw) => {
                 for id in self.target_units(db, t, ctx)? {
                     if let Some(u) = self.unit_mut(id) {
+                        let held = u.keywords;
                         u.strip_keywords(*kw);
-                        self.commit(Occurrence::KeywordsChanged { unit: id });
+                        let change = KeywordChange::Lost {
+                            keywords: held.without(u.keywords),
+                        };
+                        self.commit(Occurrence::KeywordsChanged { unit: id, change });
                     }
                 }
             }
@@ -283,7 +302,12 @@ impl Game {
                         false
                     };
                     let common = if on_board {
-                        self.commit_stats_changed(db, id)
+                        let change = StatsChange::Added {
+                            atk: *atk,
+                            life: 0,
+                            until: Some(seat),
+                        };
+                        self.commit_stats_changed(db, id, change)
                     } else {
                         None
                     };
@@ -340,7 +364,7 @@ impl Game {
                 // デッキにある自分のフォロワー全体を+1/+1する（(card:10714112)）。
                 // デッキのカードは手札と同じく変更を持ち、引いたときに引き継ぐ [rule:deck.buff-followers]。
                 // デッキのカードは相手に見えないので、この変更はカードの種類を明かさない（`deck_atk_mod`）。
-                self.buff_deck_followers(db, ctx.controller, *atk, *life)?;
+                self.buff_deck_followers(db, ctx.controller, *atk, *life);
             }
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),

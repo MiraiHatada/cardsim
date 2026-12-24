@@ -215,3 +215,20 @@ fn cornered_maiden_does_not_damage_when_the_draw_burns_at_nine_cards() {
     assert_eq!(opp.board.len(), 1);
     assert_eq!(opp.board[0].life, 5, "no 1 damage on the burned draw");
 }
+
+// (card:11164120) が引くのはコスト5以上のフォロワーだけ。
+// コスト4のフォロワーも、コスト5以上のスペルも引かない。
+#[test]
+fn aether_snow_white_draws_a_follower_of_cost_5_or_more() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[AETHER_SNOW], 3);
+    common::set_deck(&mut g, Seat::First, &[10061130, 11142310, 90041120]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let hand: Vec<u32> = g
+        .player(Seat::First)
+        .hand
+        .iter()
+        .map(|h| h.card().raw())
+        .collect();
+    assert_eq!(hand, vec![90041120]);
+}

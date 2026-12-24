@@ -8,7 +8,7 @@ use cardsim_core::{Action, CardId, Class, Event, Game, Outcome, Phase, RandomVal
 use cardsim_kamo::{
     ActionCard, Annotated, Annotations, BodyLine, CardEntry, DeckBody, DeckSection, DeckSource,
     HandVisibility, Hash, OpeningRow, Origin, Record, RecordKind, ResultRow, ResultValue, Row,
-    SeatClass, SeatEntry, TurnRow, ValueRow, Viewpoint, action_to_row, board_hash,
+    SeatClass, SeatEntry, TurnRow, UnseenValue, ValueRow, Viewpoint, action_to_row, board_hash,
 };
 use cardsim_loadout::Format;
 
@@ -19,6 +19,8 @@ pub enum RecorderError {
     Unsealed,
     /// 初手の値が山札から引いたカードでない。
     OpeningValue(RandomValue),
+    /// 中身の無い札の値は記録に書けない。
+    UnseenValue(UnseenValue),
 }
 
 impl core::fmt::Display for RecorderError {
@@ -28,6 +30,7 @@ impl core::fmt::Display for RecorderError {
             Self::OpeningValue(value) => {
                 write!(f, "the opening value is not a drawn card: {value:?}")
             }
+            Self::UnseenValue(error) => write!(f, "{error}"),
         }
     }
 }
@@ -171,10 +174,9 @@ impl Recorder {
         for event in trace.events().skip(self.events) {
             match event {
                 Event::Random { value, drew, .. } => {
-                    let child = BodyLine::new(Row::Value(ValueRow::from_random(
-                        value.truth.clone(),
-                        *drew,
-                    )));
+                    let row = ValueRow::from_random(value.truth.clone(), *drew)
+                        .map_err(RecorderError::UnseenValue)?;
+                    let child = BodyLine::new(Row::Value(row));
                     match &mut split {
                         Some((_, _, values)) => values.push(child),
                         None => line.children.push(child),

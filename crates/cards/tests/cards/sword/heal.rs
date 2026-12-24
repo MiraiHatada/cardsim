@@ -58,3 +58,17 @@ fn golden_cup_shoes_and_necklace_heal_and_buff() {
     assert!(u.keywords.contains(Keywords::RUSH));
     assert!(u.keywords.contains(Keywords::WARD));
 }
+
+// 《文面:11121120》
+#[test]
+fn gift_brawler_makes_both_draw_and_heals_both_leaders() {
+    let db = card_db();
+    let mut game = evolvable_game(&db, &[11121120], 5);
+    common::player_mut(&mut game, Seat::First).life = 10;
+    common::player_mut(&mut game, Seat::Second).life = 19;
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(game.player(Seat::First).hand.len(), 1);
+    assert_eq!(game.player(Seat::Second).hand.len(), 1);
+    assert_eq!(game.player(Seat::First).life, 12);
+    assert_eq!(game.player(Seat::Second).life, 20, "capped at the maximum");
+}

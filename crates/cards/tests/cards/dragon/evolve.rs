@@ -163,3 +163,31 @@ fn yuube_evolve_discards_and_raises_the_max_pp() {
         "the crest is gained"
     );
 }
+
+// (card:11142110) は【ファンファーレ】と【進化時】にそれぞれPP最大値を+1する。
+#[test]
+fn dragonwear_craftsman_raises_max_pp_on_fanfare_and_evolve() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 6);
+    play(&db, &mut g, Seat::First, CRAFTSMAN, 6);
+    assert_eq!(g.player(Seat::First).max_pp, 7);
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).max_pp, 8);
+}
+
+// (card:11142120) の【進化時】は相手のフォロワー1枚に2ダメージ。
+#[test]
+fn zell_mistralreader_deals_2_on_evolve() {
+    let db = card_db();
+    let mut g = setup(&db, &[], 2);
+    enemy_follower(&mut g, 1, 5, Keywords::NONE);
+    play(&db, &mut g, Seat::First, ZELL_MISTRAL, 2);
+    assert!(
+        g.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::WARD)
+    );
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert_eq!(g.player(Seat::Second).board[0].life, 3);
+}

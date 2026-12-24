@@ -59,3 +59,27 @@ fn saint_flash_damages_all() {
     assert_eq!(g.player(Seat::Second).board[0].life, 2);
     assert!(g.player(Seat::First).hand.is_empty(), "does not draw");
 }
+
+// (card:11162310) は両方の場の攻撃力最大のフォロワー1枚だけを破壊する [rule:random.highest-attack-both]。
+#[test]
+fn punishment_from_above_destroys_one_of_the_strongest_followers() {
+    let db = common::card_db();
+    // 最大が自分の場にしかなければ、自分のフォロワーが破壊される。
+    let mut g = setup(&db, &[PUNISHMENT], 2);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, QUICKBLADER, 7, 1)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(950, QUICKBLADER, 5, 1)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(g.player(Seat::First).board.is_empty());
+    assert_eq!(g.player(Seat::Second).board.len(), 1);
+
+    // 最大が同点なら、どちらか1枚。攻撃力の小さいフォロワーは残る。
+    let mut g = setup(&db, &[PUNISHMENT], 2);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, QUICKBLADER, 5, 1)];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(950, QUICKBLADER, 5, 1), unit(951, QUICKBLADER, 3, 1)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let first = g.player(Seat::First).board.len();
+    let second = g.player(Seat::Second).board.len();
+    assert_eq!(first + second, 2);
+    assert!(g.player(Seat::Second).board.iter().any(|u| u.atk == 3));
+}
