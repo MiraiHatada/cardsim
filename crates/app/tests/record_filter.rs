@@ -22,20 +22,13 @@ fn seat(agent: &str, player: Option<PlayerId>, class: Option<Class>) -> RecordPl
     RecordPlayer {
         deck_name: None,
         deck_class: class,
-        name: player.map_or_else(
-            || {
-                if matches!(agent, "human" | "unknown") {
-                    PlayerName::Blank
-                } else {
-                    PlayerName::Computer
-                }
-            },
-            |id| match id {
-                PlayerId::SELF => PlayerName::Own,
-                PlayerId::UNKNOWN => PlayerName::Unknown,
-                _ => PlayerName::Named(format!("player {id}")),
-            },
-        ),
+        name: match player {
+            None if matches!(agent, "human" | "unknown") => PlayerName::Blank,
+            None => PlayerName::Computer,
+            Some(PlayerId::SELF) => PlayerName::Own,
+            Some(PlayerId::UNKNOWN) => PlayerName::Unknown,
+            Some(id) => PlayerName::Named(format!("player {id}")),
+        },
         agent: agent.to_string(),
         player_id: player,
         deck_version: None,
