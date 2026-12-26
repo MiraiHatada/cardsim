@@ -43,6 +43,7 @@ fn kagemitsu_does_not_stack_a_second_crest() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     put_in_hand(&mut game, Seat::First, &[DISASTER_BREATH], 10);
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -139,6 +140,7 @@ fn octrice_crest_counts_loot_and_leaves_the_afterglow() {
         countdown: Some(1),
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     };
     common::player_mut(&mut game, Seat::First)
         .leader_area
@@ -180,6 +182,7 @@ fn octrice_crest_counts_one_fusion_of_two_loot_cards_once() {
             countdown: Some(8),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     game.step(&db, Action::Fuse { hand: 0 }).unwrap();
     game.step(&db, Action::Choose(Pick::Hand(1))).unwrap();
@@ -282,6 +285,7 @@ fn enhanced_guardsman_gets_the_crown_after_the_march_crest_summons() {
         countdown: Some(2),
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     });
 
     let moments = game
@@ -325,6 +329,7 @@ fn the_march_crest_summons_before_the_destroyed_followers_last_words() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     enemy_followers_of(&db, &mut game, GODS_REPORTER, 1);
 

@@ -172,6 +172,23 @@ impl Game {
         Ok(())
     }
 
+    /// `kind` の印を `count` 以上持つユニットのうち、場の先頭に最も近いものの位置。
+    /// 複数のアミュレットの印は合算しない。
+    pub(in crate::resolve) fn sigil_payer(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        kind: SigilKind,
+        count: u8,
+    ) -> Option<usize> {
+        self.player(seat).board.iter().position(|u| {
+            !u.is_dead()
+                && u.has_sigils()
+                && db.get(u.card).sigil_kind() == Some(kind)
+                && u.sigils >= count
+        })
+    }
+
     /// 自分の場の `kind` の印を `count` 減らし、そのユニットの場の位置を返す。印の数が `count` に足りなければ何もせず `None`。
     /// 【土の秘術】も「証拠を-n」も足りないときは働かない [rule:earth-rite.spend] [rule:evidence.subtract]。
     /// 0になった印の破壊は呼び出し側で行う（【土の秘術】は破壊より先に「使ったとき」を積む [rule:earth-rite.zero-destroy-timing]）。
@@ -182,12 +199,7 @@ impl Game {
         kind: SigilKind,
         count: u8,
     ) -> Option<usize> {
-        let i = self.player(seat).board.iter().position(|u| {
-            !u.is_dead()
-                && u.has_sigils()
-                && db.get(u.card).sigil_kind() == Some(kind)
-                && u.sigils >= count
-        })?;
+        let i = self.sigil_payer(db, seat, kind, count)?;
         if count > 0 {
             let u = &mut self.player_mut(seat).board[i];
             u.sigils -= count;

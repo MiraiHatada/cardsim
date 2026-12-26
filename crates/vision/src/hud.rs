@@ -985,7 +985,9 @@ mod tests {
                 samples.push((kind, sample));
                 continue;
             }
-            for digit in 0..10 {
+            // 数字を区別しない種類では、数字が0の見本だけが有効。
+            let digits = if kind.single_shape() { 1 } else { 10 };
+            for digit in 0..digits {
                 let gray = (0..GLYPH.0 * GLYPH.1)
                     .map(|i| {
                         if inked(digit, i % GLYPH.0, i / GLYPH.0) {

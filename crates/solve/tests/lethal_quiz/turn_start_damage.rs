@@ -10,7 +10,8 @@ use crate::common::*;
 use crate::line::{
     Cue, Gauge, Nth, Step, after_moves, gauge, life_only, observe_second, play_line, step,
 };
-use crate::{assert_no_win, assert_same_answer, assert_wins, both, second_turn};
+use crate::measure::{Expected, hand_only, measure};
+use crate::{assert_finds, assert_no_win, assert_same_answer, assert_wins, both, second_turn};
 
 /// (card:10344122)。
 const GALMIEUX_CREST: u32 = 10344122;
@@ -184,20 +185,36 @@ fn one_more_life_has_no_win_after_the_super_knockout() {
     assert_same_answer(&answers);
 }
 
-/// 探索の速さを測るため、最初の盤面から解いて探索中に指した手の総数を出力する。
 #[test]
-#[ignore = "takes minutes in release; run by hand as a speed benchmark"]
-fn the_whole_quiz_is_solved_from_the_first_board() {
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn the_whole_quiz_wins_in_eight_from_the_first_board() {
     let db = db();
-    for (name, game) in both(&quiz(&db, 11, Some(BURNDNITE_CREST)), ME) {
-        let steps = assert_wins(&db, &game, 8, name);
-        println!("{name}: life 11 is solved in {steps} steps");
-    }
-    let mut answers = Vec::new();
-    for (name, game) in both(&quiz(&db, 12, Some(BURNDNITE_CREST)), ME) {
-        let (answer, steps) = assert_no_win(&db, &game, name);
-        println!("{name}: life 12 has no win after {steps} steps");
-        answers.push(answer);
-    }
-    assert_same_answer(&answers);
+    let game = quiz(&db, 11, Some(BURNDNITE_CREST));
+    measure(&db, &own(&game), Expected::Win(8));
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn one_more_life_has_no_win_in_the_whole_quiz() {
+    let db = db();
+    let game = quiz(&db, 12, Some(BURNDNITE_CREST));
+    measure(&db, &own(&game), Expected::NoWin);
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn the_whole_quiz_wins_in_eight_without_knowing_the_own_deck() {
+    let db = db();
+    let game = quiz(&db, 11, Some(BURNDNITE_CREST));
+    measure(&db, &hand_only(game), Expected::Win(8));
+}
+
+/// 1手目を指した後は最短で残り7手。相手のターン開始時に勝つので、最後の手は「ターン終了」。
+#[test]
+fn a_line_ending_the_turn_is_found_after_the_first_move() {
+    let db = db();
+    let start = quiz(&db, 11, Some(BURNDNITE_CREST));
+    let game = after_moves(&db, start, &LINE[..1]);
+    let plan = assert_finds(&db, &own(&game), 7, 300_000);
+    assert!(ends_the_turn_to_win(&plan, plan.root()));
 }

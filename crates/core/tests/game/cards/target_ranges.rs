@@ -227,6 +227,7 @@ pub(crate) fn crest(id: u32, card: u32, countdown: Option<u8>) -> Crest {
         countdown,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }
 }
 

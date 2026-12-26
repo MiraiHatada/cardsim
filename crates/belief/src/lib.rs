@@ -349,6 +349,14 @@ impl<'a> Replay<'a> {
                         .collect();
                 }
             }
+            // `Event::Burned` に記録するのはデッキから引いて燃えたカードだけ。
+            Event::Burned { seat, card, .. } => {
+                let reserve = &mut reserves[seat.index()];
+                if !matches!(reserve.position(card.truth), Some((ReserveZone::Deck, _))) {
+                    return Err(ReplayError::MissingInstance(card.truth));
+                }
+                reserve.remove(card.truth)?;
+            }
             Event::Random { .. } | Event::DrawMissed { .. } => {}
             Event::TurnStart { .. } => {}
             Event::Private { .. } => unreachable!("unwrapped above"),

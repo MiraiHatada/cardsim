@@ -296,6 +296,7 @@ mod tests {
                 palette: cardsim_gui_parts::palette::current(cx),
                 labels: Labels::JA,
                 art: &self.art,
+                zoom: 1.,
             };
             let input = self.input(cx);
             div()

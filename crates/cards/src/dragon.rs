@@ -314,7 +314,10 @@ pub(crate) fn register(r: &mut impl Registry) {
             Spell,
             Seq(vec![
                 RaiseMaxPp(1),
-                If(Cond::MaxPpAtLeast(10), Box::new(Draw(1.into()))),
+                Afterwards(Box::new(If(
+                    Cond::MaxPpAtLeast(10),
+                    Box::new(Draw(1.into())),
+                ))),
             ]),
         )],
     );

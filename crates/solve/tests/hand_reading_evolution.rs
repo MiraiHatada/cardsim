@@ -1,5 +1,8 @@
 //! 進化したフォロワー自身の能力が相手の手札の中身を読むとき（(card:10502120) の【進化時】の条件の形）、
-//! その能力が働く進化だけを、相手の手札で結果が決まる分岐として解に含めないことを、進化の種類と方法ごとに確かめる。
+//! その能力を解決する場合だけ進化を解から除くことを、進化の種類と方法ごとに確かめる。
+//!
+//! 【進化時】のダメージが18なら、体力20の相手に勝つには進化後の攻撃が要る。進化前に攻撃しても届かない。
+//! 20ダメージなら手札を読む前に決着する。
 
 mod common;
 
@@ -16,6 +19,7 @@ const SUPER_ONLY: u32 = 999_101;
 const POINTS_ONLY: u32 = 999_102;
 const EFFECT_ONLY: u32 = 999_103;
 const GRANTED_TRIBE_ONLY: u32 = 999_104;
+const SUPER_ONLY_LETHAL: u32 = 999_105;
 
 fn test_db() -> CardDb {
     let mut db = common::db();
@@ -25,7 +29,7 @@ fn test_db() -> CardDb {
             Box::new(Effect::Damage(EffectTarget::EnemyLeader, 20.into())),
         )
     };
-    let card = |id: u32, name: &str, watch: Watch| CardDef {
+    let card = |id: u32, name: &str, watch: Watch, evolve_damage: i32| CardDef {
         id: CardId::new(id),
         name: name.to_string(),
         kind: CardKind::Follower,
@@ -36,21 +40,31 @@ fn test_db() -> CardDb {
             Ability::new(watch, hidden()),
             Ability::new(
                 cardsim_core::Trigger::Evolve,
-                Effect::Damage(EffectTarget::EnemyLeader, 20.into()),
+                Effect::Damage(EffectTarget::EnemyLeader, evolve_damage.into()),
             ),
         ],
         ..Default::default()
     };
-    db.insert(card(
-        SUPER_ONLY,
-        "solve super only reader",
+    let super_only = || {
         Watch::on(cardsim_core::effect::Event::Evolved {
             kind: EvolutionKind::SuperEvolved,
             method: EvolutionMethod::Either,
         })
         .by(Actor::This)
         .at(Zone::FIELD)
-        .kind(CardKind::Follower),
+        .kind(CardKind::Follower)
+    };
+    db.insert(card(
+        SUPER_ONLY,
+        "solve super only reader",
+        super_only(),
+        18,
+    ));
+    db.insert(card(
+        SUPER_ONLY_LETHAL,
+        "solve reader behind a lethal evolution",
+        super_only(),
+        20,
     ));
     db.insert(card(
         POINTS_ONLY,
@@ -62,6 +76,7 @@ fn test_db() -> CardDb {
         .by(Actor::This)
         .at(Zone::FIELD)
         .kind(CardKind::Follower),
+        18,
     ));
     db.insert(card(
         EFFECT_ONLY,
@@ -73,6 +88,7 @@ fn test_db() -> CardDb {
         .by(Actor::This)
         .at(Zone::FIELD)
         .kind(CardKind::Follower),
+        18,
     ));
     db.insert(card(
         GRANTED_TRIBE_ONLY,
@@ -85,6 +101,7 @@ fn test_db() -> CardDb {
         .at(Zone::FIELD)
         .kind(CardKind::Follower)
         .tribe(Tribes::DEPARTED),
+        18,
     ));
     db
 }
@@ -111,9 +128,9 @@ fn position(db: &CardDb, seed: u64, card: u32, ep: u8, sep: u8) -> cardsim_core:
 fn a_reading_evolution_is_hidden_only_for_the_evolutions_it_fires_on() {
     let db = test_db();
 
-    // 超進化で働く能力が相手の手札を読んで20ダメージを決めるので、SEPで超進化して勝つ手は解に含めない。
+    // 超進化で働く能力が相手の手札を読むので、SEPで超進化して勝つ手は解に含めない。
     let game = position(&db, 1, SUPER_ONLY, 0, 1);
-    let solution = solve(&db, &own(&game), |_| true).expect("supported");
+    let solution = solve(&db, &own(&game), |_| true);
     assert!(
         matches!(
             solution.answer,
@@ -124,9 +141,9 @@ fn a_reading_evolution_is_hidden_only_for_the_evolutions_it_fires_on() {
         "super evolution reads the enemy hand: {:?}",
         solution.answer
     );
-    // EPでの進化では手札を読む能力は働かないので、【進化時】で勝つ手を解に含める。
+    // EPでの進化では手札を読む能力は働かないので、進化して攻撃する手を解に含める。
     let game = position(&db, 2, SUPER_ONLY, 1, 0);
-    let solution = solve(&db, &own(&game), |_| true).expect("supported");
+    let solution = solve(&db, &own(&game), |_| true);
     assert!(
         matches!(solution.answer, Answer::Found(_)),
         "normal evolution does not fire the super-only watch: {:?}",
@@ -136,7 +153,7 @@ fn a_reading_evolution_is_hidden_only_for_the_evolutions_it_fires_on() {
     // EP・SEPのどちらでも手札を読む能力が働くため、どちらで勝つ手も解に含めない。
     for (seed, ep, sep) in [(3, 1, 0), (4, 0, 1)] {
         let game = position(&db, seed, POINTS_ONLY, ep, sep);
-        let solution = solve(&db, &own(&game), |_| true).expect("supported");
+        let solution = solve(&db, &own(&game), |_| true);
         assert!(
             matches!(
                 solution.answer,
@@ -151,10 +168,24 @@ fn a_reading_evolution_is_hidden_only_for_the_evolutions_it_fires_on() {
 
     // 効果で進化したときにだけ手札を読むので、EPで進化して勝つ手は解に含める。
     let game = position(&db, 5, EFFECT_ONLY, 1, 0);
-    let solution = solve(&db, &own(&game), |_| true).expect("supported");
+    let solution = solve(&db, &own(&game), |_| true);
     assert!(
         matches!(solution.answer, Answer::Found(_)),
         "EP evolution does not fire the effect-only watch: {:?}",
+        solution.answer
+    );
+}
+
+/// 【進化時】は、同じ進化で働くほかの能力より先に解決する [rule:resolve.queue-order]。
+/// そこで決着すれば手札を読む能力は解決しないので、中身は尋ねられない。
+#[test]
+fn an_evolution_that_wins_before_the_reader_resolves_asks_nothing() {
+    let db = test_db();
+    let game = position(&db, 8, SUPER_ONLY_LETHAL, 0, 1);
+    let solution = solve(&db, &own(&game), |_| true);
+    assert!(
+        matches!(solution.answer, Answer::Found(ref plan) if plan.length() == 1),
+        "the evolution wins before the hand is read: {:?}",
         solution.answer
     );
 }
@@ -169,7 +200,7 @@ fn a_reading_evolution_sees_a_granted_tribe() {
             [0]
         .tribes
         .union(Tribes::DEPARTED);
-        let solution = solve(&db, &own(&game), |_| true).expect("supported");
+        let solution = solve(&db, &own(&game), |_| true);
         assert!(
             matches!(
                 solution.answer,

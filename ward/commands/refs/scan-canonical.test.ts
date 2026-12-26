@@ -284,44 +284,68 @@ await test("a kamo name cited only in implementation code fails because tests mu
   ok(result.text.includes("[kamo:test.values] at crates/kamo/spec.md:3"), result.text);
 });
 
-await test("a rule in the untested list passes without a test", async () => {
+await test("a rule in the pending list passes without a test", async () => {
   const found = await tree([
     [canonical("alpha.md"), "- [rule:test.one] [確定] 説明。\n"],
     ["crates/a/src/lib.rs", "// [rule:test.one] を使う。\nfn a() {}\n"],
-    ["ward/rules/untested-rules.txt", "# 一覧\nrule:test.one\n"],
+    ["ward/rules/pending-names.txt", "# 一覧\nrule:test.one\n"],
   ]);
   const result = await run(found);
   await cleanup(found);
   strictEqual(result.code, 0, result.text);
 });
 
-await test("a rule in the untested list passes before any code cites it", async () => {
+await test("a rule in the pending list passes before any code cites it", async () => {
   const found = await tree([
     [canonical("alpha.md"), "- [rule:test.one] [確定] 説明。\n"],
-    ["ward/rules/untested-rules.txt", "rule:test.one\n"],
+    ["ward/rules/pending-names.txt", "rule:test.one\n"],
   ]);
   const result = await run(found);
   await cleanup(found);
   strictEqual(result.code, 0, result.text);
 });
 
-await test("a rule outside the untested list that no code cites fails", async () => {
+await test("a rule outside the pending list that no code cites fails", async () => {
   const found = await tree([
     [canonical("alpha.md"), "- [rule:test.one] [確定] 説明。\n- [rule:test.two] [確定] 説明。\n"],
-    ["ward/rules/untested-rules.txt", "rule:test.one\n"],
+    ["ward/rules/pending-names.txt", "rule:test.one\n"],
   ]);
   const result = await run(found);
   await cleanup(found);
   strictEqual(result.code, 1, result.text);
   ok(result.text.includes("canonical names defined but not cited in crates: 1"), result.text);
   ok(result.text.includes("[rule:test.two]"), result.text);
+  ok(result.text.includes("add its name to ward/rules/pending-names.txt"), result.text);
 });
 
-await test("a rule left in the untested list after a test cites it fails", async () => {
+await test("a fact in the pending list passes before any code cites it", async () => {
+  const found = await tree([
+    [canonical("beta.md"), "- [fact:test.one] [確定] 説明。\n"],
+    ["ward/rules/pending-names.txt", "fact:test.one\n"],
+  ]);
+  const result = await run(found);
+  await cleanup(found);
+  strictEqual(result.code, 0, result.text);
+  ok(!result.text.includes("add its name to"), result.text);
+});
+
+await test("a fact left in the pending list after code cites it fails", async () => {
+  const found = await tree([
+    [canonical("beta.md"), "- [fact:test.one] [確定] 説明。\n"],
+    ["crates/a/src/lib.rs", "// [fact:test.one] を使う。\nfn a() {}\n"],
+    ["ward/rules/pending-names.txt", "fact:test.one\n"],
+  ]);
+  const result = await run(found);
+  await cleanup(found);
+  strictEqual(result.code, 1, result.text);
+  ok(result.text.includes("fact:test.one is cited in crates now"), result.text);
+});
+
+await test("a rule left in the pending list after a test cites it fails", async () => {
   const found = await tree([
     [canonical("alpha.md"), "- [rule:test.one] [確定] 説明。\n"],
     ["crates/a/tests/x.rs", "// [rule:test.one] を確かめる。\n"],
-    ["ward/rules/untested-rules.txt", "rule:test.one\n"],
+    ["ward/rules/pending-names.txt", "rule:test.one\n"],
   ]);
   const result = await run(found);
   await cleanup(found);
@@ -329,11 +353,11 @@ await test("a rule left in the untested list after a test cites it fails", async
   ok(result.text.includes("rule:test.one is cited by a test now"), result.text);
 });
 
-await test("an undefined name in the untested list fails", async () => {
+await test("an undefined name in the pending list fails", async () => {
   const found = await tree([
     [canonical("alpha.md"), "- [rule:test.one] [確定] 説明。\n"],
     ["crates/a/tests/x.rs", "// [rule:test.one] を確かめる。\n"],
-    ["ward/rules/untested-rules.txt", "rule:test.gone\n"],
+    ["ward/rules/pending-names.txt", "rule:test.gone\n"],
   ]);
   const result = await run(found);
   await cleanup(found);

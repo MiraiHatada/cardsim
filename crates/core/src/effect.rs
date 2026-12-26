@@ -2306,8 +2306,9 @@ pub enum Effect {
     /// `Seq([If(c, X), If(Not(c), Y)])` はXの後に2つ目の条件を読むので、Xが副作用で条件(c)を変えるとYも働いてしまう（そこが違う）。
     /// 文面が1つの条件に2つの答えを持つ所に書く（アーティファクトの変身の表、(card:10424120) など）。
     IfElse(Cond, Box<Effect>, Box<Effect>),
-    /// 「その後、…」。中の効果を働かせる。
-    /// ターン終了時の能力では、その中の条件は働くときに判定し、ほかはターン終了を押した時点で決める [rule:turn-end.settled] [rule:resolve.afterwards]。
+    /// 「その後、」に続く効果。中の条件は効果が働くときに判定する [rule:resolve.afterwards]。
+    /// ターン終了時の能力でも、ターン終了を押した時点では判定しない [rule:turn-end.settled]。
+    /// 手札の枠が黄色に光るかを判定するときも、中の条件は数えない [fact:screen.card-frames]。
     Afterwards(Box<Effect>),
     Damage(Target, Value),
     /// 対象の全部にX点を割りふる：対象を場の並び（古い順）に、それぞれ今の体力まで与え、残りを最後のものに与える [rule:damage.distribute]。
@@ -2382,7 +2383,7 @@ pub enum Effect {
     /// 選択の枠 `n` で選んだ手札のカードの「それをデッキに戻す」。
     /// 何も選んでいなければ何もしない（ファンファーレはそれでも出せる） [rule:hand-to-deck.choose]。
     HandToDeck(usize),
-    /// 能力を順に1つずつ働かせる。ユニットは次の選択肢を `Unit::seq_step` に、クレストは働いた選択肢を `Crest::options_used` に記録する。
+    /// 能力を順に1つずつ働かせる。ユニットもクレストも次の番号を `seq_step` に記録する。
     /// 最後の番号の後は（1）へ戻る [rule:amulet.sequential] [rule:amulet.sequential-end] [rule:crest.sequential]。
     InTurn(Vec<Effect>),
     /// まだ働いていない選択肢のうち最初の能力を働かせる（(card:11033312)）。
@@ -2876,7 +2877,8 @@ impl Value {
 }
 
 impl CardFilter {
-    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+    /// 絞り込みの「コストX」のX。
+    fn cost_value(&self) -> Option<&Value> {
         // 欄を足したらここでコンパイルが止まる。
         let CardFilter {
             kind: _,
@@ -2891,7 +2893,11 @@ impl CardFilter {
             fusion: _,
             min_original_cost: _,
         } = self;
-        if let Some(cost) = cost {
+        cost.as_deref()
+    }
+
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        if let Some(cost) = self.cost_value() {
             cost.collect_reads(out);
         }
     }
@@ -2961,11 +2967,12 @@ impl Cond {
 }
 
 impl Target {
-    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+    /// 対象を決めるのに読む値。
+    fn value(&self) -> Option<&Value> {
         match self {
             Target::AllyHandCardsMatching(filter)
-            | Target::RandomAllyHandCardsMatching(filter, _) => filter.collect_reads(out),
-            Target::RandomEnemyFollowersAtkAtMost(_, value) => value.collect_reads(out),
+            | Target::RandomAllyHandCardsMatching(filter, _) => filter.cost_value(),
+            Target::RandomEnemyFollowersAtkAtMost(_, value) => Some(value),
             // 値を持たない対象。新しい対象を足したらここでコンパイルが止まる。
             Target::Chosen(_)
             | Target::AllChosen
@@ -3024,32 +3031,32 @@ impl Target {
             | Target::EnemyFollowersAndAllLeaders
             | Target::AllyFollowersAndLeader
             | Target::LeftmostAllyFollowerOfClass(_)
-            | Target::LeftmostAllyFollowers(_) => {}
+            | Target::LeftmostAllyFollowers(_) => None,
         }
     }
 }
 
 impl Effect {
-    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+    /// この効果が直接参照する値を文面の順に返す。対象を決める値や絞り込みに使うコストも含む。
+    /// 条件や入れ子の効果が参照する値は含まない。
+    pub(crate) fn own_values(&self) -> Vec<&Value> {
+        let mut out = Vec::new();
         match self {
             Effect::Damage(target, value)
             | Effect::SplitDamage(target, value)
             | Effect::Heal(target, value)
             | Effect::CopyToBoard(target, value)
             | Effect::Spellboost(target, value) => {
-                target.collect_reads(out);
-                value.collect_reads(out);
+                out.extend(target.value());
+                out.push(value);
             }
             Effect::BuffX(target, atk, life) => {
-                target.collect_reads(out);
-                atk.collect_reads(out);
-                life.collect_reads(out);
+                out.extend(target.value());
+                out.extend([atk, life]);
             }
             Effect::SetStats { target, atk, life } => {
-                target.collect_reads(out);
-                for value in [atk, life].into_iter().flatten() {
-                    value.collect_reads(out);
-                }
+                out.extend(target.value());
+                out.extend([atk, life].into_iter().flatten());
             }
             Effect::Summon(_, value)
             | Effect::SummonForOpponent(_, value)
@@ -3060,8 +3067,7 @@ impl Effect {
             | Effect::RepeatX(value, _)
             | Effect::AddCountdown(value)
             | Effect::AddAllCrestCountdown(value)
-            | Effect::DestroyRandomEnemyFollowers(value) => value.collect_reads(out),
-            Effect::If(cond, _) | Effect::IfElse(cond, _, _) => cond.collect_reads(out),
+            | Effect::DestroyRandomEnemyFollowers(value) => out.push(value),
             Effect::Buff(target, _, _)
             | Effect::SwapStats(target)
             | Effect::Grant(target, _)
@@ -3085,10 +3091,10 @@ impl Effect {
             | Effect::StealCopy(target)
             | Effect::DoubleStats(target)
             | Effect::ModifyCostUntilOpponentTurnEnd(target, _)
-            | Effect::GrantTribes(target, _) => target.collect_reads(out),
+            | Effect::GrantTribes(target, _) => out.extend(target.value()),
             Effect::PutOnBoard(target, filter) => {
-                target.collect_reads(out);
-                filter.collect_reads(out);
+                out.extend(target.value());
+                out.extend(filter.cost_value());
             }
             Effect::DrawFiltered(filter, _)
             | Effect::DrawFilteredDistinct(filter, _)
@@ -3100,9 +3106,13 @@ impl Effect {
                 count: _,
                 distinct: _,
             }
-            | Effect::DiscardRandomHandMatching { filter, then: _ } => filter.collect_reads(out),
+            | Effect::DiscardRandomHandMatching { filter, then: _ } => {
+                out.extend(filter.cost_value());
+            }
             // 値も対象も持たない段。新しい段を足したらここでコンパイルが止まる。
             Effect::Seq(_)
+            | Effect::If(..)
+            | Effect::IfElse(..)
             | Effect::Afterwards(_)
             | Effect::RaiseMaxPp(_)
             | Effect::BanishCheapestHandCard
@@ -3169,6 +3179,16 @@ impl Effect {
             | Effect::TransformDeckBottomToVictory
             | Effect::DiscardHandExcept(_)
             | Effect::HalveEnemyLeaderMaxLife => {}
+        }
+        out
+    }
+
+    fn collect_reads<'a>(&'a self, out: &mut Vec<AbilityRead<'a>>) {
+        if let Effect::If(cond, _) | Effect::IfElse(cond, _, _) = self {
+            cond.collect_reads(out);
+        }
+        for value in self.own_values() {
+            value.collect_reads(out);
         }
         out.push(AbilityRead::Step(self));
         for inner in self.nested() {

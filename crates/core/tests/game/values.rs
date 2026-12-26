@@ -257,6 +257,7 @@ mod counted_values {
                 countdown: None,
                 once_used: false,
                 options_used: 0,
+                seq_step: 0,
             });
         }
         // 信仰はクレストの数に入れない [rule:crest.count-excludes-faith]。

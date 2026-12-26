@@ -1,9 +1,9 @@
 //! ステータス・キーワード・進化・リーダーを変える効果。
 
 use super::super::{CardDb, Ctx, Effect, Game, ReserveMutation};
-use crate::card::CardKind;
+use crate::card::{CardKind, Keywords};
 use crate::effect::{Gift, GrantReceiver, GrantShape, Until};
-use crate::moments::{KeywordChange, StatsChange};
+use crate::moments::{KeywordChange, LeaderMarkChange, StatsChange, ViewEvent};
 use crate::occurrence::Occurrence;
 use crate::state::Gained;
 use crate::state::LeaderMarks;
@@ -111,8 +111,15 @@ impl Game {
                                 };
                                 for seat in leaders {
                                     let p = self.player_mut(seat);
+                                    let mut gained = marks;
                                     match expiry {
                                         Some(expiry_seat) => {
+                                            // すでに持っている印は期限つきで重ねて付与しないので、獲得も記録しない [rule:grant.until-opponent-turn-end-own]。
+                                            let held = p.leader_marks.current(LeaderMarks::NONE);
+                                            gained = marks.without(held);
+                                            if gained == LeaderMarks::NONE {
+                                                continue;
+                                            }
                                             p.leader_marks.grant(
                                                 expiry_seat,
                                                 marks,
@@ -121,13 +128,27 @@ impl Game {
                                         }
                                         None => p.leader_marks.add(marks),
                                     }
+                                    let change = LeaderMarkChange::Gained {
+                                        marks: gained,
+                                        until: expiry,
+                                    };
+                                    self.record(|| ViewEvent::LeaderMarksChanged { seat, change });
                                 }
                             }
                             GrantShape::LeaderDamageTakenPlus(n) => {
                                 for seat in leaders {
                                     let p = self.player_mut(seat);
-                                    p.leader_damage_taken_bonus =
-                                        p.leader_damage_taken_bonus.saturating_add(n);
+                                    let before = p.leader_damage_taken_bonus;
+                                    p.leader_damage_taken_bonus = before.saturating_add(n);
+                                    // 上限に達したら実際に増えた分だけを記録する。
+                                    let amount = p.leader_damage_taken_bonus - before;
+                                    if amount > 0 {
+                                        let change = LeaderMarkChange::DamageTakenPlus { amount };
+                                        self.record(|| ViewEvent::LeaderMarksChanged {
+                                            seat,
+                                            change,
+                                        });
+                                    }
                                 }
                             }
                             GrantShape::FieldKeywords(_)
@@ -161,11 +182,20 @@ impl Game {
                                 if !follower_rewrites_ok {
                                     continue;
                                 }
+                                let gained;
                                 {
                                     let Some(u) = self.unit_mut(id) else { continue };
                                     match (*until, expiry) {
-                                        (Until::Permanent, _) => u.add_keywords(marks),
+                                        (Until::Permanent, _) => {
+                                            gained = marks;
+                                            u.add_keywords(marks);
+                                        }
                                         (_, Some(seat)) => {
+                                            // 期限つきでは、持っている印は付与されず、記録にも出ない [rule:grant.until-opponent-turn-end-own]。
+                                            gained = marks.without(u.keywords);
+                                            if gained == Keywords::NONE {
+                                                continue;
+                                            }
                                             u.grant_keywords_until(seat, marks);
                                         }
                                         (_, None) => {
@@ -179,7 +209,7 @@ impl Game {
                                 }
                                 // 期限の席が決まらない一時付与は記録しない。ここで `expiry` が `None` なのは永続付与だけ。
                                 let change = KeywordChange::Gained {
-                                    keywords: marks,
+                                    keywords: gained,
                                     until: expiry,
                                 };
                                 self.commit(Occurrence::KeywordsChanged { unit: id, change });

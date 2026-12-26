@@ -83,7 +83,12 @@ fn the_log_of_face_down_hands_names_only_played_cards() {
             .step_agent(&cards, &mut greedy)
             .expect("the agent acts");
         let kept_a_playable_card = cards
-            .timeline(&session, session.visibility(true), cardsim_app::Labels::JA)
+            .timeline(
+                &session,
+                session.visibility(true),
+                Seat::First,
+                cardsim_app::Labels::JA,
+            )
             .thought
             .is_some_and(|thought| {
                 thought
@@ -109,7 +114,12 @@ fn the_log_of_face_down_hands_names_only_played_cards() {
         .collect();
     let hidden_names: Vec<&String> = hand.iter().filter(|n| !on_field.contains(n)).collect();
 
-    let timeline = cards.timeline(&session, session.visibility(false), cardsim_app::Labels::JA);
+    let timeline = cards.timeline(
+        &session,
+        session.visibility(false),
+        Seat::First,
+        cardsim_app::Labels::JA,
+    );
     let thought = timeline.thought.expect("the greedy agent left a thought");
     assert!(thought.candidates.len() > 1, "{:?}", thought.candidates);
     assert!(!hidden_names.is_empty(), "a card stays in the hand");
@@ -140,7 +150,12 @@ fn the_log_of_face_down_hands_names_only_played_cards() {
     }
 
     // 手札を公開する設定では候補のカード名も表示する。
-    let open = cards.timeline(&session, session.visibility(true), cardsim_app::Labels::JA);
+    let open = cards.timeline(
+        &session,
+        session.visibility(true),
+        Seat::First,
+        cardsim_app::Labels::JA,
+    );
     let named = open
         .thought
         .expect("the thought")
@@ -211,7 +226,7 @@ fn a_cpu_choosing_play_hides_the_card_and_restores_the_public_values() {
         .expect("a session where the second player chooses a target");
 
     let before_board = cards.board(&session, human);
-    let before_timeline = cards.timeline(&session, human, label);
+    let before_timeline = cards.timeline(&session, human, Seat::First, label);
     let before_plays = cards.plays(&session, human);
     let second = session.game().player(Seat::Second);
     let (pp, hand_len, combo) = (second.pp, second.hand.len(), second.combo);
@@ -250,7 +265,7 @@ fn a_cpu_choosing_play_hides_the_card_and_restores_the_public_values() {
         before_board.seat(Seat::Second).board.len()
     );
 
-    let timeline = cards.timeline(&session, human, label);
+    let timeline = cards.timeline(&session, human, Seat::First, label);
     assert_eq!(timeline.entries, before_timeline.entries);
     assert_eq!(timeline.total, before_timeline.total);
     assert_eq!(timeline.current, before_timeline.current);
@@ -278,7 +293,7 @@ fn a_cpu_choosing_play_hides_the_card_and_restores_the_public_values() {
         }
     }
     assert!(confirmed, "the choice is confirmed");
-    let timeline = cards.timeline(&session, human, label);
+    let timeline = cards.timeline(&session, human, Seat::First, label);
     assert_eq!(timeline.moves, before_timeline.moves + 1);
     assert!(
         timeline.entries.iter().any(|entry| matches!(

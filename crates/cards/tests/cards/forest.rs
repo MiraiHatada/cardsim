@@ -384,6 +384,7 @@ pub(super) fn hold_crest(game: &mut Game, seat: Seat, card: u32, countdown: Opti
         countdown,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     });
 }
 

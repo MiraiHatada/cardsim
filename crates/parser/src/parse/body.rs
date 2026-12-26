@@ -101,12 +101,16 @@ impl Body {
             .into_iter()
             .filter(|e| !matches!(e, Effect::Seq(v) if v.is_empty()))
             .collect();
-        if self.settles
+        // 「その後、」に続く条件はターン終了を押した時点では判定しない [rule:resolve.afterwards]。
+        // 手札の枠が黄色に光るかの判定にも使わないので、プレイ時の能力でも区別する [fact:screen.card-frames]。
+        if (self.settles || self.at_play)
             && let Some(at) = self.afterwards
         {
             let at = at.min(steps.len());
-            // 押した時点で決まる条件（`Effect::settled_conds`）が後ろに無ければ、包んでも意味が無い（スクリプトも包まない）。
-            if steps.iter().skip(at).any(|e| !e.settled_conds().is_empty()) {
+            // 後続の効果が条件を持つときだけ包む。支払いを条件とするのは、手札の枠の判定だけ。
+            let conditional =
+                |e: &Effect| !e.settled_conds().is_empty() || (self.at_play && holds_payment(e));
+            if steps.iter().skip(at).any(conditional) {
                 let tail = steps.split_off(at);
                 let tail = match tail.len() {
                     1 => tail.into_iter().next().expect("one"),
@@ -459,6 +463,18 @@ fn failure_reason(rest: &Cur<'_>, ctx: &Ctx, body: &Body) -> String {
     format!("opening:{opening}{}", snippet(s))
 }
 
+/// 払えるときだけ働く部分を含むか。
+fn holds_payment(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Necromancy { .. }
+            | Effect::EarthRite { .. }
+            | Effect::PayFaith { .. }
+            | Effect::PayPp { .. }
+            | Effect::DiscardRandomHandMatching { .. }
+    ) || effect.nested().into_iter().any(holds_payment)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::parse::parts::*;
@@ -636,17 +652,57 @@ mod tests {
     }
 
     #[test]
-    fn afterwards_is_not_placed_where_the_conditions_are_judged_at_resolution() {
-        // スペルや【ファンファーレ】の条件は解決のときに判定するので、包まない（スクリプトも包まない）。
-        // ターン終了時でも後ろに条件が無ければ包まない。
-        let no_names = Names::default();
-        let effect = sentence(
+    fn a_condition_after_afterwards_in_a_spell_is_kept_apart() {
+        // 手札の枠が黄色に光るかの判定から「その後、」に続く条件を除くため、スペルでも区別する [fact:screen.card-frames]。
+        let spell = abilities(
             "自分のPP最大値を+2する。その後、自分のPP最大値が12なら、自分のデッキから9枚を引く。",
-            &no_names,
+            &Names::default(),
             CardKind::Spell,
         );
         assert_eq!(
-            effect,
+            spell[0].effect,
+            Effect::Seq(vec![
+                Effect::RaiseMaxPp(2),
+                Effect::Afterwards(Box::new(Effect::If(
+                    Cond::MaxPpAtLeast(12),
+                    Box::new(Effect::Draw(Value::Const(9))),
+                ))),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_payment_after_afterwards_in_a_spell_is_kept_apart() {
+        // 払えるかも手札の枠の条件なので、支払いだけが続くときも区別する [fact:screen.card-frames]。
+        let spell = abilities(
+            "自分のPP最大値を+2する。その後、【土の秘術_1】自分のデッキから9枚を引く。",
+            &Names::default(),
+            CardKind::Spell,
+        );
+        assert_eq!(
+            spell[0].effect,
+            Effect::Seq(vec![
+                Effect::RaiseMaxPp(2),
+                Effect::Afterwards(Box::new(Effect::EarthRite {
+                    cost: 1,
+                    then: Box::new(Effect::Draw(Value::Const(9))),
+                })),
+            ])
+        );
+    }
+
+    #[test]
+    fn afterwards_is_not_placed_in_other_abilities_or_without_a_condition() {
+        // 【進化時】などの能力は解決時に条件を判定し、手札の枠の色にも関わらないので包まない。
+        // ターン終了時でも後ろに条件が無ければ包まない。
+        let no_names = Names::default();
+        let evolving = abilities(
+            "【進化時】自分のPP最大値を+2する。その後、自分のPP最大値が12なら、自分のデッキから9枚を引く。",
+            &no_names,
+            CardKind::Follower,
+        );
+        assert_eq!(
+            evolving[0].effect,
             Effect::Seq(vec![
                 Effect::RaiseMaxPp(2),
                 Effect::If(

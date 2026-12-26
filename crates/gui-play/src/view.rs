@@ -8,8 +8,10 @@ use cardsim_app::{
     Action, Button as GameButton, Cards, Labels, Match, Notice, Place, RecordId, RenameOutcome,
     ScreenName, Session, StoredDeck, Zone,
 };
+use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, FocusHandle, Pixels, ScrollHandle, Size, Subscription};
 
+use cardsim_gui_board::{Board, InfoCard, Stage};
 use cardsim_gui_frame::{Front, RecordNames, RecordRename, Shared};
 use cardsim_gui_parts::art::{ArtSize, ArtStore};
 
@@ -17,13 +19,6 @@ use super::layout::FOLLOW_FRAMES;
 use super::panels::{Panel, Panels};
 use super::screen::PlayScreen;
 use super::{PlayConfig, PlayOptions, seed_from_time};
-
-/// 右のカード情報の欄に出すカード。
-#[derive(Clone, Debug)]
-pub(super) struct InfoCard {
-    pub(super) image_key: Option<String>,
-    pub(super) info: cardsim_app::CardInfo,
-}
 
 /// 再生の操作の行き先。
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +53,19 @@ impl Metrics {
     /// 子のビュー `panel` の `render` の回数。
     pub fn panel_renders(&self, panel: Panel) -> usize {
         self.panel_renders[panel.index()]
+    }
+
+    pub(super) fn count_render(&mut self, panel: Panel) {
+        self.panel_renders[panel.index()] += 1;
+    }
+
+    /// 絵を描くたびにドラッグ開始からの経過時間を記録する。
+    pub(super) fn drag_drawn(&mut self) {
+        if let Some(started) = self.drag_started
+            && let Some(frames) = self.drags.last_mut()
+        {
+            frames.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
     }
 }
 
@@ -109,7 +117,8 @@ pub struct PlayView {
     pub(super) viewport: Option<Size<Pixels>>,
     pub(super) metrics: Rc<RefCell<Metrics>>,
     /// ドラッグ中の絵を毎フレーム描き直すか。`gui-ctl drag` の `interval_ms` が0の間だけ真。
-    pub(super) drag_frames: Rc<Cell<bool>>,
+    #[cfg(feature = "control")]
+    drag_frames: Rc<Cell<bool>>,
     /// まだ描画していない入力の種類と時刻。
     pub(super) pending_input: Option<(&'static str, &'static str, Instant)>,
 
@@ -119,13 +128,15 @@ pub struct PlayView {
     pub(super) screen_data: Option<Rc<PlayScreen>>,
     /// 表示データを作ったときの `revision`。`None` ならまだ作っていない。
     screen_revision: Option<u64>,
-    /// キャッシュする子のビュー（欄と場の段）。
+    /// 中央の盤面。表示データを作り直すたびに盤面を更新する。
+    pub(super) board: Entity<Board>,
+    /// キャッシュする子のビュー（盤面の外の欄）。
     pub(super) panels: Panels,
     /// 自分の `cx.notify()` を数える購読。
     observed: Option<Subscription>,
     /// 左のタブ（画面のタブの番号）。
     pub(super) left_tab: usize,
-    /// 右のカード情報の欄のカード。最後にクリックしたカードを表示し続ける。
+    /// カード情報の欄のカード。最後にクリックしたカードを表示し続ける。
     pub(super) info_card: Option<InfoCard>,
     /// 画面の文言の言語。
     pub(super) labels: Labels,
@@ -162,6 +173,16 @@ impl PlayView {
             }),
             names_observed,
         ];
+        let metrics: Rc<RefCell<Metrics>> = Rc::default();
+        let drag_frames: Rc<Cell<bool>> = Rc::default();
+        let board = {
+            let input = Self::board_input(&metrics, &drag_frames, cx);
+            let (art, labels, metrics) = (shared.art.clone(), shared.labels, metrics.clone());
+            cx.new(|cx| {
+                let count = move |stage: Stage| metrics.borrow_mut().count_render(stage.into());
+                Board::new(art, labels, input, count, cx)
+            })
+        };
         let mut view = Self {
             shared_cards: shared.cards.clone(),
             decks: options.decks,
@@ -178,12 +199,14 @@ impl PlayView {
             log_scroll: ScrollHandle::new(),
             follow: 0,
             viewport: None,
-            metrics: Rc::default(),
-            drag_frames: Rc::default(),
+            metrics,
+            #[cfg(feature = "control")]
+            drag_frames,
             pending_input: None,
             revision: 0,
             screen_data: None,
             screen_revision: None,
+            board,
             panels: Panels::new(cx),
             observed: None,
             left_tab: 0,
@@ -337,7 +360,7 @@ impl PlayView {
         self.labels
     }
 
-    /// 右のカード情報の欄に出しているカードの名前。
+    /// カード情報の欄に出しているカードの名前。
     pub fn info_card_name(&self) -> Option<&str> {
         self.info_card.as_ref().map(|card| card.info.name.as_str())
     }
@@ -359,6 +382,7 @@ impl PlayView {
             self.cards(),
             session,
             &self.selection,
+            self.operable(),
             self.thinking(),
             self.show_hidden,
             self.labels,
@@ -366,7 +390,7 @@ impl PlayView {
     }
 
     /// 表示データを通知の版に合わせて作り直す。
-    /// 作り直したらキャッシュする全部の子のビューへ通知する。
+    /// 作り直したら盤面へ渡し、キャッシュする全部の子のビューへ通知する。
     /// 点滅が祖先として汚しただけのフレームでは、版が変わらないので作り直さない。
     pub(super) fn refresh_screen(&mut self, cx: &mut Context<Self>) {
         if self.screen_revision == Some(self.revision) {
@@ -377,6 +401,7 @@ impl PlayView {
                 self.cards(),
                 session,
                 &self.selection,
+                self.operable(),
                 self.thinking(),
                 self.show_hidden,
                 self.labels,
@@ -387,6 +412,8 @@ impl PlayView {
             self.screen_data = None;
         }
         self.screen_revision = Some(self.revision);
+        let scene = self.screen_data.as_ref().map(|screen| screen.scene());
+        self.board.update(cx, |board, cx| board.show(scene, cx));
         for panel in self.panels.all() {
             panel.update(cx, |_, cx| Context::notify(cx));
         }
@@ -508,7 +535,7 @@ impl PlayView {
     }
     pub fn set_show_hidden(&mut self, show_hidden: bool, cx: &mut Context<Self>) {
         self.show_hidden = show_hidden;
-        // 右の欄に、伏せた手札のカードを残さない。
+        // カード情報の欄に、伏せた手札のカードを残さない。
         if !show_hidden {
             self.info_card = None;
         }
@@ -582,11 +609,23 @@ impl PlayView {
         self.changed_screen(cx);
     }
 
-    /// 盤面のクリックを処理する。
+    /// 利用者の操作で対局を動かしてよいか。
+    ///
+    /// 盤面のクリックやドロップ、ボタン、行動の一覧、メニューやキーの「ターン終了」はすべてこの判定を通す。
+    /// 判定結果は盤面にも [`BoardScene::operable`](cardsim_gui_board::BoardScene::operable) で渡す。
+    fn operable(&self) -> bool {
+        self.session()
+            .is_some_and(|session| self.cards().interaction(session).operable())
+    }
+
+    /// 盤面のクリックを処理する。操作を受けない間は何もしない。
     /// 対象の選択、マリガンの交換指定、選択済みカードの着手、カードの選択を行う。
     /// 対応する手が無ければ、選べないカードとリーダーでは選択を変えず、場の行の空いた所では解除する。
     pub fn press_zone(&mut self, zone: Zone, cx: &mut Context<Self>) {
         let started = Instant::now();
+        if !self.operable() {
+            return;
+        }
         let cards = self.cards_arc();
         let Some(game) = self.game.as_mut() else {
             return;
@@ -631,6 +670,9 @@ impl PlayView {
         cx: &mut Context<Self>,
     ) {
         let started = Instant::now();
+        if !self.operable() {
+            return;
+        }
         match (button, action) {
             (GameButton::DisarmExtraPp, _) => {
                 if let Some(game) = self.game.as_mut()
@@ -645,20 +687,38 @@ impl PlayView {
         }
     }
 
+    /// 盤面の「PP+1」でエクストラPPの有効化と解除を切り替える。
+    pub(super) fn toggle_extra_pp(&mut self, cx: &mut Context<Self>) {
+        let button = self.session().and_then(|session| {
+            self.cards()
+                .interaction(session)
+                .buttons()
+                .into_iter()
+                .find(|(button, _)| {
+                    matches!(button, GameButton::ArmExtraPp | GameButton::DisarmExtraPp)
+                })
+        });
+        if let Some((button, action)) = button {
+            self.press_button(button, action, cx);
+        }
+    }
+
     /// 選択したカードの行動一覧から指定された行動を適用する。
     pub fn press_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.apply(action, "click", Instant::now(), cx);
+        if self.operable() {
+            self.apply(action, "click", Instant::now(), cx);
+        }
     }
 
     /// `from` のカードを `onto` にドロップする。対応する合法手がなければ何もしない。
     pub fn dropped(&mut self, from: Zone, onto: Zone, cx: &mut Context<Self>) {
         let started = Instant::now();
         self.selection.dragging = None;
-        let cards = self.cards_arc();
-        let Some(game) = self.game.as_ref() else {
-            return;
-        };
-        match cards.interaction(game.session()).drop_action(from, onto) {
+        let action = self
+            .session()
+            .filter(|_| self.operable())
+            .and_then(|session| self.cards().interaction(session).drop_action(from, onto));
+        match action {
             Some(action) => self.apply(action, "drag", started, cx),
             None => self.changed_screen(cx),
         }
@@ -680,7 +740,7 @@ impl PlayView {
         self.changed_screen(cx);
     }
 
-    /// `action` を履歴の末尾に適用する。`Interaction` が出した行動だけを渡す。
+    /// `action` を履歴の末尾に適用する。`Interaction` が出した行動だけを、`operable` を確かめてから渡す。
     fn apply(
         &mut self,
         action: Action,
@@ -723,6 +783,9 @@ impl PlayView {
 
     /// メニューの「ターン終了」。ターン終了が合法手に含まれる場合だけ適用する。
     pub(super) fn end_turn(&mut self, cx: &mut Context<Self>) {
+        if !self.operable() {
+            return;
+        }
         let Some(game) = self.game.as_ref() else {
             return;
         };

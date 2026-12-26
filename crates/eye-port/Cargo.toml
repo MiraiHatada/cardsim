@@ -1,0 +1,12 @@
+[package]
+name = "cardsim-eye-port"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cardsim-nerve = { path = "../nerve" }
+
+[lints]
+workspace = true

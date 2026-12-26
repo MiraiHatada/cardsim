@@ -90,7 +90,7 @@ export const ALLOWED: readonly AllowedCrate[] = [
   // 画面。版は `=` で固定する。
   {
     name: "gpui-kit",
-    places: ["gui", "gui-frame", "gui-parts", "gui-play", "gui-records"],
+    places: ["gui", "gui-board", "gui-frame", "gui-parts", "gui-play", "gui-records"],
   },
   // 利用者のデータの SQLite（`bundled`）
   { name: "rusqlite", places: ["store"] },

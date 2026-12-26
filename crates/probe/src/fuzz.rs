@@ -26,8 +26,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use cardsim_core::state::{LeaderArea, MAX_BOARD, MAX_HAND, MAX_PP, Unit};
 use cardsim_core::{
     ACTION_SPACE, AbilityHome, Action, Activation, CardDb, CardId, CardKind, Class, Game,
-    InstanceId, KeywordChange, Keywords, Moment, Pending, Phase, Rng, Seat, SigilKind, StatsChange,
-    Timed,
+    InstanceId, KeywordChange, Keywords, LeaderMarkChange, LeaderMarks, Moment, Pending, Phase,
+    Rng, Seat, SigilKind, StatsChange, Timed,
 };
 use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, RandomAgent};
 
@@ -686,9 +686,14 @@ fn describe_difference(
 /// - 進化していなかったユニットが `after` で進化していれば、`Evolved` がある。
 /// - 手の前後で同じIDのユニットの攻撃力・体力・キーワードか、カウントダウンが違えば、そのIDの出来事がある。
 ///   クレストの集まりが違えば、獲得か喪失の出来事がある。
+/// - 段の先頭以外では、直前の経過も同じ種類の段に属する。
+///   同じ段で同じ個体が2回ダメージを受けることはない。能力の始まりと終わりはどの段にも入らない。
+///   場を離れる経過は、必ず `Leave` の段に入る。
 pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<(), String> {
     use cardsim_core::{Evolution, ViewEvent};
     use std::collections::HashSet;
+
+    check_stages(moments)?;
 
     // 出来事ごとの盤面。直前の盤面と積んだ盤面を1つずつ比べる。
     let mut previous = before;
@@ -896,6 +901,8 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
         }
     }
 
+    check_leader_marks(before, after, moments)?;
+
     // クレストの集まりが変わったなら、獲得か喪失の出来事がある。
     let crests = |game: &Game, seat: Seat| {
         let mut cards: Vec<CardId> = game
@@ -948,6 +955,100 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
                     faith.source, faith.value
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// 手を指す前のリーダーの印と被ダメージの増加分に出来事を順に適用し、手を指した後の値と照合する。
+fn check_leader_marks(before: &Game, after: &Game, moments: &[Moment]) -> Result<(), String> {
+    use cardsim_core::ViewEvent;
+    let held = |game: &Game, seat: Seat| {
+        let p = game.player(seat);
+        (
+            p.leader_marks.current(LeaderMarks::NONE),
+            u32::from(p.leader_damage_taken_bonus),
+        )
+    };
+    let mut rebuilt = [held(before, Seat::First), held(before, Seat::Second)];
+    for moment in moments {
+        let ViewEvent::LeaderMarksChanged { seat, change } = moment.event else {
+            continue;
+        };
+        let (marks, bonus) = &mut rebuilt[seat.index()];
+        match change {
+            LeaderMarkChange::Gained { marks: gained, .. } => *marks = marks.union(gained),
+            LeaderMarkChange::DamageTakenPlus { amount } => *bonus += u32::from(amount),
+            LeaderMarkChange::BarrierSpent => *marks = marks.without(LeaderMarks::BARRIER),
+            LeaderMarkChange::Expired { marks: lost, .. } => *marks = marks.without(lost),
+        }
+    }
+    for seat in [Seat::First, Seat::Second] {
+        let actual = held(after, seat);
+        if rebuilt[seat.index()] != actual {
+            return Err(format!(
+                "{seat:?}: the leader marks and damage bonus are {actual:?} after the step, \
+                 the moments say {:?}",
+                rebuilt[seat.index()]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `first: true` の経過から始まり、`first: false` の経過が続く間を同じ段として検査する。
+fn check_stages(moments: &[Moment]) -> Result<(), String> {
+    use cardsim_core::{StageKind, ViewEvent};
+    // 直前の経過が入っていた段の種類と、今の段でダメージを受けた個体。
+    let mut previous = None;
+    let mut damaged: Vec<InstanceId> = Vec::new();
+    for (index, moment) in moments.iter().enumerate() {
+        let leaves = matches!(
+            moment.event,
+            ViewEvent::Destroyed { .. }
+                | ViewEvent::Banished { .. }
+                | ViewEvent::ReturnedToHand { .. }
+                | ViewEvent::SentToCemetery { .. }
+        );
+        if leaves
+            && moment
+                .stage
+                .is_none_or(|stage| stage.kind != StageKind::Leave)
+        {
+            return Err(format!(
+                "moment {index}: {:?} leaves the board outside a leave stage",
+                moment.event
+            ));
+        }
+        let Some(stage) = moment.stage else {
+            previous = None;
+            continue;
+        };
+        if stage.first {
+            damaged.clear();
+        } else if previous != Some(stage.kind) {
+            return Err(format!(
+                "moment {index}: {stage:?} continues no stage of its kind"
+            ));
+        }
+        previous = Some(stage.kind);
+        match moment.event {
+            ViewEvent::UnitDamaged { unit, .. } => {
+                if damaged.contains(&unit) {
+                    return Err(format!(
+                        "moment {index}: unit {unit:?} is damaged twice in one stage"
+                    ));
+                }
+                damaged.push(unit);
+            }
+            ViewEvent::AbilityFired { .. }
+            | ViewEvent::DirectAbilityStarted { .. }
+            | ViewEvent::AbilityEnded { .. } => {
+                return Err(format!(
+                    "moment {index}: an ability starts or ends inside {stage:?}"
+                ));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -1157,6 +1258,53 @@ pub fn check_rebuild(
     Ok(())
 }
 
+/// 出来事の前後でリーダーの印と被ダメージの増加分が記録どおりに変わったかを確かめる。
+/// 期限切れなら、外れた印がその席の箱にあったことも確かめる。
+fn check_leader_mark_board(
+    previous: &Game,
+    current: &Game,
+    seat: Seat,
+    change: LeaderMarkChange,
+) -> Result<(), String> {
+    let (was, now) = (previous.player(seat), current.player(seat));
+    let held = was.leader_marks.current(LeaderMarks::NONE);
+    let holds = now.leader_marks.current(LeaderMarks::NONE);
+    let bonus = now.leader_damage_taken_bonus;
+    let was_bonus = was.leader_damage_taken_bonus;
+    let as_said = match change {
+        LeaderMarkChange::Gained { marks, until } => {
+            let boxed = match until {
+                Some(expiry) => now.leader_marks.until(expiry),
+                None => now.leader_marks.permanent(),
+            };
+            holds == held.union(marks) && bonus == was_bonus && boxed.contains(marks)
+        }
+        LeaderMarkChange::DamageTakenPlus { amount } => {
+            holds == held && was_bonus.checked_add(amount) == Some(bonus)
+        }
+        LeaderMarkChange::BarrierSpent => {
+            held.contains(LeaderMarks::BARRIER)
+                && holds == held.without(LeaderMarks::BARRIER)
+                && bonus == was_bonus
+        }
+        LeaderMarkChange::Expired {
+            seat: expiry,
+            marks,
+        } => {
+            was.leader_marks.until(expiry).contains(marks)
+                && holds == held.without(marks)
+                && bonus == was_bonus
+        }
+    };
+    if !as_said {
+        return Err(format!(
+            "{seat:?}: {change:?} does not match the leader marks {:?} +{was_bonus} -> {:?} +{bonus}",
+            was.leader_marks, now.leader_marks
+        ));
+    }
+    Ok(())
+}
+
 /// 1つの出来事の直後の盤面が、直前の盤面からその出来事の分だけ変わっていること。
 fn check_moment_board(
     previous: &Game,
@@ -1186,6 +1334,9 @@ fn check_moment_board(
             if now != life {
                 return Err(format!("{seat:?}: life is {now}, not {life}"));
             }
+        }
+        ViewEvent::LeaderMarksChanged { seat, change } => {
+            check_leader_mark_board(previous, current, seat, change)?;
         }
         ViewEvent::Entered { unit, .. } => {
             if previous.find_unit(unit).is_some() || current.find_unit(unit).is_none() {
@@ -1233,6 +1384,11 @@ fn check_moment_board(
             }
             if hand(current, seat) != hand(previous, seat) + 1 {
                 return Err(format!("{seat:?}: the hand did not grow by one"));
+            }
+        }
+        ViewEvent::DeckOut { seat, .. } => {
+            if !current.is_over() {
+                return Err(format!("{seat:?}: the game goes on after the deck out"));
             }
         }
         ViewEvent::TurnStarted { seat } => {

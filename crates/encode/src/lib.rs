@@ -30,9 +30,9 @@ use cardsim_core::{
 /// 相手のユニットも手札と場で付与されたテキストをすべて数値化する [rule:copy.steal-reveals]。
 /// 能力の喪失は公開された分だけを相手の観測に出す。
 /// `option_0_used`…`option_7_used` は働いた選択肢（`Unit::options_used`・`Crest::options_used`）で、働いた能力の表示として両者に見える [rule:visible.random-option]。
-/// 場とリーダーエリアの公開の欄で、`InTurn` のクレストの働いた段も含む。
-/// その段はターンの中で働いた回数で決まり、働いた効果は場に見えるので、公開の盤面から数えられる。
-pub const ENCODING_VERSION: u32 = 58;
+/// `seq_step` は `InTurn` で次に働く選択肢の番号。場のカードとクレストのどちらも両者に公開する。
+/// 能力が働いた回数を両者が数えられ、その回数から次の番号が分かる。
+pub const ENCODING_VERSION: u32 = 59;
 
 /// 場の枠を見る立場。行動の可否と非公開の能力喪失は自分のユニットだけに出す。
 #[derive(Clone, Copy)]
@@ -660,6 +660,7 @@ impl Encoder {
                     sink.push("present", 1.0);
                     sink.push("countdown", f32::from(c.countdown.unwrap_or(0)) / 10.0);
                     sink.push("once_used", bool_f32(c.once_used));
+                    sink.push("seq_step", f32::from(c.seq_step) / 3.0);
                     // 働いた選択肢は、働いた能力の表示として両者に見える [rule:visible.random-option]。
                     for (i, name) in OPTION_USED_NAMES.iter().enumerate() {
                         sink.push(name, bool_f32(c.options_used & (1u8 << i) != 0));
@@ -671,6 +672,7 @@ impl Encoder {
                     sink.push("present", 0.0);
                     sink.push("countdown", 0.0);
                     sink.push("once_used", 0.0);
+                    sink.push("seq_step", 0.0);
                     for &name in &OPTION_USED_NAMES {
                         sink.push(name, 0.0);
                     }

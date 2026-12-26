@@ -10,6 +10,7 @@ use cardsim_solve::{Answer, solve};
 
 use crate::common::*;
 use crate::line::{Cue, Nth, Step, after_moves, play_line, step};
+use crate::measure::{Expected, measure};
 use crate::{assert_no_win, assert_same_answer, assert_wins, both};
 
 /// (card:10113210)。3コストのアミュレット。【アクト】で自身を破壊し、味方の別のカードを手札に戻す。
@@ -319,14 +320,21 @@ fn the_last_six_moves_tell_one_point_of_life_apart() {
     }
 }
 
+#[test]
+#[ignore = "searches the whole quiz up to a step limit; takes long in a release build"]
+fn the_whole_quiz_is_never_denied_within_the_step_limit() {
+    let db = db();
+    let known = u32::try_from(LINE.len()).expect("a short line");
+    measure(&db, &own(&quiz(&db)), Expected::Cut(known));
+}
+
 /// 最初の盤面からの探索を途中で打ち切ると「無い」ではなく「分からない」と答える。
 #[test]
 fn the_whole_quiz_cut_short_is_unknown() {
     let db = db();
     let mut answers = Vec::new();
     for (name, game) in both(&quiz(&db), Seat::First) {
-        let solution =
-            solve(&db, &own(&game), |steps| steps < 10_000).expect("the position is supported");
+        let solution = solve(&db, &own(&game), |steps| steps < 10_000);
         assert!(
             matches!(solution.answer, Answer::Unknown { .. }),
             "{name}: the search is cut short: {:?}",

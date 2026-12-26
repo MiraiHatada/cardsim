@@ -3,9 +3,11 @@
 //! 後攻の9ターン目（通算18ターン目）の盤面から9手。
 
 use cardsim_core::{CardDb, Game, Keywords, Outcome, Phase, Seat, Tribes};
+use cardsim_solve::{Question, solve};
 
 use crate::common::*;
 use crate::line::{Cue, Gauge, Step, gauge, observe_second, play_line, step, try_cues};
+use crate::measure::{Expected, hand_only, measure};
 use crate::{assert_no_win, assert_same_answer, assert_wins, replaced, second_turn};
 
 /// (card:10031210)。土の印を持つアミュレット。
@@ -114,6 +116,42 @@ fn the_first_board_is_solved_in_nine() {
     for (name, game) in positions(&db, 16) {
         assert_wins(&db, &game, 9, name);
     }
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn the_whole_quiz_wins_in_nine_from_the_first_board() {
+    let db = db();
+    let game = quiz(&db, 16, BLAZE_DESTROYER);
+    measure(&db, &own(&game), Expected::Win(9));
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn one_more_life_has_no_win_in_the_whole_quiz() {
+    let db = db();
+    let game = quiz(&db, 17, BLAZE_DESTROYER);
+    measure(&db, &own(&game), Expected::NoWin);
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn the_whole_quiz_wins_in_nine_without_knowing_the_own_deck() {
+    let db = db();
+    let game = quiz(&db, 16, BLAZE_DESTROYER);
+    measure(&db, &hand_only(game), Expected::Win(9));
+}
+
+/// 「手札だけの本人」の立場では、自分の山札の中身を替えても答えと行動を流した回数は変わらない。
+#[test]
+fn the_own_deck_does_not_change_the_hand_only_answer() {
+    let db = db();
+    let [fairy, destroyer] = [FAIRY, BLAZE_DESTROYER].map(|deck| {
+        let question = Question::hand_only(quiz(&db, 16, deck)).expect("a question inside a turn");
+        let solution = solve(&db, &question, |_| true);
+        (solution.answer, solution.steps)
+    });
+    assert_eq!(fairy, destroyer);
 }
 
 #[test]

@@ -7,22 +7,28 @@
 use std::io::Read as _;
 use std::path::Path;
 
-use cardsim_cards::CardIdTable;
+use cardsim_cards::{CardIdTable, CrestIdTable};
 use cardsim_core::CardId;
 use cardsim_cv::features::DESCRIPTOR_DIM;
 use cardsim_cv::flann::{DescriptorIndex, IndexConfig};
 use image::{RgbImage, RgbaImage};
 
 use crate::board::crystal_forms;
+use crate::crests::{CREST_TILE, CREST_TILE_STEP, CrestSample};
 
 /// 公式カード画像内の絵の領域（画像全体に対する相対座標）。名前やコストの帯を除く。
 const OFFICIAL_ART: [f32; 4] = [0.07, 0.18, 0.93, 0.81];
 /// 相似変換で画面上の位置を求めるための絵の中心。
 pub(crate) const ART_CENTER: [f32; 2] = [0.5, 0.495];
-/// 票を集める索引に使う、見本1枚の特徴の数。SIFTに渡す設定で、境目と応答が同じ特徴は全部残るので、
-/// 実際の数は少し超えることがある。
+/// 投票用の索引に入れる特徴数の上限。見本ごとに応答の強い順に選ぶ。
+/// 大きさが [`VOTE_MIN_SIZE`] 以上の特徴が上限に満たなくても、細かい特徴で補わない。
 const VOTE_FEATURES: usize = 300;
-/// 置き方を確かめるのに使う、見本1枚と切り出しの特徴の数。境目の扱いは [`VOTE_FEATURES`] と同じ。
+/// 投票用の特徴の大きさの下限（公式画像の画素数）。
+/// 手札の絵は公式の絵の3分の1ほどに縮んで写るので、細かい特徴は画面に残らない。
+/// 応答の強さだけで選ぶと細かい特徴に偏り、一部しか見えない絵に票が入らなくなる。
+const VOTE_MIN_SIZE: f32 = 4.0;
+/// 置き方を確かめるために見本と切り出しのそれぞれから抽出する特徴数の目安。
+/// SIFTは境目と同じ応答の特徴をすべて残すので、実際の数は設定値を超えることがある。
 pub(crate) const MATCH_FEATURES: usize = 1200;
 const OCTAVE_LAYERS: usize = 3;
 const CONTRAST_THRESHOLD: f32 = 0.01;
@@ -39,7 +45,7 @@ const SAME_ART_SIDE: u32 = 32;
 const SAME_ART_CORRELATION: f32 = 0.9;
 
 const MAGIC: &[u8; 8] = b"SVGALLRY";
-const VERSION: u32 = 1;
+const VERSION: u32 = 3;
 /// 見本を作り直すコマンド。読めない見本のエラーに添える。
 pub const REBUILD_COMMAND: &str = "cargo run -p cardsim-vision --release --example eye -- gallery";
 
@@ -132,6 +138,8 @@ pub struct Gallery {
     pub(crate) offsets: Vec<usize>,
     /// 票を集める索引。特徴は索引だけが持つ。
     pub(crate) index: Option<DescriptorIndex>,
+    /// クレストと信仰の丸の見本。
+    crests: Vec<CrestSample>,
 }
 
 /// [`Gallery::build`] の結果。
@@ -141,6 +149,8 @@ pub struct Built {
     pub missing: usize,
     /// 同じカード・同じ進化段階の絵がすでにあり、見本から除いた画像の数。
     pub same_art: usize,
+    /// 元の画像が無く、丸の見本を作れなかった表の行の数。
+    pub crests_missing: usize,
 }
 
 /// 絵の特徴を取る。`features` は残す数で、境目と応答が同じ特徴は全部残る。
@@ -211,6 +221,18 @@ fn same_art(a: &[f32], b: &[f32]) -> bool {
     a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() >= SAME_ART_CORRELATION
 }
 
+/// 投票用の索引に入れる記述子。`found` の特徴は応答の強い順に並んでいる。
+fn vote_descriptors(found: &cardsim_cv::features::Features) -> Vec<u8> {
+    found
+        .keypoints
+        .iter()
+        .zip(found.descriptors.as_chunks::<DESCRIPTOR_DIM>().0)
+        .filter(|(key, _)| key.size >= VOTE_MIN_SIZE)
+        .take(VOTE_FEATURES)
+        .flat_map(|(_, descriptor)| quantized(descriptor))
+        .collect()
+}
+
 /// 見本1枚の特徴と、票を集める索引の特徴。
 fn entry(source: &Source) -> (Entry, Vec<u8>) {
     let (width, height) = source.image.dimensions();
@@ -221,8 +243,9 @@ fn entry(source: &Source) -> (Entry, Vec<u8>) {
         gray.as_ref()
             .and_then(|gray| features_of(gray.view(), features))
     };
-    let votes = extract(VOTE_FEATURES)
-        .map(|found| quantized(&found.descriptors))
+    // 大きさで絞る前に候補を落とさないよう、特徴数に上限を設けない（0）。
+    let votes = extract(0)
+        .map(|found| vote_descriptors(&found))
         .unwrap_or_default();
     let (points, descriptors) = extract(MATCH_FEATURES)
         .map(|found| {
@@ -349,11 +372,30 @@ impl Gallery {
                 images_dir.display()
             ));
         }
+        let (crests, crests_missing) = crest_samples(
+            catalog,
+            &cardsim_cards::crest_id_table(),
+            &listed,
+            images_dir,
+        )?;
         Ok(Built {
-            gallery: Self::from_entries(entries),
+            gallery: Self::from_entries(entries).with_crests(crests),
             missing,
             same_art: same,
+            crests_missing,
         })
+    }
+
+    /// クレストと信仰の丸の見本を持たせる。
+    #[must_use]
+    pub fn with_crests(mut self, crests: Vec<CrestSample>) -> Gallery {
+        self.crests = crests;
+        self
+    }
+
+    /// クレストと信仰の丸の見本。
+    pub fn crests(&self) -> &[CrestSample] {
+        &self.crests
     }
 
     fn with_index(entries: Vec<Entry>, offsets: Vec<usize>, votes: Vec<f32>) -> Gallery {
@@ -369,6 +411,7 @@ impl Gallery {
             entries,
             offsets,
             index,
+            crests: Vec::new(),
         }
     }
 
@@ -408,6 +451,11 @@ impl Gallery {
                 }
             }
             out.extend_from_slice(&entry.descriptors);
+        }
+        put_u32(&mut out, self.crests.len());
+        for sample in &self.crests {
+            out.extend_from_slice(&sample.card.raw().to_le_bytes());
+            out.extend_from_slice(&sample.rgb);
         }
         out
     }
@@ -493,23 +541,65 @@ impl Gallery {
         if offsets.last() != Some(&total) {
             return Err("has a wrong total".to_string());
         }
+        let mut crests = Vec::new();
+        for _ in 0..reader.u32()? {
+            crests.push(CrestSample {
+                card: CardId::new(reader.u32()? as u32),
+                rgb: reader.bytes(CREST_TILE * CREST_TILE * 3)?,
+            });
+        }
         if reader.source.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
             return Err("has trailing bytes".to_string());
         }
-        Ok(Self::with_index(entries, offsets, votes))
+        Ok(Self::with_index(entries, offsets, votes).with_crests(crests))
     }
+}
+
+/// 表の全行の丸の見本。`listed` が偽の付与元は除き、画像が手元に無い行は数えて飛ばす。
+fn crest_samples(
+    catalog: &cardsim_data::CardCatalog,
+    table: &CrestIdTable,
+    listed: &impl Fn(CardId) -> bool,
+    images_dir: &Path,
+) -> Result<(Vec<CrestSample>, usize), String> {
+    let mut samples = Vec::new();
+    let mut missing = 0;
+    for crop in table.iter() {
+        let parent = crop.parent();
+        if !listed(parent) {
+            continue;
+        }
+        let hash = catalog.get(parent).and_then(|meta| {
+            if crop.evolved {
+                meta.evo_image_hash.as_deref()
+            } else {
+                Some(meta.image_hash.as_str())
+            }
+        });
+        let path = hash.map(|hash| images_dir.join(format!("{hash}.png")));
+        let Some(path) = path.filter(|path| path.exists()) else {
+            missing += 1;
+            continue;
+        };
+        let art = image::open(&path)
+            .map_err(|e| format!("failed to read card image '{}': {e}", path.display()))?
+            .into_rgb8();
+        samples.push(CrestSample::from_art(&art, crop));
+    }
+    Ok((samples, missing))
 }
 
 /// 形式の版と、特徴の値が決まる設定。どれかが違う見本は読まない。
 fn header() -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     out.extend_from_slice(&VERSION.to_le_bytes());
-    for value in [VOTE_FEATURES, MATCH_FEATURES, OCTAVE_LAYERS] {
+    for value in [VOTE_FEATURES, MATCH_FEATURES, OCTAVE_LAYERS, CREST_TILE] {
         put_u32(&mut out, value);
     }
     for value in [CONTRAST_THRESHOLD, EDGE_THRESHOLD, SIGMA]
         .into_iter()
         .chain(OFFICIAL_ART)
+        .chain([VOTE_MIN_SIZE, CREST_TILE_STEP])
     {
         out.extend_from_slice(&value.to_le_bytes());
     }

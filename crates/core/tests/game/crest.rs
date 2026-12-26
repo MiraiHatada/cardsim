@@ -12,6 +12,7 @@ mod slots {
             countdown: None,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         };
         let faith = || Faith {
             source: CardId::new(901),
@@ -153,6 +154,7 @@ mod effect_steps {
                 countdown: Some(1),
                 once_used: false,
                 options_used: 0,
+                seq_step: 0,
             });
         // カウントを持たない（永続の）クレストは変わらない。
         player_mut(&mut g, Seat::First)
@@ -164,6 +166,7 @@ mod effect_steps {
                 countdown: None,
                 once_used: false,
                 options_used: 0,
+                seq_step: 0,
             });
         g.step(&db, Action::Play { hand: 0 }).expect("play");
         let me = g.player(Seat::First);

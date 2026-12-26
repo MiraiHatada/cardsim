@@ -19,7 +19,7 @@ fn one_attack_wins() {
     );
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!("an attack for the last life wins: {:?}", solution.answer);
     };
@@ -58,7 +58,7 @@ fn a_ward_must_fall_before_the_leader_and_a_choice_is_not_an_action() {
     set_hand(&mut game, Seat::First, &[DRAGONEWT_CRUSH]);
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the spell removes the ward and an attack wins: {:?}",
@@ -90,7 +90,7 @@ fn a_turn_end_ability_wins_on_the_same_turn() {
     set_hand(&mut game, Seat::First, &[SPIKE_DRAGON]);
     set_life(&mut game, Seat::Second, 3);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the turn-end evolve burns the leader: {:?}",
@@ -121,7 +121,7 @@ mod opponents_turn_start {
 
     /// `solve` の答えが、「ターン終了」だけの1手。
     fn assert_end_turn_wins(db: &cardsim_core::CardDb, game: &cardsim_core::Game) {
-        let solution = solve(db, &own(game), |_| true).expect("the position is supported");
+        let solution = solve_and_find(db, &own(game));
         let Answer::Found(plan) = solution.answer else {
             panic!("ending the turn wins: {:?}", solution.answer);
         };
@@ -131,7 +131,7 @@ mod opponents_turn_start {
 
     /// `solve` の答えが「無い」で、`hidden_branches` が偽。
     fn assert_no_win(db: &cardsim_core::CardDb, game: &cardsim_core::Game) {
-        let solution = solve(db, &own(game), |_| true).expect("the position is supported");
+        let solution = solve_and_find(db, &own(game));
         assert!(
             matches!(
                 solution.answer,
@@ -215,7 +215,7 @@ mod opponents_turn_start {
             Seat::First,
             &[(FAIRY, 1, 1, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE)],
         );
-        let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+        let solution = solve_and_find(&db, &own(&game));
         let Answer::Found(plan) = solution.answer else {
             panic!("an attack and ending the turn win: {:?}", solution.answer);
         };
@@ -320,7 +320,7 @@ mod opponents_turn_start {
                 "the drawn card decides the result: {deck:?}"
             );
 
-            let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+            let solution = solve_and_find(&db, &own(&game));
             assert!(
                 matches!(
                     solution.answer,
@@ -330,6 +330,13 @@ mod opponents_turn_start {
                 ),
                 "the draw at the opponent's turn start is unseen: {:?}",
                 solution.answer
+            );
+            // `find` も相手のターンに入ってからの打ち切りを数えない。
+            assert_eq!(
+                assert_find_gives_up(&db, &own(&game), "the opponent's draw"),
+                Answer::NoWin {
+                    hidden_branches: false
+                }
             );
             answers.push((solution.answer, solution.steps));
         }
@@ -346,7 +353,7 @@ fn a_drawn_card_does_not_have_to_be_used() {
     set_deck(&mut game, Seat::First, &[FORESIGHT, FAIRY]);
     set_life(&mut game, Seat::Second, 2);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the combo attack wins whatever is drawn: {:?}",
@@ -366,7 +373,7 @@ fn a_drawn_card_that_cannot_win_makes_the_turn_lose() {
     set_deck(&mut game, Seat::First, &[QUICKBLADER, FIRE_LIZARD]);
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     assert!(
         matches!(
             solution.answer,
@@ -388,7 +395,7 @@ fn a_drawn_storm_follower_is_played_for_the_win() {
     set_deck(&mut game, Seat::First, &[QUICKBLADER, MARAUDER]);
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "both drawn followers can attack for the win: {:?}",
@@ -414,7 +421,7 @@ fn a_search_with_one_matching_card_is_deterministic() {
     );
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the only follower in the deck attacks for the win: {:?}",
@@ -434,7 +441,7 @@ fn a_follower_summoned_from_the_deck_attacks_for_the_win() {
     set_deck(&mut game, Seat::First, &[QUICKBLADER, FORESIGHT, FORESIGHT]);
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the summoned storm follower attacks for the win: {:?}",
@@ -473,7 +480,7 @@ fn every_random_outcome_must_win() {
     );
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     assert!(
         matches!(
             solution.answer,
@@ -514,7 +521,7 @@ fn every_random_outcome_wins_when_both_followers_fall() {
     );
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let solution = solve(&db, &question, |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &question);
     let Answer::Found(plan) = solution.answer else {
         panic!("both arrows kill both followers: {:?}", solution.answer);
     };
@@ -550,10 +557,10 @@ fn cutting_off_mid_way_returns_unknown_with_the_completed_depth() {
     set_deck(&mut game, Seat::Second, &[FAIRY; 5]);
     set_life(&mut game, Seat::Second, 1);
     let question = own(&game);
-    let full = solve(&db, &question, |_| true).expect("the position is supported");
+    let full = solve_and_find(&db, &question);
     assert!(matches!(full.answer, Answer::Found(ref plan) if plan.length() == 2));
     // 深さ1の3手（【守護】への攻撃2つとターン終了）を調べ終え、深さ2の最初の手で打ち切る。
-    let cut = solve(&db, &question, |steps| steps < 4).expect("the position is supported");
+    let cut = solve(&db, &question, |steps| steps < 4);
     assert_eq!(cut.answer, Answer::Unknown { tested: 1 });
 }
 
@@ -569,7 +576,7 @@ fn a_copy_from_the_unseen_deck_cannot_be_counted() {
         set_hand(&mut game, Seat::First, &[FAIRY]);
         set_deck(&mut game, Seat::Second, enemy_deck);
         set_life(&mut game, Seat::Second, 1);
-        let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+        let solution = solve_and_find(&db, &own(&game));
         assert!(
             matches!(
                 solution.answer,
@@ -616,7 +623,7 @@ fn the_opponents_draw_after_the_last_words_does_not_stop_the_win() {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut game, Seat::Second, 3);
-    let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the ward falls and the leader takes the attack: {:?}",
@@ -660,7 +667,7 @@ fn two_opponent_draws_in_one_action_do_not_stop_the_win() {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut game, Seat::Second, 3);
-    let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the ward falls and the leader takes the attack: {:?}",
@@ -684,7 +691,7 @@ fn our_card_that_makes_the_opponent_draw_can_still_win() {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut game, Seat::Second, 1);
-    let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the drawn storm follower attacks for the win: {:?}",
@@ -707,7 +714,7 @@ fn making_the_opponent_draw_from_an_empty_deck_wins() {
     // 「ターン終了」では、相手が山札切れになる前にクレストでこちらが倒れる [rule:turn-start.order]。
     set_crest(&mut game, Seat::Second, ELMOTT_CREST);
     set_life(&mut game, Seat::First, 1);
-    let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the opponent draws from the empty deck and loses: {:?}",
@@ -733,16 +740,18 @@ fn a_question_outside_a_turn_or_with_other_hidden_cards_is_refused() {
             .map(|card| card.id),
     );
     assert_eq!(
-        solve(&db, &Question::with_hidden(game.clone(), hidden), |_| true).err(),
+        Question::with_hidden(game.clone(), hidden).err(),
         Some(SolveError::UnsupportedHiddenCards),
-        "only the owner's hidden cards are supported"
+        "only the hidden cards of the two standpoints are supported"
     );
     game.phase = Phase::Over(Outcome::Win(Seat::First));
-    assert_eq!(
-        Question::own(game).err(),
-        Some(SolveError::NotATurn),
-        "a finished game has no turn to solve"
-    );
+    for question in [Question::own(game.clone()), Question::hand_only(game)] {
+        assert_eq!(
+            question.err(),
+            Some(SolveError::NotATurn),
+            "a finished game has no turn to solve"
+        );
+    }
 }
 
 #[test]
@@ -751,7 +760,7 @@ fn a_position_that_never_touches_the_unseen_cards_has_no_hidden_branch() {
     let mut game = base_game(&db, 35);
     game.turn = 5;
     set_deck(&mut game, Seat::Second, &[FAIRY; 5]);
-    let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&game));
     assert!(
         matches!(
             solution.answer,
@@ -788,7 +797,7 @@ fn hidden_cards_do_not_change_the_answer_or_the_work() {
             DRAGONEWT_CRUSH,
         ],
     );
-    let solution = solve(&db, &own(&copy), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&copy));
     assert!(
         matches!(
             solution.answer,
@@ -829,7 +838,7 @@ fn hidden_cards_do_not_change_the_answer_or_the_work() {
         &[FAIRY, QUICKBLADER, GARDEN, ARROW, FORESIGHT],
     );
     set_life(&mut draw, Seat::Second, 3);
-    let solution = solve(&db, &own(&draw), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&draw));
     assert!(
         matches!(solution.answer, Answer::Found(ref plan) if plan.length() == 2),
         "the ward falls and the leader takes the attack: {:?}",
@@ -853,7 +862,7 @@ fn hidden_cards_do_not_change_the_answer_or_the_work() {
     set_hand(&mut condition, Seat::Second, &[FAIRY]);
     set_ep(&mut condition, Seat::First, 1, 0);
     set_life(&mut condition, Seat::Second, 1);
-    let solution = solve(&db, &own(&condition), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&condition));
     assert!(
         matches!(
             solution.answer,
@@ -867,12 +876,16 @@ fn hidden_cards_do_not_change_the_answer_or_the_work() {
 
     // どれも、相手の見えないカードを丸ごと別のカードに替えても、答えと調べた局面の数は変わらない。
     for game in [copy, draw, condition] {
-        let first = solve(&db, &own(&game), |_| true).expect("the position is supported");
+        let first = solve_and_find(&db, &own(&game));
         let mut replaced = game.clone();
         replace_hidden_cards(&mut replaced, Seat::First);
-        let second = solve(&db, &own(&replaced), |_| true).expect("the position is supported");
+        let second = solve_and_find(&db, &own(&replaced));
         assert_eq!(first.answer, second.answer);
         assert_eq!(first.steps, second.steps);
+        assert_eq!(
+            find_within(&db, &own(&game), FIND_ENOUGH),
+            find_within(&db, &own(&replaced), FIND_ENOUGH)
+        );
     }
 }
 
@@ -899,7 +912,7 @@ fn an_evolution_that_reads_the_unseen_hand_cannot_be_counted() {
         set_hand(&mut game, Seat::Second, enemy_hand);
         set_ep(&mut game, Seat::First, 1, 0);
         set_life(&mut game, Seat::Second, 1);
-        let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+        let solution = solve_and_find(&db, &own(&game));
         assert!(
             matches!(
                 solution.answer,
@@ -922,11 +935,11 @@ fn an_evolution_that_reads_the_unseen_hand_cannot_be_counted() {
 }
 
 #[test]
-fn a_representative_draw_cannot_make_the_evolution_read_the_unseen_hand() {
+fn an_evolution_cannot_read_the_card_the_opponent_just_drew() {
     let db = db();
     // (card:10502120) の【進化時】は、(card:10221310) で相手が引いた1枚も相手の手札として読む。
     // (card:10502120) はデッキにあり、このスペルで引かないと手に入らない。
-    // 引いた1枚は見えないので、代表の候補が何でも答えが変わらないことを確かめる。
+    // 引いた1枚は中身の無い札なので、相手の山札を替えても答えと行動を流した回数は変わらない。
     let mut steps = None;
     for enemy_deck in [&[FAIRY; 2][..], &[SPIKE_DRAGON; 2][..]] {
         let mut game = base_game(&db, 39);
@@ -946,7 +959,7 @@ fn a_representative_draw_cannot_make_the_evolution_read_the_unseen_hand() {
         );
         set_ep(&mut game, Seat::First, 1, 0);
         set_life(&mut game, Seat::Second, 1);
-        let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+        let solution = solve_and_find(&db, &own(&game));
         assert!(
             matches!(
                 solution.answer,
@@ -968,6 +981,39 @@ fn a_representative_draw_cannot_make_the_evolution_read_the_unseen_hand() {
 }
 
 #[test]
+fn a_cost_condition_on_an_empty_enemy_hand_asks_nothing() {
+    let db = db();
+    // 《文面:10502120》
+    // 相手の手札が0枚なら中身を尋ねずに合計が0と分かる。自分の手札の合計は4なので条件を満たす。
+    // 【守護】を破壊して、(card:90011110) の攻撃で勝つ。
+    let mut game = base_game(&db, 38);
+    game.turn = 7;
+    set_hand(&mut game, Seat::First, &[BATTLE_MERCHANT]);
+    set_board(
+        &mut game,
+        Seat::First,
+        &[
+            (FAIRY, 3, 4, Keywords::NONE, 4, cardsim_core::Tribes::PIXIE),
+            (GUNBAI, 4, 5, Keywords::NONE, 4, cardsim_core::Tribes::NONE),
+        ],
+    );
+    set_board(
+        &mut game,
+        Seat::Second,
+        &[(FAIRY, 1, 20, Keywords::WARD, 0, cardsim_core::Tribes::PIXIE)],
+    );
+    set_hand(&mut game, Seat::Second, &[]);
+    set_ep(&mut game, Seat::First, 1, 0);
+    set_life(&mut game, Seat::Second, 1);
+    let solution = solve_and_find(&db, &own(&game));
+    let Answer::Found(plan) = solution.answer else {
+        panic!("nothing unseen is asked: {:?}", solution.answer);
+    };
+    // 進化と攻撃。
+    assert_eq!(plan.length(), 2);
+}
+
+#[test]
 fn evolving_another_follower_does_not_read_the_unseen_hand() {
     let db = db();
     // 場に(card:10502120) がいても、別のフォロワーを進化させるだけではその【進化時】は働かない。
@@ -985,7 +1031,7 @@ fn evolving_another_follower_does_not_read_the_unseen_hand() {
     set_hand(&mut game, Seat::Second, &[SPIKE_DRAGON]);
     set_ep(&mut game, Seat::First, 1, 0);
     set_life(&mut game, Seat::Second, 8);
-    let solution = solve(&db, &own(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &own(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("evolving the other follower wins: {:?}", solution.answer);
     };

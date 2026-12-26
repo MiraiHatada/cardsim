@@ -13,9 +13,12 @@
 //! 数値とカードの種類は、開いたデータの `CardDb`（リビジョンを指定したなら巻き戻した定義）から読む。
 //! 名前・文面・画像のキー・タイプの名前は目録から読む。
 
+use std::sync::LazyLock;
+
+use cardsim_cards::{CrestCrop, CrestIdTable, crest_id_table};
 use cardsim_core::{
-    Action, CardDb, CardDef, CardId, CardKind, Class, Evolution, Game, InstanceId, Keywords,
-    Outcome, Phase, Seat, SigilKind, Tribes, ViewEvent,
+    Action, CardDb, CardDef, CardId, CardKind, Class, DeckBottom, Evolution, Game, InstanceId,
+    Keywords, LeaderMarks, Outcome, Phase, Seat, SigilKind, Tribes, ViewEvent,
 };
 use cardsim_data::{CardCatalog, CardMeta};
 
@@ -67,6 +70,49 @@ pub enum ExtraPp {
     Armed,
 }
 
+/// クレストか【信仰】の丸に入れる絵。付与元のカードの絵を丸く切り出す。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaceView {
+    /// 付与元のカードの絵。知らないカードなら `None`。
+    pub image_key: Option<String>,
+    /// 丸の中心のx座標。絵の幅を1000とする。
+    pub x: u32,
+    /// 丸の中心のy座標。絵の高さを1000とする。
+    pub y: u32,
+    /// 丸の直径。絵の幅を1000とする。
+    pub diameter: u32,
+}
+
+impl FaceView {
+    /// `id` はクレストか信仰のID。切り方の表に無ければ、進化前の絵の上寄りの真ん中を切る。
+    fn new(catalog: &CardCatalog, id: CardId) -> Self {
+        static TABLE: LazyLock<CrestIdTable> = LazyLock::new(crest_id_table);
+        let crop = TABLE.get(id).copied().unwrap_or(CrestCrop {
+            crest: id,
+            evolved: false,
+            x: 500,
+            y: 350,
+            diameter: 195,
+        });
+        let evolution = if crop.evolved {
+            Evolution::Evolved
+        } else {
+            Evolution::None
+        };
+        Self {
+            image_key: image_key(catalog.get(crop.parent()), evolution),
+            x: crop.x,
+            y: crop.y,
+            diameter: crop.diameter,
+        }
+    }
+}
+
+/// 信仰を置いたカードから、信仰のIDを求める。8桁目が2 [fact:card-id.parent]。
+fn faith_id(source: CardId) -> CardId {
+    CardId::new(source.raw() / 10 * 10 + 2)
+}
+
 /// リーダーが持つクレスト。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrestView {
@@ -75,6 +121,7 @@ pub struct CrestView {
     pub card: CardId,
     /// カード名から「クレスト：」を外したもの。
     pub name: String,
+    pub face: FaceView,
     pub countdown: Option<u8>,
     /// カードが読む数。
     pub counts: Vec<CountRow>,
@@ -86,6 +133,7 @@ pub struct FaithView {
     /// それを置いたカード。名前は信仰の名前になる。
     pub card: CardId,
     pub name: String,
+    pub face: FaceView,
     /// 信仰値。
     pub value: u32,
     /// 得ている能力の数（「自分の信仰は「…」を持つ」。繰り返しを含む）。
@@ -359,15 +407,26 @@ pub struct SeatView {
     pub active: bool,
     pub life: i32,
     pub max_life: i32,
+    /// リーダーが【バリア】を持つ [rule:damage.leader-barrier]。期限つきの分も含む。
+    pub leader_barrier: bool,
+    /// リーダーが1以上のダメージを0にする能力を持つ [rule:damage.leader-zero-shield]。期限つきの分も含む。
+    pub leader_zero_shield: bool,
+    /// リーダーが受けるダメージの増加分の合計 [rule:damage.taken-plus-one-stacks]。
+    pub leader_damage_taken_bonus: u8,
     pub pp: u8,
     pub max_pp: u8,
     pub ep: u8,
     pub sep: u8,
     pub extra_pp: ExtraPp,
+    /// エクストラPPが再び使えるまでのターン数。自分のターンだけを数える。未使用か、もう使えない場合は `None`。
+    pub extra_pp_returns_in: Option<u32>,
+    /// 得た順。枠は `faiths` の後に続く。
     pub crests: Vec<CrestView>,
     /// リーダーエリアの【信仰】（クレストと5つの枠を共有する）。
     pub faiths: Vec<FaithView>,
     pub deck_len: usize,
+    /// デッキの下が勝利のカードか [rule:zones.deck-out]。
+    pub deck_victory: bool,
     /// ゲームで見せる墓場の数。
     pub cemetery_count: u32,
     pub hand_len: usize,
@@ -484,7 +543,7 @@ pub(crate) fn cemetery_cards(
                         lists[seat.index()].push(ListedCardView::new(db, catalog, card.truth));
                     }
                 }
-                ViewEvent::Burned { seat, card } => {
+                ViewEvent::Burned { seat, card, .. } => {
                     if shows_hand_card(card.known_to, seat, visibility) {
                         lists[seat.index()].push(ListedCardView::new(db, catalog, card.truth));
                     }
@@ -637,6 +696,7 @@ fn seat_view(
                 || card_name(db, None, crest.card),
                 |meta| meta.def.name.trim_start_matches("クレスト：").to_string(),
             ),
+            face: FaceView::new(catalog, crest.card),
             countdown: crest.countdown,
             counts: counter.crest(seat, crest.card, crest.id),
         })
@@ -648,6 +708,7 @@ fn seat_view(
         .map(|faith| FaithView {
             card: faith.source,
             name: card_name(db, catalog.get(faith.source), faith.source),
+            face: FaceView::new(catalog, faith_id(faith.source)),
             value: faith.value,
             granted: faith.granted.len(),
         })
@@ -722,19 +783,25 @@ fn seat_view(
             })
         })
         .collect();
+    let marks = player.leader_marks.current(LeaderMarks::NONE);
     SeatView {
         seat,
         active,
         life: player.life,
         max_life: player.max_life,
+        leader_barrier: marks.contains(LeaderMarks::BARRIER),
+        leader_zero_shield: marks.contains(LeaderMarks::DAMAGE_CAP_0),
+        leader_damage_taken_bonus: player.leader_damage_taken_bonus,
         pp: player.pp,
         max_pp: player.max_pp,
         ep: player.ep,
         sep: player.sep,
         extra_pp,
+        extra_pp_returns_in: game.extra_pp_returns_in(seat),
         crests,
         faiths,
         deck_len: player.deck.len(),
+        deck_victory: player.deck_bottom == DeckBottom::Victory,
         cemetery_count: player.cemetery,
         hand_len: player.hand.len(),
         combo: player.combo,

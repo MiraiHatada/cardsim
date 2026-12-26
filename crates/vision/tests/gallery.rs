@@ -3,12 +3,15 @@
 use cardsim_core::CardId;
 use cardsim_nerve::{BoardKind, Unidentified};
 use cardsim_vision::board::{Rect, identify_card};
+use cardsim_vision::crests::{CREST_TILE, CrestSample};
 use cardsim_vision::gallery::{Gallery, Look, REBUILD_COMMAND, Source};
 use cardsim_vision::identify::{ANSWER_INLIERS, NO_MATCH_INLIERS};
-use image::{Rgb, RgbImage, Rgba, RgbaImage};
+use image::{RgbImage, Rgba, RgbaImage};
 
-/// 公式画像と同じ大きさ。
-const OFFICIAL: (u32, u32) = (530, 687);
+#[path = "common/art.rs"]
+mod art;
+use art::{OFFICIAL, pattern};
+
 /// 模様を貼る縮尺。
 const SCALE: f32 = 0.6;
 /// 1080pの画面に貼る模様の左上座標。
@@ -16,29 +19,6 @@ const ORIGIN: (i64, i64) = (700, 400);
 /// (card:10001110)（フォロワー）と、模様の見本に使うほかのカードID。
 const FIGHTER: u32 = 10_001_110;
 const OTHERS: [u32; 2] = [10_001_120, 10_001_130];
-
-/// `seed` で決まる模様。大きさと濃さの違う矩形を重ね、特徴点がたくさん取れるようにする。
-fn pattern(seed: u64) -> RgbImage {
-    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-    let mut next = move |bound: u64| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state % bound
-    };
-    let mut image = RgbImage::from_pixel(OFFICIAL.0, OFFICIAL.1, Rgb([128, 128, 128]));
-    for _ in 0..900 {
-        let (w, h) = (6 + next(40) as u32, 6 + next(40) as u32);
-        let (x0, y0) = (next(520) as u32, next(680) as u32);
-        let colour = Rgb([next(256) as u8, next(256) as u8, next(256) as u8]);
-        for y in y0..(y0 + h).min(OFFICIAL.1) {
-            for x in x0..(x0 + w).min(OFFICIAL.0) {
-                image.put_pixel(x, y, colour);
-            }
-        }
-    }
-    image
-}
 
 fn source(card: u32, seed: u64) -> Source {
     Source {
@@ -58,13 +38,17 @@ fn gallery() -> Gallery {
 
 /// 模様を縮めて `degrees` だけ回し、`ORIGIN` に貼った画面。回転の中心は貼った模様の中心。
 fn screen(seed: u64, degrees: f32) -> RgbaImage {
-    let official = pattern(seed);
+    pasted(&pattern(seed), SCALE, degrees)
+}
+
+/// 指定した絵を `scale` 倍して回転し、`ORIGIN` に貼った画面。
+fn pasted(official: &RgbImage, scale: f32, degrees: f32) -> RgbaImage {
     let size = (
-        (OFFICIAL.0 as f32 * SCALE) as u32,
-        (OFFICIAL.1 as f32 * SCALE) as u32,
+        (OFFICIAL.0 as f32 * scale) as u32,
+        (OFFICIAL.1 as f32 * scale) as u32,
     );
     let small = image::imageops::resize(
-        &official,
+        official,
         size.0,
         size.1,
         image::imageops::FilterType::Triangle,
@@ -120,13 +104,12 @@ fn framed(art: u64, frame: u64) -> RgbImage {
     image
 }
 
-/// 見本と索引にどの画像が入るかを確かめる。
+/// 見本にどの画像が入るかを確かめる。
 mod build {
     use super::*;
     use cardsim_cards::{CardIdTable, TableCard};
     use cardsim_core::{CardDef, CardKind};
     use cardsim_data::{CardCatalog, ImportedCard, ImportedCatalog, ImportedStyle};
-    use cardsim_vision::art::ArtIndex;
     use std::path::PathBuf;
 
     /// 枠違いと絵違いのスタイルを持つカード、同じ絵の別のカード、【結晶】を持つカードとその形。
@@ -242,17 +225,6 @@ mod build {
         assert_eq!(built.gallery.len(), expected.len());
         assert!(built.gallery.to_bytes() == expected.to_bytes());
     }
-
-    #[test]
-    fn the_art_index_leaves_out_the_crystal_form() {
-        let dir = images("art-index-build");
-        let index = ArtIndex::build(&catalog(), &table(), &dir).expect("the images are read");
-        let cards: Vec<u32> = index.entries.iter().map(|entry| entry.card_id).collect();
-        assert_eq!(
-            cards,
-            [STYLED, STYLED, STYLED, STYLED, STYLED, TWIN, PARENT]
-        );
-    }
 }
 
 #[test]
@@ -272,6 +244,58 @@ fn a_shrunk_piece_of_a_gallery_image_is_found_with_its_placement() {
     for (found, expected) in matched.center.iter().zip(expected) {
         assert!((found - expected).abs() < 3.0, "{matched:?}");
     }
+}
+
+/// 淡い模様の上にコントラストの高い小さな点を並べた絵。
+/// 点の中央を明るく周囲を暗くして、縮小すると明暗がほぼ打ち消し合うようにする。
+/// 点の応答は模様の角より強いので、応答の強さだけで投票用の特徴を選ぶと点に偏る。
+fn speckled(seed: u64) -> RgbImage {
+    let mut image = pattern(seed);
+    for value in image.iter_mut() {
+        *value = (128 + (i16::from(*value) - 128) / 4) as u8;
+    }
+    for top in (8..OFFICIAL.1 - 8).step_by(DOT_PITCH) {
+        for left in (8..OFFICIAL.0 - 8).step_by(DOT_PITCH) {
+            for (dx, dy) in (0..5).flat_map(|y| (0..5).map(move |x| (x, y))) {
+                let centre = (1..4).contains(&dx) && (1..4).contains(&dy);
+                let change = if centre { 127 } else { -72 };
+                for value in &mut image.get_pixel_mut(left + dx, top + dy).0 {
+                    *value = (i16::from(*value) + change).clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+    image
+}
+
+/// [`speckled`] の点の間隔。
+const DOT_PITCH: usize = 17;
+
+#[test]
+fn a_shrunk_side_of_a_finely_detailed_image_still_gets_votes() {
+    // 手札の絵は公式の絵の3分の1ほどに縮み、隣のカードに隠れて左の帯だけが見える。
+    const HAND_SCALE: f32 = 0.35;
+    let gallery = Gallery::from_sources(&[
+        Source {
+            card: CardId::new(FIGHTER),
+            look: Look::Normal,
+            image: speckled(1),
+        },
+        source(OTHERS[0], 2),
+        source(OTHERS[1], 3),
+    ]);
+    let at = |x: f32, y: f32| {
+        [
+            (ORIGIN.0 as f32 + x * OFFICIAL.0 as f32 * HAND_SCALE) as u32,
+            (ORIGIN.1 as f32 + y * OFFICIAL.1 as f32 * HAND_SCALE) as u32,
+        ]
+    };
+    let ([x0, y0], [x1, y1]) = (at(0.07, 0.18), at(0.5, 0.81));
+    let matched = gallery
+        .identify(&pasted(&speckled(1), HAND_SCALE, 0.0), [x0, y0, x1, y1])
+        .expect("the image has a vote");
+    assert_eq!(matched.sample, 0, "{matched:?}");
+    assert!(matched.inliers >= ANSWER_INLIERS, "{matched:?}");
 }
 
 #[test]
@@ -323,10 +347,17 @@ fn a_small_or_empty_area_is_not_matched() {
 
 #[test]
 fn a_saved_gallery_reads_back_the_same() {
-    let made = gallery();
+    let crest = CrestSample {
+        card: CardId::new(10_000_010),
+        rgb: (0..CREST_TILE * CREST_TILE * 3)
+            .map(|i| (i % 251) as u8)
+            .collect(),
+    };
+    let made = gallery().with_crests(vec![crest.clone()]);
     let bytes = made.to_bytes();
     let read = Gallery::from_bytes(&bytes).expect("the bytes are a gallery");
     assert_eq!(read.len(), 3);
+    assert_eq!(read.crests(), [crest]);
     assert_eq!(read.to_bytes(), bytes);
     let frame = screen(1, 0.0);
     assert_eq!(read.identify(&frame, area()), made.identify(&frame, area()));
@@ -340,8 +371,8 @@ fn a_gallery_of_another_version_or_other_settings_is_an_error() {
             .err()
             .expect("the gallery is rejected")
     };
-    // マジックナンバーに続く版・投票用の特徴数・コントラスト閾値を個別に壊す。
-    for offset in [8, 12, 24] {
+    // 版、投票用の特徴数の上限、丸の見本の一辺、コントラスト閾値、投票用の特徴の大きさの下限、丸の見本の刻みを個別に壊す。
+    for offset in [8, 12, 24, 28, 56, 60] {
         let mut changed = bytes.clone();
         changed[offset] ^= 1;
         let message = error(&changed);
@@ -355,8 +386,8 @@ fn a_gallery_of_another_version_or_other_settings_is_an_error() {
     assert!(error(&other).contains("magic"));
     assert!(error(&bytes[..bytes.len() - 1]).contains("cut short"));
     // 見出しの直後（見本の数の次）にある特徴の合計を、ファイルに入りきらない数にする。
-    let mut huge = bytes[..60].to_vec();
-    huge[56..60].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut huge = bytes[..72].to_vec();
+    huge[68..72].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(error(&huge).contains("wrong total"));
     let mut longer = bytes.clone();
     longer.push(0);

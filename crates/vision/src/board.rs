@@ -304,6 +304,7 @@ mod tests {
             scale: 0.7,
             rotation: 0.0,
             center: [180.0, 320.0],
+            size: [530.0, 687.0],
         }
     }
 

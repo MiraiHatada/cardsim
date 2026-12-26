@@ -256,7 +256,7 @@ pub struct Unit {
     pub engage_used: bool,
     /// 持ち主の前のターンの開始以降に使った「自分のターンごとに1回」。
     pub once_used: bool,
-    /// 下に並ぶ能力から順に1つだけ働く（`Effect::InTurn`）。ここまでに働いた選択肢の数。
+    /// `Effect::InTurn` で次に働く選択肢の番号（0始まり）。最後の選択肢が働くと0に戻る [rule:amulet.sequential-end]。
     pub seq_step: u8,
     /// 下に並ぶ能力から、まだ働いていないものを1つランダムに働かせる：働いた選択肢、1つにつき1ビット（`Effect::RandomUnusedOption`）。
     /// 未使用の選択肢を順に働かせる `Effect::NextUnusedOption` も同じビットを使う [rule:crest.sequential]。
@@ -556,9 +556,11 @@ pub struct Crest {
     /// 持ち主の前のターンの開始以降に使った「自分のターンごとに1回」。
     pub once_used: bool,
     /// 下に並ぶ能力から、まだ働いていないものを1つランダムに働かせる：働いた選択肢、1つにつき1ビット（`Effect::RandomUnusedOption`）。
-    /// 選択肢を順に働かせる `Effect::InTurn` と `Effect::NextUnusedOption` も同じビットを使う [rule:crest.sequential]。
+    /// 未使用の選択肢を順に働かせる `Effect::NextUnusedOption` も同じビットを使う [rule:crest.sequential]。
     /// クレストはリーダーエリアにいる間これを持つ [rule:random.unused-option-per-card]。
     pub options_used: u8,
+    /// `Effect::InTurn` で次に働く選択肢の番号（0始まり）。最後の選択肢が働くと0に戻る [rule:crest.sequential]。
+    pub seq_step: u8,
 }
 
 /// リーダーエリア：クレストと【信仰】を置く場所 [rule:crest.leader-area-limit]。
@@ -1821,6 +1823,7 @@ mod tests {
         game.moments.start();
         game.moments.push(Moment {
             event: ViewEvent::TurnStarted { seat: Seat::First },
+            stage: None,
             known_to: SeatSet::ALL,
             game: game.clone(),
         });

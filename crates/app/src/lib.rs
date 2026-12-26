@@ -11,6 +11,7 @@
 //! | [`Interaction`]   | 操作に対応する合法手と強調箇所               |
 //! | [`TimelineView`]  | 履歴のログと選択した手の `think` 候補        |
 //! | [`MomentView`]    | 1手の中の経過の出来事と直後の盤面            |
+//! | [`GrantView`]     | 場の個体に付いた変化の1件                    |
 //! | [`RecordLibrary`] | 保存した対局記録の見出し一覧                 |
 //! | [`Cards`]         | カードデータの保持と表示・操作用の情報の構築 |
 //! | [`Labels`]        | 画面に出す固定の文言とその言語               |
@@ -19,6 +20,8 @@
 //! | [`UserStore`]     | 利用者のDB（`cardsim-store` の型を出し直す。デッキと記録の表） |
 //! | [`EyePort`]       | 目を起こし、握手を確かめ、読んだ1件を渡し、止める |
 //! | [`Job`]           | 子のプロセスを、閉じたら止まる箱に入れる |
+//! | [`SolveJob`]      | 別のスレッドで局面を解く仕事                 |
+//! | [`SolveHandle`]   | 解く仕事を止め、進み具合を読む取っ手         |
 //!
 //! `cardsim-app` はGUIフレームワークに依存しない。
 //! 画像のキャッシュ・ズーム・ホバーなどの表示状態はGUIが管理する。
@@ -29,7 +32,8 @@ mod cards;
 mod counts;
 mod cue;
 mod deck;
-mod eye;
+mod eye_config;
+mod grants;
 mod interaction;
 pub mod labels;
 mod library;
@@ -41,8 +45,10 @@ mod record_choices;
 mod record_edit;
 mod record_filter;
 mod rehash;
+mod rows;
 mod session;
 mod settings;
+mod solving;
 mod theme;
 mod timeline;
 mod win_rate;
@@ -57,9 +63,9 @@ pub use archetype::{
     rename_archetype_variant, set_archetype_attributes, set_archetype_name, set_deck_archetype,
 };
 pub use board::{
-    BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestView, ExtraPp, FaithView,
-    HandCardView, HandStats, HandView, ListedCardView, PhaseView, PlayedCardView, SeatView,
-    Visibility,
+    BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestView, ExtraPp, FaceView,
+    FaithView, HandCardView, HandStats, HandView, ListedCardView, PhaseView, PlayedCardView,
+    SeatView, Visibility,
 };
 pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError};
 pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
@@ -69,16 +75,17 @@ pub use deck::{
     deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
     save_deck,
 };
-pub use eye::{Eye, EyeConfig, EyeError, EyePort, EyeUpdate, Job, StopReason};
+pub use eye_config::eye_config;
+pub use grants::{GrantEffect, GrantSource, GrantView, unit_grants};
 pub use interaction::{ActionEntry, Button, Interaction, ModeOption, ModePrompt, Place, Zone};
-pub use labels::{CARD_BACK, Labels, MenuName, RecordCell, ScreenName, StatRow};
+pub use labels::{CARD_BACK, DiscName, Labels, MenuName, RecordCell, ScreenName, StatRow};
 pub use library::{
     ExportFailure, ExportReport, ImportError, ImportFailure, ImportReport, Imported, PlayerName,
     RecordLibrary, RecordOutcome, RecordPlayer, RecordSummary, export_file_name, export_record,
     export_record_replacing, export_records, import_kamo, import_kamo_files, open_record,
 };
 pub use r#match::{AgentJob, AgentOutcome, DeckTitle, Match, RenameOutcome};
-pub use moments::{MomentEvent, MomentView};
+pub use moments::{EndReason, MomentEvent, MomentView, end_reason};
 pub use notice::{DeckRejection, Notice, RecordProblem};
 pub use opponent::AgentKind;
 pub use record_choices::{
@@ -95,12 +102,18 @@ pub use record_filter::{
     RecordFilterChoices, SelfOutcome, TagFilter,
 };
 pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
+pub use rows::LogPart;
 pub use session::{
     CandidateRecord, GameSetup, RecordError, Resume, Session, Step, ThinkRecord, think_record,
 };
 pub use settings::Settings;
+pub use solving::{
+    Shortness, SolveAnswer, SolveHandle, SolveJob, SolveOutcome, SolveRefusal, Standpoint,
+};
 pub use theme::Theme;
-pub use timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry, TimelineView};
+pub use timeline::{
+    LogSection, LogView, MomentAt, ThoughtCandidateView, ThoughtView, TimelineEntry, TimelineView,
+};
 pub use win_rate::{
     WinRateAxis, WinRateAxisValue, WinRateCondition, WinRateCounts, WinRateExcluded, WinRateReport,
     WinRateRow, WinRateValue, count_win_rates, deck_win_rate_condition,
@@ -112,6 +125,9 @@ pub use cardsim_files::{
     RecordFileError, deck_display_name, file_stamp, list_decks, load_deck, read_file, replace_file,
     write_file,
 };
+
+// 画面が `cardsim-eye-port` に直接依存せずに済むよう、目のプロセスを起こして見張るAPIを出し直す。
+pub use cardsim_eye_port::{Eye, EyeConfig, EyeError, EyePort, EyeUpdate, Job, StopReason};
 
 // 目とappの1行の契約（`cardsim-nerve`）。画面はこの crate だけを読み、契約の crate を直に読まない。
 // `EyePort`・`Eye`・`EyeUpdate` の公開の型に現れるものを含め、契約の型と版の定数を出し直す。
@@ -163,6 +179,9 @@ pub use cardsim_drift::{
     PrintingDifference, PrintingDrift, TextDrift, data_drift,
 };
 
+// 画面が `cardsim-solve` に直接依存せずに済むよう、`SolveJob` の公開APIで使う型を再公開する。
+pub use cardsim_solve::{Branch, Goal, Next, Node, NodeId, Plan, STACK_BYTES, SolveError};
+
 // 画面が使う最新の形式だけを出し直す。ほかの版の問いは `cardsim-cards` を直に読む。
 pub use cardsim_cards::newest_format;
 
@@ -175,7 +194,7 @@ pub use cardsim_kamo::{
 // 上のビューが持つ core の型。画面はこのクレートだけに依存し、`Game` に触れない。
 pub use cardsim_core::{
     Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, KeywordChange, Keywords,
-    Outcome, Rarity, Seat, StatsChange, Tribes,
+    Outcome, RandomValue, Rarity, Seat, Stage, StageKind, StatsChange, Tribes,
 };
 
 // 記録の種類（再現できる記録と観測の記録）。記録の文法の型なので、記録の側から再エクスポートする。
@@ -183,3 +202,6 @@ pub use cardsim_kamo::RecordKind;
 
 // マリガンの交換の欄の長さ。画面が `cardsim-core` に依存せずに欄の型を書けるように。
 pub use cardsim_core::state::OPENING_HAND;
+
+// `DeckOut` で引いたカードの型。
+pub use cardsim_core::state::DeckBottom;

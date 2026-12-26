@@ -44,8 +44,11 @@ pub use effect::{
 };
 pub use enact::{Enactment, Ledger, LedgerUnit, PendingDraft};
 pub use hidden::{HiddenGame, HiddenSide, HideError};
-pub use moments::{AttackTarget, KeywordChange, Moment, StatsChange, ViewEvent};
+pub use moments::{
+    AttackTarget, KeywordChange, LeaderMarkChange, Moment, Stage, StageKind, StatsChange, ViewEvent,
+};
 pub use random::{RandomRequest, RandomValue};
+pub use resolve::OptionProgress;
 pub use rng::Rng;
 pub use rules::{EVOLVE_TURN, SUPER_EVOLVE_TURN};
 pub use state::{

@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | 入口 | `cardsim-gui`・`cardsim-eye` | 入力装置（画面）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない |
 | 窓口 | `cardsim-app`・`cardsim-vision` | 入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない） |
-| サービス | `cardsim-fetch`・`cardsim-files`・`cardsim-store`・`cardsim-arena` | アプリケーションサービス。サイト・DB・ファイル・対局を回す |
+| サービス | `cardsim-fetch`・`cardsim-files`・`cardsim-eye-port`・`cardsim-store`・`cardsim-arena` | アプリケーションサービス。サイト・DB・ファイル・目のプロセス・対局を回す |
 | 対局者 | `cardsim-eumenides` | エージェント（時刻・スレッドを使い、I/Oを行わない） |
 | 組み合わせ | `cardsim-deckcheck`・`cardsim-describe`・`cardsim-drift`・`cardsim-record`・`cardsim-raw` | 素材を組み合わせて答えか別の形を作る |
 | 素材 | `cardsim-cards`・`cardsim-data`・`cardsim-kamo`・`cardsim-belief`・`cardsim-solve`・`cardsim-encode` | core と値だけを読み、それぞれ1つのことを知る |
@@ -39,13 +39,14 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | 入口 | `cardsim-gui` | 引数を読み、画面を枠に登録する。bin を持つ |
 | 画面 | `cardsim-gui-play`・`cardsim-gui-records` | 左の一覧の行1つにつき1つ。ほかの画面を知らない |
 | 枠 | `cardsim-gui-frame` | ウィンドウ・メニュー・左の一覧と、画面が共有する状態。どの画面も知らない |
+| 盤面 | `cardsim-gui-board` | 渡された1枚の盤面を描き、押された場所を返す。共有する状態も対局の決まりも知らない |
 | 部品 | `cardsim-gui-parts` | 色・絵・札など、どの画面も使う見た目。状態を持つビューを知らない |
 
 ## crate ごとの表
 
 | ディレクトリ | 区分 | 性質 | 種類 | bin | examples | 直接の内部依存（`dev`・`build` は印） |
 | --- | --- | --- | --- | --- | --- | --- |
-| `crates/app` | 窓口 | shell | lib | — | — | cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-describe, cardsim-drift, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-locale, cardsim-nerve, cardsim-record, cardsim-store, cardsim-testcards(dev) |
+| `crates/app` | 窓口 | shell | lib | — | — | cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-describe, cardsim-drift, cardsim-eumenides, cardsim-eye-port, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-locale, cardsim-nerve, cardsim-record, cardsim-solve, cardsim-store, cardsim-testcards(dev) |
 | `crates/arena` | サービス | スレッドを使う | lib | — | — | cardsim-core, cardsim-eumenides, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/belief` | 素材 | 純粋 | lib | — | — | cardsim-core |
 | `crates/cards` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-loadout, cardsim-belief(dev), cardsim-data(dev), cardsim-files(dev), cardsim-raw(dev) |
@@ -57,13 +58,15 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/drift` | 組み合わせ | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data, cardsim-loadout, cardsim-files(dev), cardsim-testcards(dev) |
 | `crates/encode` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-belief(dev) |
 | `crates/eumenides` | 対局者 | スレッドを使う | lib | — | — | cardsim-belief, cardsim-core, cardsim-encode |
-| `crates/eye` | 入口 | shell | lib+bin | `cardsim-eye` | `window` | cardsim-vision, cardsim-app(dev), cardsim-nerve(dev) |
+| `crates/eye` | 入口 | shell | lib+bin | `cardsim-eye` | `window` | cardsim-vision, cardsim-eye-port(dev), cardsim-nerve(dev) |
+| `crates/eye-port` | サービス | shell | lib | — | — | cardsim-nerve |
 | `crates/fetch` | サービス | shell | lib | — | `fetch-cards`, `fetch-faq` | cardsim-core, cardsim-data, cardsim-raw, cardsim-files(dev), cardsim-mock-site(dev) |
 | `crates/files` | サービス | shell | lib | — | `card` | cardsim-data, cardsim-kamo, cardsim-raw, cardsim-core(dev) |
-| `crates/gui` | 画面（入口） | shell | bin | `cardsim-gui`, `gui-ctl` | — | cardsim-app, cardsim-gui-frame, cardsim-gui-play, cardsim-gui-records, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-gui-parts(dev), cardsim-kamo(dev), cardsim-raw(dev), cardsim-testcards(dev) |
+| `crates/gui` | 画面（入口） | shell | bin | `cardsim-gui`, `gui-ctl` | — | cardsim-app, cardsim-gui-frame, cardsim-gui-play, cardsim-gui-records, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-gui-board(dev), cardsim-gui-parts(dev), cardsim-kamo(dev), cardsim-raw(dev), cardsim-testcards(dev) |
+| `crates/gui-board` | 画面（盤面） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
 | `crates/gui-frame` | 画面（枠） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
 | `crates/gui-parts` | 画面（部品） | shell | lib | — | `cards` | cardsim-app |
-| `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
+| `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-board, cardsim-gui-frame, cardsim-gui-parts, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
 | `crates/gui-records` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-eumenides(dev), cardsim-gui-play(dev), cardsim-kamo(dev), cardsim-testcards(dev) |
 | `crates/kamo` | 素材 | 純粋 | lib | — | `rewrite-decks` | cardsim-core, cardsim-loadout |
 | `crates/loadout` | 値 | 純粋 | lib | — | — | cardsim-core |
@@ -77,7 +80,7 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/solve` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-cards(dev) |
 | `crates/store` | サービス | shell | lib | — | — | cardsim-core, cardsim-kamo, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/testcards` | 道具 | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data |
-| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-cards, cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-kamo, cardsim-nerve |
+| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-cards, cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-nerve |
 
 ## 製品
 
@@ -94,6 +97,7 @@ graph TD
     subgraph service["サービス"]
         fetch
         files
+        eye-port
         store
         arena
     end
@@ -137,8 +141,9 @@ graph TD
     app --> describe
     app --> drift
     app --> eumenides
+    app --> eye-port
     app --> files
-    app --> nerve
+    app --> solve
     app --> store
     vision --> cards
     vision --> files
@@ -146,6 +151,7 @@ graph TD
     fetch --> raw
     files --> kamo
     files --> raw
+    eye-port --> nerve
     store --> record
     arena --> eumenides
     arena --> record
@@ -163,9 +169,9 @@ graph TD
     app -.-> data
     app -.-> kamo
     app -.-> loadout
+    app -.-> nerve
     app -.-> record
     vision -.-> data
-    vision -.-> kamo
     fetch -.-> data
     files -.-> data
     store -.-> kamo
@@ -174,11 +180,11 @@ graph TD
     deckcheck -.-> loadout
     drift -.-> loadout
     record -.-> loadout
-    linkStyle 35,36,37,38,39,40,41,42,43,44,45,46,47,48,49 stroke:#999,stroke-width:1px
+    linkStyle 37,38,39,40,41,42,43,44,45,46,47,48,49,50,51 stroke:#999,stroke-width:1px
     classDef shell fill:#f3e3c8,color:#000
     classDef threaded fill:#dcd3ef,color:#000
     classDef pure fill:#d6e8f5,color:#000
-    class gui,eye,app,vision,fetch,files,store shell
+    class gui,eye,app,vision,fetch,files,eye-port,store shell
     class arena,eumenides threaded
     class deckcheck,describe,drift,record,raw,cards,data,kamo,belief,solve,encode,loadout,nerve,core,cv,locale pure
 ```
@@ -197,17 +203,22 @@ graph TD
     subgraph frame["枠"]
         gui-frame
     end
+    subgraph board["盤面"]
+        gui-board
+    end
     subgraph parts["部品"]
         gui-parts
     end
     gui --> gui-frame
     gui --> gui-play
     gui --> gui-records
+    gui-play --> gui-board
     gui-play --> gui-frame
     gui-play --> gui-parts
     gui-records --> gui-frame
     gui-records --> gui-parts
     gui-frame --> gui-parts
+    gui-board --> gui-parts
 ```
 
 ## 道具

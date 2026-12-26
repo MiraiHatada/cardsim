@@ -300,6 +300,8 @@ struct OriginEntry {
     first: usize,
     /// 観測者が知っているカードの種類。分からなければ `None`。
     kind: Option<CardId>,
+    /// 個体が公開されて手札かデッキを離れる出来事の番号。
+    left: usize,
 }
 
 /// 観測者に見えない相手の個体を作る出来事の枠。
@@ -364,11 +366,15 @@ struct Prepared {
     origin_entries: Vec<OriginEntry>,
     /// 個体が最初に公開される出来事の番号・引く期限・公開される前にいた領域。
     needed_other_info: UnordMap<InstanceId, (usize, usize, ReserveZone)>,
+    /// 相手の手札を離れる個体ごとに、引く期限と手札を離れる出来事の番号を記録する。
+    hand_leaves: UnordMap<InstanceId, (usize, usize)>,
     /// 相手の手札・デッキに隠れて加わったコピーの出来事の番号と、コピー元の種類の候補。
     /// 値が `None` なら種類は絞らない。
     copy_enter_kinds: UnordMap<usize, Option<BTreeSet<CardId>>>,
     /// 知識の出来事が、初期リストの宣言のほかに名指す個体。入れ替えの相手にしない。
     named: UnordSet<InstanceId>,
+    /// 各個体を最後に名指す知識の出来事の番号。それより前に手札・デッキから消すと矛盾する。
+    last_named: UnordMap<InstanceId, usize>,
     /// マリガンで戻る位置に引く、隠れた引きの出来事の番号。公開される個体は引けない。
     protected_draws: UnordSet<usize>,
     /// マリガンで戻る手札の位置。そこに引くカードは、公開される個体にしない。
@@ -377,6 +383,10 @@ struct Prepared {
     mulligan_end: [usize; 2],
     /// 相手の非公開の引きの枠。1枚ごとに出来事の番号と引き方を持つ。
     slots: Vec<(usize, DrawMethod)>,
+    /// 相手の燃えた引き。出来事の番号の昇順に、番号と引き方を持つ。公開される個体は割り当てない。
+    burns: Vec<(usize, DrawMethod)>,
+    /// 観測者の燃えた引きで種類が分かるもの。出来事の番号の昇順に、番号と種類と引き方を持つ。
+    own_burns: Vec<(usize, CardId, DrawMethod)>,
     /// 種類を公開して領域を出た個体の種類と出来事の番号。
     leave_kinds: UnordMap<InstanceId, CardId>,
     leave_at: UnordMap<InstanceId, usize>,
@@ -427,10 +437,13 @@ struct Gen<'a> {
     pinned: BTreeMap<InstanceId, CardId>,
     /// 割り当てた、初期の個体のカードの種類。
     kind_of: BTreeMap<InstanceId, CardId>,
-    /// 公開されるまでに引かれていなければならない初期の個体（公開の出来事の番号, ID）。番号の昇順。
+    /// 公開されるまでに引かれていなければならない個体（期限の出来事の番号, ID）。
+    /// 整列の後で末尾に足すので、期限の昇順とは限らない。
     needed_pool: Vec<(usize, InstanceId)>,
     /// 推測で結び付けた公開の種類を持つ個体（見えずに出たカード・コピー元・融合の対象）。
     soft_pins: Vec<InstanceId>,
+    /// `soft_pins` の各個体がどの出来事まで手札かデッキに残る必要があるかを示す番号。
+    soft_present: BTreeMap<InstanceId, usize>,
     /// 観測者が相手のカードをコピーした出来事の番号と、コピーしたカードの種類。
     copy_kinds: UnordMap<usize, CardId>,
     /// 直前のコピーの出来事の番号と、同じ効果でコピー元にした個体。
@@ -805,6 +818,20 @@ fn first_named(events: &[KnowledgeEvent]) -> UnordMap<InstanceId, usize> {
     first
 }
 
+/// 各個体を最後に名指す知識の出来事の番号を返す。
+fn last_named(events: &[KnowledgeEvent]) -> UnordMap<InstanceId, usize> {
+    let mut last = UnordMap::new();
+    let mut named: Vec<InstanceId> = Vec::new();
+    for (at, event) in events.iter().enumerate() {
+        named.clear();
+        named_ids(event, &mut named);
+        for &id in &named {
+            last.insert(id, at);
+        }
+    }
+    last
+}
+
 /// 見えずに出る個体の候補から、後で公開される個体を、ほかに選べる個体があるうちは外す。
 /// 外すと選ぶ数に足りないときは、全部の候補を残す。
 /// 足りない分を先に乱数で決めると、後で公開された種類に合わせて選ぶ前に、適合する個体を落としてしまう。
@@ -847,18 +874,28 @@ enum MatchedOrigin {
 #[derive(Clone, Copy, Debug)]
 enum OriginRight {
     Initial(CardId),
-    SoftInitial { id: InstanceId, kind: CardId },
+    SoftInitial(SoftUnit),
     Slot(usize),
+}
+
+/// 種類を推測した `pool` の個体。
+#[derive(Clone, Copy, Debug)]
+struct SoftUnit {
+    id: InstanceId,
+    kind: CardId,
+    /// どの出来事まで手札かデッキに残る必要があるかを示す番号。
+    present: usize,
 }
 
 /// 個体を出来事の枠か初期デッキの枠に割り当てる。
 /// `soft_units` は種類を推測した `pool` の個体。同じ種類の個体を割り当てて統合できる。
+/// 統合できるのは `soft.present` より後に手札かデッキを離れる個体だけ。
 /// 同じ割り当てに偏らないように辺の順を乱数で変える。
 fn match_origins(
     entries: &[OriginEntry],
     slots: &[OriginSlot],
     deck_units: &[CardId],
-    soft_units: &[(InstanceId, CardId)],
+    soft_units: &[SoftUnit],
     rng: &mut Rng,
     relax_slots: bool,
     relax_initial: bool,
@@ -875,9 +912,7 @@ fn match_origins(
     for &kind in deck_units {
         rights.push(OriginRight::Initial(kind));
     }
-    for &(id, kind) in soft_units {
-        rights.push(OriginRight::SoftInitial { id, kind });
-    }
+    rights.extend(soft_units.iter().copied().map(OriginRight::SoftInitial));
     let mut adjacency: Vec<Vec<usize>> = Vec::with_capacity(entries.len());
     for entry in entries {
         let mut row = Vec::new();
@@ -888,9 +923,10 @@ fn match_origins(
                     false,
                     relax_initial || entry.kind.is_none_or(|entry_kind| entry_kind == *kind),
                 ),
-                OriginRight::SoftInitial { kind, .. } => (
+                OriginRight::SoftInitial(soft) => (
                     false,
-                    entry.kind.is_none_or(|entry_kind| entry_kind == *kind),
+                    entry.kind.is_none_or(|entry_kind| entry_kind == soft.kind)
+                        && entry.left > soft.present,
                 ),
                 OriginRight::Slot(index) => {
                     let slot = &slots[*index];
@@ -950,7 +986,7 @@ fn match_origins(
         };
         out[left] = Some(match rights[right_index] {
             OriginRight::Initial(_) => MatchedOrigin::Initial,
-            OriginRight::SoftInitial { id, .. } => MatchedOrigin::SoftInitial(id),
+            OriginRight::SoftInitial(soft) => MatchedOrigin::SoftInitial(soft.id),
             OriginRight::Slot(index) => MatchedOrigin::Slot(index),
         });
     }
@@ -1019,6 +1055,8 @@ impl Prepared {
         let mut returned_positions: UnordSet<(Seat, usize)> = UnordSet::new();
         let mut mulligan_end = [0usize; 2];
         let mut slots: Vec<(usize, DrawMethod)> = Vec::new();
+        let mut burns: Vec<(usize, DrawMethod)> = Vec::new();
+        let mut own_burns: Vec<(usize, CardId, DrawMethod)> = Vec::new();
         let mut hidden_initial_hand = 0usize;
         let mut hidden_initial_deck = 0usize;
         let mut pool: Vec<InstanceId> = Vec::new();
@@ -1042,28 +1080,52 @@ impl Prepared {
                         deck_count[seat.index()] = deck_count[seat.index()].saturating_sub(*len);
                     }
                 },
+                KnowledgeEvent::Burned {
+                    seat, method, kind, ..
+                } => {
+                    deck_count[seat.index()] = deck_count[seat.index()].saturating_sub(1);
+                    if *seat == opp {
+                        burns.push((at, method.clone()));
+                    } else if let Reveal::Known(kind) = kind {
+                        own_burns.push((at, *kind, method.clone()));
+                    }
+                }
                 KnowledgeEvent::Enter {
                     seat,
                     zone,
                     at: pos,
+                    source,
                     len,
                     ..
-                } => match zone {
-                    ReserveZone::Hand => match pos {
-                        Some(pos) if *pos < hand_count[seat.index()] => {
-                            // マリガンで埋まった位置にカードを入れると、元のカードはデッキに戻る。
-                            returned_positions.insert((*seat, *pos));
-                            mulligan_end[seat.index()] = at;
+                } => {
+                    // 手札からの移動は `Leave` でなく移動先の `Enter` になるので、ここで手札の枚数から引く。
+                    // 枚数を減らさないと、後で手札の末尾に加わるカードをマリガンの引き直しと取り違える。
+                    if matches!(
+                        source,
+                        KnowledgeSource::Moved {
+                            from: ReserveZone::Hand
                         }
-                        _ => hand_count[seat.index()] += len,
-                    },
-                    ReserveZone::Deck => match pos {
-                        Some(pos) => {
-                            deck_count[seat.index()] = deck_count[seat.index()].max(*pos + *len);
-                        }
-                        None => deck_count[seat.index()] += len,
-                    },
-                },
+                    ) {
+                        hand_count[seat.index()] = hand_count[seat.index()].saturating_sub(*len);
+                    }
+                    match zone {
+                        ReserveZone::Hand => match pos {
+                            Some(pos) if *pos < hand_count[seat.index()] => {
+                                // マリガンで埋まった位置にカードを入れると、元のカードはデッキに戻る。
+                                returned_positions.insert((*seat, *pos));
+                                mulligan_end[seat.index()] = at;
+                            }
+                            _ => hand_count[seat.index()] += len,
+                        },
+                        ReserveZone::Deck => match pos {
+                            Some(pos) => {
+                                deck_count[seat.index()] =
+                                    deck_count[seat.index()].max(*pos + *len);
+                            }
+                            None => deck_count[seat.index()] += len,
+                        },
+                    }
+                }
                 _ => {}
             }
             match event {
@@ -1176,6 +1238,7 @@ impl Prepared {
             }
         }
         let first_names = first_named(events);
+        let last_names = last_named(events);
         let is_observer = |id: InstanceId| {
             let own = knowledge.own();
             own.hand.iter().chain(own.deck.iter()).any(|c| c.id == id)
@@ -1195,6 +1258,7 @@ impl Prepared {
             UnordMap::new();
         let mut leave_actions: Vec<LeaveAction> = Vec::new();
         let mut has_virtual_leaves = false;
+        let mut hand_leaves: UnordMap<InstanceId, (usize, usize)> = UnordMap::new();
         for (at, event) in events.iter().enumerate() {
             let KnowledgeEvent::Leave {
                 seat,
@@ -1215,6 +1279,9 @@ impl Prepared {
                         if *seat == opp {
                             let deadline =
                                 discount_deadline(db, knowledge, opp, at, kind, played.as_ref());
+                            if *from == ReserveZone::Hand {
+                                hand_leaves.entry(id).or_insert((deadline, at));
+                            }
                             let in_pool = pool.contains(&id);
                             if in_pool && *from == ReserveZone::Deck {
                                 // デッキから出る個体は、その時点までデッキにある。
@@ -1241,6 +1308,7 @@ impl Prepared {
                                     id,
                                     first: first_names.get(&id).copied().unwrap_or(at),
                                     kind: Some(kind),
+                                    left: at,
                                 });
                                 needed_other_info.entry(id).or_insert((at, deadline, *from));
                                 leave_actions.push(LeaveAction::Pin {
@@ -1614,12 +1682,16 @@ impl Prepared {
             next_hidden,
             origin_entries,
             needed_other_info,
+            hand_leaves,
             copy_enter_kinds,
             named,
+            last_named: last_names,
             protected_draws,
             returned_positions,
             mulligan_end,
             slots,
+            burns,
+            own_burns,
             leave_kinds,
             leave_at,
             pick_avoids_pinned,
@@ -1730,6 +1802,7 @@ impl<'a> Gen<'a> {
             needed_pool: Vec::new(),
             hand_pins: Vec::new(),
             soft_pins: Vec::new(),
+            soft_present: BTreeMap::new(),
             copy_kinds: UnordMap::new(),
             last_copy: None,
             keep_in_deck: Vec::new(),
@@ -2021,6 +2094,15 @@ impl<'a> Gen<'a> {
                         }
                     }
                 }
+                KnowledgeEvent::Burned {
+                    seat,
+                    kind: Reveal::Known(kind),
+                    ..
+                } if *seat == self.opp => {
+                    if let Some(n) = counts.get_mut(kind) {
+                        *n = n.saturating_sub(1);
+                    }
+                }
                 KnowledgeEvent::TransformKind {
                     seat,
                     from: source,
@@ -2077,7 +2159,7 @@ impl<'a> Gen<'a> {
             };
             last_deck = Some(deck.clone());
             let mut counts = count_cards(deck.iter().copied());
-            let mut soft_units: Vec<(InstanceId, CardId)> = Vec::new();
+            let mut soft_units: Vec<SoftUnit> = Vec::new();
             let mut feasible = true;
             if mode != SoftMode::Off {
                 for id in &self.pool {
@@ -2093,7 +2175,7 @@ impl<'a> Gen<'a> {
                             && soft_ids.contains(id)
                             && !left_soft.contains(id)
                         {
-                            soft_units.push((*id, kind));
+                            soft_units.push(self.soft_unit(*id, kind));
                         }
                     }
                 }
@@ -2143,7 +2225,7 @@ impl<'a> Gen<'a> {
             }
         }
         let mut counts = count_cards(deck.iter().copied());
-        let mut soft_units: Vec<(InstanceId, CardId)> = Vec::new();
+        let mut soft_units: Vec<SoftUnit> = Vec::new();
         if mode != SoftMode::Off {
             for id in &self.pool {
                 if let Some(&kind) = self.pinned.get(id) {
@@ -2152,7 +2234,7 @@ impl<'a> Gen<'a> {
                     }
                     if mode == SoftMode::Merged && soft_ids.contains(id) && !left_soft.contains(id)
                     {
-                        soft_units.push((*id, kind));
+                        soft_units.push(self.soft_unit(*id, kind));
                     }
                 }
             }
@@ -2180,6 +2262,15 @@ impl<'a> Gen<'a> {
             }
         }
         Err(GenerateError::PriorExhausted)
+    }
+
+    /// 種類を推測した個体 `id` の統合に必要な情報をまとめる。
+    fn soft_unit(&self, id: InstanceId, kind: CardId) -> SoftUnit {
+        SoftUnit {
+            id,
+            kind,
+            present: self.soft_present.get(&id).copied().unwrap_or(0),
+        }
     }
 
     /// 割り当てた個体の種類が枠の制約に適合しなければ、出来事に応じた近似を記録する。
@@ -2272,6 +2363,11 @@ impl<'a> Gen<'a> {
                     seat,
                     from: ReserveZone::Deck,
                     cards: Reveal::Hidden,
+                    ..
+                }
+                | KnowledgeEvent::Burned {
+                    seat,
+                    card: Reveal::Hidden,
                     ..
                 } if *seat == self.opp => hidden_deck_leave = true,
                 _ => {}
@@ -2629,6 +2725,7 @@ impl<'a> Gen<'a> {
             let id = free[self.rng.below(free.len())];
             self.pinned.insert(id, source);
             self.soft_pins.push(id);
+            self.require_present(id, start);
             self.needed_pool.push((start, id));
             self.note(ApproxKind::Transform, entry.first);
             planned.push((id, kind, fire));
@@ -2782,6 +2879,9 @@ impl<'a> Gen<'a> {
                 id
             }
         };
+        if self.soft_pins.contains(&id) {
+            self.require_present(id, at);
+        }
         match zone {
             ReserveZone::Hand => match self.needed_pool.iter_mut().find(|(_, n)| *n == id) {
                 Some((deadline, _)) => *deadline = (*deadline).min(at),
@@ -2790,6 +2890,12 @@ impl<'a> Gen<'a> {
             ReserveZone::Deck => self.keep_in_deck.push((at, id)),
         }
         Some(id)
+    }
+
+    /// 個体 `id` が出来事 `at` まで手札かデッキに残る必要があることを記録する。
+    fn require_present(&mut self, id: InstanceId, at: usize) {
+        let present = self.soft_present.entry(id).or_default();
+        *present = (*present).max(at);
     }
 
     /// 手札の `source` を `into` に変身させる能力について、最初に働く起点と変身する起点の番号を返す。
@@ -3078,6 +3184,12 @@ impl<'a> Gen<'a> {
                 kinds,
                 len,
             } => self.leave(at, *seat, *to, *from, played.clone(), cards, kinds, *len),
+            KnowledgeEvent::Burned {
+                seat,
+                method,
+                card,
+                kind,
+            } => self.burned(at, *seat, method, card, kind),
             KnowledgeEvent::DrawMissed {
                 seat,
                 filter,
@@ -3229,6 +3341,26 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// 出来事 `at` で相手のデッキに入る個体が後で手札を離れるなら、引く期限を付ける。
+    /// 期限が無いとプレイの時点でもデッキに残っていることがある。
+    fn draw_again_before_leaving_hand(&mut self, at: usize, ids: &[InstanceId]) {
+        // デッキに入る個体は `needed_pool` に残っていない（作った個体は載らず、引くと外れ、場を通るとIDが変わる）。
+        // 残っていると同じ個体に引きの枠を2つ割り当ててしまう。
+        for &id in ids {
+            debug_assert!(
+                self.needed_pool.iter().all(|&(_, needed)| needed != id),
+                "{id:?} enters the deck with a pending deadline"
+            );
+            if let Some(&(deadline, left)) = self.prep.hand_leaves.get(&id)
+                && left > at
+            {
+                // 値引きの期限が移動より前なら、戻った後は手札から出る時までに引けばよい。
+                self.needed_pool
+                    .push((if deadline > at { deadline } else { left }, id));
+            }
+        }
+    }
+
     /// 出来事 `at` が作る個体IDを割り当て表から取る。足りない分には新しいIDを振る。
     fn take_origin_ids(&mut self, at: usize, len: usize) -> Vec<InstanceId> {
         let assigned = self.origins.remove(&at).unwrap_or_default();
@@ -3358,7 +3490,11 @@ impl<'a> Gen<'a> {
             }
             KnowledgeSource::Moved { from } => {
                 if !ids_known {
-                    ids = self.random_from_zone(seat, *from, len, None);
+                    let redrawn = match zone {
+                        ReserveZone::Deck => self.redrawn_after(at, seat, *from),
+                        ReserveZone::Hand => UnordSet::new(),
+                    };
+                    ids = self.random_from_zone(at, seat, *from, len, None, &redrawn);
                     self.note(ApproxKind::HiddenLeave, at);
                 }
                 EnterSource::Moved { from: *from }
@@ -3378,6 +3514,10 @@ impl<'a> Gen<'a> {
             }
             other => other,
         };
+        let initial = matches!(source, KnowledgeSource::Initial { .. });
+        if zone == ReserveZone::Deck && seat == self.opp && !initial {
+            self.draw_again_before_leaving_hand(at, &ids);
+        }
         Event::Enter {
             group,
             seat,
@@ -3388,27 +3528,165 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// 仮説のデッキで `filter` に適合するカードの現在の最大コスト。すでに引いた `drawn` は除く。
-    /// 適合するカードが無いか、条件にコストの式があって適合を判定できなければ `None`。
-    fn highest_deck_cost(
+    /// 仮説のデッキで引き方に適合する個体と、絞り込みに使った最大コストを返す。同じ出来事で先に引いた個体 `drawn` は除く。
+    /// 最大コストの引きは、適合するカードのうちデッキでの現在のコストが最大のものだけ [rule:deck.draw-highest-cost]。
+    /// 条件にコストの式があるときは最大コストを判定できない。最大コストで絞り込まない場合は `None` を返す。
+    fn drawable(
         &self,
         seat: Seat,
-        filter: &cardsim_core::CardFilter,
+        method: &DrawMethod,
         drawn: &[InstanceId],
-    ) -> Option<u8> {
-        if filter.cost.is_some() {
-            return None;
-        }
-        self.replay.reserves()[seat.index()]
+    ) -> (Vec<InstanceId>, Option<u8>) {
+        let filter = method.filter();
+        let mut matching: Vec<(InstanceId, u8)> = self.replay.reserves()[seat.index()]
             .deck
             .iter()
             .filter(|card| !drawn.contains(&card.id))
             .filter_map(|card| {
                 let def = self.db.get(card.card());
                 let cost = cardsim_core::state::deck_card_cost(card, def);
-                filter.matches_at(def, cost).then_some(cost)
+                filter
+                    .is_none_or(|f| f.matches_at(def, cost))
+                    .then_some((card.id, cost))
             })
-            .max()
+            .collect();
+        let highest = match method {
+            DrawMethod::HighestCost(filter) if filter.cost.is_none() => {
+                matching.iter().map(|&(_, cost)| cost).max()
+            }
+            _ => None,
+        };
+        if let Some(highest) = highest {
+            matching.retain(|&(_, cost)| cost == highest);
+        }
+        (matching.into_iter().map(|(id, _)| id).collect(), highest)
+    }
+
+    /// 燃えた引きの個体を選ぶ [rule:zones.hand-limit]。引き方に適合するカードから、後で公開される個体を避けて選ぶ。
+    /// 観測者自身の引きでは種類が分かっているので、種類も合わせる。
+    /// 適合する個体がないか、後で必要になる個体や観測者が今も持つ個体しか適合しない場合は、観測と食い違う試行に数える。
+    fn pick_burned(
+        &mut self,
+        at: usize,
+        seat: Seat,
+        method: &DrawMethod,
+        kind: Option<CardId>,
+    ) -> Option<InstanceId> {
+        let (matching, _) = self.drawable(seat, method, &[]);
+        let deck = &self.replay.reserves()[seat.index()].deck;
+        let of_kind: Vec<InstanceId> = deck
+            .iter()
+            .filter(|card| kind.is_none_or(|kind| card.card() == kind))
+            .map(|card| card.id)
+            .collect();
+        let mut candidates: Vec<InstanceId> = of_kind
+            .iter()
+            .copied()
+            .filter(|id| matching.contains(id))
+            .collect();
+        if candidates.is_empty() {
+            self.mismatches += 1;
+            if method.filter().is_some() {
+                self.note(ApproxKind::DrawRelaxed, at);
+            }
+            candidates = if of_kind.is_empty() {
+                self.replay.reserves()[seat.index()]
+                    .deck
+                    .iter()
+                    .map(|card| card.id)
+                    .collect()
+            } else {
+                of_kind
+            };
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        // この後で現れる個体や観測者の手札・デッキに今もある個体は燃えていない。
+        let later = self.named_after(at);
+        let own = self.knowledge.own();
+        let possible: Vec<InstanceId> = candidates
+            .iter()
+            .copied()
+            .filter(|&id| {
+                !later.contains(&id)
+                    && !self.needed_pool.iter().any(|&(_, n)| n == id)
+                    && !self.keep_in_deck.iter().any(|&(d, n)| n == id && d > at)
+                    && (seat != self.observer
+                        || !own.hand.iter().chain(own.deck.iter()).any(|c| c.id == id))
+            })
+            .collect();
+        // 以前に名指しただけの個体や種類を推測で結び付けた個体は、ほかに候補があれば避ける。
+        let free: Vec<InstanceId> = possible
+            .iter()
+            .copied()
+            .filter(|&id| !avoided_ids(&self.pinned, &self.prep.named, &self.needed_pool, id))
+            .collect();
+        let pool = if !free.is_empty() {
+            free
+        } else if !possible.is_empty() {
+            possible
+        } else {
+            self.mismatches += 1;
+            candidates
+        };
+        let id = pool[self.rng.below(pool.len())];
+        self.needed_pool.retain(|&(_, n)| n != id);
+        Some(id)
+    }
+
+    /// 出来事 `at` より後の知識が個体 `id` を名指すか。
+    fn named_later(&self, at: usize, id: InstanceId) -> bool {
+        self.prep.last_named.get(&id).is_some_and(|&last| last > at)
+    }
+
+    /// 出来事 `at` より後の知識が名指す個体。
+    fn named_after(&self, at: usize) -> UnordSet<InstanceId> {
+        let mut later: UnordSet<InstanceId> = UnordSet::new();
+        for event in &self.knowledge.events()[at + 1..] {
+            named_ids(event, &mut later);
+        }
+        later
+    }
+
+    /// 燃えた引きの出来事を埋める。
+    fn burned(
+        &mut self,
+        at: usize,
+        seat: Seat,
+        method: &DrawMethod,
+        card: &Reveal<InstanceId>,
+        kind: &Reveal<CardId>,
+    ) -> Event {
+        let id = match card {
+            Reveal::Known(id) => *id,
+            Reveal::Hidden => {
+                self.note(ApproxKind::HiddenLeave, at);
+                match self.pick_burned(at, seat, method, kind.known().copied()) {
+                    Some(id) => id,
+                    None => {
+                        // 仮説のデッキが空なら、存在しない個体IDを記録してたどり直しを失敗させる。
+                        self.note(ApproxKind::DrawShortfall, at);
+                        self.fresh_id()
+                    }
+                }
+            }
+        };
+        let (kind, kind_known) = match kind {
+            Reveal::Known(kind) => (*kind, true),
+            Reveal::Hidden => (
+                self.replay.reserves()[seat.index()]
+                    .get(id)
+                    .map_or(CardId::new(0), |(_, card)| card.card()),
+                false,
+            ),
+        };
+        Event::Burned {
+            seat,
+            method: method.clone(),
+            card: Latent::secret(id),
+            kind: self.lat(kind, kind_known),
+        }
     }
 
     /// 相手のデッキから `len` 枚を隠れて引く。公開される前に引かなければならない個体は、余裕が無くなったときに引く。
@@ -3425,19 +3703,8 @@ impl<'a> Gen<'a> {
         let filter = method.filter();
         let mut out = Vec::with_capacity(len);
         for _ in 0..len {
-            let highest = match method {
-                DrawMethod::HighestCost(filter) => self.highest_deck_cost(seat, filter, &out),
-                DrawMethod::Any | DrawMethod::Matching(_) => None,
-            };
-            let matches = |this: &Self, id: InstanceId| {
-                let Some((_, card)) = this.replay.reserves()[seat.index()].get(id) else {
-                    return false;
-                };
-                let def = this.db.get(card.card());
-                let cost = cardsim_core::state::deck_card_cost(card, def);
-                filter.is_none_or(|f| f.matches_at(def, cost))
-                    && highest.is_none_or(|highest| cost == highest)
-            };
+            let (matching, highest) = self.drawable(seat, method, &out);
+            let matches = |id: InstanceId| matching.contains(&id);
             let deck_ids: Vec<InstanceId> = self.replay.reserves()[seat.index()]
                 .deck
                 .iter()
@@ -3447,18 +3714,19 @@ impl<'a> Gen<'a> {
                 .collect();
             let mut pick = None;
             // 公開される個体ごとの引ける枠は、この1枚の中で変わらないので、1度だけ求めて使い回す。
-            let reach = (seat == self.opp && !protect).then(|| self.reach_rows());
+            let reach = (seat == self.opp && !protect).then(|| self.reach_rows(at));
             // 今の1枚を使った後に残る引きに、公開される個体をすべて割り当てられなければ、今の1枚で引く。
             if let Some(reach) = reach.as_deref()
                 && !self.assignable(reach, None)
             {
-                // 期限が近い個体を、絞りに適合するものから先に引く。
-                // 残りの引きで残りの個体を割り当てられるものを優先し、無ければ期限が最も近いものを引く。
+                // 絞りに適合する個体を `needed_pool` の先頭から調べる。
+                // ほかの個体を残りの引きに割り当てられるものを優先し、無ければ絞りに適合する最初の個体を引く。
+                // 整列の後で末尾に足すので期限の昇順とは限らないが、昇順にそろえると検査に落ちる候補が増える。
                 let usable: Vec<InstanceId> = self
                     .needed_pool
                     .iter()
                     .map(|&(_, id)| id)
-                    .filter(|id| deck_ids.contains(id) && matches(self, *id))
+                    .filter(|id| deck_ids.contains(id) && matches(*id))
                     .collect();
                 pick = usable
                     .iter()
@@ -3504,7 +3772,7 @@ impl<'a> Gen<'a> {
                         .iter()
                         .copied()
                         .filter(|&id| {
-                            matches(self, id)
+                            matches(id)
                                 && (!protect || !needed.contains(&id))
                                 && self.replay.reserves()[seat.index()]
                                     .get(id)
@@ -3521,26 +3789,17 @@ impl<'a> Gen<'a> {
                 let mut candidates: Vec<InstanceId> = deck_ids
                     .iter()
                     .copied()
-                    .filter(|&id| matches(self, id) && (!protect || !needed.contains(&id)))
+                    .filter(|&id| matches(id) && (!protect || !needed.contains(&id)))
                     .collect();
                 if candidates.is_empty() && protect && highest.is_none() {
                     candidates = deck_ids.clone();
                 }
                 if candidates.is_empty() {
-                    candidates = deck_ids
-                        .iter()
-                        .copied()
-                        .filter(|&id| matches(self, id))
-                        .collect();
+                    candidates = deck_ids.iter().copied().filter(|&id| matches(id)).collect();
                 }
                 // 最大コストの個体がすべて後までデッキに残る必要があっても、引き方を優先し、試行に矛盾を記録する。
                 if candidates.is_empty() && highest.is_some() {
-                    candidates = self.replay.reserves()[seat.index()]
-                        .deck
-                        .iter()
-                        .map(|c| c.id)
-                        .filter(|&id| !out.contains(&id) && matches(self, id))
-                        .collect();
+                    candidates.clone_from(&matching);
                     self.mismatches += 1;
                 }
                 if candidates.is_empty() && filter.is_some() {
@@ -3563,11 +3822,12 @@ impl<'a> Gen<'a> {
         out
     }
 
-    /// 個体 `id` が `slots[k]` で最大コストになりうるか、現在のデッキから見積もる。
-    /// `cost` より高く条件に適合するカードが、`slots[k]` より前のドローで引き切れるかを調べる。
+    /// 出来事 `at` の時点のデッキから、`slots[k]` で個体 `id` のコストが最大になりうるかを見積もる。
+    /// 条件に適合し、かつコストが `cost` より高いカードを `slots[k]` より前に引き切れるかを調べる。引いて燃える分も数える。
     /// より高い適合カードが `slots[k]` より後までデッキに残る必要があれば、対象から外す。
     fn may_be_highest_at(
         &self,
+        at: usize,
         k: usize,
         filter: &cardsim_core::CardFilter,
         id: InstanceId,
@@ -3593,12 +3853,20 @@ impl<'a> Gen<'a> {
             }
             higher += 1;
         }
-        higher <= k.saturating_sub(self.slot_cursor)
+        let burns = self
+            .prep
+            .burns
+            .iter()
+            .filter(|&&(burn, _)| at < burn && burn < until)
+            .count();
+        higher <= k.saturating_sub(self.slot_cursor) + burns
     }
 
-    /// 公開される個体（`needed_pool` の並び）ごとに、今の1枚より後の引きのうち、期限より前で、絞りに適合する引きの番号（`slots` の添字の昇順）を返す。
+    /// 公開される個体ごとに、引ける枠を `slots` の添字の昇順で返す。個体の順は `needed_pool` に従う。
+    /// 出来事 `at` で今引く1枚より後、公開期限より前の枠のうち、個体が引き方の条件に適合するものを選ぶ。
     /// 最大コストの引きは、その時点で最大コストになりえないと見積もった個体の候補から外す。
-    fn reach_rows(&self) -> Vec<(InstanceId, Vec<usize>)> {
+    /// 燃えた引きは枠に含めない。
+    fn reach_rows(&self, at: usize) -> Vec<(InstanceId, Vec<usize>)> {
         let from = (self.slot_cursor + 1).min(self.prep.slots.len());
         // マリガンで戻す位置への引きには、公開される個体を割り当てられない。
         let open: Vec<usize> = (from..self.prep.slots.len())
@@ -3630,7 +3898,7 @@ impl<'a> Gen<'a> {
                             }
                             && match (&basis, method) {
                                 (Some((_, cost)), DrawMethod::HighestCost(filter)) => {
-                                    self.may_be_highest_at(k, filter, id, *cost)
+                                    self.may_be_highest_at(at, k, filter, id, *cost)
                                 }
                                 _ => true,
                             }
@@ -3762,6 +4030,8 @@ impl<'a> Gen<'a> {
                     cards,
                     ..
                 } if *seat == self.opp => ids.extend(cards.truth.iter().rev().copied()),
+                // 燃えた引きは手札に入らないだけで、「それ」のまとまりを区切らない [rule:referent.same-sentence]。
+                Event::Burned { seat, .. } if *seat == self.opp => {}
                 Event::HandGroupQueued { .. }
                 | Event::HandGroupResolved { .. }
                 | Event::Private { .. }
@@ -3774,13 +4044,81 @@ impl<'a> Gen<'a> {
         ids
     }
 
+    /// 出来事 `at` より後に観測者が引いて燃やす分を、種類ごとに必要な枚数までデッキに残す。
+    /// 持ち主は燃えたカードの種類を知る [rule:zones.hand-limit]。先に非公開でデッキから出る個体を選ぶときに、その種類を残すため。
+    /// 同じ種類でもデッキでのコストが異なることがある。引き方の条件に適合する個体から乱数で選ぶ。
+    /// 最大コストの引きに合うかは、ほかに何がデッキから出たかで決まり、ここでは分からない。合わない試行は引き直す。
+    fn held_for_burns(&mut self, at: usize, seat: Seat, zone: ReserveZone) -> Vec<InstanceId> {
+        let mut held = Vec::new();
+        if seat != self.observer || zone != ReserveZone::Deck {
+            return held;
+        }
+        let deck = &self.replay.reserves()[seat.index()].deck;
+        for (_, kind, method) in self.prep.own_burns.iter().filter(|(burn, ..)| at < *burn) {
+            let def = self.db.get(*kind);
+            let cost =
+                |card: &cardsim_core::ReserveCard| cardsim_core::state::deck_card_cost(card, def);
+            let fitting: Vec<InstanceId> = deck
+                .iter()
+                .filter(|card| {
+                    card.card() == *kind
+                        && !held.contains(&card.id)
+                        && method
+                            .filter()
+                            .is_none_or(|filter| filter.matches_at(def, cost(card)))
+                })
+                .map(|card| card.id)
+                .collect();
+            if !fitting.is_empty() {
+                held.push(fitting[self.rng.below(fitting.len())]);
+            }
+        }
+        held
+    }
+
+    /// 出来事 `at` でデッキに移っても、後で手札を離れるまでに引き直せたことにする個体。
+    /// 引き直せる見込み（残りの引きの数 / 移った後のデッキの枚数）の割合で選ぶ。
+    /// 必ず選ぶとデッキに移った候補が多くなりすぎ、選ばないとその可能性が候補から消える。
+    fn redrawn_after(&mut self, at: usize, seat: Seat, from: ReserveZone) -> UnordSet<InstanceId> {
+        let mut redrawn = UnordSet::new();
+        if seat != self.opp || from != ReserveZone::Hand {
+            return redrawn;
+        }
+        let reserve = &self.replay.reserves()[seat.index()];
+        let deck = reserve.deck.len() + 1;
+        let hand: Vec<InstanceId> = reserve.hand.iter().map(|card| card.id).collect();
+        for id in hand {
+            let Some(&(deadline, left)) = self.prep.hand_leaves.get(&id) else {
+                continue;
+            };
+            if left <= at {
+                continue;
+            }
+            let until = if deadline > at { deadline } else { left };
+            // 絞りのある引きは、この個体を引けるとは限らないので数えない。
+            let draws = self
+                .prep
+                .slots
+                .iter()
+                .filter(|(slot, method)| at < *slot && *slot < until && method.filter().is_none())
+                .count();
+            if self.rng.below(deck) < draws {
+                redrawn.insert(id);
+            }
+        }
+        redrawn
+    }
+
     /// 席の領域から `len` 枚を一様に選ぶ（種類が `kinds` にあるものを先に）。
+    /// `redrawn` の個体は、この後で名指すものでも選んでよい。
     fn random_from_zone(
         &mut self,
+        at: usize,
         seat: Seat,
         zone: ReserveZone,
         len: usize,
         kind: Option<CardId>,
+        redrawn: &UnordSet<InstanceId>,
     ) -> Vec<InstanceId> {
         let reserve = &self.replay.reserves()[seat.index()];
         let cards = match zone {
@@ -3799,6 +4137,10 @@ impl<'a> Gen<'a> {
         let avoided =
             |id: InstanceId| avoided_ids(&self.pinned, &self.prep.named, &self.needed_pool, id);
         let mut candidates = unrevealed_candidates(&candidates, len, avoided);
+        // 上で全部の候補が残ったときも、この後で名指す個体は、ほかに選べる個体があるうちは選ばない。
+        candidates = unrevealed_candidates(&candidates, len, |id| {
+            self.named_later(at, id) && !redrawn.contains(&id)
+        });
         // 観測者の個体は、今も観測者の手札・デッキにあるものを残し、もう無いものから選ぶ。
         if seat == self.observer {
             let own = self.knowledge.own();
@@ -3809,6 +4151,27 @@ impl<'a> Gen<'a> {
                 .collect();
             if gone.len() >= len {
                 candidates = gone;
+            }
+        }
+        let held = self.held_for_burns(at, seat, zone);
+        let mut candidates = unrevealed_candidates(&candidates, len, |id| held.contains(&id));
+        // 後で燃える分しか候補に残らなければ、以前に名指した個体も含めて、この後は現れない個体から選び直す。
+        if !held.is_empty() && candidates.iter().all(|(id, _)| held.contains(id)) {
+            let later = self.named_after(at);
+            let own = self.knowledge.own();
+            let reserve = &self.replay.reserves()[seat.index()];
+            let others: Vec<(InstanceId, CardId)> = reserve
+                .deck
+                .iter()
+                .map(|c| (c.id, c.card()))
+                .filter(|(id, _)| {
+                    !held.contains(id)
+                        && !later.contains(id)
+                        && !own.hand.iter().chain(own.deck.iter()).any(|c| c.id == *id)
+                })
+                .collect();
+            if others.len() >= len {
+                candidates = others;
             }
         }
         let mut out = Vec::new();
@@ -3824,6 +4187,7 @@ impl<'a> Gen<'a> {
     /// 個体は観測者に隠れているが、種類は `kinds` で公開されている。選んだ個体のカードがその種類でなければ、`check` の `PublishedKind` が食い違う。
     fn random_from_zone_kinds(
         &mut self,
+        at: usize,
         seat: Seat,
         zone: ReserveZone,
         len: usize,
@@ -3840,6 +4204,8 @@ impl<'a> Gen<'a> {
         let avoided =
             |id: InstanceId| avoided_ids(&self.pinned, &self.prep.named, &self.needed_pool, id);
         let mut candidates = unrevealed_candidates(&candidates, len, avoided);
+        // 上で全部の候補が残ったときも、この後で名指す個体は、ほかに選べる個体があるうちは選ばない。
+        candidates = unrevealed_candidates(&candidates, len, |id| self.named_later(at, id));
         // 観測者の個体は、今も観測者の手札・デッキにあるものを残し、もう無いものから選ぶ。
         if seat == self.observer {
             let own = self.knowledge.own();
@@ -3933,9 +4299,13 @@ impl<'a> Gen<'a> {
                 _ => {
                     self.note(ApproxKind::HiddenLeave, at);
                     match kinds {
-                        // 種類が公開されている（引いてあふれたカードなど）なら、その種類の個体を選ぶ。
-                        Reveal::Known(kinds) => self.random_from_zone_kinds(seat, from, len, kinds),
-                        Reveal::Hidden => self.random_from_zone(seat, from, len, None),
+                        // 種類が公開されている（デッキから場に出たカードなど）なら、その種類の個体を選ぶ。
+                        Reveal::Known(kinds) => {
+                            self.random_from_zone_kinds(at, seat, from, len, kinds)
+                        }
+                        Reveal::Hidden => {
+                            self.random_from_zone(at, seat, from, len, None, &UnordSet::new())
+                        }
                     }
                 }
             },
@@ -3947,6 +4317,7 @@ impl<'a> Gen<'a> {
                 .prep
                 .slots
                 .iter()
+                .chain(&self.prep.burns)
                 .any(|(_, method)| matches!(method, DrawMethod::HighestCost(_)))
             && self.replay.reserves()[seat.index()]
                 .deck
@@ -4054,6 +4425,16 @@ impl<'a> Gen<'a> {
                 };
                 // 選んだ個体が手札から出る選択では、後で公開されると知識に載っている個体を、ほかに選べる個体があるうちは選ばない（選ぶと、その個体が公開の時点で手札に無くなる）。
                 if self.prep.pick_avoids_pinned.contains(&at) && n < candidates.len() {
+                    // 生成したトークンのように、`pinned` に無くても後で名指す個体がある。
+                    // 選ぶと手札から出て後で名指せないので、`pinned` の個体より先に外す。
+                    let unnamed: Vec<InstanceId> = candidates
+                        .iter()
+                        .copied()
+                        .filter(|&id| !self.named_later(at, id))
+                        .collect();
+                    if unnamed.len() >= n {
+                        candidates = unnamed;
+                    }
                     let unspoken: Vec<InstanceId> = candidates
                         .iter()
                         .copied()
@@ -4500,6 +4881,11 @@ fn named_ids(event: &KnowledgeEvent, out: &mut impl Extend<InstanceId>) {
             ids(cards, out);
         }
         KnowledgeEvent::Pick { picked, .. } => ids(picked, out),
+        KnowledgeEvent::Burned { card, .. } => {
+            if let Reveal::Known(id) = card {
+                out.extend([*id]);
+            }
+        }
         KnowledgeEvent::Rekey { from, .. } => {
             if let Reveal::Known(id) = from {
                 out.extend([*id]);
@@ -4663,6 +5049,7 @@ mod tests {
             id: InstanceId(1),
             first: 5,
             kind: Some(CardId::new(10)),
+            left: 5,
         };
         let slots = [OriginSlot {
             event: 1,
@@ -4683,6 +5070,7 @@ mod tests {
             id: InstanceId(1),
             first: 5,
             kind: Some(CardId::new(10)),
+            left: 5,
         };
         let slots = [OriginSlot {
             event: 1,
@@ -4730,8 +5118,13 @@ mod tests {
             id: InstanceId(1),
             first: 5,
             kind: Some(CardId::new(10)),
+            left: 5,
         };
-        let soft = [(InstanceId(7), CardId::new(10))];
+        let soft = [SoftUnit {
+            id: InstanceId(7),
+            kind: CardId::new(10),
+            present: 3,
+        }];
         let mut rng = Rng::new(1);
         let matched = match_origins(&[entry], &[], &[], &soft, &mut rng, false, false)
             .expect("the soft card takes the individual");
@@ -4739,6 +5132,24 @@ mod tests {
             matched[0],
             MatchedOrigin::SoftInitial(InstanceId(7))
         ));
+    }
+
+    /// 種類を推測した時点ですでに手札かデッキを離れていた個体とは統合できない。
+    #[test]
+    fn a_named_individual_that_left_first_does_not_take_the_soft_initial_card() {
+        let entry = OriginEntry {
+            id: InstanceId(1),
+            first: 5,
+            kind: Some(CardId::new(10)),
+            left: 5,
+        };
+        let soft = [SoftUnit {
+            id: InstanceId(7),
+            kind: CardId::new(10),
+            present: 8,
+        }];
+        let mut rng = Rng::new(1);
+        assert!(match_origins(&[entry], &[], &[], &soft, &mut rng, false, false).is_none());
     }
 
     /// 見えずに出る個体は、後で公開される個体を、ほかに選べる個体があるうちは選ばない。

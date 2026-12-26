@@ -184,13 +184,14 @@ await test("an entry reads only its own interface and nothing else", () => {
   deepStrictEqual(violations(devOnly, sampleTable()), []);
 });
 
-/** 画面を4つの段に分けた表。窓口だけを読む形で組む。 */
+/** 画面を5つの段に分けた表。窓口だけを読む形で組む。 */
 function screensTable(): Row[] {
   return [
     screenRow("cardsim-gui", "entry"),
     screenRow("cardsim-gui-play", "screen"),
     screenRow("cardsim-gui-deck", "screen"),
     screenRow("cardsim-gui-frame", "frame"),
+    screenRow("cardsim-gui-board", "board"),
     screenRow("cardsim-gui-parts", "parts"),
     ...sampleTable().filter((candidate) => candidate.name !== "cardsim-gui"),
   ];
@@ -204,7 +205,9 @@ function screens(name: string, deps: readonly Dep[], bins: readonly string[] = [
 }
 
 await test("a screen crate reads the lower layers of the screens and the interface", () => {
-  const all = ["play", "frame", "parts"].map((name) => dep(`cardsim-gui-${name}`, ["normal"]));
+  const all = ["play", "frame", "board", "parts"].map((name) =>
+    dep(`cardsim-gui-${name}`, ["normal"]),
+  );
   const app = dep("cardsim-app", ["normal"]);
   deepStrictEqual(
     violations(screens("cardsim-gui", [app, ...all], ["cardsim-gui"]), screensTable()),
@@ -232,6 +235,19 @@ await test("a screen crate reads the lower layers of the screens and the interfa
       "cardsim-gui-frame (gui/frame) -> cardsim-core (foundation): outside the screens, a screen crate reads only cardsim-app",
     ],
   );
+  // 盤面は共有する状態を持つ枠を読まない。
+  deepStrictEqual(
+    violations(
+      screens("cardsim-gui-board", [
+        dep("cardsim-gui-frame", ["normal"]),
+        dep("cardsim-gui-parts", ["normal"]),
+      ]),
+      screensTable(),
+    ),
+    [
+      "cardsim-gui-board (gui/board) -> cardsim-gui-frame (gui/frame): a normal dependency must point to a lower layer of the screens",
+    ],
+  );
 });
 
 await test("only the screens read a screen crate, and only their entry has a bin", () => {
@@ -256,12 +272,13 @@ await test("the screens fold into one entry that reads the interface", () => {
   deepStrictEqual(
     screenTable(screensTable())
       .split("\n")
-      .slice(2, 6)
+      .slice(2, 7)
       .map((line) => line.split("|")[2]),
     [
       " `cardsim-gui` ",
       " `cardsim-gui-play`・`cardsim-gui-deck` ",
       " `cardsim-gui-frame` ",
+      " `cardsim-gui-board` ",
       " `cardsim-gui-parts` ",
     ],
   );
@@ -289,7 +306,7 @@ await test("the layer table lists every layer and the crates in it", () => {
       "| --- | --- | --- |",
       "| 入口 | `cardsim-gui` | 入力装置（画面）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない |",
       "| 窓口 | `cardsim-app`・`cardsim-vision` | 入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない） |",
-      "| サービス | `cardsim-fetch` | アプリケーションサービス。サイト・DB・ファイル・対局を回す |",
+      "| サービス | `cardsim-fetch` | アプリケーションサービス。サイト・DB・ファイル・目のプロセス・対局を回す |",
       "| 対局者 | `cardsim-eumenides` | エージェント（時刻・スレッドを使い、I/Oを行わない） |",
       "| 組み合わせ | `cardsim-record` | 素材を組み合わせて答えか別の形を作る |",
       "| 素材 | `cardsim-kamo` | core と値だけを読み、それぞれ1つのことを知る |",

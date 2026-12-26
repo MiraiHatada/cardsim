@@ -2,9 +2,9 @@
 
 use cardsim_core::{
     Activation, BoardLoss, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Crest, Deck,
-    DeckBottom, Enactment, Evolution, Faith, Gained, Game, Held, InstanceId, Keywords, LeaderArea,
-    LeaderMarks, Ledger, LedgerUnit, PendingDraft, Phase, PublicPlay, ReserveCard, ReserveState,
-    Rewrite, Seat, Slot, Timed, Tribes, Unit,
+    DeckBottom, Enactment, Evolution, Faith, FusionFilter, Gained, Game, Held, InstanceId,
+    Keywords, LeaderArea, LeaderMarks, Ledger, LedgerUnit, PendingDraft, Phase, PublicPlay,
+    ReserveCard, ReserveState, Rewrite, Seat, Slot, Timed, Tribes, Unit,
 };
 use cardsim_kamo::{Hash, board_hash, board_text};
 
@@ -118,6 +118,7 @@ fn board() -> Game {
             countdown: Some(1),
             once_used: true,
             options_used: 2,
+            seq_step: 3,
         }],
     };
     first.cemetery = 2;
@@ -159,19 +160,19 @@ fn expected() -> String {
 board-text
 turn:3 phase:main first
 player first
-life:17 max-life:20 max-pp:5 pp:3 ep:1 sep:2 deck-cost-halvings:0 cemetery:2 cards-sent-to-cemetery:3 turns-taken:4 leader-marks:barrier leader-marks-until-first:- leader-marks-until-second:damage-cap-0 leader-damage-taken-bonus:1 followers-entered:5 battle-evolves:2 played-original-costs:1/4 combo:3 cards-created:4
-extra-pp:false extra-pp-armed:true evolved-this-turn:true attacked-leader-this-turn:false attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true leader-damaged-this-turn:true
+life:17 max-life:20 max-pp:5 pp:3 ep:1 sep:2 cemetery:2 cards-sent-to-cemetery:3 turns-taken:4 leader-marks:barrier leader-marks-until-second:damage-cap-0 leader-damage-taken-bonus:1 followers-entered:5 battle-evolves:2 played-original-costs:1/4 combo:3 cards-created:4
+extra-pp-armed:true evolved-this-turn:true attacked-leader-last-turn:true deck-bottom:victory follower-attacked-this-turn:true leader-damaged-this-turn:true
 hand first
 hand:1 card:1
 hand:2 card:2 state:{atk:+1}
 board first
-unit:1 card:3 kind:follower atk:1 atk-until-first:+1 atk-until-second:0 life:1 max-life:3 keywords:ward keywords-until-first:rush keywords-until-second:storm evolution:evolved entered-turn:2 attacks:1 destroyed:false countdown:2 sigils:0 fused-kinds:1 engage-used:true once-used:false seq-step:1 options-used:2 granted:1.1 held:1 hand-granted:1 board-loss:last-words copy-source:hand:first.1 fused-public:true tribes:6
+unit:1 card:3 kind:follower atk:1 atk-until-first:+1 life:1 max-life:3 keywords:ward keywords-until-first:rush keywords-until-second:storm evolution:evolved entered-turn:2 attacks:1 countdown:2 fused-kinds:1 engage-used:true seq-step:1 options-used:2 granted:1.1 held:1 hand-granted:1 board-loss:last-words copy-source:hand:first.1 fused-public:true tribes:6
 deck first
 card:2 state:{cost:-1}
 card:3
 leader-area first
 faith:1 card:2 value:3 granted:mode-count-plus.1/1.2/mode-count-plus.1
-crest:1 card:3 countdown:1 once-used:true options-used:2
+crest:1 card:3 countdown:1 once-used:true seq-step:3 options-used:2
 banished:3
 entered-by-card:3.2/1.1
 artifacts-entered:3
@@ -180,20 +181,10 @@ destroyed-followers-this-turn:2
 destroyed-amulets:3
 engaged-amulets-this-turn:8
 player second
-life:20 max-life:20 max-pp:0 pp:0 ep:2 sep:2 deck-cost-halvings:0 cemetery:0 cards-sent-to-cemetery:0 turns-taken:0 leader-marks:- leader-marks-until-first:- leader-marks-until-second:- leader-damage-taken-bonus:0 followers-entered:0 battle-evolves:0 played-original-costs:- combo:0 cards-created:0
-extra-pp:true extra-pp-armed:false evolved-this-turn:false attacked-leader-this-turn:false attacked-leader-last-turn:false deck-bottom:reaper follower-attacked-this-turn:false leader-damaged-this-turn:false
-hand second
-board second
+life:20 max-life:20 ep:2 sep:2
+extra-pp:true deck-bottom:reaper
 deck second
 card:1
-leader-area second
-banished:-
-entered-by-card:-
-artifacts-entered:-
-destroyed-followers:-
-destroyed-followers-this-turn:-
-destroyed-amulets:-
-engaged-amulets-this-turn:none
 "
     .to_string()
 }
@@ -205,25 +196,160 @@ fn the_text_writes_the_board_in_a_fixed_shape() {
     assert_eq!(board_hash(&game), Hash::of(expected().as_bytes()));
 }
 
+/// `player second` の行から末尾まで。
+fn second_player_block(game: &Game) -> String {
+    let text = board_text(game);
+    let start = text.find("player second\n").expect("the player line");
+    text[start..].to_string()
+}
+
+#[test]
+fn a_player_with_nothing_happening_writes_only_the_words_that_are_not_empty() {
+    assert_eq!(
+        second_player_block(&board()),
+        "player second\n\
+         life:20 max-life:20 ep:2 sep:2\n\
+         extra-pp:true deck-bottom:reaper\n\
+         deck second\n\
+         card:1\n"
+    );
+}
+
+/// 空の行と区画は省く。`player` の行と `deck-bottom:reaper` は残る。
+#[test]
+fn a_line_and_a_section_with_nothing_left_are_not_written() {
+    let mut game = board();
+    let second = &mut game.players[Seat::Second.index()];
+    second.life = 0;
+    second.max_life = 0;
+    second.ep = 0;
+    second.sep = 0;
+    second.extra_pp = false;
+    second.deck = Deck::new(Vec::new());
+    assert_eq!(
+        second_player_block(&game),
+        "player second\n\
+         deck-bottom:reaper\n"
+    );
+}
+
+/// 場のユニットの行。
+fn unit_line(change: impl FnOnce(&mut Unit)) -> String {
+    let mut game = board();
+    change(&mut game.players[Seat::First.index()].board[0]);
+    board_text(&game)
+        .lines()
+        .find(|line| line.starts_with("unit:1 "))
+        .expect("the unit line")
+        .to_string()
+}
+
+#[test]
+fn a_unit_with_nothing_on_it_writes_only_its_place_card_and_kind() {
+    let line = unit_line(|unit| {
+        *unit = Unit {
+            id: unit.id,
+            card: unit.card,
+            kind: CardKind::Follower,
+            atk: 0,
+            life: 0,
+            max_life: 0,
+            keywords: Keywords::NONE,
+            atk_parts: Timed::settled(0),
+            keyword_parts: Timed::settled(Keywords::NONE),
+            evolution: Evolution::None,
+            entered_turn: 0,
+            attacks: 0,
+            destroyed: false,
+            countdown: None,
+            sigils: 0,
+            fused_kinds: 0,
+            engage_used: false,
+            once_used: false,
+            seq_step: 0,
+            options_used: 0,
+            granted: Vec::new(),
+            held: Held::NONE,
+            hand_granted: 0,
+            board_loss: BoardLoss::None,
+            copy_source: InstanceId::NONE,
+            fused_public: false,
+            tribes: Tribes::NONE,
+        };
+    });
+    assert_eq!(line, "unit:1 card:3 kind:follower");
+}
+
+/// 印刷された能力をすべて持つユニットと、すべて失ったユニットを区別する。
+#[test]
+fn a_unit_writes_the_numbers_of_the_abilities_it_still_holds() {
+    let held = |held| {
+        unit_line(|unit| unit.held = held)
+            .split(' ')
+            .find(|word| word.starts_with("held:"))
+            .map(str::to_string)
+    };
+    assert_eq!(held(Held::NONE), None);
+    assert_eq!(
+        held(Held::bit(0).union(Held::bit(2))).as_deref(),
+        Some("held:1/3")
+    );
+    assert_eq!(
+        held(Held::ALL).as_deref(),
+        Some("held:1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/16")
+    );
+}
+
+#[test]
+fn a_missing_countdown_and_a_zero_countdown_are_written_differently() {
+    let with_countdown = |countdown: Option<u8>| {
+        let mut game = board();
+        let first = &mut game.players[Seat::First.index()];
+        first.board[0].countdown = countdown;
+        first.leader_area.crests[0].countdown = countdown;
+        board_text(&game)
+    };
+    let line = |text: &str, head: &str| {
+        text.lines()
+            .find(|line| line.starts_with(head))
+            .expect("the line is written")
+            .to_string()
+    };
+    let missing = with_countdown(None);
+    let zero = with_countdown(Some(0));
+    for head in ["unit:1 ", "crest:1 "] {
+        assert!(!line(&missing, head).contains("countdown"), "{missing}");
+        assert!(line(&zero, head).contains(" countdown:0 "), "{zero}");
+    }
+    assert_ne!(missing, zero);
+}
+
 #[test]
 fn the_engaged_amulets_word_distinguishes_not_acting_untyped_and_typed() {
-    let line = |tribes: Option<Tribes>| {
+    let text = |tribes: Option<Tribes>| {
         let mut game = board();
         game.players[Seat::First.index()]
             .tally
             .engaged_amulets_this_turn = tribes;
         board_text(&game)
-            .lines()
-            .find(|line| line.starts_with("engaged-amulets-this-turn:"))
-            .expect("the word is written")
-            .to_string()
     };
-    assert_eq!(line(None), "engaged-amulets-this-turn:none");
-    assert_eq!(line(Some(Tribes::NONE)), "engaged-amulets-this-turn:-");
+    let line = |text: &str| {
+        text.lines()
+            .find(|line| line.starts_with("engaged-amulets-this-turn:"))
+            .map(str::to_string)
+    };
+    let idle = text(None);
+    let untyped = text(Some(Tribes::NONE));
+    let typed = text(Some(Tribes::EARTH_SIGIL));
+    assert_eq!(line(&idle), None);
     assert_eq!(
-        line(Some(Tribes::EARTH_SIGIL)),
-        "engaged-amulets-this-turn:8"
+        line(&untyped).as_deref(),
+        Some("engaged-amulets-this-turn:-")
     );
+    assert_eq!(line(&typed).as_deref(), Some("engaged-amulets-this-turn:8"));
+    assert_ne!(idle, untyped);
+    assert_ne!(idle, typed);
+    assert_ne!(untyped, typed);
 }
 
 /// 盤面の個体と、個体を指す欄のIDを振り直す。
@@ -385,12 +511,12 @@ fn a_pending_choice_is_part_of_the_text() {
     assert!(
         text.contains(
             "pending\n\
-             before first pp:3 extra-pp:false extra-pp-armed:true combo:3 ep:1 sep:2 \
-             evolved-this-turn:true hand-len:2 target:none\n\
-             activation:play enhance:0 played-as:2\n\
+             before first pp:3 extra-pp-armed:true combo:3 ep:1 sep:2 \
+             evolved-this-turn:true hand-len:2\n\
+             activation:play played-as:2\n\
              card:1 state:{boost:2}\n\
              slot:1 ability:2 filter:enemy-follower-life-at-most life:3 count:1 \
-             picked:unit:first.1 picked-leader:false modes:1/2\n"
+             picked:unit:first.1 modes:1/2\n"
         ),
         "{text}"
     );
@@ -466,16 +592,15 @@ fn the_before_line_distinguishes_the_two_ways_to_pay() {
         format!(
             "{base}pending\n\
              before first {before}\n\
-             activation:play enhance:0 played-as:2\n\
+             activation:play played-as:2\n\
              card:1 state:{{boost:2}}\n\
              slot:1 ability:2 filter:enemy-follower-life-at-most life:3 count:1 \
-             picked:unit:first.1 picked-leader:false modes:1/2\n"
+             picked:unit:first.1 modes:1/2\n"
         )
     };
-    let normal_before = "pp:4 extra-pp:false extra-pp-armed:false combo:3 ep:1 sep:2 \
-                         evolved-this-turn:true hand-len:2 target:none";
+    let normal_before = "pp:4 combo:3 ep:1 sep:2 evolved-this-turn:true hand-len:2";
     let extra_before = "pp:3 extra-pp:true extra-pp-armed:true combo:3 ep:1 sep:2 \
-                        evolved-this-turn:true hand-len:2 target:none";
+                        evolved-this-turn:true hand-len:2";
     assert_eq!(normal_text, tail(normal_before));
     assert_eq!(extra_text, tail(extra_before));
     assert_eq!(board_hash(&normal), Hash::of(normal_text.as_bytes()));
@@ -510,12 +635,54 @@ fn the_before_line_keeps_the_timed_attack_parts() {
     timed.grant(Seat::First, 1, 0);
     let settled = with_atk(Timed::settled(3));
     let boxed = with_atk(timed);
+    let before = |atk: &str| {
+        format!(
+            "before first pp:4 combo:3 ep:1 sep:2 evolved-this-turn:true hand-len:2 \
+             target:unit:first.1 {atk} life:2 max-life:2\n"
+        )
+    };
+    assert!(settled.contains(&before("atk:3")), "{settled}");
     assert!(
-        settled.contains("atk:3 atk-until-first:0 atk-until-second:0 life:2"),
-        "{settled}"
-    );
-    assert!(
-        boxed.contains("atk:2 atk-until-first:+1 atk-until-second:0 life:2"),
+        boxed.contains(&before("atk:2 atk-until-first:+1")),
         "{boxed}"
     );
+}
+
+/// 起動と選択の枠にも省略の決まりが適用される。`max-cost` が `Some(0)` なら0を書き、素材の種類とクラスが `any` ならそのまま書く。
+#[test]
+fn a_pending_choice_omits_the_empty_words_too() {
+    let mut game = with_pending_before(4, false, false);
+    let unit = game.players[0].board[0].id;
+    let slot = |filter| Slot {
+        ability: 0,
+        filter,
+        count: 0,
+        picked: Vec::new(),
+        picked_leader: false,
+        modes: Vec::new(),
+    };
+    let of_departed = |max_cost| ChoiceFilter::AllyHandFollowerOfTribe {
+        tribe: Tribes::DEPARTED,
+        max_cost,
+    };
+    let pending = game.pending.as_mut().expect("the board is choosing");
+    pending.activation = Activation::Evolve {
+        unit,
+        super_evolve: false,
+    };
+    pending.slots = vec![
+        slot(of_departed(Some(0))),
+        slot(of_departed(None)),
+        slot(ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+            kind: None,
+            class: None,
+            tribe: Tribes::NONE,
+        })),
+    ];
+    let text = board_text(&game);
+    let tail = "activation:evolve target:unit:first.1\n\
+                slot:1 ability:1 filter:ally-hand-follower-of-tribe tribes:6 max-cost:0\n\
+                slot:2 ability:1 filter:ally-hand-follower-of-tribe tribes:6\n\
+                slot:3 ability:1 filter:fusion-material kind:any class:any\n";
+    assert!(text.ends_with(tail), "{text}");
 }

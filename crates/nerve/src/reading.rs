@@ -1,7 +1,7 @@
 //! 目が見たものの型と、その1行の読み書き。
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use cardsim_core::{CardId, Rarity};
@@ -110,13 +110,13 @@ impl AbilityBadge {
     }
 }
 
-/// 照合した盤面のカードにIDを付けなかった理由。
+/// 照合したカードにIDを付けなかった理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unidentified {
     /// カードの位置は検出したが、合う見本が無い。
     /// 絵が見本に無い場合だけでなく、守護の膜やオーラの格子で絵が隠れた場合も含む。
     NoMatch,
-    /// 点が足りない、または絵の置かれ方やカードの種類が一致しない。
+    /// 点が足りないか、絵の位置・倍率・傾きが許容範囲外。盤面ではカードの種類が一致しない場合も含む。
     Unclear,
 }
 
@@ -208,7 +208,45 @@ pub struct Reading {
     pub hand: Option<Hand>,
     /// 盤面を読んだときだけ `Some`。
     pub board: Option<Board>,
+    /// リーダーの横のクレストと信仰の枠。対戦中の画面で読んだときだけ `Some`。
+    pub crests: Option<Crests>,
     pub turn_button: TurnButton,
+}
+
+/// 片側のクレストと信仰の枠の数 [rule:crest.shared-slots]。
+pub const CREST_SLOTS: usize = 5;
+
+/// リーダーの横のクレストと信仰の枠。どちらの側も、番号は付いた順。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Crests {
+    pub me: [CrestSlot; CREST_SLOTS],
+    pub enemy: [CrestSlot; CREST_SLOTS],
+}
+
+/// クレストと信仰の各枠の認識結果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CrestSlot {
+    /// 覆いや演出などで空かどうか判定できない。
+    #[default]
+    Unknown,
+    /// 空の枠が見えた。
+    Empty,
+    /// クレストか信仰がある。
+    Present {
+        /// 付与元のカード [fact:card-id.parent]。特定できなければ `None`。
+        card: Option<CardId>,
+        count: CrestCount,
+    },
+}
+
+/// クレストと信仰の右下の数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrestCount {
+    /// 数の札が無い。
+    NoBadge,
+    Read(u8),
+    /// 札の有無を判定できないか、札の数を読み取れない。
+    Unreadable,
 }
 
 /// 自分の手札の並び方。上げた形では大きな弧を描き、下げた形では右下に小さく並ぶ。
@@ -247,25 +285,17 @@ pub struct Hand {
 pub struct HandCard {
     /// 手札の左からの位置（0オリジン）。コストのバッジが見えない位置も1枚として数える。
     pub index: u32,
-    /// コストバッジが見えたか。偽はバッジが見えなかったことだけを表し、カードIDと名前の欄は空。
+    /// コストバッジが見えたか。偽なら同定結果は空。カードが無いことを意味しない。
     /// カードの持ち上げ、覆い、暗転など、見えなかった理由は区別しない。
     pub seen: bool,
-    /// 同定したカードID。同定できなければ `None`。
-    pub card: Option<CardId>,
-    /// 一致した名前。表示どおり（カタログ名かスタイル名）。
-    pub name: Option<String>,
-    /// 名前の帯の見える部分の生のOCRテキスト。
-    pub ocr: String,
     /// コストバッジの中心のx座標。フレーム幅に対する割合。
     pub cost_badge_x: f32,
-    /// 画像照合によるカードID。
-    pub art: Option<CardId>,
-    /// 画像照合のマージン。
-    pub art_conf: f32,
-    /// OCRテキスト1文字あたりの名前照合コスト。
-    pub name_rate: Option<f32>,
-    /// 一致した名前のマージン。
-    pub name_margin: Option<f32>,
+    /// 1フレームの絵から同定したカードID。同定できなければ `None`。
+    pub card: Option<CardId>,
+    /// 見本と相似変換で対応した特徴の数。照合しなければ `None`。
+    pub inliers: Option<u32>,
+    /// 照合したカードにIDを付けなかった理由。IDを付けたか照合しなかった場合は `None`。
+    pub unidentified: Option<Unidentified>,
 }
 
 /// 盤面の認識結果。場のカードは側ごとに画面の左から並ぶ。
@@ -375,6 +405,7 @@ pub struct BoardCard {
     /// 攻撃力と体力のバッジの間に見えた能力バッジ。
     pub ability_badges: Vec<AbilityBadge>,
 }
+
 /// ターン終了ボタンに見えたもの。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TurnButton {
@@ -404,6 +435,9 @@ pub(crate) fn write(writer: &mut Writer, reading: &Reading) {
             writer.item("board.card", &board_card_item(card));
         }
     }
+    if let Some(crests) = &reading.crests {
+        write_crests(writer, crests);
+    }
     writer.flag("turn_button.green_ring", reading.turn_button.green_ring);
 }
 
@@ -412,13 +446,102 @@ pub(crate) fn read(parsed: &Parsed<'_>) -> Result<Reading, LineError> {
     let hud = read_hud(parsed)?;
     let hand = read_hand(parsed)?;
     let board = read_board(parsed)?;
+    let crests = read_crests(parsed)?;
     let turn_button = read_turn_button(parsed)?;
     Ok(Reading {
         hud,
         hand,
         board,
+        crests,
         turn_button,
     })
+}
+
+/// 自分の0〜4番、相手の0〜4番の順に1枠ずつ書き出す。
+/// 値は、側、番号、状態、カード、数。
+fn write_crests(writer: &mut Writer, crests: &Crests) {
+    for (side, slots) in [(Side::Me, &crests.me), (Side::Enemy, &crests.enemy)] {
+        for (index, slot) in slots.iter().enumerate() {
+            let mut item = Item::new();
+            item.word(side.name());
+            item.number(index);
+            let (state, card, count) = match slot {
+                CrestSlot::Unknown => ("unknown", None, None),
+                CrestSlot::Empty => ("empty", None, None),
+                CrestSlot::Present { card, count } => ("present", *card, Some(*count)),
+            };
+            item.word(state);
+            item.optional_number(card.map(CardId::raw));
+            match count {
+                None => item.none(),
+                Some(CrestCount::NoBadge) => item.word("no_badge"),
+                Some(CrestCount::Unreadable) => item.word("unreadable"),
+                Some(CrestCount::Read(number)) => item.number(number),
+            }
+            writer.item("crest", &item);
+        }
+    }
+}
+
+fn read_crests(parsed: &Parsed<'_>) -> Result<Option<Crests>, LineError> {
+    let items: Vec<&Field<'_>> = parsed
+        .fields
+        .iter()
+        .filter(|field| field.name() == "crest")
+        .collect();
+    if items.is_empty() {
+        return Ok(None);
+    }
+    if items.len() != 2 * CREST_SLOTS {
+        return Err(parsed.bad(format!(
+            "the field 'crest' appears {} times, want {}",
+            items.len(),
+            2 * CREST_SLOTS
+        )));
+    }
+    let mut crests = Crests::default();
+    for (position, field) in items.iter().enumerate() {
+        let (side, slots) = if position < CREST_SLOTS {
+            (Side::Me, &mut crests.me)
+        } else {
+            (Side::Enemy, &mut crests.enemy)
+        };
+        let index = position % CREST_SLOTS;
+        need_values(field, 5)?;
+        if item_enum(field, 0, Side::parse, "side")? != side {
+            return Err(item_error(field, 0, "the slot's side"));
+        }
+        if item_number::<usize>(field, 1)? != index {
+            return Err(item_error(field, 1, "the slot's position"));
+        }
+        slots[index] = read_crest_slot(field)?;
+    }
+    Ok(Some(crests))
+}
+
+/// `present` の枠では数の欄に `-` を使えない。それ以外の枠ではカードと数をともに `-` にする。
+fn read_crest_slot(field: &Field<'_>) -> Result<CrestSlot, LineError> {
+    let card = item_optional_number::<u32>(field, 3)?.map(CardId::new);
+    let count = item_optional_word(field, 4)?
+        .map(|word| match word {
+            "no_badge" => Ok(CrestCount::NoBadge),
+            "unreadable" => Ok(CrestCount::Unreadable),
+            _ => word
+                .parse()
+                .map(CrestCount::Read)
+                .map_err(|_| item_error(field, 4, "a count")),
+        })
+        .transpose()?;
+    match (item_word(field, 2)?, card, count) {
+        ("unknown", None, None) => Ok(CrestSlot::Unknown),
+        ("empty", None, None) => Ok(CrestSlot::Empty),
+        ("present", card, Some(count)) => Ok(CrestSlot::Present { card, count }),
+        _ => Err(item_error(
+            field,
+            2,
+            "a state that fits the card and the count",
+        )),
+    }
 }
 
 fn write_hud(writer: &mut Writer, hud: &Hud) {
@@ -515,14 +638,10 @@ fn hand_card_item(card: &HandCard) -> Item {
     let mut item = Item::new();
     item.number(card.index);
     item.flag(card.seen);
-    item.optional_number(card.card.map(CardId::raw));
-    item.optional_text(card.name.as_deref());
-    item.text(&card.ocr);
     item.float(card.cost_badge_x);
-    item.optional_number(card.art.map(CardId::raw));
-    item.float(card.art_conf);
-    item.optional_float(card.name_rate);
-    item.optional_float(card.name_margin);
+    item.optional_number(card.card.map(CardId::raw));
+    item.optional_number(card.inliers);
+    item.optional_word(card.unidentified.map(Unidentified::name));
     item
 }
 
@@ -558,7 +677,7 @@ fn read_hand(parsed: &Parsed<'_>) -> Result<Option<Hand>, LineError> {
 }
 
 fn read_hand_card(field: &Field<'_>, position: usize) -> Result<HandCard, LineError> {
-    need_values(field, 10)?;
+    need_values(field, 6)?;
     let index = item_number(field, 0)?;
     if index != position as u32 {
         return Err(item_error(field, 0, "the card's position"));
@@ -566,25 +685,43 @@ fn read_hand_card(field: &Field<'_>, position: usize) -> Result<HandCard, LineEr
     let card = HandCard {
         index,
         seen: item_flag(field, 1)?,
-        card: item_optional_number::<u32>(field, 2)?.map(CardId::new),
-        name: item_optional_text(field, 3)?.map(str::to_string),
-        ocr: item_text(field, 4)?.to_string(),
-        cost_badge_x: item_float(field, 5)?,
-        art: item_optional_number::<u32>(field, 6)?.map(CardId::new),
-        art_conf: item_float(field, 7)?,
-        name_rate: item_optional_float(field, 8)?,
-        name_margin: item_optional_float(field, 9)?,
+        cost_badge_x: item_float(field, 2)?,
+        card: item_optional_number::<u32>(field, 3)?.map(CardId::new),
+        inliers: item_optional_number::<u32>(field, 4)?,
+        unidentified: item_reason(field, 5)?,
     };
-    let identified = card.card.is_some()
-        || card.name.is_some()
-        || !card.ocr.is_empty()
-        || card.art.is_some()
-        || card.name_rate.is_some()
-        || card.name_margin.is_some();
-    if !card.seen && identified {
+    check_identity(field, 4, card.card, card.inliers, card.unidentified)?;
+    if !card.seen && card.inliers.is_some() {
         return Err(item_error(field, 1, "true for an identified card"));
     }
     Ok(card)
+}
+
+/// 照合したカードには点があり、カードIDと理由のどちらか一方がある。
+fn check_identity(
+    field: &Field<'_>,
+    position: usize,
+    card: Option<CardId>,
+    inliers: Option<u32>,
+    unidentified: Option<Unidentified>,
+) -> Result<(), LineError> {
+    let answered = card.is_some() || unidentified.is_some();
+    if (card.is_some() && unidentified.is_some()) || answered != inliers.is_some() {
+        return Err(item_error(
+            field,
+            position,
+            "a card, a reason or neither with the inliers",
+        ));
+    }
+    Ok(())
+}
+
+fn item_reason(field: &Field<'_>, position: usize) -> Result<Option<Unidentified>, LineError> {
+    item_optional_word(field, position)?
+        .map(|word| {
+            Unidentified::parse(word).ok_or_else(|| item_error(field, position, "a reason"))
+        })
+        .transpose()
 }
 
 fn board_card_item(card: &BoardCard) -> Item {
@@ -729,9 +866,7 @@ fn read_board_card(field: &Field<'_>) -> Result<BoardCard, LineError> {
         stack: item_optional_number::<u8>(field, 14)?,
         card: item_optional_number::<u32>(field, 15)?.map(CardId::new),
         inliers: item_optional_number::<u32>(field, 16)?,
-        unidentified: word(17)?
-            .map(|word| Unidentified::parse(word).ok_or_else(|| item_error(field, 17, "a reason")))
-            .transpose()?,
+        unidentified: item_reason(field, 17)?,
         rarity: word(18)?
             .map(|word| Rarity::parse(word).ok_or_else(|| item_error(field, 18, "a rarity")))
             .transpose()?,
@@ -739,15 +874,7 @@ fn read_board_card(field: &Field<'_>) -> Result<BoardCard, LineError> {
         light: colour(20)?,
         ability_badges: read_badges(field, 21)?,
     };
-    // 照合したカードには点があり、カードIDと理由のどちらか一方がある。
-    let answered = card.card.is_some() || card.unidentified.is_some();
-    if (card.card.is_some() && card.unidentified.is_some()) || answered != card.inliers.is_some() {
-        return Err(item_error(
-            field,
-            17,
-            "a card, a reason or neither with the inliers",
-        ));
-    }
+    check_identity(field, 17, card.card, card.inliers, card.unidentified)?;
     if (card.attack.is_none() && card.attack_tone.is_some())
         || (card.health.is_none() && card.health_tone.is_some())
     {
@@ -755,6 +882,7 @@ fn read_board_card(field: &Field<'_>) -> Result<BoardCard, LineError> {
     }
     Ok(card)
 }
+
 fn read_badges(field: &Field<'_>, position: usize) -> Result<Vec<AbilityBadge>, LineError> {
     let Some(word) = item_optional_word(field, position)? else {
         return Ok(Vec::new());
@@ -843,13 +971,6 @@ fn item_word<'a>(field: &Field<'a>, position: usize) -> Result<&'a str, LineErro
     }
 }
 
-fn item_text<'f>(field: &'f Field<'_>, position: usize) -> Result<&'f str, LineError> {
-    match scalar(field, position)? {
-        Scalar::Text(text) => Ok(text),
-        Scalar::Word(_) => Err(item_error(field, position, "a quoted string")),
-    }
-}
-
 fn item_optional_number<T: TryFrom<u64>>(
     field: &Field<'_>,
     position: usize,
@@ -868,17 +989,6 @@ fn item_optional_number<T: TryFrom<u64>>(
     }
 }
 
-fn item_optional_float(field: &Field<'_>, position: usize) -> Result<Option<f32>, LineError> {
-    match item_optional(field, position)? {
-        None => Ok(None),
-        Some(Scalar::Word(word)) => word
-            .parse::<f32>()
-            .map(Some)
-            .map_err(|_| item_error(field, position, "a number")),
-        Some(Scalar::Text(_)) => Err(item_error(field, position, "an unquoted word")),
-    }
-}
-
 fn item_optional_word<'a>(
     field: &Field<'a>,
     position: usize,
@@ -887,17 +997,6 @@ fn item_optional_word<'a>(
         None => Ok(None),
         Some(Scalar::Word(word)) => Ok(Some(*word)),
         Some(Scalar::Text(_)) => Err(item_error(field, position, "an unquoted word")),
-    }
-}
-
-fn item_optional_text<'f>(
-    field: &'f Field<'_>,
-    position: usize,
-) -> Result<Option<&'f str>, LineError> {
-    match item_optional(field, position)? {
-        None => Ok(None),
-        Some(Scalar::Text(text)) => Ok(Some(text)),
-        Some(Scalar::Word(_)) => Err(item_error(field, position, "a quoted string")),
     }
 }
 

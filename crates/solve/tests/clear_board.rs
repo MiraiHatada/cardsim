@@ -3,7 +3,7 @@
 mod common;
 
 use cardsim_core::{Action, Game, Keywords, Phase, Seat, Target};
-use cardsim_solve::{Answer, Goal, Next, Plan, Question, solve};
+use cardsim_solve::{Answer, Goal, Next, Plan, Question};
 
 use common::*;
 
@@ -69,7 +69,7 @@ fn attacks_that_kill_every_enemy_follower_are_the_shortest_plan() {
             (FAIRY, 1, 1, Keywords::NONE, 0, cardsim_core::Tribes::PIXIE),
         ],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("two attacks kill the two followers: {:?}", solution.answer);
     };
@@ -112,7 +112,7 @@ fn a_board_that_cannot_be_cleared_has_no_plan() {
             cardsim_core::Tribes::NONE,
         )],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     // (card:90011110) の攻撃1回では体力3のフォロワーを倒せず、ほかに手が無い。
     assert!(
         matches!(
@@ -160,7 +160,7 @@ fn a_last_words_follower_that_appears_must_also_fall() {
             cardsim_core::Tribes::NONE,
         )],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the knight that the last words summons also falls: {:?}",
@@ -201,7 +201,7 @@ fn a_last_words_follower_that_cannot_fall_leaves_the_board_uncleared() {
             cardsim_core::Tribes::NONE,
         )],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     assert!(
         matches!(
             solution.answer,
@@ -226,7 +226,7 @@ fn a_banished_follower_leaves_the_board_clear() {
         Seat::Second,
         &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("the spell banishes the follower: {:?}", solution.answer);
     };
@@ -253,7 +253,7 @@ fn a_returned_follower_leaves_the_board_clear() {
         Seat::Second,
         &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the super evolve returns the follower: {:?}",
@@ -288,7 +288,7 @@ fn a_win_counts_as_a_clear_board() {
         )],
     );
     set_life(&mut game, Seat::Second, 1);
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("a win is a clear board: {:?}", solution.answer);
     };
@@ -307,7 +307,7 @@ fn an_enemy_board_without_followers_is_clear_with_no_action() {
     let db = db();
     let mut game = base_game(&db, 48);
     game.turn = 5;
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("no follower is already clear: {:?}", solution.answer);
     };
@@ -318,7 +318,7 @@ fn an_enemy_board_without_followers_is_clear_with_no_action() {
     let mut game = base_game(&db, 49);
     game.turn = 5;
     set_amulet(&mut game, Seat::Second, AVIAN_STATUE, 0);
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("an amulet is not a follower: {:?}", solution.answer);
     };
@@ -345,7 +345,7 @@ fn a_transformed_follower_is_still_on_the_board() {
         Seat::Second,
         &[(DEACON, 4, 6, Keywords::WARD, 0, cardsim_core::Tribes::NONE)],
     );
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the fairy that the transform makes must also fall: {:?}",
@@ -376,7 +376,7 @@ fn a_question_in_the_middle_of_a_choice_is_not_clear_yet() {
     game.step(&db, Action::Play { hand: 0 })
         .expect("the fanfare asks for a mode");
     assert_eq!(game.phase, Phase::Choosing(Seat::First));
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!(
             "the empty board is clear after the mode is chosen: {:?}",
@@ -405,7 +405,7 @@ fn a_win_at_the_opponents_turn_start_counts_as_a_clear_board() {
     );
     set_crest(&mut game, Seat::Second, BURNDNITE_CREST);
     set_life(&mut game, Seat::Second, 2);
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     let Answer::Found(plan) = solution.answer else {
         panic!("the crest wins: {:?}", solution.answer);
     };
@@ -438,7 +438,7 @@ fn an_end_of_turn_clear_after_the_turn_is_not_counted() {
         ],
     );
     set_crest(&mut game, Seat::Second, ELMOTT_CREST);
-    let solution = solve(&db, &clear_board(&game), |_| true).expect("the position is supported");
+    let solution = solve_and_find(&db, &clear_board(&game));
     assert!(
         matches!(
             solution.answer,

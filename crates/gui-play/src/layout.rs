@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use cardsim_app::TimelineEntry;
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, IntoElement, ParentElement, Render, Role, TestSupportExt as _, Window, div, px,
@@ -15,12 +15,11 @@ use crate::{
 use cardsim_gui_parts::palette;
 use cardsim_gui_parts::widgets::{Ui, labelled};
 
-use super::board::field;
-use super::panels::{Panel, cached_style};
+use super::panels::{Pane, cached_style};
 use super::setup::setup_panel;
 use super::view::{Nav, PlayView, Response};
 
-pub(super) const DOCK_H: f32 = 290.;
+pub(super) const DOCK_H: f32 = 250.;
 
 impl Render for PlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -81,6 +80,7 @@ impl Render for PlayView {
             palette,
             labels: self.labels,
             art: self.art.read(cx),
+            zoom: 1.,
         };
         let root = div()
             .id(ids::PLAY)
@@ -113,29 +113,17 @@ impl Render for PlayView {
                 &self.setup_input(cx),
             ));
         };
-        // ツールバー／記録のずれ／上（プレイヤー・盤面・カード情報）／下のパネル（指せる手・思考の候補・対戦ログ）。ステータスバーは枠が描く。
-        let top = screen.bottom.other();
-        let bottom = screen.bottom;
-        let cached = |panel: Panel| {
+        // ツールバーと記録のずれの表示の下を左右に分ける。左にカード情報と一覧、右に盤面と下のパネルを置く。
+        // 下のパネルには指せる手・思考の候補・対戦ログを並べる。ステータスバーは枠が描く。
+        let cached = |pane: Pane| {
             self.panels
-                .get(panel)
+                .get(pane)
                 .clone()
-                .cached(cached_style(panel, &screen))
+                .cached(cached_style(pane))
                 .into_any_element()
         };
-        let field = field(
-            ui,
-            &screen,
-            [
-                cached(Panel::Hand(top)),
-                cached(Panel::Field(top)),
-                cached(Panel::Field(bottom)),
-                cached(Panel::Hand(bottom)),
-            ],
-            self.cancel_selection_input(cx),
-        );
         let root = root
-            .child(cached(Panel::Toolbar))
+            .child(cached(Pane::Toolbar))
             .when_some(screen.record_problem(), |root, notice| {
                 let text = self.labels.notice(notice);
                 root.child(
@@ -157,11 +145,16 @@ impl Render for PlayView {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(cached(Panel::Left))
-                    .child(field)
-                    .child(cached(Panel::Right)),
-            )
-            .child(cached(Panel::Dock));
+                    .child(cached(Pane::Left))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(div().flex_1().min_h_0().w_full().child(self.board.clone()))
+                            .child(cached(Pane::Dock)),
+                    ),
+            );
         {
             let mut metrics = self.metrics.borrow_mut();
             let origin = *metrics.origin.get_or_insert(render_started);

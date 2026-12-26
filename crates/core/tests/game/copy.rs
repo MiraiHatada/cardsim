@@ -223,6 +223,7 @@ mod zone_moves {
                 ViewEvent::Burned {
                     seat: Seat::First,
                     card,
+                    ..
                 } => Some(card.truth),
                 _ => None,
             })

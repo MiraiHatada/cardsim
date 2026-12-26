@@ -1193,10 +1193,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         Box::new(Seq(vec![
             HandAllToDeck,
             Draw(Value::ReturnedCount),
-            If(
+            Afterwards(Box::new(If(
                 Cond::HandSameCostAtLeast(4),
                 Box::new(Damage(EnemyFollowersAndLeader, 4.into())),
-            ),
+            ))),
         ])),
     );
     r.script(

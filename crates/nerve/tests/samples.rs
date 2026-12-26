@@ -35,14 +35,10 @@ fn sample_reading() -> Reading {
             cards: vec![HandCard {
                 index: 0,
                 seen: true,
-                card: Some(CardId::new(10122130)),
-                name: Some("妖精".to_string()),
-                ocr: "妖精".to_string(),
                 cost_badge_x: 0.5,
-                art: None,
-                art_conf: 0.0,
-                name_rate: Some(0.12),
-                name_margin: None,
+                card: Some(CardId::new(10122130)),
+                inliers: Some(120),
+                unidentified: None,
             }],
         }),
         board: Some(Board {
@@ -73,9 +69,11 @@ fn sample_reading() -> Reading {
                 ability_badges: vec![AbilityBadge::LastWords, AbilityBadge::TurnFlag],
             }],
         }),
+        crests: None,
         turn_button: TurnButton { green_ring: true },
     }
 }
+
 /// 書き手の出力が、文法から手で書いた1行と一致する。
 #[test]
 fn the_writer_matches_hand_written_samples() {
@@ -94,6 +92,7 @@ fn the_writer_matches_hand_written_samples() {
                 hud: Hud::default(),
                 hand: None,
                 board: None,
+                crests: None,
                 turn_button: TurnButton { green_ring: false },
             }),
             "8 1300 reading turn_button.green_ring=false\n",
@@ -106,7 +105,7 @@ fn the_writer_matches_hand_written_samples() {
                 "hud.my_hand=5 hud.my_deck=30 hud.enemy_life=-1 hud.my_life=20 hud.my_ep=2 ",
                 "hud.my_sep_unlock=3 hud.extra_pp_cooldown=4 hud.extra_pp_side=me ",
                 "hud.extra_pp_state=used hand.layout=raised hand.count=1 ",
-                "hand=0,true,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
+                "hand=0,true,0.5,10122130,120,- ",
                 "board.cards=1 board.my_count=0 ",
                 "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
                 "10721120,42,-,gold,-,green,last_words|turn_flag ",
@@ -117,11 +116,11 @@ fn the_writer_matches_hand_written_samples() {
             envelope(10, 1500),
             Event::Status(Status::MissingArtifacts {
                 missing: vec![
-                    cardsim_nerve::Artifact::Catalog,
+                    cardsim_nerve::Artifact::Index,
                     cardsim_nerve::Artifact::Digits,
                 ],
             }),
-            "10 1500 status status=missing_artifacts missing=catalog,digits\n",
+            "10 1500 status status=missing_artifacts missing=index,digits\n",
         ),
         (
             envelope(11, 2400),
@@ -205,7 +204,7 @@ fn the_hand_written_samples_read_back() {
         "hud.my_hand=5 hud.my_deck=30 hud.enemy_life=-1 hud.my_life=20 hud.my_ep=2 ",
         "hud.my_sep_unlock=3 hud.extra_pp_cooldown=4 hud.extra_pp_side=me ",
         "hud.extra_pp_state=used hand.layout=raised hand.count=1 ",
-        "hand=0,true,10122130,\"妖精\",\"妖精\",0.5,-,0,0.12,- ",
+        "hand=0,true,0.5,10122130,120,- ",
         "board.cards=1 board.my_count=0 ",
         "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
         "10721120,42,-,gold,-,green,last_words|turn_flag ",

@@ -5,7 +5,7 @@
 //! プロセスが落ちてもOSがハンドルを閉じるので、目が自分の親を見張る必要はない。
 //!
 //! std にも libc にも Job Object のAPIが無いので、Win32 の関数と構造体をここで宣言する。
-//! `windows` の crate は app に足さない（ビルドが重く、app は作り直すことが多い）。
+//! `windows` はビルドが重く、この crate に依存する `app` は頻繁にビルドするため、依存に加えない。
 //! `unsafe` はこのモジュールだけに閉じ込め、外には箱を作る関数と、子を入れる関数だけを出す。
 //! 構造体の欄と大きさは Windows SDK の `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` に合わせ、下のテストで大きさと位置を確かめる。
 #![cfg_attr(

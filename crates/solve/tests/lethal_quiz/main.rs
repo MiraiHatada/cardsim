@@ -2,10 +2,13 @@
 //!
 //! 途中の局面は最初の盤面から手順を指して作る。期待値は公式の文面から手で数える。
 //! 相手の手札と両方の山札を替えても `solve` の勝敗判定と勝ちまでの手数が変わらないことを確かめる。
+//! 「手札だけの本人」の立場でも「本人」と同じ手数で勝てることを確かめる。
+//! 最初の盤面からの探索を測るテストには問ごとに `#[ignore]` を付け、[`measure`] で答えと測定値を1行に出力する。
 
 #[path = "../common/mod.rs"]
 mod common;
 mod line;
+mod measure;
 
 mod bounced_rhinoceros;
 mod enhance_by_pp;
@@ -16,7 +19,7 @@ mod turn_start_damage;
 use std::mem;
 
 use cardsim_core::{CardDb, CardId, Game, Phase, ReserveCard, Seat};
-use cardsim_solve::{Answer, Solution, solve};
+use cardsim_solve::{Answer, Plan, Question, Solution, solve};
 
 use common::*;
 
@@ -61,23 +64,37 @@ fn both(game: &Game, me: Seat) -> [(&'static str, Game); 2] {
 
 /// 打ち切らずに解く。
 fn solved(db: &CardDb, game: &Game) -> Solution {
-    solve(db, &own(game), |_| true).expect("the position is supported")
+    solve(db, &own(game), |_| true)
 }
 
-/// 解の手数が `length` で、返された手順を指すと勝てることを確かめる。探索中に指した手の総数を返す。
+/// 「本人」と「手札だけの本人」のどちらでも、解の手数が `length` で、返された手順を指すと勝てることを確かめる。
+/// 「本人」の探索で行動を流した回数を返す。
 fn assert_wins(db: &CardDb, game: &Game, length: u32, name: &str) -> u64 {
-    let solution = solved(db, game);
+    assert_wins_hand_only(db, game, length, name);
+    assert_wins_for(db, &own(game), length, name)
+}
+
+/// 「手札だけの本人」の立場で、解の手数が `length` で、返された手順を指すと勝てることを確かめる。
+fn assert_wins_hand_only(db: &CardDb, game: &Game, length: u32, name: &str) {
+    let question = Question::hand_only(game.clone()).expect("a question inside a turn");
+    assert_wins_for(db, &question, length, &format!("{name}, hand only"));
+}
+
+/// 解の手数が `length` で、返された手順を指すと勝てることを確かめる。探索で行動を流した回数を返す。
+fn assert_wins_for(db: &CardDb, question: &Question, length: u32, name: &str) -> u64 {
+    let solution = solve(db, question, |_| true);
     let Answer::Found(ref plan) = solution.answer else {
         panic!("{name}: {length} moves win: {:?}", solution.answer);
     };
     assert_eq!(plan.length(), length, "{name}");
-    follow(db, &own(game), plan, 0, name);
+    follow(db, question, plan, 0, name);
     solution.steps
 }
 
 /// 勝ち筋が無いことを確かめ、答えと探索中に指した手の総数を返す。
 fn assert_no_win(db: &CardDb, game: &Game, name: &str) -> (Answer, u64) {
     let solution = solved(db, game);
+    assert_find_gives_up(db, &own(game), name);
     assert!(
         matches!(solution.answer, Answer::NoWin { .. }),
         "{name}: there is no win: {:?}",
@@ -92,4 +109,15 @@ fn assert_same_answer(answers: &[Answer]) {
         answers.iter().all(|answer| *answer == answers[0]),
         "the answer depends on hidden cards: {answers:?}"
     );
+}
+
+/// 行動の実行回数を `max_steps` 回に制限しても `find` が勝ち筋を見つけることを確かめる。`shortest` は最短の手数。
+fn assert_finds(db: &CardDb, question: &Question, shortest: u32, max_steps: u64) -> Plan {
+    let found = find_within(db, question, max_steps);
+    let plan = plan_of(&found)
+        .unwrap_or_else(|| panic!("no line in {} step calls", found.steps))
+        .clone();
+    assert!(plan.length() >= shortest, "shorter than the shortest win");
+    follow(db, question, &plan, 0, "found line");
+    plan
 }

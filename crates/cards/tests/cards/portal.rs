@@ -17,6 +17,7 @@ mod heal;
 mod keywords;
 mod last_words;
 mod modes;
+mod play_condition;
 mod reanimate;
 mod skybound_art;
 mod summon;
@@ -654,6 +655,7 @@ pub(super) fn crest(card: u32, countdown: u8) -> Crest {
         countdown: Some(countdown),
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }
 }
 
@@ -667,6 +669,7 @@ pub(super) fn push_crest(g: &mut Game, seat: Seat, card: u32, countdown: Option<
         countdown,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     });
 }
 

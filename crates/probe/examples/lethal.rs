@@ -8,19 +8,22 @@
 //!
 //! オプション（すべて省略できる）：
 //! `--boards N`（上限、既定100）、`--per-turn N`（既定20）、
-//! `--max-nodes N`（1局面で打ち切る `step` の数、既定200000）、
+//! `--max-nodes N`（`solve` と `find` それぞれの1局面あたりの `step` の呼び出し回数の上限。既定200000）、
 //! `--plans-nodes N`（比べる総当たりの節の上限、既定50000）、
 //! `--seed N`（既定20261212）、`--out PATH`（既定 `target/lethal.tsv`）。
 //!
 //! 局面は `plan_count` と同じく、貪欲法どうしの対局の各ターンの初めからターンごとに均等に取る。
 //! 出すもの：答えの種類ごとの数、調べた局面の数と時間の分布、打ち切った数、値を足して流し直した割合、
 //! 自分の山札を候補にする乱数のある局面と無い局面の数、引きと乱数を1通りに決めた総当たりとの比、重い局面5つ。
+//! 同じ局面で `find` も実行し、`solve` と `find` の答えの組ごとの局面数、手数の差、`step` の呼び出し回数と探索時間を出す。
+//! 片方が手順を返し、もう片方が「無い」と答えたらパニックする。
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
     reason = "the example prints its measurements"
 )]
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -34,12 +37,12 @@ use cardsim_describe::describe_action;
 use cardsim_eumenides::{PlanConfig, PlanKey, enumerate_plans};
 use cardsim_locale::Locale;
 use cardsim_probe::positions::{Candidate, card_names, collect_boards, sample};
-use cardsim_solve::{Answer, Question, solve};
+use cardsim_solve::{Answer, Question, STACK_BYTES, find, solve};
 
 #[derive(Clone, Debug, Parser)]
 #[command(
     about = "Measures the lethal solver",
-    long_about = "Measures the lethal solver.\n\nCollects the board at the start of each turn from greedy games, solves it, and prints the distributions, the cut-off count, the replay weight, the split by deck draws, the comparison with a single-outcome enumeration, and the heaviest positions."
+    long_about = "Measures the lethal solver.\n\nCollects the board at the start of each turn from greedy games, solves it, and prints the distributions, the cut-off count, the replay weight, the split by deck draws, the comparison with a single-outcome enumeration, and the heaviest positions. It also runs `find` on each board and compares it with `solve`."
 )]
 struct Options {
     #[arg(
@@ -60,7 +63,7 @@ struct Options {
         long,
         value_name = "N",
         default_value_t = 200_000,
-        help = "Step calls after which one position is cut off"
+        help = "Step calls after which one position is cut off, also the limit of `find`"
     )]
     max_nodes: u64,
     #[arg(
@@ -129,6 +132,13 @@ struct Row {
     plans_nodes: usize,
     plans_leaves: usize,
     plans_truncated: bool,
+    find_kind: Kind,
+    /// `find` が返した手順の長さ。見つからなければ0。
+    find_length: u32,
+    /// `find` が「無い」と答えたときの、除外した分岐の有無。
+    find_hidden: bool,
+    find_steps: u64,
+    find_ms: f64,
 }
 
 impl Row {
@@ -136,7 +146,7 @@ impl Row {
         let mut out = String::new();
         let _ = write!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.turn,
             match self.seat {
                 Seat::First => "first",
@@ -160,6 +170,11 @@ impl Row {
             self.plans_nodes,
             self.plans_leaves,
             u8::from(self.plans_truncated),
+            self.find_kind.label(),
+            self.find_length,
+            u8::from(self.find_hidden),
+            self.find_steps,
+            self.find_ms,
         );
         out
     }
@@ -167,10 +182,20 @@ impl Row {
 
 const TSV_HEADER: &str = "turn\tseat\tdeck\tclass\thand\tmy_board\topp_board\tpp\tkind\ttested\t\
                           length\thidden\tsteps\treplays\tdeck_requests\thidden_branches\tms\t\
-                          plans_nodes\tplans_leaves\tplans_truncated";
+                          plans_nodes\tplans_leaves\tplans_truncated\t\
+                          find_kind\tfind_length\tfind_hidden\tfind_steps\tfind_ms";
 
 fn main() {
     let opts = Options::parse();
+    std::thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(move || measure(&opts))
+        .expect("a thread for the solver")
+        .join()
+        .expect("the measurement does not panic");
+}
+
+fn measure(opts: &Options) {
     let cards_json = cardsim_files::DataDirs::from_env(None)
         .expect("the data root")
         .cards_json(DataLang::Ja);
@@ -202,9 +227,12 @@ fn main() {
     for (i, candidate) in picked.iter().enumerate() {
         let question = Question::own(candidate.game.clone()).expect("a decision point");
         let start = Instant::now();
-        let solution = solve(&db, &question, |steps| steps < opts.max_nodes)
-            .expect("the position is supported");
+        let solution = solve(&db, &question, |steps| steps < opts.max_nodes);
         let millis = start.elapsed().as_secs_f64() * 1e3;
+        let start = Instant::now();
+        let found = find(&db, &question, |steps| steps < opts.max_nodes);
+        let find_ms = start.elapsed().as_secs_f64() * 1e3;
+        check_find(&catalog, candidate, &solution.answer, &found.answer);
         let plans = enumerate_plans(
             &db,
             &candidate.game,
@@ -242,6 +270,19 @@ fn main() {
             plans_nodes: plans.nodes,
             plans_leaves: plans.plans,
             plans_truncated: plans.truncated,
+            find_kind: Kind::of(&found.answer),
+            find_length: match &found.answer {
+                Answer::Found(plan) => plan.length(),
+                Answer::NoWin { .. } | Answer::Unknown { .. } => 0,
+            },
+            find_hidden: matches!(
+                found.answer,
+                Answer::NoWin {
+                    hidden_branches: true
+                }
+            ),
+            find_steps: found.steps,
+            find_ms,
         };
         tsv.push_str(&row.line());
         tsv.push('\n');
@@ -260,7 +301,29 @@ fn main() {
     print_distributions(&rows);
     print_deck_split(&rows);
     print_plans(&rows);
+    print_find(&rows);
     print_top(&db, &catalog, &picked, &rows);
+}
+
+/// `solve` と `find` の片方が手順を返し、もう片方が「無い」と答えたら、局面を出力してパニックする。
+fn check_find(catalog: &CardCatalog, candidate: &Candidate, solved: &Answer, found: &Answer) {
+    if !matches!(
+        (Kind::of(solved), Kind::of(found)),
+        (Kind::Found, Kind::NoWin) | (Kind::NoWin, Kind::Found)
+    ) {
+        return;
+    }
+    panic!(
+        "`solve` answers {} but `find` answers {}: turn {} {:?} {} {}\n  me: {}\n  opponent: {}",
+        Kind::of(solved).label(),
+        Kind::of(found).label(),
+        candidate.turn,
+        candidate.seat,
+        candidate.deck,
+        candidate.class,
+        card_names(catalog, &candidate.game, candidate.seat),
+        card_names(catalog, &candidate.game, candidate.seat.other()),
+    );
 }
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -405,6 +468,75 @@ fn print_plans(rows: &[Row]) {
         } else {
             steps_total as f64 / leaves_total as f64
         }
+    );
+}
+
+fn print_find(rows: &[Row]) {
+    println!("\n== `find` ==");
+    let kinds = [Kind::Found, Kind::NoWin, Kind::Unknown];
+    println!("boards by the answers of `solve` (rows) and `find` (columns):");
+    println!(
+        "{:>10}{}",
+        "",
+        kinds.map(|kind| format!("{:>10}", kind.label())).concat()
+    );
+    for solved in kinds {
+        let counts = kinds.map(|found| {
+            let count = rows
+                .iter()
+                .filter(|row| row.kind == solved && row.find_kind == found)
+                .count();
+            format!("{count:>10}")
+        });
+        println!("{:>10}{}", solved.label(), counts.concat());
+    }
+    println!(
+        "`find` says no win with hidden branches: {}",
+        rows.iter().filter(|row| row.find_hidden).count()
+    );
+    let mut differences: BTreeMap<i64, usize> = BTreeMap::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.kind == Kind::Found && row.find_kind == Kind::Found)
+    {
+        *differences
+            .entry(i64::from(row.find_length) - i64::from(row.length))
+            .or_default() += 1;
+    }
+    let differences: Vec<String> = differences
+        .iter()
+        .map(|(difference, count)| format!("{difference:+}: {count}"))
+        .collect();
+    println!(
+        "moves of `find` minus moves of `solve`: {}",
+        differences.join(", ")
+    );
+    summarize(
+        "step calls of `find`",
+        &rows
+            .iter()
+            .map(|row| row.find_steps as f64)
+            .collect::<Vec<_>>(),
+    );
+    print_find_time("time of `find` ms", rows.iter());
+    for (name, kind) in [("found", Kind::Found), ("no win", Kind::NoWin)] {
+        let group = || rows.iter().filter(move |row| row.find_kind == kind);
+        summarize(
+            &format!("step calls of `find` when it says {name}"),
+            &group().map(|row| row.find_steps as f64).collect::<Vec<_>>(),
+        );
+        print_find_time(&format!("time of `find` ms when it says {name}"), group());
+    }
+}
+
+fn print_find_time<'a>(name: &str, rows: impl Iterator<Item = &'a Row>) {
+    let mut times: Vec<f64> = rows.map(|row| row.find_ms).collect();
+    times.sort_by(f64::total_cmp);
+    println!(
+        "{name}: median {:.2} / 90% {:.2} / max {:.2}",
+        quantile(&times, 0.5),
+        quantile(&times, 0.9),
+        times.last().copied().unwrap_or(0.0)
     );
 }
 

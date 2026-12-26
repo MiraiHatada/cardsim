@@ -11,7 +11,6 @@ cardsim-core = { path = "../core" }
 cardsim-cv = { path = "../cv" }
 cardsim-data = { path = "../data" }
 cardsim-files = { path = "../files" }
-cardsim-kamo = { path = "../kamo" }
 cardsim-nerve = { path = "../nerve" }
 image = { workspace = true, features = ["png"] }
 serde = { workspace = true, features = ["std", "derive"] }

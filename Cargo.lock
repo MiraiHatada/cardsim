@@ -942,12 +942,14 @@ dependencies = [
  "cardsim-describe",
  "cardsim-drift",
  "cardsim-eumenides",
+ "cardsim-eye-port",
  "cardsim-files",
  "cardsim-kamo",
  "cardsim-loadout",
  "cardsim-locale",
  "cardsim-nerve",
  "cardsim-record",
+ "cardsim-solve",
  "cardsim-store",
  "cardsim-testcards",
 ]
@@ -1055,12 +1057,19 @@ dependencies = [
 name = "cardsim-eye"
 version = "0.1.0"
 dependencies = [
- "cardsim-app",
+ "cardsim-eye-port",
  "cardsim-nerve",
  "cardsim-vision",
  "clap",
  "image",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "cardsim-eye-port"
+version = "0.1.0"
+dependencies = [
+ "cardsim-nerve",
 ]
 
 [[package]]
@@ -1099,6 +1108,7 @@ dependencies = [
  "cardsim-core",
  "cardsim-eumenides",
  "cardsim-files",
+ "cardsim-gui-board",
  "cardsim-gui-frame",
  "cardsim-gui-parts",
  "cardsim-gui-play",
@@ -1110,6 +1120,15 @@ dependencies = [
  "gpui-kit",
  "image",
  "serde_json",
+]
+
+[[package]]
+name = "cardsim-gui-board"
+version = "0.1.0"
+dependencies = [
+ "cardsim-app",
+ "cardsim-gui-parts",
+ "gpui-kit",
 ]
 
 [[package]]
@@ -1141,6 +1160,7 @@ dependencies = [
  "cardsim-core",
  "cardsim-eumenides",
  "cardsim-files",
+ "cardsim-gui-board",
  "cardsim-gui-frame",
  "cardsim-gui-parts",
  "cardsim-kamo",
@@ -1297,7 +1317,6 @@ dependencies = [
  "cardsim-cv",
  "cardsim-data",
  "cardsim-files",
- "cardsim-kamo",
  "cardsim-nerve",
  "clap",
  "image",

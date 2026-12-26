@@ -11,8 +11,8 @@
 use cardsim_core::effect;
 use cardsim_core::{
     Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Effect, Event, Evolution, Game,
-    Held, InstanceId, KeywordChange, Keywords, Moment, Phase, Player, RandomClass, RandomValue,
-    ReserveCard, Seat, Trigger, Unit, ViewEvent, Watch,
+    Held, InstanceId, KeywordChange, Keywords, LeaderMarkChange, Moment, Phase, Player,
+    RandomClass, RandomValue, ReserveCard, Seat, Trigger, Unit, ViewEvent, Watch,
 };
 
 /// (card:10021110)。【疾走】を持つ1/1のロイヤル・フォロワー。
@@ -301,6 +301,10 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
                         change: KeywordChange::BarrierSpent,
                         ..
                     }
+                    | ViewEvent::LeaderMarksChanged {
+                        change: LeaderMarkChange::BarrierSpent,
+                        ..
+                    }
             )
         })
         .map(|m| match m.event {
@@ -324,6 +328,9 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
             }
             ViewEvent::LeaderLifeSet { seat, life } => {
                 format!("leader life {seat:?} {life}")
+            }
+            ViewEvent::LeaderMarksChanged { seat, change } => {
+                format!("leader marks {seat:?} {change:?}")
             }
             ViewEvent::Destroyed { seat, card, .. } => {
                 format!("destroyed {seat:?} {}", card.raw())
@@ -371,8 +378,11 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
             ViewEvent::AddedToHand { seat, card } => {
                 format!("added {seat:?} {}", card.truth.raw())
             }
-            ViewEvent::Burned { seat, card } => {
+            ViewEvent::Burned { seat, card, .. } => {
                 format!("burned {seat:?} {}", card.truth.raw())
+            }
+            ViewEvent::DeckOut { seat, bottom } => {
+                format!("deck out {seat:?} {bottom:?}")
             }
             ViewEvent::PutInCemetery { seat, card } => {
                 format!("put in cemetery {seat:?} {}", card.raw())

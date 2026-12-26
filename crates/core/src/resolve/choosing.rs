@@ -4,7 +4,6 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::inspect::played_form_of;
 use super::zones::PlayEntry;
 use super::{
     Activation, CardDb, CardFilter, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, Game,
@@ -1013,14 +1012,13 @@ impl Game {
                 enhance,
                 played_as,
             } => {
-                rally = Some(self.player(seat).tally.followers_entered);
-                let (own, state) = card.seen()?;
-                gauge = Some(self.gauge_of(seat, state));
-                fused_kinds = state.fused_kinds();
-                cemetery_card = Some(own);
-                // 【アクセラレート】や【結晶】では、実際にプレイした形の能力を解決する。
-                // スペルの形では元のカードを墓場に送り、アミュレットの形では手札での変化を引き継がずに場に出す。
-                let played = played_form_of(db, card, played_as)?;
+                // スペルは元のカードを墓場に送る。
+                cemetery_card = Some(card.seen()?.0);
+                let at_play = self.values_at_play(db, seat, card, played_as)?;
+                rally = Some(at_play.rally);
+                gauge = Some(at_play.gauge);
+                fused_kinds = at_play.fused_kinds;
+                let played = at_play.played;
                 this_cost = Some(played.cost);
                 this_spellboosts = played.spellboosts;
                 let (cid, card) = (played.id, played.card);

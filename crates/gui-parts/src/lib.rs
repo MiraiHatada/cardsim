@@ -8,6 +8,7 @@ pub mod mark;
 pub mod palette;
 mod primer;
 pub mod tabs;
+pub mod unit;
 pub mod widgets;
 
 use gpui_kit::{ElementId, SharedString};

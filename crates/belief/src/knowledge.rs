@@ -86,6 +86,13 @@ pub enum KnowledgeEvent {
         /// 出た枚数。手札とデッキの増減として見える。
         len: usize,
     },
+    /// デッキから引いたカードが手札の上限で燃えた [rule:zones.hand-limit]。引き方は両者に見える。
+    Burned {
+        seat: Seat,
+        method: DrawMethod,
+        card: Reveal<InstanceId>,
+        kind: Reveal<CardId>,
+    },
     /// 絞って引く効果が、適合するカードが無くて引けなかった。文面と手札が増えないことは見える。
     DrawMissed {
         seat: Seat,
@@ -198,6 +205,13 @@ impl HiddenIds {
         *self.published.entry(id).or_insert(next)
     }
 
+    fn reveal_id(&mut self, id: &Latent<InstanceId>, seat: Seat) -> Reveal<InstanceId> {
+        match reveal(id, seat) {
+            Reveal::Known(id) => Reveal::Known(self.of(id, seat)),
+            Reveal::Hidden => Reveal::Hidden,
+        }
+    }
+
     fn reveal(&mut self, ids: &Latent<Vec<InstanceId>>, seat: Seat) -> Reveal<Vec<InstanceId>> {
         match reveal(ids, seat) {
             Reveal::Known(ids) => {
@@ -306,6 +320,7 @@ impl HiddenIds {
             Event::Leave { seat, cards, .. } => {
                 self.record_all(&cards.truth, *seat);
             }
+            Event::Burned { seat, card, .. } => self.record(card.truth, *seat),
             Event::Gathered { cards, .. } => {
                 if let Some(owner) = private_owner {
                     self.record_all(&cards.truth, owner);
@@ -452,6 +467,17 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             kinds: reveal(kinds, seat),
             len: cards.truth.len(),
         },
+        Event::Burned {
+            seat: owner,
+            method,
+            card,
+            kind,
+        } => KnowledgeEvent::Burned {
+            seat: *owner,
+            method: method.clone(),
+            card: hidden.reveal_id(card, seat),
+            kind: reveal(kind, seat),
+        },
         // ターンの始まりは値の行をまとめるためだけのもので、知識には写さない。
         Event::TurnStart { .. } => {
             unreachable!("turn starts are dropped by project")
@@ -513,10 +539,7 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             },
         },
         Event::Rekey { from, to } => KnowledgeEvent::Rekey {
-            from: match reveal(from, seat) {
-                Reveal::Known(id) => Reveal::Known(hidden.of(id, seat)),
-                Reveal::Hidden => Reveal::Hidden,
-            },
+            from: hidden.reveal_id(from, seat),
             to: *to,
         },
         Event::TransformKind {

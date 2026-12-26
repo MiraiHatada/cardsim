@@ -1,7 +1,7 @@
 //! 1枚を読む trait と、読むための成果物。
 //!
 //! `serve` はこの trait だけを使う。
-//! 本物の読み手（WindowsのOCR・カードの目録・索引）は [`crate::reader`] が組み、テストは合成した読みを返す実装を渡せる。
+//! [`crate::reader`] がカード・数字・目印の見本と盤面の重みから読み手を組み立てる。テストでは合成した認識結果を返す実装を渡せる。
 
 use cardsim_nerve::{Artifact, Reading};
 

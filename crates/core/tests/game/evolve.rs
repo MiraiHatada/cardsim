@@ -501,6 +501,7 @@ mod basic_rules {
             countdown: None,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
         me.leader_area.faiths = vec![Faith {
             source: CardId::new(FAITH_PING),

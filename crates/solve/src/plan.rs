@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use cardsim_core::{Action, RandomValue, Seat};
+use cardsim_core::{Action, RandomValue};
 
 /// 手順の節の番号。[`Plan::root`] から始まり、[`Next::Node`] で続く。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,32 +29,11 @@ pub enum Next {
     Win,
 }
 
-/// 分岐が求める乱数の値。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BranchValue {
-    /// 実際に選ばれた値。
-    Value(RandomValue),
-    /// 相手プレイヤーが自分の山札の全部から1枚引く乱数。そのプレイヤーの `DeckCard` ならどれでもよい。
-    OpponentDraw(Seat),
-}
-
-impl BranchValue {
-    /// 実際に選ばれた `value` がこの値に適合するか。
-    pub fn matches(&self, value: &RandomValue) -> bool {
-        match self {
-            Self::Value(expected) => expected == value,
-            Self::OpponentDraw(seat) => {
-                matches!(value, RandomValue::DeckCard { seat: drawn, .. } if drawn == seat)
-            }
-        }
-    }
-}
-
 /// 乱数の値の列と、その後の行き先。値の列は空でもよい（乱数を引かない行動）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Branch {
-    /// 乱数を引いた順の値の列。[`BranchValue::Value`] は `Game::give_values` にそのまま与えられる。
-    pub values: Vec<BranchValue>,
+    /// 乱数を引いた順の値の列。中身の無い札の値は、実際に出た値に当てはめて読む（[`Branch::matches`]）。
+    pub values: Vec<RandomValue>,
     pub next: Next,
 }
 
@@ -78,6 +57,13 @@ pub struct Node {
 }
 
 /// 見つかった手順。ルートから [`Next`] をたどる。
+///
+/// 中身の見えないカードがある立場の手順を本当の盤面で指すときは、次の2つを守る。
+///
+/// - 分岐は [`Branch::matches`] で選ぶ。中身の無い札はカードの種類を問わず、山札なら席、手札なら席と位置で照合する。
+/// - `Action::Choose(Pick::Done)` の節は、本当の盤面でもう【融合】が終わっていれば指さずに飛ばす。
+///   引いた札が素材になるなら選択を終える入力が要り、ならなければ自動で終わるため。
+///   直前の節とこの節の乱数の値は、どちらの入力で出ても順にまとめて照合する。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     nodes: Vec<Node>,

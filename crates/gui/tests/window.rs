@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use cardsim_app::{Cards, DeckFile, GameSetup, PlayerRecord, Seat, Session};
 use cardsim_core::{Action, CardKind, Class, Tribes};
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_play::ids;
 use image::RgbaImage;
 use serde_json::{Value, json};
@@ -240,7 +241,7 @@ impl Input {
                     .iter()
                     .find(|card| card.slot == slot)?;
                 let key = card.image_key.clone()?;
-                Some((ids::board(Seat::Second, slot).to_string(), key))
+                Some((board_ids::board(Seat::Second, slot).to_string(), key))
             };
             let [left, right] = MIDDLE_SLOTS.map(card_at);
             if let (Some(left), Some(right)) = (left, right)

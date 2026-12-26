@@ -10,7 +10,7 @@ use crate::effect::{
     CardFilter, ChoiceFilter, Event, Rewrite, Trigger, TurnSide, WatchCommon, WatchEvent,
 };
 use crate::enact::{Enactment, Ledger};
-use crate::moments::AttackTarget;
+use crate::moments::{AttackTarget, StageKind, ViewEvent};
 use crate::occurrence::{DrawnCard, EnterSpec, Occurrence};
 use crate::state::{
     Activation, DirectSummonKind, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP,
@@ -79,7 +79,12 @@ impl Game {
     }
 
     /// 手札のカードをプレイできるか。
-    fn can_play(&self, db: &CardDb, seat: Seat, hand_card: &ReserveCard) -> Result<bool, Unseen> {
+    pub(crate) fn can_play(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        hand_card: &ReserveCard,
+    ) -> Result<bool, Unseen> {
         let me = self.player(seat);
         let (card, state) = hand_card.seen()?;
         let def = db.get(card);
@@ -580,6 +585,7 @@ impl Game {
             seat.other()
         };
         self.phase = Phase::Over(Outcome::Win(winner));
+        self.record(|| ViewEvent::DeckOut { seat, bottom });
     }
 
     /// 1枚引く。手札に入ればそのカードの同一性IDを返す。
@@ -599,7 +605,7 @@ impl Game {
     /// デッキから取ったカードを手札に加える。デッキでの半減と補正によるコスト差を永続の分に移し、期限つきの分は保つ。
     /// 手札とデッキの間を移る個体は同一性を保つ [rule:hand-to-deck.keeps]。
     ///
-    /// 手札が上限なら燃える。燃えたカードはデッキから墓場へ行くので、`Leave` として積む。
+    /// 手札が上限なら燃え、引き方とともに [`crate::trace::Event::Burned`] として積む [rule:zones.hand-limit]。
     /// 返すのは入った個体と、記録のまとまり。
     pub(crate) fn deck_to_hand(
         &mut self,
@@ -617,7 +623,7 @@ impl Game {
                 seat,
                 card: card_id,
                 known_to: SeatSet::of(seat),
-                from_deck: Some(id),
+                from_deck: Some((id, method)),
             });
             return Ok(None);
         }
@@ -690,7 +696,12 @@ impl Game {
     }
 
     /// プレイの成立を仮の盤面に当てる。手札を離れ、PPを払い、【コンボ】を1増やす。
-    fn enact_play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Result<Enactment, Unseen> {
+    pub(crate) fn enact_play(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        hand: usize,
+    ) -> Result<Enactment, Unseen> {
         let before = Ledger::capture(self, seat, None);
         let played_as = self.try_played_form(db, seat, &self.player(seat).hand[hand])?;
         let p = self.player_mut(seat);
@@ -953,28 +964,29 @@ impl Game {
         };
 
         let mut damaged = Vec::new();
-        let dealt = match def_id {
-            None => self.damage_leader(db, opp, att.atk.max(0)),
+        // 【ドレイン】の回復とぶっとびは戦闘の段に含めない。【必殺】による破壊は後続の `collect_deaths` の段に入る。
+        let dealt = self.in_stage(StageKind::Combat, |game| match def_id {
+            None => game.damage_leader(db, opp, att.atk.max(0)),
             Some(def_id) => {
                 let def = {
-                    let (s, i) = self.find_unit(def_id).expect("living defender");
-                    self.player(s).board[i].clone()
+                    let (s, i) = game.find_unit(def_id).expect("living defender");
+                    game.player(s).board[i].clone()
                 };
                 // ダメージを受けたうえで破壊されなかったとき。
                 // 持ち主のターンに超進化していてダメージを受けないフォロワーも、0ダメージを受けたものとして数える [rule:damage.survived]。
                 damaged = vec![def.id, att.id];
-                let dealt = self.damage_unit(def.id, att.atk.max(0));
-                self.damage_unit(att.id, def.atk.max(0));
+                let dealt = game.damage_unit(def.id, att.atk.max(0));
+                game.damage_unit(att.id, def.atk.max(0));
                 // 必殺は与えたダメージが0でも働く [rule:keyword.bane]。
                 if att.keywords.contains(Keywords::BANE) {
-                    self.destroy_unit(db, def.id);
+                    game.destroy_unit(db, def.id);
                 }
                 if def.keywords.contains(Keywords::BANE) {
-                    self.destroy_unit(db, att.id);
+                    game.destroy_unit(db, att.id);
                 }
                 dealt
             }
-        };
+        });
 
         if dealt > 0 && att.keywords.contains(Keywords::DRAIN) {
             self.heal_leader(db, seat, dealt);

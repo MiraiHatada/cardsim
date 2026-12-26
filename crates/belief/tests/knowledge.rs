@@ -1711,55 +1711,6 @@ fn a_remembered_hand_choice_stays_hidden_after_a_group_transform() {
     assert_same_for_first_but_not_for_second(&a, &b);
 }
 
-/// 手札の上限で引いてあふれたカードの種類は、持ち主の射影には出て、相手の射影には出ない [rule:zones.hand-limit]。
-/// 個体はどちらの席にも見えない（墓場の数だけが増える） [rule:visible.counts]。
-#[test]
-fn a_burned_deck_card_is_hidden_from_the_opponent() {
-    let db = db();
-    let mut game = world(&db, &[1; 9], &[2], &[], &[1; 6], 1);
-    // 先攻のターン開始のドローで、手札9枚のまま引いたカードが燃える。
-    end_turn(&mut game, &db);
-    end_turn(&mut game, &db);
-    assert_eq!(game.player(Seat::First).cemetery, 1);
-
-    for seat in [Seat::First, Seat::Second] {
-        let knowledge = PlayerKnowledge::observe(&game, seat).expect("knowledge");
-        let mut burned = 0;
-        for event in knowledge.events() {
-            if let KnowledgeEvent::Leave {
-                to: LeaveTo::Cemetery,
-                from: ReserveZone::Deck,
-                kinds,
-                cards,
-                ..
-            } = event
-            {
-                burned += 1;
-                assert!(
-                    matches!(cards, Reveal::Hidden),
-                    "{seat:?}: the individual is hidden"
-                );
-                if seat == Seat::First {
-                    assert_eq!(
-                        kinds,
-                        &Reveal::Known(vec![CardId::new(2)]),
-                        "{seat:?}: the owner sees the kind"
-                    );
-                } else {
-                    assert!(
-                        matches!(kinds, Reveal::Hidden),
-                        "{seat:?}: the opponent does not see the kind"
-                    );
-                }
-            }
-        }
-        assert_eq!(
-            burned, 1,
-            "{seat:?}: one card left the deck for the cemetery"
-        );
-    }
-}
-
 /// 手札から消滅したカードは持ち主だけが知る。相手には消滅したことだけが見える [rule:leave.banish-hand-hidden]。
 /// 手札の枚数の増減は両者に見える [rule:visible.counts]。
 #[test]

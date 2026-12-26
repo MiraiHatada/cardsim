@@ -1,0 +1,16 @@
+[package]
+name = "cardsim-gui-board"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+cardsim-app = { path = "../app" }
+cardsim-gui-parts = { path = "../gui-parts" }
+gpui-kit.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

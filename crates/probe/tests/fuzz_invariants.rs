@@ -54,6 +54,7 @@ fn crest(id: u32) -> Crest {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }
 }
 

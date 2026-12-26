@@ -20,7 +20,7 @@ clap.workspace = true
 image = { workspace = true, features = ["png"] }
 
 [dev-dependencies]
-cardsim-app = { path = "../app" }
+cardsim-eye-port = { path = "../eye-port" }
 cardsim-nerve = { path = "../nerve" }
 
 [target.'cfg(windows)'.dependencies]

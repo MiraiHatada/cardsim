@@ -4,6 +4,7 @@
 //! テストは同じ trait を、パイプの代わりにテストが読み書きする偽物で実装する。
 //! 読む側は別のスレッドで1行ずつ読み、行を型にして [`ReadMsg`] で渡す。
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -32,11 +33,11 @@ pub(crate) trait Launch: Send + Sync {
         &self,
         exe: &Path,
         log_dir: &Path,
-        data_root: Option<&Path>,
+        env: &[(OsString, OsString)],
     ) -> Result<Launched, super::EyeError>;
 }
 
-/// 起こした目の、app の側で持つ子と入出力。
+/// 親プロセスが保持する目のプロセスのハンドルと入出力。
 pub(crate) struct Launched {
     pub child: Box<dyn Child>,
     pub stdin: Box<dyn Write + Send>,
@@ -69,7 +70,7 @@ impl Launch for RealLaunch {
         &self,
         exe: &Path,
         log_dir: &Path,
-        data_root: Option<&Path>,
+        env: &[(OsString, OsString)],
     ) -> Result<Launched, super::EyeError> {
         std::fs::create_dir_all(log_dir).map_err(|error| {
             super::EyeError::Spawn(format!(
@@ -82,8 +83,8 @@ impl Launch for RealLaunch {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        if let Some(root) = data_root {
-            command.env(cardsim_files::dirs::ENV, root);
+        for (name, value) in env {
+            command.env(name, value);
         }
         #[cfg(windows)]
         {

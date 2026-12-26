@@ -1,104 +1,47 @@
-//! 左右の欄：プレイヤーの表とプレイ・墓場の一覧、カード情報。入力は [`SideInput`] で呼び側へ返す。
+//! 左の列：上にカード情報、下にプレイ・墓場の一覧。入力は [`SideInput`] で呼び側へ返す。
 
-use cardsim_app::StatRow;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px, relative,
-};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
+use cardsim_gui_board::InfoCard;
 use cardsim_gui_parts::art::ArtSize;
-use cardsim_gui_parts::palette::Palette;
 use cardsim_gui_parts::widgets::{
     ArtBox, Handler, Ui, art, labelled, muted, pane_heading, text_box,
 };
 
 use super::screen::PlayScreen;
-use super::view::InfoCard;
 
-pub(super) const LEFT_W: f32 = 250.;
+pub(super) const LEFT_W: f32 = 404.;
 
-pub(super) const INFO_W: f32 = 280.;
+/// カード情報の欄の高さ。窓が低ければ縮み、中でスクロールする。
+const INFO_H: f32 = 480.;
 
-/// 右のカード情報の欄のカードの絵の幅（欄の幅から左右の余白を引いたもの）。
+/// カード情報の欄のカードの絵の幅。
 const INFO_ART_W: f32 = 260.;
 
-/// 左右の欄の部品が呼び側へ返す入力。`PlayView::side_input` が作る。
+/// 左の列の部品が呼び側へ返す入力。`PlayView::side_input` が作る。
 #[derive(Clone)]
 pub(super) struct SideInput {
     /// 左のタブ `usize` 番をクリックした。
     pub select_tab: Handler<usize>,
-    /// 左の一覧の行をクリックした。右の欄に出す。
+    /// 一覧の行をクリックした。カード情報の欄に出す。
     pub inspect: Handler<InfoCard>,
 }
-/// 左：両者を並べたプレイヤーの表と、プレイ・墓場のタブ。
+
+/// カード情報と、プレイ・墓場のタブ。
 pub(super) fn left_panel(
     ui: Ui,
     screen: &PlayScreen,
+    info_card: Option<&InfoCard>,
     left_tab: usize,
     input: &SideInput,
 ) -> AnyElement {
     let palette = ui.palette;
     let me_seat = screen.bottom;
     let op_seat = me_seat.other();
-    let me = screen.board.seat(me_seat);
-    let op = screen.board.seat(op_seat);
     let labels = ui.labels;
-    let rows: [(StatRow, String, String); 8] = [
-        (
-            StatRow::Pp,
-            format!("{}/{}", op.pp, op.max_pp),
-            format!("{}/{}", me.pp, me.max_pp),
-        ),
-        (StatRow::Ep, op.ep.to_string(), me.ep.to_string()),
-        (StatRow::Sep, op.sep.to_string(), me.sep.to_string()),
-        (
-            StatRow::Deck,
-            op.deck_len.to_string(),
-            me.deck_len.to_string(),
-        ),
-        (
-            StatRow::Hand,
-            op.hand_len.to_string(),
-            me.hand_len.to_string(),
-        ),
-        (
-            StatRow::Cemetery,
-            op.cemetery_count.to_string(),
-            me.cemetery_count.to_string(),
-        ),
-        (StatRow::Combo, op.combo.to_string(), me.combo.to_string()),
-        (
-            StatRow::ExtraPp,
-            labels.extra_pp(op.extra_pp).to_string(),
-            labels.extra_pp(me.extra_pp).to_string(),
-        ),
-    ];
-    let mut table = v_flex()
-        .child(table_row(
-            palette,
-            "",
-            labels.table_head(false).to_string(),
-            labels.table_head(true).to_string(),
-        ))
-        .child(table_row(
-            palette,
-            labels.stat(StatRow::Life),
-            format!("{}/{}", op.life, op.max_life),
-            format!("{}/{}", me.life, me.max_life),
-        ))
-        .child(
-            h_flex()
-                .py(px(3.))
-                .gap(px(8.))
-                .child(div().w(px(84.)))
-                .child(life_bar(palette, op.life, op.max_life))
-                .child(life_bar(palette, me.life, me.max_life)),
-        );
-    for (row, op_value, me_value) in rows {
-        table = table.child(table_row(palette, labels.stat(row), op_value, me_value));
-    }
 
     let mut tabs = h_flex()
         .gap(px(2.))
@@ -206,17 +149,15 @@ pub(super) fn left_panel(
         .w(px(LEFT_W))
         .flex_none()
         .h_full()
-        .p(px(10.))
-        .gap(px(10.))
         .border_r_1()
         .border_color(palette.border)
         .bg(palette.side)
-        .child(pane_heading(palette, labels.players_heading()))
-        .child(table)
+        .child(card_info_panel(ui, info_card))
         .child(
             v_flex()
                 .flex_1()
-                .min_h_0()
+                .min_h(px(120.))
+                .p(px(10.))
                 .gap(px(4.))
                 .child(tabs)
                 .child(list),
@@ -224,20 +165,19 @@ pub(super) fn left_panel(
         .into_any_element()
 }
 
-/// 右：最後にクリックしたカードの情報。
-pub(super) fn card_info_panel(ui: Ui, info_card: Option<&InfoCard>) -> AnyElement {
+/// 最後にクリックしたカードの情報。
+fn card_info_panel(ui: Ui, info_card: Option<&InfoCard>) -> AnyElement {
     let palette = ui.palette;
     let labels = ui.labels;
     let panel = v_flex()
         .id(ids::PLAY_INFO)
-        .w(px(INFO_W))
-        .flex_none()
-        .h_full()
+        .w_full()
+        .h(px(INFO_H))
+        .min_h_0()
         .p(px(10.))
         .gap(px(6.))
-        .border_l_1()
+        .border_b_1()
         .border_color(palette.border)
-        .bg(palette.side)
         .overflow_y_scroll()
         .child(pane_heading(palette, labels.card_info_heading()));
     let Some(card) = info_card else {
@@ -280,46 +220,4 @@ pub(super) fn card_info_panel(ui: Ui, info_card: Option<&InfoCard>) -> AnyElemen
                 .child(text_box(palette, evo))
         })
         .into_any_element()
-}
-
-/// 左のプレイヤーの表の1行：名前、相手、自分。
-fn table_row(palette: &'static Palette, label: &str, op: String, me: String) -> impl IntoElement {
-    h_flex()
-        .py(px(3.))
-        .gap(px(8.))
-        .border_b_1()
-        .border_color(palette.border)
-        .text_size(px(13.))
-        .child(
-            div()
-                .w(px(84.))
-                .text_color(palette.muted)
-                .child(label.to_string()),
-        )
-        .child(div().flex_1().flex().justify_end().child(op))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .justify_end()
-                .text_color(palette.accent)
-                .child(me),
-        )
-}
-
-/// 体力の棒。
-fn life_bar(palette: &'static Palette, life: i32, max_life: i32) -> impl IntoElement {
-    let share = (life.max(0) as f32 / max_life.max(1) as f32).min(1.);
-    div()
-        .flex_1()
-        .h(px(6.))
-        .rounded(px(3.))
-        .bg(palette.bar_track)
-        .child(
-            div()
-                .h_full()
-                .w(relative(share))
-                .rounded(px(3.))
-                .bg(palette.life),
-        )
 }

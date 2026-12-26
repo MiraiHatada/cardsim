@@ -50,6 +50,7 @@ fn idometa_faith_buffs_before_the_march_crest_summons() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     }
     game.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -92,6 +93,7 @@ fn an_enhanced_play_raises_the_faith_after_the_card_and_before_the_faith_and_cre
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     }
     let moments = game
@@ -285,6 +287,7 @@ fn idometa_faith_buffs_before_the_rezeal_crest() {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     });
 
     let moments = game

@@ -4,7 +4,7 @@ use super::{
     CardDb, Ctx, Evolution, Game, InstanceId, Keywords, Queued, Seat, SigilKind, Unit, WatchEvent,
 };
 use crate::effect::Event;
-use crate::moments::KeywordChange;
+use crate::moments::{KeywordChange, LeaderMarkChange, StageKind, ViewEvent};
 use crate::occurrence::Occurrence;
 use crate::state::LeaderMarks;
 
@@ -45,6 +45,11 @@ impl Game {
     /// 死んだユニットを取り除き（ターンプレイヤーの側から、古い順） [rule:lastword.destroyed-order]、ラストワードを処理待ちに積む。
     /// この順はこの関数だけが決める。
     pub(crate) fn collect_deaths(&mut self, db: &CardDb) {
+        // この呼び出しで取り除くユニットは同時に場を離れる [rule:resolve.step-check]。
+        self.in_stage(StageKind::Leave, |game| game.remove_dead(db));
+    }
+
+    fn remove_dead(&mut self, db: &CardDb) {
         let first = self.active().unwrap_or(Seat::First);
         for seat in [first, first.other()] {
             let mut i = 0;
@@ -246,6 +251,10 @@ impl Game {
             self.player_mut(seat)
                 .leader_marks
                 .strip(LeaderMarks::BARRIER);
+            self.record(|| ViewEvent::LeaderMarksChanged {
+                seat,
+                change: LeaderMarkChange::BarrierSpent,
+            });
         }
         self.player_mut(seat).life -= dealt;
         let occurrence = Occurrence::LeaderDamaged {

@@ -112,6 +112,7 @@ mod deck_cards {
             countdown: Some(4),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         };
         player_mut(&mut g, Seat::First)
             .leader_area
@@ -132,6 +133,7 @@ mod deck_cards {
             countdown: Some(4),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         };
         player_mut(&mut g, Seat::First)
             .leader_area

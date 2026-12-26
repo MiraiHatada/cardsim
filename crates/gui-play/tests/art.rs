@@ -14,8 +14,9 @@ use std::time::Duration;
 
 use cardsim_app::{Cards, DeckFile, GameSetup, HandView, Match, PlayerRecord, Seat, Session};
 use cardsim_eumenides::GreedyAgent;
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_parts::art::{ArtSize, ArtState, Drawn};
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView, ids};
+use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, TestAppContext, test::TestWindowExt as _,
 };
@@ -354,7 +355,7 @@ fn the_card_info_stays_blank_until_the_detail_is_loaded(cx: &mut TestAppContext)
             art.state(&key, ArtSize::Detail).is_none(),
             "the detail is not read before it is shown"
         );
-        // `Detail` がまだ無いので、右の欄は色だけにする。場の絵を拡大しない。
+        // `Detail` がまだ無いので、カード情報の欄は色だけにする。場の絵を拡大しない。
         assert!(
             matches!(art.drawn(Some(&key), ArtSize::Detail), Drawn::Blank),
             "the detail waits for its own picture"
@@ -366,7 +367,7 @@ fn the_card_info_stays_blank_until_the_detail_is_loaded(cx: &mut TestAppContext)
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(ids::hand(Seat::Second, 0), cx);
+        window.click(board_ids::hand(Seat::Second, 0), cx);
         assert!(
             view.read(cx).info_card_name().is_some(),
             "the card is in the panel"

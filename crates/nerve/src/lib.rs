@@ -64,10 +64,10 @@ pub use event::{
 };
 pub use line::{Envelope, LineError};
 pub use reading::{
-    AbilityBadge, Board, BoardCard, BoardKind, Colour, ExtraPpState, Hand, HandCard, HandLayout,
-    Hud, Reading, Side, Tone, TurnButton, Unidentified,
+    AbilityBadge, Board, BoardCard, BoardKind, CREST_SLOTS, Colour, CrestCount, CrestSlot, Crests,
+    ExtraPpState, Hand, HandCard, HandLayout, Hud, Reading, Side, Tone, TurnButton, Unidentified,
 };
 pub use scene::{Overlay, Scene, SceneState, TurnClue};
 
 /// 1行の文法と型の意味の版。いつ上げるかは crate の doc の「版」の節。
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;

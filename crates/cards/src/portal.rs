@@ -1626,7 +1626,7 @@ pub(crate) fn register(r: &mut impl Registry) {
                 Seq(vec![
                     Discard(0),
                     DrawFiltered(PORTAL_BANE_FOLLOWER, 1),
-                    If(Cond::DeckHighlander, Box::new(Draw(2.into()))),
+                    Afterwards(Box::new(If(Cond::DeckHighlander, Box::new(Draw(2.into()))))),
                 ]),
             )
             .choose(AllyHandCard, 1),

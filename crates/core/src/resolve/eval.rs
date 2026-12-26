@@ -467,6 +467,7 @@ impl Game {
     /// `entered_by_card` から `card` の項目を読む [fact:card-id.same-name]。
     /// `source` が同名でまだ場にいるなら1を引く（このカード自身は数えない）。
     /// 場の上限で出られなかったものと変身は `arrive` を通らないので数に入っていない。
+    /// この数を読む能力は `source` 自身が場に出たときにしか働かないので、変身後の個体の分を誤って引くことはない。
     pub(super) fn entered_this_battle(
         &self,
         seat: Seat,

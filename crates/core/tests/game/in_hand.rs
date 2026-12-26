@@ -721,6 +721,7 @@ mod played_before_crest {
             countdown: None,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         }];
         player_mut(&mut game, Seat::Second).board = vec![make_unit(
             500,

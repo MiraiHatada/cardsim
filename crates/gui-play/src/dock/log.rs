@@ -74,8 +74,8 @@ pub(crate) fn log_pane(
                 .text_color(palette.header)
                 .child(line)
                 .into_any_element(),
-            // 手の中の経過。行動の行より控えめに、字を小さくして字下げする。
-            TimelineEntry::Moment { .. } => div()
+            // 手の中の経過と効果の段の頭。行動の行より控えめに、字を小さくして字下げする。
+            TimelineEntry::Effect { .. } | TimelineEntry::Moment { .. } => div()
                 .pl(px(16.))
                 .text_size(px(11.))
                 .text_color(palette.muted)
@@ -161,6 +161,7 @@ mod tests {
                 TimelineEntry::Turn {
                     turn: 1,
                     seat: Seat::First,
+                    at: None,
                 },
                 TimelineEntry::Step {
                     index: 1,
@@ -194,6 +195,7 @@ mod tests {
                 palette: cardsim_gui_parts::palette::current(cx),
                 labels: Labels::JA,
                 art: &self.art,
+                zoom: 1.,
             };
             let input = recording(&self.log);
             div()

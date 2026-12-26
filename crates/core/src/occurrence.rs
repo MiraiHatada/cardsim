@@ -218,7 +218,8 @@ pub(crate) enum Occurrence<'a> {
         seat: Seat,
         card: CardId,
         known_to: SeatSet,
-        from_deck: Option<InstanceId>,
+        /// デッキから引いて燃えたカードの個体と引き方。作ったカードやコピーは `None`。
+        from_deck: Option<(InstanceId, DrawMethod<&'a CardFilter>)>,
     },
     Discarded {
         seat: Seat,
@@ -810,21 +811,16 @@ impl Game {
                 known_to,
                 from_deck,
             } => {
+                let drawn = from_deck.is_some();
                 if self.is_sealed()
-                    && let Some(id) = from_deck
+                    && let Some((id, method)) = from_deck
                 {
-                    self.trace_leave(
-                        seat,
-                        LeaveTo::Cemetery,
-                        ReserveZone::Deck,
-                        &[(id, card)],
-                        SeatSet::NONE,
-                        SeatSet::of(seat),
-                    );
+                    self.trace_burned(seat, method.owned(), id, card);
                 }
                 self.record(|| ViewEvent::Burned {
                     seat,
                     card: Latent::new(card, known_to),
+                    from_deck: drawn,
                 });
                 None
             }

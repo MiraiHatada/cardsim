@@ -14,11 +14,13 @@ cardsim-drift = { path = "../drift" }
 cardsim-files = { path = "../files" }
 cardsim-cards = { path = "../cards" }
 cardsim-eumenides = { path = "../eumenides" }
+cardsim-eye-port = { path = "../eye-port" }
 cardsim-kamo = { path = "../kamo" }
 cardsim-locale = { path = "../locale" }
 cardsim-loadout = { path = "../loadout" }
 cardsim-nerve = { path = "../nerve" }
 cardsim-record = { path = "../record" }
+cardsim-solve = { path = "../solve" }
 cardsim-store = { path = "../store" }
 
 [dev-dependencies]

@@ -147,7 +147,7 @@ pub(super) fn rule_repeat(cur: &mut Cur<'_>, body: &mut Body, ctx: &Ctx) -> Opti
 pub(super) fn rule_afterwards(cur: &mut Cur<'_>, body: &mut Body, _ctx: &Ctx) -> Option<Effect> {
     cur.eat("その後、").then_some(())?;
     // 後ろの段の条件は、その時点で判定し直す [rule:resolve.afterwards]。
-    // ターン終了時の能力は押した時点で条件を決めるので、後ろを `Effect::Afterwards` に包む（`Body::assemble`）。最初の「その後、」から包む。
+    // ターン終了時とプレイ時の能力では、最初の「その後、」の位置を記録し、`Body::assemble` で後続の効果を包むか決める。
     let at = body
         .steps
         .iter()

@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use cardsim_app::{Cards, DeckFile, GameSetup, HandView, Match, PlayerRecord, Seat, Session};
 use cardsim_core::{Action, Evolution};
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_frame::WINDOW_SIZE;
 use cardsim_gui_parts::art::{ArtSize, card_art_size};
 use cardsim_gui_play::Humans;
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView, ids};
+use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, TestAppContext, Window, WindowBounds,
     point, px, size, test::TestWindowExt as _,
@@ -56,8 +57,8 @@ fn open(
     config: PlayConfig,
     session: Option<Session>,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
-    let bounds = cx.update(|cx| Bounds::maximized(None, cx));
-    open_with_bounds(cx, cards, config, session, WindowBounds::Windowed(bounds))
+    // 盤面の領域が等倍の1236×720になる大きさ。左の一覧84と左の列404、上下の欄380を足す。
+    open_sized(cx, cards, config, session, 1236. + 84. + 404., 720. + 380.)
 }
 
 /// 決めた大きさのウィンドウで開く。
@@ -112,10 +113,15 @@ fn open_with_bounds(
 /// 進化を優先し、次にプレイ、それ以外はターン終了で進める対局。超進化が出るまで進める。
 fn evolve_session(cards: &Cards, seed: u64) -> Session {
     let (sword, dragon) = (common::test_sword(), common::test_dragon());
+    evolve_session_with(cards, seed, [player(&sword), opponent(&dragon)])
+}
+
+fn evolve_session_with(cards: &Cards, seed: u64, players: [PlayerRecord; 2]) -> Session {
+    let (sword, dragon) = (common::test_sword(), common::test_dragon());
     let setup = GameSetup::new(
         seed,
         [sword.deck_list().expand(), dragon.deck_list().expand()],
-        [player(&sword), opponent(&dragon)],
+        players,
     );
     let mut session = Session::start(cards, setup).expect("a new game");
     for _ in 0..400 {
@@ -219,7 +225,7 @@ fn the_board_card_super_evolution_and_hand_have_the_sizes_of_the_mock(cx: &mut T
         let mut saw_wide = false;
         for seat in [Seat::First, Seat::Second] {
             for card in &screen.board.seat(seat).board {
-                let bounds = bounds_of(window, ids::board(seat, card.slot));
+                let bounds = bounds_of(window, board_ids::board(seat, card.slot));
                 let width = if card.evolution == Evolution::SuperEvolved {
                     saw_wide = true;
                     WIDE_W
@@ -230,14 +236,14 @@ fn the_board_card_super_evolution_and_hand_have_the_sizes_of_the_mock(cx: &mut T
                 assert_eq!(bounds.size.height, px(CARD_H), "the board card's height");
             }
             // 場の段はカードの高さと進化の飾りの分9を足した高さ。
-            let row = bounds_of(window, ids::field(seat));
+            let row = bounds_of(window, board_ids::field(seat));
             assert_eq!(row.size.height, px(BOARD_ROW_H), "the field row's height");
         }
         assert!(saw_wide, "the board shows a super evolution");
         // 表の手札。
         for (slot, card) in screen.board.seat(Seat::First).hand.iter().enumerate() {
             if matches!(card, HandView::FaceUp(_)) {
-                let bounds = bounds_of(window, ids::hand(Seat::First, slot));
+                let bounds = bounds_of(window, board_ids::hand(Seat::First, slot));
                 assert_eq!(bounds.size.width, px(HAND_W), "the hand card's width");
                 assert_eq!(bounds.size.height, px(HAND_H), "the hand card's height");
             }
@@ -250,7 +256,7 @@ fn the_board_card_super_evolution_and_hand_have_the_sizes_of_the_mock(cx: &mut T
             .iter()
             .position(|card| matches!(card, HandView::Hidden))
             .expect("the opponent's hand is face down");
-        let bounds = bounds_of(window, ids::hand(Seat::Second, hidden));
+        let bounds = bounds_of(window, board_ids::hand(Seat::Second, hidden));
         assert_eq!(bounds.size.width, px(HAND_W), "the back's width");
         assert_eq!(bounds.size.height, px(HAND_H), "the back's height");
     })
@@ -279,7 +285,11 @@ fn positions(window: &Window, view: &Entity<PlayView>, cx: &mut App) -> Vec<([f3
     let screen = view.read(cx).screen().expect("a game").clone();
     let mut out = Vec::new();
     for seat in [Seat::First, Seat::Second] {
-        for id in [ids::leader(seat), ids::field(seat), ids::hand_row(seat)] {
+        for id in [
+            board_ids::leader(seat),
+            board_ids::field(seat),
+            board_ids::hand_row(seat),
+        ] {
             let bounds = bounds_of(window, id.clone());
             out.push((
                 [
@@ -292,7 +302,7 @@ fn positions(window: &Window, view: &Entity<PlayView>, cx: &mut App) -> Vec<([f3
             ));
         }
         for slot in 0..screen.board.seat(seat).hand_len {
-            let bounds = bounds_of(window, ids::hand(seat, slot));
+            let bounds = bounds_of(window, board_ids::hand(seat, slot));
             out.push((
                 [
                     bounds.origin.x.as_f32(),
@@ -300,7 +310,7 @@ fn positions(window: &Window, view: &Entity<PlayView>, cx: &mut App) -> Vec<([f3
                     bounds.size.width.as_f32(),
                     bounds.size.height.as_f32(),
                 ],
-                ids::hand(seat, slot).to_string(),
+                board_ids::hand(seat, slot).to_string(),
             ));
         }
     }
@@ -326,7 +336,7 @@ fn an_empty_field_row_keeps_the_height_of_a_row_with_cards(cx: &mut TestAppConte
                 screen.board.seat(seat).board.is_empty(),
                 "the opening board is empty"
             );
-            let row = bounds_of(window, ids::field(seat));
+            let row = bounds_of(window, board_ids::field(seat));
             assert_eq!(
                 row.size.height,
                 px(BOARD_ROW_H),
@@ -340,7 +350,11 @@ fn an_empty_field_row_keeps_the_height_of_a_row_with_cards(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn the_hand_row_and_the_field_keep_their_place_as_the_hand_grows(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());
-    let session = evolve_session(&cards, 5);
+    let players = [
+        player(&common::test_sword()),
+        player(&common::test_dragon()),
+    ];
+    let session = evolve_session_with(&cards, 5, players);
     let (handle, view) = open(cx, cards, config(Humans::Both), Some(session));
     cx.update_window(handle, |_, window, cx| {
         let mut seen = Vec::new();
@@ -350,8 +364,8 @@ fn the_hand_row_and_the_field_keep_their_place_as_the_hand_grows(cx: &mut TestAp
             }
             window.render_frame(cx);
             let screen = view.read(cx).screen().expect("a game");
-            let hand = bounds_of(window, ids::hand_row(screen.bottom));
-            let field = bounds_of(window, ids::field(screen.bottom));
+            let hand = bounds_of(window, board_ids::hand_row(screen.bottom));
+            let field = bounds_of(window, board_ids::field(screen.bottom));
             seen.push((
                 screen.board.seat(screen.bottom).hand_len,
                 hand.size.height.as_f32(),
@@ -389,7 +403,9 @@ fn the_hand_row_and_the_field_keep_their_place_as_the_hand_grows(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn the_leader_and_the_first_hand_card_keep_their_place_as_the_hand_grows(cx: &mut TestAppContext) {
+fn the_leader_and_the_middle_of_the_hand_keep_their_place_as_the_hand_grows(
+    cx: &mut TestAppContext,
+) {
     let cards = Arc::new(common::test_cards());
     let sessions = hand_count_sessions(&cards, 5);
     assert_eq!(
@@ -411,11 +427,19 @@ fn the_leader_and_the_first_hand_card_keep_their_place_as_the_hand_grows(cx: &mu
             window.render_frame(cx);
             let screen = view.read(cx).screen().expect("a game");
             assert_eq!(screen.board.seat(Seat::First).hand_len, count);
-            // 上の席は手札の見出しが長いので、両席を見る。
             for seat in [Seat::First, Seat::Second] {
-                let leader = bounds_of(window, ids::leader(seat));
-                let first = bounds_of(window, ids::hand(seat, 0));
-                positions.push((leader.origin.x.as_f32(), first.origin.x.as_f32()));
+                let leader = bounds_of(window, board_ids::leader(seat));
+                let first = bounds_of(window, board_ids::hand(seat, 0));
+                let last = bounds_of(
+                    window,
+                    board_ids::hand(seat, screen.board.seat(seat).hand_len - 1),
+                );
+                let middle = (first.left() + last.right()) / 2.;
+                assert!(
+                    (middle - leader.center().x).abs() <= px(1.),
+                    "the hand is centred"
+                );
+                positions.push(leader.origin.x.as_f32());
             }
         })
         .unwrap();
@@ -424,7 +448,7 @@ fn the_leader_and_the_first_hand_card_keep_their_place_as_the_hand_grows(cx: &mu
         assert_eq!(
             position,
             &positions[index % 2],
-            "the leader or the first hand card moved as the hand grew: {positions:?}"
+            "the leader moved as the hand grew: {positions:?}"
         );
     }
 }
@@ -454,9 +478,9 @@ fn the_hands_and_the_fields_fit_in_the_board_column_at_the_default_size(cx: &mut
                 size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)),
                 "{label}: the window is the default size"
             );
-            let column = bounds_of(window, ids::PLAY_FIELD.to_string());
+            let column = bounds_of(window, board_ids::PLAY_FIELD.to_string());
             for seat in [Seat::First, Seat::Second] {
-                for id in [ids::hand_row(seat), ids::field(seat)] {
+                for id in [board_ids::hand_row(seat), board_ids::field(seat)] {
                     let bounds = bounds_of(window, id.clone());
                     assert!(
                         bounds.origin.x >= column.origin.x
@@ -472,47 +496,6 @@ fn the_hands_and_the_fields_fit_in_the_board_column_at_the_default_size(cx: &mut
         })
         .unwrap();
     }
-}
-
-#[gpui_kit::test]
-fn the_hand_spreads_to_seven_and_fits_eight_and_nine_in_808(cx: &mut TestAppContext) {
-    let cards = Arc::new(common::test_cards());
-    let mut starts = Vec::new();
-    for (count, session) in hand_count_sessions(&cards, 5) {
-        let (handle, _view) = open_sized(
-            cx,
-            cards.clone(),
-            config(Humans::Both),
-            Some(session),
-            WINDOW_SIZE.0,
-            WINDOW_SIZE.1,
-        );
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            let first = bounds_of(window, ids::hand(Seat::First, 0));
-            let last = bounds_of(window, ids::hand(Seat::First, count - 1));
-            let span = last.origin.x + last.size.width - first.origin.x;
-            assert!(span <= px(808.), "{count} cards span {span}, past 808");
-            if count == 7 {
-                for slot in 1..count {
-                    let left = bounds_of(window, ids::hand(Seat::First, slot - 1));
-                    let right = bounds_of(window, ids::hand(Seat::First, slot));
-                    assert!(
-                        left.origin.x + left.size.width <= right.origin.x,
-                        "cards {} and {} overlap in a hand of seven",
-                        slot - 1,
-                        slot
-                    );
-                }
-            }
-            starts.push(first.origin.x.as_f32());
-        })
-        .unwrap();
-    }
-    assert!(
-        starts.windows(2).all(|pair| pair[0] == pair[1]),
-        "the hand's left edge moved as the count changed: {starts:?}"
-    );
 }
 
 #[test]

@@ -93,6 +93,14 @@ pub enum MatchKindName {
     Unknown,
 }
 
+/// 見ている席を基準にした自分と相手の区別。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideName {
+    /// 見る側。
+    Own,
+    Opponent,
+}
+
 /// キーワードの呼び名。
 ///
 /// 画面に札を出さないキーワードもこの enum に置き、`Locale::keyword` が `None` を返す。
@@ -172,7 +180,21 @@ impl MenuName {
     ];
 }
 
-/// プレイヤーの表の行。
+/// 盤面の右の丸に表示する操作や対局の状態。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscName {
+    EndTurn,
+    /// CPUの番。
+    Waiting,
+    /// 過去の手。押すと最新の手へ戻る。
+    Latest,
+    /// 開いた記録。
+    Record,
+    Over,
+    Mulligan,
+}
+
+/// 盤面に出す数の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatRow {
     Pp,
@@ -324,7 +346,7 @@ impl Locale {
         }
     }
 
-    /// プレイヤーの表の行の名前。
+    /// 盤面に出す数の名前。
     pub fn stat(self, row: StatRow) -> &'static str {
         match (self, row) {
             (Locale::Ja | Locale::En, StatRow::Pp) => "PP",
@@ -383,20 +405,6 @@ impl Locale {
         }
     }
 
-    /// ターンの開始。
-    pub fn turn_started(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "ターン開始",
-        }
-    }
-
-    /// ターンの終了。
-    pub fn turn_ended(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "ターンを終えた",
-        }
-    }
-
     fn none(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "なし",
@@ -415,9 +423,21 @@ impl Locale {
         }
     }
 
+    fn other(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "相手",
+        }
+    }
+
     fn game_over(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "対戦終了",
+        }
+    }
+
+    fn attack_word(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "攻撃力",
         }
     }
 
@@ -433,21 +453,15 @@ impl Locale {
         }
     }
 
-    fn drew_one(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "1枚引いた",
-        }
-    }
-
-    fn burned_one(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "1枚燃えた",
-        }
-    }
-
     fn damage(self, amount: i32) -> String {
         match self {
             Locale::Ja | Locale::En => format!("{amount}ダメージ"),
+        }
+    }
+
+    fn healing(self, amount: i32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{amount}回復"),
         }
     }
 
@@ -1399,21 +1413,81 @@ impl Locale {
         }
     }
 
-    /// リーダーの欄の見出し。
-    pub fn leader_title(self, own: bool) -> String {
-        match self {
-            Locale::Ja | Locale::En => {
-                let seat = if own { self.own() } else { self.opponent() };
-                format!("{seat}の{}", self.target_leader())
-            }
+    /// 盤面の右の丸の文字。2行なら改行で分ける。
+    pub fn disc(self, disc: DiscName) -> &'static str {
+        match (self, disc) {
+            (Locale::Ja | Locale::En, DiscName::EndTurn) => "ターン\n終了",
+            (Locale::Ja | Locale::En, DiscName::Waiting) => "相手の番",
+            (Locale::Ja | Locale::En, DiscName::Latest) => "最新の手へ\n戻る",
+            (Locale::Ja | Locale::En, DiscName::Record) => "記録",
+            (Locale::Ja | Locale::En, DiscName::Over) => "終局",
+            (Locale::Ja | Locale::En, DiscName::Mulligan) => "マリガン",
         }
     }
 
-    /// 手札の欄の見出し。
-    pub fn hand(self, own: bool) -> &'static str {
+    /// エクストラPPのボタン。
+    pub fn extra_pp_button(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "PP+1",
+        }
+    }
+
+    /// 使ったエクストラPPがまた使えるまでのターン数。
+    pub fn extra_pp_wait(self, turns: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{turns}ターン後に再使用可"),
+        }
+    }
+
+    /// リーダーの札：受けるダメージを0にする能力。
+    pub fn leader_zero_shield(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "ダメージ0",
+        }
+    }
+
+    /// リーダーの札：受けるダメージの増加。重なった分は合計する。
+    pub fn leader_damage_taken(self, amount: u8) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("受けるダメージ+{amount}"),
+        }
+    }
+
+    /// デッキが0枚のとき、山の場所に出す最後のカードの名前。
+    pub fn deck_bottom(self, victory: bool) -> &'static str {
+        match (self, victory) {
+            (Locale::Ja | Locale::En, false) => "死神のカード",
+            (Locale::Ja | Locale::En, true) => "勝利のカード",
+        }
+    }
+
+    /// 終局の理由：片方のリーダーの体力が0以下になった。
+    pub fn leader_down(self, own: bool) -> &'static str {
         match (self, own) {
-            (Locale::Ja | Locale::En, true) => self.hand_word(),
-            (Locale::Ja | Locale::En, false) => "相手の手札",
+            (Locale::Ja | Locale::En, true) => "自分の体力が0",
+            (Locale::Ja | Locale::En, false) => "相手の体力が0",
+        }
+    }
+
+    /// 終局の理由：両方のリーダーの体力が0以下になった。
+    pub fn both_leaders_down(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "両方の体力が0",
+        }
+    }
+
+    /// 終局の理由：死神のカードを引いた。
+    pub fn decked_out(self, own: bool) -> &'static str {
+        match (self, own) {
+            (Locale::Ja | Locale::En, true) => "自分のデッキ切れ",
+            (Locale::Ja | Locale::En, false) => "相手のデッキ切れ",
+        }
+    }
+
+    /// 終局の理由：勝利のカードを引いた。
+    pub fn victory_card(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "勝利のカード",
         }
     }
 
@@ -1424,25 +1498,10 @@ impl Locale {
         }
     }
 
-    /// プレイヤーの表の見出し。
-    pub fn table_head(self, own: bool) -> &'static str {
-        match (self, own) {
-            (Locale::Ja | Locale::En, true) => "あなた",
-            (Locale::Ja | Locale::En, false) => self.opponent(),
-        }
-    }
-
     /// 一覧が空のときの文。
     pub fn no_cards(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "まだありません。",
-        }
-    }
-
-    /// プレイヤーの表の見出し。
-    pub fn players_heading(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "プレイヤー",
         }
     }
 
@@ -1590,22 +1649,41 @@ impl Locale {
 
     // --- 経過 ---
 
-    /// 席の印を頭に付けた経過の文。
-    pub fn moment_line(self, seat: SeatName, description: &str) -> String {
-        self.step_line(seat, description)
+    /// 文中での「自分」「相手」の呼び名。
+    pub fn side(self, side: SideName) -> &'static str {
+        match (self, side) {
+            (Locale::Ja | Locale::En, SideName::Own) => self.own(),
+            (Locale::Ja | Locale::En, SideName::Opponent) => self.other(),
+        }
     }
 
-    /// 能力が働いた（カード名つき）。
-    pub fn ability_text(self, name: &str) -> String {
+    /// 効果の段の頭。
+    pub fn effect_heading(self, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}の能力が働いた"),
+            Locale::Ja | Locale::En => format!("{name}の効果"),
+        }
+    }
+
+    /// 側を書くときだけ、主語を頭に付ける。
+    fn with_subject(self, side: Option<SideName>, predicate: String) -> String {
+        match (self, side) {
+            (Locale::Ja | Locale::En, Some(side)) => format!("{}が{predicate}", self.side(side)),
+            (Locale::Ja | Locale::En, None) => predicate,
+        }
+    }
+
+    /// 側を書くときだけ、持ち主を頭に付ける。
+    fn with_owner(self, side: Option<SideName>, rest: String) -> String {
+        match (self, side) {
+            (Locale::Ja | Locale::En, Some(side)) => format!("{}の{rest}", self.side(side)),
+            (Locale::Ja | Locale::En, None) => rest,
         }
     }
 
     /// カードをプレイした。
-    pub fn play_text(self, name: &str) -> String {
+    pub fn play_text(self, side: Option<SideName>, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}をプレイした"),
+            Locale::Ja | Locale::En => self.with_subject(side, format!("{name}をプレイした")),
         }
     }
 
@@ -1616,34 +1694,74 @@ impl Locale {
         }
     }
 
-    /// 場のユニットへのダメージ。
-    pub fn damage_text(self, name: &str, amount: i32) -> String {
+    /// 場のユニットへのダメージ。文の前半と、色を付ける後半を返す。
+    pub fn damage_text(self, name: &str, amount: i32) -> (String, String) {
         match self {
-            Locale::Ja | Locale::En => format!("{name}に{}", self.damage(amount)),
+            Locale::Ja | Locale::En => (format!("{name}に"), self.damage(amount)),
         }
     }
 
-    /// リーダーへのダメージ。
-    pub fn leader_damage_text(self, amount: i32) -> String {
+    /// 文中での「自分のリーダー」「相手のリーダー」。
+    pub fn leader_name(self, side: SideName) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{}の{}", self.side(side), self.target_leader()),
+        }
+    }
+
+    /// 文中でのリーダーの印の表記。`barrier` は【バリア】の表記で、持たなければ `None`。両方の印を持つときは「と」でつなぐ。
+    pub fn leader_marks_phrase(self, barrier: Option<&str>, zero_shield: bool) -> String {
         match self {
             Locale::Ja | Locale::En => {
-                format!("{}に{}", self.target_leader(), self.damage(amount))
+                let shield = zero_shield.then_some("ダメージを0にする能力");
+                barrier
+                    .into_iter()
+                    .chain(shield)
+                    .collect::<Vec<_>>()
+                    .join("と")
             }
         }
     }
 
-    /// リーダーの回復。
-    pub fn leader_heal_text(self, amount: i32) -> String {
+    /// リーダーが受けるダメージの増加。
+    pub fn damage_taken_plus_text(self, name: &str, amount: u8) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{}が{amount}回復", self.target_leader()),
+            Locale::Ja | Locale::En => format!("{name}の受けるダメージが+{amount}された"),
+        }
+    }
+
+    /// リーダーへのダメージ。文の前半と、色を付ける後半を返す。
+    pub fn leader_damage_text(self, side: SideName, amount: i32) -> (String, String) {
+        match self {
+            Locale::Ja | Locale::En => (
+                format!("{}の{}に", self.side(side), self.target_leader()),
+                self.damage(amount),
+            ),
+        }
+    }
+
+    /// 場のユニットの回復。文の前半と、色を付ける後半を返す。
+    pub fn heal_text(self, name: &str, amount: i32) -> (String, String) {
+        match self {
+            Locale::Ja | Locale::En => (format!("{name}が"), self.healing(amount)),
+        }
+    }
+
+    /// リーダーの回復。文の前半と、色を付ける後半を返す。
+    pub fn leader_heal_text(self, side: SideName, amount: i32) -> (String, String) {
+        match self {
+            Locale::Ja | Locale::En => (
+                format!("{}の{}が", self.side(side), self.target_leader()),
+                self.healing(amount),
+            ),
         }
     }
 
     /// リーダーの体力を直接変えた後の値。
-    pub fn leader_life_text(self, life: i32) -> String {
+    pub fn leader_life_text(self, side: SideName, life: i32) -> String {
         match self {
             Locale::Ja | Locale::En => format!(
-                "{}の{}が{life}になった",
+                "{}の{}の{}が{life}になった",
+                self.side(side),
                 self.target_leader(),
                 self.stat(StatRow::Life)
             ),
@@ -1683,9 +1801,12 @@ impl Locale {
     }
 
     /// 場に出た。
-    pub fn entered_text(self, name: &str) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{name}が場に出た"),
+    pub fn entered_text(self, side: Option<SideName>, name: &str) -> String {
+        match (self, side) {
+            (Locale::Ja | Locale::En, Some(side)) => {
+                format!("{name}が{}の場に出た", self.side(side))
+            }
+            (Locale::Ja | Locale::En, None) => format!("{name}が場に出た"),
         }
     }
 
@@ -1710,141 +1831,288 @@ impl Locale {
         }
     }
 
-    /// 場のユニットのステータスが変わった。
-    pub fn stats_changed_text(self, name: &str) -> String {
+    /// 攻撃力と体力の増減。`+1/+0` の形で、下がるだけなら両方に `-` を付ける。
+    pub fn stats_delta(self, atk: i32, life: i32) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}のステータスが変わった"),
+            Locale::Ja | Locale::En => {
+                let signed = |value: i32, other: i32| {
+                    let sign = if value < 0 || (value == 0 && other < 0) {
+                        "-"
+                    } else {
+                        "+"
+                    };
+                    format!("{sign}{}", value.unsigned_abs())
+                };
+                format!("{}/{}", signed(atk, life), signed(life, atk))
+            }
         }
     }
 
-    /// 場のユニットのキーワードが変わった。
-    pub fn keywords_changed_text(self, name: &str) -> String {
+    /// 攻撃力・体力の指定。指定しない方は `None`。
+    pub fn stats_set(self, atk: Option<i32>, life: Option<i32>) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}のキーワードが変わった"),
+            Locale::Ja | Locale::En => {
+                let parts: Vec<String> =
+                    [(self.attack_word(), atk), (self.stat(StatRow::Life), life)]
+                        .into_iter()
+                        .filter_map(|(word, value)| value.map(|value| format!("{word}が{value}")))
+                        .collect();
+                format!("{}になった", parts.join("、"))
+            }
         }
     }
 
-    /// カウントダウンが変わった。
-    pub fn countdown_changed_text(self, name: &str) -> String {
-        self.changed(name, self.countdown())
-    }
-
-    /// 印の数が変わった。
-    pub fn sigils_changed_text(self, name: &str, sigil: SigilName) -> String {
-        self.changed(name, self.sigil(sigil))
-    }
-
-    /// `name` の `what` が変わった。
-    fn changed(self, name: &str, what: &str) -> String {
+    /// 攻撃力・体力の増減を受けた。
+    pub fn stats_added_text(self, name: &str, atk: i32, life: i32) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}の{what}が変わった"),
+            Locale::Ja | Locale::En => format!("{name}が{}された", self.stats_delta(atk, life)),
+        }
+    }
+
+    /// 攻撃力・体力を指定された。
+    pub fn stats_set_text(self, name: &str, atk: Option<i32>, life: Option<i32>) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}の{}", self.stats_set(atk, life)),
+        }
+    }
+
+    /// 期限つきの攻撃力の増減が切れた。
+    pub fn stats_expired_text(self, name: &str, atk: i32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}の{}が切れた", self.stats_delta(atk, 0)),
+        }
+    }
+
+    /// 文中でのキーワードの表記。正式な名前は【】で囲み、名前が無いものは画面の札の語を「」で囲む。
+    pub fn keyword_phrase(self, keyword: KeywordName) -> Option<String> {
+        let label = self.keyword(keyword)?;
+        Some(match (self, keyword) {
+            (
+                Locale::Ja | Locale::En,
+                KeywordName::Ward
+                | KeywordName::Storm
+                | KeywordName::Rush
+                | KeywordName::Bane
+                | KeywordName::Drain
+                | KeywordName::Ambush
+                | KeywordName::Intimidate
+                | KeywordName::Aura
+                | KeywordName::Barrier,
+            ) => format!("【{label}】"),
+            (Locale::Ja | Locale::En, _) => format!("「{label}」"),
+        })
+    }
+
+    /// 文面の「」の中身が、キーワードを持たせる言い回しか。与える文章の候補から除く。
+    pub fn is_keyword_sentence(self, text: &str) -> bool {
+        match self {
+            Locale::Ja | Locale::En => {
+                matches!(
+                    text,
+                    "1ターンに2回攻撃できる。"
+                        | "1ターンに3回攻撃できる。"
+                        | "【守護】を無視して攻撃できる。"
+                        | "能力によって破壊できない。"
+                ) || text.ends_with("フォロワーやリーダーを攻撃できない。")
+            }
+        }
+    }
+
+    /// 【ラストワード】の表記。
+    pub fn last_words_phrase(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "【ラストワード】",
+        }
+    }
+
+    /// キーワードや能力を持った。`what` は [`Self::keyword_phrase`] か [`Self::quoted`] の語。
+    pub fn gained_text(self, name: &str, what: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}が{what}を持った"),
+        }
+    }
+
+    /// キーワードや能力を失った。
+    pub fn lost_text(self, name: &str, what: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}が{}", self.lost_content(what)),
+        }
+    }
+
+    /// 付いた変化の一覧で、失った能力を示す文。
+    pub fn lost_content(self, what: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{what}を失った"),
+        }
+    }
+
+    /// 期限つきのキーワードが切れた。
+    pub fn keywords_expired_text(self, name: &str, what: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}の{what}が切れた"),
+        }
+    }
+
+    /// 能力すべてを失った（一覧の中身）。
+    pub fn all_abilities_lost(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "能力すべてを失った",
+        }
+    }
+
+    /// 能力すべてを失った。
+    pub fn all_abilities_lost_text(self, name: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}が{}", self.all_abilities_lost()),
+        }
+    }
+
+    /// 与えられた文章の引用。
+    pub fn quoted(self, text: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("「{text}」"),
+        }
+    }
+
+    /// 与えられた文章が分からないときの一覧の中身。
+    pub fn unknown_ability(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "能力を持った",
+        }
+    }
+
+    /// 与えられた文章が分からないときの行。
+    pub fn unknown_ability_text(self, name: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{name}が{}", self.unknown_ability()),
+        }
+    }
+
+    /// カウントダウンが変わった後の値。
+    pub fn countdown_changed_text(self, name: &str, countdown: u8) -> String {
+        match self {
+            Locale::Ja | Locale::En => {
+                format!("{name}の{}が{countdown}になった", self.countdown())
+            }
+        }
+    }
+
+    /// 印の数が変わった後の値。場に無くて数が分からなければ `None`。
+    pub fn sigils_changed_text(self, name: &str, sigil: SigilName, count: Option<u8>) -> String {
+        match (self, count) {
+            (Locale::Ja | Locale::En, Some(count)) => {
+                format!("{name}の{}が{count}になった", self.sigil(sigil))
+            }
+            (Locale::Ja | Locale::En, None) => format!("{name}の{}が変わった", self.sigil(sigil)),
         }
     }
 
     /// クレストを得た。
-    pub fn crest_gained_text(self, name: &str) -> String {
+    pub fn crest_gained_text(self, side: Option<SideName>, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}を得た"),
+            Locale::Ja | Locale::En => self.with_subject(side, format!("{name}を得た")),
         }
     }
 
     /// クレストを失った。
-    pub fn crest_lost_text(self, name: &str) -> String {
+    pub fn crest_lost_text(self, side: Option<SideName>, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{name}を失った"),
+            Locale::Ja | Locale::En => self.with_subject(side, format!("{name}を失った")),
         }
     }
 
     /// 信仰値が変わった。`value` は変わった後の値。
-    pub fn faith_changed_text(self, name: &str, value: u32) -> String {
+    pub fn faith_changed_text(self, side: Option<SideName>, name: &str, value: u32) -> String {
         match self {
-            Locale::Ja | Locale::En => {
-                format!("{name}の{}が{value}になった", self.faith_value())
-            }
+            Locale::Ja | Locale::En => self.with_owner(
+                side,
+                format!("{name}の{}が{value}になった", self.faith_value()),
+            ),
         }
     }
 
     /// 引いた（種類を伏せるときは `None`）。
-    pub fn draw_text(self, name: Option<&str>) -> String {
+    pub fn draw_text(self, side: Option<SideName>, name: Option<&str>) -> String {
         match (self, name) {
-            (Locale::Ja | Locale::En, Some(name)) => self.named(self.drew_one(), name),
-            (Locale::Ja | Locale::En, None) => self.drew_one().to_string(),
+            (Locale::Ja | Locale::En, Some(name)) => {
+                self.with_subject(side, format!("引いた：{name}"))
+            }
+            (Locale::Ja | Locale::En, None) => self.with_subject(side, "1枚引いた".to_string()),
         }
     }
 
     /// 手札に加わった（種類を伏せるときは `None`）。
-    pub fn add_to_hand_text(self, name: Option<&str>) -> String {
+    pub fn add_to_hand_text(self, side: Option<SideName>, name: Option<&str>) -> String {
+        let hand = self.hand_word();
         match (self, name) {
             (Locale::Ja | Locale::En, Some(name)) => {
-                format!("{}に加えた: {name}", self.hand_word())
+                self.with_owner(side, format!("{hand}に加えた：{name}"))
             }
-            (Locale::Ja | Locale::En, None) => {
-                format!("{}に1枚加えた", self.hand_word())
-            }
+            (Locale::Ja | Locale::En, None) => self.with_owner(side, format!("{hand}に1枚加えた")),
         }
     }
 
     /// あふれて燃えた（種類を伏せるときは `None`）。
-    pub fn burned_text(self, name: Option<&str>) -> String {
-        match (self, name) {
-            (Locale::Ja | Locale::En, Some(name)) => self.named(self.burned_one(), name),
-            (Locale::Ja | Locale::En, None) => self.burned_one().to_string(),
-        }
-    }
-
-    /// 頭の語にカード名を添える。
-    fn named(self, head: &str, name: &str) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{head}: {name}"),
+    pub fn burned_text(self, side: Option<SideName>, name: Option<&str>) -> String {
+        match (self, side, name) {
+            (Locale::Ja | Locale::En, Some(side), Some(name)) => {
+                format!("{}のカードが燃えた：{name}", self.side(side))
+            }
+            (Locale::Ja | Locale::En, Some(side), None) => {
+                format!("{}のカードが1枚燃えた", self.side(side))
+            }
+            (Locale::Ja | Locale::En, None, Some(name)) => format!("燃えた：{name}"),
+            (Locale::Ja | Locale::En, None, None) => "1枚燃えた".to_string(),
         }
     }
 
     /// 捨てた。どのカードかが見えないときは枚数だけ。
-    pub fn discarded_text(self, name: Option<&str>) -> String {
+    pub fn discarded_text(self, side: Option<SideName>, name: Option<&str>) -> String {
         match (self, name) {
-            (Locale::Ja | Locale::En, Some(name)) => format!("捨てた: {name}"),
-            (Locale::Ja | Locale::En, None) => {
-                format!("{}のカードを1枚捨てた", self.hand_word())
+            (Locale::Ja | Locale::En, Some(name)) => {
+                self.with_subject(side, format!("捨てた：{name}"))
             }
-        }
-    }
-
-    /// プレイしたスペルのカードが解決後に墓場へ行った。
-    pub fn put_in_cemetery_text(self, name: &str) -> String {
-        match self {
-            Locale::Ja | Locale::En => {
-                format!("{name}が{}へ行った", self.stat(StatRow::Cemetery))
-            }
+            (Locale::Ja | Locale::En, None) => self.with_subject(side, "1枚捨てた".to_string()),
         }
     }
 
     /// 墓場の数が変わった（カードを送った分を除く増減）。
-    pub fn cemetery_changed_text(self, amount: i32) -> String {
+    pub fn cemetery_changed_text(self, side: Option<SideName>, amount: i32) -> String {
         match self {
             Locale::Ja | Locale::En => {
                 let cemetery = self.stat(StatRow::Cemetery);
                 if amount >= 0 {
-                    format!("{cemetery}が{amount}枚増えた")
+                    self.with_owner(side, format!("{cemetery}が{amount}枚増えた"))
                 } else {
-                    format!("{cemetery}を{}枚使った", -amount)
+                    self.with_subject(side, format!("{cemetery}を{}枚使った", -amount))
                 }
             }
         }
     }
 
     /// 手札のカードが消滅した（どのカードかは分からない）。
-    pub fn banished_from_hand_text(self, count: usize) -> String {
+    pub fn banished_from_hand_text(self, side: Option<SideName>, count: usize) -> String {
         match self {
-            Locale::Ja | Locale::En => {
-                format!("{}のカードが{count}枚消滅した", self.hand_word())
-            }
+            Locale::Ja | Locale::En => self.with_owner(
+                side,
+                format!("{}のカードが{count}枚消滅した", self.hand_word()),
+            ),
         }
     }
 
     /// 1枚ごとの出来事が無い移動で手札が減った。
-    pub fn hand_reduced_text(self, count: usize) -> String {
+    pub fn hand_reduced_text(self, side: Option<SideName>, count: usize) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{}が{count}枚減った", self.hand_word()),
+            Locale::Ja | Locale::En => {
+                self.with_owner(side, format!("{}が{count}枚減った", self.hand_word()))
+            }
+        }
+    }
+
+    /// 付いた変化の期限。`side` のターン終了時に切れる。
+    pub fn expiry_text(self, side: SideName) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{}のターン終了まで", self.side(side)),
         }
     }
 

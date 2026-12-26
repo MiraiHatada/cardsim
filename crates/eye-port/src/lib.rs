@@ -21,6 +21,7 @@ mod process;
 
 pub use job::Job;
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -37,8 +38,6 @@ use clock::{Clock, SystemClock};
 use link::{Hang, Link};
 use process::{Child, Launch, Launched, LogSink, ReadMsg, RealLaunch, start_reader};
 
-use crate::DataDirs;
-
 /// 握手を待つ上限。
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -52,15 +51,14 @@ const EXIT_POLL: Duration = Duration::from_millis(20);
 const AUTO_RESTART_RESET: Duration = Duration::from_secs(600);
 
 /// 目を起こすときの設定。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EyeConfig {
     /// 目の実行ファイル。無ければ、このアプリの実行ファイルと同じディレクトリの `cardsim-eye.exe`。
     pub exe: Option<PathBuf>,
-    /// 目の標準エラーを書くログのディレクトリ。無ければデータのルートの `user/eye/logs`。
-    pub log_dir: Option<PathBuf>,
-    /// 目のデータのルート。与えたら、目の環境変数 `cardsim_files::dirs::ENV` に設定して起こす。
-    /// ログのディレクトリの既定も、このルートの `user/eye/logs` にする。
-    pub data_root: Option<PathBuf>,
+    /// 目の標準エラーを書くログのディレクトリ。
+    pub log_dir: PathBuf,
+    /// 目のプロセスに足す環境変数の名前と値。
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// 目が止まった理由。
@@ -331,13 +329,12 @@ fn start_eye(
     launch: Arc<dyn Launch>,
     clock: Arc<dyn Clock>,
 ) -> Result<Eye, EyeError> {
-    let data_root = config.data_root;
-    let exe = resolve_exe(config.exe)?;
-    let log_dir = resolve_log_dir(config.log_dir, data_root.as_deref())?;
+    let EyeConfig { exe, log_dir, env } = config;
+    let exe = resolve_exe(exe)?;
     let (updates, update_receiver) = mpsc::channel();
     let (requests, request_receiver) = mpsc::channel();
     let published = Arc::new(Published::default());
-    let live = Live::open(&exe, &log_dir, data_root.as_deref(), &*launch, &clock)?;
+    let live = Live::open(&exe, &log_dir, &env, &*launch, &clock)?;
     published.live(&live);
     let _ = updates.send(EyeUpdate::Opened {
         handshake: live.handshake.clone(),
@@ -349,7 +346,7 @@ fn start_eye(
         launch,
         exe,
         log_dir,
-        data_root,
+        env,
         clock: clock.clone(),
         updates,
         requests: request_receiver,
@@ -382,23 +379,6 @@ fn resolve_exe(exe: Option<PathBuf>) -> Result<PathBuf, EyeError> {
     let current = std::env::current_exe()
         .map_err(|error| EyeError::Spawn(format!("cannot find the app's executable: {error}")))?;
     Ok(current.with_file_name(format!("cardsim-eye{}", std::env::consts::EXE_SUFFIX)))
-}
-
-/// ログのディレクトリを決める。
-/// `dir` があればそれ、無ければ `root` の下の `user/eye/logs`、どちらも無ければ環境から解くデータディレクトリの下。
-fn resolve_log_dir(dir: Option<PathBuf>, root: Option<&Path>) -> Result<PathBuf, EyeError> {
-    match dir {
-        Some(dir) => Ok(dir),
-        None => match root {
-            Some(root) => Ok(DataDirs::new(root).eye_captures().join("logs")),
-            None => {
-                let dirs = DataDirs::from_env(None).map_err(|error| {
-                    EyeError::Spawn(format!("cannot find the data directories: {error}"))
-                })?;
-                Ok(dirs.eye_captures().join("logs"))
-            }
-        },
-    }
 }
 
 /// 呼び手が最後に送った設定。起こし直すときに送り直す。
@@ -472,7 +452,7 @@ impl Live {
     fn open(
         exe: &Path,
         log_dir: &Path,
-        data_root: Option<&Path>,
+        env: &[(OsString, OsString)],
         launch: &dyn Launch,
         clock: &Arc<dyn Clock>,
     ) -> Result<Self, EyeError> {
@@ -484,7 +464,7 @@ impl Live {
             log,
             log_sink,
             pid,
-        } = launch.launch(exe, log_dir, data_root)?;
+        } = launch.launch(exe, log_dir, env)?;
         let (reader, reader_thread) = start_reader(stdout, clock.clone());
         let Ok(first) = receive_handshake(&reader, &**clock) else {
             abort(child, stdin, log_sink, reader_thread);
@@ -605,8 +585,8 @@ struct Supervisor {
     launch: Arc<dyn Launch>,
     exe: PathBuf,
     log_dir: PathBuf,
-    /// 目に渡すデータのルート。起こし直すときも同じ値を渡す。
-    data_root: Option<PathBuf>,
+    /// 目に足す環境変数。起こし直すときも同じ値を渡す。
+    env: Vec<(OsString, OsString)>,
     clock: Arc<dyn Clock>,
     updates: Sender<EyeUpdate>,
     requests: Receiver<Request>,
@@ -854,7 +834,7 @@ impl Supervisor {
         let live = Live::open(
             &self.exe,
             &self.log_dir,
-            self.data_root.as_deref(),
+            &self.env,
             &*self.launch,
             &self.clock,
         )?;
@@ -1270,8 +1250,8 @@ mod tests {
         protocols: Mutex<VecDeque<u32>>,
         /// 次に起こす目の最初の1行。`None` なら何も書かない。
         first_lines: Mutex<VecDeque<Option<String>>>,
-        /// 起こすたびに受け取ったデータのルートとログのディレクトリ。
-        roots: Mutex<Vec<Option<PathBuf>>>,
+        /// 起こすたびに受け取った環境変数とログのディレクトリ。
+        envs: Mutex<Vec<Vec<(OsString, OsString)>>>,
         log_dirs: Mutex<Vec<PathBuf>>,
     }
 
@@ -1282,7 +1262,7 @@ mod tests {
                 changed: Condvar::new(),
                 protocols: Mutex::new(VecDeque::new()),
                 first_lines: Mutex::new(VecDeque::new()),
-                roots: Mutex::new(Vec::new()),
+                envs: Mutex::new(Vec::new()),
                 log_dirs: Mutex::new(Vec::new()),
             })
         }
@@ -1326,8 +1306,8 @@ mod tests {
             self.eyes().last().expect("an eye was launched").clone()
         }
 
-        fn roots(&self) -> Vec<Option<PathBuf>> {
-            self.roots.lock().expect("the launch lock").clone()
+        fn envs(&self) -> Vec<Vec<(OsString, OsString)>> {
+            self.envs.lock().expect("the launch lock").clone()
         }
 
         fn log_dirs(&self) -> Vec<PathBuf> {
@@ -1340,7 +1320,7 @@ mod tests {
             &self,
             _exe: &Path,
             log_dir: &Path,
-            data_root: Option<&Path>,
+            env: &[(OsString, OsString)],
         ) -> Result<Launched, EyeError> {
             let pid = NEXT_PID.fetch_add(1, Ordering::AcqRel);
             let eye = FakeEye::new(pid);
@@ -1361,10 +1341,10 @@ mod tests {
             }
             self.eyes.lock().expect("the launch lock").push(eye.clone());
             self.changed.notify_all();
-            self.roots
+            self.envs
                 .lock()
                 .expect("the launch lock")
-                .push(data_root.map(Path::to_path_buf));
+                .push(env.to_vec());
             self.log_dirs
                 .lock()
                 .expect("the launch lock")
@@ -1409,8 +1389,8 @@ mod tests {
     fn config() -> EyeConfig {
         EyeConfig {
             exe: Some(PathBuf::from("cardsim-eye.exe")),
-            log_dir: Some(PathBuf::from("logs")),
-            data_root: None,
+            log_dir: PathBuf::from("logs"),
+            env: Vec::new(),
         }
     }
 
@@ -1503,33 +1483,45 @@ mod tests {
         ]
     }
 
-    /// データのルートを、目を起こす [`Launch`] へ渡し、ログの既定をその下から解く。
+    /// 渡した環境変数とログのディレクトリが、最初の起動と起こし直しの両方で [`Launch`] に届く。
     #[test]
-    fn a_data_root_reaches_the_launch_and_the_log_directory() {
+    fn the_environment_and_the_log_directory_reach_the_launch_and_the_restart() {
         let launch = FakeLaunch::new();
         let clock = ManualClock::new();
         let port = EyePort::new();
-        let root = PathBuf::from("data-root");
+        let env = vec![
+            (OsString::from("FIRST"), OsString::from("one")),
+            (OsString::from("SECOND"), OsString::from("two")),
+        ];
         let eye = port
             .start_with(
                 EyeConfig {
                     exe: Some(PathBuf::from("cardsim-eye.exe")),
-                    log_dir: None,
-                    data_root: Some(root.clone()),
+                    log_dir: PathBuf::from("given-logs"),
+                    env: env.clone(),
                 },
                 launch.clone(),
                 clock,
             )
             .expect("the fake eye starts");
         let updates = eye.updates().expect("the updates are not taken");
-        match next(&updates) {
-            EyeUpdate::Opened { .. } => {}
-            other => panic!("the first update is not Opened: {other:?}"),
-        }
-        assert_eq!(launch.roots(), vec![Some(root.clone())]);
+        open(&updates);
+        launch.last().close_output();
+        assert!(matches!(
+            next(&updates),
+            EyeUpdate::Stopped { again: true, .. }
+        ));
+        assert!(matches!(
+            next(&updates),
+            EyeUpdate::Opened {
+                restarted: true,
+                ..
+            }
+        ));
+        assert_eq!(launch.envs(), vec![env.clone(), env]);
         assert_eq!(
             launch.log_dirs(),
-            vec![root.join("user").join("eye").join("logs")]
+            vec![PathBuf::from("given-logs"), PathBuf::from("given-logs")]
         );
         eye.stop().expect("the eye stops");
     }

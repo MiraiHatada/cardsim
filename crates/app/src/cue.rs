@@ -12,6 +12,8 @@ use crate::interaction::Zone;
 pub enum ActionCue {
     /// 手札：プレイできる。
     Play,
+    /// 手札：プレイでき、プレイ時の能力の条件も満たす。
+    PlayMeetsCondition,
     /// 手札：【アクセラレート】か【結晶】の形でプレイできる。
     PlayAltForm,
     /// 場：リーダーを攻撃できる。
@@ -44,7 +46,11 @@ pub fn action_cues(game: &Game, db: &CardDb, visibility: Visibility) -> Vec<(Zon
             Action::Play { hand } if hand_shown => {
                 let cue = match game.played_form(db, seat, &player.hand[hand]) {
                     Some(_) => ActionCue::PlayAltForm,
-                    None => ActionCue::Play,
+                    // 条件を満たすか判定できなければ、条件のないカードと同じ緑の枠にする。
+                    None => match game.meets_play_condition(db, seat, hand) {
+                        Ok(true) => ActionCue::PlayMeetsCondition,
+                        Ok(false) | Err(_) => ActionCue::Play,
+                    },
                 };
                 (Zone::hand(seat, hand), cue)
             }

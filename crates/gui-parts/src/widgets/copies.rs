@@ -394,6 +394,7 @@ mod tests {
                 palette: crate::palette::current(cx),
                 labels: Labels::JA,
                 art: &self.art,
+                zoom: 1.,
             };
             let plain = CardFrame::Plain;
             div()

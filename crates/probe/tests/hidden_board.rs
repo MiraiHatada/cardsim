@@ -577,6 +577,7 @@ mod stops {
                 countdown: None,
                 once_used: false,
                 options_used: 0,
+                seq_step: 0,
             });
         let mut hidden = hidden_hand_and_deck(&game, Seat::Second, &[], true);
         let value = RandomValue::UnseenDeckCard { seat: Seat::Second };

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Target};
 use crate::effect::{Event, RandomDamagePool, WatchEvent};
-use crate::moments::StatsChange;
+use crate::moments::{StageKind, StatsChange};
 use crate::occurrence::Occurrence;
 use crate::state::Unseen;
 
@@ -28,15 +28,17 @@ impl Game {
                 if !leaders.is_empty() || !units.is_empty() {
                     self.reveal_stealth(ctx);
                 }
-                for seat in leaders {
-                    self.damage_leader(db, seat, amount);
-                }
                 // ダメージを受けたうえで破壊されなかったときの判定。
                 // 持ち主のターンに超進化していてダメージを受けないフォロワーも、0ダメージを受けたものとして扱う [rule:damage.survived]。
                 // ダメージ自体はすべての対象に与える（【バリア】は0にして失う）。
-                for &id in &units {
-                    self.damage_unit(id, amount);
-                }
+                self.in_stage(StageKind::Damage, |game| {
+                    for seat in leaders {
+                        game.damage_leader(db, seat, amount);
+                    }
+                    for &id in &units {
+                        game.damage_unit(id, amount);
+                    }
+                });
                 // ダメージの段のすぐ後に破壊する [rule:resolve.die-at-once]。
                 self.collect_deaths(db);
                 self.queue_survived_damage(db, &units);
@@ -67,11 +69,14 @@ impl Game {
                 self.reveal_stealth(ctx);
                 if position < units.len() {
                     let id = units[position];
-                    self.damage_unit(id, *amount);
+                    self.in_stage(StageKind::Damage, |game| game.damage_unit(id, *amount));
                     self.collect_deaths(db);
                     self.queue_survived_damage(db, &[id]);
                 } else {
-                    self.damage_leader(db, leaders[position - units.len()], *amount);
+                    let seat = leaders[position - units.len()];
+                    self.in_stage(StageKind::Damage, |game| {
+                        game.damage_leader(db, seat, *amount)
+                    });
                     self.collect_deaths(db);
                 }
             }
@@ -106,61 +111,67 @@ impl Game {
                     self.reveal_stealth(ctx);
                 }
                 // 同じ段のダメージはリーダーから与え、フォロワーの破壊はすべてのダメージを与えた後に処理する [rule:resolve.step-check] [rule:damage.simultaneous-trigger-order]。
-                if to_leader > 0 {
-                    for seat in leaders {
-                        self.damage_leader(db, seat, to_leader);
-                    }
-                }
                 let mut damaged = Vec::new();
-                for (id, share) in shares {
-                    if share > 0 {
-                        self.damage_unit(id, share);
-                        damaged.push(id);
+                self.in_stage(StageKind::SplitDamage, |game| {
+                    if to_leader > 0 {
+                        for seat in leaders {
+                            game.damage_leader(db, seat, to_leader);
+                        }
                     }
-                }
+                    for (id, share) in shares {
+                        if share > 0 {
+                            game.damage_unit(id, share);
+                            damaged.push(id);
+                        }
+                    }
+                });
                 self.collect_deaths(db);
                 // ダメージを受けたうえで破壊されなかったときの判定。0ダメージも数える [rule:damage.survived]。
                 self.queue_survived_damage(db, &damaged);
             }
             Effect::Heal(t, v) => {
                 let amount = self.eval_value(db, v, ctx)?;
-                let mut healed = 0;
-                for seat in self.target_leaders(t, ctx) {
-                    healed += self.heal_leader(db, seat, amount);
-                }
-                for id in self.target_units(db, t, ctx)? {
-                    if let Some(u) = self.unit_mut(id) {
-                        let before = u.life;
-                        u.life = (u.life + amount.max(0)).min(u.max_life);
-                        let restored = u.life - before;
-                        healed += restored;
-                        if restored != 0 {
-                            let change = StatsChange::Healed { amount: restored };
-                            self.commit_stats_changed(db, id, change);
+                ctx.last_healed = self.in_stage(StageKind::Heal, |game| {
+                    let mut healed = 0;
+                    for seat in game.target_leaders(t, ctx) {
+                        healed += game.heal_leader(db, seat, amount);
+                    }
+                    for id in game.target_units(db, t, ctx)? {
+                        if let Some(u) = game.unit_mut(id) {
+                            let before = u.life;
+                            u.life = (u.life + amount.max(0)).min(u.max_life);
+                            let restored = u.life - before;
+                            healed += restored;
+                            if restored != 0 {
+                                let change = StatsChange::Healed { amount: restored };
+                                game.commit_stats_changed(db, id, change);
+                            }
                         }
                     }
-                }
-                ctx.last_healed = healed;
+                    Ok(healed)
+                })?;
             }
             Effect::HealToFull(t) => {
-                let mut healed = 0;
-                for seat in self.target_leaders(t, ctx) {
-                    let need = self.player(seat).max_life - self.player(seat).life;
-                    healed += self.heal_leader(db, seat, need);
-                }
-                for id in self.target_units(db, t, ctx)? {
-                    if let Some(u) = self.unit_mut(id) {
-                        let before = u.life;
-                        u.life = u.max_life.max(u.life);
-                        let restored = u.life - before;
-                        healed += restored;
-                        if restored != 0 {
-                            let change = StatsChange::Healed { amount: restored };
-                            self.commit_stats_changed(db, id, change);
+                ctx.last_healed = self.in_stage(StageKind::Heal, |game| {
+                    let mut healed = 0;
+                    for seat in game.target_leaders(t, ctx) {
+                        let need = game.player(seat).max_life - game.player(seat).life;
+                        healed += game.heal_leader(db, seat, need);
+                    }
+                    for id in game.target_units(db, t, ctx)? {
+                        if let Some(u) = game.unit_mut(id) {
+                            let before = u.life;
+                            u.life = u.max_life.max(u.life);
+                            let restored = u.life - before;
+                            healed += restored;
+                            if restored != 0 {
+                                let change = StatsChange::Healed { amount: restored };
+                                game.commit_stats_changed(db, id, change);
+                            }
                         }
                     }
-                }
-                ctx.last_healed = healed;
+                    Ok(healed)
+                })?;
             }
             Effect::Destroy(t) => {
                 // クレスト自身の「これを破壊」は、場ではなくリーダーエリアから取り除く [rule:crest.destroyed-no-graveyard]。
@@ -228,13 +239,16 @@ impl Game {
                 }
             }
             Effect::Banish(t) => {
-                for id in self.target_units(db, t, ctx)? {
-                    if let Some((seat, i)) = self.find_unit(id) {
-                        // 消滅も場を離れること [rule:leave.scope]。
-                        // 場で消滅したときの能力はこの時点で処理待ちに積む [rule:leave.banished-trigger]。
-                        self.banish_unit(db, seat, i);
+                let targets = self.target_units(db, t, ctx)?;
+                self.in_stage(StageKind::Leave, |game| {
+                    for id in targets {
+                        if let Some((seat, i)) = game.find_unit(id) {
+                            // 消滅も場を離れること [rule:leave.scope]。
+                            // 場で消滅したときの能力はこの時点で処理待ちに積む [rule:leave.banished-trigger]。
+                            game.banish_unit(db, seat, i);
+                        }
                     }
-                }
+                });
             }
             Effect::BanishCheapestHandCard => {
                 // 手札のコストが最小のカードから1枚を乱数で消滅させる（(card:90061140)）。

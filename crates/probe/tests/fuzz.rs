@@ -1,7 +1,9 @@
 //! 短く回すルールの fuzz：ランダムなデッキと `Agent` で数十局。
 //! 長く回すのは `cargo run -p cardsim-probe --release --example fuzz`。
 
-use cardsim_core::{Action, CardDb, Game, Moment, Phase, Rng, Seat, StatsChange, ViewEvent};
+use cardsim_core::{
+    Action, CardDb, Game, Moment, Phase, Rng, Seat, Stage, StageKind, StatsChange, ViewEvent,
+};
 use cardsim_probe::fuzz::{self, FuzzOptions, Policy, Setup};
 
 mod common;
@@ -528,6 +530,116 @@ fn a_wrong_amount_of_a_change_is_reported() {
     assert!(error.contains("rebuilt"), "{error}");
 }
 
+/// 段の印や段に含める経過を変え、不変条件の違反を検出できるか確かめる。
+#[test]
+fn broken_stage_marks_are_reported() {
+    let db = common::card_db();
+    let steps = recorded_steps(&db);
+    let broken_message = |before: &Game, after: &Game, moments: &[Moment]| {
+        fuzz::check_moments(before, after, moments).expect_err("the broken stage is reported")
+    };
+
+    // 手の先頭か段の外の経過の直後で、段の先頭の印を外す。
+    let (before, after, moments, at) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            let at = (0..moments.len()).find(|&at| {
+                moments[at].stage.is_some_and(|stage| stage.first)
+                    && (at == 0 || moments[at - 1].stage.is_none())
+            })?;
+            Some((before, after, moments, at))
+        })
+        .expect("a step starts a stage after a moment outside one");
+    let mut broken = moments.clone();
+    broken[at].stage = broken[at].stage.map(|stage| Stage {
+        first: false,
+        ..stage
+    });
+    let message = broken_message(before, after, &broken);
+    assert!(message.contains("continues no stage"), "{message}");
+
+    // 同じ段に同じ個体へのダメージをもう1回入れる。
+    let (before, after, moments, at) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            let at = moments.iter().position(|m| {
+                m.stage.is_some() && matches!(m.event, ViewEvent::UnitDamaged { .. })
+            })?;
+            Some((before, after, moments, at))
+        })
+        .expect("a step damages a unit in a stage");
+    let mut broken = moments.clone();
+    let mut again = broken[at].clone();
+    again.stage = again.stage.map(|stage| Stage {
+        first: false,
+        ..stage
+    });
+    broken.insert(at + 1, again);
+    let message = broken_message(before, after, &broken);
+    assert!(message.contains("damaged twice"), "{message}");
+
+    // 場を離れる経過を段から外す。
+    let (before, after, moments, at) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            let at = moments
+                .iter()
+                .position(|m| matches!(m.event, ViewEvent::Destroyed { .. }))?;
+            Some((before, after, moments, at))
+        })
+        .expect("a step destroys a unit");
+    let mut broken = moments.clone();
+    broken[at].stage = None;
+    let message = broken_message(before, after, &broken);
+    assert!(message.contains("outside a leave stage"), "{message}");
+
+    // 能力の始まりを段に入れる。
+    let (before, after, moments, at) = steps
+        .iter()
+        .find_map(|(before, after, moments)| {
+            let at = moments
+                .iter()
+                .position(|m| matches!(m.event, ViewEvent::AbilityFired { .. }))?;
+            Some((before, after, moments, at))
+        })
+        .expect("a step fires an ability");
+    let mut broken = moments.clone();
+    broken[at].stage = Some(Stage {
+        kind: StageKind::Damage,
+        first: true,
+    });
+    let message = broken_message(before, after, &broken);
+    assert!(message.contains("starts or ends"), "{message}");
+}
+
+/// デッキ切れの経過に終局前の盤面を記録すると検査に失敗する [rule:zones.deck-out]。
+#[test]
+fn a_deck_out_whose_board_goes_on_is_reported() {
+    let db = common::card_db();
+    let setup = Setup::from_seed(&db, 7);
+    let mut game = Game::new(&db, setup.decks.clone(), setup.seed).expect("the decks are valid");
+    for _ in 0..2 {
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("the mulligan");
+    }
+    game.players[Seat::Second.index()].deck.clear();
+    let before = game.clone();
+    let moments = game
+        .step_recording(&db, Action::EndTurn)
+        .expect("the turn ends");
+    fuzz::check_moments(&before, &game, &moments).expect("the recorded moments pass");
+
+    let at = moments
+        .iter()
+        .position(|m| matches!(m.event, ViewEvent::DeckOut { .. }))
+        .expect("the deck out is recorded");
+    let mut broken = moments.clone();
+    broken[at].game.phase = before.phase;
+    let message =
+        fuzz::check_moments(&before, &game, &broken).expect_err("the running board is reported");
+    assert!(message.contains("goes on"), "{message}");
+}
+
 /// 手の前後でこのIDの値の変化を説明できる出来事の数。
 fn count_events(moments: &[Moment], unit: cardsim_core::InstanceId) -> usize {
     moments
@@ -789,4 +901,137 @@ fn on_the_other_side(event: ViewEvent) -> ViewEvent {
         },
         event => event,
     }
+}
+
+/// リーダーの印に関する記録の抜け、期限の席の取り違え、順序の誤りを検出する。
+#[test]
+fn check_moments_catches_wrong_leader_mark_events() {
+    use cardsim_core::effect::{Rewrite, Target as EffectTarget, Until};
+    use cardsim_core::{
+        Ability, CardDef, CardId, CardKind, Effect, Keywords, LeaderMarkChange, ReserveCard,
+        Trigger, Value,
+    };
+    const BARRIER: u32 = 900_001;
+    const SHIELD: u32 = 900_002;
+    const HURT_SELF: u32 = 900_003;
+    let mut db = common::card_db();
+    for (id, effect) in [
+        (
+            BARRIER,
+            Effect::Grant(EffectTarget::OwnLeader, Keywords::BARRIER.into()),
+        ),
+        (
+            SHIELD,
+            Effect::Grant(
+                EffectTarget::OwnLeader,
+                Rewrite::DamageCap { at_least: 1, to: 0 }.until(Until::OpponentTurnEnd),
+            ),
+        ),
+        (
+            HURT_SELF,
+            Effect::Damage(EffectTarget::OwnLeader, Value::Const(1)),
+        ),
+    ] {
+        db.insert(CardDef {
+            id: CardId::new(id),
+            name: format!("card-{id}"),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        });
+    }
+    let setup = Setup::from_seed(&db, 7);
+    let mut game = Game::new(&db, setup.decks.clone(), setup.seed).expect("the decks are valid");
+    for _ in 0..2 {
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("the mulligan");
+    }
+    let hand: Vec<ReserveCard> = [BARRIER, SHIELD, HURT_SELF]
+        .into_iter()
+        .map(|card| ReserveCard::new(game.alloc_id(), CardId::new(card)))
+        .collect();
+    game.players[Seat::First.index()].hand = hand;
+
+    let step = |game: &mut Game, action: Action| {
+        let before = game.clone();
+        let moments = game.step_recording(&db, action).expect("a legal action");
+        fuzz::check_moments(&before, game, &moments).expect("the recorded moments pass");
+        (before, game.clone(), moments)
+    };
+    let gained = step(&mut game, Action::Play { hand: 0 });
+    step(&mut game, Action::Play { hand: 0 });
+    let spent = step(&mut game, Action::Play { hand: 0 });
+    step(&mut game, Action::EndTurn);
+    let expired = step(&mut game, Action::EndTurn);
+
+    let at = |moments: &[Moment], wanted: fn(&LeaderMarkChange) -> bool| {
+        moments
+            .iter()
+            .position(|m| {
+                matches!(&m.event, ViewEvent::LeaderMarksChanged { change, .. } if wanted(change))
+            })
+            .expect("the leader mark event is recorded")
+    };
+    let reported = |(before, after, _): &(Game, Game, Vec<Moment>), broken: &[Moment]| {
+        fuzz::check_moments(before, after, broken).expect_err("the broken list is reported")
+    };
+    // 段の先頭を記録し忘れた場合を再現するため、次の出来事を段の先頭にする。
+    let without = |moments: &[Moment], removed: usize| {
+        let mut broken = moments.to_vec();
+        let gone = broken.remove(removed);
+        if gone.stage.is_some_and(|stage| stage.first)
+            && let Some(stage) = broken.get_mut(removed).and_then(|m| m.stage.as_mut())
+        {
+            stage.first = true;
+        }
+        broken
+    };
+
+    // 獲得を抜く。
+    let i = at(&gained.2, |c| matches!(c, LeaderMarkChange::Gained { .. }));
+    let message = reported(&gained, &without(&gained.2, i));
+    assert!(message.contains("leader marks"), "{message}");
+
+    // 【バリア】の消費を抜く。
+    let i = at(&spent.2, |c| matches!(c, LeaderMarkChange::BarrierSpent));
+    let message = reported(&spent, &without(&spent.2, i));
+    assert!(message.contains("leader marks"), "{message}");
+
+    // 【バリア】の消費とダメージの順を入れ替える。盤面の順は変えない。
+    let mut broken = spent.2.clone();
+    let damaged = broken
+        .iter()
+        .position(|m| matches!(m.event, ViewEvent::LeaderDamaged { .. }))
+        .expect("the leader is damaged");
+    assert_eq!(damaged, i + 1);
+    let (first, second) = (broken[i].event, broken[damaged].event);
+    broken[i].event = second;
+    broken[damaged].event = first;
+    reported(&spent, &broken);
+
+    // 期限の席を逆にする。
+    let i = at(&expired.2, |c| {
+        matches!(c, LeaderMarkChange::Expired { .. })
+    });
+    let mut broken = expired.2.clone();
+    let ViewEvent::LeaderMarksChanged {
+        seat,
+        change: LeaderMarkChange::Expired {
+            seat: expiry,
+            marks,
+        },
+    } = broken[i].event
+    else {
+        unreachable!("the moment at `i` is the expiry found above");
+    };
+    broken[i].event = ViewEvent::LeaderMarksChanged {
+        seat,
+        change: LeaderMarkChange::Expired {
+            seat: expiry.other(),
+            marks,
+        },
+    };
+    let message = reported(&expired, &broken);
+    assert!(message.contains("does not match"), "{message}");
 }

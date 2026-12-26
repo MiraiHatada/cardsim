@@ -24,7 +24,6 @@ const FETCHED_PLACES: readonly string[] = [
   "dev_svmagazine",
   "dev_wayback",
   "eye_gallery",
-  "eye_index",
   "faq",
   "fetched",
   "glossary",

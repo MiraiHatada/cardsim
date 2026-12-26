@@ -42,8 +42,12 @@ pub struct Palette {
     pub background: Rgba,
     pub side: Rgba,
     pub panel: Rgba,
-    /// カードの地と段の地。
+    /// 段の地。
     pub panel2: Rgba,
+    /// カードの地。盤面の地から浮かせる。
+    pub card: Rgba,
+    /// 状態の無いカードの枠と、デッキの山の縁。
+    pub card_line: Rgba,
     pub panel_active: Rgba,
     pub border: Rgba,
     /// 入力欄・ドロップダウン・輪郭付きボタンの枠。区切り線より地との明暗差が大きい。
@@ -119,6 +123,10 @@ pub struct Palette {
     pub drop_hover: Rgba,
     /// 対戦画面：マリガンで戻すカード。
     pub swap: Rgba,
+    /// 対戦画面：有効化したエクストラPPの塗りと「+1」。
+    pub armed: Rgba,
+    /// 対戦画面：使ったエクストラPPの案内。`muted` より1段沈める。
+    pub spent: Rgba,
     /// 対戦画面：増えた攻撃力・体力の緑と、減った赤。
     pub up: Rgba,
     pub down: Rgba,
@@ -239,6 +247,8 @@ const fn dark(c: &Scale, s: &Surfaces) -> Palette {
         side: s.side,
         panel: s.panel,
         panel2: s.panel2,
+        card: s.panel2,
+        card_line: c.neutral[7],
         panel_active: alpha(c.neutral[8], 51),
         border: c.neutral[7],
         field_border: c.neutral[8],
@@ -285,6 +295,8 @@ const fn dark(c: &Scale, s: &Surfaces) -> Palette {
         target: c.orange[4],
         drop_hover: alpha(c.orange[4], 60),
         swap: c.red[3],
+        armed: c.orange[3],
+        spent: c.neutral[8],
         up: c.green[3],
         down: c.red[3],
         cost: c.green[6],
@@ -371,6 +383,8 @@ pub const LIGHT: Palette = {
         side: c.neutral[2],
         panel: c.neutral[1],
         panel2: c.neutral[2],
+        card: c.neutral[0],
+        card_line: c.neutral[8],
         panel_active: alpha(c.neutral[8], 51),
         border: c.neutral[6],
         field_border: c.neutral[8],
@@ -397,8 +411,8 @@ pub const LIGHT: Palette = {
         error_line: c.red[1],
         life: c.green[5],
         pp: c.accent,
-        card_back: c.neutral[7],
-        card_back_dark: c.neutral[6],
+        card_back: alpha(c.neutral[8], 90),
+        card_back_dark: c.neutral[7],
         placeholder: c.neutral[2],
         overlay: black(96),
         dim: black(148),
@@ -411,12 +425,15 @@ pub const LIGHT: Palette = {
         source: c.green[5],
         alt_form: c.blue[5],
         limited: c.yellow[4],
-        picked: c.neutral[10],
+        // カードの濃い枠の隣でも見分けられる段。
+        picked: c.neutral[12],
         picked_row: alpha(c.neutral[10], PICKED_ROW),
         classes: class_colors(c, c.yellow[4], c.yellow[2]),
         target: c.orange[5],
         drop_hover: alpha(c.orange[5], 50),
         swap: c.red[5],
+        armed: c.orange[5],
+        spent: c.neutral[8],
         up: c.green[5],
         down: c.red[5],
         cost: c.green[6],
@@ -736,6 +753,7 @@ mod tests {
             ("muted on side", p.side),
             ("muted on panel", p.panel),
             ("muted on panel2", p.panel2),
+            ("muted on card", p.card),
         ] {
             pairs.push((name, p.muted, below, TEXT));
             pairs.push(("text", p.text, below, TEXT));
@@ -752,7 +770,7 @@ mod tests {
             pairs.push(("opponent_move", p.opponent_move, below, TEXT));
         }
         // 手札の攻撃力・体力は18pxの太字で、大きい字に入らない。
-        for below in [p.background, p.side, p.panel, p.panel2] {
+        for below in [p.background, p.side, p.panel, p.panel2, p.card] {
             pairs.push(("up", p.up, below, TEXT));
             pairs.push(("down", p.down, below, TEXT));
         }
@@ -812,8 +830,8 @@ mod tests {
         ] {
             pairs.push((name, frame, p.background, LARGE));
         }
-        pairs.push(("picked on panel2", p.picked, p.panel2, LARGE));
-        pairs.push(("picked beside border", p.picked, p.border, LARGE));
+        pairs.push(("picked on card", p.picked, p.card, LARGE));
+        pairs.push(("picked beside card_line", p.picked, p.card_line, LARGE));
         for below in [p.background, p.side, p.panel] {
             let row = over(p.picked_row, below);
             pairs.push(("text on a picked row", p.text, row, TEXT));
@@ -844,6 +862,7 @@ mod tests {
                 Theme::GitHubDarkDimmed,
                 &[
                     "muted on panel2: 4.498 < 4.5",
+                    "muted on card: 4.498 < 4.5",
                     "muted on a menu row: 3.811 < 4.5",
                     "button_border on background: 2.052 < 3",
                     "button_border on panel: 1.976 < 3",
@@ -877,6 +896,23 @@ mod tests {
             failures.iter().any(|failure| failure.starts_with("down:")),
             "{failures:?}"
         );
+    }
+
+    /// 裏の札は、枠と縞が地に紛れず、盤面からも浮く。
+    #[test]
+    fn a_face_down_card_stands_out_in_every_theme() {
+        for theme in Theme::ALL {
+            let p = Palette::of(theme);
+            let stripe = over(p.card_back, p.card_back_dark);
+            for (name, a, b) in [
+                ("line on back", p.card_line, p.card_back_dark),
+                ("stripe on back", stripe, p.card_back_dark),
+                ("line on panel", p.card_line, p.panel),
+            ] {
+                let ratio = contrast(a, b);
+                assert!(ratio >= 1.15, "{} {name}: {ratio:.3}", theme.name());
+            }
+        }
     }
 
     #[test]

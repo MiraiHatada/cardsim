@@ -112,6 +112,7 @@ fn add_crest(game: &mut Game, card: u32) {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
 }
 

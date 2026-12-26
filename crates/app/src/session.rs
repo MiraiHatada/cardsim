@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cardsim_core::state::OPENING_HAND;
-use cardsim_core::{Action, CardDb, CardId, Game, Moment, Phase, Seat, SetupError};
+use cardsim_core::{Action, CardDb, CardId, Class, Game, Moment, Phase, Seat, SetupError};
 use cardsim_eumenides::Agent;
 use cardsim_kamo::{Hash, Record, SeatClass, row_to_action, write_record};
 use cardsim_record::{
@@ -343,6 +343,16 @@ impl Session {
         self.setup
             .as_ref()
             .is_some_and(|setup| setup.players[seat.index()].agent.kind == "human")
+    }
+
+    /// 席のクラスを先攻・後攻の順に返す。記録で伏せられているか読めていなければ `None`。
+    pub fn seat_classes(&self) -> [Option<Class>; 2] {
+        [Seat::First, Seat::Second].map(|seat| {
+            match self.setup.as_ref()?.players[seat.index()].class {
+                SeatClass::Class(class) => Some(class),
+                SeatClass::Hidden | SeatClass::Unread => None,
+            }
+        })
     }
 
     /// 人間が操作するかを先攻・後攻の順に返す。

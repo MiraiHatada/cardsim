@@ -15,6 +15,7 @@ use cardsim_app::{CardKind, Class, Evolution};
 use super::{Ui, labelled};
 use crate::art::{ArtSize, ArtStore, Drawn};
 use crate::palette::Palette;
+use crate::unit::{unit, zoom};
 
 /// 場のカードの幅・高さ。超進化は幅だけ広い。
 pub const BOARD_W: f32 = 112.;
@@ -47,12 +48,6 @@ const EMBLEM_MARK: f32 = 0.30;
 const EMBLEM_H: f32 = 0.58;
 /// 絵が無い使用不可の札に適用する明るさの倍率。
 const UNUSABLE_LIGHT: f32 = 0.42;
-
-/// 手札を重ねずに並べる枚数と、その間隔。
-pub const HAND_PLAIN: usize = 7;
-pub const HAND_GAP: f32 = 8.;
-/// 手札を並べられる幅。これを超える枚数は大きさを変えずに重ねる。
-pub const HAND_LIMIT: f32 = 808.;
 
 /// カード画像の高さ／幅（687 / 530）。
 pub const ART_ASPECT: f32 = 687.0 / 530.0;
@@ -87,13 +82,13 @@ impl CardSize {
         }
     }
 
-    /// 手札の寸法。字と段は場より小さい。`overlapped` は次のカードが右端に重なるか。
-    pub fn hand(width: f32, overlapped: bool) -> Self {
+    /// 手札の寸法。字と段は場より小さい。`right` は体力が次のカードに隠れないように空ける右の余白。
+    pub fn hand(width: f32, right: f32) -> Self {
         Self {
             width,
             art_height: face_art_height(width),
             art: ArtSize::Card,
-            layout: StatLayout::Hand { overlapped },
+            layout: StatLayout::Hand { right },
         }
     }
 
@@ -143,10 +138,10 @@ pub struct CardFace<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum CardNumbers<'a> {
     Stats(StatValues),
-    /// 種類の表示名。カウントダウンがあるときは「カウントダウン」と残りの数。
+    /// カードの種類。アミュレットの【カウントダウン】や印を示す場合は、その名前と数。
     Kind {
         label: &'a str,
-        countdown: Option<u8>,
+        count: Option<u8>,
     },
     Blank,
 }
@@ -174,7 +169,7 @@ impl CardFrame {
     /// 枠の色 [fact:screen.card-frames]。画面は意味だけを渡し、色を選ばない。
     pub fn color(self, palette: &Palette) -> Rgba {
         match self {
-            Self::Plain => palette.border,
+            Self::Plain => palette.card_line,
             Self::Ready => palette.source,
             Self::AltForm => palette.alt_form,
             Self::Limited => palette.limited,
@@ -197,11 +192,11 @@ pub fn card(
     let palette = ui.palette;
     let numbers = match face.numbers {
         CardNumbers::Stats(values) => stats_row(palette, values, size.layout),
-        CardNumbers::Kind { label, countdown } => kind_row(palette, label, countdown, size.layout),
+        CardNumbers::Kind { label, count } => kind_row(palette, label, count, size.layout),
         CardNumbers::Blank => div().into_any_element(),
     };
-    shell(palette, id, label, size, frame)
-        .bg(palette.panel2)
+    shell(ui, id, label, size, frame)
+        .bg(palette.card)
         .child(picture_area(palette, ui.art, size, face))
         .child(
             card_strip(palette, face.evolution)
@@ -212,33 +207,33 @@ pub fn card(
 
 /// 裏の札。表と同じ大きさで、縞を描く。
 pub fn face_down_card(
-    palette: &'static Palette,
+    ui: Ui,
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<SharedString>,
     size: CardSize,
     frame: CardFrame,
 ) -> Stateful<Div> {
-    shell(palette, id, label, size, frame)
-        .bg(palette.card_back_dark)
-        .child(card_back(palette))
+    shell(ui, id, label, size, frame)
+        .bg(ui.palette.card_back_dark)
+        .child(card_back(ui))
 }
 
 /// 札の外形と枠。
 fn shell(
-    palette: &'static Palette,
+    ui: Ui,
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<SharedString>,
     size: CardSize,
     frame: CardFrame,
 ) -> Stateful<Div> {
-    let color = frame.color(palette);
+    let color = frame.color(ui.palette);
     labelled(id, Role::Image, label)
         .aria_selected(matches!(frame, CardFrame::Picked | CardFrame::Swap))
         .flex_none()
-        .w(px(size.width()))
-        .h(px(size.height()))
-        .rounded(px(CARD_RADIUS))
-        .border(px(BORDER))
+        .w(unit(size.width()))
+        .h(unit(size.height()))
+        .rounded(unit(CARD_RADIUS))
+        .border(unit(BORDER))
         .border_color(color)
         // 選んだ札は外側へ1px太く見せる。枠そのものを太くすると中身が動く。
         .when(frame == CardFrame::Picked, |tile| {
@@ -246,46 +241,13 @@ fn shell(
                 color: color.into(),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
-                spread_radius: px(1.),
+                spread_radius: px(ui.zoom),
                 inset: false,
             }])
         })
         .overflow_hidden()
         .flex()
         .flex_col()
-}
-
-/// 手札の `count` 枚を並べたときの、1枚ごとの送り（左端から次の左端まで）。
-/// 7枚までは間隔を空けて並べ、超えたら重ねて置ける幅に収める。
-pub fn hand_step(count: usize) -> f32 {
-    if count <= HAND_PLAIN {
-        HAND_W + HAND_GAP
-    } else {
-        (HAND_LIMIT - HAND_W) / (count - 1) as f32
-    }
-}
-
-/// 手札を重ねて並べるか。1枚ごとの送りがカードの幅より狭いときだけ重なる。
-pub fn hand_overlaps(count: usize) -> bool {
-    count > 1 && hand_step(count) < HAND_W
-}
-
-/// 場の空き枠。カードと同じく飾りの分9を上に空け、カードが無い間も場の段の高さを変えない。
-pub fn empty_slot(palette: &'static Palette, width: f32, height: f32) -> Div {
-    div()
-        .w(px(width))
-        .h(px(height + ORNAMENT_H))
-        .flex_none()
-        .pt(px(ORNAMENT_H))
-        .child(
-            div()
-                .w(px(width))
-                .h(px(height))
-                .rounded(px(CARD_RADIUS))
-                .border_2()
-                .border_dashed()
-                .border_color(palette.border),
-        )
 }
 
 /// 絵を描く矩形。
@@ -306,16 +268,16 @@ pub fn art(
     size: ArtSize,
     area: ArtBox,
 ) -> Option<AnyElement> {
-    let frame = div().w(px(area.width)).h(px(area.height));
+    let frame = div().w(unit(area.width)).h(unit(area.height));
     let content = match store.drawn(key, size) {
         Drawn::Picture(image) => img(image)
             .size_full()
-            .rounded_t(px(area.radius))
+            .rounded_t(unit(area.radius))
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
         Drawn::Blank => div()
             .size_full()
-            .rounded_t(px(area.radius))
+            .rounded_t(unit(area.radius))
             .bg(palette.placeholder)
             .into_any_element(),
         Drawn::Emblem => return None,
@@ -337,10 +299,10 @@ fn picture_area(
     };
     let picture = div()
         .w_full()
-        .h(px(area.height))
+        .h(unit(area.height))
         .flex_none()
         .relative()
-        .bg(palette.panel2);
+        .bg(palette.card);
     let picture = match art(palette, store, face.image_key, size.art, area) {
         Some(art) => picture
             .child(art)
@@ -351,7 +313,7 @@ fn picture_area(
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(SHADOW_H))
+                    .h(unit(SHADOW_H))
                     .bg(linear_gradient(
                         180.,
                         linear_color_stop(rgba(0, 0, 0, 0.62), 0.),
@@ -378,8 +340,8 @@ fn picture_area(
             picture.child(
                 cost_badge(palette, cost, printed, 22., 14.)
                     .absolute()
-                    .top(px(3.))
-                    .left(px(3.)),
+                    .top(unit(3.))
+                    .left(unit(3.)),
             )
         })
         .when(!face.keywords.is_empty(), |picture| {
@@ -406,7 +368,7 @@ fn emblem(palette: &'static Palette, face: &CardFace, height: f32) -> AnyElement
         .top_0()
         .left_0()
         .size_full()
-        .rounded_t(px(CARD_RADIUS - BORDER))
+        .rounded_t(unit(CARD_RADIUS - BORDER))
         .bg(color.opacity(EMBLEM_GROUND))
         .flex()
         .items_center()
@@ -414,8 +376,8 @@ fn emblem(palette: &'static Palette, face: &CardFace, height: f32) -> AnyElement
         .when_some(face.kind.and_then(emblem_shape), |ground, shape| {
             ground.child(
                 canvas(
-                    move |bounds, _, _| {
-                        let scale = side / EMBLEM_VIEW;
+                    move |bounds, window, _| {
+                        let scale = side / EMBLEM_VIEW * zoom(window);
                         let points: Vec<_> =
                             shape.iter().map(|&(x, y)| (x * scale, y * scale)).collect();
                         polygon(&points, bounds.origin)
@@ -426,8 +388,8 @@ fn emblem(palette: &'static Palette, face: &CardFace, height: f32) -> AnyElement
                         }
                     },
                 )
-                .w(px(side))
-                .h(px(side)),
+                .w(unit(side))
+                .h(unit(side)),
             )
         })
         .into_any_element()
@@ -510,17 +472,17 @@ pub(super) fn cost_badge(
     };
     div()
         .flex_none()
-        .min_w(px(side))
-        .h(px(side))
-        .px(px(4.))
+        .min_w(unit(side))
+        .h(unit(side))
+        .px(unit(4.))
         .rounded_full()
-        .border_1()
+        .border(unit(1.))
         .border_color(ring)
         .bg(background)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(text_size))
+        .text_size(unit(text_size))
         .font_weight(FontWeight::BOLD)
         .text_color(text)
         .child(cost.to_string())
@@ -530,19 +492,19 @@ pub(super) fn cost_badge(
 fn keyword_chips(palette: &'static Palette, keywords: Vec<String>) -> AnyElement {
     div()
         .absolute()
-        .left(px(3.))
-        .right(px(3.))
-        .bottom(px(3.))
+        .left(unit(3.))
+        .right(unit(3.))
+        .bottom(unit(3.))
         .flex()
         .flex_wrap_reverse()
-        .gap(px(2.))
+        .gap(unit(2.))
         .children(keywords.into_iter().map(|keyword| {
             div()
-                .px(px(3.))
-                .rounded(px(3.))
+                .px(unit(3.))
+                .rounded(unit(3.))
                 .bg(palette.label_on_art)
-                .text_size(px(10.))
-                .line_height(px(14.))
+                .text_size(unit(10.))
+                .line_height(unit(14.))
                 .text_color(palette.keyword_on_art)
                 .whitespace_nowrap()
                 .child(keyword)
@@ -558,10 +520,10 @@ fn name_line(name: &str, layout: StatLayout) -> AnyElement {
     };
     div()
         .flex_none()
-        .px(px(5.))
-        .pt(px(2.))
-        .text_size(px(size))
-        .line_height(px(line))
+        .px(unit(5.))
+        .pt(unit(2.))
+        .text_size(unit(size))
+        .line_height(unit(line))
         .whitespace_nowrap()
         .overflow_hidden()
         .text_ellipsis()
@@ -572,15 +534,15 @@ fn name_line(name: &str, layout: StatLayout) -> AnyElement {
 /// カード名と数の段の地。進化と超進化は上から下へ色づく。
 fn card_strip(palette: &'static Palette, evolution: Evolution) -> Div {
     let background: Background = match evolution {
-        Evolution::None => palette.panel2.into(),
+        Evolution::None => palette.card.into(),
         Evolution::Evolved => linear_gradient(
             180.,
-            linear_color_stop(palette.panel2, 0.),
+            linear_color_stop(palette.card, 0.),
             linear_color_stop(palette.evolved_strip, 1.),
         ),
         Evolution::SuperEvolved => linear_gradient(
             180.,
-            linear_color_stop(palette.panel2, 0.),
+            linear_color_stop(palette.card, 0.),
             linear_color_stop(palette.super_strip, 1.),
         ),
     };
@@ -607,12 +569,12 @@ pub struct StatValues {
 }
 
 /// 字と段の大きさ。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum StatLayout {
     Tile,
-    /// `overlapped` なら、次のカードに隠れる分だけ体力を内側へ寄せる。
     Hand {
-        overlapped: bool,
+        /// 体力の右の余白。
+        right: f32,
     },
 }
 
@@ -646,15 +608,15 @@ fn stats_row(palette: &'static Palette, values: StatValues, layout: StatLayout) 
     div()
         .flex_none()
         .mt_auto()
-        .h(px(height))
-        .pl(px(padding_left))
-        .pr(px(padding_right))
-        .pb(px(1.))
+        .h(unit(height))
+        .pl(unit(padding_left))
+        .pr(unit(padding_right))
+        .pb(unit(1.))
         .flex()
         .items_center()
         .justify_between()
-        .text_size(px(size))
-        .line_height(px(size + 4.))
+        .text_size(unit(size))
+        .line_height(unit(size + 4.))
         .font_weight(FontWeight::BOLD)
         .child(div().text_color(atk_color).child(atk.to_string()))
         .child(div().text_color(life_color).child(life.to_string()))
@@ -665,41 +627,39 @@ fn stats_row(palette: &'static Palette, values: StatValues, layout: StatLayout) 
 fn layout_of(layout: StatLayout) -> (f32, f32, f32, f32) {
     match layout {
         StatLayout::Tile => (STATS_H, 8., 8., 20.),
-        StatLayout::Hand { overlapped } => {
-            (HAND_STATS_H, 7., if overlapped { 14. } else { 7. }, 18.)
-        }
+        StatLayout::Hand { right } => (HAND_STATS_H, 7., right, 18.),
     }
 }
 
-/// 数の代わりに出す種類の名前。カウントダウンがあれば「カウントダウン」と数。
+/// 攻撃力と体力の代わりに出す名前と数。
 fn kind_row(
     palette: &'static Palette,
     kind: &str,
-    countdown: Option<u8>,
+    count: Option<u8>,
     layout: StatLayout,
 ) -> AnyElement {
     let (height, padding_left, padding_right, size) = layout_of(layout);
     let label = div()
-        .text_size(px(11.))
-        .line_height(px(14.))
+        .text_size(unit(11.))
+        .line_height(unit(14.))
         .text_color(palette.muted)
         .child(kind.to_string());
     let mut row = div()
         .flex_none()
         .mt_auto()
-        .h(px(height))
-        .pl(px(padding_left))
-        .pr(px(padding_right))
-        .pb(px(1.))
+        .h(unit(height))
+        .pl(unit(padding_left))
+        .pr(unit(padding_right))
+        .pb(unit(1.))
         .flex()
         .items_center()
         .justify_between()
         .child(label);
-    if let Some(count) = countdown {
+    if let Some(count) = count {
         row = row.child(
             div()
-                .text_size(px(size))
-                .line_height(px(size + 4.))
+                .text_size(unit(size))
+                .line_height(unit(size + 4.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(palette.text)
                 .child(count.to_string()),
@@ -727,20 +687,20 @@ pub fn ornament(palette: &'static Palette, evolution: Evolution) -> Option<AnyEl
             .top_0()
             .left_0()
             .right_0()
-            .h(px(height))
+            .h(unit(height))
             .flex()
             .justify_center()
             .child(
                 canvas(
-                    move |bounds, _, _| ornament_paths(shapes, bounds.origin),
+                    move |bounds, window, _| ornament_paths(shapes, bounds.origin, zoom(window)),
                     move |_, paths, window, _| {
                         for (path, opacity) in paths {
                             window.paint_path(path, color.opacity(opacity));
                         }
                     },
                 )
-                .w(px(width))
-                .h(px(height)),
+                .w(unit(width))
+                .h(unit(height)),
             )
             .into_any_element(),
     )
@@ -806,10 +766,17 @@ const SUPER_ORN: [OrnamentShape; 5] = [
 fn ornament_paths(
     shapes: &[(&[(f32, f32)], f32)],
     origin: gpui_kit::Point<Pixels>,
+    scale: f32,
 ) -> Vec<(Path, f32)> {
     shapes
         .iter()
-        .filter_map(|(points, opacity)| polygon(points, origin).map(|path| (path, *opacity)))
+        .filter_map(|(points, opacity)| {
+            let points: Vec<_> = points
+                .iter()
+                .map(|&(x, y)| (x * scale, y * scale))
+                .collect();
+            polygon(&points, origin).map(|path| (path, *opacity))
+        })
         .collect()
 }
 
@@ -835,16 +802,17 @@ fn rgba(r: u8, g: u8, b: u8, a: f32) -> Rgba {
 }
 
 /// 相手の手札の裏。表の手札と同じ大きさで、縞を描く。
-fn card_back(palette: &'static Palette) -> AnyElement {
+fn card_back(ui: Ui) -> AnyElement {
+    let palette = ui.palette;
     div()
         .size_full()
-        .rounded(px(CARD_RADIUS - BORDER))
+        .rounded(unit(CARD_RADIUS - BORDER))
         .bg(palette.card_back_dark)
         .child(
             div()
                 .size_full()
-                .rounded(px(CARD_RADIUS - BORDER))
-                .bg(pattern_slash(palette.card_back, 7., 7.)),
+                .rounded(unit(CARD_RADIUS - BORDER))
+                .bg(pattern_slash(palette.card_back, 7. * ui.zoom, 7. * ui.zoom)),
         )
         .into_any_element()
 }
@@ -857,7 +825,7 @@ mod tests {
     #[test]
     fn the_width_decides_only_the_height_of_the_picture() {
         let inner = |factor: f32| 108. * factor + BORDER * 2.;
-        for size in [CardSize::tile, |width| CardSize::hand(width, false)] {
+        for size in [CardSize::tile, |width| CardSize::hand(width, 7.)] {
             let (one, two) = (size(inner(1.)), size(inner(2.)));
             assert_eq!(two.art_height, one.art_height * 2.);
             assert_eq!(two.height() - two.art_height, one.height() - one.art_height);
@@ -876,18 +844,7 @@ mod tests {
     #[test]
     fn the_rows_reserve_the_height_of_their_cards() {
         assert_eq!(CardSize::tile(BOARD_W).height(), CARD_H);
-        assert_eq!(CardSize::hand(HAND_W, true).height(), HAND_H);
-    }
-
-    #[test]
-    fn an_overlapped_hand_widens_only_the_right_padding_of_the_stats_row() {
-        let (height, left, right, text) = layout_of(StatLayout::Hand { overlapped: false });
-        let overlapped = layout_of(StatLayout::Hand { overlapped: true });
-        assert_eq!(
-            (overlapped.0, overlapped.1, overlapped.3),
-            (height, left, text)
-        );
-        assert!(overlapped.2 > right);
+        assert_eq!(CardSize::hand(HAND_W, 7.).height(), HAND_H);
     }
 
     /// 記号は座標の枠からはみ出さない。

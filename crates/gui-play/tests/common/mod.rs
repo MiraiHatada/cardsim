@@ -164,7 +164,7 @@ fn open_window<V: gpui_kit::Render>(
 /// `gpui_kit` の `TestWindowExt::click` は、移動・押下・解放のたびにフレームを描く。
 /// 押した結果を最後の1回の描画で確かめるテストでは、その3回は要らない。
 /// 位置は直前のフレームの木構造から取る。
-/// 画面の右のカード情報の欄は幅が固定で、開いても盤面の位置は変わらない。
+/// カード情報の欄は幅が固定で、開いても盤面の位置は変わらない。
 pub(crate) fn click_without_rendering(window: &mut Window, id: ElementId, cx: &mut App) {
     click_without_rendering_count(window, id, 1, cx);
 }

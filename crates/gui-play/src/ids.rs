@@ -2,13 +2,14 @@
 //!
 //! 決まり：
 //! - ASCIIの小文字で、語を `-` でつなぐ：`play-next`、`board-first-2`。
-//! - 画面自身の操作は画面の名前で始める（`play-…`）。盤面の場所は席とスロットの名前で書く（`leader-first`、`board-second-0`、`hand-first-3`）。
+//! - 画面自身の操作は画面の名前で始める（`play-…`）。盤面の場所の名前は [`cardsim_gui_board::ids`] が持つ。
 //! - 繰り返す要素は番号を名前の最後に入れる（`play-step-12`）。下の関数が作る。
 //!   関数は `ElementId` を返す（`window.find` が文字列で受けるのは `'static` なときだけ）。画面に出す日本語の文字で選ばない。
 //!   部品が付ける id（`("table-row", n)` は表の見出しと本体で重なる）も使わない。
 //! - ここに並ぶ id は1フレームの中で一意。重複すると `window.find` がパニックする。
 
 use cardsim_app::Seat;
+use cardsim_gui_board::ids::seat;
 pub use cardsim_gui_parts::id;
 use gpui_kit::ElementId;
 
@@ -24,12 +25,8 @@ pub const PLAY_LOG_NEXT: &str = "play-log-next";
 pub const PLAY_LOG_LAST: &str = "play-log-last";
 /// ツールバーのターン終了。
 pub const PLAY_TOOL_END_TURN: &str = "play-tool-end-turn";
-/// 右のカード情報の欄。
+/// 左の列のカード情報の欄。
 pub const PLAY_INFO: &str = "play-info";
-/// 中央の盤面の欄。場の行とカードの外をクリックすると選択を解く。
-pub const PLAY_FIELD: &str = "play-field";
-/// 盤面の欄の行と行の間の空いた所。
-pub const PLAY_FIELD_GAP: &str = "play-field-gap";
 /// ツールバーの手の位置。`value` は表示文字列。
 pub const PLAY_POSITION: &str = "play-position";
 /// 下の思考の候補の欄。
@@ -42,50 +39,6 @@ pub const PLAY_LIST: &str = "play-list";
 /// 左のタブ。0＝自分のプレイ、1＝自分の墓場、2＝相手のプレイ、3＝相手の墓場。
 pub fn play_tab(index: usize) -> ElementId {
     id(format!("play-tab-{index}"))
-}
-
-/// `first` / `second`。
-pub fn seat(seat: Seat) -> &'static str {
-    match seat {
-        Seat::First => "first",
-        Seat::Second => "second",
-    }
-}
-
-/// プレイヤーのリーダー情報の表示領域（ライフ・PP・EP・クレスト・信仰）。
-pub fn leader(of: Seat) -> ElementId {
-    id(format!("leader-{}", seat(of)))
-}
-
-/// 場のカード。スロットで指す（0は最も古い）。
-pub fn board(of: Seat, slot: usize) -> ElementId {
-    id(format!("board-{}-{slot}", seat(of)))
-}
-
-/// 手札のカード。場所で指す（0は左端）。
-pub fn hand(of: Seat, slot: usize) -> ElementId {
-    id(format!("hand-{}-{slot}", seat(of)))
-}
-
-/// 場全体（対戦画面で手札のカードを落としてプレイする所）。
-pub fn field(of: Seat) -> ElementId {
-    id(format!("field-{}", seat(of)))
-}
-
-/// 手札の段（枚数の表示とカードの並び）。裏と表で高さを変えない。
-pub fn hand_row(of: Seat) -> ElementId {
-    id(format!("hand-row-{}", seat(of)))
-}
-
-/// 盤面の場所の要素（リーダー・場のカード・手札・場全体）。
-pub fn zone(zone: cardsim_app::Zone) -> ElementId {
-    use cardsim_app::Place;
-    match zone.place {
-        Place::Leader => leader(zone.seat),
-        Place::Board(slot) => board(zone.seat, slot),
-        Place::Hand(slot) => hand(zone.seat, slot),
-        Place::Field => field(zone.seat),
-    }
 }
 
 /// 対戦画面のルート要素。キーボードフォーカスを持つ。

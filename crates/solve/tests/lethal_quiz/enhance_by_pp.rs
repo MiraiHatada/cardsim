@@ -7,7 +7,8 @@ use cardsim_solve::Answer;
 
 use crate::common::*;
 use crate::line::{Cue, Gauge, Nth, Step, after_moves, gauge, observe_second, play_line, step};
-use crate::{assert_no_win, assert_same_answer, assert_wins, both, second_turn};
+use crate::measure::{Expected, hand_only, measure};
+use crate::{assert_finds, assert_no_win, assert_wins, both, second_turn};
 
 /// (card:10124130)。2/2。超進化すると【疾走】を持つ。
 const KAGEMITSU: u32 = 10124130;
@@ -121,20 +122,29 @@ fn one_more_life_has_no_win_after_the_lair() {
     }
 }
 
-/// 探索の速さを測るため、最初の盤面から解いて探索中に指した手の総数を出力する。
 #[test]
-#[ignore = "takes seconds in release; run by hand as a speed benchmark"]
-fn the_whole_quiz_is_solved_from_the_first_board() {
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn the_whole_quiz_wins_in_eleven_from_the_first_board() {
     let db = db();
-    for (name, game) in both(&quiz(&db, 11), ME) {
-        let steps = assert_wins(&db, &game, 11, name);
-        println!("{name}: life 11 is solved in {steps} steps");
-    }
-    let mut answers = Vec::new();
-    for (name, game) in both(&quiz(&db, 12), ME) {
-        let (answer, steps) = assert_no_win(&db, &game, name);
-        println!("{name}: life 12 has no win after {steps} steps");
-        answers.push(answer);
-    }
-    assert_same_answer(&answers);
+    measure(&db, &own(&quiz(&db, 11)), Expected::Win(11));
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn one_more_life_has_no_win_in_the_whole_quiz() {
+    let db = db();
+    measure(&db, &own(&quiz(&db, 12)), Expected::NoWin);
+}
+
+#[test]
+#[ignore = "searches the whole quiz; takes long in a release build"]
+fn the_whole_quiz_wins_in_eleven_without_knowing_the_own_deck() {
+    let db = db();
+    measure(&db, &hand_only(quiz(&db, 11)), Expected::Win(11));
+}
+
+#[test]
+fn a_line_is_found_in_the_whole_quiz_within_the_step_limit() {
+    let db = db();
+    assert_finds(&db, &own(&quiz(&db, 11)), 11, 300_000);
 }

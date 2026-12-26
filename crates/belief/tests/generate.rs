@@ -241,7 +241,7 @@ fn a_candidate_keeps_the_sigil_count_of_an_opponent_unit() {
 // 印刷のコストが5・2の `COSTLY`・`CHEAP` が、デッキでのコスト変更の後に2・5になる。
 // 絞りなしの引きの次のコスト2以下の引きは `COSTLY` しか引けないので、`CHEAP`・`COSTLY` の順に引く。
 // 印刷のコストで判定すると、絞りなしの引きで `COSTLY` を先に引き、次の絞りを緩める近似が出る。
-// 観測者は後攻、引くのは先攻（先攻の最初のターンは、ターン開始の引きが無い）。
+// 観測者は後攻、引くのは先攻（盤面は先攻のメインから始まるので、ターン開始の引きが無い）。
 #[test]
 fn a_filtered_draw_is_assigned_by_the_cost_in_the_deck() {
     let db = db();
@@ -1576,7 +1576,7 @@ fn a_candidate_can_choose_for_a_played_spell() {
     }
 }
 
-/// 引いてあふれたカードの種類は持ち主が知る。候補の `Leave` の個体も、その種類で選ぶ。
+/// 引いて燃えたカードの種類は持ち主が知る。候補でもその種類の個体を燃やす。
 #[test]
 fn a_burned_card_keeps_its_published_kind_in_the_candidate() {
     let db = db();

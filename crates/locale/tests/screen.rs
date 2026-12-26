@@ -1,8 +1,8 @@
 //! 画面の文言。期待値は実装を呼ばず、手で書いた文字列で確かめる。
 
 use cardsim_locale::{
-    CARD_BACK, CardKindName, ClassName, ExtraPpName, KeywordName, Locale, MenuName, ScreenName,
-    SeatName, SigilName, StatRow,
+    CARD_BACK, CardKindName, ClassName, DiscName, ExtraPpName, KeywordName, Locale, MenuName,
+    ScreenName, SeatName, SideName, SigilName, StatRow,
 };
 
 /// 語の enum のすべての値の文と、カードの裏の文字。札を出さないキーワードは `None`。
@@ -428,15 +428,26 @@ fn the_menu_status_and_panel_texts_read_as_written() {
     assert_eq!(Locale::Ja.step_number(3), "手 3");
     assert_eq!(Locale::Ja.hidden_state(true), "非公開情報：表示");
     assert_eq!(Locale::Ja.hidden_state(false), "非公開情報：隠す");
-    assert_eq!(Locale::Ja.leader_title(true), "自分のリーダー");
-    assert_eq!(Locale::Ja.leader_title(false), "相手のリーダー");
-    assert_eq!(Locale::Ja.hand(true), "手札");
-    assert_eq!(Locale::Ja.hand(false), "相手の手札");
     assert_eq!(Locale::Ja.swap(), "交換");
-    assert_eq!(Locale::Ja.table_head(true), "あなた");
-    assert_eq!(Locale::Ja.table_head(false), "相手");
+    assert_eq!(Locale::Ja.disc(DiscName::EndTurn), "ターン\n終了");
+    assert_eq!(Locale::Ja.disc(DiscName::Waiting), "相手の番");
+    assert_eq!(Locale::Ja.disc(DiscName::Latest), "最新の手へ\n戻る");
+    assert_eq!(Locale::Ja.disc(DiscName::Record), "記録");
+    assert_eq!(Locale::Ja.disc(DiscName::Over), "終局");
+    assert_eq!(Locale::Ja.disc(DiscName::Mulligan), "マリガン");
+    assert_eq!(Locale::Ja.extra_pp_button(), "PP+1");
+    assert_eq!(Locale::Ja.leader_zero_shield(), "ダメージ0");
+    assert_eq!(Locale::Ja.leader_damage_taken(3), "受けるダメージ+3");
+    assert_eq!(Locale::Ja.extra_pp_wait(2), "2ターン後に再使用可");
+    assert_eq!(Locale::Ja.deck_bottom(false), "死神のカード");
+    assert_eq!(Locale::Ja.deck_bottom(true), "勝利のカード");
+    assert_eq!(Locale::Ja.leader_down(true), "自分の体力が0");
+    assert_eq!(Locale::Ja.leader_down(false), "相手の体力が0");
+    assert_eq!(Locale::Ja.both_leaders_down(), "両方の体力が0");
+    assert_eq!(Locale::Ja.decked_out(true), "自分のデッキ切れ");
+    assert_eq!(Locale::Ja.decked_out(false), "相手のデッキ切れ");
+    assert_eq!(Locale::Ja.victory_card(), "勝利のカード");
     assert_eq!(Locale::Ja.no_cards(), "まだありません。");
-    assert_eq!(Locale::Ja.players_heading(), "プレイヤー");
     assert_eq!(Locale::Ja.card_info_heading(), "カード情報");
     assert_eq!(
         Locale::Ja.card_info_empty(),
@@ -482,27 +493,18 @@ fn the_menu_status_and_panel_texts_read_as_written() {
     );
     assert_eq!(Locale::Ja.disarm(), "エクストラPPの有効化を解除");
     assert_eq!(Locale::Ja.battle_start(), "対戦開始");
-    assert_eq!(Locale::Ja.turn_started(), "ターン開始");
-    assert_eq!(Locale::Ja.turn_ended(), "ターンを終えた");
 }
 
 /// 経過の文が引数をそれぞれの位置に出す。
 #[test]
 fn the_moment_texts_put_their_arguments_in_place() {
+    assert_eq!(Locale::Ja.effect_heading("カード"), "カードの効果");
+    assert_eq!(Locale::Ja.play_text(None, "カード"), "カードをプレイした");
     assert_eq!(
-        Locale::Ja.moment_line(SeatName::First, "攻撃"),
-        "[先攻] 攻撃"
+        Locale::Ja.play_text(Some(SideName::Opponent), "カード"),
+        "相手がカードをプレイした"
     );
-    assert_eq!(Locale::Ja.ability_text("カード"), "カードの能力が働いた");
-    assert_eq!(Locale::Ja.play_text("カード"), "カードをプレイした");
     assert_eq!(Locale::Ja.attack_text("A", "B"), "AがBを攻撃した");
-    assert_eq!(Locale::Ja.damage_text("カード", 3), "カードに3ダメージ");
-    assert_eq!(Locale::Ja.leader_damage_text(3), "リーダーに3ダメージ");
-    assert_eq!(Locale::Ja.leader_heal_text(3), "リーダーが3回復");
-    assert_eq!(
-        Locale::Ja.leader_life_text(15),
-        "リーダーの体力が15になった"
-    );
     assert_eq!(Locale::Ja.destroyed_text("カード"), "カードが破壊された");
     assert_eq!(Locale::Ja.banished_text("カード"), "カードが消滅した");
     assert_eq!(Locale::Ja.returned_text("カード"), "カードが手札に戻った");
@@ -510,57 +512,185 @@ fn the_moment_texts_put_their_arguments_in_place() {
         Locale::Ja.sent_to_cemetery_text("カード"),
         "カードが手札の上限のため墓場へ行った"
     );
-    assert_eq!(Locale::Ja.entered_text("カード"), "カードが場に出た");
+    assert_eq!(Locale::Ja.entered_text(None, "カード"), "カードが場に出た");
+    assert_eq!(
+        Locale::Ja.entered_text(Some(SideName::Opponent), "カード"),
+        "カードが相手の場に出た"
+    );
     assert_eq!(Locale::Ja.transformed_text("カード"), "カードに変身した");
     assert_eq!(Locale::Ja.evolved_moment("カード"), "カードが進化した");
     assert_eq!(
         Locale::Ja.super_evolved_moment("カード"),
         "カードが超進化した"
     );
+    assert_eq!(Locale::Ja.crest_gained_text(None, "カード"), "カードを得た");
     assert_eq!(
-        Locale::Ja.stats_changed_text("カード"),
-        "カードのステータスが変わった"
+        Locale::Ja.crest_lost_text(Some(SideName::Own), "カード"),
+        "自分がカードを失った"
     );
     assert_eq!(
-        Locale::Ja.keywords_changed_text("カード"),
-        "カードのキーワードが変わった"
-    );
-    assert_eq!(
-        Locale::Ja.countdown_changed_text("カード"),
-        "カードのカウントダウンが変わった"
-    );
-    assert_eq!(
-        Locale::Ja.sigils_changed_text("カード", SigilName::Clue),
-        "カードの証拠が変わった"
-    );
-    assert_eq!(Locale::Ja.crest_gained_text("カード"), "カードを得た");
-    assert_eq!(Locale::Ja.crest_lost_text("カード"), "カードを失った");
-    assert_eq!(
-        Locale::Ja.faith_changed_text("カード", 3),
+        Locale::Ja.faith_changed_text(None, "カード", 3),
         "カードの信仰値が3になった"
     );
-    assert_eq!(Locale::Ja.draw_text(Some("カード")), "1枚引いた: カード");
-    assert_eq!(Locale::Ja.draw_text(None), "1枚引いた");
     assert_eq!(
-        Locale::Ja.add_to_hand_text(Some("カード")),
-        "手札に加えた: カード"
+        Locale::Ja.faith_changed_text(Some(SideName::Opponent), "カード", 3),
+        "相手のカードの信仰値が3になった"
     );
-    assert_eq!(Locale::Ja.add_to_hand_text(None), "手札に1枚加えた");
-    assert_eq!(Locale::Ja.burned_text(Some("カード")), "1枚燃えた: カード");
-    assert_eq!(Locale::Ja.burned_text(None), "1枚燃えた");
-    assert_eq!(Locale::Ja.discarded_text(Some("カード")), "捨てた: カード");
-    assert_eq!(Locale::Ja.discarded_text(None), "手札のカードを1枚捨てた");
+}
+
+/// 手札の出入りと墓場の行には、プレイヤーを指定したときだけ「自分」「相手」を付ける。
+#[test]
+fn the_hand_texts_name_the_side_only_when_asked() {
+    let theirs = Some(SideName::Opponent);
+    let ja = Locale::Ja;
+    assert_eq!(ja.draw_text(None, Some("カード")), "引いた：カード");
+    assert_eq!(ja.draw_text(theirs, Some("カード")), "相手が引いた：カード");
+    assert_eq!(ja.draw_text(None, None), "1枚引いた");
+    assert_eq!(ja.draw_text(theirs, None), "相手が1枚引いた");
     assert_eq!(
-        Locale::Ja.put_in_cemetery_text("カード"),
-        "カードが墓場へ行った"
+        ja.add_to_hand_text(None, Some("カード")),
+        "手札に加えた：カード"
     );
-    assert_eq!(Locale::Ja.cemetery_changed_text(3), "墓場が3枚増えた");
-    assert_eq!(Locale::Ja.cemetery_changed_text(-3), "墓場を3枚使った");
     assert_eq!(
-        Locale::Ja.banished_from_hand_text(3),
+        ja.add_to_hand_text(theirs, Some("カード")),
+        "相手の手札に加えた：カード"
+    );
+    assert_eq!(ja.add_to_hand_text(None, None), "手札に1枚加えた");
+    assert_eq!(ja.add_to_hand_text(theirs, None), "相手の手札に1枚加えた");
+    assert_eq!(ja.burned_text(None, Some("カード")), "燃えた：カード");
+    assert_eq!(
+        ja.burned_text(theirs, Some("カード")),
+        "相手のカードが燃えた：カード"
+    );
+    assert_eq!(ja.burned_text(None, None), "1枚燃えた");
+    assert_eq!(ja.burned_text(theirs, None), "相手のカードが1枚燃えた");
+    assert_eq!(ja.discarded_text(None, Some("カード")), "捨てた：カード");
+    assert_eq!(
+        ja.discarded_text(theirs, Some("カード")),
+        "相手が捨てた：カード"
+    );
+    assert_eq!(ja.discarded_text(None, None), "1枚捨てた");
+    assert_eq!(ja.discarded_text(theirs, None), "相手が1枚捨てた");
+    assert_eq!(ja.cemetery_changed_text(None, 3), "墓場が3枚増えた");
+    assert_eq!(ja.cemetery_changed_text(theirs, 3), "相手の墓場が3枚増えた");
+    assert_eq!(ja.cemetery_changed_text(None, -3), "墓場を3枚使った");
+    assert_eq!(
+        ja.cemetery_changed_text(theirs, -3),
+        "相手が墓場を3枚使った"
+    );
+    assert_eq!(
+        ja.banished_from_hand_text(None, 3),
         "手札のカードが3枚消滅した"
     );
-    assert_eq!(Locale::Ja.hand_reduced_text(3), "手札が3枚減った");
+    assert_eq!(
+        ja.banished_from_hand_text(theirs, 3),
+        "相手の手札のカードが3枚消滅した"
+    );
+    assert_eq!(ja.hand_reduced_text(None, 3), "手札が3枚減った");
+    assert_eq!(ja.hand_reduced_text(theirs, 3), "相手の手札が3枚減った");
+}
+
+/// ダメージと回復は、色を付ける部分を分けて返す。
+#[test]
+fn damage_and_healing_keep_the_colored_part_apart() {
+    let ja = Locale::Ja;
+    let split = |head: &str, tail: &str| (head.to_string(), tail.to_string());
+    assert_eq!(ja.damage_text("カード", 3), split("カードに", "3ダメージ"));
+    assert_eq!(
+        ja.leader_damage_text(SideName::Opponent, 1),
+        split("相手のリーダーに", "1ダメージ")
+    );
+    assert_eq!(ja.heal_text("カード", 2), split("カードが", "2回復"));
+    assert_eq!(
+        ja.leader_heal_text(SideName::Own, 2),
+        split("自分のリーダーが", "2回復")
+    );
+    assert_eq!(
+        ja.leader_life_text(SideName::Own, 15),
+        "自分のリーダーの体力が15になった"
+    );
+}
+
+/// 増減の符号は、下がるだけのときに両方を `-` にする。
+#[test]
+fn a_stats_delta_signs_both_numbers() {
+    let ja = Locale::Ja;
+    assert_eq!(ja.stats_delta(1, 0), "+1/+0");
+    assert_eq!(ja.stats_delta(2, 2), "+2/+2");
+    assert_eq!(ja.stats_delta(-2, 0), "-2/-0");
+    assert_eq!(ja.stats_delta(0, -1), "-0/-1");
+    assert_eq!(ja.stats_delta(1, -1), "+1/-1");
+    assert_eq!(ja.stats_added_text("カード", 1, 0), "カードが+1/+0された");
+    assert_eq!(ja.stats_expired_text("カード", 2), "カードの+2/+0が切れた");
+}
+
+/// 攻撃力と体力のうち指定した値だけを表示する。
+#[test]
+fn a_set_stat_names_only_the_given_values() {
+    let ja = Locale::Ja;
+    assert_eq!(
+        ja.stats_set_text("カード", Some(1), None),
+        "カードの攻撃力が1になった"
+    );
+    assert_eq!(
+        ja.stats_set_text("カード", None, Some(1)),
+        "カードの体力が1になった"
+    );
+    assert_eq!(
+        ja.stats_set_text("カード", Some(1), Some(2)),
+        "カードの攻撃力が1、体力が2になった"
+    );
+}
+
+/// 能力の付与・喪失・期限切れや、カウントダウンと印の数の変化を示す行。
+#[test]
+fn the_ability_texts_name_what_changed() {
+    let ja = Locale::Ja;
+    assert_eq!(
+        ja.keyword_phrase(KeywordName::Rush).as_deref(),
+        Some("【突進】")
+    );
+    assert_eq!(
+        ja.keyword_phrase(KeywordName::DoubleAttack).as_deref(),
+        Some("「2回攻撃」")
+    );
+    assert_eq!(ja.keyword_phrase(KeywordName::ChoiceLock), None);
+    assert_eq!(
+        ja.gained_text("カード", "【突進】"),
+        "カードが【突進】を持った"
+    );
+    assert_eq!(
+        ja.lost_text("カード", "【守護】"),
+        "カードが【守護】を失った"
+    );
+    assert_eq!(
+        ja.lost_text("カード", ja.last_words_phrase()),
+        "カードが【ラストワード】を失った"
+    );
+    assert_eq!(
+        ja.keywords_expired_text("カード", "【突進】"),
+        "カードの【突進】が切れた"
+    );
+    assert_eq!(
+        ja.all_abilities_lost_text("カード"),
+        "カードが能力すべてを失った"
+    );
+    assert_eq!(ja.quoted("文"), "「文」");
+    assert_eq!(ja.unknown_ability_text("カード"), "カードが能力を持った");
+    assert_eq!(
+        ja.countdown_changed_text("カード", 2),
+        "カードのカウントダウンが2になった"
+    );
+    assert_eq!(
+        ja.sigils_changed_text("カード", SigilName::Earth, Some(2)),
+        "カードの土の印が2になった"
+    );
+    assert_eq!(
+        ja.sigils_changed_text("カード", SigilName::Clue, None),
+        "カードの証拠が変わった"
+    );
+    assert_eq!(ja.expiry_text(SideName::Own), "自分のターン終了まで");
+    assert_eq!(ja.expiry_text(SideName::Opponent), "相手のターン終了まで");
 }
 
 /// 英語の欄がまだ無い文は、`Locale::En` でも日本語を返す。
@@ -568,10 +698,7 @@ fn the_moment_texts_put_their_arguments_in_place() {
 fn english_falls_back_to_the_japanese_screen_texts() {
     assert_eq!(Locale::En.class_name(ClassName::Forest), "エルフ");
     assert_eq!(Locale::En.stat(StatRow::Hand), "手札");
-    assert_eq!(
-        Locale::En.moment_line(SeatName::Second, "攻撃"),
-        "[後攻] 攻撃"
-    );
+    assert_eq!(Locale::En.effect_heading("カード"), "カードの効果");
     assert_eq!(
         Locale::En.stats_evolved(2, 3, 4, 5),
         "2 / 3（進化後 4 / 5）"

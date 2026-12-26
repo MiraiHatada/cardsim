@@ -13,6 +13,7 @@
 //! 調整は適用より前に発表される。
 //! 発表の日から取得したデータが変わるまでの間は、パッチが「まだデータに来ていない」印（[`DataStatus::Pending`]）と「変更前」の文面を持つ。
 //! この間、`fetched_` のテストはデータが「変更前」と一致することを確かめる（[`open_numbers`]・[`open_text`]）。
+//! 文面とスクリプトを比べる検査は、印のあるパッチを戻した版（[`card_db_as_fetched`]）のスクリプトを読む。
 //!
 //! 同じカードを複数のパッチで変えてよい。
 //!
@@ -186,39 +187,66 @@ pub enum GapMatch {
     Before,
     /// 「変更後」と一致する。データが届いたので、印を外す。
     After,
-    /// どちらとも違う。
+    /// 途中の値と一致する。その値に変えたパッチのうち、印のある最新のパッチを返す。
+    /// この欄を変えたパッチのうち、そこまでの印を外す。
+    Partway(Environment),
+    /// どれとも違う。
     Other,
 }
 
-/// 印の間の、数値の欄の両端。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 印のあるパッチが変えた数値の欄の初期値、途中の値、最終値。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenNumbers {
     /// 取得したデータが持つ「変更前」の値と、その値から変えた最も古い印のパッチ。
     pub before: (Environment, i64),
+    /// 印のあるパッチと「変更後」の値を古い順に並べたもの。最新のパッチは `after` に含める。
+    pub between: Vec<(Environment, i64)>,
     /// カードIDテーブルが持つ「変更後」の値と、その値にした最も新しい印のパッチ。
     pub after: (Environment, i64),
 }
 
 impl OpenNumbers {
-    /// 取得したデータの値 `data` が、どちらの端と一致するか。
+    /// 取得した値 `data` がどの段階の値と一致するか。
     pub fn matches(&self, data: i64) -> GapMatch {
+        // 値が元に戻ると調整の前後を値だけでは区別できないので「変更前」と判定する。
         if data == self.before.1 {
             GapMatch::Before
         } else if data == self.after.1 {
             GapMatch::After
+        } else if let Some(&(patch, _)) =
+            self.between.iter().rev().find(|(_, value)| *value == data)
+        {
+            GapMatch::Partway(patch)
         } else {
             GapMatch::Other
         }
     }
+
+    /// 取得した値 `data` から反映済みと判定したパッチを古い順に返す。
+    /// [`OpenNumbers::matches`] が `Before` か `Other` を返す場合は空。
+    pub fn arrived(&self, data: i64) -> Vec<Environment> {
+        let through = match self.matches(data) {
+            GapMatch::After => self.after.0,
+            GapMatch::Partway(patch) => patch,
+            GapMatch::Before | GapMatch::Other => return Vec::new(),
+        };
+        self.between
+            .iter()
+            .chain([&self.after])
+            .map(|&(patch, _)| patch)
+            .filter(|&patch| patch <= through)
+            .collect()
+    }
 }
 
-/// 印の間の、`id` の `field` の両端。印の無い変更しかその欄を変えていなければ `None`。
+/// カード `id` の欄 `field` の値の推移。印のあるパッチがこの欄を変えていなければ `None`。
 ///
 /// 取得したデータは「変更前」、カードIDテーブルは「変更後」のはず。
 /// 複数の印のあるパッチが同じ欄を変えるときは、データは最も古い「変更前」、表は最も新しい「変更後」を持つ。
+/// 古いパッチだけが反映されると、データは途中の値になる。
 pub fn open_numbers(table: &[Patch], id: CardId, field: NumberField) -> Option<OpenNumbers> {
     let mut before = None;
-    let mut after = None;
+    let mut afters = Vec::new();
     for patch in table.iter().filter(|patch| patch.is_pending()) {
         for change in patch.changes.iter().filter(|change| change.id == id) {
             let Some((change_before, change_after)) = change.numbers(field) else {
@@ -227,12 +255,14 @@ pub fn open_numbers(table: &[Patch], id: CardId, field: NumberField) -> Option<O
             if before.is_none() {
                 before = Some((patch.id, change_before));
             }
-            after = Some((patch.id, change_after));
+            afters.push((patch.id, change_after));
         }
     }
+    let after = afters.pop()?;
     Some(OpenNumbers {
         before: before?,
-        after: after?,
+        between: afters,
+        after,
     })
 }
 
@@ -286,6 +316,21 @@ pub fn open_text(table: &[Patch], id: CardId) -> Option<OpenText> {
 }
 
 impl CardChange {
+    /// `self` と `other` がともに変える数値の欄か能力（印刷された性質を含む）の名前。無ければ `None`。
+    fn overlap(&self, other: &CardChange) -> Option<&'static str> {
+        if self.cost.is_some() && other.cost.is_some() {
+            Some("cost")
+        } else if self.atk.is_some() && other.atk.is_some() {
+            Some("atk")
+        } else if self.life.is_some() && other.life.is_some() {
+            Some("life")
+        } else if self.script && other.script {
+            Some("script")
+        } else {
+            None
+        }
+    }
+
     /// `field` の「変更前」「変更後」。変えていなければ `None`。
     pub fn numbers(&self, field: NumberField) -> Option<(i64, i64)> {
         match field {
@@ -577,6 +622,14 @@ pub enum EnvironmentError {
     MissingEnvironment { patch: Environment, id: CardId },
     /// パッチがデータに無いカードを指している。
     UnknownCard { patch: Environment, id: CardId },
+    /// 印のあるパッチが変えた数値の欄か能力を、後から印の無いパッチが変えている。
+    /// この場合は印のあるパッチだけを戻せない。
+    Overlap {
+        patch: Environment,
+        newer: Environment,
+        id: CardId,
+        field: &'static str,
+    },
     /// 知らないパッチの id、または `after` に同じパッチが2回。
     BadRequest {
         patch: Environment,
@@ -591,6 +644,7 @@ impl EnvironmentError {
             Self::Stale { patch, .. }
             | Self::MissingEnvironment { patch, .. }
             | Self::UnknownCard { patch, .. }
+            | Self::Overlap { patch, .. }
             | Self::BadRequest { patch, .. } => *patch,
         }
     }
@@ -600,7 +654,8 @@ impl EnvironmentError {
         match self {
             Self::Stale { id, .. }
             | Self::MissingEnvironment { id, .. }
-            | Self::UnknownCard { id, .. } => Some(*id),
+            | Self::UnknownCard { id, .. }
+            | Self::Overlap { id, .. } => Some(*id),
             Self::BadRequest { .. } => None,
         }
     }
@@ -628,6 +683,17 @@ impl core::fmt::Display for EnvironmentError {
             Self::UnknownCard { patch, id } => {
                 write!(f, "{} card {id}: not in the card data", patch.patch_name())
             }
+            Self::Overlap {
+                patch,
+                newer,
+                id,
+                field,
+            } => write!(
+                f,
+                "{} card {id}: the newer {} also changes {field}, so the pending patch cannot be undone alone",
+                patch.patch_name(),
+                newer.patch_name()
+            ),
             Self::BadRequest { patch, reason } => {
                 write!(f, "{}: {reason}", patch.patch_name())
             }
@@ -655,6 +721,64 @@ pub fn install_at(db: &mut CardDb, after: &[Environment]) -> Result<(), Environm
         return Ok(());
     }
     undo_patches(db, &newest_first(PATCHES, after)?, &environments())
+}
+
+/// 取得したデータと同じ時点の `CardDb`。今のスクリプトから、印のあるパッチだけを新しい順に戻す。
+/// 印が無ければ [`crate::card_db`] と同じ中身になる。
+///
+/// 印がある間は文面が「変更前」、スクリプトが「変更後」なので、照合には戻した版を使う。
+pub fn card_db_as_fetched() -> Result<CardDb, EnvironmentError> {
+    card_db_as_fetched_with(PATCHES)
+}
+
+/// テストで [`card_db_as_fetched`] に使うパッチの表を指定できるように、`table` を古い順で受け取る。
+pub fn card_db_as_fetched_with(table: &[Patch]) -> Result<CardDb, EnvironmentError> {
+    let mut db = crate::card_db();
+    undo_pending(&mut db, table, &environments())?;
+    Ok(db)
+}
+
+/// `table` で印のあるパッチだけを新しい順に取り消して `db` を更新する。
+fn undo_pending(
+    db: &mut CardDb,
+    table: &[Patch],
+    old_versions: &EnvironmentStore,
+) -> Result<(), EnvironmentError> {
+    check_pending_separable(table)?;
+    let pending: Vec<Environment> = table
+        .iter()
+        .filter(|patch| patch.is_pending())
+        .map(|patch| patch.id)
+        .collect();
+    undo_patches(db, &newest_first(table, &pending)?, old_versions)
+}
+
+/// 印のあるパッチが変えた数値の欄や能力を、後から印の無いパッチが変えていないか確かめる。
+/// 重なると、印のあるパッチだけを戻したときに後の調整が消えるか、変更前後の値がつながらなくなる。
+fn check_pending_separable(table: &[Patch]) -> Result<(), EnvironmentError> {
+    for pending in table.iter().filter(|patch| patch.is_pending()) {
+        for change in pending.changes {
+            for newer in table
+                .iter()
+                .filter(|patch| !patch.is_pending() && patch.id > pending.id)
+            {
+                let shared = newer
+                    .changes
+                    .iter()
+                    .filter(|other| other.id == change.id)
+                    .find_map(|other| change.overlap(other));
+                if let Some(field) = shared {
+                    return Err(EnvironmentError::Overlap {
+                        patch: pending.id,
+                        newer: newer.id,
+                        id: change.id,
+                        field,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `patches`（新しい順）を戻す。数値と、`script: true` なら `old_versions` の古い能力・印刷された性質。
@@ -899,12 +1023,13 @@ mod tests {
         db
     }
 
-    /// `OLDER` の直前は【突進】、`NEWER` の直前は【疾走】を持つ。
+    /// `OLDER` の直前は【突進】と【スペルブースト時】、`NEWER` の直前は【疾走】を持つ。
     fn old_versions() -> EnvironmentStore {
         let mut store = EnvironmentStore::default();
         store
             .environment(OLDER, CARD.raw(), &[], Vec::new())
-            .keywords(Keywords::RUSH);
+            .keywords(Keywords::RUSH)
+            .spellboost();
         store
             .environment(NEWER, CARD.raw(), &[], Vec::new())
             .keywords(Keywords::STORM);
@@ -955,6 +1080,52 @@ mod tests {
         assert_eq!(undone(&[NEWER, MIDDLE]), (2, Keywords::STORM));
         // 最も古いパッチを戻すと、その写し。渡す順に頼らない。
         assert_eq!(undone(&[OLDER, NEWER, MIDDLE]), (1, Keywords::RUSH));
+    }
+
+    /// `TABLE` のうち `marked` に含まれるパッチだけに印を立てた表。
+    fn marked(marked: &[Environment]) -> Vec<Patch> {
+        TABLE
+            .iter()
+            .map(|patch| Patch {
+                data: if marked.contains(&patch.id) {
+                    DataStatus::Pending { before_texts: &[] }
+                } else {
+                    DataStatus::Current
+                },
+                ..*patch
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_the_pending_patches_are_undone_for_the_fetched_data() {
+        let as_fetched = |ids: &[Environment]| {
+            let mut db = today();
+            undo_pending(&mut db, &marked(ids), &old_versions()).expect("the chain holds");
+            let def = db.get(CARD);
+            (def.cost, def.keywords, def.has_spellboost)
+        };
+        assert_eq!(as_fetched(&[]), (4, Keywords::WARD, false));
+        assert_eq!(as_fetched(&[NEWER]), (3, Keywords::STORM, false));
+        assert_eq!(as_fetched(&[MIDDLE, NEWER]), (2, Keywords::STORM, false));
+        assert_eq!(
+            as_fetched(&[OLDER, MIDDLE, NEWER]),
+            (1, Keywords::RUSH, true)
+        );
+    }
+
+    #[test]
+    fn a_pending_patch_under_a_newer_change_of_the_same_field_is_refused() {
+        let mut db = today();
+        assert_eq!(
+            undo_pending(&mut db, &marked(&[MIDDLE]), &old_versions()),
+            Err(EnvironmentError::Overlap {
+                patch: MIDDLE,
+                newer: NEWER,
+                id: CARD,
+                field: "cost",
+            })
+        );
     }
 
     #[test]

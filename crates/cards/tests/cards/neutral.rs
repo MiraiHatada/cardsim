@@ -16,6 +16,7 @@ mod heal;
 mod keywords;
 mod last_words;
 mod modes;
+mod play_condition;
 mod skybound_art;
 mod stats;
 mod summon;
@@ -232,6 +233,7 @@ pub(super) fn hold_crest(game: &mut Game, seat: Seat, id: u32, card: u32, countd
             countdown,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
 }
 

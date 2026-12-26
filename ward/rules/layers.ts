@@ -60,7 +60,7 @@ const LAYER_COMMON: Readonly<Record<Layer, string>> = {
   entry:
     "入力装置（画面）。bin を持つ crate はこの段にだけいて、ほかの crate はこれらを通常の依存で読まない",
   interface: "入力装置ごとに1つ。その入口が読む窓口（`cardsim-app` は画面に隠れた情報を渡さない）",
-  service: "アプリケーションサービス。サイト・DB・ファイル・対局を回す",
+  service: "アプリケーションサービス。サイト・DB・ファイル・目のプロセス・対局を回す",
   player: "エージェント（時刻・スレッドを使い、I/Oを行わない）",
   combination: "素材を組み合わせて答えか別の形を作る",
   material: "core と値だけを読み、それぞれ1つのことを知る",
@@ -111,17 +111,24 @@ export interface ToolPlace {
 }
 
 /** 画面の中の段。下から上へ並べる。 */
-export const SCREENS_BOTTOM_UP = ["parts", "frame", "screen", "entry"] as const;
+export const SCREENS_BOTTOM_UP = ["parts", "board", "frame", "screen", "entry"] as const;
 
 export type ScreenLayer = (typeof SCREENS_BOTTOM_UP)[number];
 
 /** 画面の中の段の表と図に上から並べる順。 */
-export const SCREENS_TOP_DOWN: readonly ScreenLayer[] = ["entry", "screen", "frame", "parts"];
+export const SCREENS_TOP_DOWN: readonly ScreenLayer[] = [
+  "entry",
+  "screen",
+  "frame",
+  "board",
+  "parts",
+];
 
 const SCREEN_LABELS: Readonly<Record<ScreenLayer, string>> = {
   entry: "入口",
   screen: "画面",
   frame: "枠",
+  board: "盤面",
   parts: "部品",
 };
 
@@ -134,6 +141,7 @@ const SCREEN_COMMON: Readonly<Record<ScreenLayer, string>> = {
   entry: "引数を読み、画面を枠に登録する。bin を持つ",
   screen: "左の一覧の行1つにつき1つ。ほかの画面を知らない",
   frame: "ウィンドウ・メニュー・左の一覧と、画面が共有する状態。どの画面も知らない",
+  board: "渡された1枚の盤面を描き、押された場所を返す。共有する状態も対局の決まりも知らない",
   parts: "色・絵・札など、どの画面も使う見た目。状態を持つビューを知らない",
 };
 
@@ -211,12 +219,14 @@ export const TABLE: readonly Row[] = [
   screenRow("cardsim-gui-play", "screen"),
   screenRow("cardsim-gui-records", "screen"),
   screenRow("cardsim-gui-frame", "frame"),
+  screenRow("cardsim-gui-board", "board"),
   screenRow("cardsim-gui-parts", "parts"),
   entryRow("cardsim-eye", "cardsim-vision"),
   productRow("cardsim-app", "interface", "shell"),
   productRow("cardsim-vision", "interface", "shell"),
   productRow("cardsim-fetch", "service", "shell"),
   productRow("cardsim-files", "service", "shell"),
+  productRow("cardsim-eye-port", "service", "shell"),
   productRow("cardsim-store", "service", "shell"),
   productRow("cardsim-arena", "service", "threaded"),
   productRow("cardsim-eumenides", "player", "threaded"),

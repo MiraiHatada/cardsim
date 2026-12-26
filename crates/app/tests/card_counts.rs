@@ -3,10 +3,10 @@
 //! 期待値はカードの文面と手計算に基づく。
 
 use cardsim_app::{BoardView, Cards, CountKind, CountRow, HandView, Labels, SeatView, Visibility};
-use cardsim_core::effect::Target;
+use cardsim_core::effect::{Event, Target, TurnSide};
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, Cond, Effect, Game, Held, InstanceId,
-    Phase, ReserveCard, Seat, SigilKind, Tribes, Trigger, Value,
+    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Cond, Effect, Game, Held,
+    InstanceId, Phase, ReserveCard, Seat, SigilKind, Tribes, Trigger, Value, Watch,
 };
 
 mod common;
@@ -572,6 +572,7 @@ fn a_card_on_the_board_drops_the_numbers_only_its_fanfare_reads() {
             countdown: None,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     let view = view(&cards, &board, open());
     let seat = view.seat(Seat::First);
@@ -581,6 +582,125 @@ fn a_card_on_the_board_drops_the_numbers_only_its_fanfare_reads() {
         text(&seat.crests[0].counts),
         pairs(&[("X（クレストの数）", "1")])
     );
+}
+
+/// 自身が場に出たときにだけ同名カードの数を読むカードと、すでに3枚が場に出た場合の手札の表示。
+/// (card:10931110) は「これが場に出たとき」、(card:10844110) は【ファンファーレ】で読む。
+const ENTRY_COUNTERS: [(u32, (&str, &str)); 2] = [
+    (IMMERSIVE_SUBJECT, ("場に出た同名カードの数", "3/5")),
+    (DRAKE_ALZARD, ("X（場に出た同名カードの数）", "3/2")),
+];
+
+#[test]
+fn a_same_name_count_of_an_entry_ability_is_dropped_once_the_card_is_on_the_board() {
+    let cards = common::table_cards(None);
+    for (card, hand_row) in ENTRY_COUNTERS {
+        let mut board = game(&cards);
+        board.players[Seat::First.index()].tally.entered_by_card = vec![(CardId::new(card), 3)];
+        let id = give(&mut board, Seat::First, card);
+        assert_eq!(hand_rows(&cards, &board, 0), pairs(&[hand_row]), "{card}");
+        play(&cards, &mut board, id);
+        assert_eq!(
+            board_rows(cards.db(), &cards, &board, 0),
+            pairs(&[]),
+            "{card}"
+        );
+    }
+}
+
+/// 変身は場に出た回数に含まれない。ほかに同名カードが場に出ていなければ、自身の分を引くと-1になる [rule:transform.no-enter]。
+#[test]
+fn a_card_transformed_into_an_entry_counter_has_no_same_name_row() {
+    let cards = common::table_cards(None);
+    let spell = CardId::new(999_989);
+    for (card, _) in ENTRY_COUNTERS {
+        let mut db = cards.db().clone();
+        db.insert(CardDef {
+            id: spell,
+            kind: CardKind::Spell,
+            abilities: vec![Ability::new(
+                Trigger::Spell,
+                Effect::Transform(Target::AllyFollowers, CardId::new(card)),
+            )],
+            ..Default::default()
+        });
+        let mut board = game(&cards);
+        let slot = put_on_board(&cards, &mut board, Seat::First, FAIRY);
+        give(&mut board, Seat::First, spell.raw());
+        board
+            .step(&db, Action::Play { hand: 0 })
+            .expect("the card can be played");
+        assert_eq!(
+            board.player(Seat::First).board[slot].card,
+            CardId::new(card),
+            "the follower was transformed"
+        );
+        assert_eq!(board_rows(&db, &cards, &board, slot), pairs(&[]), "{card}");
+    }
+}
+
+/// 自身が場に出たとき以外にも同名カードの数を読むなら、場でも行を表示する。
+/// 条件を満たすのに必要な枚数は、場に出た後も働く能力だけで決める。
+#[test]
+fn a_same_name_count_read_at_another_timing_stays_on_the_board() {
+    let cards = common::table_cards(None);
+    let test_card = CardId::new(999_988);
+    // 条件とXの両方で同名の数を読む能力。
+    let reader = |trigger: Trigger, goal: u8| {
+        Ability::new(
+            trigger,
+            Effect::Seq(vec![
+                Effect::If(
+                    Cond::EnteredThisBattleNamedAtLeast(test_card, goal),
+                    Box::new(Effect::Draw(Value::Const(1))),
+                ),
+                Effect::Damage(
+                    Target::EnemyLeader,
+                    Value::EnteredThisBattleNamed(test_card),
+                ),
+            ]),
+        )
+    };
+    let turn_end = || Trigger::from(Watch::on(Event::TurnEnd(TurnSide::Own)));
+    let other_entered = Trigger::from(Watch::on(Event::Entered).by(Actor::OtherAlly));
+
+    for (abilities, in_hand, on_board) in [
+        (vec![reader(turn_end(), 5)], "2/5", "2/5"),
+        (vec![reader(other_entered, 5)], "2/5", "2/5"),
+        // 場では【ファンファーレ】の3枚ではなく、ターン終了時の5枚を表示する。
+        (
+            vec![reader(Trigger::Fanfare, 3), reader(turn_end(), 5)],
+            "2/3",
+            "2/5",
+        ),
+    ] {
+        let mut db = cards.db().clone();
+        db.insert(CardDef {
+            id: test_card,
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities,
+            ..Default::default()
+        });
+        let name = "X（場に出た同名カードの数）";
+        let mut board = game(&cards);
+        board.players[Seat::First.index()].tally.entered_by_card = vec![(test_card, 2)];
+        give(&mut board, Seat::First, test_card.raw());
+        let view = BoardView::build(&board, &db, cards.catalog(), open());
+        assert_eq!(
+            text(face_up_rows(view.seat(Seat::First), 0)),
+            pairs(&[(name, in_hand)])
+        );
+        board
+            .step(&db, Action::Play { hand: 0 })
+            .expect("the card can be played");
+        assert_eq!(
+            board_rows(&db, &cards, &board, 0),
+            pairs(&[(name, on_board)])
+        );
+    }
 }
 
 #[test]

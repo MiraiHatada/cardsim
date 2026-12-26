@@ -439,11 +439,6 @@ impl Item {
         self.word(if value { "true" } else { "false" });
     }
 
-    pub(crate) fn text(&mut self, value: &str) {
-        self.separate();
-        write_quoted(&mut self.text, value);
-    }
-
     /// 値が無いことを表す `-`。
     pub(crate) fn none(&mut self) {
         self.word("-");
@@ -456,22 +451,11 @@ impl Item {
         }
     }
 
-    pub(crate) fn optional_text(&mut self, value: Option<&str>) {
-        match value {
-            Some(value) => self.text(value),
-            None => self.none(),
-        }
-    }
-
     pub(crate) fn optional_number<T: fmt::Display>(&mut self, value: Option<T>) {
         match value {
             Some(value) => self.number(value),
             None => self.none(),
         }
-    }
-
-    pub(crate) fn optional_float(&mut self, value: Option<f32>) {
-        self.optional_number(value);
     }
 
     fn separate(&mut self) {

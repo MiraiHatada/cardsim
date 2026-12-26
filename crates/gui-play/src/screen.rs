@@ -1,28 +1,38 @@
+use std::rc::Rc;
+
 use cardsim_app::{
-    Action, ActionCue, ActionEntry, BoardView, Button as GameButton, Cards, HandView, Labels,
-    ModePrompt, Notice, OPENING_HAND, PhaseView, Place, Seat, Session, TimelineView, Zone,
+    Action, ActionCue, ActionEntry, BoardView, Button as GameButton, Cards, Class, DiscName,
+    EndReason, HandView, Labels, ModePrompt, Notice, OPENING_HAND, PhaseView, Seat, Session,
+    TimelineView, Zone, end_reason,
 };
 
-use cardsim_gui_parts::art::{ArtSize, card_art_size};
-use cardsim_gui_parts::widgets::CardFrame;
+use cardsim_gui_board::{BoardScene, Marks, ResultView, art_keys};
+use cardsim_gui_parts::art::ArtSize;
 
 use super::view::SelectionState;
 
 /// 盤面に対応する表示データ。`cardsim-app` のビューから構築する。
 #[derive(Clone, Debug)]
 pub struct PlayScreen {
-    pub board: BoardView,
+    pub board: Rc<BoardView>,
     pub timeline: TimelineView,
     pub players: [String; 2],
     pub notice: Option<Notice>,
     /// 画面の下側に表示する席。人間が操作する席を置き、両方を操作する場合は先攻。
     pub bottom: Seat,
+    /// 対局を動かす操作を受けてよいか（`PlayView::operable`）。
     pub operable: bool,
     /// 相手（CPU）の席が1つでもあるか。ステータスバーの「相手：…」を出すか。
     pub has_opponent: bool,
     /// 開いた記録を読むだけの対局か。
     pub read_only: bool,
     pub over: bool,
+    /// 表示中の盤面で対局が終わった理由。終局していなければ `None`。
+    pub end_reason: Option<EndReason>,
+    /// 履歴の末尾を表示しているか。
+    pub at_latest: bool,
+    /// 席のクラス（先攻・後攻の順）。
+    pub classes: [Option<Class>; 2],
     pub thinking: bool,
     pub show_hidden: bool,
     pub buttons: Vec<(GameButton, Option<Action>)>,
@@ -57,49 +67,12 @@ pub struct PlayScreen {
     pub labels: Labels,
 }
 
-/// 盤面の場所の強調。枠の色を決める（[`PlayScreen::mark`]）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Mark {
-    /// クリックで選んだ起点のカード。
-    pub selected: bool,
-    /// 押して行動の起点にできる。枠の色には反映しない。
-    pub source: bool,
-    /// カードが取れる行動の印。
-    pub cue: Option<ActionCue>,
-    /// 点滅させる行き先か対象。
-    pub target: bool,
-    /// 行動一覧のホバー中の項目が指す。
-    pub hovered: bool,
-    /// マリガンで交換に指定した手札。
-    pub swap: bool,
-}
-
-impl Mark {
-    /// 札の枠。取れる行動と選べる対象の色は実機に合わせる [fact:screen.card-frames]。
-    /// 印が重なれば、選択中・マリガン・対象・取れる行動の順に優先する。
-    pub(super) fn frame(self) -> CardFrame {
-        if self.selected {
-            CardFrame::Picked
-        } else if self.swap {
-            CardFrame::Swap
-        } else if self.hovered || self.target {
-            CardFrame::Target
-        } else {
-            match self.cue {
-                Some(ActionCue::Play | ActionCue::AttackLeader) => CardFrame::Ready,
-                Some(ActionCue::PlayAltForm) => CardFrame::AltForm,
-                Some(ActionCue::AttackFollowers | ActionCue::Engage) => CardFrame::Limited,
-                None => CardFrame::Plain,
-            }
-        }
-    }
-}
-
 impl PlayScreen {
     pub fn build(
         cards: &Cards,
         session: &Session,
         state: &SelectionState,
+        operable: bool,
         thinking: bool,
         show_hidden: bool,
         labels: Labels,
@@ -154,19 +127,22 @@ impl PlayScreen {
             .mulligan_seat()
             .map(|seat| (seat, interaction.mulligan_swaps()));
         Self {
-            timeline: cards.timeline(session, visibility, labels),
+            timeline: cards.timeline(session, visibility, bottom, labels),
             players,
             notice: session.notice().cloned(),
             bottom,
-            operable: interaction.operable(),
+            operable,
             has_opponent: humans.contains(&false),
             read_only: session.is_read_only(),
             over: session.is_over(),
+            end_reason: session.step(session.current()).and_then(end_reason),
+            at_latest: session.at_latest(),
+            classes: session.seat_classes(),
             thinking,
             show_hidden,
             buttons: interaction.buttons(),
             mode: interaction.mode_prompt(),
-            actions: if interaction.operable() {
+            actions: if operable {
                 interaction.actions(labels)
             } else {
                 Vec::new()
@@ -182,7 +158,7 @@ impl PlayScreen {
             targets,
             hovered,
             drops,
-            board,
+            board: Rc::new(board),
             labels,
         }
     }
@@ -285,51 +261,68 @@ impl PlayScreen {
         matches!(self.actions.as_slice(), [entry] if entry.action == Action::EndTurn)
     }
 
-    /// 盤面の場所 `zone` の強調。
-    pub(super) fn mark(&self, zone: Zone) -> Mark {
-        Mark {
-            selected: self.selected == Some(zone),
-            source: self.sources.contains(&zone),
-            cue: self
-                .cues
-                .iter()
-                .find(|(known, _)| *known == zone)
-                .map(|&(_, cue)| cue),
-            target: self.targets.contains(&zone),
-            hovered: self.hovered.contains(&zone),
-            swap: match zone.place {
-                Place::Hand(slot) => self
-                    .mulligan
-                    .filter(|(mulligan, _)| *mulligan == zone.seat)
-                    .and_then(|(_, swaps)| swaps.get(slot).copied())
-                    .unwrap_or(false),
-                _ => false,
+    /// 盤面の右の丸の姿。
+    fn disc(&self) -> DiscName {
+        if self.over {
+            DiscName::Over
+        } else if self.read_only {
+            DiscName::Record
+        } else if !self.at_latest {
+            DiscName::Latest
+        } else if matches!(self.board.phase, PhaseView::Mulligan { .. }) {
+            DiscName::Mulligan
+        } else if self.operable {
+            DiscName::EndTurn
+        } else {
+            DiscName::Waiting
+        }
+    }
+
+    /// 盤面のビューへ渡すもの。指せないときは、行動の起点の印を渡さない。
+    pub fn scene(&self) -> BoardScene {
+        BoardScene {
+            board: self.board.clone(),
+            bottom: self.bottom,
+            players: self.players.clone(),
+            classes: self.classes,
+            result: match self.board.phase {
+                PhaseView::Over { outcome } => Some(ResultView {
+                    outcome,
+                    reason: self.end_reason,
+                }),
+                _ => None,
+            },
+            disc: self.disc(),
+            only_end_turn_left: self.only_end_turn_left(),
+            operable: self.operable,
+            marks: Marks {
+                selected: self.selected,
+                sources: if self.operable {
+                    self.sources.clone()
+                } else {
+                    Vec::new()
+                },
+                cues: if self.operable {
+                    self.cues.clone()
+                } else {
+                    Vec::new()
+                },
+                targets: self.targets.clone(),
+                hovered: self.hovered.clone(),
+                swaps: self.mulligan.map_or_else(Vec::new, |(seat, swaps)| {
+                    (0..swaps.len())
+                        .filter(|&slot| swaps[slot])
+                        .map(|slot| Zone::hand(seat, slot))
+                        .collect()
+                }),
+                drops: self.drops.clone(),
             },
         }
     }
 
-    pub(super) fn droppers(&self, onto: Zone) -> Vec<Zone> {
-        self.drops
-            .iter()
-            .find(|(zone, _)| *zone == onto)
-            .map_or_else(Vec::new, |(_, froms)| froms.clone())
-    }
-
-    /// 今の画面に要るカード画像のキーと段。
-    /// 場は超進化だけ `Wide`、手札は `Card`、右の欄に出すカード（`info`）は `Detail`。
+    /// 画面に必要なカード画像のキーとサイズ。盤面の画像に加え、カード情報の欄のカード（`info`）には `Detail` を使う。
     pub fn art_keys(&self, info: Option<&str>) -> Vec<(String, ArtSize)> {
-        let mut keys = Vec::new();
-        for view in &self.board.seats {
-            keys.extend(view.board.iter().filter_map(|card| {
-                card.image_key
-                    .clone()
-                    .map(|key| (key, card_art_size(card.evolution)))
-            }));
-            keys.extend(view.hand.iter().filter_map(|card| match card {
-                HandView::FaceUp(card) => card.image_key.clone().map(|key| (key, ArtSize::Card)),
-                HandView::Hidden => None,
-            }));
-        }
+        let mut keys = art_keys(&self.board);
         if let Some(info) = info {
             keys.push((info.to_string(), ArtSize::Detail));
         }
@@ -351,51 +344,4 @@ fn all_zones(board: &BoardView) -> Vec<Zone> {
         zones.extend((0..view.hand_len).map(|slot| Zone::hand(view.seat, slot)));
     }
     zones
-}
-
-#[cfg(test)]
-mod tests {
-    use cardsim_app::Theme;
-    use cardsim_gui_parts::palette::Palette;
-    use gpui_kit::Rgba;
-
-    use super::*;
-
-    /// 期待する色は実機の枠の色 [fact:screen.card-frames]。
-    #[test]
-    fn a_frame_has_the_colour_of_what_the_card_can_do() {
-        let cue = |cue| Mark {
-            cue: Some(cue),
-            ..Mark::default()
-        };
-        let target = Mark {
-            target: true,
-            ..cue(ActionCue::AttackLeader)
-        };
-        for theme in Theme::ALL {
-            let palette = Palette::of(theme);
-            for (mark, expected) in [
-                (cue(ActionCue::Play), "green"),
-                (cue(ActionCue::PlayAltForm), "blue"),
-                (cue(ActionCue::AttackLeader), "green"),
-                (cue(ActionCue::AttackFollowers), "yellow"),
-                (cue(ActionCue::Engage), "yellow"),
-                (target, "orange"),
-            ] {
-                let color = mark.frame().color(palette);
-                assert_eq!(hue(color), expected, "{}: {mark:?}", theme.name());
-            }
-        }
-    }
-
-    /// 色相から色名を判定する。
-    fn hue(color: Rgba) -> &'static str {
-        match (gpui_kit::Hsla::from(color).h * 360.) as u32 {
-            15..=34 => "orange",
-            35..=60 => "yellow",
-            100..=150 => "green",
-            200..=230 => "blue",
-            _ => "another colour",
-        }
-    }
 }

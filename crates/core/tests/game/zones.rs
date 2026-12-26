@@ -70,7 +70,7 @@ mod basic_rules {
         assert!(
             moments.iter().any(|moment| matches!(
                 moment.event,
-                ViewEvent::Burned { seat: Seat::First, card } if card.truth == drawn
+                ViewEvent::Burned { seat: Seat::First, card, .. } if card.truth == drawn
             )),
             "the only card in the deck burned"
         );

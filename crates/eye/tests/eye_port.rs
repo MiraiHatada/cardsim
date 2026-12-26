@@ -1,7 +1,7 @@
-//! 本物の `cardsim-eye` を app の目のAPIから起こす結合テスト。
+//! 本物の `cardsim-eye` を `cardsim-eye-port` から起こす結合テスト。
 //!
-//! 握手・連番・読めない行・印・処理の停滞・起こし直しの上限・終わりの順は、app の単体テストが確かめる。
-//! ここで確かめるのは、本物のプロセスとの握手・読み・停止と、Job Object を閉じると目が止まることだけ。
+//! 握手・連番・読めない行・印・処理の停滞・起こし直しの上限・終わりの順は、`cardsim-eye-port` の単体テストが確かめる。
+//! ここでは本物のプロセスに環境変数が届くこと、握手・読み・停止ができること、Job Object を閉じると目が止まることを確かめる。
 #![cfg(windows)]
 #![expect(
     unsafe_code,
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use cardsim_app::{EyeConfig, EyePort, EyeUpdate, Job};
+use cardsim_eye_port::{EyeConfig, EyePort, EyeUpdate, Job};
 use cardsim_nerve::{Event, PROTOCOL_VERSION};
 
 /// 詰まったときに落とすための待ちの上限。結果はこの長さに左右されない。
@@ -51,16 +51,18 @@ fn wait_for_exit(pid: u32, limit: Duration) -> bool {
     wait == WAIT_OBJECT_0
 }
 
-/// app のAPIから本物の目を起こし、握手と印を受け取り、止める。
+/// `EyePort` から本物の目を起こし、握手と印を受け取って止める。環境変数が目に届いたことをログで確かめる。
 #[test]
-fn the_app_port_handshakes_reads_and_stops_the_real_eye() {
+fn the_eye_port_handshakes_reads_and_stops_the_real_eye() {
     let log_dir = log_dir("handshake");
+    // カードの見本が無いと、目は見本を探したパスをログに書く。
+    let root = log_dir.join("empty-data-root");
     let port = EyePort::new();
     let eye = port
         .start(EyeConfig {
             exe: Some(eye_exe()),
-            log_dir: Some(log_dir.clone()),
-            data_root: None,
+            log_dir: log_dir.clone(),
+            env: vec![("CARDSIM_DATA_ROOT".into(), root.clone().into_os_string())],
         })
         .expect("the eye starts");
     let updates = eye.updates().expect("the updates are not taken");
@@ -99,7 +101,11 @@ fn the_app_port_handshakes_reads_and_stops_the_real_eye() {
     eye.stop().expect("the eye stops");
     assert!(!eye.is_running());
     assert!(wait_for_exit(pid, GUARD), "the eye process is gone");
-    assert!(log.exists(), "the log file is made: {}", log.display());
+    let written = std::fs::read_to_string(&log).expect("the log file is made");
+    assert!(
+        written.contains(&root.display().to_string()),
+        "the eye looks under the given data root: {written}"
+    );
     let _ = std::fs::remove_dir_all(&log_dir);
 }
 

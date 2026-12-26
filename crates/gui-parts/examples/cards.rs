@@ -297,10 +297,7 @@ impl Gallery {
 }
 
 fn kind(label: &'static str) -> CardNumbers<'static> {
-    CardNumbers::Kind {
-        label,
-        countdown: None,
-    }
+    CardNumbers::Kind { label, count: None }
 }
 
 impl Render for Gallery {
@@ -310,6 +307,7 @@ impl Render for Gallery {
             palette,
             labels: Labels::JA,
             art: self.art.read(cx),
+            zoom: 1.,
         };
         let all = 0..self.cards.len();
         let rows = |editable| {

@@ -4,7 +4,7 @@ use super::*;
 use crate::common;
 use crate::common::QUICKBLADER;
 use crate::common::card_db;
-use cardsim_core::{Action, CardKind, Keywords, Phase, Pick, Seat};
+use cardsim_core::{Action, CardKind, Keywords, OptionProgress, Phase, Pick, Seat};
 
 /// 《文面:10201310》
 /// 相手のフォロワーも選べる。
@@ -132,4 +132,31 @@ fn gabriel_blesses_the_next_three_followers_in_order() {
             (1, 2, false, false, false),
         ]
     );
+}
+
+/// (card:11104120) の選択肢は順に働き、3つすべてが働くと次の番号は無い [rule:mode.sequential-unused]。
+#[test]
+fn gabriel_reports_the_next_and_the_used_options() {
+    let db = card_db();
+    let goblin = GOBLIN.raw();
+    let mut g = setup(&db, &[11104120, goblin, goblin, goblin], 10);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let gabriel = g.player(Seat::First).board[0].id;
+    let progress = |next, spent| Some(OptionProgress { next, spent });
+    assert_eq!(g.option_progress(&db, gabriel), progress(Some(0), 0));
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let first = &g.player(Seat::First).board[1];
+    assert!(first.keywords.contains(Keywords::RUSH), "（1）");
+    assert_eq!(g.option_progress(&db, gabriel), progress(Some(1), 0b001));
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let second = &g.player(Seat::First).board[2];
+    assert!(second.keywords.contains(Keywords::BARRIER), "（2）");
+    assert_eq!(g.option_progress(&db, gabriel), progress(Some(2), 0b011));
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let third = &g.player(Seat::First).board[3];
+    assert_eq!((third.atk, third.life), (4, 5), "（3）");
+    assert_eq!(g.option_progress(&db, gabriel), progress(None, 0b111));
 }

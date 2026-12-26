@@ -90,41 +90,29 @@ impl Game {
                 self.exec(db, inner, ctx)?;
             }
             Effect::InTurn(options) => {
-                // クレストは働いた選択肢を覚えて次の番号へ進む [rule:crest.sequential]。
+                // ユニットもクレストも最後の選択肢が働くと先頭に戻る [rule:amulet.sequential-end] [rule:crest.sequential]。
                 let Some(source) = ctx.source else {
                     return Ok(());
                 };
                 if options.is_empty() {
                     return Ok(());
                 }
-                let step = if let Some(u) = self.unit_mut(source) {
-                    let step = usize::from(u.seq_step) % options.len();
-                    u.seq_step = ((step + 1) % options.len()) as u8;
-                    step
+                let seq_step = if let Some(u) = self.unit_mut(source) {
+                    &mut u.seq_step
+                } else if let Some(c) = self
+                    .player_mut(ctx.controller)
+                    .leader_area
+                    .crests
+                    .iter_mut()
+                    .find(|c| c.id == source)
+                {
+                    &mut c.seq_step
                 } else {
-                    // すべての選択肢が働いた後は、クレストのビットを消して（1）へ戻る [rule:crest.sequential]。
-                    let Some(c) = self
-                        .player_mut(ctx.controller)
-                        .leader_area
-                        .crests
-                        .iter_mut()
-                        .find(|c| c.id == source)
-                    else {
-                        return Ok(());
-                    };
-                    let mut step = c.options_used.trailing_ones() as usize;
-                    if step >= options.len() {
-                        c.options_used = 0;
-                        step = 0;
-                    }
-                    if step < u8::BITS as usize {
-                        c.options_used |= 1u8 << step;
-                    }
-                    step
+                    return Ok(());
                 };
-                if let Some(e) = options.get(step) {
-                    self.exec(db, e, ctx)?;
-                }
+                let step = usize::from(*seq_step) % options.len();
+                *seq_step = ((step + 1) % options.len()) as u8;
+                self.exec(db, &options[step], ctx)?;
             }
             Effect::NextUnusedOption(options) => {
                 // まだ働いていない最初の能力を働かせる [rule:crest.sequential]。
@@ -216,7 +204,12 @@ impl Game {
     }
 
     /// 先頭の8件までを対象に、まだ働いていない選択肢のインデックスを返す。
-    fn unused_options(&self, controller: Seat, source: InstanceId, len: usize) -> Vec<usize> {
+    pub(in crate::resolve) fn unused_options(
+        &self,
+        controller: Seat,
+        source: InstanceId,
+        len: usize,
+    ) -> Vec<usize> {
         let used = self.option_bits(controller, source).unwrap_or(0);
         (0..len)
             .filter(|i| *i < 8 && used & (1 << i) == 0)

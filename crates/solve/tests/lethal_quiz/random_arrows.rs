@@ -11,6 +11,7 @@ use crate::common::*;
 use crate::line::{
     Cue, Gauge, Nth, Step, after_moves, gauge, observe_second, play_line, step, try_cues,
 };
+use crate::measure::{Expected, measure};
 use crate::{assert_no_win, assert_wins, both, second_turn};
 
 /// (card:10112210)。【アクト】で味方のフォロワーを+1/+1する。
@@ -197,6 +198,14 @@ fn arrows_before_the_world_win_only_with_luck() {
         })
         .count();
     assert!((1..64).contains(&wins), "{wins} of 64 seeds win");
+}
+
+#[test]
+#[ignore = "searches the whole quiz up to a step limit; takes long in a release build"]
+fn the_whole_quiz_is_never_denied_within_the_step_limit() {
+    let db = db();
+    let known = u32::try_from(LINE.len()).expect("a short line");
+    measure(&db, &own(&quiz(&db, 20)), Expected::Cut(known));
 }
 
 #[test]

@@ -40,6 +40,7 @@ serde_json = { workspace = true, features = ["std"], optional = true }
 [dev-dependencies]
 cardsim-core = { path = "../core" }
 cardsim-files = { path = "../files" }
+cardsim-gui-board = { path = "../gui-board" }
 cardsim-gui-parts = { path = "../gui-parts" }
 cardsim-raw = { path = "../raw" }
 cardsim-eumenides = { path = "../eumenides" }

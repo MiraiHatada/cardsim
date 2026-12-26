@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cardsim_app::Evolution;
+use cardsim_app::{Evolution, FaceView};
 use gpui_kit::{Context, RenderImage};
 
 /// 公式のカード画像の大きさ（画素）。
@@ -54,6 +54,24 @@ pub enum ArtSize {
     Band,
     /// カード情報の欄。切り抜かず、幅520（表示260の2倍）にする。
     Detail,
+    /// クレストか【信仰】の丸。付与元のカードごとに違う所を正方形に切り、72×72（表示34の2倍強）にする。
+    /// 丸くするのは描くとき。
+    Face {
+        /// 中心のx座標と直径は絵の幅を1000、y座標は高さを1000とした値。
+        x: u32,
+        y: u32,
+        diameter: u32,
+    },
+}
+
+impl From<&FaceView> for ArtSize {
+    fn from(face: &FaceView) -> Self {
+        ArtSize::Face {
+            x: face.x,
+            y: face.y,
+            diameter: face.diameter,
+        }
+    }
 }
 
 impl ArtSize {
@@ -63,6 +81,7 @@ impl ArtSize {
             ArtSize::Card => (216, 192),
             ArtSize::Wide => (344, 192),
             ArtSize::Band => (300, 60),
+            ArtSize::Face { .. } => (72, 72),
             ArtSize::Detail => {
                 let height = (520. * source.1 as f32 / source.0.max(1) as f32)
                     .round()
@@ -79,6 +98,19 @@ impl ArtSize {
             ArtSize::Wide => WIDE_WINDOW,
             ArtSize::Band => BAND_WINDOW,
             ArtSize::Detail => return None,
+            ArtSize::Face { x, y, diameter } => {
+                let (source_w, source_h) = (source.0 as f32, source.1 as f32);
+                let side = (diameter as f32 / 1000. * source_w).round();
+                // 端に近い顔は、丸の中が欠けないように内側へずらす。
+                let left = (x as f32 / 1000. * source_w - side / 2.).round();
+                let top = (y as f32 / 1000. * source_h - side / 2.).round();
+                return Some((
+                    left.min(source_w - side).max(0.) as u32,
+                    top.min(source_h - side).max(0.) as u32,
+                    side as u32,
+                    side as u32,
+                ));
+            }
         };
         let (source_w, source_h) = (source.0 as f32, source.1 as f32);
         let x = (x * source_w).round().clamp(0., source_w) as u32;
@@ -86,16 +118,6 @@ impl ArtSize {
         let width = (width * source_w).round().clamp(0., source_w - x as f32) as u32;
         let height = (height * source_h).round().clamp(0., source_h - y as f32) as u32;
         Some((x, y, width, height))
-    }
-
-    /// 状態の並びの添え字。
-    fn index(self) -> usize {
-        match self {
-            ArtSize::Card => 0,
-            ArtSize::Wide => 1,
-            ArtSize::Detail => 2,
-            ArtSize::Band => 3,
-        }
     }
 }
 
@@ -143,7 +165,7 @@ pub struct ArtStore {
     /// カード画像のディレクトリ。`None` なら絵を使わない。
     images_dir: Option<PathBuf>,
     /// キーと段（[`ArtSize`]）ごとの状態。キーは `image_key` だけ。
-    states: HashMap<String, [Option<ArtState>; 4]>,
+    states: HashMap<String, Vec<(ArtSize, ArtState)>>,
 }
 
 impl ArtStore {
@@ -169,11 +191,13 @@ impl ArtStore {
         };
         for (key, size) in wanted {
             let size = *size;
-            let slot = &mut self.states.entry(key.clone()).or_default()[size.index()];
-            if slot.is_some() {
+            if self.state(key, size).is_some() {
                 continue;
             }
-            *slot = Some(ArtState::Loading);
+            self.states
+                .entry(key.clone())
+                .or_default()
+                .push((size, ArtState::Loading));
             let path = dir.join(format!("{key}.png"));
             let key = key.clone();
             cx.spawn(async move |this, cx| {
@@ -196,13 +220,16 @@ impl ArtStore {
         self.states
             .values()
             .flatten()
-            .filter(|state| matches!(state, Some(ArtState::Loading)))
+            .filter(|state| matches!(state, (_, ArtState::Loading)))
             .count()
     }
 
     /// キーと段の状態。まだ頼んでいなければ `None`。
     pub fn state(&self, key: &str, size: ArtSize) -> Option<&ArtState> {
-        self.states.get(key)?[size.index()].as_ref()
+        self.states
+            .get(key)?
+            .iter()
+            .find_map(|(known, state)| (*known == size).then_some(state))
     }
 
     /// 描画状態を返す。画像を使わないか読み込めなければ `Emblem`、読み込み前と読み込み中は `Blank`。
@@ -222,7 +249,11 @@ impl ArtStore {
     /// 読み込みの結果を書き込む。
     fn loaded(&mut self, key: &str, size: ArtSize, image: Option<Arc<RenderImage>>) {
         let state = image.map_or(ArtState::Failed, ArtState::Ready);
-        self.states.entry(key.to_string()).or_default()[size.index()] = Some(state);
+        let states = self.states.entry(key.to_string()).or_default();
+        match states.iter_mut().find(|(known, _)| *known == size) {
+            Some((_, slot)) => *slot = state,
+            None => states.push((size, state)),
+        }
     }
 }
 
@@ -268,6 +299,26 @@ mod tests {
         assert_eq!(ArtSize::Wide.window(official), Some((68, 145, 397, 222)));
         assert_eq!(ArtSize::Band.window(official), Some((68, 205, 397, 79)));
         assert_eq!(ArtSize::Detail.window(official), None);
+    }
+
+    /// 丸の中心と直径は絵に対する割合で指定する。直径195は幅530画素の画像で103画素。
+    #[test]
+    fn a_face_is_a_square_around_its_centre() {
+        let face = |x, y| ArtSize::Face {
+            x,
+            y,
+            diameter: 195,
+        };
+        // 中心は `(265, 240.45)`。各座標から半径51.5を引いて四捨五入すると左上の座標になる。
+        assert_eq!(
+            face(500, 350).window((530, 687)),
+            Some((214, 189, 103, 103))
+        );
+        // 右下の端では、画像の中に収まるまで内側へずらす。
+        assert_eq!(
+            face(990, 990).window((530, 687)),
+            Some((427, 584, 103, 103))
+        );
     }
 
     /// 大きさの違う画像は、同じ割合で切る。

@@ -12,8 +12,8 @@
 //!
 //! 16:9の画面では余白が0となり、どのアンカーでも同じ座標になる。
 
-use cardsim_cv::Image8Buf;
 use cardsim_cv::imgproc::{Interpolation, resize, warp_affine};
+use cardsim_cv::{Channels, Image8Buf};
 use image::RgbaImage;
 
 use crate::marks::crop_rgba_rgb;
@@ -317,6 +317,80 @@ pub fn normalized(frame: &RgbaImage, region: &Region) -> Option<Image8Buf> {
     ];
     warp_affine(rgb.view(), &matrix, out_width, out_height)
 }
+
+/// 同じフレームから何度も画像を切り出すための [`normalized`] の高速版。
+/// 画面の倍率が1倍を超え2倍以下なら、面積加重平均を縦横に分けて固定小数点で計算する。
+/// 非整数倍率の `resize` より速いが、丸めで画素値が1だけ異なることがある。
+pub(crate) fn shrunk(frame: &RgbaImage, region: &Region) -> Option<Image8Buf> {
+    let place = Place::new(frame.width(), frame.height());
+    if place.scale <= 1.0 || place.scale > 2.0 {
+        return normalized(frame, region);
+    }
+    let (bx0, by0, bx1, by1) = region.box_1080();
+    let out_width = (bx1.round() - bx0.round()) as usize;
+    let out_height = (by1.round() - by0.round()) as usize;
+    let rect = place.rect(region)?;
+    let (width, height) = (rect.width() as usize, rect.height() as usize);
+    // 画面の端で欠けた欄や、丸めで3点に収まらない欄は、`resize` に任せる。
+    let fits = |source: usize, out: usize| source >= out && source <= out * 2;
+    if !fits(width, out_width) || !fits(height, out_height) {
+        return normalized(frame, region);
+    }
+    let columns = area_taps(width, out_width);
+    let rows = area_taps(height, out_height);
+    let stride = frame.width() as usize * 4;
+    let span = width * 4;
+    // 重み0の画素も含めて常に横3画素を読むので、右端に2画素分の余白を取る。
+    let mut sums = vec![0u32; span + 8];
+    let mut out = Vec::with_capacity(out_width * out_height * 3);
+    for &(first_row, weights) in &rows {
+        sums.fill(0);
+        for (offset, weight) in weights.into_iter().enumerate() {
+            if weight == 0 {
+                continue;
+            }
+            let at = (rect.y0 as usize + first_row + offset) * stride + rect.x0 as usize * 4;
+            for (sum, &value) in sums.iter_mut().zip(&frame.as_raw()[at..at + span]) {
+                *sum += weight * u32::from(value);
+            }
+        }
+        for &(first_column, [a, b, c]) in &columns {
+            let taps = &sums[first_column * 4..first_column * 4 + 12];
+            out.extend(std::array::from_fn::<u8, 3, _>(|channel| {
+                let sum = a * taps[channel] + b * taps[channel + 4] + c * taps[channel + 8];
+                ((sum + (1 << (2 * TAP_BITS - 1))) >> (2 * TAP_BITS)) as u8
+            }));
+        }
+    }
+    Image8Buf::from_vec(out, out_width, out_height, Channels::Three)
+}
+
+/// 面積の重みの小数部のビット数。画素値に縦横の重みを掛けても `u32` に収まる。
+const TAP_BITS: u32 = 12;
+
+/// 出力画素ごとに、参照する入力画素の先頭位置と3画素分の重みを返す。重みの和は `1 << TAP_BITS`。
+/// `source` は `out` 以上、2倍以下。
+fn area_taps(source: usize, out: usize) -> Vec<(usize, [u32; 3])> {
+    let scale = source as f64 / out as f64;
+    (0..out)
+        .map(|index| {
+            let (from, to) = (index as f64 * scale, (index + 1) as f64 * scale);
+            let first = from as usize;
+            // 重みの和を保つため、累積値を丸めてから隣との差を取る。
+            let edge = |at: usize| {
+                let covered = (at as f64).clamp(from, to) - from;
+                (covered / scale * f64::from(1u32 << TAP_BITS)).round() as u32
+            };
+            let mut weights = [0, 1, 2].map(|k| edge(first + k + 1) - edge(first + k));
+            // 浮動小数点の誤差で端が欠けても、和を合わせる。
+            let total: u32 = weights.iter().sum();
+            let last = weights.iter().rposition(|&weight| weight > 0).unwrap_or(0);
+            weights[last] += (1 << TAP_BITS) - total;
+            (first, weights)
+        })
+        .collect()
+}
+
 /// `frame` から `region` を切り出す。切り取れなければ0×0の絵を返す。
 pub fn crop(frame: &RgbaImage, region: &Region) -> RgbaImage {
     let place = Place::new(frame.width(), frame.height());
@@ -416,5 +490,29 @@ mod tests {
             Region::from_1080p(10, 10, 10, 20).pixel_rect(1920, 1080),
             None
         );
+    }
+
+    /// 固定小数点で求めた面積加重平均と `resize` の結果の差は画素値で最大1。
+    #[test]
+    fn a_shrunk_patch_is_the_area_resize_within_one_step() {
+        let mut state = 1u32;
+        for (width, height) in [(2560, 1440), (3840, 2160), (2256, 1269)] {
+            let frame = RgbaImage::from_fn(width, height, |_, _| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let [_, r, g, b] = state.to_be_bytes();
+                image::Rgba([r, g, b, 255])
+            });
+            for region in [
+                Region::anchored(79, 817, 191, 929, Anchor::Start, Anchor::End),
+                Region::anchored(1483, 19, 1595, 131, Anchor::End, Anchor::Start),
+            ] {
+                let fast = shrunk(&frame, &region).expect("inside the frame");
+                let exact = normalized(&frame, &region).expect("inside the frame");
+                assert_eq!((fast.width(), fast.height()), (112, 112));
+                let far = fast.data().iter().zip(exact.data());
+                let far = far.map(|(a, b)| a.abs_diff(*b)).max();
+                assert!(far <= Some(1), "{width}x{height}: {far:?}");
+            }
+        }
     }
 }

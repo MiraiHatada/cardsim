@@ -2,7 +2,7 @@
 
 use cardsim_app::{ActionCue, Visibility, Zone, action_cues};
 use cardsim_core::{
-    Ability, BoardLoss, CardDb, CardDef, CardId, CardKind, Effect, Evolution, Game, Held,
+    Ability, BoardLoss, CardDb, CardDef, CardId, CardKind, Cond, Effect, Evolution, Game, Held,
     InstanceId, Keywords, Phase, ReserveCard, Seat, Timed, Tribes, Trigger, Unit,
 };
 use cardsim_testcards::{ALT_FORM_BASE, SELF_RETURNING_FOLLOWER};
@@ -10,6 +10,12 @@ use cardsim_testcards::{ALT_FORM_BASE, SELF_RETURNING_FOLLOWER};
 /// コスト2の【アクト】を持つアミュレット。
 const ENGAGE_AMULET: CardId = CardId::new(990);
 const ENGAGE_COST: u8 = 2;
+/// PP最大値が3以上なら能力が働くスペル。コスト1。
+const CONDITIONAL_SPELL: CardId = CardId::new(991);
+/// 相手の手札を参照する条件を持つスペル。コスト1。
+const COMPARING_SPELL: CardId = CardId::new(992);
+/// `CONDITIONAL_SPELL` としてもプレイできるコスト8のフォロワー。
+const CONDITIONAL_ALT_BASE: CardId = CardId::new(993);
 /// テストで割り当てる個体IDの下限。エンジンが発行する範囲とは重ならない。
 const TEST_ID_BASE: u32 = 1 << 31;
 const ME: Seat = Seat::First;
@@ -27,7 +33,34 @@ fn test_db() -> CardDb {
         )],
         ..Default::default()
     });
+    db.insert(conditional_spell(CONDITIONAL_SPELL, Cond::MaxPpAtLeast(3)));
+    db.insert(conditional_spell(
+        COMPARING_SPELL,
+        Cond::HandTopOriginalCostsExceed(1),
+    ));
+    db.insert(CardDef {
+        id: CONDITIONAL_ALT_BASE,
+        name: "base of a conditional spell".to_string(),
+        kind: CardKind::Follower,
+        cost: 8,
+        alt_forms: vec![CONDITIONAL_SPELL],
+        ..Default::default()
+    });
     db
+}
+
+fn conditional_spell(id: CardId, cond: Cond) -> CardDef {
+    CardDef {
+        id,
+        name: "conditional spell".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            Effect::If(cond, Box::new(Effect::Seq(vec![]))),
+        )],
+        ..Default::default()
+    }
 }
 
 /// `ME` のメインフェイズ。5ターン目で、両者の手札と場は空。
@@ -117,15 +150,60 @@ fn a_playable_hand_card_says_whether_it_is_played_in_another_form() {
 fn the_opponent_does_not_see_that_a_hidden_hand_is_playable() {
     let db = test_db();
     let opponent = Visibility::for_seats([false, true], false);
-    for pp in [1, 3] {
+    for (pp, card) in [
+        (1, ALT_FORM_BASE),
+        (3, ALT_FORM_BASE),
+        (3, CONDITIONAL_SPELL),
+    ] {
         let mut game = empty_turn(&db, pp);
-        hold(&mut game, ALT_FORM_BASE);
+        hold(&mut game, card);
         assert_eq!(action_cues(&game, &db, shown()).len(), 1, "{pp} PP");
         assert!(
             action_cues(&game, &db, opponent).is_empty(),
             "{pp} PP: the opponent sees a cue"
         );
     }
+}
+
+#[test]
+fn a_hand_card_that_would_meet_its_condition_is_told_apart() {
+    let db = test_db();
+    for (pp, expected) in [(2, ActionCue::Play), (3, ActionCue::PlayMeetsCondition)] {
+        let mut game = empty_turn(&db, pp);
+        hold(&mut game, CONDITIONAL_SPELL);
+        assert_eq!(
+            action_cues(&game, &db, shown()),
+            [(Zone::hand(ME, 0), expected)],
+            "{pp} PP"
+        );
+    }
+}
+
+#[test]
+fn another_form_keeps_its_cue_even_if_it_would_meet_its_condition() {
+    let db = test_db();
+    let mut game = empty_turn(&db, 3);
+    hold(&mut game, CONDITIONAL_ALT_BASE);
+    assert_eq!(
+        action_cues(&game, &db, shown()),
+        [(Zone::hand(ME, 0), ActionCue::PlayAltForm)]
+    );
+}
+
+#[test]
+fn a_condition_that_cannot_be_decided_looks_like_a_plain_play() {
+    let db = test_db();
+    let mut game = empty_turn(&db, 3);
+    hold(&mut game, COMPARING_SPELL);
+    hold(&mut game, CONDITIONAL_ALT_BASE);
+    game.players[ME.other().index()].hand.push(ReserveCard::new(
+        InstanceId(TEST_ID_BASE + 500),
+        CONDITIONAL_SPELL,
+    ));
+    assert_eq!(
+        action_cues(&game, &db, shown())[0],
+        (Zone::hand(ME, 0), ActionCue::Play)
+    );
 }
 
 #[test]

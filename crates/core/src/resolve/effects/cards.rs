@@ -12,6 +12,7 @@ use super::super::{
 use crate::reserve::{try_card_ids, try_filter};
 
 use crate::effect::DeckBanish;
+use crate::moments::StageKind;
 use crate::occurrence::{BoardLeave, EnterSpec, Occurrence};
 use crate::trace::{DrawMethod, Picker, SeatSet, Selector};
 
@@ -554,9 +555,12 @@ impl Game {
                 self.exec(db, then, ctx)?;
             }
             Effect::ReturnToHand(t) => {
-                for id in self.target_units(db, t, ctx)? {
-                    self.return_to_hand(db, id);
-                }
+                let targets = self.target_units(db, t, ctx)?;
+                self.in_stage(StageKind::Leave, |game| {
+                    for id in targets {
+                        game.return_to_hand(db, id);
+                    }
+                });
             }
             Effect::PutFromHand(slot) => {
                 let ids = self.chosen_in_hand_order(ctx, *slot);
@@ -982,7 +986,8 @@ impl Game {
                     // 場から消えてこちらの場にコピーが出る。元のカードは場を離れた [rule:leave.scope]。
                     // 消滅なので「場で消滅したとき」も積む [rule:leave.banished-trigger]。
                     // コピーの作り方は `copy_unit_to_board` に揃える（破壊の印を写さない・手札の分を公開する）[rule:copy.banished]。
-                    let gone = self.banish_unit(db, seat, i);
+                    let gone =
+                        self.in_stage(StageKind::Leave, |game| game.banish_unit(db, seat, i));
                     self.copy_unit_to_board(db, ctx.controller, seat, &gone, ctx);
                 }
             }

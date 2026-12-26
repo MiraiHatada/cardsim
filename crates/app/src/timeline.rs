@@ -1,5 +1,9 @@
 //! マリガン・ターンごとの行動ログと `Agent` の探索結果。
 //!
+//! 手の行の下に、その手の中の経過を起きた順に出す。
+//! ターン開始の経過の位置にターンの見出しを置く。
+//! 能力が働いている間の経過は、「〇〇の効果」の段にまとめる。
+//!
 //! 表示位置の手に `think` があれば候補を表示する。
 //! 探索回数・評価値の順に降順で並べる。
 //! ログと候補のカード名の公開範囲は盤面と同じ `Visibility` に従う。
@@ -7,14 +11,35 @@
 
 use std::cmp::Ordering;
 
-use cardsim_core::{Action, CardDb, Game, Phase, Seat};
+use cardsim_core::{Action, CardDb, CardId, Game, Phase, Seat};
 use cardsim_data::CardCatalog;
-use cardsim_describe::{describe_candidate, describe_step};
+use cardsim_describe::{card_name, describe_candidate, describe_step};
 
 use crate::board::{HiddenChoices, Visibility};
 use crate::labels::Labels;
 use crate::moments::{MomentEvent, visible_event};
-use crate::session::Session;
+use crate::rows::{LogPart, RowContext, row};
+use crate::session::{Session, Step};
+
+/// ログの中の経過の位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MomentAt {
+    /// 表示上の手の添え字。
+    pub step: usize,
+    /// その手の見える経過の中の添え字。`Cards::moments` が返す並びの位置。
+    pub index: usize,
+}
+
+/// 能力が働いている間の段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogSection {
+    /// 能力の持ち主の席。
+    pub seat: Seat,
+    /// 能力を持つカード。
+    pub card: CardId,
+    /// 段の入れ子の深さ。いちばん外側は1。
+    pub depth: usize,
+}
 
 /// 行動ログの見出しまたは行動の説明。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,7 +47,12 @@ pub enum TimelineEntry {
     /// `── マリガン ──` の見出し。
     Mulligan,
     /// 席ごとのターン番号とプレイヤーの見出し。
-    Turn { turn: u32, seat: Seat },
+    /// `at` はターンが始まった経過の位置。経過から作っていない見出しでは `None`。
+    Turn {
+        turn: u32,
+        seat: Seat,
+        at: Option<MomentAt>,
+    },
     /// 行動の行。
     /// `index` は表示の行の添え字（選択も1行）。
     /// `number` は利用者に見せる手の番号。選択の行は直前の手の番号を持ち、エクストラPPの有効化・解除の行は持たない。
@@ -33,13 +63,21 @@ pub enum TimelineEntry {
     },
     /// 消費が確定した、隠していたエクストラPPの有効化。手ではないので手の番号を持たない [rule:extra-pp.arm-hidden]。
     ExtraPpArmed { description: String },
+    /// 効果の段の頭。`at` は能力が働き始めた経過の位置。
+    Effect {
+        at: MomentAt,
+        section: LogSection,
+        description: String,
+    },
     /// 手の途中の経過。`step` は表示上の手の添え字、`index` は見える経過の中の添え字。
     /// `index` は `Cards::moments` が返す並びの位置。ログに行を出さない経過も数える。
+    /// `section` はその行を含むいちばん内側の段。
     Moment {
         step: usize,
         index: usize,
+        section: Option<LogSection>,
         event: MomentEvent,
-        description: String,
+        parts: Vec<LogPart>,
     },
 }
 
@@ -60,6 +98,8 @@ pub struct TimelineView {
     /// 表示上の手の添え字から、履歴の手の添え字への対応。
     /// 見える最後の行は、後続の隠した手を含む履歴の末尾を指す。
     session_steps: Vec<usize>,
+    /// 表示上の手の添え字から、経過を読んだ履歴の手の添え字への対応。
+    moment_steps: Vec<usize>,
 }
 
 /// `Agent` の行動選択時の候補と探索結果。
@@ -100,7 +140,15 @@ impl TimelineView {
             current_move,
             thought,
             session_steps: (0..total).collect(),
+            moment_steps: (0..total).collect(),
         }
+    }
+
+    /// 経過の位置（[`MomentAt::step`]）が指す履歴の手の添え字。範囲外なら `None`。
+    ///
+    /// [`Self::session_step`] と違い、見える最後の行でも経過を持つ手を指す。
+    pub fn moment_step(&self, index: usize) -> Option<usize> {
+        self.moment_steps.get(index).copied()
     }
 
     /// 表示上の手 `index` に対応する履歴の手の添え字。範囲外なら `None`。
@@ -128,17 +176,36 @@ impl TimelineView {
     }
 
     /// `visibility` に従って公開範囲を制限した行動ログと探索結果を作る。
+    /// 見ている席 `viewer` を基準に、文中の「自分」と「相手」を使い分ける。
     pub fn build(
         session: &Session,
         db: &CardDb,
         catalog: &CardCatalog,
         visibility: Visibility,
+        viewer: Seat,
         labels: Labels,
     ) -> Self {
-        let steps = session.steps();
+        let view = LogView {
+            db,
+            catalog,
+            visibility,
+            viewer,
+            labels,
+        };
+        Self::of_steps(session.steps(), session.current(), view)
+    }
+
+    /// 履歴 `steps` と表示位置 `raw_current` から作る。
+    pub fn of_steps(steps: &[Step], raw_current: usize, view: LogView<'_>) -> Self {
+        let LogView {
+            db: _,
+            catalog,
+            visibility,
+            viewer: _,
+            labels,
+        } = view;
         let hidden = HiddenChoices::of(steps, visibility);
-        let visible = visible_steps(session, visibility, &hidden);
-        let raw_current = session.current();
+        let visible = visible_steps(steps, visibility, &hidden);
         let mut entries = Vec::with_capacity(steps.len());
         let mut session_steps = Vec::with_capacity(steps.len());
         let mut current = 0;
@@ -170,12 +237,17 @@ impl TimelineView {
             } else {
                 &steps[index - 1].game
             };
+            // マリガン中や途中の盤面から始めた対局など、ターン開始の経過が無いときは行動前の盤面から見出しを作る。
             let group = group_of(before);
             if last_group != Some(group) {
                 last_group = Some(group);
                 entries.push(match group {
                     Group::Mulligan => TimelineEntry::Mulligan,
-                    Group::Turn { turn, seat } => TimelineEntry::Turn { turn, seat },
+                    Group::Turn { turn, seat } => TimelineEntry::Turn {
+                        turn,
+                        seat,
+                        at: None,
+                    },
                 });
             }
             // 隠した有効化は、消費が確定した手の直前に見せる。有効化そのものの手は出さない。
@@ -248,23 +320,7 @@ impl TimelineView {
                 current_move = moves;
             }
             // その手の中の経過を、起きた順に行動の下へ出す。
-            // 添え字から隠した経過の数が分からないよう、見る側が知る経過だけを数える。
-            let mut shown = 0;
-            for moment in &step.moments {
-                if let Some((event, description)) =
-                    visible_event(moment, db, catalog, visibility, labels)
-                {
-                    if let Some(description) = description {
-                        entries.push(TimelineEntry::Moment {
-                            step: display,
-                            index: shown,
-                            event,
-                            description,
-                        });
-                    }
-                    shown += 1;
-                }
-            }
+            view.push_moments(&mut entries, step, before, display, &mut last_group);
         }
         let total = session_steps.len();
         // 表示中の手が隠れていれば、その直前の見える手の思考を出す。隠した手の思考は見せない。
@@ -317,6 +373,7 @@ impl TimelineView {
                 })
             })
         });
+        let moment_steps = session_steps.clone();
         // 隠した手が続いても盤面の見え方は変わらない。
         // 最後の行を選んだときに履歴の末尾から対局を続けられるようにする。
         if let Some(last) = session_steps.last_mut() {
@@ -330,6 +387,104 @@ impl TimelineView {
             current_move,
             thought,
             session_steps,
+            moment_steps,
+        }
+    }
+}
+
+/// ログの表示に使うカードの定義と目録、公開範囲、視点、言語。
+#[derive(Clone, Copy)]
+pub struct LogView<'a> {
+    pub db: &'a CardDb,
+    pub catalog: &'a CardCatalog,
+    pub visibility: Visibility,
+    /// 見ている席。
+    pub viewer: Seat,
+    pub labels: Labels,
+}
+
+impl LogView<'_> {
+    /// 表示上の手 `display` の経過を行にして足す。`before` は行動前の盤面。
+    ///
+    /// 段の頭は、中に出す行ができたときに外側から出す。出す行が無い段は頭も出ない。
+    fn push_moments(
+        self,
+        entries: &mut Vec<TimelineEntry>,
+        step: &Step,
+        before: &Game,
+        display: usize,
+        last_group: &mut Option<Group>,
+    ) {
+        let mut turn_owner = seat_of(before);
+        // 開いている段ごとに、見出しを出すまで段の開始位置を覚えておく。
+        let mut open: Vec<(LogSection, Option<usize>)> = Vec::new();
+        // 添え字から隠した経過の数が分からないよう、見る側が知る経過だけを数える。
+        let mut shown = 0;
+        for moment in &step.moments {
+            let Some(event) = visible_event(moment, self.visibility) else {
+                continue;
+            };
+            let index = shown;
+            shown += 1;
+            match event {
+                MomentEvent::TurnStarted { seat } => {
+                    turn_owner = seat;
+                    let turn = moment.game.player(seat).turns_taken;
+                    let group = Group::Turn { turn, seat };
+                    if *last_group != Some(group) {
+                        *last_group = Some(group);
+                        entries.push(TimelineEntry::Turn {
+                            turn,
+                            seat,
+                            at: Some(MomentAt {
+                                step: display,
+                                index,
+                            }),
+                        });
+                    }
+                }
+                MomentEvent::AbilityFired { seat, card, .. }
+                | MomentEvent::DirectAbilityStarted { seat, card, .. } => {
+                    let depth = open.len() + 1;
+                    open.push((LogSection { seat, card, depth }, Some(index)));
+                }
+                MomentEvent::AbilityEnded { .. } => {
+                    open.pop();
+                }
+                _ => {
+                    let ctx = RowContext {
+                        db: self.db,
+                        catalog: self.catalog,
+                        labels: self.labels,
+                        viewer: self.viewer,
+                        owner: open.last().map_or(turn_owner, |(section, _)| section.seat),
+                        in_section: !open.is_empty(),
+                    };
+                    let Some(parts) = row(event, &moment.game, &ctx) else {
+                        continue;
+                    };
+                    for (section, started) in &mut open {
+                        if let Some(index) = started.take() {
+                            let name = card_name(self.catalog, section.card);
+                            entries.push(TimelineEntry::Effect {
+                                at: MomentAt {
+                                    step: display,
+                                    index,
+                                },
+                                section: *section,
+                                description: self.labels.lang().effect_heading(name),
+                            });
+                        }
+                    }
+                    entries.push(TimelineEntry::Moment {
+                        step: display,
+                        index,
+                        section: open.last().map(|(section, _)| *section),
+                        event,
+                        parts,
+                    });
+                }
+            }
         }
     }
 }
@@ -344,8 +499,7 @@ struct Visible {
 
 /// 相手プレイヤーのエクストラPPの有効化と解除は、消費が確定するまで隠す [rule:extra-pp.arm-hidden]。
 /// 隠した有効化は、消費が確定した手の直前で見せる。
-fn visible_steps(session: &Session, visibility: Visibility, hidden: &HiddenChoices) -> Visible {
-    let steps = session.steps();
+fn visible_steps(steps: &[Step], visibility: Visibility, hidden: &HiddenChoices) -> Visible {
     let mut show = vec![true; steps.len()];
     let mut reveal = vec![None; steps.len()];
     // 席ごとに隠した有効化の手。

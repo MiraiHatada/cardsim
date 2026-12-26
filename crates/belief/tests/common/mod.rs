@@ -170,6 +170,30 @@ pub(crate) const COST_VALUE_DRAW_SPELL: u32 = 96;
 /// コスト0のスペル：デッキ内で式が指定するコストに適合するカードのうち、コストが最大のものを1枚引く。
 pub(crate) const COST_VALUE_HIGHEST_DRAW_SPELL: u32 = 97;
 
+/// コスト0のスペル：`ADDED_TOKEN` を9枚手札に加え、手札を上限にする。
+pub(crate) const FILL_SPELL: u32 = 98;
+/// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、デッキからフォロワーを1枚引く。手札が9枚の状態で使うと、引いたカードは燃える。
+pub(crate) const BURN_FOLLOWER_SPELL: u32 = 99;
+/// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、デッキからコストが最大のフォロワーを1枚引く。手札が9枚の状態で使うと、引いたカードは燃える。
+pub(crate) const BURN_HIGHEST_SPELL: u32 = 100;
+/// コスト0のスペル：デッキからフォロワーを2枚引く。
+pub(crate) const TWO_FOLLOWERS_SPELL: u32 = 101;
+/// コスト0のスペル：`ADDED_TOKEN` を1枚手札に加え、式が指定するコストに適合するカードをデッキから1枚引く。
+/// 手札が9枚の状態で使うと、引いたカードは燃える。
+pub(crate) const BURN_COST_VALUE_SPELL: u32 = 102;
+/// コスト0のスペル：手札のフォロワー1枚を選び、コストを+1してデッキに戻す。
+pub(crate) const RAISE_BACK_SPELL: u32 = 103;
+/// コスト0のスペル：2枚引き、引いたカードのコストを-1する。
+pub(crate) const DRAW_TWO_DISCOUNT_SPELL: u32 = 104;
+/// コスト0のスペル：`ADDED_TOKEN` を1枚デッキに加える（どのカードかは持ち主だけが知る）。
+pub(crate) const ADD_TO_DECK_SPELL: u32 = 106;
+/// コスト0のスペル：破壊された味方のフォロワーのうちコストが最大の1枚と同じカードをデッキに加える（どのカードかは持ち主だけが知る）。
+pub(crate) const ADD_DESTROYED_TO_DECK_SPELL: u32 = 107;
+/// コスト0のスペル：味方のフォロワー1体を選んで手札に戻す。
+pub(crate) const BOUNCE_SPELL: u32 = 108;
+/// コスト0のスペル：自分のデッキを、トークン1枚と何もしないスペル5枚に置き換える。
+pub(crate) const REPLACE_DECK_SPELL: u32 = 109;
+
 /// 【必殺】か【守護】からランダム1つを、手札に加えたカードに与える [rule:visible.random-option-hidden]。
 fn hidden_keyword(reveal: OptionReveal) -> Effect {
     Effect::RandomOptions(
@@ -933,6 +957,111 @@ pub(crate) fn db() -> CardDb {
         life: 1,
         ..Default::default()
     });
+    db.insert(spell(
+        FILL_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::AddToHand(CardId::new(ADDED_TOKEN), Value::Const(9)),
+        )],
+    ));
+    let followers = CardFilter {
+        kind: Some(CardKind::Follower),
+        ..CardFilter::ANY
+    };
+    let cost_value = CardFilter {
+        cost: Some(Box::new(Value::Const(1))),
+        ..CardFilter::ANY
+    };
+    for (id, draw) in [
+        (
+            BURN_FOLLOWER_SPELL,
+            Effect::DrawFiltered(followers.clone(), 1),
+        ),
+        (
+            BURN_HIGHEST_SPELL,
+            Effect::DrawHighestCost(followers.clone()),
+        ),
+        (BURN_COST_VALUE_SPELL, Effect::DrawFiltered(cost_value, 1)),
+    ] {
+        db.insert(spell(
+            id,
+            0,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::AddToHand(CardId::new(ADDED_TOKEN), Value::Const(1)),
+                    draw,
+                ]),
+            )],
+        ));
+    }
+    db.insert(spell(
+        TWO_FOLLOWERS_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::DrawFiltered(followers, 2),
+        )],
+    ));
+    db.insert(spell(
+        RAISE_BACK_SPELL,
+        0,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::ModifyCost(EffectTarget::Chosen(0), 1),
+                    Effect::HandToDeck(0),
+                ]),
+            )
+            .choose(ChoiceFilter::AllyHandFollower, 1),
+        ],
+    ));
+    db.insert(spell(
+        DRAW_TWO_DISCOUNT_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::Seq(vec![
+                Effect::Draw(Value::Const(2)),
+                Effect::ModifyCost(EffectTarget::Added, -1),
+            ]),
+        )],
+    ));
+    for (id, effect) in [
+        (
+            ADD_TO_DECK_SPELL,
+            Effect::AddToDeck(CardId::new(ADDED_TOKEN), 1),
+        ),
+        (
+            ADD_DESTROYED_TO_DECK_SPELL,
+            Effect::AddDestroyedHighestCostToDeck,
+        ),
+        (
+            REPLACE_DECK_SPELL,
+            Effect::ReplaceDeck(
+                [ADDED_TOKEN]
+                    .into_iter()
+                    .chain([BLANK_SPELL; 5])
+                    .map(CardId::new)
+                    .collect(),
+            ),
+        ),
+    ] {
+        db.insert(spell(id, 0, vec![Ability::new(Trigger::Spell, effect)]));
+    }
+    db.insert(spell(
+        BOUNCE_SPELL,
+        0,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::ReturnToHand(EffectTarget::Chosen(0)),
+            )
+            .choose(ChoiceFilter::OtherAllyFollower, 1),
+        ],
+    ));
     db.insert(CardDef {
         id: CardId::new(CRYSTAL_AMULET),
         name: "belief test crystal amulet".to_string(),
@@ -1023,6 +1152,21 @@ pub(crate) fn hand_index(game: &Game, seat: Seat, card: u32) -> usize {
 
 pub(crate) fn end_turn(game: &mut Game, db: &CardDb) {
     game.step(db, Action::EndTurn).expect("end the turn");
+}
+
+/// 次の指し手で使う乱数の値をすべて与える。`seat` が引くカードを順に並べ、続けて選択肢の番号を並べる。
+pub(crate) fn give(game: &mut Game, seat: Seat, draws: &[u32], choices: &[u8]) {
+    let draws = draws
+        .iter()
+        .map(|&card| cardsim_core::RandomValue::DeckCard {
+            seat,
+            card: CardId::new(card),
+            state: None,
+        });
+    let choices = choices
+        .iter()
+        .map(|&choice| cardsim_core::RandomValue::Choice(choice));
+    game.give_values(draws.chain(choices).collect());
 }
 
 /// 次の指し手で `seat` の山札から `card` を引く値を与える。山札は順の無い集まりなので、特定のカードを引かせたいテストは値で選ぶ。

@@ -16,6 +16,7 @@ mod keywords;
 mod last_words;
 mod leader_target;
 mod modes;
+mod play_condition;
 mod skybound_art;
 mod stats;
 mod summon;
@@ -417,6 +418,7 @@ pub(super) fn hold(game: &mut Game, seat: Seat, card: u32, countdown: Option<u8>
             countdown,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
 }
 

@@ -6,9 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cardsim_core::{
-    Ability, AbilityRead, CardDb, CardFilter, CardId, CardKind, ChoiceFilter, ChoiceSpec, Cond,
-    Effect, Game, InstanceId, Keywords, ReserveCard, Seat, SigilKind, Tribes, Trigger, Unit, Value,
-    effect::Target,
+    Ability, AbilityRead, Actor, CardDb, CardFilter, CardId, CardKind, ChoiceFilter, ChoiceSpec,
+    Cond, Effect, Game, InstanceId, Keywords, ReserveCard, Seat, SigilKind, Tribes, Trigger, Unit,
+    Value,
+    effect::{Event, Target},
 };
 use cardsim_data::CardCatalog;
 
@@ -189,10 +190,17 @@ impl Counter<'_> {
             add(&mut drafts, CountKind::Spellboost, count, None, false);
         }
         for (ability, reads) in &reads {
+            // 自身が場に出たときにしか働かない能力には、場で同名カードの数を表示しない。
+            // 変身後のカードは場に出た枚数に含まれず、自身の分を引くと1枚少なくなる [rule:count.same-name-entered] [rule:transform.no-enter]。
+            let spent =
+                matches!(place, Place::Board(_)) && works_only_on_own_entry(ability.trigger);
             let mut steps: Vec<&Effect> = Vec::new();
             for read in reads {
                 match *read {
                     AbilityRead::Step(step) => steps.push(step),
+                    AbilityRead::Cond(Cond::EnteredThisBattleNamedAtLeast(..))
+                    | AbilityRead::Value(Value::EnteredThisBattleNamed(_))
+                        if spent => {}
                     AbilityRead::Cond(cond) => {
                         if let Some((kind, value, goal)) =
                             self.condition(seat, card, place, cond, spellboost_from)
@@ -524,6 +532,19 @@ fn add(drafts: &mut Vec<Draft>, kind: CountKind, value: i32, goal: Option<i32>, 
         goals: goal.into_iter().collect(),
         x,
     });
+}
+
+/// 【ファンファーレ】か「これが場に出たとき」か。
+fn works_only_on_own_entry(trigger: Trigger) -> bool {
+    match trigger {
+        Trigger::Fanfare => true,
+        Trigger::On(watch) => watch.event == Event::Entered && watch.actor == Actor::This,
+        Trigger::Spell
+        | Trigger::Evolve
+        | Trigger::SuperEvolve
+        | Trigger::Engage(_)
+        | Trigger::Fused => false,
+    }
 }
 
 /// カードをプレイすると数が動く値。

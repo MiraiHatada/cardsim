@@ -4,12 +4,14 @@
 //! 公開する手札と場の数値は `CardDb`、名前・文面は目録から取る。
 
 use cardsim_app::{
-    AgentRecord, BoardView, Cards, DeckFile, ExtraPp, GameSetup, HandView, PlayerRecord, Session,
-    Visibility,
+    AgentRecord, BoardView, Cards, DeckFile, ExtraPp, FaceView, GameSetup, HandView, PlayerRecord,
+    Session, Visibility,
 };
 use cardsim_core::Timed;
+use cardsim_core::effect::{Rewrite, Target as EffectTarget, Until};
 use cardsim_core::{
-    Action, CardDef, CardId, CardKind, Class, Evolution, Game, InstanceId, Phase, Seat, Tribes,
+    Ability, Action, CardDef, CardId, CardKind, Class, DeckBottom, Effect, Evolution, Game,
+    InstanceId, Keywords, Phase, ReserveCard, Seat, Tribes, Trigger, Value,
 };
 use cardsim_data::CardCatalog;
 use cardsim_eumenides::RandomAgent;
@@ -369,6 +371,7 @@ fn a_crest_drops_its_prefix_and_keeps_its_countdown() {
             countdown: Some(3),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     let board = BoardView::build(&game, cards.db(), cards.catalog(), Visibility::hidden());
     let view = &board.seat(Seat::First).crests[0];
@@ -378,6 +381,87 @@ fn a_crest_drops_its_prefix_and_keeps_its_countdown() {
         "the crest prefix is dropped"
     );
     assert_eq!(view.countdown, Some(3));
+}
+
+/// 丸の絵は付与元のカードから取り、切り方は表の行に従う。表に無いクレストは進化前の絵を既定の位置で切る。
+#[test]
+fn a_crest_and_a_faith_show_the_circle_cut_from_their_parent_card() {
+    let parent = |id: u32| {
+        let mut meta = cardsim_testcards::meta(cardsim_testcards::db().get(CardId::new(102)));
+        meta.def.id = CardId::new(id);
+        meta.image_hash = format!("front-{id}");
+        meta.evo_image_hash = Some(format!("evolved-{id}"));
+        meta
+    };
+    let catalog = CardCatalog::from_metas(1, [10_133_110, 10_153_140, 99_999_990].map(parent))
+        .expect("3 cards");
+    let db = cardsim_testcards::db();
+    let decks = [vec![CardId::new(102); 40], vec![CardId::new(102); 40]];
+    let mut game = Game::new(&db, decks, 7).expect("the decks are valid");
+    let area = &mut game.players[Seat::First.index()].leader_area;
+    for (n, card) in [(1, 10_133_112), (2, 99_999_992)] {
+        area.crests.push(cardsim_core::Crest {
+            id: test_id(n),
+            card: CardId::new(card),
+            countdown: None,
+            once_used: false,
+            options_used: 0,
+            seq_step: 0,
+        });
+    }
+    area.faiths.push(cardsim_core::Faith {
+        source: CardId::new(10_153_140),
+        value: 4,
+        granted: Vec::new(),
+    });
+    let board = BoardView::build(&game, &db, &catalog, Visibility::hidden());
+    let seat = board.seat(Seat::First);
+    let face = |key: &str, x, y, diameter| FaceView {
+        image_key: Some(key.to_string()),
+        x,
+        y,
+        diameter,
+    };
+    assert_eq!(seat.crests[0].face, face("evolved-10133110", 500, 360, 205));
+    assert_eq!(seat.crests[1].face, face("front-99999990", 500, 350, 195));
+    assert_eq!(seat.faiths[0].face, face("front-10153140", 500, 327, 162));
+}
+
+/// デッキの下が勝利のカードに変わったことは、手札を伏せていても両方の席に見える。
+#[test]
+fn the_victory_card_under_a_deck_is_public() {
+    let cards = common::test_cards();
+    let mut game = session(&cards, 42, 0).game().clone();
+    game.players[Seat::Second.index()].deck_bottom = DeckBottom::Victory;
+    let board = BoardView::build(&game, cards.db(), cards.catalog(), Visibility::hidden());
+    assert!(!board.seat(Seat::First).deck_victory);
+    assert!(board.seat(Seat::Second).deck_victory);
+}
+
+/// 使ったエクストラPPは後攻の6ターン目に戻る [rule:extra-pp.rights]。4ターン目に使えば2ターン後。
+#[test]
+fn a_used_extra_pp_counts_the_turns_until_it_returns() {
+    let cards = common::test_cards();
+    let mut game = session(&cards, 42, 0).game().clone();
+    let mut returns = |turns: u32, extra: bool| {
+        let second = &mut game.players[Seat::Second.index()];
+        second.turns_taken = turns;
+        second.extra_pp = extra;
+        let board = BoardView::build(&game, cards.db(), cards.catalog(), Visibility::hidden());
+        [Seat::First, Seat::Second].map(|seat| board.seat(seat).extra_pp_returns_in)
+    };
+    assert_eq!(returns(4, true), [None, None]);
+    assert_eq!(returns(4, false), [None, Some(2)]);
+    assert_eq!(returns(6, false), [None, None]);
+}
+
+#[test]
+fn the_classes_of_the_seats_come_from_the_players() {
+    let cards = common::test_cards();
+    assert_eq!(
+        session(&cards, 42, 0).seat_classes(),
+        [Some(Class::Sword), Some(Class::Dragon)]
+    );
 }
 
 #[test]
@@ -434,4 +518,101 @@ fn the_owner_sees_the_extra_pp_arm_but_the_opponent_does_not() {
     assert_eq!(owner.seat(Seat::Second).extra_pp, ExtraPp::Armed);
     let hidden = BoardView::build(&game, cards.db(), cards.catalog(), Visibility::hidden());
     assert_eq!(hidden.seat(Seat::Second).extra_pp, ExtraPp::Available);
+}
+
+/// リーダーの印を得た後、失った後、期限が切れた後で表示が盤面と一致する。手札を伏せても印は見える。
+#[test]
+fn the_leader_marks_follow_the_board() {
+    const BARRIER: u32 = 900;
+    const SHIELD: u32 = 901;
+    const PLUS: u32 = 902;
+    const HURT_SELF: u32 = 903;
+    let mut db = cardsim_testcards::db();
+    for (id, effect) in [
+        (
+            BARRIER,
+            Effect::Grant(EffectTarget::OwnLeader, Keywords::BARRIER.into()),
+        ),
+        (
+            SHIELD,
+            Effect::Grant(
+                EffectTarget::OwnLeader,
+                Rewrite::DamageCap { at_least: 1, to: 0 }.until(Until::OpponentTurnEnd),
+            ),
+        ),
+        (
+            PLUS,
+            Effect::Grant(
+                EffectTarget::EnemyLeader,
+                Rewrite::DamageTakenPlus(2).into(),
+            ),
+        ),
+        (
+            HURT_SELF,
+            Effect::Damage(EffectTarget::OwnLeader, Value::Const(1)),
+        ),
+    ] {
+        db.insert(CardDef {
+            id: CardId::new(id),
+            name: format!("card-{id}"),
+            class: Class::Neutral,
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        });
+    }
+    let catalog = CardCatalog::from_metas(1, db.iter().map(cardsim_testcards::meta))
+        .expect("the card ids are distinct");
+    let decks = [vec![CardId::new(102); 40], vec![CardId::new(102); 40]];
+    let mut game = Game::new(&db, decks, 7).expect("the decks are valid");
+    for _ in 0..2 {
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("the mulligan is legal");
+    }
+    game.players[Seat::First.index()].hand = [BARRIER, SHIELD, PLUS, HURT_SELF]
+        .into_iter()
+        .zip(1..)
+        .map(|(card, n)| ReserveCard::new(test_id(n), CardId::new(card)))
+        .collect();
+    let leader = |game: &Game, seat: Seat, visibility: Visibility| {
+        let board = BoardView::build(game, &db, &catalog, visibility);
+        let view = board.seat(seat);
+        (
+            view.leader_barrier,
+            view.leader_zero_shield,
+            view.leader_damage_taken_bonus,
+        )
+    };
+    let both = |game: &Game, seat: Seat| {
+        let shown = leader(game, seat, Visibility::for_seats([true; 2], false));
+        assert_eq!(
+            leader(game, seat, Visibility::hidden()),
+            shown,
+            "the marks are public"
+        );
+        shown
+    };
+    let play = |game: &mut Game| {
+        game.step(&db, Action::Play { hand: 0 })
+            .expect("the play is legal");
+    };
+
+    assert_eq!(both(&game, Seat::First), (false, false, 0));
+    play(&mut game);
+    assert_eq!(both(&game, Seat::First), (true, false, 0));
+    play(&mut game);
+    assert_eq!(both(&game, Seat::First), (true, true, 0));
+    play(&mut game);
+    assert_eq!(both(&game, Seat::Second), (false, false, 2));
+    assert_eq!(both(&game, Seat::First), (true, true, 0));
+    // 自分のスペルのダメージで【バリア】を失う。
+    play(&mut game);
+    assert_eq!(both(&game, Seat::First), (false, true, 0));
+    // 相手のターン終了で能力が切れる。
+    game.step(&db, Action::EndTurn).expect("the turn ends");
+    assert_eq!(both(&game, Seat::First), (false, true, 0));
+    game.step(&db, Action::EndTurn).expect("the turn ends");
+    assert_eq!(both(&game, Seat::First), (false, false, 0));
+    assert_eq!(both(&game, Seat::Second), (false, false, 2));
 }

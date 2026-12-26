@@ -63,7 +63,7 @@ fn burned(session: &Session) -> (Seat, CardId) {
         .iter()
         .flat_map(|step| &step.moments)
         .find_map(|moment| match moment.event {
-            ViewEvent::Burned { seat, card } => Some((seat, card.truth)),
+            ViewEvent::Burned { seat, card, .. } => Some((seat, card.truth)),
             _ => None,
         })
         .expect("a card burns at the hand limit")

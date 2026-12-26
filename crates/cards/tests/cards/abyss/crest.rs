@@ -19,6 +19,7 @@ fn milteo_luzon_crest_suppresses_fanfare_and_enhance() {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
 
     // (card:10051120) のファンファーレは働かず、プレイしたフォロワーは進化する。
@@ -52,6 +53,7 @@ fn milteo_luzon_crest_suppresses_mino_enhance_and_its_cost() {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
@@ -78,6 +80,7 @@ fn milteo_luzon_crest_handles_the_played_follower_leaving_the_board() {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
     let moments = g.step_recording(&db, Action::Play { hand: 0 }).unwrap();
     assert!(
@@ -118,6 +121,7 @@ fn harsh_okubahana_crest_counts_the_drawn_card() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
         g.step(&db, Action::EndTurn).unwrap();
         let board = &g.player(Seat::First).board;
@@ -149,6 +153,7 @@ fn harsh_okubahana_crest_uses_current_hand_costs() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     g.step(&db, Action::EndTurn).unwrap();
     let board = &g.player(Seat::First).board;
@@ -174,6 +179,7 @@ fn harsh_okubahana_crest_needs_four_cards_of_the_same_cost() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     g.step(&db, Action::EndTurn).unwrap();
     let board = &g.player(Seat::First).board;
@@ -220,6 +226,7 @@ fn karon_crest_reanimates_at_turn_start() {
         countdown: Some(2),
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
     g.step(&db, Action::EndTurn).unwrap(); // 自分のターン終了
     g.step(&db, Action::EndTurn).unwrap(); // 相手のターン終了 → 自分のターン開始
@@ -243,6 +250,7 @@ fn karon_crest_reanimates_on_the_turn_its_countdown_reaches_zero() {
         countdown: Some(1),
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
     g.step(&db, Action::EndTurn).unwrap(); // 自分のターン終了
     g.step(&db, Action::EndTurn).unwrap(); // 相手のターン終了 → 自分のターン開始
@@ -292,6 +300,7 @@ fn doomsday_change_crest_adds_two_to_the_cemetery_at_turn_end() {
             countdown: None,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
 
     g.step(&db, Action::EndTurn).unwrap();
@@ -337,4 +346,58 @@ fn vania_crest_is_silent_for_damage_on_the_opponents_turn() {
     .unwrap();
     assert_eq!(g.player(Seat::First).life, own - 2);
     assert!(g.player(Seat::First).board.is_empty());
+}
+
+// 実機：クレスト1つとカウント1の(card:10362210) を持ち、【アクト】で割ってリーダーが【バリア】を持つ。
+// 続けて(card:11154110)、(card:11153310) の順にプレイする。
+// 【バリア】で0になったダメージでも(card:90051120) が出て、雪遊びは(card:90001140) を出す [rule:damage.leader-damaged-zero]。
+#[test]
+fn a_barriered_leader_still_gets_the_bat_and_the_wild_snowman_from_vanias_damage() {
+    const TEMPLE: u32 = 10362210; // (card:10362210)
+    const SNACK_CREST: u32 = 11103312; // (card:11103312)
+    let db = common::card_db();
+    let mut g = setup(&db, &[VANIA, SNOW_DAY], 7);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.life = 10;
+    let mut temple = card_on_board(&db, 600, TEMPLE);
+    temple.countdown = Some(1);
+    me.board = vec![temple];
+    me.leader_area.crests = vec![cardsim_core::Crest {
+        id: test_id(800),
+        card: CardId::new(SNACK_CREST),
+        countdown: Some(4),
+        once_used: false,
+        options_used: 0,
+        seq_step: 0,
+    }];
+    g.step(&db, Action::Engage { unit: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).life, 12, "the temple heals 2");
+
+    let moments = g
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("vania is played");
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("played First {VANIA}"),
+            format!("entered First {VANIA}"),
+            format!("crest gained First {VANIA_CREST}"),
+            "leader damaged First 0".to_string(),
+            "leader damaged Second 1".to_string(),
+            format!("fired First {VANIA_CREST}"),
+            format!("entered First {BAT}"),
+            format!("keywords changed {BAT}"),
+        ],
+        "the damage absorbed by the barrier still fires the crest"
+    );
+    assert_eq!(g.player(Seat::First).life, 12);
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board: Vec<u32> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| u.card.raw())
+        .collect();
+    assert_eq!(board, vec![VANIA, BAT, WILD_SNOWMAN]);
 }

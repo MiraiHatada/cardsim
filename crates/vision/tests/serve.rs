@@ -1003,7 +1003,7 @@ fn missing_artifacts_are_reported_once_after_the_handshake_and_reading_continues
     let signals = Signals::new();
     let clock = ManualClock::new();
     let (capture, steps) = ScriptedCapture::new(false, signals.clone());
-    let missing = vec![Artifact::Catalog, Artifact::Index, Artifact::Digits];
+    let missing = vec![Artifact::Index, Artifact::Digits, Artifact::Board];
     let served = start_serve(
         input,
         output.clone(),
@@ -1045,7 +1045,7 @@ fn missing_artifacts_are_reported_once_after_the_handshake_and_reading_continues
         .expect("the missing artifacts are reported");
     assert_eq!(
         missing,
-        vec![Artifact::Catalog, Artifact::Index, Artifact::Digits]
+        vec![Artifact::Index, Artifact::Digits, Artifact::Board]
     );
     assert_eq!(
         statuses(&lines)

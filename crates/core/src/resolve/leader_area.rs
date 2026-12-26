@@ -27,6 +27,7 @@ impl Game {
                 countdown,
                 once_used: false,
                 options_used: 0,
+                seq_step: 0,
             });
         let occurrence = Occurrence::CrestGained {
             seat,

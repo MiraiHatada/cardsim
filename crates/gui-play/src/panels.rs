@@ -1,4 +1,4 @@
-//! キャッシュする子のビュー（欄と場の段）。
+//! キャッシュする子のビュー（盤面の外の欄）。盤面の段のキャッシュは [`cardsim_gui_board::Board`] が持つ。
 //!
 //! 子のビューは [`PlayView`] の弱い参照と欄の種類だけを持ち、`render` で [`PlayView::panel`] に描くものを頼む。
 //! `PlayView` が表示データを作り直すと全部の子に通知する。
@@ -14,21 +14,20 @@ use gpui_kit::{
     AnyElement, Context, Entity, IntoElement, Render, StyleRefinement, WeakEntity, Window, div, px,
 };
 
-use cardsim_gui_parts::widgets::{HAND_H, Ui};
+use cardsim_gui_board::Stage;
+use cardsim_gui_parts::widgets::Ui;
 
-use super::board::{self, FIELD_ROW_H};
 use super::dock::{actions_pane, log_pane, think_pane};
 use super::layout::DOCK_H;
-use super::side::{INFO_W, LEFT_W, card_info_panel, left_panel};
+use super::side::{LEFT_W, left_panel};
 use super::toolbar::{TOOLBAR_H, status, toolbar};
 use super::view::PlayView;
 
-/// キャッシュする子のビューの種類。`Metrics::panel_renders` の添え字にもなる。
+/// 描き直しを数える欄。盤面の外の欄（[`Pane`]）と盤面の段（[`Stage`]）。`Metrics::panel_renders` の添え字になる。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Toolbar,
     Left,
-    Right,
     Dock,
     Status,
     Field(Seat),
@@ -36,10 +35,9 @@ pub enum Panel {
 }
 
 impl Panel {
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 8] = [
         Panel::Toolbar,
         Panel::Left,
-        Panel::Right,
         Panel::Dock,
         Panel::Status,
         Panel::Field(Seat::First),
@@ -54,7 +52,6 @@ impl Panel {
         match self {
             Panel::Toolbar => "toolbar",
             Panel::Left => "left",
-            Panel::Right => "right",
             Panel::Dock => "dock",
             Panel::Status => "status",
             Panel::Field(Seat::First) => "field-first",
@@ -68,13 +65,45 @@ impl Panel {
         match self {
             Panel::Toolbar => 0,
             Panel::Left => 1,
-            Panel::Right => 2,
-            Panel::Dock => 3,
-            Panel::Status => 4,
-            Panel::Field(Seat::First) => 5,
-            Panel::Field(Seat::Second) => 6,
-            Panel::Hand(Seat::First) => 7,
-            Panel::Hand(Seat::Second) => 8,
+            Panel::Dock => 2,
+            Panel::Status => 3,
+            Panel::Field(Seat::First) => 4,
+            Panel::Field(Seat::Second) => 5,
+            Panel::Hand(Seat::First) => 6,
+            Panel::Hand(Seat::Second) => 7,
+        }
+    }
+}
+
+impl From<Stage> for Panel {
+    fn from(stage: Stage) -> Self {
+        match stage {
+            Stage::Field(seat) => Panel::Field(seat),
+            Stage::Hand(seat) => Panel::Hand(seat),
+        }
+    }
+}
+
+/// キャッシュする子のビューの種類。盤面の外の欄。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pane {
+    Toolbar,
+    Left,
+    Dock,
+    Status,
+}
+
+impl Pane {
+    const ALL: [Pane; 4] = [Pane::Toolbar, Pane::Left, Pane::Dock, Pane::Status];
+}
+
+impl From<Pane> for Panel {
+    fn from(pane: Pane) -> Self {
+        match pane {
+            Pane::Toolbar => Panel::Toolbar,
+            Pane::Left => Panel::Left,
+            Pane::Dock => Panel::Dock,
+            Pane::Status => Panel::Status,
         }
     }
 }
@@ -82,13 +111,13 @@ impl Panel {
 /// `PlayView` の子のビュー。`PlayView` が生きている間だけ描く。
 pub(super) struct PanelView {
     play: WeakEntity<PlayView>,
-    panel: Panel,
+    pane: Pane,
 }
 
 impl Render for PanelView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = self.panel;
-        match self.play.update(cx, |play, cx| play.panel(panel, cx)) {
+        let pane = self.pane;
+        match self.play.update(cx, |play, cx| play.pane(pane, cx)) {
             Ok(element) => element,
             Err(_) => div().into_any_element(),
         }
@@ -97,43 +126,37 @@ impl Render for PanelView {
 
 /// キャッシュする全部の子のビュー。
 pub(super) struct Panels {
-    views: [Entity<PanelView>; Panel::COUNT],
+    views: [Entity<PanelView>; Pane::ALL.len()],
 }
 
 impl Panels {
     pub(super) fn new(cx: &mut Context<PlayView>) -> Self {
         let play = cx.weak_entity();
-        let views = Panel::ALL.map(|panel| {
+        let views = Pane::ALL.map(|pane| {
             let play = play.clone();
-            cx.new(move |_| PanelView { play, panel })
+            cx.new(move |_| PanelView { play, pane })
         });
         Self { views }
     }
 
-    pub(super) fn get(&self, panel: Panel) -> &Entity<PanelView> {
-        &self.views[panel.index()]
+    pub(super) fn get(&self, pane: Pane) -> &Entity<PanelView> {
+        &self.views[pane as usize]
     }
 
-    pub(super) fn all(&self) -> &[Entity<PanelView>; Panel::COUNT] {
+    pub(super) fn all(&self) -> &[Entity<PanelView>] {
         &self.views
     }
 }
 
 /// 子のビューの大きさ。
 /// 欄の外側の大きさはキャッシュする前の要素と同じにする。
-/// 場の段の幅は中身（スロット5つと間隔）で決まるので、`w_full` にしない。
-pub(super) fn cached_style(panel: Panel, screen: &super::screen::PlayScreen) -> StyleRefinement {
+pub(super) fn cached_style(pane: Pane) -> StyleRefinement {
     let style = StyleRefinement::default();
-    match panel {
-        Panel::Toolbar => style.h(px(TOOLBAR_H)).w_full().flex_none(),
-        Panel::Left => style.w(px(LEFT_W)).h_full().flex_none(),
-        Panel::Right => style.w(px(INFO_W)).h_full().flex_none(),
-        Panel::Dock => style.h(px(DOCK_H)).w_full().flex_none(),
-        Panel::Status => status_style(),
-        Panel::Field(seat) => style
-            .h(px(FIELD_ROW_H))
-            .w(px(board::row_width(screen, seat))),
-        Panel::Hand(_) => style.h(px(HAND_H)).w_full(),
+    match pane {
+        Pane::Toolbar => style.h(px(TOOLBAR_H)).w_full().flex_none(),
+        Pane::Left => style.w(px(LEFT_W)).h_full().flex_none(),
+        Pane::Dock => style.h(px(DOCK_H)).w_full().flex_none(),
+        Pane::Status => status_style(),
     }
 }
 
@@ -144,8 +167,8 @@ pub(super) fn status_style() -> StyleRefinement {
 
 impl PlayView {
     /// 子のビュー1つを描く。[`PanelView::render`] から呼ぶ。
-    pub(super) fn panel(&mut self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
-        self.metrics.borrow_mut().panel_renders[panel.index()] += 1;
+    pub(super) fn pane(&mut self, pane: Pane, cx: &mut Context<Self>) -> AnyElement {
+        self.metrics.borrow_mut().count_render(pane.into());
         let Some(screen) = self.screen_data.clone() else {
             return div().into_any_element();
         };
@@ -153,12 +176,18 @@ impl PlayView {
             palette: cardsim_gui_parts::palette::current(cx),
             labels: self.labels,
             art: self.art.read(cx),
+            zoom: 1.,
         };
-        match panel {
-            Panel::Toolbar => toolbar(ui, &screen, &self.toolbar_input(cx)),
-            Panel::Left => left_panel(ui, &screen, self.left_tab, &self.side_input(cx)),
-            Panel::Right => card_info_panel(ui, self.info_card.as_ref()),
-            Panel::Dock => {
+        match pane {
+            Pane::Toolbar => toolbar(ui, &screen, &self.toolbar_input(cx)),
+            Pane::Left => left_panel(
+                ui,
+                &screen,
+                self.info_card.as_ref(),
+                self.left_tab,
+                &self.side_input(cx),
+            ),
+            Pane::Dock => {
                 let input = self.dock_input(cx);
                 h_flex()
                     .h(px(DOCK_H))
@@ -173,26 +202,12 @@ impl PlayView {
                     .child(log_pane(ui, &screen.timeline, &self.log_scroll, &input))
                     .into_any_element()
             }
-            Panel::Status => {
+            Pane::Status => {
                 let opponent = self.game.as_ref().map_or_else(String::new, |game| {
                     ui.labels.agent_name(game.agent().name())
                 });
                 status(ui, &screen, &opponent)
             }
-            Panel::Field(seat) => board::board_row(ui, &screen, seat, &self.board_input(cx)),
-            Panel::Hand(seat) => h_flex()
-                .w_full()
-                .justify_center()
-                .items_center()
-                .gap(px(12.))
-                .child(board::leader_panel(
-                    ui,
-                    &screen,
-                    seat,
-                    &self.board_input(cx),
-                ))
-                .child(board::hand_row(ui, &screen, seat, &self.board_input(cx)))
-                .into_any_element(),
         }
     }
 }

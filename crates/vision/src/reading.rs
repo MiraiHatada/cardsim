@@ -3,9 +3,8 @@
 //! 目は意味づけをしない。
 //! ターンボタンは緑の輪が見えたかだけを出し、盤面の球と縁の光はそれぞれ測った色を別の欄へ出す。
 
-use cardsim_core::CardId;
 use cardsim_nerve::{
-    AbilityBadge, Board, BoardCard, BoardKind, Colour, Hand, HandCard, Hud, Reading, Side,
+    AbilityBadge, Board, BoardCard, BoardKind, Colour, Crests, Hand, HandCard, Hud, Reading, Side,
     TurnButton,
 };
 
@@ -23,6 +22,8 @@ pub struct SeenFrame {
     pub hand: Option<hand::Hand>,
     /// 盤面を読んだときだけ `Some`。
     pub board: Option<SeenBoard>,
+    /// クレストと信仰を読んだときだけ `Some`。
+    pub crests: Option<Crests>,
     pub ring: TurnRing,
 }
 
@@ -51,6 +52,7 @@ impl SeenFrame {
             hud: self.hud.clone(),
             hand: self.hand.as_ref().map(nerve_hand),
             board: self.board.as_ref().map(nerve_board),
+            crests: self.crests,
             turn_button: TurnButton {
                 // 緑の輪は「ターン終了以外の合法手が無い」を意味するが、目は輪が見えたかだけを出す。
                 green_ring: self.ring.green >= GREEN_RING_MIN,
@@ -68,14 +70,10 @@ fn nerve_hand(hand: &hand::Hand) -> Hand {
             .map(|card| HandCard {
                 index: card.index as u32,
                 seen: card.seen,
-                card: card.card_id.map(CardId::new),
-                name: card.name.clone(),
-                ocr: card.ocr.clone(),
                 cost_badge_x: card.cost_badge_x,
-                art: card.art_id.map(CardId::new),
-                art_conf: card.art_conf,
-                name_rate: card.name_rate,
-                name_margin: card.name_margin,
+                card: card.identity.and_then(|identity| identity.card.ok()),
+                inliers: card.identity.map(|identity| identity.inliers),
+                unidentified: card.identity.and_then(|identity| identity.card.err()),
             })
             .collect(),
     }
@@ -174,7 +172,7 @@ mod tests {
     use crate::board::{Rect, Side as BoardSide};
     use crate::board_read::Numbers;
     use crate::overlay::{BandColour, Halo, SideLight, SlotOverlay};
-    use cardsim_core::Rarity;
+    use cardsim_core::{CardId, Rarity};
 
     fn halo(left_hue: f32, right_hue: f32, top_hue: f32, top_lit: f32) -> Halo {
         let lit = BandColour {

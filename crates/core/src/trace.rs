@@ -193,7 +193,7 @@ pub enum LeaveTo {
     Played,
     /// 場に出た。新しい個体のIDを持つ。
     Board(InstanceId),
-    /// 墓場へ（捨てた、破壊された、手札の上限で燃えた）。
+    /// 墓場へ（捨てた、破壊された）。
     Cemetery,
     /// 消滅した。
     Banished,
@@ -308,7 +308,6 @@ pub enum Event {
         cards: Latent<Vec<InstanceId>>,
     },
     /// 手札かデッキからカードが出た。`from` は出た領域。`kinds` は `cards` と同じ並びのカードの種類で、場や墓場に現れて見えたときだけ観測者が知る。
-    /// ただし、引いて手札の上限で燃えたカードは、墓場を増やしても種類を知るのは持ち主だけ [rule:zones.hand-limit]。
     Leave {
         /// 出たカードの持ち主。手札とデッキの枚数の増減として見える。
         seat: Seat,
@@ -318,6 +317,15 @@ pub enum Event {
         played: Option<PublicPlay>,
         cards: Latent<Vec<InstanceId>>,
         kinds: Latent<Vec<CardId>>,
+    },
+    /// デッキから引いたカードが手札の上限で燃えた [rule:zones.hand-limit]。引き方は両者に見える。
+    Burned {
+        seat: Seat,
+        method: DrawMethod,
+        /// 燃えた個体。誰にも見えない。
+        card: Latent<InstanceId>,
+        /// 燃えたカードの種類。持ち主だけが知る。
+        kind: Latent<CardId>,
     },
     /// ターンが始まった。ここから次のターンの境目までの乱数の値は、このターンの `turn` の下に置く。
     TurnStart { seat: Seat },
@@ -719,6 +727,24 @@ impl Game {
         kinds_known_to: SeatSet,
     ) {
         self.push_leave(seat, to, from, None, cards, known_to, kinds_known_to);
+    }
+
+    /// デッキから引いたカードが手札の上限で燃えたことを積む。個体は誰も知らず、種類は持ち主だけが知る [rule:zones.hand-limit]。
+    pub(crate) fn trace_burned(
+        &mut self,
+        seat: Seat,
+        method: DrawMethod,
+        card: InstanceId,
+        kind: CardId,
+    ) {
+        if let Some(trace) = self.history.get_mut() {
+            trace.push(Event::Burned {
+                seat,
+                method,
+                card: Latent::secret(card),
+                kind: Latent::new(kind, SeatSet::of(seat)),
+            });
+        }
     }
 
     /// 手札のカードをプレイしたことを積む。プレイしたカードは公開で、払ったPPなど観測者に見える値を持つ。

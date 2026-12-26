@@ -26,7 +26,7 @@
 //     正規の文書からの引用は数えない。`rule:`・`kamo:` はテストから引かれていなければ落とす。
 //     テストは `crates/<crate>/tests/` のファイルと、`crates/<crate>/src/` の `#[cfg(test)]` の直後の `mod tests` から後ろ。
 //     `fact:` はコードかテストのどちらかから引かれていればよい。
-//     実装かテストをまだ持たない `rule:` は `ward/rules/untested-rules.txt` に並べ、テストから引かれたら消す。
+//     実装とテストより先に書いた `rule:`・`fact:` は `ward/rules/pending-names.txt` に並べ、`rule:` はテストから、`fact:` は `crates/` のどこかから引かれたら消す。
 //
 // 1・7・8・9・10は、1件でもあれば落ちる。
 //
@@ -55,8 +55,8 @@ import {
   loadExcludedNameParts,
   loadReferences,
   loadStats,
-  loadUntestedRules,
-  UNTESTED_RULES_FILE,
+  loadPendingNames,
+  PENDING_NAMES_FILE,
 } from "./data.ts";
 import { type Corpora, Loader, existingFiles } from "./load.ts";
 import { canonicalDocuments, codeFiles, Patterns } from "./patterns.ts";
@@ -201,7 +201,7 @@ export async function runFiles(
     .map(([at, name]) => `undefined name: [${name}] at ${at}`);
   results.failures.push(...undefinedRefs);
   results.failures.push(
-    ...uncitedFailures(defined, results.refs, canonical, await loadUntestedRules(root)),
+    ...uncitedFailures(defined, results.refs, canonical, await loadPendingNames(root)),
   );
   results.defined = defined.size;
   results.failures.push(...checkPairs(checkout.shape, results.pairs, cards));
@@ -216,14 +216,14 @@ export async function runFiles(
 /**
  * `crates/` に引用の無い項目と、`crates/` の実装コードにだけ引用のある `rule:`・`kamo:` を分けて報告する。
  * 正規の文書からの引用は数えない。
- * `untested` にある `rule:` は引用を免除する（実機で確かめた正を、実装とテストより先に文書へ入れたもの）。
- * テストから引用された名前や定義の無い名前が一覧に残っていればエラーにする。
+ * `pending` にある名前は引用を免除する（実機で確かめた正を、実装とテストより先に文書へ入れたもの）。
+ * もう引かれている名前（`rule:` はテストから、`fact:` は `crates/` のどこかから）や定義の無い名前が一覧に残っていればエラーにする。
  */
 function uncitedFailures(
   defined: ReadonlyMap<string, string>,
   refs: readonly (readonly [string, string, boolean])[],
   canonical: readonly string[],
-  untested: readonly string[],
+  pending: readonly string[],
 ): readonly string[] {
   const cited = new Set<string>();
   const citedByTest = new Set<string>();
@@ -243,7 +243,7 @@ function uncitedFailures(
   const uncited: [string, string][] = [];
   const notInTests: [string, string][] = [];
   for (const [name, at] of defined) {
-    if (untested.includes(name)) {
+    if (pending.includes(name)) {
       continue;
     }
     if (!cited.has(name)) {
@@ -265,12 +265,18 @@ function uncitedFailures(
       ...notInTests.map(([name, at]) => `[${name}] at ${at}`),
     );
   }
-  for (const name of untested) {
+  if ([...uncited, ...notInTests].some(([name]) => /^(?:rule|fact):/u.test(name))) {
+    failures.push(
+      `if a rule or fact was verified and written before its code and tests, add its name to ${PENDING_NAMES_FILE}; otherwise cite it`,
+    );
+  }
+  for (const name of pending) {
     if (!defined.has(name)) {
-      failures.push(`${UNTESTED_RULES_FILE}: ${name} is not defined`);
-    } else if (citedByTest.has(name)) {
+      failures.push(`${PENDING_NAMES_FILE}: ${name} is not defined`);
+    } else if (needsTest(name) ? citedByTest.has(name) : cited.has(name)) {
+      const where = needsTest(name) ? "by a test" : "in crates";
       failures.push(
-        `${UNTESTED_RULES_FILE}: ${name} is cited by a test now; remove it from the list`,
+        `${PENDING_NAMES_FILE}: ${name} is cited ${where} now; remove it from the list`,
       );
     }
   }

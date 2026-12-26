@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
+use cardsim_core::OptionProgress;
 
 /// 場に置くアミュレット。印を持つカードは印1で置く。
 fn amulet(db: &CardDb, id: u32, card: u32) -> Unit {
@@ -527,6 +528,32 @@ fn almerize_crest_adds_a_free_sword_then_a_free_cup() {
     game.step(&db, Action::EndTurn).unwrap();
     game.step(&db, Action::EndTurn).unwrap();
     assert_eq!(hand_cost(&db, &game, GOLDEN_CUP), Some(0));
+}
+
+/// (card:11024122) で次に働く選択肢は（1）→（2）→（1）と巡る [rule:crest.sequential]。
+#[test]
+fn almerize_crest_reports_the_next_option() {
+    let db = card_db();
+    let mut game = evolvable_game(&db, &[ALMERIZE], 3);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let crest = game.player(Seat::First).leader_area.crests[0].id;
+    let next = |option| {
+        Some(OptionProgress {
+            next: Some(option),
+            spent: 0,
+        })
+    };
+    assert_eq!(game.option_progress(&db, crest), next(0));
+
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(hand_cost(&db, &game, GOLDEN_SWORD), Some(0), "（1）");
+    assert_eq!(game.option_progress(&db, crest), next(1));
+
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(hand_cost(&db, &game, GOLDEN_CUP), Some(0), "（2）");
+    assert_eq!(game.option_progress(&db, crest), next(0));
 }
 
 // (card:11024120) を超進化させるとクレストのカウントが4になり、自分のターン終了時に計4回働く。

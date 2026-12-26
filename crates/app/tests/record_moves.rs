@@ -157,6 +157,7 @@ fn the_detail_and_the_replay_count_the_same_moves() {
         cards.db(),
         cards.catalog(),
         Visibility::for_seats([true; 2], false),
+        cardsim_core::Seat::First,
         Labels::JA,
     );
 
@@ -229,6 +230,7 @@ fn the_detail_and_the_replay_do_not_count_the_extra_pp_arm() {
         cards.db(),
         cards.catalog(),
         Visibility::for_seats([true; 2], false),
+        cardsim_core::Seat::First,
         Labels::JA,
     );
 

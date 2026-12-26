@@ -38,12 +38,15 @@ use crate::trace::{GroupRef, HandPublic, Latent, SeatSet, Selector};
 
 use referent::ReferentGroups;
 
+pub use inspect::OptionProgress;
+
 mod choosing;
 mod damage;
 mod eval;
 mod filters;
 mod inspect;
 mod leader_area;
+mod play_condition;
 mod referent;
 mod stats;
 mod targets;

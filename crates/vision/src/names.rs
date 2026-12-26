@@ -1,13 +1,13 @@
 //! OCRテキストとカタログのカード名の曖昧な照合。
 //!
 //! 候補はすべてのカード名とスタイル名（スタイル名は親カードと同じカードIDを指す）。
-//! 手札の名前は次のカードに隠れるため、OCRテキストを候補名の接頭辞と照合する。
+//! 画面の名前は末尾がほかのものに隠れることがあるため、OCRテキストを候補名の接頭辞と照合する。
 //! `truncated` が真なら、接頭辞より後ろの文字に加算するコストを下げる。
 //! 採用には `MAX_RATE` 以下のコスト率と `MIN_MARGIN` 以上のマージンを要する。
 //! 誤ったカードIDを返すより `None` を返すことを優先する。
 
 use cardsim_data::CardCatalog;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// OCRが混同しやすい2文字を置換するコスト（ツ/ッ、の/0、怠/立 …）。
 const CONFUSION_COST: f32 = 0.3;
@@ -136,7 +136,7 @@ impl NameMatch {
     }
 }
 
-/// 固定した候補集合に対する照合器。
+/// OCRの結果をあらかじめ登録した候補名と照合する。
 pub struct NameMatcher {
     entries: Vec<Entry>,
     group_map: HashMap<char, u8>,
@@ -205,34 +205,13 @@ impl NameMatcher {
         ))
     }
 
-    /// カタログ名かスタイル名が同定するカードIDすべて（正解の採点用）。
-    pub fn ids_of_name(&self, name: &str) -> Vec<u32> {
-        let norm = normalize(name);
-        self.entries
-            .iter()
-            .filter(|e| e.norm == norm)
-            .flat_map(|e| e.ids.iter().copied())
-            .collect()
-    }
-
-    /// カードIDからカード名を引く。
-    pub fn name_of_id(&self, id: u32) -> Option<String> {
-        self.entries
-            .iter()
-            .find(|e| e.ids.contains(&id))
-            .map(|e| e.name.clone())
-    }
-
-    /// 許可したカードID集合で候補を絞る。
-    pub fn from_candidate_ids(catalog: &CardCatalog, allowed: Option<&HashSet<u32>>) -> Self {
+    /// 目録のすべてのカードを候補にする。
+    pub fn from_catalog(catalog: &CardCatalog) -> Self {
         let group_map = build_group_map();
         let mut by_norm: HashMap<Vec<char>, Entry> = HashMap::new();
         let mut rank: HashMap<u32, (bool, bool, u32)> = HashMap::new();
         for meta in catalog.iter() {
             let id = meta.def.id.raw();
-            if allowed.is_some_and(|a| !a.contains(&id)) {
-                continue;
-            }
             rank.insert(id, (meta.is_token, !meta.rotation, id));
             let names = std::iter::once(meta.def.name.as_str())
                 .chain(meta.styles.iter().map(|s| s.name.as_str()));
@@ -265,20 +244,6 @@ impl NameMatcher {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Self { entries, group_map }
     }
-}
-
-/// `.damo` のデッキを読み込み、カードIDの集合を返す。
-pub fn load_deck_ids(path: &std::path::Path) -> Result<HashSet<u32>, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read deck '{}': {e}", path.display()))?;
-    let file = cardsim_kamo::parse_deck(&text)
-        .map_err(|e| format!("failed to parse deck '{}': {e}", path.display()))?;
-    Ok(file
-        .deck
-        .cards
-        .into_iter()
-        .map(|card| card.value.id.raw())
-        .collect())
 }
 
 /// `q` と `c` の最もよい接頭辞の重みつき編集距離。

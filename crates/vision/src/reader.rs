@@ -1,4 +1,4 @@
-//! 読み手（WindowsのOCR・カードの目録・索引）の組み立て。
+//! 読み手（カードの見本・数字の見本・盤面の重み・目印の見本）の組み立て。
 //!
 //! 入口は成果物のパスと数字の見本の中身を [`ReaderConfig`] に詰めて渡し、[`ReaderConfig::build`] がデータディレクトリの既定を解いて [`Reader`] を組む。
 //! 撮った1枚を読むのは [`Reader::read`] で、欠けた成果物は [`Reader::missing_artifacts`] が返す。
@@ -9,46 +9,23 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::path::PathBuf;
 
-use cardsim_core::Class;
 use cardsim_nerve::{Artifact, BoardKind, Overlay, Scene, SceneState, TurnClue};
 
 use crate::board_read::{self, BoardModel};
+use crate::crests::CrestReader;
 use crate::digits::Digits;
 use crate::gallery::Gallery;
+use crate::hand_memory::HandMemory;
 use crate::layout::Place;
 use crate::marks::Marks;
 use crate::serve::{Frame, Reader};
-use crate::{DataDirs, art, board, hand, hud, overlay, reading, scene};
-
-/// 目録を `.bin` のディレクトリから開く（無いか古ければ `cards_path` から作り直す）。
-/// 作り直したことと、`.bin` を書けなかったことは `log` に出す。
-pub fn open_catalog(
-    cards_path: &std::path::Path,
-    cache_dir: &std::path::Path,
-    log: &mut dyn Write,
-) -> Result<cardsim_data::CardCatalog, String> {
-    let opened = cardsim_files::open_catalog(cards_path, cache_dir)
-        .map_err(|e| format!("failed to load catalog '{}': {e}", cards_path.display()))?;
-    if let Some(reason) = &opened.rebuilt {
-        let _ = writeln!(
-            log,
-            "rebuilt the card catalog from {} ({reason})",
-            cards_path.display()
-        );
-    }
-    if let Some(warning) = &opened.cache_warning {
-        let _ = writeln!(log, "warning: {warning}");
-    }
-    Ok(opened.catalog)
-}
+use crate::{DataDirs, board, hand, hud, overlay, reading, scene};
 
 /// 読み手を組むための成果物のパスと設定。
 /// 成果物のパスの `None` はデータディレクトリの既定。
 /// 数字の見本はパスではなく中身で渡す（入口が実行ファイルに埋め込んだ見本か、`--digits` のファイル）。
 #[derive(Clone, Debug, Default)]
 pub struct ReaderConfig {
-    pub cards: Option<PathBuf>,
-    pub index: Option<PathBuf>,
     pub gallery: Option<PathBuf>,
     /// 数字の見本の中身。`None` なら数字を読まない。
     pub digits: Option<Cow<'static, [u8]>>,
@@ -56,17 +33,19 @@ pub struct ReaderConfig {
     pub board_model: Option<Cow<'static, [u8]>>,
     /// 目印の見本のバイト列。`None` なら成果物の不足を通知する。
     pub marks: Option<Cow<'static, [u8]>>,
-    pub deck: Option<PathBuf>,
-    pub class: Option<Class>,
     pub no_hand: bool,
     pub no_board: bool,
+    pub no_crests: bool,
+    /// 最後の照合から配置と絵が変わらない手札の位置で、同定結果を再利用する。
+    /// 個別の画像の同定結果が読み込み順に左右されないよう、連続撮影したフレームを読むときだけ有効にする。
+    pub remember_hand: bool,
     /// 手札の読みの計測の行を `log` に出す。
     pub timing: bool,
     /// 盤面のカードの帯の生の測定値を `log` に出す（開発の調整）。
     pub overlay: bool,
 }
 
-/// 組み立てた読み手と、成果物またはデッキを読めなかった最初の誤り。
+/// 組み立てた読み手と、成果物の読み込みで最初に起きたエラー。
 /// 1枚だけ読む呼び手は、誤りがあれば [`Reader::read`] を呼ばずに終える。
 /// 欠けた成果物は読み手の [`Reader::missing_artifacts`] が返す。
 pub struct BuiltReader {
@@ -80,14 +59,17 @@ struct EyeReader {
     /// 手札と盤面は場面が対戦中だと分かるときだけ読む。
     marks: Option<Marks>,
     board_model: Option<BoardModel>,
-    hand: Option<hand::HandReader>,
-    /// 盤面のカードを照合する公式の絵の見本。
+    /// 手札と盤面のカードを照合する公式の絵の見本。
     gallery: Option<Gallery>,
+    /// クレストと信仰の読み手。読み取りを無効にした場合や数字・輪・縁の見本が使えない場合は `None`。
+    crests: Option<CrestReader>,
     /// 同定したカードの種類と形を引くカードIDテーブル。
     cards: cardsim_cards::CardIdTable,
     missing: Vec<Artifact>,
     skip_hand: bool,
     skip_board: bool,
+    /// 手札の位置ごとに最後に照合した画像と同定結果。[`ReaderConfig::remember_hand`] が偽なら `None`。
+    hand_memory: Option<HandMemory>,
     timing: bool,
     overlay: bool,
     /// 警告と計測の書き出し先。入口が標準エラーを渡す。
@@ -98,7 +80,7 @@ struct EyeReader {
 #[derive(Default)]
 struct ArtifactReport {
     missing: Vec<Artifact>,
-    /// 成果物またはデッキを読めなかった最初の誤り。1枚だけ読む呼び手が終えるために使う。`serve` は読みを続ける。
+    /// 成果物の読み込みで最初に起きたエラー。`read` はエラーで終了し、`serve` は読み続ける。
     read_error: Option<String>,
 }
 
@@ -127,42 +109,19 @@ impl ReaderConfig {
     /// データディレクトリの既定を解いて読み手を組む。警告と計測は `log` に出す。
     pub fn build(self, dirs: &DataDirs, mut log: Box<dyn Write>) -> BuiltReader {
         let Self {
-            cards,
-            index,
             gallery,
             digits,
             board_model,
             marks,
-            deck,
-            class,
             no_hand,
             no_board,
+            no_crests,
+            remember_hand,
             timing,
             overlay,
         } = self;
-        let cards_path = cards.unwrap_or_else(|| dirs.cards_json(cardsim_data::DataLang::Ja));
         let gallery_path = gallery.unwrap_or_else(|| dirs.eye_gallery());
         let mut artifacts = ArtifactReport::default();
-
-        // 有るのに開けないのは誤り。無いのは成果物の不足で、手札を飛ばして読みを続ける。
-        let catalog_missing = !cards_path.exists();
-        let catalog = if catalog_missing {
-            let _ = writeln!(
-                log,
-                "warning: card catalog '{}' not found, skipping the hand",
-                cards_path.display()
-            );
-            artifacts.note(Artifact::Catalog);
-            None
-        } else {
-            match open_catalog(&cards_path, dirs.catalog_dir(), &mut *log) {
-                Ok(catalog) => Some(catalog),
-                Err(error) => {
-                    artifacts.fail(error, Some(Artifact::Catalog), &mut *log);
-                    None
-                }
-            }
-        };
 
         // 数字の見本は入口が中身を渡す。渡されなければ成果物の不足に数え、数字を読まずに読みを続ける。
         // 中身の形が合わないのは誤り。
@@ -213,23 +172,8 @@ impl ReaderConfig {
                 None
             }
         };
-        let index_path = match art::choose_index(index.as_deref(), &dirs.eye_index()) {
-            Ok(Some(path)) => Some(path),
-            Ok(None) => {
-                let _ = writeln!(
-                    log,
-                    "warning: art index not found, skipping the art matching"
-                );
-                artifacts.note(Artifact::Index);
-                None
-            }
-            Err(error) => {
-                artifacts.fail(error, Some(Artifact::Index), &mut *log);
-                None
-            }
-        };
-
-        let gallery = if no_board {
+        // 見本が無ければ、手札は並びと枚数だけ、盤面は枠と数字だけ、クレストは有無と数だけを読む。
+        let gallery = if no_hand && no_board && no_crests {
             None
         } else if gallery_path.exists() {
             match Gallery::load(&gallery_path) {
@@ -242,7 +186,7 @@ impl ReaderConfig {
         } else {
             let _ = writeln!(
                 log,
-                "warning: card gallery '{}' not found, skipping the board card ids; build it with `{}`",
+                "warning: card gallery '{}' not found, skipping the card ids; build it with `{}`",
                 gallery_path.display(),
                 crate::gallery::REBUILD_COMMAND
             );
@@ -250,48 +194,26 @@ impl ReaderConfig {
             None
         };
 
-        let hand = if no_hand {
-            None
-        } else if let Some(catalog) = &catalog {
-            let mut warnings = Vec::new();
-            let hand = match hand::build_hand_reader(
-                catalog,
-                deck.as_deref(),
-                class,
-                index_path.as_deref(),
-                &mut warnings,
-            ) {
-                Ok(Some(reader)) => Some(reader),
-                Ok(None) => None,
-                Err(error) => {
-                    // 壊れた索引は成果物の不足。デッキは利用者の入力なので、成果物には数えない。
-                    let artifact = match &error {
-                        hand::HandBuildError::Index(_) => Some(Artifact::Index),
-                        hand::HandBuildError::Deck(_) => None,
-                    };
-                    artifacts.fail(error.message().to_string(), artifact, &mut *log);
-                    None
-                }
-            };
-            for warning in warnings {
-                let _ = writeln!(log, "{warning}");
+        let crests = match (&digits, no_crests) {
+            (Some(digits), false) => {
+                let samples = gallery.as_ref().map(Gallery::crests).unwrap_or_default();
+                CrestReader::new(digits, samples)
             }
-            hand
-        } else {
-            None
+            _ => None,
         };
 
         BuiltReader {
             reader: Box::new(EyeReader {
+                crests,
                 digits,
                 marks,
                 board_model,
-                hand,
                 gallery,
                 cards: cardsim_cards::card_id_table(),
                 missing: artifacts.missing,
                 skip_hand: no_hand,
                 skip_board: no_board,
+                hand_memory: remember_hand.then(HandMemory::default),
                 timing,
                 overlay,
                 log,
@@ -311,11 +233,12 @@ impl Reader for EyeReader {
             digits,
             marks,
             board_model,
-            hand,
             gallery,
+            crests,
             cards,
             skip_hand,
             skip_board,
+            hand_memory,
             timing,
             overlay: print_overlay,
             log,
@@ -340,12 +263,14 @@ impl Reader for EyeReader {
         let hand = if *skip_hand || !state.as_ref().is_some_and(hand_visible) {
             None
         } else {
-            hand.as_ref().and_then(|reader| {
-                // 計測は入口が頼んだときだけ `log` に出す。
-                let timing_log: Option<&mut dyn Write> =
-                    if *timing { Some(&mut **log) } else { None };
-                reader.read(&image, timing_log)
-            })
+            // 計測を指定したときだけ結果を `log` に出す。
+            let timing_log: Option<&mut dyn Write> = if *timing { Some(&mut **log) } else { None };
+            match hand_memory {
+                Some(memory) => {
+                    hand::read_remembering(&image, gallery.as_ref(), memory, timing_log)
+                }
+                None => hand::read(&image, gallery.as_ref(), timing_log),
+            }
         };
         let board = match board_model {
             _ if *skip_board => None,
@@ -394,11 +319,32 @@ impl Reader for EyeReader {
             }
             _ => None,
         };
+        // 覆いがあっても見える枠を読むため、クレストと信仰は枠ごとに判定する。
+        let crests = match (crests, digits.as_ref()) {
+            (Some(reader), Some(digits))
+                if state
+                    .as_ref()
+                    .is_some_and(|state| state.scene == Scene::Battle) =>
+            {
+                let started = std::time::Instant::now();
+                let read = reader.read(&image, digits);
+                if *timing {
+                    let _ = writeln!(
+                        log,
+                        "crests: {:.2} ms",
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+                Some(read)
+            }
+            _ => None,
+        };
         let ring = hud::read_turn_ring(&image);
         Ok(reading::SeenFrame {
             hud,
             hand,
             board,
+            crests,
             ring,
         }
         .to_reading())

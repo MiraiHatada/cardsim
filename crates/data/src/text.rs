@@ -88,6 +88,42 @@ impl CardText {
             .join("\n\n")
     }
 
+    /// いちばん外側の「」で囲まれた文。出る順に、括弧を除いて返す。内側の「」は外側の文に含む。
+    /// 同じ段の中で括弧が閉じない文は除く。
+    pub fn quotations(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for section in &self.sections {
+            let mut depth = 0usize;
+            let mut quote = String::new();
+            for (index, line) in section.lines.iter().enumerate() {
+                if index > 0 && depth > 0 {
+                    quote.push('\n');
+                }
+                for c in line.text.chars() {
+                    match c {
+                        '「' => {
+                            if depth > 0 {
+                                quote.push(c);
+                            }
+                            depth += 1;
+                        }
+                        '」' if depth == 1 => {
+                            depth = 0;
+                            out.push(core::mem::take(&mut quote));
+                        }
+                        '」' if depth > 1 => {
+                            depth -= 1;
+                            quote.push(c);
+                        }
+                        _ if depth > 0 => quote.push(c),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// 【モード】の選択肢「（1）…」「（2）…」の文面。番号の順に続くものを並べ、無ければ空。
     pub fn mode_options(&self) -> Vec<String> {
         let mut out = Vec::new();

@@ -59,6 +59,7 @@ mod effect_steps {
                     countdown: None,
                     once_used: false,
                     options_used: 0,
+                    seq_step: 0,
                 });
         }
         g.step(&db, Action::Engage { unit: 0 }).expect("engage");
@@ -111,6 +112,7 @@ mod effect_steps {
                     countdown: None,
                     once_used: false,
                     options_used: 0,
+                    seq_step: 0,
                 });
         }
         g.step(&db, Action::Engage { unit: 0 }).expect("engage");

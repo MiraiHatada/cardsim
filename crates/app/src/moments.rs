@@ -1,17 +1,18 @@
 //! 1手の中の経過を、見える範囲を適用して画面へ渡す形にする。
 //!
-//! 隠す判定はこのファイルの変換だけにある。
-//! 説明文は変換の後の [`MomentEvent`] から作るので、伏せた値を説明文に書く経路が無い。
+//! 見えるかどうかの判定はこのファイルだけに置く。
+//! 付いた変化の一覧を作るときは、盤面に現れた差を示すために隠れた経過も読む。
+//! ログの文は変換の後の [`MomentEvent`] から作るので、伏せた値を文に書く経路が無い。
 
+use cardsim_core::state::DeckBottom;
 use cardsim_core::{
-    AttackTarget, CardDb, CardDef, CardId, Game, InstanceId, KeywordChange, Moment, Seat, SeatSet,
-    StatsChange, ViewEvent,
+    AttackTarget, CardDb, CardId, Game, InstanceId, KeywordChange, LeaderMarkChange, Moment, Seat,
+    SeatSet, Stage, StatsChange, Unit, ViewEvent,
 };
 use cardsim_data::CardCatalog;
-use cardsim_describe::card_name;
 
 use crate::board::{BoardView, Visibility};
-use crate::labels::Labels;
+use crate::session::Step;
 
 /// 見える範囲を適用した経過の出来事。
 ///
@@ -70,6 +71,11 @@ pub enum MomentEvent {
     LeaderLifeSet {
         seat: Seat,
         life: i32,
+    },
+    /// `seat` のリーダーが持つ印の変化。盤面の印は公開情報。
+    LeaderMarksChanged {
+        seat: Seat,
+        change: LeaderMarkChange,
     },
     /// 破壊された。`seat` は離れる直前にいた側。
     Destroyed {
@@ -161,9 +167,16 @@ pub enum MomentEvent {
         card: Option<CardId>,
     },
     /// 手札が上限であふれて燃えた [rule:zones.hand-limit]。
+    /// `from_deck` はデッキから来たカードかどうか。
     Burned {
         seat: Seat,
         card: Option<CardId>,
+        from_deck: bool,
+    },
+    /// デッキが0枚のときにカードを引いて決着した [rule:zones.deck-out]。`seat` は引いた側。
+    DeckOut {
+        seat: Seat,
+        bottom: DeckBottom,
     },
     /// プレイしたスペルのカードが解決後に墓場へ行った。
     PutInCemetery {
@@ -195,11 +208,12 @@ pub enum MomentEvent {
 
 /// 画面へ渡す経過の1つ。
 /// 画面は `event` で何が起きたかを知り、`board` をそのまま描く。
-/// `description` はログに出す文で、処理の分岐に使わない。ログに行を出さない経過では `None`。
+/// ログに出す文は `TimelineView` が持つ。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MomentView {
     pub event: MomentEvent,
-    pub description: Option<String>,
+    /// 同時に起きたことのまとまり。段に入らない経過は `None`。
+    pub stage: Option<Stage>,
     /// 出来事の直後の盤面。
     pub board: BoardView,
 }
@@ -211,34 +225,24 @@ impl MomentView {
         db: &CardDb,
         catalog: &CardCatalog,
         visibility: Visibility,
-        labels: Labels,
     ) -> Option<Self> {
-        let (event, description) = visible_event(moment, db, catalog, visibility, labels)?;
+        let event = visible_event(moment, visibility)?;
         Some(Self {
             event,
-            description,
+            stage: moment.stage,
             board: BoardView::build(&moment.game, db, catalog, visibility),
         })
     }
 }
 
-/// 盤面を作らずに、見る側に出す出来事と説明文を作る。ログは全部の手の経過を読むので盤面まで作らない。
-pub(crate) fn visible_event(
-    moment: &Moment,
-    db: &CardDb,
-    catalog: &CardCatalog,
-    visibility: Visibility,
-    labels: Labels,
-) -> Option<(MomentEvent, Option<String>)> {
-    if !shows_moment(moment, visibility) {
-        return None;
-    }
-    let event = MomentEvent::from_view_event(moment.event, visibility);
-    Some((event, event.describe(&moment.game, db, catalog, labels)))
+/// 全手の経過を読むログ用に、盤面を作らずに公開範囲を反映した出来事だけを返す。
+pub(crate) fn visible_event(moment: &Moment, visibility: Visibility) -> Option<MomentEvent> {
+    shows_moment(moment, visibility).then(|| MomentEvent::from_view_event(moment.event, visibility))
 }
 
 impl MomentEvent {
-    fn from_view_event(event: ViewEvent, visibility: Visibility) -> Self {
+    /// 手札のカードの種類を伏せて写す。見る側に出してよい経過にだけ使う。
+    pub(crate) fn from_view_event(event: ViewEvent, visibility: Visibility) -> Self {
         // 手札のカードの種類は `known_to` と手札の表裏で決める。
         let hand_card = |seat: Seat, known_to: SeatSet, truth: CardId| {
             shows_hand_card(known_to, seat, visibility).then_some(truth)
@@ -259,6 +263,9 @@ impl MomentEvent {
             ViewEvent::LeaderDamaged { seat, amount } => Self::LeaderDamaged { seat, amount },
             ViewEvent::LeaderHealed { seat, amount } => Self::LeaderHealed { seat, amount },
             ViewEvent::LeaderLifeSet { seat, life } => Self::LeaderLifeSet { seat, life },
+            ViewEvent::LeaderMarksChanged { seat, change } => {
+                Self::LeaderMarksChanged { seat, change }
+            }
             ViewEvent::Destroyed { seat, unit, card } => Self::Destroyed { seat, unit, card },
             ViewEvent::Banished { seat, unit, card } => Self::Banished { seat, unit, card },
             ViewEvent::ReturnedToHand { seat, unit, card } => {
@@ -299,10 +306,16 @@ impl MomentEvent {
                 seat,
                 card: hand_card(seat, card.known_to, card.truth),
             },
-            ViewEvent::Burned { seat, card } => Self::Burned {
+            ViewEvent::Burned {
+                seat,
+                card,
+                from_deck,
+            } => Self::Burned {
                 seat,
                 card: hand_card(seat, card.known_to, card.truth),
+                from_deck,
             },
+            ViewEvent::DeckOut { seat, bottom } => Self::DeckOut { seat, bottom },
             ViewEvent::PutInCemetery { seat, card } => Self::PutInCemetery { seat, card },
             ViewEvent::CemeteryChanged { seat, amount } => Self::CemeteryChanged { seat, amount },
             ViewEvent::Discarded { seat, card } => Self::Discarded {
@@ -313,81 +326,50 @@ impl MomentEvent {
             ViewEvent::HandReduced { seat, count } => Self::HandReduced { seat, count },
         }
     }
+}
 
-    /// ログに出す文。ユニットの名前は出来事の直後の盤面 `game` から引く。行を出さない経過は `None`。
-    fn describe(
-        self,
-        game: &Game,
-        db: &CardDb,
-        catalog: &CardCatalog,
-        labels: Labels,
-    ) -> Option<String> {
-        let card = |id: CardId| card_name(catalog, id);
-        let unit = |id: InstanceId| board_card(game, id).map_or("?", card);
-        Some(match self {
-            Self::DirectAbilityStarted { .. }
-            | Self::AbilityEnded { .. }
-            | Self::TextGranted { .. }
-            | Self::LastWordsLost { .. }
-            | Self::KeywordsChanged {
-                change: KeywordChange::BarrierSpent,
-                ..
-            } => return None,
-            Self::TurnStarted { seat } => labels.moment_turn_started(seat),
-            Self::TurnEnded { seat } => labels.moment_turn_ended(seat),
-            Self::AbilityFired { seat, card: id, .. } => labels.moment_ability(seat, card(id)),
-            Self::Played { seat, card: id } => labels.moment_play(seat, card(id)),
-            Self::Attacked { attacker, target } => {
-                let target = match target {
-                    AttackTarget::Leader => labels.target_leader(),
-                    AttackTarget::Unit(id) => unit(id),
-                };
-                labels.moment_attack(unit(attacker), target)
-            }
-            Self::UnitDamaged { unit: id, amount } => labels.moment_damage(unit(id), amount),
-            Self::LeaderDamaged { seat, amount } => labels.moment_leader_damage(seat, amount),
-            Self::LeaderHealed { seat, amount } => labels.moment_leader_heal(seat, amount),
-            Self::LeaderLifeSet { seat, life } => labels.moment_leader_life(seat, life),
-            Self::Destroyed { card: id, .. } => labels.moment_destroyed(card(id)),
-            Self::Banished { card: id, .. } => labels.moment_banished(card(id)),
-            Self::ReturnedToHand { card: id, .. } => labels.moment_returned(card(id)),
-            Self::SentToCemetery { card: id, .. } => labels.moment_sent_to_cemetery(card(id)),
-            Self::Entered { seat, card: id, .. } => labels.moment_entered(seat, card(id)),
-            Self::Transformed { card: id, .. } => labels.moment_transformed(card(id)),
-            Self::Evolved {
-                unit: id,
-                super_evolve,
-            } => labels.moment_evolved(unit(id), super_evolve),
-            Self::StatsChanged { unit: id, .. } => labels.moment_stats(unit(id)),
-            Self::KeywordsChanged { unit: id, .. } => labels.moment_keywords(unit(id)),
-            Self::CountdownChanged { unit: id, .. } => labels.moment_countdown(unit(id)),
-            Self::SigilsChanged { unit: id } => {
-                let kind = board_card(game, id)
-                    .and_then(|card| db.contains(card).then(|| db.get(card)))
-                    .and_then(CardDef::sigil_kind);
-                labels.moment_sigils(unit(id), kind)
-            }
-            Self::CrestGained { seat, card: id } => labels.moment_crest_gained(seat, card(id)),
-            Self::CrestLost { seat, card: id } => labels.moment_crest_lost(seat, card(id)),
-            Self::FaithChanged { seat, faith, value } => {
-                labels.moment_faith_changed(seat, card(faith), value)
-            }
-            Self::Drawn { seat, card: id } => labels.moment_draw(seat, id.map(card)),
-            Self::AddedToHand { seat, card: id } => labels.moment_add_to_hand(seat, id.map(card)),
-            Self::Burned { seat, card: id } => labels.moment_burned(seat, id.map(card)),
-            Self::PutInCemetery { seat, card: id } => labels.moment_put_in_cemetery(seat, card(id)),
-            Self::CemeteryChanged { seat, amount } => labels.moment_cemetery_changed(seat, amount),
-            Self::Discarded { seat, card: id } => labels.moment_discarded(seat, id.map(card)),
-            Self::BanishedFromHand { seat, count } => labels.moment_banished_from_hand(seat, count),
-            Self::HandReduced { seat, count } => labels.moment_hand_reduced(seat, count),
-        })
+/// 対局が終わった理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// 死神のカードを引いた [rule:zones.deck-out]。
+    Reaper,
+    /// 勝利のカードを引いた [rule:zones.deck-out]。
+    Victory,
+    /// 両方のリーダーの体力が0以下。ターンプレイヤーでない側が勝つ [rule:zones.both-leaders-zero]。
+    BothLeaders,
+    /// 片方のリーダーの体力が0以下 [rule:zones.leader-zero]。
+    Leader,
+}
+
+/// 対局が終わった理由。`last` は履歴の最後の手。終局していなければ `None`。
+///
+/// 能力の解決中に決着すると `DeckOut` の後にも `AbilityEnded` などが続くので、最後の手の経過をすべて調べる。
+pub fn end_reason(last: &Step) -> Option<EndReason> {
+    if !last.game.is_over() {
+        return None;
+    }
+    let drawn_out = last.moments.iter().find_map(|moment| match moment.event {
+        ViewEvent::DeckOut { bottom, .. } => Some(bottom),
+        _ => None,
+    });
+    if let Some(bottom) = drawn_out {
+        return Some(match bottom {
+            DeckBottom::Reaper => EndReason::Reaper,
+            DeckBottom::Victory => EndReason::Victory,
+        });
+    }
+    let dead = |seat| last.game.player(seat).life <= 0;
+    match (dead(Seat::First), dead(Seat::Second)) {
+        (true, true) => Some(EndReason::BothLeaders),
+        (true, false) | (false, true) => Some(EndReason::Leader),
+        (false, false) => None,
     }
 }
 
 /// この経過を `visibility` の見る側に出してよいか。
 ///
 /// 手札で働く能力を解決している間の経過は、その手札を見せてよいときだけ出す。
-fn shows_moment(moment: &Moment, visibility: Visibility) -> bool {
+pub(crate) fn shows_moment(moment: &Moment, visibility: Visibility) -> bool {
     if moment.known_to.contains(Seat::First) && moment.known_to.contains(Seat::Second) {
         return true;
     }
@@ -403,8 +385,36 @@ pub(crate) fn shows_hand_card(known_to: SeatSet, seat: Seat, visibility: Visibil
         || (known_to.contains(seat) && visibility.hand_face_up[seat.index()])
 }
 
+/// `seat` の場の個体が能力すべてを失ったことが見る側に分かるか。
+pub(crate) fn shows_lost_all_abilities(
+    unit: &Unit,
+    db: &CardDb,
+    seat: Seat,
+    visibility: Visibility,
+) -> bool {
+    if visibility.hand_face_up[seat.index()] {
+        unit.lost_all_abilities(db)
+    } else {
+        unit.lost_all_abilities_on_board(db)
+    }
+}
+
+/// `seat` の場の個体が印刷の【ラストワード】を失ったことが見る側に分かるか。
+pub(crate) fn shows_lost_last_words(
+    unit: &Unit,
+    db: &CardDb,
+    seat: Seat,
+    visibility: Visibility,
+) -> bool {
+    if visibility.hand_face_up[seat.index()] {
+        unit.lost_last_words(db)
+    } else {
+        unit.lost_last_words_on_board(db)
+    }
+}
+
 /// `id` が指す場のユニットかリーダーエリアのクレストのカードの種類。
-fn board_card(game: &Game, id: InstanceId) -> Option<CardId> {
+pub(crate) fn board_card(game: &Game, id: InstanceId) -> Option<CardId> {
     [Seat::First, Seat::Second].into_iter().find_map(|seat| {
         let p = game.player(seat);
         p.board

@@ -536,6 +536,7 @@ mod crest_last_words {
             countdown: Some(1),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
 
         // 2回ターンを終えると、先攻の次のターン開始になる。

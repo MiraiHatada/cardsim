@@ -137,3 +137,40 @@ fn alice_crest_works_once_in_a_turn() {
     assert_eq!(stats(&g), [(5, 5), (4, 4)], "only the evolution adds");
     assert_eq!(g.player(Seat::First).ep, 2);
 }
+
+// 実機：(card:11104112) を持って(card:11103110) を進化させる。
+// 【進化時】のダメージで相手のフォロワーが破壊された後に、クレストが自分の場の2体を+1/+1してEPを1回復する [rule:evolve.ally-evolved-crest]。
+#[test]
+fn feena_evolve_damage_lands_before_alice_crest_buffs_the_board() {
+    const FEENA: u32 = 11103110; // (card:11103110)
+    const ALICE_CREST: u32 = 11104112; // (card:11104112)
+    let db = card_db();
+    let mut g = setup(&db, &[], 10);
+    hold_crest(&mut g, Seat::First, 800, ALICE_CREST, None);
+    common::player_mut(&mut g, Seat::First).board = vec![
+        board_card(&db, 700, UNYIELDING_FIGHTER),
+        board_card(&db, 701, FEENA),
+    ];
+    enemy_followers(&db, &mut g, &[3]);
+    let ep = g.player(Seat::First).ep;
+    let mut moments = g
+        .step_recording(&db, Action::Evolve { unit: 1 })
+        .expect("feena evolves");
+    moments.extend(
+        g.step_recording(&db, Action::Choose(Pick::Enemy(0)))
+            .expect("the target is chosen"),
+    );
+    assert_eq!(
+        common::event_trace(&moments),
+        vec![
+            format!("evolved {FEENA} super=false"),
+            format!("damaged {QUICKBLADER} 3"),
+            format!("destroyed Second {QUICKBLADER}"),
+            format!("fired First {ALICE_CREST}"),
+            format!("stats changed {UNYIELDING_FIGHTER}"),
+            format!("stats changed {FEENA}"),
+        ],
+        "the evolve damage destroys the follower, then the crest works"
+    );
+    assert_eq!(g.player(Seat::First).ep, ep, "one spent and one back");
+}

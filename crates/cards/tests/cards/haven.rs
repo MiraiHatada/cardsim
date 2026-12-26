@@ -16,6 +16,7 @@ mod heal;
 mod keywords;
 mod last_words;
 mod modes;
+mod play_condition;
 mod stats;
 mod summon;
 mod x_values;
@@ -286,6 +287,7 @@ pub(super) fn crest(card: u32, countdown: Option<u8>) -> Crest {
         countdown,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }
 }
 

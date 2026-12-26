@@ -311,6 +311,7 @@ fn drake_alzard_grows_with_earlier_copies_and_returns_through_its_crest() {
         countdown: Some(1),
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     };
     common::player_mut(&mut game, Seat::Second)
         .leader_area

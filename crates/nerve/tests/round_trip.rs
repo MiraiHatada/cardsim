@@ -2,10 +2,11 @@
 
 use cardsim_core::{CardId, Rarity};
 use cardsim_nerve::{
-    AbilityBadge, Artifact, Board, BoardCard, BoardKind, Colour, Command, CommandLine, Envelope,
-    ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard, HandLayout, Handshake, Heartbeat,
-    Hud, Overlay, Reading, Scene, SceneState, SessionMode, Side, Status, Tone, TurnButton,
-    TurnClue, Unidentified, read_command, read_event, write_command, write_event,
+    AbilityBadge, Artifact, Board, BoardCard, BoardKind, Colour, Command, CommandLine, CrestCount,
+    CrestSlot, Crests, Envelope, ErrorMessage, Event, ExtraPpState, EyeLine, Hand, HandCard,
+    HandLayout, Handshake, Heartbeat, Hud, Overlay, Reading, Scene, SceneState, SessionMode, Side,
+    Status, Tone, TurnButton, TurnClue, Unidentified, read_command, read_event, write_command,
+    write_event,
 };
 
 fn round_trip_event(event: Event) {
@@ -102,38 +103,42 @@ fn every_event_kind() {
                 HandCard {
                     index: 0,
                     seen: true,
-                    card: Some(CardId::new(10122130)),
-                    name: Some("妖精".to_string()),
-                    ocr: "妖精 \"quoted\" \\ line".to_string(),
                     cost_badge_x: 0.12,
-                    art: Some(CardId::new(10122130)),
-                    art_conf: 1.25,
-                    name_rate: Some(-0.5),
-                    name_margin: Some(2.5),
+                    card: Some(CardId::new(10122130)),
+                    inliers: Some(87),
+                    unidentified: None,
                 },
                 HandCard {
                     index: 1,
                     seen: false,
-                    card: None,
-                    name: None,
-                    ocr: String::new(),
                     cost_badge_x: 100.0,
-                    art: None,
-                    art_conf: 0.0,
-                    name_rate: None,
-                    name_margin: None,
+                    card: None,
+                    inliers: None,
+                    unidentified: None,
                 },
                 HandCard {
                     index: 2,
                     seen: true,
-                    card: None,
-                    name: None,
-                    ocr: String::new(),
                     cost_badge_x: 0.75,
-                    art: None,
-                    art_conf: 0.0,
-                    name_rate: None,
-                    name_margin: None,
+                    card: None,
+                    inliers: Some(8),
+                    unidentified: Some(Unidentified::NoMatch),
+                },
+                HandCard {
+                    index: 3,
+                    seen: true,
+                    cost_badge_x: -0.5,
+                    card: None,
+                    inliers: Some(15),
+                    unidentified: Some(Unidentified::Unclear),
+                },
+                HandCard {
+                    index: 4,
+                    seen: true,
+                    cost_badge_x: 0.9,
+                    card: None,
+                    inliers: None,
+                    unidentified: None,
                 },
             ],
         }),
@@ -215,6 +220,7 @@ fn every_event_kind() {
                 },
             ],
         }),
+        crests: Some(every_crest_state()),
         turn_button: TurnButton { green_ring: true },
     }));
     round_trip_event(Event::Status(Status::WindowNotFound));
@@ -223,7 +229,6 @@ fn every_event_kind() {
     round_trip_event(Event::Status(Status::ScreenCopied));
     round_trip_event(Event::Status(Status::MissingArtifacts {
         missing: vec![
-            Artifact::Catalog,
             Artifact::Index,
             Artifact::Digits,
             Artifact::Marks,
@@ -283,8 +288,8 @@ fn every_command_kind_returns_to_the_same_value() {
 #[test]
 fn a_dash_in_an_item_returns_as_none() {
     let line = "0 0 reading turn_button.green_ring=false \
-                hand.layout=lowered hand.count=2 hand=0,false,-,-,\"\",0,-,0,-,- \
-                hand=1,true,-,-,\"\",0,-,0,-,-\n";
+                hand.layout=lowered hand.count=2 hand=0,false,0,-,-,- \
+                hand=1,true,0,-,-,-\n";
     let parsed = read_event(line).expect("the line is valid");
     let Event::Reading(reading) = parsed.event else {
         panic!("expected a reading");
@@ -294,10 +299,8 @@ fn a_dash_in_an_item_returns_as_none() {
     assert!(!hand.cards[0].seen);
     assert!(hand.cards[1].seen);
     assert_eq!(hand.cards[0].card, None);
-    assert_eq!(hand.cards[0].name, None);
-    assert_eq!(hand.cards[0].art, None);
-    assert_eq!(hand.cards[0].name_rate, None);
-    assert_eq!(hand.cards[0].name_margin, None);
+    assert_eq!(hand.cards[0].inliers, None);
+    assert_eq!(hand.cards[0].unidentified, None);
 }
 
 fn reading_with(hand: Option<Hand>, board: Option<Board>) -> Reading {
@@ -305,6 +308,7 @@ fn reading_with(hand: Option<Hand>, board: Option<Board>) -> Reading {
         hud: Hud::default(),
         hand,
         board,
+        crests: None,
         turn_button: TurnButton { green_ring: false },
     }
 }
@@ -402,6 +406,7 @@ fn every_extra_pp_state_returns_to_the_same_value() {
             hud,
             hand: None,
             board: None,
+            crests: None,
             turn_button: TurnButton { green_ring: false },
         }));
     }
@@ -431,4 +436,61 @@ fn a_scene_line_returns_to_the_same_value() {
             event: Event::Scene(state)
         })
     );
+}
+
+/// 3つの状態と、数の3通りを含むクレストの読み。
+fn every_crest_state() -> Crests {
+    let present = |card: Option<u32>, count| CrestSlot::Present {
+        card: card.map(CardId::new),
+        count,
+    };
+    Crests {
+        me: [
+            present(Some(10664120), CrestCount::Read(10)),
+            present(Some(10934110), CrestCount::NoBadge),
+            present(None, CrestCount::Unreadable),
+            CrestSlot::Empty,
+            CrestSlot::Unknown,
+        ],
+        enemy: [
+            present(None, CrestCount::Read(0)),
+            CrestSlot::Empty,
+            CrestSlot::Empty,
+            CrestSlot::Unknown,
+            CrestSlot::Unknown,
+        ],
+    }
+}
+
+/// クレストの枠の状態と数の有無は、書いて読むと同じ値に戻る。
+#[test]
+fn every_crest_slot_returns_to_the_same_value() {
+    let mut reading = reading_with(None, None);
+    reading.crests = Some(every_crest_state());
+    let line = line_of(&reading);
+    assert_eq!(read_reading(&line), reading);
+    assert!(line.contains("crest=me,0,present,10664120,10 "), "{line:?}");
+    assert!(
+        line.contains("crest=me,1,present,10934110,no_badge "),
+        "{line:?}"
+    );
+    assert!(
+        line.contains("crest=me,2,present,-,unreadable "),
+        "{line:?}"
+    );
+    assert!(line.contains("crest=me,3,empty,-,- "), "{line:?}");
+    assert!(line.contains("crest=enemy,4,unknown,-,- "), "{line:?}");
+}
+
+/// 欄の無い行は、クレストを読んでいないものとして読む。空の枠とは別の値。
+#[test]
+fn a_line_without_crests_reads_as_not_read() {
+    let line = "0 0 reading turn_button.green_ring=false\n";
+    assert_eq!(read_reading(line).crests, None);
+    let mut empty = reading_with(None, None);
+    empty.crests = Some(Crests {
+        me: [CrestSlot::Empty; 5],
+        enemy: [CrestSlot::Empty; 5],
+    });
+    assert_eq!(read_reading(&line_of(&empty)).crests, empty.crests);
 }

@@ -16,10 +16,10 @@ use crate::card::Keywords;
 use crate::effect::{
     AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
 };
-use crate::moments::{KeywordChange, StatsChange};
+use crate::moments::{KeywordChange, LeaderMarkChange, StatsChange, ViewEvent};
 use crate::occurrence::{BoardLeave, Occurrence};
 use crate::reserve::try_any;
-use crate::state::{Evolution, Faith};
+use crate::state::{Evolution, Faith, LeaderMarks};
 
 /// 同じ契機の段の片側。手札 → 信仰 → クレスト → 場のカードの順に積む [rule:resolve.same-trigger-order]。
 struct Side<'a> {
@@ -909,7 +909,17 @@ impl Game {
     /// 両者のリーダー・場のユニット・手札とデッキのカードから、ターンを終えた `seat` を期限とする変更を取り除く [rule:grant.expiry-seat]。
     pub(crate) fn expire_until_end_of_turn(&mut self, db: &CardDb, seat: Seat) {
         for player_seat in [Seat::First, Seat::Second] {
-            self.player_mut(player_seat).leader_marks.end_turn(seat);
+            let marks = &mut self.player_mut(player_seat).leader_marks;
+            let held = marks.current(LeaderMarks::NONE);
+            marks.end_turn(seat);
+            // 期限が来ても永続の印が残る場合は、期限切れを記録しない。
+            let marks = held.without(marks.current(LeaderMarks::NONE));
+            if marks != LeaderMarks::NONE {
+                self.record(|| ViewEvent::LeaderMarksChanged {
+                    seat: player_seat,
+                    change: LeaderMarkChange::Expired { seat, marks },
+                });
+            }
         }
         for board_seat in [Seat::First, Seat::Second] {
             for i in 0..self.player(board_seat).board.len() {
@@ -1785,6 +1795,7 @@ mod tests {
                 countdown: None,
                 once_used: false,
                 options_used: 0,
+                seq_step: 0,
             });
         let dead = unit(&game, 40, CardId::new(1));
         let dead_event = WatchEvent::from_stored(

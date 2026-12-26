@@ -30,14 +30,15 @@ use cardsim_app::{
 };
 use cardsim_core::{Phase, Pick, Target, ViewEvent};
 use cardsim_eumenides::{Agent, GreedyAgent};
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_parts::art::{ArtSize, Drawn};
 use cardsim_gui_play::{DELAYS_MS, Humans, Metrics, Panel};
 use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView, ids};
 use cardsim_kamo::{Position, Row};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Entity, InputEvent as _, KeyDownEvent,
-    KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta,
-    TestAppContext, Window, point, px, size,
+    KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, ScrollDelta, TestAppContext, Window, point, px, size,
     test::{TestEventExt as _, TestWindowExt as _},
 };
 
@@ -388,7 +389,7 @@ fn the_mulligan_toggles_cards_and_confirms_the_swap(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click(ids::PLAY_START, cx);
         window.render_frame(cx);
-        window.click(ids::hand(Seat::First, 0), cx);
+        window.click(board_ids::hand(Seat::First, 0), cx);
         window.render_frame(cx);
         let first_hand = view
             .read(cx)
@@ -402,18 +403,18 @@ fn the_mulligan_toggles_cards_and_confirms_the_swap(cx: &mut TestAppContext) {
             .clone();
         // マリガンでも、クリックしたカードの詳細を出す。
         assert_eq!(view.read(cx).info_card_name(), Some(first_hand.as_str()));
-        window.click(ids::hand(Seat::First, 2), cx);
+        window.click(board_ids::hand(Seat::First, 2), cx);
         window.render_frame(cx);
         assert_eq!(
-            window.find(ids::hand(Seat::First, 0)).selected(),
+            window.find(board_ids::hand(Seat::First, 0)).selected(),
             Some(true)
         );
         assert_eq!(
-            window.find(ids::hand(Seat::First, 1)).selected(),
+            window.find(board_ids::hand(Seat::First, 1)).selected(),
             Some(false)
         );
         // 2回クリックすると戻る。
-        window.click(ids::hand(Seat::First, 2), cx);
+        window.click(board_ids::hand(Seat::First, 2), cx);
         window.click(ids::play_button(Button::Mulligan), cx);
         assert_eq!(
             last_action(&view, cx),
@@ -453,18 +454,18 @@ fn a_hand_card_is_played_by_clicking_it_and_then_the_field(cx: &mut TestAppConte
             (hand_card_to_play(i).unwrap(), i.acting().unwrap())
         });
         let before = steps(&view, cx);
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
-        assert_eq!(window.find(ids::zone(from)).selected(), Some(true));
+        assert_eq!(window.find(board_ids::zone(from)).selected(), Some(true));
         let screen = view.read(cx).screen().unwrap();
         assert!(screen.targets.contains(&Zone::field(seat)));
         assert!(window.try_find(ids::play_action(0)).is_some());
         // Esc で選び直せる。
         window.press("escape", cx);
         window.render_frame(cx);
-        assert_eq!(window.find(ids::zone(from)).selected(), Some(false));
-        window.click(ids::zone(from), cx);
-        window.click(ids::field(seat), cx);
+        assert_eq!(window.find(board_ids::zone(from)).selected(), Some(false));
+        window.click(board_ids::zone(from), cx);
+        window.click(board_ids::field(seat), cx);
         assert_eq!(steps(&view, cx), before + 1);
         assert!(matches!(last_action(&view, cx), Some(Action::Play { .. })));
     })
@@ -492,14 +493,14 @@ fn pressing_a_selected_hand_card_again_keeps_it_selected(cx: &mut TestAppContext
         );
         let from = with_interaction(&view, cx, hand_card_to_play).unwrap();
         // クリックした直後に解除されない（盤面の欄へ伝播していない）。
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
-        assert_eq!(window.find(ids::zone(from)).selected(), Some(true));
+        assert_eq!(window.find(board_ids::zone(from)).selected(), Some(true));
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         // 選択中のカードをもう一度クリックしても解除しない。
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
-        assert_eq!(window.find(ids::zone(from)).selected(), Some(true));
+        assert_eq!(window.find(board_ids::zone(from)).selected(), Some(true));
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
     })
     .unwrap();
@@ -536,11 +537,11 @@ fn pressing_an_empty_field_row_clears_the_selection(cx: &mut TestAppContext) {
             let action = attack(i).unwrap();
             (i.source(action).unwrap(), i.destination(action).unwrap())
         });
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         // 相手の場の行の、カードのない左上をクリックする。
-        window.click_at(ids::field(onto.seat), point(px(2.), px(2.)), cx);
+        window.click_at(board_ids::field(onto.seat), point(px(2.), px(2.)), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, None);
     })
@@ -582,12 +583,12 @@ fn pressing_the_empty_board_area_clears_the_selection_but_keeps_the_card_info(
             .expect("a face-up hand card")
             .name
             .clone();
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         assert_eq!(view.read(cx).info_card_name(), Some(name.as_str()));
         // 中央の盤面の欄の、カードと行の外（行と行の間）をクリックする。
-        window.click(ids::PLAY_FIELD_GAP, cx);
+        window.click(board_ids::PLAY_FIELD_GAP, cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, None);
         assert_eq!(view.read(cx).info_card_name(), Some(name.as_str()));
@@ -615,7 +616,7 @@ fn pressing_the_side_panels_keeps_the_selection(cx: &mut TestAppContext) {
             |i| hand_card_to_play(i).is_some(),
         );
         let from = with_interaction(&view, cx, hand_card_to_play).unwrap();
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         window.click(ids::play_tab(0), cx);
@@ -628,7 +629,7 @@ fn pressing_the_side_panels_keeps_the_selection(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// マウスを載せただけでは右の欄は変わらず、クリックするとそのカードが出る。
+/// マウスを載せただけではカード情報の欄は変わらず、クリックするとそのカードが出る。
 #[gpui_kit::test]
 fn hovering_a_card_does_not_change_the_card_info(cx: &mut TestAppContext) {
     let cards = common::test_cards();
@@ -652,8 +653,8 @@ fn hovering_a_card_does_not_change_the_card_info(cx: &mut TestAppContext) {
         let hand = screen.board.seat(me).hand_card(0).unwrap().clone();
         // 場のカード・表向きの手札・左の一覧の行のどれも、載せただけでは出ない。
         for id in [
-            ids::board(me, board.slot),
-            ids::hand(me, 0),
+            board_ids::board(me, board.slot),
+            board_ids::hand(me, 0),
             ids::play_list_row(0),
         ] {
             window.hover(id, cx);
@@ -661,10 +662,10 @@ fn hovering_a_card_does_not_change_the_card_info(cx: &mut TestAppContext) {
             assert_eq!(view.read(cx).info_card_name(), None);
         }
         // クリックした後に別のカードへ載せても、クリックしたカードのまま。
-        window.click(ids::hand(me, 0), cx);
+        window.click(board_ids::hand(me, 0), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).info_card_name(), Some(hand.name.as_str()));
-        window.hover(ids::board(me, board.slot), cx);
+        window.hover(board_ids::board(me, board.slot), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).info_card_name(), Some(hand.name.as_str()));
         window.hover(ids::play_list_row(0), cx);
@@ -674,7 +675,7 @@ fn hovering_a_card_does_not_change_the_card_info(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// 場のカード（どちらの席でも）、表向きの手札、左の一覧の行をクリックすると、その名前が右の欄に出る。
+/// 場のカード（どちらの席でも）、表向きの手札、左の一覧の行をクリックすると、その名前がカード情報の欄に出る。
 #[gpui_kit::test]
 fn pressing_a_card_shows_its_detail(cx: &mut TestAppContext) {
     let cards = common::test_cards();
@@ -697,18 +698,18 @@ fn pressing_a_card_shows_its_detail(cx: &mut TestAppContext) {
         let me = screen.bottom;
         let opponent = me.other();
         let opponent_card = screen.board.seat(opponent).board[0].clone();
-        window.click(ids::board(opponent, opponent_card.slot), cx);
+        window.click(board_ids::board(opponent, opponent_card.slot), cx);
         window.render_frame(cx);
         assert_eq!(
             view.read(cx).info_card_name(),
             Some(opponent_card.name.as_str())
         );
         let own_card = screen.board.seat(me).board[0].clone();
-        window.click(ids::board(me, own_card.slot), cx);
+        window.click(board_ids::board(me, own_card.slot), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).info_card_name(), Some(own_card.name.as_str()));
         let hand = screen.board.seat(me).hand_card(0).unwrap().clone();
-        window.click(ids::hand(me, 0), cx);
+        window.click(board_ids::hand(me, 0), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).info_card_name(), Some(hand.name.as_str()));
         // 左の一覧（自分のプレイ）の行。
@@ -792,10 +793,10 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
             .board_card(board_slot)
             .expect("a board card")
             .clone();
-        window.click(ids::zone(from), cx);
+        window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
-        window.click(ids::board(board_seat, board_slot), cx);
+        window.click(board_ids::board(board_seat, board_slot), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         assert_eq!(
@@ -811,7 +812,7 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
                 .find(|zone| !i.sources().contains(zone) && !targets.contains(zone))
                 .expect("an unselectable leader")
         });
-        window.click(ids::leader(leader_zone.seat), cx);
+        window.click(board_ids::leader(leader_zone.seat), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         assert_eq!(
@@ -843,7 +844,7 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
             }
             found.expect("a face-up hand card that cannot be selected")
         };
-        window.click(ids::hand(hand_seat, hand_slot), cx);
+        window.click(board_ids::hand(hand_seat, hand_slot), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
         assert_eq!(view.read(cx).info_card_name(), Some(hand_name.as_str()));
@@ -874,12 +875,12 @@ fn dragging_plays_a_card_and_attacks_and_a_bad_drop_does_nothing(cx: &mut TestAp
         });
         // 合法でない所（相手のリーダー）で離すと何も起きない。
         let before = steps(&view, cx);
-        window.drag_to(ids::zone(from), ids::leader(seat.other()), cx);
+        window.drag_to(board_ids::zone(from), board_ids::leader(seat.other()), cx);
         window.render_frame(cx);
         assert_eq!(steps(&view, cx), before);
         assert!(view.read(cx).screen().unwrap().targets.is_empty());
         // 場へ落とすとプレイする。
-        window.drag_to(ids::zone(from), ids::field(seat), cx);
+        window.drag_to(board_ids::zone(from), board_ids::field(seat), cx);
         assert_eq!(steps(&view, cx), before + 1);
         assert!(matches!(last_action(&view, cx), Some(Action::Play { .. })));
 
@@ -904,7 +905,7 @@ fn dragging_plays_a_card_and_attacks_and_a_bad_drop_does_nothing(cx: &mut TestAp
             (i.source(action).unwrap(), i.destination(action).unwrap())
         });
         let before = steps(&view, cx);
-        window.drag_to(ids::zone(from), ids::zone(onto), cx);
+        window.drag_to(board_ids::zone(from), board_ids::zone(onto), cx);
         assert_eq!(steps(&view, cx), before + 1);
         assert!(matches!(
             last_action(&view, cx),
@@ -939,7 +940,7 @@ fn a_held_drag_queues_no_work_beyond_the_blinking_targets(cx: &mut TestAppContex
             |i| hand_card_to_play(i).is_some(),
         );
         let from = with_interaction(&view, cx, |i| hand_card_to_play(i).unwrap());
-        let start = window.find(ids::zone(from)).bounds().center();
+        let start = window.find(board_ids::zone(from)).bounds().center();
         // 手札のカードを押さえたまま、しきい値を越えて動かす。行き先も点滅する。
         window.pointer_move(start, None, cx);
         window.pointer_down(start, MouseButton::Left, cx);
@@ -1032,7 +1033,7 @@ fn a_target_is_chosen_by_clicking_it(cx: &mut TestAppContext) {
                             .map(|card| card.name.clone()),
                         cardsim_app::Place::Leader | cardsim_app::Place::Field => None,
                     };
-                    window.click(ids::zone(zone), cx);
+                    window.click(board_ids::zone(zone), cx);
                     assert_eq!(last_action(&view, cx), Some(action));
                     // 手が確定する操作でも、クリックしたカードの詳細を出す。
                     assert_eq!(view.read(cx).info_card_name().map(str::to_string), expected);
@@ -1084,7 +1085,7 @@ fn a_mode_is_chosen_with_its_button(cx: &mut TestAppContext) {
         let (from, seat) = with_interaction(&view, cx, |i| {
             (hand_card_to_play(i).unwrap(), i.acting().unwrap())
         });
-        window.drag_to(ids::zone(from), ids::field(seat), cx);
+        window.drag_to(board_ids::zone(from), board_ids::field(seat), cx);
         window.render_frame(cx);
         let screen = view.read(cx).screen().unwrap();
         let prompt = screen.mode.clone().expect("the mode prompt");
@@ -1370,7 +1371,7 @@ fn the_opponent_hand_stays_face_down(cx: &mut TestAppContext) {
             let hand = session.game().player(Seat::Second).hand.len();
             for slot in 0..hand {
                 assert_eq!(
-                    window.find(ids::hand(Seat::Second, slot)).label(),
+                    window.find(board_ids::hand(Seat::Second, slot)).label(),
                     Some("SV:WB")
                 );
             }
@@ -2016,6 +2017,86 @@ fn the_agent_waits_while_another_screen_is_in_front(cx: &mut TestAppContext) {
     );
 }
 
+/// `from` から `onto` へのクリックとドロップ、行動一覧とボタンからの `action`、エクストラPPの解除、キーでのターン終了を試す。
+fn try_every_entry(
+    view: &Entity<PlayView>,
+    window: &mut Window,
+    cx: &mut App,
+    (from, onto): (Zone, Zone),
+    action: Action,
+) {
+    view.update(cx, |view, cx| {
+        view.press_zone(from, cx);
+        view.press_zone(onto, cx);
+        view.dropped(from, onto, cx);
+        view.press_action(action, cx);
+        view.press_button(Button::EndTurn, Some(action), cx);
+        view.press_button(Button::DisarmExtraPp, None, cx);
+    });
+    window.press("ctrl-e", cx);
+}
+
+/// 過去の手を見ている間は、どの入口も対局を進めず、マリガンの交換の指定も変えない。
+#[gpui_kit::test]
+fn no_entry_moves_the_game_from_a_past_position(cx: &mut TestAppContext) {
+    let (handle, view) = with_a_source(cx);
+    cx.update_window(handle, |_, window, cx| {
+        human_move(&view, cx, first_play);
+        let state = |cx: &App| {
+            let session = view.read(cx).session().expect("a game");
+            (session.len(), session.mulligan_swaps())
+        };
+        let before = state(cx);
+        for step in 0..before.0 - 1 {
+            assert!(view.update(cx, |view, cx| view.go_to(step, cx)));
+            let (seat, legal) = {
+                let view = view.read(cx);
+                let game = view.session().expect("a game").game();
+                let seat = game.deciding_seat().expect("the game goes on");
+                (seat, game.legal_actions(view.cards().db()))
+            };
+            let hand_to_field = (Zone::hand(seat, 0), Zone::field(seat));
+            // 交換の指定は2回押すと元に戻るので、1回押した所でも比べる。
+            view.update(cx, |view, cx| view.press_zone(hand_to_field.0, cx));
+            assert_eq!(state(cx), before, "step {step}, one press");
+            for action in legal {
+                try_every_entry(&view, window, cx, hand_to_field, action);
+            }
+            assert_eq!(state(cx), before, "step {step}");
+        }
+    })
+    .unwrap();
+}
+
+/// 最新の盤面でもCPUの番なら、どの操作でも対局は進まない。
+#[gpui_kit::test]
+fn no_entry_moves_the_game_in_the_turn_of_the_agent(cx: &mut TestAppContext) {
+    let (handle, view) = open(
+        cx,
+        Arc::new(common::test_cards()),
+        common::test_decks(),
+        config(Humans::First),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click(ids::PLAY_START, cx);
+        window.click(ids::play_button(Button::Mulligan), cx);
+        // 考えている途中のCPUの手は、`run_until_parked` を呼ぶまで届かない。
+        let before = steps(&view, cx);
+        let legal = {
+            let view = view.read(cx);
+            let game = view.session().expect("a game").game();
+            assert_eq!(game.deciding_seat(), Some(Seat::Second));
+            game.legal_actions(view.cards().db())
+        };
+        let hand_to_field = (Zone::hand(Seat::Second, 0), Zone::field(Seat::Second));
+        try_every_entry(&view, window, cx, hand_to_field, legal[0]);
+        assert_eq!(steps(&view, cx), before);
+        let swaps = view.read(cx).session().expect("a game").mulligan_swaps();
+        assert!(!swaps.contains(&true), "no card is marked for a swap");
+    })
+    .unwrap();
+}
+
 /// 題名に出る記録の名前は、新しい対局のタブが前に出ると消える。
 #[gpui_kit::test]
 fn the_title_names_the_opened_record_until_a_new_game(cx: &mut TestAppContext) {
@@ -2097,8 +2178,11 @@ fn selecting_a_card_redraws_its_border_and_the_action_list(cx: &mut TestAppConte
         "the list shows every legal action before a card is selected"
     );
     let before = metrics(cx, &view);
-    click_drawn(cx, handle, ids::zone(source));
-    assert_eq!(drawn_selected(cx, handle, ids::zone(source)), Some(true));
+    click_drawn(cx, handle, board_ids::zone(source));
+    assert_eq!(
+        drawn_selected(cx, handle, board_ids::zone(source)),
+        Some(true)
+    );
     let selected_actions = cx.update(|cx| {
         view.read(cx)
             .screen()
@@ -2126,8 +2210,11 @@ fn selecting_a_card_redraws_its_border_and_the_action_list(cx: &mut TestAppConte
         "the action list is new"
     );
 
-    click_drawn(cx, handle, ids::PLAY_FIELD_GAP);
-    assert_eq!(drawn_selected(cx, handle, ids::zone(source)), Some(false));
+    click_drawn(cx, handle, board_ids::PLAY_FIELD_GAP);
+    assert_eq!(
+        drawn_selected(cx, handle, board_ids::zone(source)),
+        Some(false)
+    );
     assert_eq!(
         drawn_action_labels(cx, handle).len(),
         actions_before,
@@ -2235,6 +2322,7 @@ fn the_cemetery_tabs_show_only_what_the_viewer_knows(cx: &mut TestAppContext) {
                 ViewEvent::Burned {
                     seat: Seat::Second,
                     card,
+                    ..
                 } => Some(
                     cards
                         .catalog()
@@ -2421,7 +2509,7 @@ fn switching_the_theme_redraws_every_panel(cx: &mut TestAppContext) {
 fn showing_the_hidden_information_redraws_the_opponent_hand(cx: &mut TestAppContext) {
     let (handle, view) = mulliganed_against_the_agent(cx);
     let toggle_before = drawn_value(cx, handle, ids::PLAY_TOGGLE_HIDDEN);
-    let hand_before = drawn_value(cx, handle, ids::hand(Seat::Second, 0));
+    let hand_before = drawn_value(cx, handle, board_ids::hand(Seat::Second, 0));
     assert_eq!(hand_before.as_deref(), Some("SV:WB"));
     let before = metrics(cx, &view);
     click_drawn(cx, handle, ids::PLAY_TOGGLE_HIDDEN);
@@ -2432,7 +2520,7 @@ fn showing_the_hidden_information_redraws_the_opponent_hand(cx: &mut TestAppCont
         "the toolbar button shows the new state"
     );
     assert_ne!(
-        drawn_value(cx, handle, ids::hand(Seat::Second, 0)),
+        drawn_value(cx, handle, board_ids::hand(Seat::Second, 0)),
         hand_before,
         "the opponent hand is face up"
     );
@@ -2453,7 +2541,7 @@ fn resizing_the_window_redraws_the_panels_at_the_new_width(cx: &mut TestAppConte
     let before = metrics(cx, &view);
     let hand_before = cx
         .update_window(handle, |_, window, _| {
-            window.find(ids::hand_row(Seat::First)).bounds()
+            window.find(board_ids::hand_row(Seat::First)).bounds()
         })
         .unwrap();
     cx.update_window(handle, |_, window, cx| {
@@ -2466,7 +2554,7 @@ fn resizing_the_window_redraws_the_panels_at_the_new_width(cx: &mut TestAppConte
         .update_window(handle, |_, window, _| {
             (
                 window.viewport_size(),
-                window.find(ids::hand_row(Seat::First)).bounds(),
+                window.find(board_ids::hand_row(Seat::First)).bounds(),
             )
         })
         .unwrap();
@@ -2545,7 +2633,7 @@ fn the_opponent_reads_as_a_cpu_kind_in_the_status_bar_and_the_headings(cx: &mut 
     let heading = cx
         .update_window(handle, |_, window, _| {
             window
-                .find(ids::leader(Seat::Second))
+                .find(board_ids::leader(Seat::Second))
                 .label()
                 .map(str::to_string)
         })
@@ -2616,7 +2704,7 @@ fn a_record_resumed_between_two_humans_shows_no_opponent(cx: &mut TestAppContext
 fn a_pulse_redraws_only_its_stage_and_keeps_the_display_data(cx: &mut TestAppContext) {
     let (handle, view) = with_a_source(cx);
     let source = cx.update(|cx| view.read(cx).screen().expect("a game").sources[0]);
-    click_drawn(cx, handle, ids::zone(source));
+    click_drawn(cx, handle, board_ids::zone(source));
     let targets = cx.update(|cx| view.read(cx).screen().expect("a game").targets);
     assert!(!targets.is_empty(), "the selected card blinks its targets");
     let mut pulsing: Vec<Panel> = Vec::new();
@@ -2723,7 +2811,7 @@ fn releasing_a_drag_outside_a_target_clears_the_blinking_targets(cx: &mut TestAp
     let (handle, view) = with_a_source(cx);
     let source = cx.update(|cx| view.read(cx).screen().expect("a game").sources[0]);
     cx.update_window(handle, |_, window, cx| {
-        let start = window.find(ids::zone(source)).bounds().center();
+        let start = window.find(board_ids::zone(source)).bounds().center();
         window.pointer_move(start, None, cx);
         window.pointer_down(start, MouseButton::Left, cx);
         window.pointer_move(
@@ -2868,4 +2956,46 @@ fn a_loaded_picture_redraws_the_hand(cx: &mut TestAppContext) {
             > before.panel_renders(Panel::Hand(Seat::First)),
         "the hand is drawn with the picture"
     );
+}
+
+/// 低い窓で隠れた相手の札にマウスを乗せると、手札の段だけが描き直される。
+#[gpui_kit::test]
+fn peeking_at_a_hidden_card_redraws_only_its_hand(cx: &mut TestAppContext) {
+    let (handle, view) = mulliganed_against_the_agent(cx);
+    let hand = board_ids::hand(Seat::Second, 0);
+    let bounds = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, _| window.find(hand.clone()).bounds())
+            .unwrap()
+    };
+    cx.update_window(handle, |_, window, cx| {
+        window.resize(size(px(1600.), px(950.)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let place = bounds(cx);
+    let before = metrics(cx, &view);
+    cx.update_window(handle, |_, window, cx| {
+        // `pointer_move` は前後で全部を描き直すので使わない。
+        let position = point(place.center().x, place.bottom() - px(3.));
+        let moved = MouseMoveEvent {
+            position,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    assert!(bounds(cx).top() > place.top(), "the card comes down");
+    let after = metrics(cx, &view);
+    assert_eq!(after.screen_builds, before.screen_builds);
+    for panel in Panel::ALL {
+        assert_eq!(
+            after.panel_renders(panel) > before.panel_renders(panel),
+            panel == Panel::Hand(Seat::Second),
+            "{panel:?}"
+        );
+    }
 }

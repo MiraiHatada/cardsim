@@ -11,7 +11,7 @@ use cardsim_cards::{
     CardIdTable, DbError, TextFingerprints, card_db_at, check_environment, last_serial,
     legal_cards, newest_environment, newest_format,
 };
-use cardsim_core::{CardDb, CardId, CardSet};
+use cardsim_core::{CardDb, CardId, CardSet, InstanceId, Seat};
 use cardsim_data::{CardCatalog, CardQuery};
 use cardsim_deckcheck::{DeckProblem, card_definition_ids, check_deck_in};
 use cardsim_drift::{DataDrift, data_drift};
@@ -23,12 +23,13 @@ use crate::board::{BoardView, ListedCardView, PlayedCardView, Visibility, played
 use crate::counts::{SeatDetail, seat_details};
 use crate::cue::{ActionCue, action_cues};
 use crate::deck::deck_player;
+use crate::grants::{GrantView, unit_grants};
 use crate::interaction::{Interaction, Zone};
 use crate::labels::Labels;
 use crate::moments::MomentView;
 use crate::notice::DeckRejection;
 use crate::session::{GameSetup, Session};
-use crate::timeline::TimelineView;
+use crate::timeline::{LogView, TimelineView};
 
 /// スクリプトを組み込んだゲーム用データベースとカードのカタログ。
 /// ゲームの数値・クラス・種類・タイプと環境はビルドのカードIDテーブルから、名前・文面・画像はカタログから読む。
@@ -563,9 +564,10 @@ impl Cards {
         &self,
         session: &Session,
         visibility: Visibility,
+        viewer: Seat,
         labels: Labels,
     ) -> TimelineView {
-        TimelineView::build(session, &self.db, &self.catalog, visibility, labels)
+        TimelineView::build(session, &self.db, &self.catalog, visibility, viewer, labels)
     }
 
     /// 手 `step` の経過を起きた順に、見る側に出すものだけ返す。
@@ -576,16 +578,35 @@ impl Cards {
         session: &Session,
         step: usize,
         visibility: Visibility,
-        labels: Labels,
     ) -> Vec<MomentView> {
         session.step(step).map_or_else(Vec::new, |step| {
             step.moments
                 .iter()
-                .filter_map(|moment| {
-                    MomentView::build(moment, &self.db, &self.catalog, visibility, labels)
-                })
+                .filter_map(|moment| MomentView::build(moment, &self.db, &self.catalog, visibility))
                 .collect()
         })
+    }
+
+    /// 手 `step` の経過 `moment`（省けば手の終わり）の時点で、場の個体 `unit` に付いている変化。
+    /// `moment` は [`Self::moments`] が返す並びの添え字。`viewer` は見ている席。
+    pub fn unit_grants(
+        &self,
+        session: &Session,
+        step: usize,
+        moment: Option<usize>,
+        unit: InstanceId,
+        visibility: Visibility,
+        viewer: Seat,
+        labels: Labels,
+    ) -> Vec<GrantView> {
+        let view = LogView {
+            db: &self.db,
+            catalog: &self.catalog,
+            visibility,
+            viewer,
+            labels,
+        };
+        unit_grants(session.steps(), step, moment, unit, view)
     }
 
     /// 表示位置までに各席が手札からプレイしたカード（先攻・後攻の順）。

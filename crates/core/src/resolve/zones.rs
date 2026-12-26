@@ -12,6 +12,7 @@ use crate::Timed;
 use crate::state::Unseen;
 
 use crate::effect::{Event, Zone};
+use crate::moments::StageKind;
 use crate::occurrence::{AddedSource, BoardLeave, Occurrence};
 use crate::state::BoardLoss;
 use crate::trace::{DrawMethod, Latent, LeaveTo, SeatSet, Selector};
@@ -152,7 +153,7 @@ impl Game {
     }
 
     /// これが場に出たとき（`Event::Entered` × これ自身）の能力を積む。
-    fn queue_enters_trigger(&mut self, db: &CardDb, event: WatchEvent) {
+    pub(super) fn queue_enters_trigger(&mut self, db: &CardDb, event: WatchEvent) {
         let seat = event.seat;
         let id = event.actor().expect("an entered event has an actor");
         let card = event.card.expect("an entered event has a card");
@@ -218,35 +219,40 @@ impl Game {
         };
         let mut extra = 0u16;
         let mut gone = Vec::new();
-        // 解決を待つ間に場に出た同種の印アミュレットも消滅させる。
-        // 新しい順に取り除けば、まだ走査していないインデックスがずれない。
-        let len = self.player(seat).board.len();
-        for j in (0..len).rev() {
-            if j == i {
-                continue;
+        // 印の合算で取り除くアミュレットは同時に消滅する [rule:sigil.enter]。印の数の変化は段に入れない。
+        self.in_stage(StageKind::Leave, |game| {
+            // 解決を待つ間に場に出た同種の印アミュレットも消滅させる。
+            // 新しい順に取り除けば、まだ走査していないインデックスがずれない。
+            let len = game.player(seat).board.len();
+            for j in (0..len).rev() {
+                if j == i {
+                    continue;
+                }
+                let kept = &game.player(seat).board[j];
+                if kept.is_dead()
+                    || !kept.has_sigils()
+                    || db.get(kept.card).sigil_kind() != Some(kind)
+                {
+                    continue;
+                }
+                extra += u16::from(kept.sigils);
+                let removed = game.player_mut(seat).board.remove(j);
+                game.player_mut(seat).banished.push(removed.card);
+                let occurrence = Occurrence::Banished {
+                    seat,
+                    unit: removed.id,
+                    card: removed.card,
+                    kind: removed.kind,
+                    class: db.get(removed.card).class,
+                    tribes: removed.tribes,
+                    keywords: removed.keywords,
+                    super_evolved: removed.evolution == crate::state::Evolution::SuperEvolved,
+                };
+                let event = WatchEvent::from_occurrence(Event::Banished, &occurrence);
+                game.commit(occurrence);
+                gone.push((removed, event));
             }
-            let kept = &self.player(seat).board[j];
-            if kept.is_dead() || !kept.has_sigils() || db.get(kept.card).sigil_kind() != Some(kind)
-            {
-                continue;
-            }
-            extra += u16::from(kept.sigils);
-            let removed = self.player_mut(seat).board.remove(j);
-            self.player_mut(seat).banished.push(removed.card);
-            let occurrence = Occurrence::Banished {
-                seat,
-                unit: removed.id,
-                card: removed.card,
-                kind: removed.kind,
-                class: db.get(removed.card).class,
-                tribes: removed.tribes,
-                keywords: removed.keywords,
-                super_evolved: removed.evolution == crate::state::Evolution::SuperEvolved,
-            };
-            let event = WatchEvent::from_occurrence(Event::Banished, &occurrence);
-            self.commit(occurrence);
-            gone.push((removed, event));
-        }
+        });
         if extra > 0
             && let Some(new_i) = self.player(seat).board.iter().position(|u| u.id == id)
         {

@@ -37,7 +37,7 @@ const EMBEDDED_BOARD: &[u8] = include_bytes!("../../../assets/recognition/board.
 #[derive(Parser)]
 #[command(
     name = "eye",
-    about = "Reads the screen of the game: builds the reference indexes and reads a saved frame"
+    about = "Reads the screen of the game: builds the card gallery and reads a saved frame"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -47,37 +47,12 @@ struct Cli {
 #[cfg(windows)]
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Build the art index of the card images")]
-    Index(IndexArgs),
     #[command(about = "Build the gallery of SIFT features of the official card art")]
     Gallery(GalleryArgs),
-    #[command(about = "Print how each board card of frames matches the gallery")]
+    #[command(about = "Print how each board card (or hand card) of frames matches the gallery")]
     Identify(IdentifyArgs),
     #[command(about = "Read the hand, the board and the numbers of frames")]
     Read(ReadArgs),
-}
-
-#[cfg(windows)]
-#[derive(Args)]
-struct IndexArgs {
-    #[arg(
-        long,
-        value_name = "PATH",
-        help = "Card catalog path (default: fetched/cards.json under the data root)"
-    )]
-    cards: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
-        help = "Card images directory (default: fetched/images under the data root)"
-    )]
-    images: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
-        help = "Output index path (default: cache/eye/index.bin under the data root)"
-    )]
-    out: Option<std::path::PathBuf>,
 }
 
 #[cfg(windows)]
@@ -132,6 +107,8 @@ struct IdentifyArgs {
         help = "Gallery path (default: cache/eye/gallery.bin under the data root)"
     )]
     gallery: Option<std::path::PathBuf>,
+    #[arg(long, help = "Match the hand cards instead of the board cards")]
+    hand: bool,
 }
 
 #[cfg(windows)]
@@ -165,26 +142,6 @@ struct ReadArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Card catalog path (default: fetched/cards.json under the data root; if missing, hand is skipped)"
-    )]
-    cards: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
-        help = "Narrow candidate card names to the cards of a .damo deck plus tokens"
-    )]
-    deck: Option<std::path::PathBuf>,
-    #[arg(long, value_name = "CLASS", value_parser = cardsim_vision::art::parse_class, help = "Narrow candidate cards to class plus neutral tokens (canonical: neutral, forest, sword, rune, dragon, abyss, haven, portal)")]
-    class: Option<cardsim_core::Class>,
-    #[arg(
-        long,
-        value_name = "PATH",
-        help = "Art index path (default: cache/eye/index.bin under the data root; if exists, enables art fusion)"
-    )]
-    index: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
         help = "Card gallery path (default: cache/eye/gallery.bin under the data root)"
     )]
     gallery: Option<std::path::PathBuf>,
@@ -192,6 +149,13 @@ struct ReadArgs {
     no_hand: bool,
     #[arg(long, help = "Skip board reading")]
     no_board: bool,
+    #[arg(long, help = "Skip reading the crests and faiths beside the leaders")]
+    no_crests: bool,
+    #[arg(
+        long,
+        help = "Reuse the hand answers of positions whose art did not change since it was last identified, as serve does (to measure it)"
+    )]
+    remember_hand: bool,
 }
 
 /// 数字の見本の中身。`named` があればそのファイルを読み、無ければ埋め込んだ見本を返す。
@@ -212,59 +176,34 @@ fn digit_samples(
 fn win_main() -> Result<(), String> {
     let dirs = cardsim_files::DataDirs::from_env(None)?;
     match Cli::parse().command {
-        Command::Index(args) => run_index(args, &dirs),
         Command::Gallery(args) => run_gallery(args, &dirs),
         Command::Identify(args) => run_identify(args, &dirs),
         Command::Read(args) => run_read(args, &dirs),
     }
 }
 
+/// キャッシュから目録を開く。目録が無いか古ければ `cards_path` から作り直す。
+/// 目録を作り直した場合やキャッシュへの書き込みに失敗した場合は標準エラーに出す。
 #[cfg(windows)]
-fn run_index(args: IndexArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String> {
-    let IndexArgs {
-        cards: cards_path,
-        images: images_path,
-        out: out_path,
-    } = args;
-    let cards_path = cards_path.unwrap_or_else(|| dirs.cards_json(cardsim_data::DataLang::Ja));
-    let images_path = images_path.unwrap_or_else(|| dirs.images());
-    let out_path = out_path.unwrap_or_else(|| dirs.eye_index());
-    if !cards_path.exists() {
-        return Err(format!("card catalog '{}' not found", cards_path.display()));
+fn open_catalog(
+    cards_path: &std::path::Path,
+    cache_dir: &std::path::Path,
+) -> Result<cardsim_data::CardCatalog, String> {
+    let opened = cardsim_files::open_catalog(cards_path, cache_dir)
+        .map_err(|e| format!("failed to load catalog '{}': {e}", cards_path.display()))?;
+    if let Some(reason) = &opened.rebuilt {
+        eprintln!(
+            "rebuilt the card catalog from {} ({reason})",
+            cards_path.display()
+        );
     }
-    if !images_path.exists() {
-        return Err(format!(
-            "images directory '{}' not found",
-            images_path.display()
-        ));
+    if let Some(warning) = &opened.cache_warning {
+        eprintln!("warning: {warning}");
     }
-
-    let catalog = cardsim_vision::reader::open_catalog(
-        &cards_path,
-        dirs.catalog_dir(),
-        &mut std::io::stderr(),
-    )?;
-
-    let t0 = std::time::Instant::now();
-    let table = cardsim_cards::card_id_table();
-    let index = cardsim_vision::art::ArtIndex::build(&catalog, &table, &images_path)?;
-    index
-        .save(&out_path)
-        .map_err(|e| format!("failed to save index to '{}': {e}", out_path.display()))?;
-    let elapsed = t0.elapsed();
-
-    println!(
-        "saved {} entries to {} (used {}, missing {}) in {:.2}s",
-        index.entries.len(),
-        out_path.display(),
-        index.used,
-        index.missing,
-        elapsed.as_secs_f64()
-    );
-    Ok(())
+    Ok(opened.catalog)
 }
 
-/// 公式画像から盤面のカードを照合する見本を作る。同じ入力からは同じ見本を作る。
+/// 公式画像から手札と盤面のカードを照合する見本を作る。同じ入力からは同じ見本を作る。
 #[cfg(windows)]
 fn run_gallery(args: GalleryArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String> {
     let GalleryArgs {
@@ -285,11 +224,7 @@ fn run_gallery(args: GalleryArgs, dirs: &cardsim_files::DataDirs) -> Result<(), 
             images_path.display()
         ));
     }
-    let catalog = cardsim_vision::reader::open_catalog(
-        &cards_path,
-        dirs.catalog_dir(),
-        &mut std::io::stderr(),
-    )?;
+    let catalog = open_catalog(&cards_path, dirs.catalog_dir())?;
     let table = cardsim_cards::card_id_table();
 
     let t0 = std::time::Instant::now();
@@ -310,10 +245,12 @@ fn run_gallery(args: GalleryArgs, dirs: &cardsim_files::DataDirs) -> Result<(), 
         hash = hash.wrapping_mul(0x100000001b3);
     }
     println!(
-        "saved {} looks (missing {}, skipped {} with the same art) to {} in {:.2}s; {} bytes, fnv1a64 {:016x}",
+        "saved {} looks (missing {}, skipped {} with the same art) and {} crest circles (missing {}) to {} in {:.2}s; {} bytes, fnv1a64 {:016x}",
         built.gallery.len(),
         built.missing,
         built.same_art,
+        built.gallery.crests().len(),
+        built.crests_missing,
         out_path.display(),
         elapsed.as_secs_f64(),
         bytes.len(),
@@ -322,10 +259,15 @@ fn run_gallery(args: GalleryArgs, dirs: &cardsim_files::DataDirs) -> Result<(), 
     Ok(())
 }
 
-/// 場面を判定せずに盤面の位置を検出し、カードごとに照合結果を1行出す。
+/// 場面を判定せずに盤面（`--hand` なら手札）の位置を検出し、カードごとに照合結果を1行出す。
 #[cfg(windows)]
 fn run_identify(args: IdentifyArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String> {
-    let IdentifyArgs { png, list, gallery } = args;
+    let IdentifyArgs {
+        png,
+        list,
+        gallery,
+        hand,
+    } = args;
     let paths = frame_paths(png, list)?;
     let gallery = gallery.unwrap_or_else(|| dirs.eye_gallery());
     let started = std::time::Instant::now();
@@ -334,6 +276,9 @@ fn run_identify(args: IdentifyArgs, dirs: &cardsim_files::DataDirs) -> Result<()
         "loaded the gallery in {:.2}s",
         started.elapsed().as_secs_f64()
     );
+    if hand {
+        return identify_hands(&paths, &gallery);
+    }
     let model = cardsim_vision::board_read::BoardModel::from_bytes(EMBEDDED_BOARD)?;
     let cards = cardsim_cards::card_id_table();
     let digits = cardsim_vision::digits::Digits::from_bytes(EMBEDDED_DIGITS)?;
@@ -341,9 +286,7 @@ fn run_identify(args: IdentifyArgs, dirs: &cardsim_files::DataDirs) -> Result<()
         "frame\tside\tindex\trect\tkind\tsuper\tanswer\tinliers\tcard\tlook\tsample\tscale\trotation\tdx\tdy\tms"
     );
     for path in &paths {
-        let image = image::open(path)
-            .map_err(|e| format!("failed to open image '{}': {e}", path.display()))?
-            .into_rgba8();
+        let image = open_frame(path)?;
         let screen = cardsim_vision::layout::Place::new(image.width(), image.height()).scale;
         let layout = cardsim_vision::board_read::read_layout(&image, &model, Some(&digits));
         for seen in layout.cards {
@@ -397,6 +340,75 @@ fn run_identify(args: IdentifyArgs, dirs: &cardsim_files::DataDirs) -> Result<()
     Ok(())
 }
 
+/// 手札の位置ごとに照合結果と絵の位置・倍率・傾きを1行出す。並びを判定できない画像は `no hand` の1行。
+/// 倍率は1080pに換算する。`offset` は公式画像から画面に写したバッジの中心と検出した中心との距離（カードの幅に対する比）。
+#[cfg(windows)]
+fn identify_hands(
+    paths: &[std::path::PathBuf],
+    gallery: &cardsim_vision::gallery::Gallery,
+) -> Result<(), String> {
+    println!(
+        "frame\tlayout\tindex\tseen\tanswer\tinliers\tcard\tlook\tsample\tscale\trotation\toffset\tms\
+         \tbadge_x\tbadge_y\tbadge_d\tx0\ty0\tx1\ty1"
+    );
+    for path in paths {
+        let image = open_frame(path)?;
+        let screen = cardsim_vision::layout::Place::new(image.width(), image.height()).scale;
+        let Some(arrangement) = cardsim_vision::hand_layout::find(&image) else {
+            println!("{}\tno hand", path.display());
+            continue;
+        };
+        for (index, position) in arrangement.positions.iter().enumerate() {
+            let head = format!(
+                "{}\t{}\t{index}\t{}",
+                path.display(),
+                arrangement.layout.name(),
+                position.seen
+            );
+            if !position.seen {
+                println!("{head}");
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let (identity, matched) =
+                cardsim_vision::hand::identify_position(&image, &arrangement, index, gallery);
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            let answer = match identity.card {
+                Ok(card) => card.raw().to_string(),
+                Err(reason) => reason.name().to_string(),
+            };
+            let placement = matched.map_or_else(
+                || "-\t-\t-\t-\t-\t-".to_string(),
+                |m| {
+                    format!(
+                        "{}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}",
+                        m.card.raw(),
+                        m.look.name(),
+                        m.sample,
+                        m.scale / screen,
+                        m.rotation,
+                        cardsim_vision::hand::badge_offset(&m, &position.badge)
+                    )
+                },
+            );
+            let badge = position.badge;
+            let [x0, y0, x1, y1] = cardsim_vision::hand::crop_area(&image, &arrangement, index);
+            println!(
+                "{head}\t{answer}\t{}\t{placement}\t{elapsed:.1}\t{:.1}\t{:.1}\t{:.1}\t{x0}\t{y0}\t{x1}\t{y1}",
+                identity.inliers, badge.cx, badge.cy, badge.d
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_frame(path: &std::path::Path) -> Result<image::RgbaImage, String> {
+    Ok(image::open(path)
+        .map_err(|e| format!("failed to open image '{}': {e}", path.display()))?
+        .into_rgba8())
+}
+
 /// 画像のパスを位置引数または一覧ファイルから得る。
 #[cfg(windows)]
 fn frame_paths(
@@ -422,13 +434,11 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
         list,
         digits,
         board_model,
-        cards,
-        deck,
-        class,
-        index,
         gallery,
         no_hand,
         no_board,
+        no_crests,
+        remember_hand,
     } = args;
     let paths = frame_paths(png, list)?;
     let digits = digit_samples(digits.as_deref())?;
@@ -438,20 +448,15 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
         })?),
         None => std::borrow::Cow::Borrowed(EMBEDDED_BOARD),
     };
-    // 明示された索引が無ければエラーにする。
-    // 既定（データディレクトリの索引）が無いときだけ、索引なしで読む。
-    let index = cardsim_vision::art::choose_index(index.as_deref(), &dirs.eye_index())?;
     let built = cardsim_vision::reader::ReaderConfig {
-        cards,
-        index,
         gallery,
         digits: Some(digits),
         board_model: Some(board_model),
         marks: Some(std::borrow::Cow::Borrowed(EMBEDDED_MARKS)),
-        deck,
-        class,
         no_hand,
         no_board,
+        no_crests,
+        remember_hand,
         // 計測と枠の測定値は、開発のときに環境変数で頼む。
         timing: std::env::var_os("CARDSIM_EYE_TIMING").is_some(),
         overlay: std::env::var_os("CARDSIM_EYE_OVERLAY").is_some(),
@@ -463,9 +468,7 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
     }
     let mut reader = built.reader;
     for (seq, path) in paths.iter().enumerate() {
-        let image = image::open(path)
-            .map_err(|e| format!("failed to open image '{}': {e}", path.display()))?
-            .into_rgba8();
+        let image = open_frame(path)?;
         let (width, height) = image.dimensions();
         let frame = cardsim_vision::serve::Frame {
             width,
@@ -511,67 +514,17 @@ mod tests {
         (root, dirs)
     }
 
-    /// 最小のカード一覧（1枚）。
-    const CARDS_JSON: &str = r#"{
-        "card_details": {
-            "10921110": {
-                "common": {
-                    "card_id": 10921110,
-                    "name": "Test Card",
-                    "class": 2,
-                    "type": 1,
-                    "cost": 1,
-                    "atk": 1,
-                    "life": 1,
-                    "tribes": [],
-                    "is_token": false,
-                    "is_include_rotation": true,
-                    "skill_text": "",
-                    "card_image_hash": "test-card",
-                    "card_set_id": 10009
-                },
-                "evo": []
-            }
-        },
-        "tribe_names": {}
-    }"#;
-
-    /// 目録と絵の索引を置いたデータディレクトリ。欠けていない成果物の基準になる。
-    fn data_dir_with_artifacts(name: &str) -> (std::path::PathBuf, cardsim_files::DataDirs) {
-        let (root, dirs) = temporary_data_dir(name);
-        let cards_path = root.join("cards.json");
-        std::fs::write(&cards_path, CARDS_JSON).expect("the test card catalog");
-        let catalog = cardsim_vision::reader::open_catalog(
-            &cards_path,
-            dirs.catalog_dir(),
-            &mut std::io::sink(),
-        )
-        .expect("the test catalog opens");
-        let images = root.join("images");
-        std::fs::create_dir_all(&images).expect("the image directory");
-        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 50, 255]))
-            .save(images.join("test-card.png"))
-            .expect("the card image");
-        cardsim_vision::art::ArtIndex::build(&catalog, &cardsim_cards::card_id_table(), &images)
-            .expect("the test catalog has its image")
-            .save(&dirs.eye_index())
-            .expect("the art index is saved");
-        (root, dirs)
-    }
-
     /// 成果物のパスを何も指定しない組み立て。数字の見本だけは中身を渡す。
-    fn plain_args(root: &std::path::Path) -> cardsim_vision::reader::ReaderConfig {
+    fn plain_args() -> cardsim_vision::reader::ReaderConfig {
         cardsim_vision::reader::ReaderConfig {
-            cards: Some(root.join("cards.json")),
-            index: None,
             gallery: None,
             digits: Some(std::borrow::Cow::Borrowed(EMBEDDED_DIGITS)),
             board_model: Some(std::borrow::Cow::Borrowed(EMBEDDED_BOARD)),
             marks: Some(std::borrow::Cow::Borrowed(EMBEDDED_MARKS)),
-            deck: None,
-            class: None,
             no_hand: false,
             no_board: true,
+            no_crests: true,
+            remember_hand: false,
             timing: false,
             overlay: false,
         }
@@ -598,51 +551,47 @@ mod tests {
         }
     }
 
-    /// 目録が無ければ `serve` は `catalog` を出し、`read` は手札を飛ばして読み続ける。
+    /// 見本が無ければ `serve` は `index` を出し、`read` は読み続ける。手札だけを読むときも見本を開く。
     #[test]
-    fn a_missing_catalog_is_named_for_serve_and_read_continues() {
-        let (root, dirs) = data_dir_with_artifacts("no-catalog");
-        std::fs::remove_file(root.join("cards.json")).expect("the catalog is removed");
+    fn a_missing_gallery_is_named_for_serve_and_read_continues() {
+        let (root, dirs) = temporary_data_dir("no-gallery");
 
-        let built = plain_args(&root).build(&dirs, Box::new(std::io::sink()));
-        assert_eq!(
-            cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
-            vec![cardsim_nerve::Artifact::Catalog]
-        );
-        // 目録が無いだけなら `read` は終えない（手札を飛ばし、盤面も無ければ読む）。
-        assert!(built.error.is_none(), "{:?}", built.error);
-        let mut reader = built.reader;
-        let reading = cardsim_vision::serve::Reader::read(&mut *reader, &test_frame())
-            .expect("read continues without the catalog");
-        assert!(reading.hand.is_none(), "{:?}", reading.hand);
-        std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
-    }
-
-    /// 絵の索引が壊れていれば `serve` は `index` を出し、`read` はエラーで終える。
-    #[test]
-    fn a_broken_art_index_is_named_for_serve_and_ends_read() {
-        let (root, dirs) = data_dir_with_artifacts("broken-index");
-        std::fs::write(dirs.eye_index(), b"not an index").expect("the broken art index");
-
-        let built = plain_args(&root).build(&dirs, Box::new(std::io::sink()));
+        let built = plain_args().build(&dirs, Box::new(std::io::sink()));
         assert_eq!(
             cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
             vec![cardsim_nerve::Artifact::Index]
         );
-        assert!(built.error.is_some());
+        assert!(built.error.is_none(), "{:?}", built.error);
+        let mut reader = built.reader;
+        cardsim_vision::serve::Reader::read(&mut *reader, &test_frame())
+            .expect("read continues without the gallery");
+        std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
+    }
+
+    /// 手札も盤面もクレストも読まなければ見本を開かず、見本が無くても不足を報告しない。
+    #[test]
+    fn the_gallery_is_not_opened_when_nothing_that_needs_it_is_read() {
+        let (root, dirs) = temporary_data_dir("unused-gallery");
+
+        let mut args = plain_args();
+        args.no_hand = true;
+        let built = args.build(&dirs, Box::new(std::io::sink()));
+        assert_eq!(
+            cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
+            Vec::new()
+        );
         std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
     }
 
     /// 見本が壊れていれば `serve` は `index` を出し、`read` は作り直すコマンドを添えたエラーで終える。
     #[test]
     fn a_broken_gallery_is_named_for_serve_and_ends_read() {
-        let (root, dirs) = data_dir_with_artifacts("broken-gallery");
+        let (root, dirs) = temporary_data_dir("broken-gallery");
         let gallery = root.join("gallery.bin");
         std::fs::write(&gallery, b"not a gallery").expect("the broken gallery");
 
-        let mut args = plain_args(&root);
+        let mut args = plain_args();
         args.gallery = Some(gallery);
-        args.no_board = false;
         let built = args.build(&dirs, Box::new(std::io::sink()));
         assert_eq!(
             cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
@@ -656,60 +605,24 @@ mod tests {
         std::fs::remove_dir_all(&root).expect("the temporary directory is removed");
     }
 
-    /// 有るがファイルでない成果物は、`read` のエラーになる（`is_file` で「無い」にしない）。
+    /// 見本のパスがディレクトリなら `read` はエラーを返す。`is_file` で見本が無い場合と混同しない。
     #[test]
-    fn a_directory_in_place_of_an_artifact_ends_read() {
-        let (root, dirs) = data_dir_with_artifacts("directory-artifact");
-        let png = test_png(&root);
-
-        // 目録の場所がディレクトリ。
-        std::fs::remove_file(root.join("cards.json")).expect("the catalog is removed");
-        std::fs::create_dir(root.join("cards.json"))
-            .expect("the directory in place of the catalog");
-        let result = run_read(
-            ReadArgs {
-                png: vec![png.clone()],
-                list: None,
-                digits: None,
-                board_model: None,
-                cards: Some(root.join("cards.json")),
-                deck: None,
-                class: None,
-                index: None,
-                gallery: None,
-                no_hand: false,
-                no_board: true,
-            },
-            &dirs,
-        );
-        let error = result.expect_err("a directory in place of the catalog");
-        assert!(error.contains("catalog"), "{error}");
-        let built = plain_args(&root).build(&dirs, Box::new(std::io::sink()));
-        assert_eq!(
-            cardsim_vision::serve::Reader::missing_artifacts(&*built.reader),
-            vec![cardsim_nerve::Artifact::Catalog]
-        );
-        assert!(built.error.is_some());
-
-        // 目録を元に戻し、見本のパスにディレクトリを作る。
-        std::fs::remove_dir(root.join("cards.json")).expect("the directory is removed");
-        std::fs::write(root.join("cards.json"), CARDS_JSON).expect("the card catalog");
+    fn a_directory_in_place_of_the_gallery_ends_read() {
+        let (root, dirs) = temporary_data_dir("directory-gallery");
         let gallery_dir = root.join("gallery-directory");
         std::fs::create_dir(&gallery_dir).expect("the directory in place of the gallery");
 
         let result = run_read(
             ReadArgs {
-                png: vec![png],
+                png: vec![test_png(&root)],
                 list: None,
                 digits: None,
                 board_model: None,
-                cards: Some(root.join("cards.json")),
-                deck: None,
-                class: None,
-                index: None,
                 gallery: Some(gallery_dir),
                 no_hand: false,
-                no_board: false,
+                no_board: true,
+                no_crests: true,
+                remember_hand: false,
             },
             &dirs,
         );

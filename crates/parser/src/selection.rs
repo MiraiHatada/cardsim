@@ -110,7 +110,8 @@ pub fn load(data: &str) -> (CardCatalog, Names, Vec<TargetCard>) {
 /// 読み込んだカタログから作る、名前の照合とデータのあるスクリプト済みカード。
 pub(crate) fn prepare(catalog: &CardCatalog) -> (Names, Vec<TargetCard>) {
     let names = Names::build(catalog);
-    let db = cardsim_cards::card_db();
+    // 取得した文面と同じ時点のスクリプトを照合に使う。
+    let db = cardsim_cards::card_db_as_fetched().unwrap_or_else(|error| panic!("{error}"));
     // 【アクセラレート】と【結晶】の形：親のカードが並べる。
     let alt_forms: BTreeSet<CardId> = catalog
         .iter()

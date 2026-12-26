@@ -5,17 +5,19 @@
 //! 英語を足すときは `cardsim-locale` の `Locale::Ja | Locale::En` のケースを言語ごとに分け、値を書き足す。
 //! カードの名前・文面・タイプ名はカードのデータから来るので、ここには置かない。
 
-use cardsim_core::{CardFilter, CardKind, Class, Keywords, Outcome, Seat, SigilKind};
-pub use cardsim_locale::{CARD_BACK, MenuName, ScreenName, StatRow};
+use cardsim_core::{CardFilter, CardKind, Class, Keywords, LeaderMarks, Outcome, Seat, SigilKind};
+pub use cardsim_locale::{CARD_BACK, DiscName, MenuName, ScreenName, StatRow};
 use cardsim_locale::{
     CardKindName, ClassName, CountName, ExtraPpName, KeywordName, Locale, MatchKindName, SeatName,
-    SigilName,
+    SideName, SigilName,
 };
 
 use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
 use crate::counts::{CountKind, CountRow, XForm};
 use crate::interaction::{Button, ModePrompt};
+use crate::moments::EndReason;
 use crate::notice::{DeckRejection, Notice, RecordProblem};
+use crate::rows::LogPart;
 use crate::timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry};
 use crate::{
     DeckTitle, Environment, FilterPeriod, ImportError, MatchKind, PlayerName, RecordId,
@@ -86,7 +88,7 @@ impl Labels {
     }
 
     /// 印の種類を locale の語に写す。印を持たないカードは土の印として扱う。
-    fn sigil_name(self, kind: Option<SigilKind>) -> SigilName {
+    pub(crate) fn sigil_name(self, kind: Option<SigilKind>) -> SigilName {
         match kind {
             Some(SigilKind::Clue) => SigilName::Clue,
             Some(SigilKind::EarthSigil) | None => SigilName::Earth,
@@ -179,7 +181,9 @@ impl Labels {
     pub fn log_row(self, entry: &TimelineEntry) -> String {
         match entry {
             TimelineEntry::Mulligan => self.lang.mulligan_log(),
-            TimelineEntry::Turn { turn, seat } => self.lang.turn_log(*turn, self.seat_name(*seat)),
+            TimelineEntry::Turn { turn, seat, .. } => {
+                self.lang.turn_log(*turn, self.seat_name(*seat))
+            }
             TimelineEntry::Step {
                 number,
                 description,
@@ -189,7 +193,11 @@ impl Labels {
                 None => description.clone(),
             },
             TimelineEntry::ExtraPpArmed { description } => description.clone(),
-            TimelineEntry::Moment { description, .. } => self.lang.moment_row(description),
+            TimelineEntry::Effect { description, .. } => self.lang.moment_row(description),
+            TimelineEntry::Moment { parts, .. } => {
+                let text: String = parts.iter().map(LogPart::text).collect();
+                self.lang.moment_row(&text)
+            }
         }
     }
 
@@ -1537,14 +1545,59 @@ impl Labels {
         self.lang.hidden_state(shown)
     }
 
-    /// リーダーの欄の見出し。
-    pub fn leader_title(self, own: bool) -> String {
-        self.lang.leader_title(own)
+    /// 盤面の右の丸の文字。2行なら改行で分ける。
+    pub fn disc(self, disc: DiscName) -> &'static str {
+        self.lang.disc(disc)
     }
 
-    /// 手札の欄の見出し。
-    pub fn hand(self, own: bool) -> &'static str {
-        self.lang.hand(own)
+    /// エクストラPPのボタン。
+    pub fn extra_pp_button(self) -> &'static str {
+        self.lang.extra_pp_button()
+    }
+
+    /// 使ったエクストラPPがまた使えるまでのターン数。
+    pub fn extra_pp_wait(self, turns: u32) -> String {
+        self.lang.extra_pp_wait(turns)
+    }
+
+    /// リーダーの札：受けるダメージを0にする能力。
+    pub fn leader_zero_shield(self) -> &'static str {
+        self.lang.leader_zero_shield()
+    }
+
+    /// リーダーの札：受けるダメージの増加。重なった分は合計する。
+    pub fn leader_damage_taken(self, amount: u8) -> String {
+        self.lang.leader_damage_taken(amount)
+    }
+
+    /// デッキが0枚のとき、山の場所に出す最後のカードの名前。
+    pub fn deck_bottom(self, victory: bool) -> &'static str {
+        self.lang.deck_bottom(victory)
+    }
+
+    /// 印の種類の名前（土の印・証拠）。
+    pub fn sigil(self, kind: Option<SigilKind>) -> &'static str {
+        self.lang.sigil(self.sigil_name(kind))
+    }
+
+    /// `own` の席から見た勝敗。
+    pub fn result(self, outcome: Outcome, own: Seat) -> &'static str {
+        match outcome {
+            Outcome::Win(seat) if seat == own => self.lang.record_self_win(),
+            Outcome::Win(_) => self.lang.record_self_loss(),
+            Outcome::Draw => self.lang.record_self_draw(),
+        }
+    }
+
+    /// `own` の席から見た終局の理由。
+    pub fn end_reason(self, reason: EndReason, outcome: Outcome, own: Seat) -> &'static str {
+        let own_lost = outcome == Outcome::Win(own.other());
+        match reason {
+            EndReason::Leader => self.lang.leader_down(own_lost),
+            EndReason::BothLeaders => self.lang.both_leaders_down(),
+            EndReason::Reaper => self.lang.decked_out(own_lost),
+            EndReason::Victory => self.lang.victory_card(),
+        }
     }
 
     /// マリガンで戻す印。
@@ -1552,24 +1605,14 @@ impl Labels {
         self.lang.swap()
     }
 
-    /// プレイヤーの表の行の名前。
+    /// 盤面に出す数の名前。
     pub fn stat(self, row: StatRow) -> &'static str {
         self.lang.stat(row)
-    }
-
-    /// プレイヤーの表の見出し。
-    pub fn table_head(self, own: bool) -> &'static str {
-        self.lang.table_head(own)
     }
 
     /// 一覧が空のときの文。
     pub fn no_cards(self) -> &'static str {
         self.lang.no_cards()
-    }
-
-    /// プレイヤーの表の見出し。
-    pub fn players_heading(self) -> &'static str {
-        self.lang.players_heading()
     }
 
     /// カード情報の欄の見出し。
@@ -1711,168 +1754,33 @@ impl Labels {
 
     // --- 経過の説明 ---
 
-    /// 席の印を頭に付けた経過の文。
-    pub fn moment_line(self, seat: Seat, description: &str) -> String {
-        self.lang.moment_line(self.seat_name(seat), description)
-    }
-
-    /// ターンの開始。
-    pub fn moment_turn_started(self, seat: Seat) -> String {
-        self.moment_line(seat, self.lang.turn_started())
-    }
-
-    /// ターンの終了。
-    pub fn moment_turn_ended(self, seat: Seat) -> String {
-        self.moment_line(seat, self.lang.turn_ended())
-    }
-
-    /// 能力が働いた（カード名つき）。
-    pub fn moment_ability(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &self.lang.ability_text(name))
-    }
-
-    /// カードをプレイした。行動の行（`プレイ: 名前`）と重ならないよう、文で言う。
-    pub fn moment_play(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &self.lang.play_text(name))
-    }
-
-    /// 攻撃（起点と行き先つき）。行動の行と重ならないよう、文で言う。
-    pub fn moment_attack(self, attacker: &str, target: &str) -> String {
-        self.lang.attack_text(attacker, target)
-    }
-
-    /// 場のユニットへのダメージ。
-    pub fn moment_damage(self, name: &str, amount: i32) -> String {
-        self.lang.damage_text(name, amount)
-    }
-
-    /// リーダーへのダメージ。
-    pub fn moment_leader_damage(self, seat: Seat, amount: i32) -> String {
-        self.moment_line(seat, &self.lang.leader_damage_text(amount))
-    }
-
-    /// リーダーの回復。
-    pub fn moment_leader_heal(self, seat: Seat, amount: i32) -> String {
-        self.moment_line(seat, &self.lang.leader_heal_text(amount))
-    }
-
-    /// リーダーの体力を直接変えた後の値。
-    pub fn moment_leader_life(self, seat: Seat, life: i32) -> String {
-        self.moment_line(seat, &self.lang.leader_life_text(life))
-    }
-
-    /// 破壊された。
-    pub fn moment_destroyed(self, name: &str) -> String {
-        self.lang.destroyed_text(name)
-    }
-
-    /// 消滅した。
-    pub fn moment_banished(self, name: &str) -> String {
-        self.lang.banished_text(name)
-    }
-
-    /// 手札に戻った。
-    pub fn moment_returned(self, name: &str) -> String {
-        self.lang.returned_text(name)
-    }
-
-    /// 手札の上限のために場から墓場へ行った（破壊ではない）。
-    pub fn moment_sent_to_cemetery(self, name: &str) -> String {
-        self.lang.sent_to_cemetery_text(name)
-    }
-
-    /// 場に出た。
-    pub fn moment_entered(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &self.lang.entered_text(name))
-    }
-
-    /// 変身した（変身後のカード名）。
-    pub fn moment_transformed(self, name: &str) -> String {
-        self.lang.transformed_text(name)
-    }
-
-    /// 進化した。
-    pub fn moment_evolved(self, name: &str, super_evolve: bool) -> String {
-        if super_evolve {
-            self.lang.super_evolved_moment(name)
+    /// 見ている席 `viewer` から見て `seat` が自分か相手か。
+    pub(crate) fn side(self, seat: Seat, viewer: Seat) -> SideName {
+        if seat == viewer {
+            SideName::Own
         } else {
-            self.lang.evolved_moment(name)
+            SideName::Opponent
         }
     }
 
-    /// 場のユニットのステータスが変わった。
-    pub fn moment_stats(self, name: &str) -> String {
-        self.lang.stats_changed_text(name)
+    /// 文中でのキーワードの表記をつなげる。画面に札を出さないキーワードは除く。
+    pub(crate) fn keyword_phrases(self, keywords: Keywords) -> String {
+        KEYWORD_NAMES
+            .iter()
+            .filter(|(keyword, _)| keywords.contains(*keyword))
+            .filter_map(|(_, name)| self.lang.keyword_phrase(*name))
+            .collect()
     }
 
-    /// 場のユニットのキーワードが変わった。
-    pub fn moment_keywords(self, name: &str) -> String {
-        self.lang.keywords_changed_text(name)
-    }
-
-    /// カウントダウンが変わった。
-    pub fn moment_countdown(self, name: &str) -> String {
-        self.lang.countdown_changed_text(name)
-    }
-
-    /// 印の数が変わった。
-    pub fn moment_sigils(self, name: &str, kind: Option<SigilKind>) -> String {
-        self.lang.sigils_changed_text(name, self.sigil_name(kind))
-    }
-
-    /// クレストを得た。
-    pub fn moment_crest_gained(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &self.lang.crest_gained_text(name))
-    }
-
-    /// クレストを失った。
-    pub fn moment_crest_lost(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &self.lang.crest_lost_text(name))
-    }
-
-    /// 信仰値が変わった。`name` は信仰を持つカード、`value` は変わった後の値。
-    pub fn moment_faith_changed(self, seat: Seat, name: &str, value: u32) -> String {
-        self.moment_line(seat, &self.lang.faith_changed_text(name, value))
-    }
-
-    /// 引いた（種類を伏せるときは `None`）。
-    pub fn moment_draw(self, seat: Seat, name: Option<&str>) -> String {
-        self.moment_line(seat, &self.lang.draw_text(name))
-    }
-
-    /// 手札に加わった（種類を伏せるときは `None`）。
-    pub fn moment_add_to_hand(self, seat: Seat, name: Option<&str>) -> String {
-        self.moment_line(seat, &self.lang.add_to_hand_text(name))
-    }
-
-    /// あふれて燃えた（種類を伏せるときは `None`）。
-    pub fn moment_burned(self, seat: Seat, name: Option<&str>) -> String {
-        self.moment_line(seat, &self.lang.burned_text(name))
-    }
-
-    /// 捨てた。どのカードかが見えないときは枚数だけ。
-    pub fn moment_discarded(self, seat: Seat, name: Option<&str>) -> String {
-        self.moment_line(seat, &self.lang.discarded_text(name))
-    }
-
-    /// プレイしたスペルのカードが解決後に墓場へ行った。
-    pub fn moment_put_in_cemetery(self, seat: Seat, name: &str) -> String {
-        self.moment_line(seat, &self.lang.put_in_cemetery_text(name))
-    }
-
-    /// 墓場の数が変わった（カードを送った分を除く増減）。
-    pub fn moment_cemetery_changed(self, seat: Seat, amount: i32) -> String {
-        self.moment_line(seat, &self.lang.cemetery_changed_text(amount))
-    }
-
-    /// 手札のカードが消滅した（どのカードかは分からない）。
-    pub fn moment_banished_from_hand(self, seat: Seat, count: usize) -> String {
-        self.moment_line(seat, &self.lang.banished_from_hand_text(count))
-    }
-
-    /// 1枚ごとの出来事が無い移動で手札が減った。
-    pub fn moment_hand_reduced(self, seat: Seat, count: usize) -> String {
-        self.moment_line(seat, &self.lang.hand_reduced_text(count))
+    /// 文中でのリーダーの印の表記。
+    pub(crate) fn leader_marks_phrase(self, marks: LeaderMarks) -> String {
+        let barrier = marks
+            .contains(LeaderMarks::BARRIER)
+            .then(|| self.keyword_phrases(Keywords::BARRIER));
+        self.lang.leader_marks_phrase(
+            barrier.as_deref(),
+            marks.contains(LeaderMarks::DAMAGE_CAP_0),
+        )
     }
 }
 

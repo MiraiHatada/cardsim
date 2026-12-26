@@ -254,7 +254,8 @@ pub(super) fn parse_segment(
     body.trigger = trigger;
     body.settles = settles_trigger(trigger);
     body.set_last(trigger.map(trigger_subject).unwrap_or_default());
-    body.at_play = plays_the_card(trigger, ctx, enhance);
+    // 【スペルブースト時】の能力はプレイ時ではなく手札で働く。トリガーが決まる前なので見出しで区別する。
+    body.at_play = !spellboost_header && plays_the_card(trigger, ctx, enhance);
     if trigger
         == Some(Trigger::On(
             Watch::on(Event::Played)
@@ -657,7 +658,7 @@ fn starts_trigger_sentence(text: &str, ctx: &Ctx) -> bool {
 }
 
 /// 条件をターン終了を押した時点で決めるトリガー（`Effect::settled_conds` を見る能力）[rule:turn-end.settled]。
-/// このトリガーの能力では、「その後、」の後ろの条件を `Effect::Afterwards` に包んで決め直す [rule:resolve.afterwards]。
+/// `Body::assemble` はターン終了時とプレイ時の能力で「その後、」に続く条件を `Effect::Afterwards` で包む [rule:resolve.afterwards]。
 fn settles_trigger(trigger: Option<Trigger>) -> bool {
     trigger
         .and_then(Trigger::watch)

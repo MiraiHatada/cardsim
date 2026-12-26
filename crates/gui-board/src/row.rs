@@ -1,58 +1,59 @@
-//! 場の段と場のカード。表示データと色を受けて描き、入力は [`BoardInput`] で呼び側へ返す。
+//! 場の段と場のカード。表示データと色を受けて描き、入力は `Touch` を通して返す。
 
 use cardsim_app::{BoardCardView, Evolution, Seat, Zone};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div};
 
 use crate::ids;
+use cardsim_gui_parts::unit::unit;
 use cardsim_gui_parts::widgets::{
-    BOARD_W, CARD_H, CardFace, CardNumbers, CardSize, ORNAMENT_H, StatValues, Ui,
-    card as card_part, empty_slot, labelled, ornament,
+    BOARD_W, CardFace, CardNumbers, CardSize, ORNAMENT_H, StatValues, Ui, card as card_part,
+    labelled, ornament,
 };
 
-use super::super::screen::{Mark, PlayScreen};
-use super::super::view::InfoCard;
-use super::{BOARD_GAP, BoardInput, FIELD_ROW_H, drag_source, droppable, pulse};
+use crate::input::{InfoCard, Touch};
+use crate::scene::{BoardScene, Mark};
+use crate::view::{FIELD_ROW_H, FIELD_ROW_W, pulse};
+
+/// 場のカードの間隔。
+const BOARD_GAP: f32 = 14.;
 
 /// `seat` の場の段。空いた所のクリックとドロップも受ける。
-pub(crate) fn board_row(ui: Ui, screen: &PlayScreen, seat: Seat, input: &BoardInput) -> AnyElement {
+pub(crate) fn board_row(ui: Ui, scene: &BoardScene, seat: Seat, touch: Touch<'_>) -> AnyElement {
     let palette = ui.palette;
-    let view = screen.board.seat(seat);
+    let view = scene.board.seat(seat);
     let zone = Zone::field(seat);
-    let target = screen.mark(zone).target;
-    let press = input.press.clone();
+    let target = scene.marks.at(zone).target;
     let mut row = labelled(
         ids::field(seat),
         Role::Group,
         format!("field-{}", ids::seat(seat)),
     )
     .flex()
-    .w(px(super::row_width(screen, seat)))
+    .w(unit(FIELD_ROW_W))
     .justify_center()
     .items_end()
-    .gap(px(BOARD_GAP))
-    .h(px(FIELD_ROW_H))
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        press(&zone, window, cx);
+    .gap(unit(BOARD_GAP))
+    .h(unit(FIELD_ROW_H))
+    .on_click(touch.press_field(seat));
+    row = touch.droppable(palette, row, scene.marks.droppers(zone), zone);
+    let tiles = view.board.iter().map(|card| {
+        let zone = Zone::board(seat, card.slot);
+        board_tile(
+            ui,
+            seat,
+            card,
+            scene.marks.at(zone),
+            scene.marks.droppers(zone),
+            touch,
+        )
     });
-    row = droppable(ui, row, screen.droppers(zone), zone, input);
-    for slot in 0..5 {
-        row = row.child(match view.board_card(slot) {
-            Some(card) => {
-                let zone = Zone::board(seat, card.slot);
-                board_tile(
-                    ui,
-                    seat,
-                    card,
-                    screen.mark(zone),
-                    screen.droppers(zone),
-                    input,
-                )
-            }
-            None => empty_slot(palette, BOARD_W, CARD_H).into_any_element(),
-        });
-    }
+    // 上の席の場は、最も古い0番を右端に描く [rule:order.board]。カードの番号は変えない。
+    row = if seat == scene.bottom {
+        row.children(tiles)
+    } else {
+        row.children(tiles.rev())
+    };
     if target {
         row = row
             .child(pulse(
@@ -68,8 +69,8 @@ pub(crate) fn board_row(ui: Ui, screen: &PlayScreen, seat: Seat, input: &BoardIn
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .rounded(px(8.))
-                    .border_2()
+                    .rounded(unit(8.))
+                    .border(unit(2.))
                     .border_color(palette.target),
             );
     }
@@ -82,8 +83,8 @@ fn board_tile(
     seat: Seat,
     card: &BoardCardView,
     mark: Mark,
-    drops: Vec<Zone>,
-    input: &BoardInput,
+    drops: &[Zone],
+    touch: Touch<'_>,
 ) -> AnyElement {
     let palette = ui.palette;
     let zone = Zone::board(seat, card.slot);
@@ -102,15 +103,15 @@ fn board_tile(
             max_life: Some(card.stats.max_life),
         })
     } else {
-        // カウントダウンがあるアミュレットは、種類の名前ではなく「カウントダウン」と数。
-        CardNumbers::Kind {
-            label: if card.countdown.is_some() {
-                ui.labels.countdown()
-            } else {
-                ui.labels.card_kind(card.kind)
-            },
-            countdown: card.countdown,
-        }
+        // アミュレットの【カウントダウン】や印は、カードの種類に代えて名前と数を表示する。
+        let (label, count) = if card.countdown.is_some() {
+            (ui.labels.countdown(), card.countdown)
+        } else if card.has_sigils {
+            (ui.labels.sigil(card.sigil_kind), Some(card.sigils))
+        } else {
+            (ui.labels.card_kind(card.kind), None)
+        };
+        CardNumbers::Kind { label, count }
     };
     let face = CardFace {
         name: &card.name,
@@ -128,19 +129,17 @@ fn board_tile(
         numbers,
         unusable: false,
     };
-    // 盤面が変わる前のカードを右の欄に出す。
     let info = card.info.clone().map(|info| InfoCard {
         image_key: card.image_key.clone(),
         info,
     });
-    let (inspect, press) = (input.inspect.clone(), input.press.clone());
     // 進化の飾りはカードの上に重ねて張り出す（見本の`.orn`はz-index 2）。
     let mut wrapper = div()
         .relative()
         .flex_none()
-        .w(px(size.width()))
-        .h(px(FIELD_ROW_H))
-        .pt(px(ORNAMENT_H));
+        .w(unit(size.width()))
+        .h(unit(FIELD_ROW_H))
+        .pt(unit(ORNAMENT_H));
     let mut tile = card_part(
         ui,
         ids::board(seat, card.slot),
@@ -149,17 +148,11 @@ fn board_tile(
         &face,
         mark.frame(),
     )
-    .on_click(move |_, window, cx| {
-        if let Some(card) = &info {
-            inspect(card, window, cx);
-        }
-        cx.stop_propagation();
-        press(&zone, window, cx);
-    });
+    .on_click(touch.press(zone, info));
     if mark.source {
-        tile = drag_source(tile, zone, card.name.clone(), input);
+        tile = touch.drag_source(tile, zone, card.name.clone());
     }
-    tile = droppable(ui, tile, drops, zone, input);
+    tile = touch.droppable(palette, tile, drops, zone);
     if mark.target {
         tile = tile.child(pulse(
             palette,
@@ -176,45 +169,16 @@ fn board_tile(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     use cardsim_app::{
         BoardStats, CardId, CardInfo, CardKind, InstanceId, Keywords, Labels, Seat, Zone,
     };
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AnyWindowHandle, Bounds, Context, Render, TestAppContext, Window, WindowBounds,
-        WindowOptions,
-    };
+    use gpui_kit::{AnyWindowHandle, Context, Render, TestAppContext, Window};
 
-    use crate::drag::DragPreview;
-    use crate::ids;
+    use crate::testing::{self, Log, recording};
     use cardsim_gui_parts::art::ArtStore;
 
     use super::*;
-
-    /// 部品の入力を文字の並びに書き留める。
-    fn recording(log: &Rc<RefCell<Vec<String>>>) -> BoardInput {
-        let (a, b, c, d) = (log.clone(), log.clone(), log.clone(), log.clone());
-        BoardInput {
-            inspect: Rc::new(move |card: &InfoCard, _, _| {
-                a.borrow_mut().push(format!("inspect {}", card.info.name));
-            }),
-            press: Rc::new(move |zone: &Zone, _, _| {
-                b.borrow_mut().push(format!("press {}", ids::zone(*zone)));
-            }),
-            drop: Rc::new(move |&(from, onto): &(Zone, Zone), _, _| {
-                c.borrow_mut()
-                    .push(format!("drop {} {}", ids::zone(from), ids::zone(onto)));
-            }),
-            drag: Rc::new(move |card, _, cx| {
-                d.borrow_mut()
-                    .push(format!("drag {}", ids::zone(card.from)));
-                cx.new(|_| DragPreview::new(card.name.clone(), Rc::default(), Rc::default()))
-            }),
-        }
-    }
 
     fn follower(slot: usize, name: &str) -> BoardCardView {
         let stats = BoardStats {
@@ -261,7 +225,7 @@ mod tests {
     struct Host {
         cards: [BoardCardView; 2],
         art: ArtStore,
-        log: Rc<RefCell<Vec<String>>>,
+        log: Log,
     }
 
     impl Render for Host {
@@ -270,8 +234,13 @@ mod tests {
                 palette: cardsim_gui_parts::palette::current(cx),
                 labels: Labels::JA,
                 art: &self.art,
+                zoom: 1.,
             };
             let input = recording(&self.log);
+            let touch = Touch {
+                input: &input,
+                operable: true,
+            };
             let source = Mark {
                 source: true,
                 ..Mark::default()
@@ -279,49 +248,37 @@ mod tests {
             div()
                 .size_full()
                 .flex()
-                .gap(px(40.))
+                .gap(gpui_kit::px(40.))
                 .child(board_tile(
                     ui,
                     Seat::First,
                     &self.cards[0],
                     source,
-                    Vec::new(),
-                    &input,
+                    &[],
+                    touch,
                 ))
                 .child(board_tile(
                     ui,
                     Seat::First,
                     &self.cards[1],
                     Mark::default(),
-                    vec![Zone::board(Seat::First, 0)],
-                    &input,
+                    &[Zone::board(Seat::First, 0)],
+                    touch,
                 ))
         }
     }
 
-    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<RefCell<Vec<String>>>) {
-        cx.update(cardsim_gui_frame::init);
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let host_log = log.clone();
-        let bounds = cx.update(|cx| Bounds::maximized(None, cx));
-        let (handle, _) = crate::test_window::open(
-            cx,
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            move |_, cx| {
-                cx.new(|_| Host {
-                    cards: [follower(0, "a"), follower(1, "b")],
-                    art: ArtStore::new(None),
-                    log: host_log,
-                })
-            },
-        );
-        (handle, log)
+    fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Log) {
+        let log = Log::default();
+        let host = Host {
+            cards: [follower(0, "a"), follower(1, "b")],
+            art: ArtStore::new(None),
+            log: log.clone(),
+        };
+        (testing::open(cx, move || host), log)
     }
 
-    /// クリックはカードを右の欄に出してから場所を返す。順は `PlayView` の処理が頼る。
+    /// 場のカードをクリックすると、場所を返す前にカードの詳細を返す。
     #[gpui_kit::test]
     fn a_click_on_a_board_card_inspects_it_and_then_presses_its_zone(cx: &mut TestAppContext) {
         let (handle, log) = open(cx);

@@ -17,7 +17,7 @@ fn a_found_plan_wins_with_seeded_values() {
     let mut with_enemy_draw = 0;
     for (name, game, length) in found_positions(&db) {
         let question = own(&game);
-        let solution = solve(&db, &question, |_| true).expect("the position is supported");
+        let solution = solve(&db, &question, |_| true);
         let Answer::Found(plan) = solution.answer else {
             panic!("{name} must be found: {:?}", solution.answer);
         };

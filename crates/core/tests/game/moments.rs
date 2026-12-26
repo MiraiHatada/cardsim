@@ -3,12 +3,14 @@
 use crate::common::*;
 use cardsim_core::effect;
 use cardsim_core::effect::Target as EffectTarget;
-use cardsim_core::effect::{Gift, Until};
+use cardsim_core::effect::{Gift, RandomDamagePool, Until};
 use cardsim_core::moments::Moment;
+use cardsim_core::state::{DeckBottom, Outcome};
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect, EnterSource, Event,
-    Game, InstanceId, KeywordChange, Keywords, Phase, RandomValue, Rng, Seat, StatsChange, Target,
-    Tribes, Trigger, TurnSide, Value, ViewEvent, Watch, Zone,
+    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect, EnterSource,
+    Event, Evolution, Game, InstanceId, KeywordChange, Keywords, Phase, RandomValue, Rng, Seat,
+    SeatSet, Stage, StageKind, StatsChange, Target, Tribes, Trigger, TurnSide, Value, ViewEvent,
+    Watch, Zone,
 };
 
 /// 能力を持つカードを足したデータベース。ダメージ・ドロー・破壊・カウントダウンが経過に出る。
@@ -988,7 +990,7 @@ fn an_expired_change_has_the_seat_and_what_was_taken_back() {
     );
 }
 
-/// キーワードの付与では、付与前から持っていたキーワードも省かず、期限の席とともに記録する。
+/// 永続の付与では、付与前から持っていたキーワードも省かずに記録する。期限つきなら期限の席も記録する。
 #[test]
 fn a_gained_keyword_change_lists_what_was_given() {
     let db = change_db();
@@ -1012,6 +1014,17 @@ fn a_gained_keyword_change_lists_what_was_given() {
                 until: Some(Seat::First)
             }
         )]
+    );
+}
+
+/// 持っているキーワードは期限つきで重ねて付与されず、記録にも出ない [rule:grant.until-opponent-turn-end-own]。
+#[test]
+fn a_timed_grant_of_a_held_keyword_is_not_reported() {
+    let db = change_db();
+    let (mut game, _) = with_target(&db, 5, Keywords::RUSH);
+    assert_eq!(
+        changes(&play_from_hand(&db, &mut game, GRANT_RUSH_UNTIL)),
+        vec![]
     );
 }
 
@@ -1128,6 +1141,7 @@ fn a_countdown_change_has_the_new_count() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     let moments = game
         .step_recording(&db, Action::EndTurn)
@@ -1370,4 +1384,931 @@ fn a_game_ending_inside_a_section_still_closes_it() {
             ended(Seat::First, LETHAL),
         ]
     );
+}
+
+/// 各種の段とデッキ切れ、手札の上限を試すカードを加えたDB。
+fn stage_db() -> CardDb {
+    let mut db = change_db();
+    let spell = |id: u32, effects: Vec<Effect>| CardDef {
+        id: CardId::new(id),
+        name: format!("spell {id}"),
+        class: Class::Neutral,
+        kind: CardKind::Spell,
+        cost: 0,
+        abilities: effects
+            .into_iter()
+            .map(|effect| Ability::new(Trigger::Spell, effect))
+            .collect(),
+        ..Default::default()
+    };
+    let sweep = || Effect::Damage(EffectTarget::EnemyFollowersAndLeader, 1.into());
+    for card in [
+        spell(SWEEP, vec![sweep()]),
+        spell(SWEEP_TWICE, vec![sweep(), sweep()]),
+        spell(
+            SPLIT,
+            vec![Effect::SplitDamage(EffectTarget::EnemyFollowers, 3.into())],
+        ),
+        spell(
+            RANDOM_HIT,
+            vec![Effect::DamageRandom {
+                pool: RandomDamagePool::EnemyFollowersAndLeader,
+                amount: 1,
+            }],
+        ),
+        spell(
+            MEND,
+            vec![Effect::Heal(EffectTarget::AllyFollowersAndLeader, 2.into())],
+        ),
+        spell(
+            MEND_FULL,
+            vec![Effect::HealToFull(EffectTarget::AllyFollowersAndLeader)],
+        ),
+        spell(
+            BANISH_ALL,
+            vec![Effect::Banish(EffectTarget::EnemyFollowers)],
+        ),
+        spell(
+            BOUNCE_ALL,
+            vec![Effect::ReturnToHand(EffectTarget::EnemyFollowers)],
+        ),
+        spell(STEAL, vec![Effect::StealCopy(EffectTarget::EnemyFollowers)]),
+        spell(
+            GIVE,
+            vec![Effect::AddToOpponentHand(CardId::new(1), 1.into())],
+        ),
+        CardDef {
+            id: CardId::new(STRIKER),
+            name: "follower 2/5, strike: 5 damage to the enemy followers".to_string(),
+            class: Class::Neutral,
+            kind: CardKind::Follower,
+            cost: 2,
+            atk: 2,
+            life: 5,
+            keywords: Keywords::STORM,
+            abilities: vec![Ability::new(
+                Trigger::strike(),
+                Effect::Damage(EffectTarget::EnemyFollowers, 5.into()),
+            )],
+            ..Default::default()
+        },
+        CardDef {
+            id: CardId::new(DRAWER),
+            name: "follower, in hand: draw on an ally play".to_string(),
+            class: Class::Neutral,
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Watch::on(effect::Event::Played)
+                    .by(Actor::Ally)
+                    .at(Zone::HAND),
+                Effect::Draw(Value::Const(1)),
+            )],
+            ..Default::default()
+        },
+    ] {
+        db.insert(card);
+    }
+    db
+}
+
+const SWEEP: u32 = 80;
+const SWEEP_TWICE: u32 = 81;
+const SPLIT: u32 = 82;
+const RANDOM_HIT: u32 = 83;
+const MEND: u32 = 84;
+const MEND_FULL: u32 = 85;
+const BANISH_ALL: u32 = 86;
+const BOUNCE_ALL: u32 = 87;
+const GIVE: u32 = 88;
+const STRIKER: u32 = 89;
+const DRAWER: u32 = 90;
+const STEAL: u32 = 91;
+
+/// 段の最初の経過の印。
+fn head(kind: StageKind) -> Option<Stage> {
+    Some(Stage { kind, first: true })
+}
+
+/// 直前の経過と同時に起きた経過の印。
+fn also(kind: StageKind) -> Option<Stage> {
+    Some(Stage { kind, first: false })
+}
+
+/// 値や場が変わる経過を、段の印と一緒に発生順に返す。能力の始まりと終わりなどは落とす。
+fn staged(moments: &[Moment]) -> Vec<(Option<Stage>, ViewEvent)> {
+    moments
+        .iter()
+        .filter(|moment| {
+            matches!(
+                moment.event,
+                ViewEvent::UnitDamaged { .. }
+                    | ViewEvent::LeaderDamaged { .. }
+                    | ViewEvent::LeaderHealed { .. }
+                    | ViewEvent::StatsChanged { .. }
+                    | ViewEvent::KeywordsChanged { .. }
+                    | ViewEvent::Destroyed { .. }
+                    | ViewEvent::Banished { .. }
+                    | ViewEvent::ReturnedToHand { .. }
+                    | ViewEvent::SentToCemetery { .. }
+            )
+        })
+        .map(|moment| (moment.stage, moment.event))
+        .collect()
+}
+
+/// `seat` の場にフォロワー `card` を攻撃力 `atk`・体力 `life` で置き、個体のIDを返す。
+fn place(
+    game: &mut Game,
+    seat: Seat,
+    id: u32,
+    card: u32,
+    atk: i32,
+    life: i32,
+    keywords: Keywords,
+) -> InstanceId {
+    let unit = make_unit(id, card, CardKind::Follower, atk, life, keywords, 0);
+    let instance = unit.id;
+    player_mut(game, seat).board.push(unit);
+    instance
+}
+
+fn unit_hit(unit: InstanceId, amount: i32) -> ViewEvent {
+    ViewEvent::UnitDamaged { unit, amount }
+}
+
+fn destroyed(seat: Seat, unit: InstanceId, card: u32) -> ViewEvent {
+    ViewEvent::Destroyed {
+        seat,
+        unit,
+        card: CardId::new(card),
+    }
+}
+
+/// 相手のリーダーとフォロワー全体へのダメージを1つの段にまとめる [rule:damage.followers-and-leader]。
+/// 続く2体の破壊は別の段にまとめる [rule:resolve.step-check]。
+#[test]
+fn damage_to_a_leader_and_followers_is_one_stage_and_the_deaths_another() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 51);
+    let a = place(&mut game, Seat::Second, 700, 1, 1, 1, Keywords::NONE);
+    let b = place(&mut game, Seat::Second, 701, 1, 1, 1, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, SWEEP);
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::Damage), hit(1)),
+            (also(StageKind::Damage), unit_hit(a, 1)),
+            (also(StageKind::Damage), unit_hit(b, 1)),
+            (head(StageKind::Leave), destroyed(Seat::Second, a, 1)),
+            (also(StageKind::Leave), destroyed(Seat::Second, b, 1)),
+        ]
+    );
+}
+
+/// 同じ効果を2回繰り返すと、段も2つになる [rule:resolve.die-at-once]。
+#[test]
+fn the_same_damage_done_twice_makes_two_stages() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 52);
+    let a = place(&mut game, Seat::Second, 700, 1, 1, 5, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, SWEEP_TWICE);
+    let stage = [
+        (head(StageKind::Damage), hit(1)),
+        (also(StageKind::Damage), unit_hit(a, 1)),
+    ];
+    assert_eq!(staged(&moments), [stage, stage].concat());
+}
+
+/// 場に出た順に体力分ずつダメージを割りふる [rule:damage.distribute]。取り分が0の対象は経過に出ない [rule:damage.distribute-zero]。
+#[test]
+fn split_damage_is_its_own_stage_without_the_targets_that_get_nothing() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 53);
+    let a = place(&mut game, Seat::Second, 700, 1, 1, 1, Keywords::NONE);
+    let b = place(&mut game, Seat::Second, 701, 1, 1, 2, Keywords::NONE);
+    place(&mut game, Seat::Second, 702, 1, 1, 5, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, SPLIT);
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::SplitDamage), unit_hit(a, 1)),
+            (also(StageKind::SplitDamage), unit_hit(b, 2)),
+            (head(StageKind::Leave), destroyed(Seat::Second, a, 1)),
+            (also(StageKind::Leave), destroyed(Seat::Second, b, 1)),
+        ]
+    );
+}
+
+/// ランダムな対象へのダメージも `Damage` の段になる。
+#[test]
+fn random_damage_is_a_damage_stage() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 54);
+    let moments = play_from_hand(&db, &mut game, RANDOM_HIT);
+    assert_eq!(staged(&moments), vec![(head(StageKind::Damage), hit(1))]);
+}
+
+/// 自分のフォロワーと自分のリーダーの回復は同時 [rule:damage.heal-followers-and-leader]。
+#[test]
+fn healing_the_leader_and_followers_is_one_stage() {
+    let db = stage_db();
+    for card in [MEND, MEND_FULL] {
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 55);
+        player_mut(&mut game, Seat::First).life -= 2;
+        let a = place(&mut game, Seat::First, 700, 1, 1, 5, Keywords::NONE);
+        player_mut(&mut game, Seat::First).board[0].life = 3;
+        let moments = play_from_hand(&db, &mut game, card);
+        assert_eq!(
+            staged(&moments),
+            vec![
+                (
+                    head(StageKind::Heal),
+                    ViewEvent::LeaderHealed {
+                        seat: Seat::First,
+                        amount: 2
+                    }
+                ),
+                (
+                    also(StageKind::Heal),
+                    stats(a, StatsChange::Healed { amount: 2 })
+                ),
+            ],
+            "card {card}"
+        );
+    }
+}
+
+/// 同じ効果で場を離れるカードは1つの段にまとめる。手札が上限で墓場へ行くカードも含む [rule:zones.hand-limit]。
+#[test]
+fn leaving_the_board_by_an_effect_is_one_stage() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 56);
+    let a = place(&mut game, Seat::Second, 700, 1, 1, 1, Keywords::NONE);
+    let b = place(&mut game, Seat::Second, 701, 1, 1, 1, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, BANISH_ALL);
+    let banished = |unit| ViewEvent::Banished {
+        seat: Seat::Second,
+        unit,
+        card: CardId::new(1),
+    };
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::Leave), banished(a)),
+            (also(StageKind::Leave), banished(b)),
+        ]
+    );
+
+    // 手札が8枚なら、1枚目は手札に戻り、2枚目は上限で墓場へ行く。
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 57);
+    let hand = (0..8).map(|_| deck_card(&mut game, 1)).collect();
+    player_mut(&mut game, Seat::Second).hand = hand;
+    let a = place(&mut game, Seat::Second, 700, 1, 1, 1, Keywords::NONE);
+    let b = place(&mut game, Seat::Second, 701, 1, 1, 1, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, BOUNCE_ALL);
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (
+                head(StageKind::Leave),
+                ViewEvent::ReturnedToHand {
+                    seat: Seat::Second,
+                    unit: a,
+                    card: CardId::new(1)
+                }
+            ),
+            (
+                also(StageKind::Leave),
+                ViewEvent::SentToCemetery {
+                    seat: Seat::Second,
+                    unit: b,
+                    card: CardId::new(1)
+                }
+            ),
+        ]
+    );
+}
+
+/// 消滅させてコピーを出す効果では、消滅だけが段に入り、コピーが出るのは段の外 [rule:leave.scope]。
+#[test]
+fn a_stolen_follower_leaves_in_a_stage_and_its_copy_enters_outside() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 67);
+    let a = place(&mut game, Seat::Second, 700, 1, 1, 1, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, STEAL);
+    assert_eq!(
+        staged(&moments),
+        vec![(
+            head(StageKind::Leave),
+            ViewEvent::Banished {
+                seat: Seat::Second,
+                unit: a,
+                card: CardId::new(1)
+            }
+        )]
+    );
+    let entered = moments
+        .iter()
+        .find(|m| matches!(m.event, ViewEvent::Entered { .. }))
+        .expect("the copy enters");
+    assert_eq!(entered.stage, None);
+}
+
+/// 印の合算による消滅は1つの段にまとめ、場に残るアミュレットの印の数の変化は含めない [rule:sigil.enter]。
+#[test]
+fn amulets_banished_by_a_sigil_merge_leave_in_one_stage() {
+    let db = sigil_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 68);
+    let olds = [700, 701].map(|id| {
+        let mut amulet = make_unit_with_tribes(
+            id,
+            40,
+            CardKind::Amulet,
+            0,
+            0,
+            Keywords::NONE,
+            0,
+            Tribes::EARTH_SIGIL,
+        );
+        amulet.sigils = 1;
+        let instance = amulet.id;
+        player_mut(&mut game, Seat::First).board.push(amulet);
+        instance
+    });
+    let moments = play_from_hand(&db, &mut game, 40);
+    let banished = |unit| ViewEvent::Banished {
+        seat: Seat::First,
+        unit,
+        card: CardId::new(40),
+    };
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::Leave), banished(olds[1])),
+            (also(StageKind::Leave), banished(olds[0])),
+        ]
+    );
+    let changed = moments
+        .iter()
+        .find(|m| matches!(m.event, ViewEvent::SigilsChanged { .. }))
+        .expect("the sigils are added up");
+    assert_eq!(changed.stage, None);
+    assert_eq!(changed.game.player(Seat::First).board[0].sigils, 3);
+}
+
+/// 破壊の代わりに消滅するフォロワーも、同時に破壊されるフォロワーと同じ段に入る [rule:leave.ghost]。
+#[test]
+fn a_death_replaced_by_banishing_stays_in_the_leave_stage() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 58);
+    let a = place(
+        &mut game,
+        Seat::Second,
+        700,
+        1,
+        1,
+        1,
+        Keywords::BANISH_ON_LEAVE,
+    );
+    let b = place(&mut game, Seat::Second, 701, 1, 1, 1, Keywords::NONE);
+    let moments = play_from_hand(&db, &mut game, SWEEP);
+    assert_eq!(
+        staged(&moments)[3..],
+        [
+            (
+                head(StageKind::Leave),
+                ViewEvent::Banished {
+                    seat: Seat::Second,
+                    unit: a,
+                    card: CardId::new(1)
+                }
+            ),
+            (also(StageKind::Leave), destroyed(Seat::Second, b, 1)),
+        ]
+    );
+}
+
+/// 戦闘で双方が受けるダメージとフォロワーの【バリア】の消費は同じ段に入る [rule:combat.simultaneous]。
+/// 【ドレイン】の回復はどの段にも入らず、【必殺】による破壊は次の段に入る。
+#[test]
+fn combat_damage_is_one_stage_that_holds_the_spent_barrier() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 59);
+    player_mut(&mut game, Seat::First).life = 10;
+    let attacker = place(
+        &mut game,
+        Seat::First,
+        700,
+        1,
+        2,
+        5,
+        Keywords::STORM | Keywords::DRAIN | Keywords::BANE | Keywords::BARRIER,
+    );
+    let defender = place(&mut game, Seat::Second, 701, 1, 1, 5, Keywords::NONE);
+    let moments = game
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .expect("the storm follower attacks");
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::Combat), unit_hit(defender, 2)),
+            (
+                also(StageKind::Combat),
+                keywords_change(attacker, KeywordChange::BarrierSpent)
+            ),
+            (also(StageKind::Combat), unit_hit(attacker, 0)),
+            (
+                None,
+                ViewEvent::LeaderHealed {
+                    seat: Seat::First,
+                    amount: 2
+                }
+            ),
+            (head(StageKind::Leave), destroyed(Seat::Second, defender, 1)),
+        ]
+    );
+}
+
+/// ぶっとびの1ダメージは、戦闘の段にも破壊の段にも入らない [rule:evolve.knockout-timing]。
+#[test]
+fn the_knockout_damage_is_outside_the_stages() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 60);
+    let attacker = place(&mut game, Seat::First, 700, 1, 3, 3, Keywords::STORM);
+    player_mut(&mut game, Seat::First).board[0].evolution = Evolution::SuperEvolved;
+    let defender = place(&mut game, Seat::Second, 701, 1, 1, 1, Keywords::NONE);
+    let moments = game
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .expect("the storm follower attacks");
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::Combat), unit_hit(defender, 3)),
+            (also(StageKind::Combat), unit_hit(attacker, 0)),
+            (head(StageKind::Leave), destroyed(Seat::Second, defender, 1)),
+            (None, hit(1)),
+        ]
+    );
+}
+
+/// リーダーへの攻撃のダメージも戦闘の段になる。
+#[test]
+fn attacking_the_leader_is_a_combat_stage() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 61);
+    place(&mut game, Seat::First, 700, 1, 2, 1, Keywords::STORM);
+    let moments = game
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        )
+        .expect("the storm follower attacks");
+    assert_eq!(staged(&moments), vec![(head(StageKind::Combat), hit(2))]);
+}
+
+/// 攻撃時の能力で対象が倒れると戦闘は起きず、戦闘の段は無い [rule:combat.triggers-first]。
+#[test]
+fn an_attack_that_the_strike_ability_ends_has_no_combat_stage() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 62);
+    place(&mut game, Seat::First, 700, STRIKER, 2, 5, Keywords::STORM);
+    let defender = place(&mut game, Seat::Second, 701, 1, 1, 5, Keywords::NONE);
+    let moments = game
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Follower(0),
+            },
+        )
+        .expect("the storm follower attacks");
+    assert!(
+        moments
+            .iter()
+            .any(|m| matches!(m.event, ViewEvent::Attacked { .. }))
+    );
+    assert_eq!(
+        staged(&moments),
+        vec![
+            (head(StageKind::Damage), unit_hit(defender, 5)),
+            (head(StageKind::Leave), destroyed(Seat::Second, defender, 1)),
+        ]
+    );
+}
+
+/// ターン開始時に空のデッキから引くと、死神のカードなら負け、勝利のカードなら勝ちになる [rule:zones.deck-out]。
+/// 最後の経過には決着と終局後の盤面を記録し、両者に見せる。
+#[test]
+fn drawing_from_an_empty_deck_ends_in_a_deck_out_moment() {
+    let db = stage_db();
+    for (bottom, winner) in [
+        (DeckBottom::Reaper, Seat::First),
+        (DeckBottom::Victory, Seat::Second),
+    ] {
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 63);
+        let p = player_mut(&mut game, Seat::Second);
+        p.deck.clear();
+        p.deck_bottom = bottom;
+        let moments = game
+            .step_recording(&db, Action::EndTurn)
+            .expect("the turn ends");
+        let last = moments.last().expect("there are moments");
+        assert_eq!(
+            last.event,
+            ViewEvent::DeckOut {
+                seat: Seat::Second,
+                bottom
+            }
+        );
+        assert_eq!(last.stage, None);
+        assert_eq!(last.known_to, SeatSet::ALL);
+        assert_eq!(last.game.phase, Phase::Over(Outcome::Win(winner)));
+    }
+}
+
+/// 手札で働く能力の解決中でも、デッキ切れによる決着は両者に見える。
+#[test]
+fn a_deck_out_inside_a_hand_ability_is_known_to_both() {
+    let db = stage_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 64);
+    player_mut(&mut game, Seat::First).deck.clear();
+    let drawer = deck_card(&mut game, DRAWER);
+    let played = deck_card(&mut game, 1);
+    player_mut(&mut game, Seat::First).hand = vec![played, drawer];
+    let moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the follower is playable");
+    let fired = moments
+        .iter()
+        .find(|m| matches!(m.event, ViewEvent::AbilityFired { .. }))
+        .expect("the hand ability fires");
+    assert_eq!(fired.known_to, SeatSet::of(Seat::First));
+    let drawn_out = moments
+        .iter()
+        .find(|m| matches!(m.event, ViewEvent::DeckOut { .. }))
+        .expect("the deck out is recorded");
+    assert_eq!(drawn_out.known_to, SeatSet::ALL);
+}
+
+/// 燃えたカードがデッキから来たかどうかを経過に記録する。
+#[test]
+fn a_burned_card_tells_whether_it_came_from_the_deck() {
+    let db = stage_db();
+    let burned = |moments: &[Moment]| -> Vec<bool> {
+        moments
+            .iter()
+            .filter_map(|m| match m.event {
+                ViewEvent::Burned { from_deck, .. } => Some(from_deck),
+                _ => None,
+            })
+            .collect()
+    };
+    let full_hand = |game: &mut Game| {
+        let hand = (0..cardsim_core::state::MAX_HAND)
+            .map(|_| deck_card(game, 1))
+            .collect();
+        player_mut(game, Seat::Second).hand = hand;
+    };
+
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 65);
+    full_hand(&mut game);
+    let moments = game
+        .step_recording(&db, Action::EndTurn)
+        .expect("the turn ends");
+    assert_eq!(burned(&moments), [true]);
+
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 66);
+    full_hand(&mut game);
+    let moments = play_from_hand(&db, &mut game, GIVE);
+    assert_eq!(burned(&moments), [false]);
+}
+
+/// リーダーの印の出来事。
+mod leader_marks {
+    use crate::common::*;
+    use cardsim_core::effect::{Rewrite, Target as EffectTarget, Until};
+    use cardsim_core::moments::Moment;
+    use cardsim_core::{
+        Ability, Action, CardDb, CardDef, CardId, CardKind, Effect, Game, Keywords,
+        LeaderMarkChange, LeaderMarks, Seat, StageKind, Target, Timed, Trigger, Value, ViewEvent,
+    };
+
+    /// 自分のリーダーに【バリア】を付与する。
+    const BARRIER: u32 = 900;
+    /// 相手のターン終了まで自分のリーダーに1以上のダメージを0にする能力を付与する。
+    const SHIELD: u32 = 901;
+    /// 相手のリーダーの受けるダメージを+1する。
+    const PLUS_ONE: u32 = 902;
+    /// 相手のリーダーの受けるダメージを+3する。
+    const PLUS_THREE: u32 = 903;
+    /// 相手のリーダーに0ダメージを与える。
+    const ZERO_DAMAGE: u32 = 904;
+
+    fn leader_db() -> CardDb {
+        let mut db = db();
+        let spell = |id: u32, effect: Effect| CardDef {
+            id: CardId::new(id),
+            name: format!("test spell {id}"),
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        };
+        for card in [
+            spell(
+                BARRIER,
+                Effect::Grant(EffectTarget::OwnLeader, Keywords::BARRIER.into()),
+            ),
+            spell(
+                SHIELD,
+                Effect::Grant(
+                    EffectTarget::OwnLeader,
+                    Rewrite::DamageCap { at_least: 1, to: 0 }.until(Until::OpponentTurnEnd),
+                ),
+            ),
+            spell(
+                PLUS_ONE,
+                Effect::Grant(
+                    EffectTarget::EnemyLeader,
+                    Rewrite::DamageTakenPlus(1).into(),
+                ),
+            ),
+            spell(
+                PLUS_THREE,
+                Effect::Grant(
+                    EffectTarget::EnemyLeader,
+                    Rewrite::DamageTakenPlus(3).into(),
+                ),
+            ),
+            spell(
+                ZERO_DAMAGE,
+                Effect::Damage(EffectTarget::EnemyLeader, Value::Const(0)),
+            ),
+        ] {
+            db.insert(card);
+        }
+        db
+    }
+
+    /// 先攻の手番で、先攻の手札が `hand` の盤面。
+    fn game_with_hand(db: &CardDb, hand: &[u32]) -> Game {
+        let mut game = build_game(db, [deck(1, 30), deck(1, 30)], 1);
+        let me = player_mut(&mut game, Seat::First);
+        me.hand = (900..)
+            .zip(hand)
+            .map(|(id, &card)| make_hand_card(id, card))
+            .collect();
+        me.pp = 10;
+        me.max_pp = 10;
+        game
+    }
+
+    fn step(game: &mut Game, db: &CardDb, action: Action) -> Vec<Moment> {
+        game.step_recording(db, action).expect("a legal action")
+    }
+
+    /// 経過のうち、リーダーの印の変化。
+    fn changes(moments: &[Moment]) -> Vec<(Seat, LeaderMarkChange)> {
+        moments
+            .iter()
+            .filter_map(|m| match m.event {
+                ViewEvent::LeaderMarksChanged { seat, change } => Some((seat, change)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// リーダーの印の変化とダメージを抽出する。段に属する場合は段の種類と段の先頭かどうかも返す。
+    fn leader_events(moments: &[Moment]) -> Vec<(ViewEvent, Option<(StageKind, bool)>)> {
+        moments
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m.event,
+                    ViewEvent::LeaderMarksChanged { .. } | ViewEvent::LeaderDamaged { .. }
+                )
+            })
+            .map(|m| (m.event, m.stage.map(|stage| (stage.kind, stage.first))))
+            .collect()
+    }
+
+    fn marks_of(game: &Game, seat: Seat) -> LeaderMarks {
+        game.player(seat).leader_marks.current(LeaderMarks::NONE)
+    }
+
+    fn changed(seat: Seat, change: LeaderMarkChange) -> ViewEvent {
+        ViewEvent::LeaderMarksChanged { seat, change }
+    }
+
+    /// 【バリア】を得たリーダーが攻撃を受けると、戦闘の段に【バリア】の消費と0ダメージがこの順で並ぶ [rule:damage.leader-barrier]。
+    #[test]
+    fn an_attack_spends_the_leader_barrier_in_the_combat_stage() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[BARRIER]);
+        player_mut(&mut game, Seat::Second).board = vec![make_unit(
+            600,
+            1,
+            CardKind::Follower,
+            2,
+            1,
+            Keywords::STORM,
+            0,
+        )];
+        let played = step(&mut game, &db, Action::Play { hand: 0 });
+        assert_eq!(
+            changes(&played),
+            [(
+                Seat::First,
+                LeaderMarkChange::Gained {
+                    marks: LeaderMarks::BARRIER,
+                    until: None,
+                }
+            )]
+        );
+        step(&mut game, &db, Action::EndTurn);
+        let attacked = step(
+            &mut game,
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: Target::Leader,
+            },
+        );
+        assert_eq!(
+            leader_events(&attacked),
+            [
+                (
+                    changed(Seat::First, LeaderMarkChange::BarrierSpent),
+                    Some((StageKind::Combat, true))
+                ),
+                (
+                    ViewEvent::LeaderDamaged {
+                        seat: Seat::First,
+                        amount: 0,
+                    },
+                    Some((StageKind::Combat, false))
+                ),
+            ]
+        );
+        assert_eq!(marks_of(&game, Seat::First), LeaderMarks::NONE);
+    }
+
+    /// 与えるダメージが0でも【バリア】を失う [rule:damage.rewrite-order]。【バリア】の消費と0ダメージは同じ `Damage` の段に入る。
+    #[test]
+    fn zero_damage_spends_the_leader_barrier() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[ZERO_DAMAGE]);
+        player_mut(&mut game, Seat::Second).leader_marks = Timed::settled(LeaderMarks::BARRIER);
+        let moments = step(&mut game, &db, Action::Play { hand: 0 });
+        assert_eq!(
+            leader_events(&moments),
+            [
+                (
+                    changed(Seat::Second, LeaderMarkChange::BarrierSpent),
+                    Some((StageKind::Damage, true))
+                ),
+                (
+                    ViewEvent::LeaderDamaged {
+                        seat: Seat::Second,
+                        amount: 0,
+                    },
+                    Some((StageKind::Damage, false))
+                ),
+            ]
+        );
+        assert_eq!(marks_of(&game, Seat::Second), LeaderMarks::NONE);
+    }
+
+    /// 【バリア】とダメージを0にする能力の両方を持つ場合、失うのは【バリア】だけ [rule:damage.leader-barrier-and-shield]。
+    #[test]
+    fn only_the_barrier_is_spent_when_the_leader_also_has_a_shield() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[ZERO_DAMAGE]);
+        player_mut(&mut game, Seat::Second).leader_marks =
+            Timed::settled(LeaderMarks::BARRIER | LeaderMarks::DAMAGE_CAP_0);
+        let moments = step(&mut game, &db, Action::Play { hand: 0 });
+        assert_eq!(
+            changes(&moments),
+            [(Seat::Second, LeaderMarkChange::BarrierSpent)]
+        );
+        assert_eq!(marks_of(&game, Seat::Second), LeaderMarks::DAMAGE_CAP_0);
+    }
+
+    /// すでに持っている印は期限つきで重ねて付与しないので、獲得も記録しない [rule:grant.until-opponent-turn-end-own]。
+    #[test]
+    fn a_timed_grant_of_a_held_mark_is_not_recorded() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[SHIELD, SHIELD]);
+        assert_eq!(
+            changes(&step(&mut game, &db, Action::Play { hand: 0 })).len(),
+            1
+        );
+        assert_eq!(changes(&step(&mut game, &db, Action::Play { hand: 0 })), []);
+        assert_eq!(marks_of(&game, Seat::First), LeaderMarks::DAMAGE_CAP_0);
+    }
+
+    /// 永続の付与では、すでに持っている印でも獲得を記録する。
+    #[test]
+    fn a_permanent_grant_of_a_held_mark_is_recorded_again() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[BARRIER, BARRIER]);
+        let first = step(&mut game, &db, Action::Play { hand: 0 });
+        let second = step(&mut game, &db, Action::Play { hand: 0 });
+        assert_eq!(changes(&first), changes(&second));
+        assert_eq!(changes(&second).len(), 1);
+    }
+
+    /// 自分のターンに得た能力の期限が相手のターン終了時なら、そのときだけ期限切れを記録する [rule:grant.expiry-seat]。
+    #[test]
+    fn a_timed_shield_expires_once_at_the_end_of_its_seat_turn() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[SHIELD]);
+        let played = step(&mut game, &db, Action::Play { hand: 0 });
+        assert_eq!(
+            changes(&played),
+            [(
+                Seat::First,
+                LeaderMarkChange::Gained {
+                    marks: LeaderMarks::DAMAGE_CAP_0,
+                    until: Some(Seat::Second),
+                }
+            )]
+        );
+        assert_eq!(changes(&step(&mut game, &db, Action::EndTurn)), []);
+        assert_eq!(
+            changes(&step(&mut game, &db, Action::EndTurn)),
+            [(
+                Seat::First,
+                LeaderMarkChange::Expired {
+                    seat: Seat::Second,
+                    marks: LeaderMarks::DAMAGE_CAP_0,
+                }
+            )]
+        );
+        assert_eq!(marks_of(&game, Seat::First), LeaderMarks::NONE);
+    }
+
+    /// 期限が来ても同じ印が永続の印として残る場合は、期限切れを記録しない [rule:grant.until-end-keeps-own]。
+    #[test]
+    fn a_mark_that_stays_permanently_is_not_reported_as_expired() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[]);
+        let both = LeaderMarks::BARRIER | LeaderMarks::DAMAGE_CAP_0;
+        player_mut(&mut game, Seat::First).leader_marks =
+            Timed::from_parts(both, [LeaderMarks::NONE, both]);
+        assert_eq!(changes(&step(&mut game, &db, Action::EndTurn)), []);
+        assert_eq!(changes(&step(&mut game, &db, Action::EndTurn)), []);
+        let marks = game.player(Seat::First).leader_marks;
+        assert_eq!(marks.until(Seat::Second), LeaderMarks::NONE, "the box ends");
+        assert_eq!(marks_of(&game, Seat::First), both);
+    }
+
+    /// 受けるダメージを増やす能力は重複し、得るたびに増加分を記録する [rule:damage.taken-plus-one-stacks]。
+    #[test]
+    fn each_damage_taken_bonus_is_recorded_with_its_amount() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[PLUS_ONE, PLUS_ONE]);
+        let mut seen = changes(&step(&mut game, &db, Action::Play { hand: 0 }));
+        seen.extend(changes(&step(&mut game, &db, Action::Play { hand: 0 })));
+        let one = (
+            Seat::Second,
+            LeaderMarkChange::DamageTakenPlus { amount: 1 },
+        );
+        assert_eq!(seen, [one, one]);
+        assert_eq!(game.player(Seat::Second).leader_damage_taken_bonus, 2);
+    }
+
+    /// 上限で頭打ちになったら実際に増えた分を記録し、増えなければ記録しない。
+    #[test]
+    fn a_saturated_damage_taken_bonus_records_only_what_grew() {
+        let db = leader_db();
+        let mut game = game_with_hand(&db, &[PLUS_THREE, PLUS_THREE]);
+        player_mut(&mut game, Seat::Second).leader_damage_taken_bonus = u8::MAX - 1;
+        assert_eq!(
+            changes(&step(&mut game, &db, Action::Play { hand: 0 })),
+            [(
+                Seat::Second,
+                LeaderMarkChange::DamageTakenPlus { amount: 1 }
+            )]
+        );
+        assert_eq!(changes(&step(&mut game, &db, Action::Play { hand: 0 })), []);
+    }
 }

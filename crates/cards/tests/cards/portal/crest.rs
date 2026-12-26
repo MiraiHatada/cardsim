@@ -4,6 +4,7 @@ use super::*;
 use crate::common;
 use crate::common::card_db;
 use crate::common::test_id;
+use cardsim_core::OptionProgress;
 
 /// 《文面:10974110》
 ///
@@ -97,6 +98,7 @@ fn played_follower_crest_evolves_once_per_turn() {
             countdown: db.get(CardId::new(crest)).countdown,
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         }];
         g.step(&db, Action::Play { hand: 0 }).unwrap();
         g.step(&db, Action::Play { hand: 0 }).unwrap();
@@ -119,6 +121,7 @@ fn cutthroat_crest_uses_its_once_per_turn_when_the_played_follower_leaves() {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
     g.step(&db, Action::Play { hand: 0 }).unwrap();
     let me = g.player(Seat::First);
@@ -449,6 +452,53 @@ fn slow_crest_works_on_the_turn_its_countdown_reaches_zero() {
         "countdown 0 loses the crest"
     );
     assert_eq!(p.life, 17, "the remaining option works on the last turn");
+}
+
+/// (card:10574112) では、次の番号は未定で、働いた選択肢の番号だけが分かる [rule:visible.random-option]。
+#[test]
+fn slow_crest_reports_the_options_it_has_used() {
+    let db = card_db();
+    let mut g = setup(
+        &db,
+        &Setup::with_deck(&[common::QUICKBLADER], common::QUICKBLADER, 42),
+    );
+    // 3つの選択肢がすべて働くまでクレストを残すため、カウントダウンを付けない。
+    push_crest(&mut g, Seat::First, SLOW_CREST, None);
+    common::player_mut(&mut g, Seat::First)
+        .board
+        .push(common::make_unit(
+            7000,
+            common::QUICKBLADER,
+            CardKind::Follower,
+            10,
+            10,
+            Keywords::NONE,
+            0,
+        ));
+    let crest = g.player(Seat::First).leader_area.crests[0].id;
+    let progress = |spent| Some(OptionProgress { next: None, spent });
+    assert_eq!(g.option_progress(&db, crest), progress(0));
+
+    let mut used = 0;
+    for _ in 0..3 {
+        let life = g.player(Seat::First).life;
+        let atk = g.player(Seat::First).board[0].atk;
+        end_turn(&mut g, &db); // 相手のターン
+        end_turn(&mut g, &db); // 自分のターン開始時にクレストが働く。
+        let p = g.player(Seat::First);
+        // 手札のコスト、フォロワーの攻撃力、リーダーの体力の変化から働いた選択肢を判定する。
+        let worked = [
+            p.hand
+                .iter()
+                .any(|h| h.state().cost.until(Seat::First) == 1),
+            p.board[0].atk == atk - 2,
+            p.life == life - 3,
+        ];
+        assert_eq!(worked.iter().filter(|&&w| w).count(), 1, "{worked:?}");
+        used |= 1u8 << worked.iter().position(|&w| w).unwrap();
+        assert_eq!(g.option_progress(&db, crest), progress(used));
+    }
+    assert_eq!(used, 0b111);
 }
 
 /// クレストの働いた選択肢も、詳細のグレーアウトで相手に見える [rule:visible.random-option]。

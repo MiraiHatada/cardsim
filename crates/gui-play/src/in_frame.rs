@@ -8,7 +8,7 @@ use cardsim_gui_frame::{MenuItem, ScreenMenus};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, FocusHandle, Focusable};
 
-use crate::panels::{Panel, status_style};
+use crate::panels::{Pane, status_style};
 use crate::view::PlayView;
 use crate::{CancelSelection, EndTurn, NewGame, ResumeFromHere, SaveRecord, ToggleHidden};
 
@@ -58,7 +58,7 @@ impl PlayView {
     pub(super) fn status(&self, _cx: &App) -> Option<AnyElement> {
         // 枠はこの画面の `render` より先に聞くので、表示データではなく対局の有無で決める。
         self.game.as_ref()?;
-        let panel = self.panels.get(Panel::Status).clone();
+        let panel = self.panels.get(Pane::Status).clone();
         Some(panel.cached(status_style()).into_any_element())
     }
 }

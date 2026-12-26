@@ -7,13 +7,13 @@
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
+use core::fmt::Display;
 
 use cardsim_core::{
     Activation, BoardLoss, CardId, CardKind, ChoiceFilter, Crest, Deck, DeckBottom, Evolution,
-    Faith, FusionFilter, Gained, Game, Held, InstanceId, Keywords, LeaderArea, LeaderMarks,
-    Outcome, Pending, Phase, Player, ReserveCard, Rewrite, Seat, Slot, Tribes, Unit,
+    Faith, FusionFilter, Gained, Game, Held, InstanceId, LeaderArea, LeaderMarks, Outcome, Pending,
+    Phase, Player, ReserveCard, Rewrite, Seat, Slot, Tribes, Unit,
 };
 
 use crate::deck::class_name;
@@ -25,6 +25,7 @@ use crate::syntax::seat_name;
 ///
 /// 改行で区切り、各行は空白1つで区切った語の並び。
 /// 語は `キー:値` か、行の名前の語。
+/// 0・偽・空の並びを表す語は省く。値の有無を区別する欄は値が無いときだけ省く。語が残らない行や空の区画も省く。
 /// 山札は順の無い集まりなので、カードIDと状態の文字列の昇順に並べる。
 ///
 /// 行動と行動の間で呼ぶ。処理待ち（`Game::queue`）が空でなければパニックする。
@@ -34,14 +35,11 @@ pub fn board_text(game: &Game) -> String {
         "the board string is taken between steps, but abilities are queued"
     );
     let mut out = String::new();
-    out.push_str("board-text\n");
-    write_words(
-        &mut out,
-        &[
-            format!("turn:{}", game.turn),
-            format!("phase:{}", phase_word(game.phase)),
-        ],
-    );
+    Line::default().word("board-text").write(&mut out);
+    Line::default()
+        .number("turn", game.turn)
+        .always("phase", phase_word(game.phase))
+        .write(&mut out);
     // `Game` の `players`・`phase`・`turn`・`pending` だけを読む。
     // 入れない欄は、個体の番号そのもの、内部の連番（`next_id`・`next_hidden_id`）、乱数の状態・与えた値の列・記録と経過（`rng`・`given`・`history`・`moments`）、処理待ちの `queue`。
     // `queue` は空を `Game::is_resolving` で確かめる。
@@ -60,6 +58,73 @@ pub fn board_text(game: &Game) -> String {
 /// 盤面の文字列の FNV-1a 64 [kamo:hash]。
 pub fn board_hash(game: &Game) -> Hash {
     Hash::of(board_text(game).as_bytes())
+}
+
+/// 盤面の文字列の1行。語を省くかどうかは値の型ごとのメソッドが決める [kamo:hash]。
+#[derive(Default)]
+struct Line(Vec<String>);
+
+impl Line {
+    /// 行の名前を表す語。
+    fn word(&mut self, word: &str) -> &mut Self {
+        self.0.push(word.to_string());
+        self
+    }
+
+    /// 位置と番号、名前を持つ値。初期値でも書く。
+    fn always(&mut self, key: &str, value: impl Display) -> &mut Self {
+        self.0.push(format!("{key}:{value}"));
+        self
+    }
+
+    /// 数。0なら書かない。
+    fn number<N: Display + Default + PartialEq>(&mut self, key: &str, value: N) -> &mut Self {
+        self.option(key, (value != N::default()).then_some(value))
+    }
+
+    /// 増減量。正の値には `+` を付け、0なら書かない。
+    fn signed(&mut self, key: &str, value: i32) -> &mut Self {
+        self.option(key, (value != 0).then(|| signed_word(value)))
+    }
+
+    /// 真偽。偽なら書かない。
+    fn flag(&mut self, key: &str, value: bool) -> &mut Self {
+        self.option(key, value.then_some(true))
+    }
+
+    /// 並び。`/` で区切り、空なら書かない。
+    fn list<T: Display>(&mut self, key: &str, items: impl IntoIterator<Item = T>) -> &mut Self {
+        let items: Vec<String> = items.into_iter().map(|item| item.to_string()).collect();
+        self.option(key, (!items.is_empty()).then(|| items.join("/")))
+    }
+
+    /// `None` なら書かない。`Some` の中身は0や空でも書く。
+    fn option(&mut self, key: &str, value: Option<impl Display>) -> &mut Self {
+        if let Some(value) = value {
+            self.always(key, value);
+        }
+        self
+    }
+
+    /// 行を書き出す。語が1つも無ければ何も書かない。
+    fn write(&self, out: &mut String) {
+        if !self.0.is_empty() {
+            out.push_str(&self.0.join(" "));
+            out.push('\n');
+        }
+    }
+}
+
+/// 席ごとの区画。空なら見出しも書かない。
+fn write_section(out: &mut String, name: &str, seat: Seat, lines: impl IntoIterator<Item = Line>) {
+    let mut lines = lines.into_iter().peekable();
+    if lines.peek().is_none() {
+        return;
+    }
+    Line::default().word(name).word(seat_name(seat)).write(out);
+    for line in lines {
+        line.write(out);
+    }
 }
 
 /// 個体のIDからその時点の場所の書き方への対応。
@@ -85,18 +150,20 @@ fn locations(game: &Game) -> Locations {
     locations
 }
 
-/// 個体を指す語。盤面に無ければ `gone`。
-fn location(locations: &Locations, id: InstanceId) -> String {
+/// 個体の場所。どの個体も指さなければ `None`、場所を特定できなければ `gone`。
+fn location(locations: &Locations, id: InstanceId) -> Option<String> {
     if id == InstanceId::NONE {
-        return "none".to_string();
+        return None;
     }
     if id == InstanceId::HAND_COPY {
-        return "hand-copy".to_string();
+        return Some("hand-copy".to_string());
     }
-    locations
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| "gone".to_string())
+    Some(
+        locations
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| "gone".to_string()),
+    )
 }
 
 /// 席のプレイヤーの欄。
@@ -128,149 +195,114 @@ fn write_player(out: &mut String, player: &Player, seat: Seat, locations: &Locat
         combo,
         cards_created,
     } = player;
-    write_words(out, &["player".to_string(), seat_name(seat).to_string()]);
-    write_words(
-        out,
-        &[
-            format!("life:{life}"),
-            format!("max-life:{max_life}"),
-            format!("max-pp:{max_pp}"),
-            format!("pp:{pp}"),
-            format!("ep:{ep}"),
-            format!("sep:{sep}"),
-            format!("deck-cost-halvings:{deck_cost_halvings}"),
-            format!("cemetery:{cemetery}"),
-            format!("cards-sent-to-cemetery:{cards_sent_to_cemetery}"),
-            format!("turns-taken:{turns_taken}"),
-            format!(
-                "leader-marks:{}",
-                leader_marks_word(leader_marks.permanent())
-            ),
-            format!(
-                "leader-marks-until-first:{}",
-                leader_marks_word(leader_marks.until(Seat::First))
-            ),
-            format!(
-                "leader-marks-until-second:{}",
-                leader_marks_word(leader_marks.until(Seat::Second))
-            ),
-            format!("leader-damage-taken-bonus:{leader_damage_taken_bonus}"),
-            format!("followers-entered:{}", tally.followers_entered),
-            format!("battle-evolves:{}", tally.battle_evolves),
-            format!(
-                "played-original-costs:{}",
-                costs_word(tally.played_original_costs)
-            ),
-            format!("combo:{combo}"),
-            format!("cards-created:{cards_created}"),
-        ],
-    );
-    write_words(
-        out,
-        &[
-            format!("extra-pp:{extra_pp}"),
-            format!("extra-pp-armed:{extra_pp_armed}"),
-            format!("evolved-this-turn:{evolved_this_turn}"),
-            format!(
-                "attacked-leader-this-turn:{}",
-                tally.attacked_leader_this_turn
-            ),
-            format!(
-                "attacked-leader-last-turn:{}",
-                tally.attacked_leader_last_turn
-            ),
-            format!("deck-bottom:{}", deck_bottom_word(*deck_bottom)),
-            format!(
-                "follower-attacked-this-turn:{}",
-                tally.follower_attacked_this_turn
-            ),
-            format!(
-                "leader-damaged-this-turn:{}",
-                tally.leader_damaged_this_turn
-            ),
-        ],
-    );
+    Line::default()
+        .word("player")
+        .word(seat_name(seat))
+        .write(out);
+    Line::default()
+        .number("life", *life)
+        .number("max-life", *max_life)
+        .number("max-pp", *max_pp)
+        .number("pp", *pp)
+        .number("ep", *ep)
+        .number("sep", *sep)
+        .number("deck-cost-halvings", *deck_cost_halvings)
+        .number("cemetery", *cemetery)
+        .number("cards-sent-to-cemetery", *cards_sent_to_cemetery)
+        .number("turns-taken", *turns_taken)
+        .list("leader-marks", leader_marks_words(leader_marks.permanent()))
+        .list(
+            "leader-marks-until-first",
+            leader_marks_words(leader_marks.until(Seat::First)),
+        )
+        .list(
+            "leader-marks-until-second",
+            leader_marks_words(leader_marks.until(Seat::Second)),
+        )
+        .number("leader-damage-taken-bonus", *leader_damage_taken_bonus)
+        .number("followers-entered", tally.followers_entered)
+        .number("battle-evolves", tally.battle_evolves)
+        .list("played-original-costs", costs(tally.played_original_costs))
+        .number("combo", *combo)
+        .number("cards-created", *cards_created)
+        .write(out);
+    Line::default()
+        .flag("extra-pp", *extra_pp)
+        .flag("extra-pp-armed", *extra_pp_armed)
+        .flag("evolved-this-turn", *evolved_this_turn)
+        .flag("attacked-leader-this-turn", tally.attacked_leader_this_turn)
+        .flag("attacked-leader-last-turn", tally.attacked_leader_last_turn)
+        .always("deck-bottom", deck_bottom_word(*deck_bottom))
+        .flag(
+            "follower-attacked-this-turn",
+            tally.follower_attacked_this_turn,
+        )
+        .flag("leader-damaged-this-turn", tally.leader_damaged_this_turn)
+        .write(out);
 
     // 手札と場は並びに意味があるので、そのまま書く [kamo:hash]。
-    write_words(out, &["hand".to_string(), seat_name(seat).to_string()]);
-    for (index, card) in hand.iter().enumerate() {
-        let mut words = vec![format!("hand:{}", index + 1)];
-        words.extend(card_words(card));
-        write_words(out, &words);
-    }
-    write_words(out, &["board".to_string(), seat_name(seat).to_string()]);
-    for (index, unit) in board.iter().enumerate() {
-        write_words(out, &unit_words(unit, index, locations));
-    }
+    write_section(
+        out,
+        "hand",
+        seat,
+        hand.iter().enumerate().map(|(index, card)| {
+            let mut line = Line::default();
+            push_card(line.always("hand", index + 1), card);
+            line
+        }),
+    );
+    write_section(
+        out,
+        "board",
+        seat,
+        board
+            .iter()
+            .enumerate()
+            .map(|(index, unit)| unit_line(unit, index, locations)),
+    );
+    write_section(out, "deck", seat, deck_lines(deck));
+    write_section(out, "leader-area", seat, leader_area_lines(leader_area));
 
-    write_words(out, &["deck".to_string(), seat_name(seat).to_string()]);
-    for card in deck_words(deck) {
-        write_words(out, &card);
-    }
-
-    write_words(
-        out,
-        &["leader-area".to_string(), seat_name(seat).to_string()],
-    );
-    write_leader_area(out, leader_area);
-
-    write_words(out, &[format!("banished:{}", cards_word(banished))]);
-    let entered_by_card: Vec<String> = tally
-        .entered_by_card
-        .iter()
-        .map(|(card, count)| format!("{}.{count}", card.raw()))
-        .collect();
-    write_words(
-        out,
-        &[format!(
-            "entered-by-card:{}",
-            numbers_or_dash(&entered_by_card)
-        )],
-    );
-    write_words(
-        out,
-        &[format!(
-            "artifacts-entered:{}",
-            cards_word(&tally.artifacts_entered)
-        )],
-    );
-    write_words(
-        out,
-        &[format!(
-            "destroyed-followers:{}",
-            cards_word(&tally.destroyed_followers)
-        )],
-    );
-    write_words(
-        out,
-        &[format!(
-            "destroyed-followers-this-turn:{}",
-            cards_word(&tally.destroyed_followers_this_turn)
-        )],
-    );
-    write_words(
-        out,
-        &[format!(
-            "destroyed-amulets:{}",
-            cards_word(&tally.destroyed_amulets)
-        )],
-    );
-    write_words(
-        out,
-        &[format!(
-            "engaged-amulets-this-turn:{}",
-            match tally.engaged_amulets_this_turn {
-                None => "none".to_string(),
-                Some(tribes) => tribes_word(tribes),
-            }
-        )],
-    );
+    Line::default()
+        .list("banished", card_ids(banished))
+        .write(out);
+    Line::default()
+        .list(
+            "entered-by-card",
+            tally
+                .entered_by_card
+                .iter()
+                .map(|(card, count)| format!("{}.{count}", card.raw())),
+        )
+        .write(out);
+    Line::default()
+        .list("artifacts-entered", card_ids(&tally.artifacts_entered))
+        .write(out);
+    Line::default()
+        .list("destroyed-followers", card_ids(&tally.destroyed_followers))
+        .write(out);
+    Line::default()
+        .list(
+            "destroyed-followers-this-turn",
+            card_ids(&tally.destroyed_followers_this_turn),
+        )
+        .write(out);
+    Line::default()
+        .list("destroyed-amulets", card_ids(&tally.destroyed_amulets))
+        .write(out);
+    // アクトしていないことと、タイプの無いアミュレットだけをアクトしたこと（`-`）を分ける。
+    Line::default()
+        .option(
+            "engaged-amulets-this-turn",
+            tally.engaged_amulets_this_turn.map(tribes_or_dash),
+        )
+        .write(out);
 }
 
-/// 山札のカード。順の無い集まりなので、カードIDと状態の文字列の昇順に並べる。
+/// 山札のカードの行。順の無い集まりなので、カードIDと状態の文字列の昇順に並べる。
 ///
 /// `Deck` の `cards` は private の欄なので分解できず、`Deck::cards` で読む。
-fn deck_words(deck: &Deck) -> Vec<Vec<String>> {
+fn deck_lines(deck: &Deck) -> impl Iterator<Item = Line> {
     let mut cards: Vec<&ReserveCard> = deck.cards().iter().collect();
     cards.sort_by_key(|card| {
         (
@@ -278,20 +310,23 @@ fn deck_words(deck: &Deck) -> Vec<Vec<String>> {
             reserve::write(card.state()).unwrap_or_default(),
         )
     });
-    cards.into_iter().map(card_words).collect()
+    cards.into_iter().map(|card| {
+        let mut line = Line::default();
+        push_card(&mut line, card);
+        line
+    })
 }
 
 /// 控えの札の語。`id` は内部の連番なので入れない [kamo:hash]。
-fn card_words(card: &ReserveCard) -> Vec<String> {
-    let mut words = vec![format!("card:{}", card.card().raw())];
-    if let Some(fields) = reserve::write(card.state()) {
-        words.push(format!("state:{{{fields}}}"));
-    }
-    words
+fn push_card(line: &mut Line, card: &ReserveCard) {
+    line.always("card", card.card().raw()).option(
+        "state",
+        reserve::write(card.state()).map(|fields| format!("{{{fields}}}")),
+    );
 }
 
-/// 場のユニットの語。
-fn unit_words(unit: &Unit, index: usize, locations: &Locations) -> Vec<String> {
+/// 場のユニットの行。
+fn unit_line(unit: &Unit, index: usize, locations: &Locations) -> Line {
     let Unit {
         id: _, // 内部の連番
         card,
@@ -321,69 +356,64 @@ fn unit_words(unit: &Unit, index: usize, locations: &Locations) -> Vec<String> {
         fused_public,
         tribes,
     } = unit;
-    vec![
-        format!("unit:{}", index + 1),
-        format!("card:{}", card.raw()),
-        format!("kind:{}", kind_word(*kind)),
-        format!("atk:{}", atk_parts.permanent()),
-        format!(
-            "atk-until-first:{}",
-            signed_word(atk_parts.until(Seat::First))
-        ),
-        format!(
-            "atk-until-second:{}",
-            signed_word(atk_parts.until(Seat::Second))
-        ),
-        format!("life:{life}"),
-        format!("max-life:{max_life}"),
-        format!("keywords:{}", keywords_word(keyword_parts.permanent())),
-        format!(
-            "keywords-until-first:{}",
-            keywords_word(keyword_parts.until(Seat::First))
-        ),
-        format!(
-            "keywords-until-second:{}",
-            keywords_word(keyword_parts.until(Seat::Second))
-        ),
-        format!("evolution:{}", evolution_word(*evolution)),
-        format!("entered-turn:{entered_turn}"),
-        format!("attacks:{attacks}"),
-        format!("destroyed:{destroyed}"),
-        format!("countdown:{}", option_word(*countdown)),
-        format!("sigils:{sigils}"),
-        format!("fused-kinds:{fused_kinds}"),
-        format!("engage-used:{engage_used}"),
-        format!("once-used:{once_used}"),
-        format!("seq-step:{seq_step}"),
-        format!("options-used:{options_used}"),
-        format!("granted:{}", granted_word(granted)),
-        format!("held:{}", held_word(*held)),
-        format!("hand-granted:{hand_granted}"),
-        format!("board-loss:{}", board_loss_word(*board_loss)),
-        format!("copy-source:{}", location(locations, *copy_source)),
-        format!("fused-public:{fused_public}"),
-        format!("tribes:{}", tribes_word(*tribes)),
-    ]
+    let mut line = Line::default();
+    line.always("unit", index + 1)
+        .always("card", card.raw())
+        .always("kind", kind_word(*kind))
+        .number("atk", atk_parts.permanent())
+        .signed("atk-until-first", atk_parts.until(Seat::First))
+        .signed("atk-until-second", atk_parts.until(Seat::Second))
+        .number("life", *life)
+        .number("max-life", *max_life)
+        .option(
+            "keywords",
+            reserve::keywords_word(keyword_parts.permanent()),
+        )
+        .option(
+            "keywords-until-first",
+            reserve::keywords_word(keyword_parts.until(Seat::First)),
+        )
+        .option(
+            "keywords-until-second",
+            reserve::keywords_word(keyword_parts.until(Seat::Second)),
+        )
+        .option("evolution", evolution_word(*evolution))
+        .number("entered-turn", *entered_turn)
+        .number("attacks", *attacks)
+        .flag("destroyed", *destroyed)
+        .option("countdown", *countdown)
+        .number("sigils", *sigils)
+        .number("fused-kinds", *fused_kinds)
+        .flag("engage-used", *engage_used)
+        .flag("once-used", *once_used)
+        .number("seq-step", *seq_step)
+        .number("options-used", *options_used)
+        .list("granted", granted_words(granted))
+        .list("held", held_numbers(*held))
+        .number("hand-granted", *hand_granted)
+        .option("board-loss", board_loss_word(*board_loss))
+        .option("copy-source", location(locations, *copy_source))
+        .flag("fused-public", *fused_public)
+        .list("tribes", tribe_ids(*tribes));
+    line
 }
 
-/// リーダーエリアの【信仰】とクレスト。
-fn write_leader_area(out: &mut String, area: &LeaderArea) {
+/// リーダーエリアの【信仰】とクレストの行。
+fn leader_area_lines(area: &LeaderArea) -> Vec<Line> {
     let LeaderArea { faiths, crests } = area;
+    let mut lines = Vec::new();
     for (index, faith) in faiths.iter().enumerate() {
         let Faith {
             source,
             value,
             granted,
         } = faith;
-        write_words(
-            out,
-            &[
-                format!("faith:{}", index + 1),
-                format!("card:{}", source.raw()),
-                format!("value:{value}"),
-                format!("granted:{}", faith_granted_word(granted)),
-            ],
-        );
+        let mut line = Line::default();
+        line.always("faith", index + 1)
+            .always("card", source.raw())
+            .number("value", *value)
+            .list("granted", faith_granted_words(granted));
+        lines.push(line);
     }
     for (index, crest) in crests.iter().enumerate() {
         let Crest {
@@ -392,18 +422,18 @@ fn write_leader_area(out: &mut String, area: &LeaderArea) {
             countdown,
             once_used,
             options_used,
+            seq_step,
         } = crest;
-        write_words(
-            out,
-            &[
-                format!("crest:{}", index + 1),
-                format!("card:{}", card.raw()),
-                format!("countdown:{}", option_word(*countdown)),
-                format!("once-used:{once_used}"),
-                format!("options-used:{options_used}"),
-            ],
-        );
+        let mut line = Line::default();
+        line.always("crest", index + 1)
+            .always("card", card.raw())
+            .option("countdown", *countdown)
+            .flag("once-used", *once_used)
+            .number("seq-step", *seq_step)
+            .number("options-used", *options_used);
+        lines.push(line);
     }
+    lines
 }
 
 /// 選んでいる途中の盤面。成立の直前の帳簿と、選んでいる起動・枠を書く。
@@ -414,81 +444,58 @@ fn write_pending(out: &mut String, pending: &Pending, locations: &Locations) {
         slots,
         draft,
     } = pending;
-    out.push_str("pending\n");
+    Line::default().word("pending").write(out);
     let before = draft.enactment.before();
-    let mut words = vec![
-        "before".to_string(),
-        seat_name(before.seat).to_string(),
-        format!("pp:{}", before.pp),
-        format!("extra-pp:{}", before.extra_pp),
-        format!("extra-pp-armed:{}", before.extra_pp_armed),
-        format!("combo:{}", before.combo),
-        format!("ep:{}", before.ep),
-        format!("sep:{}", before.sep),
-        format!("evolved-this-turn:{}", before.evolved_this_turn),
-        format!("hand-len:{}", before.hand_len),
-    ];
-    match &before.unit {
-        Some(unit) => {
-            words.push(format!("target:{}", location(locations, unit.id)));
-            words.push(format!("evolution:{}", evolution_word(unit.evolution)));
-            words.push(format!("atk:{}", unit.atk.permanent()));
-            words.push(format!(
-                "atk-until-first:{}",
-                signed_word(unit.atk.until(Seat::First))
-            ));
-            words.push(format!(
-                "atk-until-second:{}",
-                signed_word(unit.atk.until(Seat::Second))
-            ));
-            words.push(format!("life:{}", unit.life));
-            words.push(format!("max-life:{}", unit.max_life));
-            words.push(format!("engage-used:{}", unit.engage_used));
-        }
-        None => words.push("target:none".to_string()),
+    let mut line = Line::default();
+    line.word("before")
+        .word(seat_name(before.seat))
+        .number("pp", before.pp)
+        .flag("extra-pp", before.extra_pp)
+        .flag("extra-pp-armed", before.extra_pp_armed)
+        .number("combo", before.combo)
+        .number("ep", before.ep)
+        .number("sep", before.sep)
+        .flag("evolved-this-turn", before.evolved_this_turn)
+        .number("hand-len", before.hand_len);
+    if let Some(unit) = &before.unit {
+        line.option("target", location(locations, unit.id))
+            .option("evolution", evolution_word(unit.evolution))
+            .number("atk", unit.atk.permanent())
+            .signed("atk-until-first", unit.atk.until(Seat::First))
+            .signed("atk-until-second", unit.atk.until(Seat::Second))
+            .number("life", unit.life)
+            .number("max-life", unit.max_life)
+            .flag("engage-used", unit.engage_used);
     }
-    write_words(out, &words);
+    line.write(out);
     match activation {
         Activation::Play {
             card,
             enhance,
             played_as,
         } => {
-            write_words(
-                out,
-                &[
-                    "activation:play".to_string(),
-                    format!("enhance:{enhance}"),
-                    format!(
-                        "played-as:{}",
-                        played_as.map_or_else(|| "none".to_string(), |card| card.raw().to_string())
-                    ),
-                ],
-            );
-            write_words(out, &card_words(card));
+            Line::default()
+                .always("activation", "play")
+                .number("enhance", *enhance)
+                .option("played-as", played_as.map(CardId::raw))
+                .write(out);
+            let mut line = Line::default();
+            push_card(&mut line, card);
+            line.write(out);
         }
-        Activation::Evolve { unit, super_evolve } => write_words(
-            out,
-            &[
-                "activation:evolve".to_string(),
-                format!("super-evolve:{super_evolve}"),
-                format!("target:{}", location(locations, *unit)),
-            ],
-        ),
-        Activation::Engage { unit } => write_words(
-            out,
-            &[
-                "activation:engage".to_string(),
-                format!("target:{}", location(locations, *unit)),
-            ],
-        ),
-        Activation::Fuse { card } => write_words(
-            out,
-            &[
-                "activation:fuse".to_string(),
-                format!("target:{}", location(locations, *card)),
-            ],
-        ),
+        Activation::Evolve { unit, super_evolve } => Line::default()
+            .always("activation", "evolve")
+            .flag("super-evolve", *super_evolve)
+            .option("target", location(locations, *unit))
+            .write(out),
+        Activation::Engage { unit } => Line::default()
+            .always("activation", "engage")
+            .option("target", location(locations, *unit))
+            .write(out),
+        Activation::Fuse { card } => Line::default()
+            .always("activation", "fuse")
+            .option("target", location(locations, *card))
+            .write(out),
     }
     for (index, slot) in slots.iter().enumerate() {
         write_slot(out, index, slot, locations);
@@ -505,22 +512,27 @@ fn write_slot(out: &mut String, index: usize, slot: &Slot, locations: &Locations
         picked_leader,
         modes,
     } = slot;
-    let mut words = vec![
-        format!("slot:{}", index + 1),
-        format!("ability:{}", ability + 1),
-    ];
-    words.extend(filter_words(*filter));
-    words.push(format!("count:{count}"));
-    let picked: Vec<String> = picked.iter().map(|id| location(locations, *id)).collect();
-    words.push(format!("picked:{}", numbers_or_dash(&picked)));
-    words.push(format!("picked-leader:{picked_leader}"));
-    words.push(format!("modes:{}", numbers_word(modes)));
-    write_words(out, &words);
+    let mut line = Line::default();
+    line.always("slot", index + 1)
+        .always("ability", ability + 1);
+    push_filter(&mut line, *filter);
+    line.number("count", *count)
+        .list(
+            "picked",
+            picked
+                .iter()
+                .map(|id| location(locations, *id).unwrap_or_else(|| "none".to_string())),
+        )
+        .flag("picked-leader", *picked_leader)
+        .list("modes", modes)
+        .write(out);
 }
 
 /// 選ぶものの語。
-fn filter_words(filter: ChoiceFilter) -> Vec<String> {
-    let word = |name: &str| vec![format!("filter:{name}")];
+fn push_filter(line: &mut Line, filter: ChoiceFilter) {
+    let mut word = |name: &str| {
+        line.always("filter", name);
+    };
     match filter {
         ChoiceFilter::EnemyFollower => word("enemy-follower"),
         ChoiceFilter::EnemyFollowerOrLeader => word("enemy-follower-or-leader"),
@@ -540,79 +552,52 @@ fn filter_words(filter: ChoiceFilter) -> Vec<String> {
         ChoiceFilter::OtherAllyUnevolvedFollower => word("other-ally-unevolved-follower"),
         ChoiceFilter::EnemySuperEvolvedFollower => word("enemy-super-evolved-follower"),
         ChoiceFilter::EnemyFollowerLifeAtMost(life) => {
-            let mut words = word("enemy-follower-life-at-most");
-            words.push(format!("life:{life}"));
-            words
+            word("enemy-follower-life-at-most");
+            line.number("life", life);
         }
         ChoiceFilter::EnemyFollowerAtkAtMost(atk) => {
-            let mut words = word("enemy-follower-atk-at-most");
-            words.push(format!("atk:{atk}"));
-            words
+            word("enemy-follower-atk-at-most");
+            line.number("atk", atk);
         }
         ChoiceFilter::AllyFollowerNamed(card) => {
-            let mut words = word("ally-follower-named");
-            words.push(format!("card:{}", card.raw()));
-            words
+            word("ally-follower-named");
+            line.always("card", card.raw());
         }
         ChoiceFilter::AllyFollowerOfTribe(tribe) => {
-            let mut words = word("ally-follower-of-tribe");
-            words.push(format!("tribes:{}", tribes_word(tribe)));
-            words
+            word("ally-follower-of-tribe");
+            line.list("tribes", tribe_ids(tribe));
         }
         ChoiceFilter::AllyHandFollowerOfTribe { tribe, max_cost } => {
-            let mut words = word("ally-hand-follower-of-tribe");
-            words.push(format!("tribes:{}", tribes_word(tribe)));
-            words.push(format!(
-                "max-cost:{}",
-                max_cost.map_or_else(|| "none".to_string(), |cost| cost.to_string())
-            ));
-            words
+            word("ally-hand-follower-of-tribe");
+            line.list("tribes", tribe_ids(tribe))
+                .option("max-cost", max_cost);
         }
         ChoiceFilter::AllyFollowerOfOriginalCostAtLeast(cost) => {
-            let mut words = word("ally-follower-of-original-cost-at-least");
-            words.push(format!("cost:{cost}"));
-            words
+            word("ally-follower-of-original-cost-at-least");
+            line.number("cost", cost);
         }
         ChoiceFilter::AllyFollowerWithKeyword(keywords) => {
-            let mut words = word("ally-follower-with-keyword");
-            words.push(format!("keywords:{}", keywords_word(keywords)));
-            words
+            word("ally-follower-with-keyword");
+            line.option("keywords", reserve::keywords_word(keywords));
         }
         ChoiceFilter::FusionMaterial(filter) => {
-            let mut words = word("fusion-material");
+            word("fusion-material");
             match filter {
                 FusionFilter::Kind { kind, class, tribe } => {
-                    words.push(format!(
-                        "kind:{}",
-                        kind.map_or_else(|| "any".to_string(), |kind| kind_word(kind).to_string())
-                    ));
-                    words.push(format!(
-                        "class:{}",
-                        class.map_or_else(
-                            || "any".to_string(),
-                            |class| class_name(class).to_string()
-                        )
-                    ));
-                    words.push(format!("tribes:{}", tribes_word(tribe)));
+                    line.always("kind", kind.map_or("any", kind_word))
+                        .always("class", class.map_or("any", class_name))
+                        .list("tribes", tribe_ids(tribe));
                 }
                 FusionFilter::Names(first, second) => {
-                    words.push(format!("names:{}/{}", first.raw(), second.raw()));
+                    line.always("names", format!("{}/{}", first.raw(), second.raw()));
                 }
             }
-            words
         }
         ChoiceFilter::Mode(modes) => {
-            let mut words = word("mode");
-            words.push(format!("modes:{modes}"));
-            words
+            word("mode");
+            line.number("modes", modes);
         }
     }
-}
-
-/// 1行を書く。
-fn write_words(out: &mut String, words: &[String]) {
-    out.push_str(&words.join(" "));
-    out.push('\n');
 }
 
 /// 盤面の終わり方。
@@ -636,44 +621,33 @@ fn kind_word(kind: CardKind) -> &'static str {
     }
 }
 
-/// 進化の語。
-fn evolution_word(evolution: Evolution) -> &'static str {
+/// 進化の語。進化していなければ `None`。
+fn evolution_word(evolution: Evolution) -> Option<&'static str> {
     match evolution {
-        Evolution::None => "none",
-        Evolution::Evolved => "evolved",
-        Evolution::SuperEvolved => "super-evolved",
+        Evolution::None => None,
+        Evolution::Evolved => Some("evolved"),
+        Evolution::SuperEvolved => Some("super-evolved"),
     }
 }
 
-/// 場で受けた能力の喪失の語。
-fn board_loss_word(loss: BoardLoss) -> &'static str {
+/// 場で失った能力を表す語。何も失っていなければ `None`。
+fn board_loss_word(loss: BoardLoss) -> Option<&'static str> {
     match loss {
-        BoardLoss::None => "none",
-        BoardLoss::LastWords => "last-words",
-        BoardLoss::All => "all",
+        BoardLoss::None => None,
+        BoardLoss::LastWords => Some("last-words"),
+        BoardLoss::All => Some("all"),
     }
 }
 
-/// キーワードの語の並び。1つも無ければ `-`。
-fn keywords_word(keywords: Keywords) -> String {
-    reserve::keywords_word(keywords).unwrap_or_else(|| "-".to_string())
-}
-
-/// リーダーの印をビット順に `/` で区切る。印がなければ `-`。
-fn leader_marks_word(marks: LeaderMarks) -> String {
-    let words: Vec<&str> = [
+/// リーダーの印を表す語をビット順に並べる。
+fn leader_marks_words(marks: LeaderMarks) -> impl Iterator<Item = &'static str> {
+    [
         (LeaderMarks::BARRIER, "barrier"),
         (LeaderMarks::DAMAGE_CAP_0, "damage-cap-0"),
     ]
     .into_iter()
-    .filter(|&(mark, _)| marks.contains(mark))
+    .filter(move |&(mark, _)| marks.contains(mark))
     .map(|(_, word)| word)
-    .collect();
-    if words.is_empty() {
-        "-".to_string()
-    } else {
-        words.join("/")
-    }
 }
 
 /// デッキの下のカードの語。
@@ -694,79 +668,51 @@ fn signed_word(value: i32) -> String {
 }
 
 /// まだ持っている印刷された能力の番号（1から、昇順）。
-fn held_word(held: Held) -> String {
-    if held == Held::ALL {
-        return "all".to_string();
-    }
-    let numbers: Vec<String> = (0..Held::WIDTH)
-        .filter(|&ability| held.holds(ability))
-        .map(|ability| (ability + 1).to_string())
-        .collect();
-    numbers_or_dash(&numbers)
+fn held_numbers(held: Held) -> impl Iterator<Item = usize> {
+    (0..Held::WIDTH)
+        .filter(move |&ability| held.holds(ability))
+        .map(|ability| ability + 1)
 }
 
-/// 与えられたテキストの並び（`カードID.能力の番号`、番号は1から）。
-fn granted_word(granted: &[(CardId, u8)]) -> String {
-    let granted: Vec<String> = granted
+/// 付与されたテキストを表す語（`カードID.能力の番号`、番号は1から）。
+fn granted_words(granted: &[(CardId, u8)]) -> impl Iterator<Item = String> {
+    granted
         .iter()
         .map(|(card, ability)| format!("{}.{}", card.raw(), u16::from(*ability) + 1))
-        .collect();
-    numbers_or_dash(&granted)
 }
 
-/// 信仰への付与を受けた順に書く [kamo:hash]。
-fn faith_granted_word(granted: &[Gained]) -> String {
-    let granted: Vec<String> = granted
-        .iter()
-        .map(|gained| match gained {
-            Gained::Text(card, ability) => format!("{}.{}", card.raw(), u16::from(*ability) + 1),
-            Gained::Rewrite(Rewrite::ModeCountPlus(n)) => format!("mode-count-plus.{n}"),
-            Gained::Rewrite(rewrite) => {
-                panic!("a rewrite granted to a faith has no board word: {rewrite:?}")
-            }
-        })
-        .collect();
-    numbers_or_dash(&granted)
+/// 信仰に付与されたテキストと書き換えを付与順に書く [kamo:hash]。
+fn faith_granted_words(granted: &[Gained]) -> impl Iterator<Item = String> {
+    granted.iter().map(|gained| match gained {
+        Gained::Text(card, ability) => format!("{}.{}", card.raw(), u16::from(*ability) + 1),
+        Gained::Rewrite(Rewrite::ModeCountPlus(n)) => format!("mode-count-plus.{n}"),
+        Gained::Rewrite(rewrite) => {
+            panic!("a rewrite granted to a faith has no board word: {rewrite:?}")
+        }
+    })
 }
 
 /// カードIDの並び。
-fn cards_word(cards: &[CardId]) -> String {
-    let cards: Vec<String> = cards.iter().map(|card| card.raw().to_string()).collect();
-    numbers_or_dash(&cards)
+fn card_ids(cards: &[CardId]) -> impl Iterator<Item = u32> {
+    cards.iter().map(|card| card.raw())
 }
 
-/// タイプの語の並び：公式のタイプID（ビットの順）。1つも無ければ `-`。
-fn tribes_word(tribes: Tribes) -> String {
-    let ids: Vec<String> = (0..32)
-        .filter(|&id| tribes.matches(Tribes::from_id(id)))
-        .map(|id| id.to_string())
-        .collect();
-    numbers_or_dash(&ids)
+/// 公式のタイプIDの並び（ビット順）。
+fn tribe_ids(tribes: Tribes) -> impl Iterator<Item = u32> {
+    (0..32).filter(move |&id| tribes.matches(Tribes::from_id(id)))
 }
 
-/// 出したカードの印刷コストのビットの並び。1つも無ければ `-`。
-fn costs_word(costs: u16) -> String {
-    let costs: Vec<String> = (0..u16::BITS)
-        .filter(|&cost| costs & (1 << cost) != 0)
-        .map(|cost| cost.to_string())
-        .collect();
-    numbers_or_dash(&costs)
-}
-
-/// 数の並び。1つも無ければ `-`。
-fn numbers_word(numbers: &[u8]) -> String {
-    let numbers: Vec<String> = numbers.iter().map(ToString::to_string).collect();
-    numbers_or_dash(&numbers)
-}
-
-fn numbers_or_dash(words: &[String]) -> String {
-    if words.is_empty() {
+/// タイプIDを `/` で区切る。タイプが無ければ `-`。
+fn tribes_or_dash(tribes: Tribes) -> String {
+    let ids: Vec<String> = tribe_ids(tribes).map(|id| id.to_string()).collect();
+    if ids.is_empty() {
         "-".to_string()
     } else {
-        words.join("/")
+        ids.join("/")
     }
 }
 
-fn option_word(value: Option<u8>) -> String {
-    value.map_or_else(|| "none".to_string(), |value| value.to_string())
+/// ビットが立っているコストを昇順に並べる。
+fn costs(bits: u16) -> impl Iterator<Item = u32> {
+    (0..u16::BITS).filter(move |&cost| bits & (1 << cost) != 0)
 }

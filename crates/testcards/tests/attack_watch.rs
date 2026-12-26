@@ -89,6 +89,7 @@ fn a_field_follower_attack_watcher_works_after_the_crest_watcher() {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     }];
 
     game.step(

@@ -3,7 +3,10 @@
 //! 手札の秘密だけが違う2つの対局を作り、相手プレイヤーの `Visibility` で作った経過の並びが等しいこと、持ち主では違うことを確かめる。
 //! 手札の能力は片方の対局でだけ働かせる。
 
-use cardsim_app::{AttackTarget, Labels, MomentEvent, MomentView, StatsChange, Visibility};
+use cardsim_app::{
+    AttackTarget, DeckBottom, EndReason, Labels, LogView, MomentEvent, MomentView, StageKind,
+    StatsChange, Step, TimelineEntry, TimelineView, Visibility, end_reason,
+};
 use cardsim_core::Timed;
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
@@ -127,17 +130,49 @@ fn play_the_first_card(db: &CardDb, game: &mut Game) -> Vec<Moment> {
         .expect("the play is legal")
 }
 
-/// `moments` の説明文のうち、`visibility` の見る側に出るもの。
+/// `moments` を1手分の経過として `visibility` に従ってログを作り、効果の見出しと経過の行だけを返す。
+/// 後攻の手札だけが表なら後攻、それ以外は先攻から見る。
 fn descriptions(
     moments: &[Moment],
     db: &CardDb,
     catalog: &CardCatalog,
     visibility: Visibility,
 ) -> Vec<String> {
-    moments
+    let viewer = if visibility.hand_face_up == [false, true] {
+        Seat::Second
+    } else {
+        Seat::First
+    };
+    let step = |game: &Game, action, moments| Step {
+        game: game.clone(),
+        action,
+        next_seed: None,
+        thought: None,
+        moments,
+    };
+    let first = &moments.first().expect("there is a moment").game;
+    let last = &moments.last().expect("there is a moment").game;
+    let steps = [
+        step(first, None, Vec::new()),
+        step(last, Some(Action::EndTurn), moments.to_vec()),
+    ];
+    let view = LogView {
+        db,
+        catalog,
+        visibility,
+        viewer,
+        labels: Labels::JA,
+    };
+    TimelineView::of_steps(&steps, 1, view)
+        .entries
         .iter()
-        .filter_map(|moment| MomentView::build(moment, db, catalog, visibility, Labels::JA))
-        .filter_map(|view| view.description)
+        .filter(|entry| {
+            matches!(
+                entry,
+                TimelineEntry::Effect { .. } | TimelineEntry::Moment { .. }
+            )
+        })
+        .map(|entry| Labels::JA.log_row(entry).trim_start().to_string())
         .collect()
 }
 
@@ -150,7 +185,7 @@ fn views(
 ) -> Vec<MomentView> {
     moments
         .iter()
-        .filter_map(|moment| MomentView::build(moment, db, catalog, visibility, Labels::JA))
+        .filter_map(|moment| MomentView::build(moment, db, catalog, visibility))
         .collect()
 }
 
@@ -206,15 +241,13 @@ fn the_view_of_the_opponent_hides_a_hand_ability() {
         descriptions(&plain, &db, &catalog, viewer),
         "the view of the opponent has the same lines"
     );
-    let mine = descriptions(&fired, &db, &catalog, owner);
-    assert_ne!(
-        mine,
-        descriptions(&plain, &db, &catalog, owner),
-        "the owner sees which ability worked"
-    );
+    let mine = views(&fired, &db, &catalog, owner);
     assert!(
-        mine.iter().any(|line| line.contains("the hand ability")),
-        "the owner sees the card name: {mine:?}"
+        mine.iter().any(|view| matches!(
+            view.event,
+            MomentEvent::AbilityFired { card, .. } if card == CardId::new(HAND_ABILITY)
+        )),
+        "the owner sees which ability worked: {mine:?}"
     );
 }
 
@@ -313,8 +346,8 @@ fn a_hand_cost_change_stays_hidden_from_the_opponent() {
         descriptions(&plain_moments, &db, &catalog, viewer)
     );
     assert_ne!(
-        descriptions(&fired_moments, &db, &catalog, owner),
-        descriptions(&plain_moments, &db, &catalog, owner)
+        views(&fired_moments, &db, &catalog, owner),
+        views(&plain_moments, &db, &catalog, owner)
     );
 }
 
@@ -341,8 +374,8 @@ fn a_hand_transform_stays_hidden_from_the_opponent() {
         descriptions(&plain_moments, &db, &catalog, viewer)
     );
     assert_ne!(
-        descriptions(&transformed_moments, &db, &catalog, owner),
-        descriptions(&plain_moments, &db, &catalog, owner)
+        views(&transformed_moments, &db, &catalog, owner),
+        views(&plain_moments, &db, &catalog, owner)
     );
 }
 
@@ -358,11 +391,11 @@ fn a_hidden_draw_shows_only_the_count() {
         .iter()
         .find(|line| line.contains("引いた"))
         .unwrap_or_else(|| panic!("the draw is in the lines: {seen:?}"));
-    assert_eq!(draw, "[後攻] 1枚引いた");
+    assert_eq!(draw, "1枚引いた");
     let owner = Visibility::for_seats(OWNER, false);
     let mine = descriptions(&drawn, &db, &catalog, owner);
     assert!(
-        mine.iter().any(|line| line == "[後攻] 1枚引いた: filler"),
+        mine.iter().any(|line| line == "引いた：filler"),
         "the owner sees the drawn card: {mine:?}"
     );
 }
@@ -478,16 +511,18 @@ fn a_moment_carries_the_board_right_after_its_event() {
             countdown: Some(2),
             once_used: false,
             options_used: 0,
+            seq_step: 0,
         });
     let crest_moment = Moment {
         event: ViewEvent::CountdownChanged {
             unit: crest_id,
             countdown: 1,
         },
+        stage: None,
         known_to: SeatSet::ALL,
         game: with_crest,
     };
-    let crest_view = MomentView::build(&crest_moment, &db, &catalog, viewer, Labels::JA)
+    let crest_view = MomentView::build(&crest_moment, &db, &catalog, viewer)
         .expect("the crest moment is visible");
     assert_eq!(
         crest_view.board.seats[Seat::First.index()].crests[0].instance,
@@ -685,19 +720,19 @@ fn the_sigils_changed_description_names_the_kind_of_sigil() {
     let catalog = cardsim_testcards::catalog_of(&db);
     let visibility = Visibility::for_seats([true, true], false);
     for (card, expected) in [
-        (CLUE_AMULET, "clue amuletの証拠が変わった"),
-        (EARTH_SIGIL_AMULET, "earth sigil amuletの土の印が変わった"),
+        (CLUE_AMULET, "clue amuletの証拠が2になった"),
+        (EARTH_SIGIL_AMULET, "earth sigil amuletの土の印が2になった"),
     ] {
         let moment = Moment {
             event: ViewEvent::SigilsChanged {
                 unit: InstanceId(SIGIL_UNIT),
             },
+            stage: None,
             known_to: SeatSet::ALL,
             game: sigil_game(&db, card),
         };
-        let view = MomentView::build(&moment, &db, &catalog, visibility, Labels::JA)
-            .expect("the moment is visible");
-        assert_eq!(view.description.as_deref(), Some(expected));
+        let rows = descriptions(std::slice::from_ref(&moment), &db, &catalog, visibility);
+        assert_eq!(rows, [expected]);
     }
 }
 
@@ -712,6 +747,7 @@ fn a_kind_that_nobody_knows_is_hidden_from_everyone() {
             seat: Seat::Second,
             card: Latent::secret(CardId::new(FILLER)),
         },
+        stage: None,
         known_to: SeatSet::ALL,
         game,
     };
@@ -729,10 +765,239 @@ fn a_kind_that_nobody_knows_is_hidden_from_everyone() {
             }
             _ => panic!("the moment is a draw"),
         }
-        let description = view.description.as_deref().expect("a draw has a log line");
+        let rows = descriptions(
+            std::slice::from_ref(&moment),
+            &db,
+            &catalog,
+            Visibility::for_seats(seats, false),
+        );
+        assert_eq!(rows.len(), 1, "a draw has a log line: {rows:?}");
         assert!(
-            !description.contains("filler"),
-            "the description does not name the card: {description}"
+            !rows[0].contains("filler"),
+            "the row does not name the card: {rows:?}"
         );
     }
+}
+
+/// 場に出たとき相手のリーダーとフォロワー全体に同時に1ダメージ。
+const SWEEPER: u32 = 8;
+/// 場に出たとき両方のリーダーに100ダメージ。
+const DOOM: u32 = 9;
+
+/// `HAND_ABILITY` の効果を自分のリーダーの回復に替え、`SWEEPER` と `DOOM` を加えたDB。
+fn stage_db() -> CardDb {
+    let mut db = db();
+    db.insert(card(
+        HAND_ABILITY,
+        "the hand ability",
+        3,
+        1,
+        1,
+        vec![Ability::new(
+            Watch::on(Event::Played).by(Actor::Ally).at(Zone::HAND),
+            Effect::Heal(EffectTarget::OwnLeader, 1.into()),
+        )],
+    ));
+    db.insert(card(
+        SWEEPER,
+        "the sweeper",
+        1,
+        1,
+        1,
+        vec![Ability::new(
+            Trigger::Fanfare,
+            Effect::Damage(EffectTarget::EnemyFollowersAndLeader, 1.into()),
+        )],
+    ));
+    db.insert(card(
+        DOOM,
+        "the doom",
+        1,
+        1,
+        1,
+        vec![Ability::new(
+            Trigger::Fanfare,
+            Effect::Damage(EffectTarget::AllLeaders, 100.into()),
+        )],
+    ));
+    db
+}
+
+/// 段の先頭以外では、直前に同じ種類の段の経過が見えていることを確かめる。
+fn assert_stages_start_at_their_head(views: &[MomentView]) {
+    let mut previous = None;
+    for view in views {
+        if let Some(stage) = view.stage
+            && !stage.first
+        {
+            assert_eq!(
+                previous,
+                Some(stage.kind),
+                "a stage with no head: {views:?}"
+            );
+        }
+        previous = view.stage.map(|stage| stage.kind);
+    }
+}
+
+/// 相手の手札で働く能力があっても無くても、見える経過の段の並びは同じ [rule:visible.hand-events]。
+#[test]
+fn the_stages_the_opponent_sees_do_not_depend_on_the_hidden_hand() {
+    let db = stage_db();
+    let catalog = cardsim_testcards::catalog_of(&db);
+    let play = |secret| {
+        let (mut game, _) = game(&db, secret, 47);
+        game.players[Seat::Second.index()].hand[0] =
+            ReserveCard::new(InstanceId(HAND_ID), CardId::new(SWEEPER));
+        let mut unit = sigil_unit(FILLER);
+        unit.kind = CardKind::Follower;
+        unit.life = 1;
+        unit.max_life = 1;
+        game.players[Seat::First.index()].board = vec![unit];
+        play_the_first_card(&db, &mut game)
+    };
+    let (fired, plain) = (play(HAND_ABILITY), play(FILLER));
+    let (viewer, owner) = visibilities();
+    let stages = |moments, visibility| {
+        let views = views(moments, &db, &catalog, visibility);
+        assert_stages_start_at_their_head(&views);
+        views.iter().map(|view| view.stage).collect::<Vec<_>>()
+    };
+    assert_eq!(stages(&fired, viewer), stages(&plain, viewer));
+    let heals = |moments: &[Option<cardsim_app::Stage>]| {
+        moments
+            .iter()
+            .flatten()
+            .filter(|stage| stage.kind == StageKind::Heal)
+            .count()
+    };
+    assert_eq!(heals(&stages(&fired, owner)), 1, "the owner sees the heal");
+    assert_eq!(heals(&stages(&fired, viewer)), 0);
+    let kinds: Vec<StageKind> = stages(&fired, viewer)
+        .iter()
+        .flatten()
+        .filter(|stage| stage.first)
+        .map(|stage| stage.kind)
+        .collect();
+    assert_eq!(kinds, [StageKind::Damage, StageKind::Leave]);
+}
+
+/// 手を指した後の盤面 `game` とその手の経過から終局の理由を求める。
+fn reason_of(game: &Game, moments: &[Moment]) -> Option<EndReason> {
+    end_reason(&Step {
+        game: game.clone(),
+        action: None,
+        next_seed: None,
+        thought: None,
+        moments: moments.to_vec(),
+    })
+}
+
+/// 先攻の最初のターンで行動を選べる状態の対局。
+fn first_turn(db: &CardDb) -> Game {
+    let decks = [vec![CardId::new(FILLER); 30], vec![CardId::new(FILLER); 30]];
+    let mut game = Game::new(db, decks, 53).expect("the decks are valid");
+    for _ in 0..2 {
+        game.step(db, Action::Mulligan { swap: 0 })
+            .expect("the mulligan");
+    }
+    game
+}
+
+/// 両者のデッキが空でも、終局の理由は引いた側のデッキの下のカードで決まる [rule:zones.deck-out]。
+#[test]
+fn a_deck_out_tells_which_card_ended_the_game() {
+    let db = db();
+    let catalog = catalog();
+    // (後攻のデッキの下のカード, 先攻のデッキも空にして下のカードを後攻と逆にするか, 終局の理由)
+    for (bottom, both_decks_empty, reason) in [
+        (DeckBottom::Reaper, false, EndReason::Reaper),
+        (DeckBottom::Victory, false, EndReason::Victory),
+        (DeckBottom::Reaper, true, EndReason::Reaper),
+        (DeckBottom::Victory, true, EndReason::Victory),
+    ] {
+        let mut game = first_turn(&db);
+        let second = &mut game.players[Seat::Second.index()];
+        second.deck.clear();
+        second.deck_bottom = bottom;
+        if both_decks_empty {
+            let first = &mut game.players[Seat::First.index()];
+            first.deck.clear();
+            first.deck_bottom = match bottom {
+                DeckBottom::Reaper => DeckBottom::Victory,
+                DeckBottom::Victory => DeckBottom::Reaper,
+            };
+        }
+        let moments = game
+            .step_recording(&db, Action::EndTurn)
+            .expect("the turn ends");
+        assert_eq!(reason_of(&game, &moments), Some(reason));
+        let (viewer, owner) = visibilities();
+        for visibility in [viewer, owner] {
+            let last = views(&moments, &db, &catalog, visibility)
+                .pop()
+                .expect("there are moments");
+            assert_eq!(
+                last.event,
+                MomentEvent::DeckOut {
+                    seat: Seat::Second,
+                    bottom
+                }
+            );
+            // 対戦ログに行は出さない。
+            let silent: Vec<Moment> = moments
+                .iter()
+                .filter(|moment| !matches!(moment.event, ViewEvent::DeckOut { .. }))
+                .cloned()
+                .collect();
+            assert_eq!(
+                descriptions(&moments, &db, &catalog, visibility),
+                descriptions(&silent, &db, &catalog, visibility)
+            );
+        }
+    }
+}
+
+/// 体力が0以下になったリーダーが片方か両方かで終局の理由を区別する [rule:zones.leader-zero] [rule:zones.both-leaders-zero]。
+#[test]
+fn an_empty_life_tells_whether_one_or_both_leaders_fell() {
+    let db = stage_db();
+    for (card, life, reason) in [
+        (SWEEPER, 1, EndReason::Leader),
+        (DOOM, 1, EndReason::BothLeaders),
+    ] {
+        let (mut game, drawn) = game(&db, FILLER, 59);
+        assert_eq!(reason_of(&game, &drawn), None, "the game goes on");
+        game.players[Seat::First.index()].life = life;
+        game.players[Seat::Second.index()].hand[0] =
+            ReserveCard::new(InstanceId(HAND_ID), CardId::new(card));
+        let moments = play_the_first_card(&db, &mut game);
+        assert_eq!(reason_of(&game, &moments), Some(reason), "card {card}");
+    }
+}
+
+/// デッキから引いたカードが燃えると、画面用の経過でも `from_deck` が真になる。
+#[test]
+fn a_burned_moment_keeps_whether_it_came_from_the_deck() {
+    let db = db();
+    let catalog = catalog();
+    let mut game = first_turn(&db);
+    let hand = &mut game.players[Seat::Second.index()].hand;
+    hand.clear();
+    hand.extend(
+        (0..cardsim_core::state::MAX_HAND)
+            .map(|i| ReserveCard::new(InstanceId(HAND_ID + 10 + i as u32), CardId::new(FILLER))),
+    );
+    let moments = game
+        .step_recording(&db, Action::EndTurn)
+        .expect("the turn ends");
+    let (viewer, _) = visibilities();
+    let burned: Vec<bool> = views(&moments, &db, &catalog, viewer)
+        .iter()
+        .filter_map(|view| match view.event {
+            MomentEvent::Burned { from_deck, .. } => Some(from_deck),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(burned, [true]);
 }

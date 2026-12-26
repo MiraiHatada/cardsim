@@ -19,6 +19,7 @@ mod keywords;
 mod last_words;
 mod leader_target;
 mod modes;
+mod play_condition;
 mod reanimate;
 mod summon;
 mod x_values;

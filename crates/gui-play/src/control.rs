@@ -1,5 +1,6 @@
 //! `gui-ctl` に渡す対戦画面の状態。
 
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_frame::control::Controlled;
 use cardsim_gui_parts::art::{ArtSize, ArtStore, Drawn, card_art_size};
 use gpui_kit::App;
@@ -16,7 +17,7 @@ fn art_state(art: &ArtStore, screen: &PlayScreen) -> Value {
         for card in &board.board {
             let key = card.image_key.as_deref();
             cards.push(json!({
-                "id": ids::board(seat, card.slot).to_string(),
+                "id": board_ids::board(seat, card.slot).to_string(),
                 "key": key,
                 "drawn": drawn_name(&art.drawn(key, card_art_size(card.evolution))),
             }));
@@ -25,7 +26,7 @@ fn art_state(art: &ArtStore, screen: &PlayScreen) -> Value {
             if let cardsim_app::HandView::FaceUp(card) = card {
                 let key = card.image_key.as_deref();
                 cards.push(json!({
-                    "id": ids::hand(seat, slot).to_string(),
+                    "id": board_ids::hand(seat, slot).to_string(),
                     "key": key,
                     "drawn": drawn_name(&art.drawn(key, ArtSize::Card)),
                 }));
@@ -74,7 +75,7 @@ impl Controlled for PlayView {
             "screen_builds": metrics.screen_builds,
             "panel_renders": panel_renders,
         });
-        let id = |zone| ids::zone(zone).to_string();
+        let id = |zone| board_ids::zone(zone).to_string();
         match self.screen() {
             None => json!({
                 "screen": "setup",
@@ -89,7 +90,7 @@ impl Controlled for PlayView {
                     "from": froms.iter().map(|&zone| id(zone)).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
                 "buttons": screen.buttons.iter().map(|(button, _)| ids::play_button(*button).to_string()).collect::<Vec<_>>(),
-                "acting": screen.board.phase.acting().map(ids::seat),
+                "acting": screen.board.phase.acting().map(board_ids::seat),
                 "screen": "game",
                 "phase": screen.phase(),
                 "status": screen.status(),

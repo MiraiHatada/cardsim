@@ -14,6 +14,7 @@ mod heal;
 mod keywords;
 mod last_words;
 mod modes;
+mod play_condition;
 mod spellboost;
 mod stats;
 mod summon;
@@ -386,6 +387,7 @@ pub(super) fn push_crest(g: &mut Game, seat: Seat, card: u32, countdown: Option<
         countdown,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     });
 }
 

@@ -72,18 +72,6 @@ struct Cli {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Card catalog path (default: fetched/cards.json under the data root)"
-    )]
-    cards: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
-        help = "Art index path (default: cache/eye/index.bin under the data root)"
-    )]
-    index: Option<std::path::PathBuf>,
-    #[arg(
-        long,
-        value_name = "PATH",
         help = "Card gallery path (default: cache/eye/gallery.bin under the data root)"
     )]
     gallery: Option<std::path::PathBuf>,
@@ -133,12 +121,11 @@ fn win_main() -> Result<(), String> {
         None => Box::new(cardsim_eye::WindowSource::new(&args.process, args.title)),
     };
     let reader_config = cardsim_vision::reader::ReaderConfig {
-        cards: args.cards,
-        index: args.index,
         gallery: args.gallery,
         digits: Some(digits),
         board_model: Some(std::borrow::Cow::Borrowed(EMBEDDED_BOARD)),
         marks: marks.map(std::borrow::Cow::Owned),
+        remember_hand: true,
         // 計測と枠の測定値は、開発のときに環境変数で頼む。
         timing: std::env::var_os("CARDSIM_EYE_TIMING").is_some(),
         overlay: std::env::var_os("CARDSIM_EYE_OVERLAY").is_some(),

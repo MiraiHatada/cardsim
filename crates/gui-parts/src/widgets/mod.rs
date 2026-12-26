@@ -40,6 +40,8 @@ pub struct Ui<'a> {
     pub palette: &'static Palette,
     pub labels: Labels,
     pub art: &'a ArtStore,
+    /// 描画時の倍率。`rem` で指定できない影や縞の寸法に掛ける。
+    pub zoom: f32,
 }
 
 /// 部品が呼び側へ値を返す関数。

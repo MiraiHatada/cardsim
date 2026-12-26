@@ -652,38 +652,78 @@ fn check_before(
             },
             _,
         ) => {
-            let Some(filter) = method.filter() else {
-                return;
-            };
             let deck = &replay.reserves()[seat.index()].deck;
             for (i, &id) in cards.truth.iter().enumerate() {
                 let Some(card) = find(replay, id) else {
                     continue;
                 };
-                let def = db.get(card.card());
-                let cost = cardsim_core::state::deck_card_cost(card, def);
-                if !filter.matches_at(def, cost) {
-                    fail(report, CheckKind::FilteredDraw);
-                    continue;
-                }
-                // 条件にコストの式がある場合、仮説の記録だけではどのカードが適合するか判定できない。
-                if !matches!(method, DrawMethod::HighestCost(_)) || filter.cost.is_some() {
-                    continue;
-                }
                 // 同じ出来事で先に引いた個体は、もうデッキに無い。
-                let higher = deck.iter().any(|other| {
-                    let def = db.get(other.card());
-                    let other_cost = cardsim_core::state::deck_card_cost(other, def);
-                    !cards.truth[..i].contains(&other.id)
-                        && filter.matches_at(def, other_cost)
-                        && other_cost > cost
-                });
-                if higher {
-                    fail(report, CheckKind::NotHighestCost);
-                }
+                check_draw(db, deck, method, card, &cards.truth[..i], at, report);
             }
         }
+        (
+            Event::Burned {
+                seat,
+                method,
+                card,
+                kind,
+            },
+            KnowledgeEvent::Burned {
+                kind: known_kind, ..
+            },
+        ) => {
+            let Some(card) = find(replay, card.truth) else {
+                return;
+            };
+            if let Reveal::Known(published) = known_kind
+                && (*published != card.card() || kind.truth != card.card())
+            {
+                fail(report, CheckKind::PublishedKind);
+            }
+            let deck = &replay.reserves()[seat.index()].deck;
+            check_draw(db, deck, method, card, &[], at, report);
+        }
         _ => {}
+    }
+}
+
+/// デッキから引いた個体 `card` が引き方に適合するか。手札に入った引きと燃えた引きに共通。
+/// `deck` は出来事の直前のデッキ。同じ出来事で先に引いた個体 `drawn` は比較から除く。
+fn check_draw(
+    db: &CardDb,
+    deck: &[cardsim_core::ReserveCard],
+    method: &DrawMethod,
+    card: &cardsim_core::ReserveCard,
+    drawn: &[InstanceId],
+    at: usize,
+    report: &mut CheckReport,
+) {
+    let Some(filter) = method.filter() else {
+        return;
+    };
+    let def = db.get(card.card());
+    let cost = cardsim_core::state::deck_card_cost(card, def);
+    if !filter.matches_at(def, cost) {
+        report.failures.push(Finding {
+            kind: CheckKind::FilteredDraw,
+            at,
+        });
+        return;
+    }
+    // 条件にコストの式がある場合、仮説の記録だけではどのカードが適合するか判定できない。
+    if !matches!(method, DrawMethod::HighestCost(_)) || filter.cost.is_some() {
+        return;
+    }
+    let higher = deck.iter().any(|other| {
+        let def = db.get(other.card());
+        let other_cost = cardsim_core::state::deck_card_cost(other, def);
+        !drawn.contains(&other.id) && filter.matches_at(def, other_cost) && other_cost > cost
+    });
+    if higher {
+        report.failures.push(Finding {
+            kind: CheckKind::NotHighestCost,
+            at,
+        });
     }
 }
 
@@ -873,6 +913,15 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                     && matches!(kinds, Reveal::Hidden)
                     && !matches!(to, LeaveTo::Played)
                 {
+                    add(UncheckedKind::HiddenLeave, at);
+                }
+            }
+            // 持ち主の引きでも、コストの式を評価するための情報は仮説の記録だけでは足りない。
+            KnowledgeEvent::Burned { method, kind, .. } => {
+                if method.filter().is_some_and(|f| f.cost.is_some()) {
+                    add(UncheckedKind::DrawContext, at);
+                }
+                if matches!(kind, Reveal::Hidden) {
                     add(UncheckedKind::HiddenLeave, at);
                 }
             }

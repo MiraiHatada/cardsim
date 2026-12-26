@@ -12,6 +12,7 @@ use std::time::Duration;
 use cardsim_app::{
     Action, AgentKind, Cards, Match, MenuName, RecordId, ScreenName, Session, StoredDeck, UserStore,
 };
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_frame::Request;
 use cardsim_gui_play::{Humans, PlayOptions, PlayView, ids};
 use cardsim_kamo::parse_record;
@@ -423,7 +424,7 @@ fn a_new_game_after_showing_hidden_information_starts_hidden(cx: &mut TestAppCon
     let label = cx
         .update_window(opened.handle, |_, window, _| {
             window
-                .find(ids::hand(cardsim_app::Seat::Second, 0))
+                .find(board_ids::hand(cardsim_app::Seat::Second, 0))
                 .label()
                 .map(str::to_string)
         })

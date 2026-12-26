@@ -10,7 +10,7 @@
 //! | ディレクトリ | 中身 |
 //! | --- | --- |
 //! | `fetched/` | 公式から取ったもの（`cards.json`・`details/`・`images/`・`glossary.json`・`keywords.json`・`faq.json`・`history/`） |
-//! | `cache/` | 取得物から作り直せるもの（カードの目録 `catalog.bin`、目の索引 `eye/*.bin`） |
+//! | `cache/` | 取得物から作り直せるもの（カードの目録 `catalog.bin`、目の見本 `eye/*.bin`） |
 //! | `user/` | 利用者が作るもの（`cardsim.db`・撮影の `eye/`） |
 //! | `dev` | 開発だけのもの（`svlabo` などの取得物、目の素材 `eye`）。アプリは読まない |
 //!
@@ -124,11 +124,6 @@ impl DataDirs {
     /// カードの目録の `.bin` を置く `cache/`。
     pub fn catalog_dir(&self) -> &Path {
         &self.cache
-    }
-
-    /// カードの絵の索引 `cache/eye/index.bin`。
-    pub fn eye_index(&self) -> PathBuf {
-        self.cache.join("eye").join("index.bin")
     }
 
     /// 公式の絵から作ったSIFT特徴の見本 `cache/eye/gallery.bin`。
@@ -316,7 +311,7 @@ mod tests {
             Path::new("base/fetched/history_en")
         );
         assert_eq!(dirs.images(), Path::new("base/fetched/images"));
-        assert_eq!(dirs.eye_index(), Path::new("base/cache/eye/index.bin"));
+        assert_eq!(dirs.eye_gallery(), Path::new("base/cache/eye/gallery.bin"));
         assert_eq!(dirs.user_db(), Path::new("base/user/cardsim.db"));
         assert_eq!(dirs.eye_snaps(), Path::new("base/user/eye/snaps"));
         assert_eq!(dirs.dev(), Path::new("base/dev"));

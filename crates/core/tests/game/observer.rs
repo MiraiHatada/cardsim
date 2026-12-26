@@ -421,6 +421,16 @@ fn render_public_play(play: &PublicPlay, _numbers: &mut Numbers) -> String {
     )
 }
 
+fn render_draw_method(method: &DrawMethod, numbers: &mut Numbers) -> String {
+    match method {
+        DrawMethod::Any => "none".to_string(),
+        DrawMethod::Matching(filter) => render_card_filter(filter, numbers),
+        DrawMethod::HighestCost(filter) => {
+            format!("highest {}", render_card_filter(filter, numbers))
+        }
+    }
+}
+
 fn render_enter_source(
     source: &EnterSource,
     cards: &Latent<Vec<InstanceId>>,
@@ -438,15 +448,9 @@ fn render_enter_source(
             }
             ViewMode::Observer(_) => format!("Generated({card})"),
         },
-        EnterSource::Drawn { method } => match method {
-            DrawMethod::Any => "Drawn(none)".to_string(),
-            DrawMethod::Matching(filter) => {
-                format!("Drawn({})", render_card_filter(filter, numbers))
-            }
-            DrawMethod::HighestCost(filter) => {
-                format!("Drawn(highest {})", render_card_filter(filter, numbers))
-            }
-        },
+        EnterSource::Drawn { method } => {
+            format!("Drawn({})", render_draw_method(method, numbers))
+        }
         EnterSource::CopyOf { from, of } => format!(
             "CopyOf(from={},of=[{}])",
             render_selector(from, numbers),
@@ -730,6 +734,18 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
                 zone_name(*from)
             )
         }
+        Event::Burned {
+            seat,
+            method,
+            card,
+            kind,
+        } => format!(
+            "Burned(seat={},method={},card={},kind={})",
+            seat_name(*seat),
+            render_draw_method(method, numbers),
+            reveal(card, view, numbers, |numbers, id| numbers.id(*id)),
+            reveal(kind, view, numbers, |_, kind| kind.to_string())
+        ),
         Event::TurnStart { seat } => format!("TurnStart(seat={})", seat_name(*seat)),
         Event::Gathered { group, cards } => format!(
             "Gathered(group={},cards=[{}])",
@@ -943,6 +959,9 @@ fn render_view_event(event: &ViewEvent, view: ViewMode, numbers: &mut Numbers) -
         ViewEvent::LeaderLifeSet { seat, life } => {
             format!("LeaderLifeSet(seat={},life={life})", seat_name(*seat))
         }
+        ViewEvent::LeaderMarksChanged { seat, change } => {
+            format!("LeaderMarksChanged(seat={},{change:?})", seat_name(*seat))
+        }
         ViewEvent::Destroyed { seat, unit, card } => format!(
             "Destroyed(seat={},unit={},card={card})",
             seat_name(*seat),
@@ -1030,11 +1049,18 @@ fn render_view_event(event: &ViewEvent, view: ViewMode, numbers: &mut Numbers) -
             seat_name(*seat),
             reveal(card, view, numbers, |_, c| c.to_string())
         ),
-        ViewEvent::Burned { seat, card } => format!(
-            "Burned(seat={},card={})",
+        ViewEvent::Burned {
+            seat,
+            card,
+            from_deck,
+        } => format!(
+            "Burned(seat={},card={},from_deck={from_deck})",
             seat_name(*seat),
             reveal(card, view, numbers, |_, c| c.to_string())
         ),
+        ViewEvent::DeckOut { seat, bottom } => {
+            format!("DeckOut(seat={},bottom={bottom:?})", seat_name(*seat))
+        }
         ViewEvent::PutInCemetery { seat, card } => {
             format!("PutInCemetery(seat={},card={card})", seat_name(*seat))
         }
@@ -1146,8 +1172,9 @@ pub fn observer_block(
         }
         writeln!(
             out,
-            "  {} known_to={}",
+            "  {} stage={:?} known_to={}",
             render_view_event(&moment.event, ViewMode::Observer(observer), numbers),
+            moment.stage,
             seats(moment.known_to)
         )
         .unwrap();

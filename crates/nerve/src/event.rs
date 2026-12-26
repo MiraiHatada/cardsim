@@ -65,9 +65,7 @@ pub enum Status {
 /// 読むための成果物。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Artifact {
-    /// カードの目録。
-    Catalog,
-    /// 索引。
+    /// カードを照合する公式の絵の見本。
     Index,
     /// 数字の見本。
     Digits,
@@ -80,7 +78,6 @@ pub enum Artifact {
 impl Artifact {
     pub fn name(self) -> &'static str {
         match self {
-            Artifact::Catalog => "catalog",
             Artifact::Index => "index",
             Artifact::Digits => "digits",
             Artifact::Marks => "marks",
@@ -90,7 +87,6 @@ impl Artifact {
 
     fn parse(word: &str) -> Option<Self> {
         match word {
-            "catalog" => Some(Artifact::Catalog),
             "index" => Some(Artifact::Index),
             "digits" => Some(Artifact::Digits),
             "marks" => Some(Artifact::Marks),

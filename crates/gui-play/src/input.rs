@@ -2,40 +2,43 @@
 //!
 //! 部品は `PlayView` を読まないので、`cx.listener` で作った関数をここで束ねて渡す。
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use cardsim_app::{Action, Button as GameButton, Zone};
-use gpui_kit::Context;
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, WeakEntity};
 
+use cardsim_gui_board::{BoardInput, DragCard, DragPreview, InfoCard};
 use cardsim_gui_parts::widgets::Handler;
 
-use super::board::BoardInput;
 use super::dock::DockInput;
-use super::drag::start_drag;
 use super::setup::{SetupChange, SetupInput};
 use super::side::SideInput;
 use super::toolbar::ToolbarInput;
-use super::view::{InfoCard, Nav, PlayView};
+use super::view::{Metrics, Nav, PlayView};
 
 impl PlayView {
-    /// 盤面の部品（場・手札・リーダー）へ渡す入力。
-    pub(super) fn board_input(&self, cx: &Context<Self>) -> BoardInput {
+    /// 盤面から入力を受け取るコールバック。盤面の作成時にだけ用意する。
+    pub(super) fn board_input(
+        metrics: &Rc<RefCell<Metrics>>,
+        drag_frames: &Rc<Cell<bool>>,
+        cx: &Context<Self>,
+    ) -> BoardInput {
         let view = cx.entity().downgrade();
-        let metrics = self.metrics.clone();
-        let drag_frames = self.drag_frames.clone();
+        let (metrics, drag_frames) = (metrics.clone(), drag_frames.clone());
         BoardInput {
-            inspect: self.inspect_input(cx),
+            inspect: Self::inspect_input(cx),
             press: Rc::new(cx.listener(|this, zone: &Zone, _, cx| this.press_zone(*zone, cx))),
             drop: Rc::new(cx.listener(|this, &(from, onto): &(Zone, Zone), _, cx| {
                 this.dropped(from, onto, cx);
             })),
             drag: Rc::new(move |card, _, cx| start_drag(&view, card, &metrics, &drag_frames, cx)),
+            cancel: Rc::new(cx.listener(|this, (): &(), _, cx| this.cancel_selection(cx))),
+            end_turn: Rc::new(cx.listener(|this, (): &(), _, cx| this.end_turn(cx))),
+            latest: Rc::new(cx.listener(|this, (): &(), _, cx| this.navigate(Nav::Last, cx))),
+            extra_pp: Rc::new(cx.listener(|this, (): &(), _, cx| this.toggle_extra_pp(cx))),
         }
-    }
-
-    /// 場の行とカードの外をクリックしたときの選択の解除。
-    pub(super) fn cancel_selection_input(&self, cx: &Context<Self>) -> Handler<()> {
-        Rc::new(cx.listener(|this, (): &(), _, cx| this.cancel_selection(cx)))
     }
 
     /// 下の欄の部品（指せる手・対戦ログ）へ渡す入力。
@@ -81,18 +84,18 @@ impl PlayView {
         }
     }
 
-    /// 左右の欄の部品（左のタブと一覧・カード情報）へ渡す入力。
+    /// 左の列の部品（タブと一覧）へ渡す入力。
     pub(super) fn side_input(&self, cx: &Context<Self>) -> SideInput {
         SideInput {
             select_tab: Rc::new(cx.listener(|this, tab: &usize, _, cx| {
                 this.set_left_tab(*tab, cx);
             })),
-            inspect: self.inspect_input(cx),
+            inspect: Self::inspect_input(cx),
         }
     }
 
-    /// カードをクリックしたときに右の欄へ出す。
-    fn inspect_input(&self, cx: &Context<Self>) -> Handler<InfoCard> {
+    /// カードをクリックしたときにカード情報の欄へ出す。
+    fn inspect_input(cx: &Context<Self>) -> Handler<InfoCard> {
         Rc::new(cx.listener(|this, card: &InfoCard, _, cx| {
             this.show_info(card.image_key.clone(), Some(card.info.clone()), cx);
         }))
@@ -109,4 +112,27 @@ impl PlayView {
             start: Rc::new(cx.listener(|this, (): &(), _, cx| this.start(cx))),
         }
     }
+}
+
+/// ドラッグを始める。
+/// gpui がカーソルに付ける絵を要求した時点でドラッグ開始を記録し、絵を返す。
+/// フレーム間隔を測るため、絵を描くたびにドラッグ開始からの経過時間を記録する。
+fn start_drag(
+    view: &WeakEntity<PlayView>,
+    drag: &DragCard,
+    metrics: &Rc<RefCell<Metrics>>,
+    drag_frames: &Rc<Cell<bool>>,
+    cx: &mut App,
+) -> Entity<DragPreview> {
+    view.update(cx, |view, cx| view.drag_started(drag.from, cx))
+        .ok();
+    let (metrics, drag_frames) = (metrics.clone(), drag_frames.clone());
+    let preview = DragPreview::new(drag.name.clone(), move |window| {
+        // 計測時だけ毎フレーム描き直す。通常はマウスの移動に合わせて描き直す。
+        if drag_frames.get() {
+            window.request_animation_frame();
+        }
+        metrics.borrow_mut().drag_drawn();
+    });
+    cx.new(|_| preview)
 }

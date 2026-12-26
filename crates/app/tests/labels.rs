@@ -87,12 +87,20 @@ fn the_turn_number_counts_the_turns_of_each_seat() {
     assert_eq!(labels.phase(&board.phase, board.turn), "ターン 2（後攻）");
     play_a_follower(&mut session, &cards);
 
-    let timeline = TimelineView::build(&session, cards.db(), cards.catalog(), visibility, labels);
+    let timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        visibility,
+        Seat::First,
+        labels,
+    );
     for seat in [Seat::First, Seat::Second] {
         assert!(
-            timeline
-                .entries
-                .contains(&TimelineEntry::Turn { turn: 2, seat }),
+            timeline.entries.iter().any(|entry| matches!(
+                entry,
+                TimelineEntry::Turn { turn: 2, seat: found, .. } if *found == seat
+            )),
             "{seat:?} has no heading for its second turn"
         );
     }
@@ -201,7 +209,7 @@ fn english_falls_back_to_the_japanese_labels() {
     assert_eq!(en.battle_start(), ja.battle_start());
     assert_eq!(en.disarm(), ja.disarm());
     assert_eq!(en.position(3, 10), ja.position(3, 10));
-    assert_eq!(en.leader_title(true), ja.leader_title(true));
+    assert_eq!(en.extra_pp_wait(2), ja.extra_pp_wait(2));
     assert_eq!(
         en.thought_heading(Some(&thought("mcts"))),
         ja.thought_heading(Some(&thought("mcts")))
@@ -261,8 +269,22 @@ fn english_builds_the_same_board_and_log() {
         }
     }
 
-    let ja_timeline = TimelineView::build(&session, cards.db(), cards.catalog(), visibility, ja);
-    let en_timeline = TimelineView::build(&session, cards.db(), cards.catalog(), visibility, en);
+    let ja_timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        visibility,
+        Seat::First,
+        ja,
+    );
+    let en_timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        visibility,
+        Seat::First,
+        en,
+    );
     assert_eq!(ja_timeline, en_timeline);
     assert!(
         ja_timeline
@@ -293,10 +315,24 @@ fn english_builds_the_same_board_and_log() {
 
     // 手札の見え方によらず、手札の行も同じ形。
     let hidden = Visibility::hidden();
-    let hidden_timeline = TimelineView::build(&session, cards.db(), cards.catalog(), hidden, en);
+    let hidden_timeline = TimelineView::build(
+        &session,
+        cards.db(),
+        cards.catalog(),
+        hidden,
+        Seat::First,
+        en,
+    );
     assert_eq!(
         hidden_timeline,
-        TimelineView::build(&session, cards.db(), cards.catalog(), hidden, ja)
+        TimelineView::build(
+            &session,
+            cards.db(),
+            cards.catalog(),
+            hidden,
+            Seat::First,
+            ja
+        )
     );
     assert!(matches!(
         session.game().phase,
@@ -355,14 +391,6 @@ fn the_sigil_label_names_the_kind_of_sigil() {
     assert_eq!(
         labels.board_card(&clue).last().map(String::as_str),
         Some("証拠 2")
-    );
-    assert_eq!(
-        labels.moment_sigils("X", Some(SigilKind::EarthSigil)),
-        "Xの土の印が変わった"
-    );
-    assert_eq!(
-        labels.moment_sigils("X", Some(SigilKind::Clue)),
-        "Xの証拠が変わった"
     );
 }
 

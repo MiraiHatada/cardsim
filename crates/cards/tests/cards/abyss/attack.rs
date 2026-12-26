@@ -137,3 +137,47 @@ fn wishful_twins_attack_on_a_follower_grants_a_second_attack_until_end_of_turn()
             .contains(Keywords::DOUBLE_ATTACK)
     );
 }
+
+// 実機：(card:11103312) を持って(card:11153110) でフォロワーを攻撃する。
+// 自分のリーダーへの1ダメージ、2回攻撃の付与、クレストの1回復の順 [rule:crest.attack-order]。
+#[test]
+fn wishful_twins_strike_finishes_before_the_snack_crest_heals() {
+    const SNACK_CREST: u32 = 11103312; // (card:11103312)
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.life = 15;
+    me.board = vec![card_on_board(&db, 600, WISHFUL_TWINS)];
+    me.leader_area.crests = vec![cardsim_core::Crest {
+        id: common::test_id(800),
+        card: cardsim_core::CardId::new(SNACK_CREST),
+        countdown: Some(4),
+        once_used: false,
+        options_used: 0,
+        seq_step: 0,
+    }];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 9)];
+    let moments = g
+        .step_recording(
+            &db,
+            Action::Attack {
+                attacker: 0,
+                target: cardsim_core::Target::Follower(0),
+            },
+        )
+        .expect("the twins attack");
+    let trace = common::event_trace(&moments);
+    assert_eq!(
+        trace[..6],
+        [
+            format!("attacked {WISHFUL_TWINS}"),
+            format!("fired First {WISHFUL_TWINS}"),
+            "leader damaged First 1".to_string(),
+            format!("keywords changed {WISHFUL_TWINS}"),
+            format!("fired First {SNACK_CREST}"),
+            "healed First 1".to_string(),
+        ],
+        "the whole strike ability works, then the crest: {trace:?}"
+    );
+    assert_eq!(g.player(Seat::First).life, 15);
+}

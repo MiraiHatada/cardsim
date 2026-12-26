@@ -11,9 +11,9 @@ use std::process::ExitCode;
 
 use cardsim_core::CardId;
 use cardsim_nerve::{
-    Board, BoardCard, Command, CommandLine, Envelope, Event, EyeLine, Hand, Handshake, Heartbeat,
-    Hud, LineError, Overlay, Reading, SceneState, Side, Status, TurnButton, read_command,
-    read_event,
+    Board, BoardCard, Command, CommandLine, CrestCount, CrestSlot, Crests, Envelope, Event,
+    EyeLine, Hand, Handshake, Heartbeat, Hud, LineError, Overlay, Reading, SceneState, Side,
+    Status, TurnButton, read_command, read_event,
 };
 
 /// 読み取った1行。
@@ -153,6 +153,10 @@ fn print_reading(reading: &Reading) {
         Some(board) => print_board(board),
         None => println!("board: not read"),
     }
+    match &reading.crests {
+        Some(crests) => print_crests(crests),
+        None => println!("crests: not read"),
+    }
     print_turn_button(&reading.turn_button);
 }
 
@@ -192,17 +196,13 @@ fn print_hand(hand: &Hand) {
     println!("hand: {} card(s), {}", hand.cards.len(), hand.layout.name());
     for card in &hand.cards {
         println!(
-            "  {}: seen={}, card={}, name={}, ocr={:?}, cost_badge_x={}, art={}, art_conf={}, name_rate={}, name_margin={}",
+            "  {}: seen={}, cost_badge_x={}, card={}, inliers={}, unidentified={}",
             card.index,
             card.seen,
-            card_id(card.card),
-            optional_text(card.name.as_deref()),
-            card.ocr,
             card.cost_badge_x,
-            card_id(card.art),
-            card.art_conf,
-            optional_number(card.name_rate),
-            optional_number(card.name_margin),
+            card_id(card.card),
+            optional_number(card.inliers),
+            word_or_none(card.unidentified.map(cardsim_nerve::Unidentified::name)),
         );
     }
 }
@@ -244,6 +244,28 @@ fn print_card(card: &BoardCard) {
         badges(card),
     );
 }
+
+fn print_crests(crests: &Crests) {
+    println!("crests:");
+    for (side, slots) in [(Side::Me, &crests.me), (Side::Enemy, &crests.enemy)] {
+        for (index, slot) in slots.iter().enumerate() {
+            let line = match slot {
+                CrestSlot::Unknown => "unknown".to_string(),
+                CrestSlot::Empty => "empty".to_string(),
+                CrestSlot::Present { card, count } => {
+                    let count = match count {
+                        CrestCount::NoBadge => "no_badge".to_string(),
+                        CrestCount::Read(number) => number.to_string(),
+                        CrestCount::Unreadable => "unreadable".to_string(),
+                    };
+                    format!("card={}, count={count}", card_id(*card))
+                }
+            };
+            println!("  {} {index}: {line}", side.name());
+        }
+    }
+}
+
 fn print_turn_button(button: &TurnButton) {
     println!("turn_button: green_ring={}", button.green_ring);
 }
@@ -291,10 +313,6 @@ fn print_optional_word(name: &str, value: Option<&str>) {
 
 fn card_id(value: Option<CardId>) -> String {
     value.map_or_else(|| "none".to_string(), |id| id.to_string())
-}
-
-fn optional_text(value: Option<&str>) -> String {
-    value.map_or_else(|| "none".to_string(), |text| format!("{text:?}"))
 }
 
 fn optional_number<T: std::fmt::Display>(value: Option<T>) -> String {

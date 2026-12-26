@@ -13,7 +13,7 @@ use core::hash::{Hash, Hasher};
 
 use crate::action::{Action, ActionError};
 use crate::card::{CardDb, CardId, Keywords};
-use crate::state::{Game, InstanceId, Seat};
+use crate::state::{DeckBottom, Game, InstanceId, LeaderMarks, Seat};
 use crate::trace::{Latent, SeatSet};
 
 /// 攻撃の対象。`Target` の場の番号ではなく、個体で持つ（画面の盤面が入れ替わっても同じものを指す）。
@@ -44,7 +44,8 @@ pub enum StatsChange {
 /// 場のユニットのキーワードの変化。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeywordChange {
-    /// 効果が与えたキーワード。付与前から持っていたものも含む。`until` は期限の席で、永続なら `None`。
+    /// 効果が与えたキーワード。`until` は期限の席で、永続なら `None`。
+    /// 付与前から持っていたものは、永続なら含み、期限つきなら含まない [rule:grant.until-opponent-turn-end-own]。
     Gained {
         keywords: Keywords,
         until: Option<Seat>,
@@ -57,6 +58,22 @@ pub enum KeywordChange {
     AllAbilitiesLost,
     /// `seat` のターン終了で `keywords` が外れた。
     Expired { seat: Seat, keywords: Keywords },
+}
+
+/// リーダーの印の変化と、受けるダメージの増加。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LeaderMarkChange {
+    /// 効果で得た印。`until` は期限の席。永続なら `None` で、すでに持っている印も含む。
+    Gained {
+        marks: LeaderMarks,
+        until: Option<Seat>,
+    },
+    /// 受けるダメージを増やす能力を得た。`amount` は今回実際に増えた分。
+    DamageTakenPlus { amount: u8 },
+    /// 【バリア】が働いて失われた。ダメージが元から0の場合も含む [rule:damage.rewrite-order]。
+    BarrierSpent,
+    /// `seat` のターン終了で `marks` が外れた。
+    Expired { seat: Seat, marks: LeaderMarks },
 }
 
 /// 1手の中の経過の出来事。
@@ -117,6 +134,11 @@ pub enum ViewEvent {
     LeaderLifeSet {
         seat: Seat,
         life: i32,
+    },
+    /// `seat` のリーダーが持つ印の変化。盤面の印は公開情報。
+    LeaderMarksChanged {
+        seat: Seat,
+        change: LeaderMarkChange,
     },
     /// 破壊された。`seat` は離れる直前にいた側。
     Destroyed {
@@ -208,9 +230,17 @@ pub enum ViewEvent {
         card: Latent<CardId>,
     },
     /// 手札が上限であふれて燃えた [rule:zones.hand-limit]。
+    /// `from_deck` はデッキから来たカードかどうか。効果で作ったカードとコピーでは偽。
     Burned {
         seat: Seat,
         card: Latent<CardId>,
+        from_deck: bool,
+    },
+    /// デッキが0枚のときにカードを引いて決着した [rule:zones.deck-out]。`seat` は引いた側、`bottom` は引いたカード。
+    /// 記録するのは終局後の盤面。手札で働く能力の解決中でも、決着は両者が知る。
+    DeckOut {
+        seat: Seat,
+        bottom: DeckBottom,
     },
     /// プレイしたスペルのカードが解決後に墓場へ行った [rule:graveyard.count]。
     /// 破壊・捨てる・あふれは、それぞれの出来事が表す。
@@ -242,10 +272,35 @@ pub enum ViewEvent {
     },
 }
 
+/// ルール上、同時に起きた出来事をまとめる段の種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StageKind {
+    /// 戦闘のダメージ [rule:combat.simultaneous]。攻撃で戦闘が成立したときだけこの段がある。
+    Combat,
+    /// 効果で各対象に与えるダメージ [rule:damage.followers-and-leader]。
+    Damage,
+    /// 効果で対象に割りふるダメージ [rule:damage.distribute]。
+    SplitDamage,
+    /// 回復 [rule:damage.heal-followers-and-leader]。
+    Heal,
+    /// 場を離れること（破壊・消滅・手札に戻る） [rule:resolve.step-check] [rule:lastword.destroyed-order]。
+    Leave,
+}
+
+/// 経過が属する段。番号を付けると欠番から非公開の段の数が分かるので、段の先頭だけを示す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Stage {
+    pub kind: StageKind,
+    /// 段の最初の経過か。偽なら、直前の経過と同時に起きた。
+    pub first: bool,
+}
+
 /// 1手の中の経過の1つ：出来事と、その直後の盤面の組。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Moment {
     pub event: ViewEvent,
+    /// 同時に起きたことのまとまり。段に入らない経過は `None`。
+    pub stage: Option<Stage>,
     /// この経過を知るプレイヤー。手札・デッキで働く能力を解決している間の経過は、持ち主だけが知る [rule:visible.hand-events]。
     pub known_to: SeatSet,
     /// 出来事の直後の盤面。記録を持たない（`history` と経過の記録を外す）。
@@ -253,11 +308,13 @@ pub struct Moment {
     pub game: Game,
 }
 
-/// 積んだ経過と、手札で働く能力を解決している間の持ち主。
+/// 記録した経過と記録中の状態（非公開の能力を解決中ならその持ち主、段を開いていればその段）。
 #[derive(Debug, Default)]
 struct Log {
     moments: Vec<Moment>,
     private_to: Option<Seat>,
+    /// 次に積む経過が持つ印。段を開いていなければ `None`。
+    stage: Option<Stage>,
 }
 
 /// 経過の記録。ゲームの状態ではないので、等値比較とハッシュに入れない。
@@ -325,6 +382,28 @@ impl MomentLog {
         core::mem::replace(&mut log.private_to, owner)
     }
 
+    /// 段を開く。段は入れ子にしない。
+    fn open_stage(&mut self, kind: StageKind) {
+        if let Some(log) = &mut self.0 {
+            debug_assert_eq!(log.stage, None, "stages do not nest");
+            log.stage = Some(Stage { kind, first: true });
+        }
+    }
+
+    fn close_stage(&mut self) {
+        if let Some(log) = &mut self.0 {
+            log.stage = None;
+        }
+    }
+
+    /// 次に積む経過の印を返し、同じ段の残りの経過には `first: false` を使う。
+    fn next_stage(&mut self) -> Option<Stage> {
+        let stage = self.0.as_deref_mut()?.stage.as_mut()?;
+        let current = *stage;
+        stage.first = false;
+        Some(current)
+    }
+
     pub(crate) fn push(&mut self, moment: Moment) {
         if let Some(log) = &mut self.0 {
             log.moments.push(moment);
@@ -360,15 +439,28 @@ impl Game {
         }
     }
 
+    /// `f` が積む経過を `kind` の段にまとめる。`f` が何も積まなければ段は残らない。
+    ///
+    /// 記録していなければ、段を開くときと閉じるときの分岐だけが増える。
+    #[inline]
+    pub(crate) fn in_stage<T>(&mut self, kind: StageKind, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.moments.open_stage(kind);
+        let result = f(self);
+        self.moments.close_stage();
+        result
+    }
+
     #[cold]
     fn push_moment(&mut self, event: ViewEvent) {
         let known_to = match event {
-            ViewEvent::FaithChanged { .. } => SeatSet::ALL,
+            ViewEvent::FaithChanged { .. } | ViewEvent::DeckOut { .. } => SeatSet::ALL,
             _ => self.moments.known_to(),
         };
+        let stage = self.moments.next_stage();
         let game = self.snapshot();
         self.moments.push(Moment {
             event,
+            stage,
             known_to,
             game,
         });

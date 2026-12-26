@@ -5,8 +5,10 @@
 //! | 開いた記録と対局のタブの並び                         | [`PlayTabs`]                         |
 //! | 対局の設定・選択・ドラッグ・計測の状態（タブ1つ）    | [`PlayView`]                         |
 //! | 盤面・ログ・クリックできる場所・強調する場所などの表示データ | [`PlayScreen`]                       |
-//! | 表示データからgpuiの要素を構築                       | `impl Render` と `*_panel`・`*_tile` |
+//! | 盤面を描く                                           | [`cardsim_gui_board::Board`]         |
+//! | 盤面以外の表示データからgpuiの要素を作る             | `impl Render` と `*_panel`           |
 //! | クリック・ドラッグ・ボタンから行動を選ぶ             | `press_*`・`dropped`・`apply`        |
+//! | 対局を動かす操作を受けてよいか                       | `operable`                           |
 //! | 相手のCPUの手を別のスレッドで選ぶ                    | `schedule_agent`・`agent_moved`      |
 //!
 //! 合法手、操作の起点と落とし先、強調対象は [`Cards::interaction`](cardsim_app::Cards::interaction) の `Interaction` から取得する。
@@ -19,11 +21,9 @@ use cardsim_app::{AgentKind, Match, StoredDeck};
 use gpui_kit::{App, KeyBinding};
 
 mod agent;
-mod board;
 #[cfg(feature = "control")]
 mod control;
 mod dock;
-mod drag;
 pub mod ids;
 mod in_frame;
 mod input;
@@ -36,7 +36,6 @@ mod tabs;
 mod toolbar;
 mod view;
 
-pub use drag::{DragCard, DragPreview};
 pub use panels::Panel;
 pub use screen::PlayScreen;
 pub use setup::DELAYS_MS;

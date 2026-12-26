@@ -564,7 +564,7 @@ fn pixel_lab(frame: &RgbaImage, x: i32, y: i32) -> [f32; 3] {
     let x = x.clamp(0, w - 1) as u32;
     let y = y.clamp(0, h - 1) as u32;
     let p = frame.get_pixel(x, y);
-    let (l, a, b) = crate::art::srgb_to_oklab(
+    let (l, a, b) = srgb_to_oklab(
         f32::from(p[0]) / 255.0,
         f32::from(p[1]) / 255.0,
         f32::from(p[2]) / 255.0,
@@ -582,7 +582,7 @@ fn frame_refs() -> Vec<(Rarity, [f32; 3])> {
     FRAME_COLOURS
         .iter()
         .map(|(r, c)| {
-            let (l, a, b) = crate::art::srgb_to_oklab(
+            let (l, a, b) = srgb_to_oklab(
                 f32::from(c[0]) / 255.0,
                 f32::from(c[1]) / 255.0,
                 f32::from(c[2]) / 255.0,
@@ -1257,7 +1257,7 @@ pub fn read_rarity(frame: &RgbaImage, rect: &Rect) -> Option<Rarity> {
     let refs: Vec<(Rarity, [f32; 3])> = FRAME_COLOURS
         .iter()
         .map(|(r, c)| {
-            let (l, a, b) = crate::art::srgb_to_oklab(
+            let (l, a, b) = srgb_to_oklab(
                 f32::from(c[0]) / 255.0,
                 f32::from(c[1]) / 255.0,
                 f32::from(c[2]) / 255.0,
@@ -1278,7 +1278,7 @@ pub fn read_rarity(frame: &RgbaImage, rect: &Rect) -> Option<Rarity> {
         for yy in y0..y1 {
             for x in x0..x1 {
                 let i = ((yy as usize) * stride + x as usize) * 4;
-                let (l, a, b) = crate::art::srgb_to_oklab(
+                let (l, a, b) = srgb_to_oklab(
                     f32::from(raw[i]) / 255.0,
                     f32::from(raw[i + 1]) / 255.0,
                     f32::from(raw[i + 2]) / 255.0,
@@ -1319,6 +1319,38 @@ pub fn read_rarity(frame: &RgbaImage, rect: &Rect) -> Option<Rarity> {
         prev = Some((rarity, d));
     }
     None
+}
+
+/// sRGB（0..1）をOKLab（L, a, b）に変換する。
+#[expect(
+    clippy::excessive_precision,
+    reason = "the constants are the values of the published OKLab formula"
+)]
+fn srgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let to_linear = |c: f32| -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lr = to_linear(r.clamp(0.0, 1.0));
+    let lg = to_linear(g.clamp(0.0, 1.0));
+    let lb = to_linear(b.clamp(0.0, 1.0));
+
+    let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    let m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    let s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+
+    let l_ = l.cbrt();
+    let m_ = m.cbrt();
+    let s_ = s.cbrt();
+
+    let lab_l = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+    let lab_a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+    let lab_b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+
+    (lab_l, lab_a, lab_b)
 }
 
 #[cfg(test)]

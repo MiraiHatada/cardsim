@@ -24,10 +24,11 @@ mod common;
 use common::{armed_tail, open_in, open_session as open, open_tabs, reopened};
 
 use cardsim_app::{
-    Cards, DeckFile, GameSetup, Labels, PlayerRecord, Seat, Session, TimelineEntry, Zone,
+    Cards, DeckFile, DiscName, GameSetup, Labels, PlayerRecord, Seat, Session, TimelineEntry, Zone,
 };
 use cardsim_core::{Action, Pick, ViewEvent};
 use cardsim_eumenides::GreedyAgent;
+use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_play::{PlayView, ids};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, test::TestWindowExt as _};
 
@@ -320,11 +321,14 @@ fn a_step_shows_its_board_and_its_candidates(cx: &mut TestAppContext) {
         let screen = view.read(cx).screen().expect("a game");
         // 両方のリーダー・手札の裏・一覧が描かれ、最後の手には候補がある。
         for seat in [Seat::First, Seat::Second] {
-            let leader = window.find(ids::leader(seat));
+            let leader = window.find(board_ids::leader(seat));
             assert!(leader.visible());
             let hand = screen.board.seat(seat).hand_len;
             for slot in 0..hand {
-                assert_eq!(window.find(ids::hand(seat, slot)).label(), Some("SV:WB"));
+                assert_eq!(
+                    window.find(board_ids::hand(seat, slot)).label(),
+                    Some("SV:WB")
+                );
             }
         }
         // 画面の候補の行が記録と同じ。記録された行動の行に印が付く。
@@ -355,7 +359,7 @@ fn a_step_shows_its_board_and_its_candidates(cx: &mut TestAppContext) {
         assert!(view.read(cx).show_hidden());
         window.render_frame(cx);
         let label = window
-            .find(ids::hand(Seat::First, 0))
+            .find(board_ids::hand(Seat::First, 0))
             .label()
             .map(str::to_string);
         assert_ne!(label.as_deref(), Some("SV:WB"), "face up after the toggle");
@@ -473,20 +477,20 @@ fn assert_a_face_down_hand_is_never_named(
             window.render_frame(cx);
             let screen = view.read(cx).screen().expect("a game");
             assert_hidden_names_absent(window, cx, &view, hidden, index, "opened");
-            // 場のカードをクリックして、右の欄に詳細を出しておく。
+            // 場のカードをクリックして、カード情報の欄に詳細を出しておく。
             let mut kept = None;
             for seat in [Seat::First, Seat::Second] {
                 if let Some(card) = screen.board.seat(seat).board.first() {
-                    common::click_without_rendering(window, ids::board(seat, card.slot), cx);
+                    common::click_without_rendering(window, board_ids::board(seat, card.slot), cx);
                     kept = Some(card.name.clone());
                     checked_detail = true;
                     break;
                 }
             }
-            // 伏せた手札をクリックしても右の欄は変わらない。名前を出さず、前の詳細も消さない。
+            // 伏せた手札をクリックしてもカード情報の欄は変わらない。名前を出さず、前の詳細も消さない。
             for seat in [Seat::First, Seat::Second] {
                 if screen.board.seat(seat).hand_len > 0 {
-                    common::click_without_rendering(window, ids::hand(seat, 0), cx);
+                    common::click_without_rendering(window, board_ids::hand(seat, 0), cx);
                 }
             }
             window.render_frame(cx);
@@ -555,7 +559,7 @@ fn the_log_shows_the_step_after_opening(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// 非公開情報の表示で右の欄に出した手札のカードは、表示を切ると消える。
+/// 非公開情報の表示でカード情報の欄に出した手札のカードは、表示を切ると消える。
 #[gpui_kit::test]
 fn turning_off_hidden_clears_the_card_info(cx: &mut TestAppContext) {
     let cards = common::test_cards();
@@ -563,7 +567,7 @@ fn turning_off_hidden_clears_the_card_info(cx: &mut TestAppContext) {
     let (handle, view) = open(cx, Arc::new(cards), session, true);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(ids::hand(Seat::Second, 0), cx);
+        window.click(board_ids::hand(Seat::Second, 0), cx);
         window.render_frame(cx);
         assert!(view.read(cx).info_card_name().is_some());
         window.press("h", cx);
@@ -596,7 +600,7 @@ fn moving_to_another_step_keeps_the_card_info(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         assert!(view.update(cx, |view, cx| view.go_to(step, cx)));
         window.render_frame(cx);
-        window.click(ids::board(seat, slot), cx);
+        window.click(board_ids::board(seat, slot), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).info_card_name(), Some(name.as_str()));
         // 別の手へ移っても詳細は消えない。
@@ -849,7 +853,10 @@ fn the_hand_of_the_human_seat_stays_face_up(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         let label = |window: &gpui_kit::Window, seat| {
-            window.find(ids::hand(seat, 0)).label().map(str::to_string)
+            window
+                .find(board_ids::hand(seat, 0))
+                .label()
+                .map(str::to_string)
         };
         assert_ne!(label(window, Seat::First).as_deref(), Some("SV:WB"));
         assert_eq!(label(window, Seat::Second).as_deref(), Some("SV:WB"));
@@ -868,7 +875,7 @@ fn the_hidden_option_opens_with_both_hands_face_up(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         for seat in [Seat::First, Seat::Second] {
-            assert_ne!(window.find(ids::hand(seat, 0)).label(), Some("SV:WB"));
+            assert_ne!(window.find(board_ids::hand(seat, 0)).label(), Some("SV:WB"));
         }
     })
     .unwrap();
@@ -899,6 +906,95 @@ fn moving_through_a_live_game_stops_and_resumes_play(cx: &mut TestAppContext) {
         assert!(operable(cx));
         window.press("home", cx);
         assert!(!operable(cx));
+    })
+    .unwrap();
+}
+
+/// 指せない場面（相手の番・過去の手・記録・終局）では、行動の起点を示す枠を消し、丸に場面ごとの文を表示する。
+/// 丸を押して動くのは、過去の手から最新の手へ戻るときだけ。
+#[gpui_kit::test]
+fn a_board_that_cannot_be_played_has_no_frames_and_a_disc_that_says_why(cx: &mut TestAppContext) {
+    let cards = common::test_cards();
+    let humans = ["human", "human"];
+    // 後攻のCPUの番で、合法手が複数ある局面を探す。
+    let waiting = (8..80)
+        .map(|limit| played(&cards, 3, ["human", "greedy"], limit))
+        .find(|session| {
+            let game = session.game();
+            game.active() == Some(Seat::Second) && game.legal_actions(cards.db()).len() > 1
+        })
+        .expect("the second player gets a turn");
+    let over = played(&cards, 3, humans, 400);
+    assert!(over.is_over());
+    let cases = [
+        (waiting, false, DiscName::Waiting, "相手の番"),
+        (
+            played(&cards, 3, humans, 20),
+            true,
+            DiscName::Latest,
+            "最新の手へ戻る",
+        ),
+        (
+            reopened(&cards, &played(&cards, 3, humans, 20)),
+            false,
+            DiscName::Record,
+            "記録",
+        ),
+        (over, false, DiscName::Over, "終局"),
+    ];
+    let cards = Arc::new(cards);
+    let mut cues = 0;
+    for (session, back, disc, name) in cases {
+        let (handle, view) = open(cx, cards.clone(), session, false);
+        cx.update_window(handle, |_, window, cx| {
+            window.press(if back { "left" } else { "end" }, cx);
+            window.render_frame(cx);
+            let current = |cx: &gpui_kit::App| {
+                let session = view.read(cx).session().expect("a game");
+                (session.current(), session.len())
+            };
+            let screen = view.read(cx).screen().expect("a game");
+            assert!(!screen.operable, "{name}");
+            cues += screen.cues.len();
+            let scene = screen.scene();
+            assert!(scene.marks.sources.is_empty(), "{name}");
+            assert!(scene.marks.cues.is_empty(), "{name}");
+            assert_eq!(scene.disc, disc);
+            assert_eq!(scene.result.is_some(), disc == DiscName::Over);
+            assert_eq!(window.find(board_ids::TURN_DISC).value(), Some(name));
+
+            let (at, len) = current(cx);
+            window.click(board_ids::TURN_DISC, cx);
+            let expected = if back { len - 1 } else { at };
+            assert_eq!(current(cx), (expected, len), "{name}");
+        })
+        .unwrap();
+    }
+    assert!(cues > 0, "no scene has a card that could do something");
+}
+
+/// 自分の番の丸はターンを終える。
+#[gpui_kit::test]
+fn the_disc_ends_the_turn_of_a_live_game(cx: &mut TestAppContext) {
+    let cards = common::test_cards();
+    let session = played(&cards, 3, ["human", "human"], 12);
+    let active = session.game().active();
+    assert!(
+        session
+            .game()
+            .legal_actions(cards.db())
+            .contains(&Action::EndTurn)
+    );
+    let (handle, view) = open(cx, Arc::new(cards), session, false);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(board_ids::TURN_DISC).value(),
+            Some("ターン終了")
+        );
+        window.click(board_ids::TURN_DISC, cx);
+        let session = view.read(cx).session().expect("a game");
+        assert_ne!(session.game().active(), active);
     })
     .unwrap();
 }

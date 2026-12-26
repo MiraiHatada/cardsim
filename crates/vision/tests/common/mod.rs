@@ -553,6 +553,7 @@ pub(crate) fn reading(n: usize) -> Reading {
         },
         hand: None,
         board: None,
+        crests: None,
         turn_button: TurnButton { green_ring: false },
     }
 }

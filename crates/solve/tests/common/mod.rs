@@ -6,11 +6,14 @@
 //! 手で書いた局面の作り方。カードはカードIDテーブルとスクリプトだけを読む。
 
 use cardsim_core::Timed;
+use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Action, BoardLoss, CardDb, CardId, CardKind, Crest, DeckBottom, Event, Evolution, Game, Held,
-    InstanceId, Keywords, Outcome, Phase, Player, RandomValue, ReserveCard, Seat, Unit,
+    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Cond, Crest, DeckBottom, Effect,
+    Event, Evolution, Game, Held, HiddenGame, InstanceId, Keywords, OptionReveal, Outcome, Phase,
+    Pick, Player, RandomClass, RandomValue, ReserveCard, Rng, Seat, Tribes, Trigger, Unit,
 };
-use cardsim_solve::{Next, Plan, Question};
+use cardsim_solve::{Answer, Goal, Next, NodeId, Plan, Question, Solution, find, solve};
+use std::collections::BTreeSet;
 use std::mem;
 
 /// (card:10021110)。1/1、【疾走】。
@@ -223,6 +226,7 @@ pub(crate) fn set_crest(game: &mut Game, seat: Seat, card: u32) {
         countdown: None,
         once_used: false,
         options_used: 0,
+        seq_step: 0,
     };
     game.players[seat.index()].leader_area.crests.push(crest);
 }
@@ -231,8 +235,193 @@ pub(crate) fn own(game: &Game) -> Question {
     Question::own(game.clone()).expect("a question inside a turn")
 }
 
+/// 相手だけが知る選択で勝ち筋が分かれる局面の、相手のフォロワー。1/1の【守護】。
+/// 【ラストワード】でこちらのリーダーに1ダメージを与え、相手の手札にカードを1枚加える。どのカードが加わったかは相手だけが知る。
+const SECRET_WARD: u32 = 999_201;
+/// 能力を持たない8コストのフォロワー。
+const EXPENSIVE: u32 = 999_202;
+/// 能力を持たない1コストのフォロワー。
+const CHEAP: u32 = 999_203;
+/// 【進化時】：相手の手札の最大の元のコストが自分の手札の最大以上なら、相手のリーダーに20ダメージ。
+const HIGH_READER: u32 = 999_204;
+/// 【進化時】：このターンに自分のリーダーがダメージを受けていて、相手の手札の最大の元のコストが自分の手札の最大より小さければ、相手のリーダーに20ダメージ。
+const LOW_READER: u32 = 999_205;
+/// 能力を持たない5コストのフォロワー。
+const MIDDLE: u32 = 999_206;
+
+/// 相手の手札にランダムに加わるカードで勝ち筋が分かれる局面と、テスト用のカードを追加した `CardDb`。
+/// 相手の手札に加わるカードは、8コストと1コストのどちらか。自分の手札は5コスト1枚でPPは0。
+///
+/// 8コストが加わったら `HIGH_READER` を、1コストなら `LOW_READER` を進化させれば勝てる。
+/// どちらが加わったかは本人に分からないので、必ず勝てる手順は無い。
+pub(crate) fn secret_choice_position() -> (CardDb, Game) {
+    secret_choice_position_with(Effect::RandomOptions(
+        OptionReveal::Owner,
+        1,
+        vec![
+            Effect::AddToHand(CardId::new(EXPENSIVE), 1.into()),
+            Effect::AddToHand(CardId::new(CHEAP), 1.into()),
+        ],
+    ))
+}
+
+/// [`secret_choice_position`] で相手の手札にカードを加える効果を `add` に置き換える。
+pub(crate) fn secret_choice_position_with(add: Effect) -> (CardDb, Game) {
+    let mut db = db();
+    let follower = |id: u32, cost: u8, abilities: Vec<Ability>| CardDef {
+        id: CardId::new(id),
+        name: "test".to_string(),
+        kind: CardKind::Follower,
+        cost,
+        atk: 1,
+        life: 1,
+        abilities,
+        ..Default::default()
+    };
+    let damage = || Effect::Damage(EffectTarget::EnemyLeader, 20.into());
+    let mine_is_more = Cond::HandTopOriginalCostsExceed(1);
+    db.insert(follower(
+        SECRET_WARD,
+        1,
+        vec![Ability::new(
+            Trigger::last_words(),
+            Effect::Seq(vec![
+                Effect::Damage(EffectTarget::EnemyLeader, 1.into()),
+                add,
+            ]),
+        )],
+    ));
+    db.insert(follower(EXPENSIVE, 8, Vec::new()));
+    db.insert(follower(CHEAP, 1, Vec::new()));
+    db.insert(follower(
+        HIGH_READER,
+        1,
+        vec![Ability::new(
+            Trigger::Evolve,
+            Effect::If(
+                Cond::Not(Box::new(mine_is_more.clone())),
+                Box::new(damage()),
+            ),
+        )],
+    ));
+    db.insert(follower(
+        LOW_READER,
+        1,
+        vec![Ability::new(
+            Trigger::Evolve,
+            Effect::If(
+                Cond::OwnLeaderDamagedThisTurn,
+                Box::new(Effect::If(mine_is_more, Box::new(damage()))),
+            ),
+        )],
+    ));
+    db.insert(follower(MIDDLE, 5, Vec::new()));
+
+    let mut game = base_game(&db, 61);
+    game.turn = 7;
+    set_board(
+        &mut game,
+        Seat::First,
+        &[
+            (FAIRY, 1, 1, Keywords::NONE, 4, Tribes::PIXIE),
+            (HIGH_READER, 1, 1, Keywords::NONE, 4, Tribes::NONE),
+            (LOW_READER, 1, 1, Keywords::NONE, 4, Tribes::NONE),
+        ],
+    );
+    set_board(
+        &mut game,
+        Seat::Second,
+        &[(SECRET_WARD, 1, 1, Keywords::WARD, 0, Tribes::NONE)],
+    );
+    set_hand(&mut game, Seat::First, &[MIDDLE]);
+    set_hand(&mut game, Seat::Second, &[]);
+    set_ep(&mut game, Seat::First, 1, 0);
+    game.players[Seat::First.index()].pp = 0;
+    set_life(&mut game, Seat::Second, 20);
+    (db, game)
+}
+
+/// 合法手を一様に選ぶ対局から、各ターンの初めの局面を集める。
+pub(crate) fn simulate(db: &CardDb, seed: u64) -> Vec<Game> {
+    let cards = [
+        FAIRY,
+        QUICKBLADER,
+        FORESIGHT,
+        WHITE_FOX,
+        GARDEN,
+        ARROW,
+        FIRE_LIZARD,
+        MARAUDER,
+    ];
+    let deck: Vec<CardId> = (0..40)
+        .map(|i| CardId::new(cards[i % cards.len()]))
+        .collect();
+    let mut game = Game::new(db, [deck.clone(), deck], seed).expect("a valid game");
+    let mut out = Vec::new();
+    let mut last_turn = [u32::MAX; 2];
+    let mut rng = seed;
+    for _ in 0..400 {
+        if game.deciding_seat().is_none() {
+            break;
+        }
+        if let Phase::Main(seat) = game.phase
+            && game.turn != last_turn[seat.index()]
+        {
+            last_turn[seat.index()] = game.turn;
+            out.push(game.clone());
+        }
+        let actions = game.legal_actions(db);
+        if actions.is_empty() {
+            break;
+        }
+        rng = rng
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let index = (rng >> 33) as usize % actions.len();
+        if game.step(db, actions[index]).is_err() {
+            break;
+        }
+    }
+    out
+}
+
+/// 手札・場・デッキを、全部の手を調べ切れる大きさまで小さくする。
+pub(crate) fn reduce(mut game: Game) -> Game {
+    for seat in [Seat::First, Seat::Second] {
+        let player = &mut game.players[seat.index()];
+        player.hand.truncate(2);
+        let deck: Vec<_> = player.deck.iter().take(3).cloned().collect();
+        player.deck = deck.into();
+        player.board.truncate(2);
+        player.max_pp = 10;
+        player.pp = 10;
+        player.ep = 0;
+        player.sep = 0;
+        player.turns_taken = 5;
+        player.extra_pp = false;
+        player.extra_pp_armed = false;
+        player.evolved_this_turn = false;
+        player.leader_marks = Timed::new();
+        player.deck_bottom = DeckBottom::Reaper;
+    }
+    game.pending = None;
+    game
+}
+
+/// `question` の見えないカードの中身を抜いた盤面。
+pub(crate) fn hide(question: &Question) -> HiddenGame {
+    let ids: Vec<InstanceId> = question
+        .game()
+        .players
+        .iter()
+        .flat_map(|player| player.hand.iter().chain(player.deck.iter()))
+        .map(|card| card.id)
+        .filter(|&id| question.hidden().contains(id))
+        .collect();
+    question.game().hide(&ids).expect("the cards can be hidden")
+}
+
 /// `seed` で乱数を初期化し、`plan` を指して勝てることを確かめる。
-/// 分岐はその行動で対局の記録に残った乱数の値で選ぶ。
 /// 相手がデッキから引いたカードのIDを返す。`name` は失敗時に表示する局面名。
 pub(crate) fn follow(
     db: &CardDb,
@@ -241,72 +430,306 @@ pub(crate) fn follow(
     seed: u64,
     name: &str,
 ) -> Vec<CardId> {
-    let root_turn = question.game().turn;
-    let (Phase::Main(solver) | Phase::Choosing(solver)) = question.game().phase else {
-        panic!("the question is not inside a turn");
-    };
     let mut game = question.game().clone();
     game.renew_random(seed);
-    let mut node = plan.root();
-    let mut counted = 0u32;
-    let mut drawn = Vec::new();
-    loop {
-        let action = plan.node(node).action;
+    replay(
+        db,
+        game,
+        plan,
+        question.goal(),
+        &format!("{name} seed {seed}"),
+    )
+}
+
+/// `find` が行動を実行する回数の上限。手で作った小さな局面なら上限に達する前に探索が終わる。
+pub(crate) const FIND_ENOUGH: u64 = 1_000_000;
+
+/// 行動を `limit` 回実行したら打ち切る `find`。
+pub(crate) fn find_within(db: &CardDb, question: &Question, limit: u64) -> Solution {
+    find(db, question, |steps| steps < limit)
+}
+
+/// `find` の手順。「見つかった」でなければ `None`。
+pub(crate) fn plan_of(found: &Solution) -> Option<&Plan> {
+    match &found.answer {
+        Answer::Found(plan) => Some(plan),
+        Answer::NoWin { .. } | Answer::Unknown { .. } => None,
+    }
+}
+
+/// `find` が上限に達する前に「無い」と答えることを確かめ、答えを返す。
+pub(crate) fn assert_find_gives_up(db: &CardDb, question: &Question, name: &str) -> Answer {
+    let found = find_within(db, question, FIND_ENOUGH);
+    assert!(
+        matches!(found.answer, Answer::NoWin { .. }),
+        "{name}: there is no win, but `find` answers {:?} in {} step calls",
+        found.answer,
+        found.steps
+    );
+    assert!(found.steps < FIND_ENOUGH, "{name}: the board is too large");
+    found.answer
+}
+
+/// `find` の手順が `shortest` 手以上で、乱数の値を指定せずに8通りの seed で指しても毎回目標を達成することを確かめる。
+pub(crate) fn assert_find_follows(
+    db: &CardDb,
+    question: &Question,
+    shortest: u32,
+    name: &str,
+) -> Solution {
+    let found = find_within(db, question, FIND_ENOUGH);
+    let Some(plan) = plan_of(&found) else {
+        panic!(
+            "{name}: no line in {} step calls: {:?}",
+            found.steps, found.answer
+        );
+    };
+    assert!(
+        plan.length() >= shortest,
+        "{name}: shorter than the shortest"
+    );
+    for seed in 0..8 {
+        follow(db, question, plan, seed, name);
+    }
+    found
+}
+
+/// `solve` を打ち切らずに実行し、手順が見つかるかどうかを `find` と照合する。`solve` の答えを返す。
+pub(crate) fn solve_and_find(db: &CardDb, question: &Question) -> Solution {
+    let solution = solve(db, question, |_| true);
+    let name = format!("{:?} at turn {}", question.goal(), question.game().turn);
+    match &solution.answer {
+        Answer::Found(plan) => {
+            assert_find_follows(db, question, plan.length(), &name);
+        }
+        Answer::NoWin { .. } => {
+            assert_find_gives_up(db, question, &name);
+        }
+        Answer::Unknown { .. } => panic!("{name}: the solve was not cut off"),
+    }
+    solution
+}
+
+/// 手順に「ターン終了」で目標を達成する分岐があるか。
+pub(crate) fn ends_the_turn_to_win(plan: &Plan, node: NodeId) -> bool {
+    let node = plan.node(node);
+    node.branches.iter().any(|branch| match branch.next {
+        Next::Win => node.action == Action::EndTurn,
+        Next::Node(next) => ends_the_turn_to_win(plan, next),
+    })
+}
+
+/// `plan` を `game` の手番のプレイヤーとして指し、必ず勝つことを確かめる。相手がデッキから引いたカードのIDを返す。
+///
+/// 分岐は、その行動で対局の記録に残った乱数の値のうち、解く本人が見られるものだけで選ぶ。
+/// 相手の公開でない乱数の値は本人に分からないので、適合する分岐が複数あれば全部の分岐で勝つことを確かめる。
+pub(crate) fn follow_on(db: &CardDb, game: Game, plan: &Plan, name: &str) -> Vec<CardId> {
+    replay(db, game, plan, Goal::Lethal, name)
+}
+
+/// `game` で手順を指し、`goal` を達成することを確かめる。
+fn replay(db: &CardDb, game: Game, plan: &Plan, goal: Goal, name: &str) -> Vec<CardId> {
+    let (Phase::Main(solver) | Phase::Choosing(solver)) = game.phase else {
+        panic!("{name}: the question is not inside a turn");
+    };
+    let mut replay = Replay {
+        db,
+        plan,
+        solver,
+        goal,
+        root_turn: game.turn,
+        name,
+        drawn: Vec::new(),
+    };
+    if plan.is_empty() {
+        replay.check_win(&game);
+    } else {
+        replay.walk(game, plan.root(), 0, Vec::new());
+    }
+    replay.drawn
+}
+
+/// 対局の記録に残った乱数の値と、解く本人が知らない値かどうか。
+type Recorded = Vec<(RandomValue, bool)>;
+
+struct Replay<'a> {
+    db: &'a CardDb,
+    plan: &'a Plan,
+    solver: Seat,
+    goal: Goal,
+    root_turn: u32,
+    name: &'a str,
+    drawn: Vec<CardId>,
+}
+
+impl Replay<'_> {
+    /// `node` から先を指す。`counted` はここまでに指した行動の数。
+    /// `carried` は、前の行動で記録されたがまだ分岐と突き合わせていない乱数の値。
+    fn walk(
+        &mut self,
+        mut game: Game,
+        mut node: cardsim_solve::NodeId,
+        mut counted: u32,
+        mut carried: Recorded,
+    ) {
+        let (plan, name) = (self.plan, self.name);
+        loop {
+            let action = plan.node(node).action;
+            let recorded = if self.is_skipped(&game, action) {
+                mem::take(&mut carried)
+            } else {
+                assert!(
+                    carried.is_empty(),
+                    "{name}: values are left over before {action:?}: {carried:?}"
+                );
+                if !matches!(action, Action::Choose(_)) {
+                    counted += 1;
+                }
+                assert!(
+                    counted <= plan.length(),
+                    "{name}: {counted} actions is longer than the plan"
+                );
+                self.step(&mut game, action)
+            };
+            let mut nexts: Vec<(Next, Recorded)> = plan
+                .node(node)
+                .branches
+                .iter()
+                .filter(|branch| {
+                    branch.values.len() <= recorded.len()
+                        && branch
+                            .values
+                            .iter()
+                            .zip(&recorded)
+                            .all(|(expected, (value, secret))| *secret || expected.matches(value))
+                })
+                .map(|branch| (branch.next.clone(), recorded[branch.values.len()..].to_vec()))
+                // 値が余ってよいのは、次の「ここで【融合】を終える」を飛ばすときだけ。
+                .filter(|(next, rest)| {
+                    rest.is_empty()
+                        || matches!(*next, Next::Node(n) if self.is_skipped(&game, plan.node(n).action))
+                })
+                .collect();
+            let (last, rest) = nexts
+                .pop()
+                .unwrap_or_else(|| panic!("{name}: no branch for the values {recorded:?}"));
+            for (next, rest) in nexts {
+                match next {
+                    Next::Node(next) => self.walk(game.clone(), next, counted, rest),
+                    Next::Win => self.check_win(&game),
+                }
+            }
+            match last {
+                Next::Node(next) => {
+                    node = next;
+                    carried = rest;
+                }
+                Next::Win => return self.check_win(&game),
+            }
+        }
+    }
+
+    /// 手順の「ここで【融合】を終える」で、実際の盤面では【融合】がすでに終わっているか。
+    /// 探索では引いた札も素材の候補に残るが、実際に素材にできる札が残っていなければ自動で終わる。
+    fn is_skipped(&self, game: &Game, action: Action) -> bool {
+        action == Action::Choose(Pick::Done) && !game.legal_actions(self.db).contains(&action)
+    }
+
+    /// `action` を指し、記録された乱数の値を返す。
+    fn step(&mut self, game: &mut Game, action: Action) -> Recorded {
+        let (solver, name) = (self.solver, self.name);
         assert_eq!(
             game.deciding_seat(),
             Some(solver),
-            "{name} seed {seed}: the opponent has to act before the plan ends"
+            "{name}: the opponent has to act before the plan ends"
         );
         let start = game.trace().expect("the question is sealed").len();
-        game.step(db, action).expect("the plan is legal");
-        if !matches!(action, Action::Choose(_)) {
-            counted += 1;
-        }
-        let recorded: Vec<RandomValue> = game
+        game.step(self.db, action)
+            .unwrap_or_else(|e| panic!("{name}: {action:?} is rejected: {e:?}"));
+        let recorded: Recorded = game
             .trace()
             .expect("the question is sealed")
             .events()
             .skip(start)
             .filter_map(|event| match event {
-                Event::Random { value, .. } => Some(value.truth.clone()),
+                Event::Random {
+                    class, seat, value, ..
+                } => Some((
+                    value.truth.clone(),
+                    *class != RandomClass::Public && *seat != solver,
+                )),
                 _ => None,
             })
             .collect();
-        for value in &recorded {
+        for (value, _) in &recorded {
             if let RandomValue::DeckCard { seat, card, .. } = value
                 && *seat != solver
             {
-                drawn.push(*card);
+                self.drawn.push(*card);
             }
         }
-        let branch = plan
-            .node(node)
-            .branches
-            .iter()
-            .find(|branch| branch.matches(&recorded))
-            .unwrap_or_else(|| panic!("{name} seed {seed}: no branch for the values {recorded:?}"));
+        recorded
+    }
+
+    fn check_win(&self, game: &Game) {
+        let name = self.name;
+        let cleared = self.goal == Goal::ClearBoard
+            && game.phase == Phase::Main(self.solver)
+            && game.players[self.solver.other().index()]
+                .board
+                .iter()
+                .all(|unit| !unit.is_follower() || unit.is_dead());
+        if !cleared {
+            assert_eq!(
+                game.phase,
+                Phase::Over(Outcome::Win(self.solver)),
+                "{name}: the plan says the goal is reached but the game is {:?}",
+                game.phase
+            );
+        }
+        // 決着は遅くとも相手のターン開始時。
         assert!(
-            counted <= plan.length(),
-            "{name} seed {seed}: {counted} actions is longer than the plan"
+            game.turn <= self.root_turn + 1,
+            "{name}: the game went past the opponent's turn start"
         );
-        match branch.next {
-            Next::Node(next) => node = next,
-            Next::Win => {
-                assert_eq!(
-                    game.phase,
-                    Phase::Over(Outcome::Win(solver)),
-                    "{name} seed {seed}: the plan says a win but the game is {:?}",
-                    game.phase
-                );
-                // 決着は遅くとも相手のターン開始時。
-                assert!(
-                    game.turn <= root_turn + 1,
-                    "{name} seed {seed}: the game went past the opponent's turn start"
-                );
-                return drawn;
+    }
+}
+
+/// 中身の無い札に詰めるカードの候補。手札か山札に入りうる全部のカード（トークンも）から、【直接召喚】を持つカードを除く。
+/// 詰めたカードの【直接召喚】は実際の盤面では働くが、中身の見えない立場の定義では数えないので比較できない。
+/// クレストと、親のカードからだけプレイする形（`alt_forms`）は、手札にも山札にも入らない。
+pub(crate) fn filler_pool(db: &CardDb) -> Vec<CardId> {
+    let alt_forms: BTreeSet<CardId> = db
+        .iter()
+        .flat_map(|def| def.alt_forms.iter().copied())
+        .collect();
+    let direct_summon = |def: &CardDef| {
+        def.abilities.iter().any(|a| {
+            matches!(&a.effect, Effect::If(_, inner) if matches!(**inner, Effect::DirectSummon))
+        })
+    };
+    let pool: BTreeSet<CardId> = db
+        .iter()
+        .filter(|def| def.kind != CardKind::Crest && !alt_forms.contains(&def.id))
+        .filter(|def| !direct_summon(def))
+        .map(|def| def.id)
+        .collect();
+    pool.into_iter().collect()
+}
+
+/// `question` で見えない札を `pool` からランダムに選んだカードに置き換えた盤面。
+pub(crate) fn stuffed(question: &Question, pool: &[CardId], seed: u64) -> Game {
+    let mut rng = Rng::new(seed);
+    let mut game = question.game().clone();
+    for player in &mut game.players {
+        for card in player.hand.iter_mut().chain(player.deck.iter_mut()) {
+            if question.hidden().contains(card.id) {
+                *card = ReserveCard::new(card.id, pool[rng.below(pool.len())]);
             }
         }
     }
+    game.renew_random(seed);
+    game
 }
 
 /// 勝ち筋のあるテスト局面。`(名前, 局面, 最短手数)`。
@@ -497,6 +920,18 @@ pub(crate) fn found_positions(db: &CardDb) -> Vec<(&'static str, Game, u32)> {
     out.push(("the only unused option of a crest", game, 1));
 
     out
+}
+
+/// 枚数と個体のIDを変えずに `seat` の山札の各カードを別のカードに置き換える。
+pub(crate) fn replace_own_deck(game: &mut Game, seat: Seat) {
+    for card in &mut game.players[seat.index()].deck {
+        let other = if card.card() == CardId::new(FAIRY) {
+            SPIKE_DRAGON
+        } else {
+            FAIRY
+        };
+        *card = ReserveCard::with_state(card.id, CardId::new(other), mem::take(card.state_mut()));
+    }
 }
 
 /// `seat` から見た相手の手札とデッキを、枚数と個体のIDはそのままに、別のカードへ置き換える。

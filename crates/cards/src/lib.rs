@@ -12,6 +12,7 @@
 //!
 //! `revision` はカードの調整（パッチ）の履歴を持つ。
 //! [`install_at`] が今のデータから調整を戻して古い版にする。
+//! [`card_db_as_fetched`] は、取得したデータにまだ反映されていない調整だけを戻す。
 //! 調整の前の能力と印刷された性質は同じクラスファイルの `register_environments`（`Registry::environment`）に書き、`environments` が集める。
 //!
 //! `version` は弾ごとのリビジョン・その版で使えるカード・その版の `CardDb`・2つの版の間の違いを答える。
@@ -25,6 +26,7 @@ use alloc::vec::Vec;
 
 mod abyss;
 mod card_id_table;
+mod crest_id_table;
 mod dragon;
 mod forest;
 mod haven;
@@ -46,13 +48,17 @@ pub use card_id_table::{
     CardIdTable, TableCard, TablePrinting, card_db, card_id_table, class_from_number, class_number,
     kind_from_number, kind_number, tribe_bits, tribes_from_bits,
 };
+pub use crest_id_table::{
+    CREST_ART_HEIGHT, CREST_ART_WIDTH, CrestCrop, CrestIdTable, crest_id_table,
+};
 pub use limits::{LIMITS, Limit, caps, newest_serial};
 pub use neutral::{apocalypse_deck, mazelbane_deck};
 pub use revision::{
     BeforeText, CardChange, DataStatus, EnvironmentError, GapMatch, NumberField, OpenNumbers,
     OpenText, PATCH_3_1, PATCH_4_1, PATCH_4_2, PATCH_5_1, PATCH_5_2, PATCH_6_0, PATCH_6_1,
     PATCH_6_2, PATCH_7_1, PATCH_7_2, PATCH_9_0, PATCH_9_1, PATCH_10_1, PATCH_11_0, PATCHES, Patch,
-    check_current, install_at, missing_environments, open_numbers, open_text, restore_numbers,
+    card_db_as_fetched, card_db_as_fetched_with, check_current, install_at, missing_environments,
+    open_numbers, open_text, restore_numbers,
 };
 pub use text_fingerprints::{TextFingerprints, text_fingerprints};
 pub use tokens::{ABOMINATION, KNIGHT, NACHT_SOLDIER, STEEL_KNIGHT, WINGED_DRAGON};

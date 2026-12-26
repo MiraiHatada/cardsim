@@ -239,7 +239,7 @@ fn segment_field(
 
 #[test]
 fn test_vocab_and_spec_consistency() {
-    assert_eq!(ENCODING_VERSION, 58);
+    assert_eq!(ENCODING_VERSION, 59);
     assert_eq!(CARD_FEATS, 281);
 
     let db = test_db();
@@ -744,6 +744,7 @@ fn the_opponent_option_used_bits_are_encoded() {
             countdown: None,
             once_used: false,
             options_used: 0b010,
+            seq_step: 0,
         });
 
     let mut floats = vec![0.0f32; spec.float_len];
@@ -760,6 +761,43 @@ fn the_opponent_option_used_bits_are_encoded() {
     assert_eq!(field("crests", 5, "option_0_used"), 0.0);
     assert_eq!(field("crests", 5, "option_1_used"), 1.0);
     assert_eq!(field("crests", 5, "option_2_used"), 0.0);
+}
+
+/// どちらの席から観測しても、自分と相手のクレストで次に働く選択肢の番号が分かる。
+#[test]
+fn the_crest_sequence_step_is_encoded_for_both_seats() {
+    let db = test_db();
+    let enc = Encoder::new(&db);
+    let spec = enc.spec();
+    let deck = make_deck(30);
+    let mut game = Game::new(&db, [deck.clone(), deck], 5).unwrap();
+    game.phase = Phase::Main(Seat::First);
+    for (seat, seq_step) in [(Seat::First, 1u8), (Seat::Second, 2u8)] {
+        game.players[seat.index()]
+            .leader_area
+            .crests
+            .push(cardsim_core::Crest {
+                id: test_id(400 + u32::from(seq_step)),
+                card: CardId::new(10),
+                countdown: None,
+                once_used: false,
+                options_used: 0,
+                seq_step,
+            });
+    }
+
+    for (viewer, own, opponent) in [(Seat::First, 1.0, 2.0), (Seat::Second, 2.0, 1.0)] {
+        let mut floats = vec![0.0f32; spec.float_len];
+        let mut cards = vec![0i32; spec.card_slots];
+        enc.encode_into(&db, &game, viewer, &mut floats, &mut cards);
+        let segment = spec.segments.iter().find(|s| s.name == "crests").unwrap();
+        let column = segment.fields.iter().position(|f| f == "seq_step").unwrap();
+        let field = |elem: usize| floats[segment.offset + elem * segment.fields.len() + column];
+        // クレストの枠は観測者の5つ、相手の5つの順。場の欄と同じく3で割る。
+        assert_eq!(field(0), own / 3.0, "{viewer:?}");
+        assert_eq!(field(5), opponent / 3.0, "{viewer:?}");
+        assert_eq!(field(1), 0.0, "{viewer:?}: an empty slot");
+    }
 }
 
 /// 結果を隠す選択肢が手札に与えたキーワードは、どちらの席の数値化にも出ない [rule:visible.random-option-hidden]。

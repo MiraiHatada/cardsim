@@ -42,6 +42,22 @@ pub struct Matched {
     pub rotation: f32,
     /// 公式の絵の領域の中心を変換した位置（画面の画素座標）。
     pub center: [f32; 2],
+    /// 公式画像の幅と高さ（画素）。
+    pub size: [f32; 2],
+}
+
+impl Matched {
+    /// 照合で得た相似変換で、公式画像の画素座標を画面の画素座標に写す。
+    #[must_use]
+    pub fn screen_of(&self, point: [f32; 2]) -> [f32; 2] {
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let x = point[0] - self.size[0] * ART_CENTER[0];
+        let y = point[1] - self.size[1] * ART_CENTER[1];
+        [
+            self.center[0] + self.scale * (cos * x - sin * y),
+            self.center[1] + self.scale * (sin * x + cos * y),
+        ]
+    }
 }
 
 fn passes(pair: &[Option<Neighbor>; 2]) -> Option<usize> {
@@ -119,6 +135,7 @@ impl Gallery {
                     scale: found.transform.scale() as f32,
                     rotation: found.transform.rotation_degrees() as f32,
                     center: [x + area[0] as f32, y + area[1] as f32],
+                    size: [width, height],
                 },
             ));
         }

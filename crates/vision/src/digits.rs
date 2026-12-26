@@ -2,7 +2,7 @@
 //!
 //! 見本は `assets/recognition/digits.bin` に置き、実行ファイルに埋め込んで渡す。
 //! 持つのは字の種類・数字・大きさ・8ビットの灰色の絵だけで、すべて1080pの大きさでそろえてある。
-//! マイナスの記号とボタンの字は数字を持たないので、数字を0にする。
+//! マイナスの記号・ボタンの字・クレストの枠の見本は数字を持たないので、数字を0にする。
 
 use cardsim_cv::imgproc::match_template;
 use cardsim_cv::{Image8, Image8Buf};
@@ -10,7 +10,7 @@ use cardsim_cv::{Image8, Image8Buf};
 /// 見本ファイルのマジックナンバー。
 const MAGIC: &[u8; 4] = b"CDIG";
 /// 見本の形式の版。
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// 2番目に近い数字との点の差がこれより小さければ答えない。
 const MIN_MARGIN: f32 = 0.05;
@@ -50,10 +50,20 @@ pub enum DigitKind {
     BoardDamaged,
     /// 盤面のアミュレットのカウントダウンの大きい字。字ごとに大きさが違う。
     BoardCountdown,
+    /// 信仰の丸の右下の数。星の上の字。
+    FaithCount,
+    /// クレストの丸の右下のカウントダウン。
+    CrestCount,
+    /// 空の枠の輪。勾配の半径方向の成分の絶対値を正規化して平均したもの。数字は0。
+    SlotEmpty,
+    /// クレストの縁。`SlotEmpty` と同じ作り。
+    SlotCrest,
+    /// 信仰の縁。`SlotEmpty` と同じ作り。
+    SlotFaith,
 }
 
 /// 見本のファイルに書く順。
-pub const DIGIT_KINDS: [DigitKind; 13] = [
+pub const DIGIT_KINDS: [DigitKind; 18] = [
     DigitKind::Count,
     DigitKind::Pp,
     DigitKind::PpMax,
@@ -67,6 +77,11 @@ pub const DIGIT_KINDS: [DigitKind; 13] = [
     DigitKind::BoardFill,
     DigitKind::BoardDamaged,
     DigitKind::BoardCountdown,
+    DigitKind::FaithCount,
+    DigitKind::CrestCount,
+    DigitKind::SlotEmpty,
+    DigitKind::SlotCrest,
+    DigitKind::SlotFaith,
 ];
 
 impl DigitKind {
@@ -86,6 +101,11 @@ impl DigitKind {
             DigitKind::BoardFill => "board_fill",
             DigitKind::BoardDamaged => "board_damaged",
             DigitKind::BoardCountdown => "board_countdown",
+            DigitKind::FaithCount => "faith_count",
+            DigitKind::CrestCount => "crest_count",
+            DigitKind::SlotEmpty => "slot_empty",
+            DigitKind::SlotCrest => "slot_crest",
+            DigitKind::SlotFaith => "slot_faith",
         }
     }
 
@@ -94,6 +114,14 @@ impl DigitKind {
         !matches!(
             self,
             DigitKind::BoardFill | DigitKind::BoardDamaged | DigitKind::BoardCountdown
+        )
+    }
+
+    /// 数字を区別せず、単一の形を照合する種類。見本の数字は0に限る。
+    pub(crate) fn single_shape(self) -> bool {
+        matches!(
+            self,
+            Self::Minus | Self::ButtonWord | Self::SlotEmpty | Self::SlotCrest | Self::SlotFaith
         )
     }
 
@@ -157,8 +185,7 @@ impl Digits {
         for (kind, sample) in samples {
             let name = kind.name();
             let (width, height) = (sample.width as usize, sample.height as usize);
-            let word = matches!(kind, DigitKind::Minus | DigitKind::ButtonWord);
-            if sample.digit > 9 || (word && sample.digit != 0) {
+            if sample.digit > 9 || (kind.single_shape() && sample.digit != 0) {
                 return Err(format!("sample '{name}' has a bad digit {}", sample.digit));
             }
             if width == 0 || height == 0 {
