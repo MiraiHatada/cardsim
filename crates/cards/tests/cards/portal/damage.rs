@@ -318,7 +318,7 @@ fn bullet_from_beyond_needs_an_enemy_follower() {
 
 /// 《文面:10372110》
 ///
-/// 選んだカードが破壊できなくても、2ダメージは働く。《カードQ&A:10372110》。
+/// 選んだカードを破壊できなくても、2ダメージを与える 《カードQ&A:10372110》 《FAQ:yxrw-1c_x》。
 #[test]
 fn prayer_damage_works_even_when_the_chosen_card_survives() {
     let db = common::card_db();
@@ -399,7 +399,7 @@ fn black_chapter_damages_and_summons_white_chapter() {
 
 /// 《文面:90074310》
 ///
-/// 選んだカードが破壊できなくても、4ダメージは働く。《カードQ&A:90074310》。
+/// 選んだカードを破壊できなくても、4ダメージを与える 《カードQ&A:90074310》 《FAQ:bzxvrb09xiw》。
 #[test]
 fn soul_solo_damage_works_even_when_the_chosen_card_survives() {
     let db = common::card_db();

@@ -1,5 +1,7 @@
 //! コストを変える、または資源（PP・EP・信仰・ネクロマンス）を払う効果。
 
+use alloc::vec::Vec;
+
 use super::super::{
     CardDb, CardFilter, Ctx, Effect, Game, HandOrigin, MAX_PP, ReserveMutation, ReserveZone, Seat,
     SigilKind, step_count,
@@ -9,6 +11,11 @@ use crate::effect::Until;
 use crate::occurrence::Occurrence;
 use crate::state::Unseen;
 
+/// 効果の木構造の中で支払いの段を識別する番地。
+fn step_address(step: &Effect) -> usize {
+    core::ptr::from_ref::<Effect>(step) as usize
+}
+
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
     pub(in crate::resolve) fn effect_costs(
@@ -17,6 +24,10 @@ impl Game {
         effect: &Effect,
         ctx: &mut Ctx,
     ) -> Result<(), Unseen> {
+        // 番の始めに払えないと決まった段は、何も減らさず続きも働かない [rule:resolve.payment-at-start]。
+        if ctx.unpayable.contains(&step_address(effect)) {
+            return Ok(());
+        }
         match effect {
             Effect::RaiseMaxPp(n) => {
                 let p = self.player_mut(ctx.controller);
@@ -29,19 +40,12 @@ impl Game {
                 p.pp = p.pp.saturating_add(n).min(p.max_pp);
             }
             Effect::PayFaith { cost, then } => {
-                // ターン終了時の「信仰値を-nして」は、ターン終了を押した時点で払えるかが決まる [rule:turn-end.faith-pay-settled]。
-                // 押した時点で払えないと決まったら、その後の処理で信仰値がn以上になっても働かない。
-                // ターン終了時でなければ決めた値が無く、下の値の判定で働く。
-                let at = core::ptr::from_ref::<Effect>(effect) as usize;
-                if ctx.settled.iter().any(|&(a, allowed)| a == at && !allowed) {
-                    return Ok(());
-                }
                 let Some(i) = self.faith_of(db, ctx) else {
                     // 紐づく信仰が無ければ、値は0として読む [rule:faith.linked-absent]。
                     return Ok(());
                 };
                 let f = &mut self.player_mut(ctx.controller).leader_area.faiths[i];
-                // 押した時点で払えると決まっていても、解決する時点の値で [rule:faith.spend] のとおりに払う。
+                // 番の始めに払えると決まっていても、値が足りなくなっていれば払わない [rule:faith.spend]。
                 if f.value >= u32::from(*cost) {
                     f.value -= u32::from(*cost);
                     let (seat, faith, value) = (ctx.controller, f.source, f.value);
@@ -170,6 +174,40 @@ impl Game {
             _ => unreachable!("exec_step routes {effect:?} to another group"),
         }
         Ok(())
+    }
+
+    /// 能力の番が来た時点で支払えない段の番地を `effect` から集める [rule:resolve.payment-at-start]。
+    pub(in crate::resolve) fn unpayable_steps(
+        &self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &Ctx,
+    ) -> Vec<usize> {
+        effect
+            .payment_steps()
+            .into_iter()
+            .filter(|step| !self.can_pay(db, step, ctx))
+            .map(step_address)
+            .collect()
+    }
+
+    /// 現在の盤面で `step` の支払いができるか。
+    fn can_pay(&self, db: &CardDb, step: &Effect, ctx: &Ctx) -> bool {
+        let seat = ctx.controller;
+        match step {
+            Effect::Necromancy { cost, .. } => self.player(seat).cemetery >= u32::from(*cost),
+            Effect::EarthRite { cost, .. } => self
+                .sigil_payer(db, seat, SigilKind::EarthSigil, *cost)
+                .is_some(),
+            Effect::ConsumeSigil { kind, count, .. } => {
+                self.sigil_payer(db, seat, *kind, *count).is_some()
+            }
+            Effect::PayFaith { cost, .. } => self
+                .faith_of(db, ctx)
+                .is_some_and(|i| self.player(seat).leader_area.faiths[i].value >= u32::from(*cost)),
+            // `Effect::payment_steps` は支払いの段だけを返す。
+            _ => unreachable!("{step:?} is not a payment step"),
+        }
     }
 
     /// `kind` の印を `count` 以上持つユニットのうち、場の先頭に最も近いものの位置。

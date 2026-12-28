@@ -324,27 +324,27 @@ fn homeroom_teacher_reads_the_attack_raised_earlier_at_turn_end() {
     );
 }
 
-// (card:10833310)・(card:10834110) のXはブーストした回数（0から）で決まる。
-// スクリプトには【スペルブースト時】の能力が無い [rule:spellboost.x-from-count]。
+// (card:10833310)・(card:10834110) のXは0から始まる。
+// 【スペルブースト時】の能力が働くたびにXが1増える [rule:spellboost.x-raised]。
 #[test]
-fn x_conditions_read_the_spellboost_count() {
+fn x_conditions_read_the_raised_x() {
     let db = common::card_db();
-    // (card:10834110)：回数10で(card:90034340)、20で(card:90034350)。
+    // (card:10834110)：Xが10で(card:90034340)、20で(card:90034350)。
     let mut g = setup(&db, &Setup::main(vec![TETRA], 10));
-    hand_card_mut(&mut g, TETRA).state_mut().spellboosts = 10;
+    set_boosted(hand_card_mut(&mut g, TETRA), 10);
     step(&mut g, &db, Action::Play { hand: 0 });
     assert!(hand_has(&g, 90034340), "sonic four at X = 10");
     assert!(!hand_has(&g, 90034350));
 
     let mut g = setup(&db, &Setup::main(vec![TETRA], 10));
-    hand_card_mut(&mut g, TETRA).state_mut().spellboosts = 20;
+    set_boosted(hand_card_mut(&mut g, TETRA), 20);
     step(&mut g, &db, Action::Play { hand: 0 });
     assert!(hand_has(&g, 90034340));
     assert!(hand_has(&g, 90034350), "great return at X = 20");
 
-    // (card:10833310)：回数5以上でリーダーを2回復し、PPを2回復。
+    // (card:10833310)：Xが5以上でリーダーを2回復し、PPを2回復。
     let mut g = setup(&db, &Setup::main(vec![DROWSY], 10));
-    hand_card_mut(&mut g, DROWSY).state_mut().spellboosts = 5;
+    set_boosted(hand_card_mut(&mut g, DROWSY), 5);
     let me = common::player_mut(&mut g, Seat::First);
     me.pp = 3;
     me.life = 15;
@@ -353,7 +353,7 @@ fn x_conditions_read_the_spellboost_count() {
     assert_eq!(g.player(Seat::First).pp, 2, "3 - 3 paid, then +2");
 }
 
-// Xは回数だけで決まり、コストの変更とは関係しない [rule:spellboost.x-independent] 《カードQ&A:10134310》。
+// コストを変更してもXは変わらない [rule:spellboost.x-independent] 《カードQ&A:10134310》。
 #[test]
 fn x_does_not_follow_the_cost() {
     let db = common::card_db();
@@ -494,7 +494,7 @@ fn teacher_mira_boosts_twice_and_damages_on_evolve() {
 }
 
 /// 《文面:10132130》
-/// Xはスペルブーストした回数（この盤面では2）。進化で手札が2回ブーストされる。
+/// この盤面では【スペルブースト時】の能力が2回働いてXが2になっている。進化で手札が2回ブーストされる。
 #[test]
 fn manaria_apprentice_william_deals_x_and_boosts_on_evolve() {
     let db = common::card_db();
@@ -502,9 +502,7 @@ fn manaria_apprentice_william_deals_x_and_boosts_on_evolve() {
         &db,
         &Setup::evolve(vec![MANARIA_APPRENTICE_WILLIAM, STORM_BLAST], 6, 10),
     );
-    common::player_mut(&mut g, Seat::First).hand[0]
-        .state_mut()
-        .spellboosts = 2;
+    set_boosted(&mut common::player_mut(&mut g, Seat::First).hand[0], 2);
     common::player_mut(&mut g, Seat::Second).board = vec![
         unit(700, QUICKBLADER, 4, 4, Keywords::NONE, 0),
         unit(701, QUICKBLADER, 4, 4, Keywords::NONE, 0),
@@ -548,9 +546,7 @@ fn ann_and_grea_summon_and_boost_the_hand() {
 fn chaos_flame_splits_the_spellboost_damage() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![CHAOS_FLAME], 3, 10));
-    common::player_mut(&mut g, Seat::First).hand[0]
-        .state_mut()
-        .spellboosts = 5;
+    set_boosted(&mut common::player_mut(&mut g, Seat::First).hand[0], 5);
     common::player_mut(&mut g, Seat::Second).board = vec![
         unit(700, QUICKBLADER, 2, 2, Keywords::NONE, 0),
         unit(701, QUICKBLADER, 2, 10, Keywords::NONE, 0),
@@ -687,7 +683,7 @@ fn cotton_snow_guidance_turns_wild_at_five_spellboosts() {
     let db = common::card_db();
     for (boosts, summoned) in [(4, 90001130), (5, 90001140)] {
         let mut g = setup(&db, &Setup::main(vec![11133310], 2));
-        hand_card_mut(&mut g, 11133310).state_mut().spellboosts = boosts;
+        set_boosted(hand_card_mut(&mut g, 11133310), boosts);
         step(&mut g, &db, Action::Play { hand: 0 });
         let board: Vec<u32> = g
             .player(Seat::First)
@@ -737,4 +733,95 @@ fn marine_walk_and_dorothy_get_cheaper_with_each_spellboost() {
             assert_eq!(hand_cost(&db, &g, card), cost - boosts, "{boosts} spells");
         }
     }
+}
+
+/// `card` を引いた直後の盤面。
+fn game_when_drawn(moments: &[cardsim_core::Moment], card: u32) -> &Game {
+    moments
+        .iter()
+        .find(|m| {
+            matches!(m.event, cardsim_core::ViewEvent::Drawn { card: drawn, .. }
+                if drawn.truth == CardId::new(card))
+        })
+        .map(|m| &m.game)
+        .expect("the card is drawn")
+}
+
+/// (card:10134310) でデッキに戻して引き直したカードは、スペルブーストの回数を引き継ぐ。
+/// さらにプレイで1回、能力で5回スペルブーストする 《カードQ&A:10134310#1》。
+/// コスト6の(card:10032120) は0になる。
+#[test]
+fn overdimension_keeps_the_cost_progress_of_the_returned_blaze() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![OVER_DIMENSION, BLAZE], 18));
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 4]);
+    let blaze = hand_card_mut(&mut g, BLAZE);
+    blaze.state_mut().spellboosts = 4;
+    blaze.state_mut().cost = cardsim_core::Timed::settled(-4);
+    let moments = g.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+    let redrawn = game_when_drawn(&moments, BLAZE);
+    assert_eq!(hand_cost(&db, redrawn, BLAZE), 6, "when redrawn");
+    assert_eq!(spellboosts(&g, BLAZE), 10);
+    assert_eq!(hand_cost(&db, &g, BLAZE), 0);
+}
+
+/// (card:10131320) のXは2から始まる。
+/// Xが4のときにデッキに戻すと、引き直した時点では4のままで、その後に能力が6回働いて10になる 《カードQ&A:10134310#2》。
+#[test]
+fn overdimension_keeps_the_x_of_the_returned_storm_blast() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![OVER_DIMENSION, STORM_BLAST], 18));
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 4]);
+    set_boosted(hand_card_mut(&mut g, STORM_BLAST), 2); // X = 2 + 2 = 4
+    let moments = g.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+    let redrawn = game_when_drawn(&moments, STORM_BLAST);
+    assert_eq!(
+        hand_card(redrawn, STORM_BLAST).state().x_raised,
+        2,
+        "X is still 4 when redrawn"
+    );
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(7001, QUICKBLADER, 1, 20, Keywords::NONE, 1)];
+    let storm = hand_index(&g, STORM_BLAST);
+    step(&mut g, &db, Action::Play { hand: storm });
+    step(&mut g, &db, Action::Choose(Pick::Enemy(0)));
+    assert_eq!(g.player(Seat::Second).board[0].life, 10, "X is 10");
+}
+
+/// (card:10131320) がデッキに残ると、スペルのプレイで誘発した能力だけが働いてXが1増える。
+/// 引き直した後のスペルブーストは手札だけに効く [rule:spellboost.x-raised] 《カードQ&A:10134310#2》。
+#[test]
+fn a_storm_blast_left_in_the_deck_gets_only_the_boost_of_the_play() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![OVER_DIMENSION, STORM_BLAST], 18));
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 40]);
+    set_boosted(hand_card_mut(&mut g, STORM_BLAST), 2); // X = 4
+    step(&mut g, &db, Action::Play { hand: 0 });
+
+    let me = g.player(Seat::First);
+    assert!(!hand_has(&g, STORM_BLAST), "not among the five redrawn");
+    let storm = me
+        .deck
+        .cards()
+        .iter()
+        .find(|card| card.card() == CardId::new(STORM_BLAST))
+        .expect("the returned card stays in the deck");
+    assert_eq!(storm.state().x_raised, 3, "X = 5");
+}
+
+/// エクストラPPを含む10PPを使い切った後、コスト0の(card:10134310) で回復するのはPP最大値の9まで 《カードQ&A:10134310#3》。
+#[test]
+fn overdimension_recovers_up_to_the_max_pp_after_the_extra_pp() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![QUON, OVER_DIMENSION], 9));
+    let od = hand_card_mut(&mut g, OVER_DIMENSION);
+    od.state_mut().spellboosts = 18;
+    od.state_mut().cost = cardsim_core::Timed::settled(-18);
+    common::player_mut(&mut g, Seat::First).extra_pp = true;
+    step(&mut g, &db, Action::ArmExtraPp);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(g.player(Seat::First).pp, 0, "enhance 10");
+    assert_eq!(hand_cost(&db, &g, OVER_DIMENSION), 0);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(g.player(Seat::First).pp, 9);
 }

@@ -336,3 +336,52 @@ fn cut_open_recovers_ep_with_three_artifact_kinds() {
     choose(&mut g, &db, Pick::Enemy(0));
     assert_eq!(g.player(Seat::First).ep, 2, "EP does not exceed 2");
 }
+
+/// 進化後の(card:90001110) のコピーは場に出たターンから相手のフォロワーを攻撃できる 《カードQ&A:10272120#1》。
+/// 超進化後のコピーには超進化のルールも適用される 《カードQ&A:10272120#2》。
+#[test]
+fn akim_copies_of_evolved_goblins_have_the_evolution_rules() {
+    let db = common::card_db();
+    for evolution in [Evolution::Evolved, Evolution::SuperEvolved] {
+        let mut g = setup(&db, &Setup::evolvable(&[AKIM], 5));
+        let mut goblin = unit(700, 90001110, 3, 4, 0);
+        goblin.evolution = evolution;
+        common::player_mut(&mut g, Seat::Second).board = vec![goblin];
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+        let attack = Action::Attack {
+            attacker: 1,
+            target: Target::Follower(0),
+        };
+        common::player_mut(&mut g, Seat::Second).board =
+            vec![unit(701, common::QUICKBLADER, 2, 1, 0)];
+        assert!(g.legal_actions(&db).contains(&attack), "{evolution:?}");
+        let life = g.player(Seat::Second).life;
+        g.step(&db, attack).unwrap();
+        let copy = &g.player(Seat::First).board[1];
+        assert_eq!(copy.evolution, evolution);
+        // 超進化のルール：自分のターン中は受けるダメージが0で、能力で破壊されない。攻撃でフォロワーを破壊すると相手のリーダーに1ダメージ。
+        let (taken, knockout) = match evolution {
+            Evolution::SuperEvolved => (0, 1),
+            _ => (2, 0),
+        };
+        assert_eq!(copy.life, 4 - taken, "{evolution:?}");
+        assert_eq!(g.player(Seat::Second).life, life - knockout);
+
+        // (card:10151310) で選ぶと、超進化後のコピーだけが残る。
+        common::player_mut(&mut g, Seat::Second).board =
+            vec![unit(702, common::QUICKBLADER, 1, 1, 0)];
+        let me = common::player_mut(&mut g, Seat::First);
+        me.pp = 1;
+        me.hand = vec![common::make_hand_card(800, 10151310)];
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+        g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+        let left = match evolution {
+            Evolution::SuperEvolved => 2,
+            _ => 1,
+        };
+        assert_eq!(g.player(Seat::First).board.len(), left, "{evolution:?}");
+    }
+}

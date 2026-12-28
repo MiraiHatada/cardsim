@@ -24,6 +24,18 @@ pub fn seat(seat: Seat) -> &'static str {
 pub const TURN_DISC: &str = "board-turn-disc";
 /// 終局の勝敗と理由の札。
 pub const RESULT: &str = "board-result";
+/// マリガンを決めるボタン。
+pub const PLAY_MULLIGAN: &str = "play-mulligan";
+
+/// マリガンの場面の枠。
+pub fn mulligan(of: Seat) -> ElementId {
+    id(format!("mulligan-{}", seat(of)))
+}
+
+/// マリガンの場面の札。列は配られた手札の位置。
+pub fn mulligan_card(of: Seat, column: usize) -> ElementId {
+    id(format!("mulligan-{}-{column}", seat(of)))
+}
 
 /// リーダーに掛かっている効果の札。1つも無ければ出さない。
 pub fn leader_tags(of: Seat) -> ElementId {
@@ -65,9 +77,55 @@ pub(crate) fn hand_slot(of: Seat, slot: usize) -> ElementId {
     id(format!("hand-slot-{}-{slot}", seat(of)))
 }
 
+/// 札を浮かせる要素。
+pub(crate) fn lift(of: Zone) -> ElementId {
+    id(format!("lift-{}", zone(of)))
+}
+
+/// 対象や【モード】の選択中に表示するプレイした札。
+pub fn playing(of: Seat) -> ElementId {
+    id(format!("playing-{}", seat(of)))
+}
+
+/// 【モード】の選択肢。
+pub fn mode(index: usize) -> ElementId {
+    id(format!("board-mode-{index}"))
+}
+
+/// 【アクト】と【融合】の共通のボタン。
+pub fn card_action(of: Seat) -> ElementId {
+    id(format!("play-card-action-{}", seat(of)))
+}
+
+/// 選んだ素材で【融合】を確定する盤面のボタン。
+pub const FUSE: &str = "board-fuse";
+
+/// EPとSEPの丸。
+pub(crate) fn points(of: Seat, name: &str) -> ElementId {
+    id(format!("points-{}-{name}", seat(of)))
+}
+
+/// カード情報に出している札の線。
+pub fn reading(of: Zone) -> ElementId {
+    id(format!("reading-{}", zone(of)))
+}
+
+/// つかんでいる間カーソルに付く絵。
+pub const DRAG_PREVIEW: &str = "drag-preview";
+
+/// 付与元のカードをカード情報に出している丸の線。
+pub fn reading_crest(of: Seat, slot: usize) -> ElementId {
+    id(format!("reading-crest-{}-{slot}", seat(of)))
+}
+
 /// リーダーの体力の帯。
 pub fn leader(of: Seat) -> ElementId {
     id(format!("leader-{}", seat(of)))
+}
+
+/// リーダーを選べる間に、体力のまわりに出す光。
+pub fn reach(of: Seat) -> ElementId {
+    id(format!("reach-{}", seat(of)))
 }
 
 /// 場のカード。スロットで指す（0は最も古い）。

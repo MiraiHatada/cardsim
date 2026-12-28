@@ -131,3 +131,17 @@ fn zoe_at_ten_shields_the_leader_until_the_opponents_turn_ends() {
         "expired"
     );
 }
+
+/// 【エンハンス_10】の次の相手のターン終了時まで、相手の(card:10153142) の1ダメージは受けない 《カードQ&A:10444120》。
+#[test]
+fn zoe_at_ten_blocks_the_bounty_crest_at_the_opponents_turn_end() {
+    let db = card_db();
+    let mut game = setup(&db, &[ZOE], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    hold(&mut game, Seat::Second, 10153142, Some(4));
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(game.player(Seat::First).life, 1);
+    assert_eq!(game.player(Seat::Second).life, 19);
+    assert!(!matches!(game.phase, Phase::Over(_)));
+}

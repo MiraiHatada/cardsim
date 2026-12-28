@@ -193,6 +193,9 @@ impl Rng {
             state.spellboosts = self.u8();
         }
         if self.bool() {
+            state.x_raised = self.u8();
+        }
+        if self.bool() {
             state.fused = (0..self.below(3)).map(|_| self.card()).collect();
         }
         // 融合したカードを持たずに、最後に融合したターンだけを持つこともある。

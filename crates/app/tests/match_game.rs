@@ -146,7 +146,8 @@ fn the_agent_chooses_the_same_move_as_step_agent_with_the_same_seed() {
     // 先攻（人間）のマリガン。
     assert!(matched.apply(Action::Mulligan { swap: 0 }));
     let outcome = matched.start_agent().expect("the agent's mulligan").think();
-    assert!(matched.finish_agent(outcome));
+    assert!(matched.receive_agent(outcome));
+    assert!(matched.commit_agent());
     let step = &matched.session().steps()[2];
     let picked = step.action.expect("the agent's move");
     assert!(step.thought.is_some(), "greedy keeps its candidates");
@@ -191,7 +192,8 @@ fn the_agent_does_not_start_when_it_has_no_move_to_make() {
     // 過去の手を見ている。
     let mut past = cpu_game(&cards, &decks, 4);
     let outcome = past.start_agent().expect("the agent's turn").think();
-    assert!(past.finish_agent(outcome));
+    assert!(past.receive_agent(outcome));
+    assert!(past.commit_agent());
     assert!(past.goto(0));
     assert!(past.start_agent().is_none(), "a past board");
 
@@ -222,20 +224,21 @@ fn a_move_chosen_before_a_new_random_seed_is_dropped() {
     // 最新の盤面のまま、新しい乱数で続ける。履歴の長さは変わらない。
     assert!(matched.resume(100));
     assert_eq!(matched.session().len(), before);
-    assert!(!matched.finish_agent(outcome));
+    assert!(!matched.receive_agent(outcome));
     assert_eq!(matched.session().len(), before);
     assert!(!matched.thinking(), "the work is over");
     assert!(matched.start_agent().is_some(), "the agent can think again");
 }
 
-/// 表示位置を動かすだけでは版が変わらない。過去へ移って戻れば結果は適用され、過去のまま返すと捨てられる。
+/// 表示位置を動かすだけでは版が変わらない。考えている間に過去へ移って戻れば、結果は適用される。
 #[test]
 fn a_move_survives_a_trip_to_a_past_board() {
     let cards = Arc::new(common::test_cards());
     let decks = decks();
     let mut matched = cpu_game(&cards, &decks, 8);
     let outcome = matched.start_agent().expect("the agent's turn").think();
-    assert!(matched.finish_agent(outcome));
+    assert!(matched.receive_agent(outcome));
+    assert!(matched.commit_agent());
     let latest = matched.session().len() - 1;
     let version = matched.session().version();
 
@@ -248,18 +251,9 @@ fn a_move_survives_a_trip_to_a_past_board() {
         "moving the position does not change the version"
     );
     assert!(matched.goto(latest));
-    assert!(matched.finish_agent(outcome));
+    assert!(matched.receive_agent(outcome));
+    assert!(matched.commit_agent());
     assert_eq!(matched.session().len(), latest + 2);
-
-    // 過去の手を見たまま返すと捨てられる。
-    let len = matched.session().len();
-    let outcome = matched.start_agent().expect("the agent's turn").think();
-    assert!(matched.goto(0));
-    assert!(!matched.finish_agent(outcome));
-    assert_eq!(matched.session().len(), len);
-    assert!(!matched.thinking());
-    assert!(matched.goto(len - 1));
-    assert!(matched.start_agent().is_some(), "the agent can think again");
 }
 
 /// 別の `Match` が始めた仕事の結果は、受け取る側の履歴も「考え中」も変えない。
@@ -275,7 +269,7 @@ fn an_outcome_of_another_match_changes_nothing() {
         .think();
     let mut matched = cpu_game(&cards, &decks, 9);
     let len = matched.session().len();
-    assert!(!matched.finish_agent(other));
+    assert!(!matched.receive_agent(other));
     assert_eq!(matched.session().len(), len);
     assert!(!matched.thinking());
     assert!(
@@ -292,7 +286,7 @@ fn an_outcome_of_another_match_changes_nothing() {
     let job = matched.start_agent().expect("the agent's turn");
     let len = matched.session().len();
     assert!(matched.thinking());
-    assert!(!matched.finish_agent(other));
+    assert!(!matched.receive_agent(other));
     assert_eq!(matched.session().len(), len);
     assert!(matched.thinking(), "the receiver keeps its own work");
     drop(job);
@@ -318,7 +312,8 @@ fn a_job_thinks_on_another_thread() {
         let outcome = thread::spawn(move || job.think())
             .join()
             .expect("the thread finishes");
-        assert!(matched.finish_agent(outcome));
+        assert!(matched.receive_agent(outcome));
+        assert!(matched.commit_agent());
         if matched.session().is_over() {
             break;
         }

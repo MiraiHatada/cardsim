@@ -6,7 +6,7 @@ use crate::common::QUICKBLADER;
 use cardsim_core::{Action, Keywords, Phase, Pick, Seat, ViewEvent};
 
 /// 《文面:10552310》
-/// 体力が同じなら両方のリーダーが3ダメージを受ける《カードQ&A:10552310#2》。
+/// 体力が同じなら両方のリーダーが3ダメージを受ける《カードQ&A:10552310#2》 《FAQ:udlluoqbi65s》。
 /// 体力が異なれば低いほうだけに3ダメージを与える [rule:damage.lowest-life-leaders]。
 #[test]
 fn cruel_burst_damages_the_leaders_with_the_lowest_life() {
@@ -37,7 +37,7 @@ fn cruel_burst_damages_the_leaders_with_the_lowest_life() {
     assert_eq!(g.player(Seat::Second).life, 12);
 }
 
-/// リーダーの体力が自分19・相手20なら、自分のリーダーだけが3ダメージを受ける《カードQ&A:10552310#1》。
+/// リーダーの体力が自分19・相手20なら、自分のリーダーだけが3ダメージを受ける《カードQ&A:10552310#1》 《FAQ:30z8mmi41f1》。
 #[test]
 fn cruel_burst_hits_only_the_lower_leader_at_nineteen() {
     let db = common::card_db();
@@ -247,4 +247,54 @@ fn bladebound_deals_4_and_1_and_needs_a_target() {
     g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     assert_eq!(g.player(Seat::Second).board[0].life, 1);
     assert_eq!(g.player(Seat::First).life, own - 1);
+}
+
+/// 7ダメージを割りふるときは、相手の場に出た順に右端から各フォロワーの体力を上限に与える。
+/// 体力3・3・2なら3・3・1 《カードQ&A:10154130#1》 [rule:order.board]。
+#[test]
+fn aragavi_splits_the_damage_from_the_oldest_follower() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10154130], 5);
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        unit(700, QUICKBLADER, 1, 3),
+        unit(701, QUICKBLADER, 1, 3),
+        unit(702, QUICKBLADER, 1, 2),
+    ];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(opp.board[0].id, common::test_id(702), "the newest survives");
+    assert_eq!(opp.board[0].life, 1);
+}
+
+/// 両方のリーダーの体力が3のときに【進化時】が働くと、相手の勝ち 《カードQ&A:10154130#2》。
+#[test]
+fn aragavi_evolve_at_three_life_each_gives_the_opponent_the_win() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10154130], 5);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    common::player_mut(&mut g, Seat::First).life = 3;
+    common::player_mut(&mut g, Seat::Second).life = 3;
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(
+        g.phase,
+        cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::Second))
+    );
+}
+
+/// 超進化したフォロワーは持ち主のターン中は能力で破壊されないので、(card:10151310) で選んでも残る 《FAQ:t-hyxlu2sx9》。
+#[test]
+fn death_swing_does_not_destroy_the_own_super_evolved_follower() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10151310], 1);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, QUICKBLADER, 1, 1)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 1)];
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(cardsim_core::Pick::Ally(0)))
+        .unwrap();
+    g.step(&db, Action::Choose(cardsim_core::Pick::Enemy(0)))
+        .unwrap();
+    assert_eq!(g.player(Seat::First).board.len(), 1);
+    assert!(g.player(Seat::Second).board.is_empty());
 }

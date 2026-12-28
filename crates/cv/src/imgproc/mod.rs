@@ -4,6 +4,7 @@
 //! - [`rgb_to_gray`]・[`rgb_to_hsv`]：RGBから灰色とHSVへの変換（`cvtColor`）。
 //! - [`match_template`]・[`match_template_f32`]：見本の照合（`matchTemplate` の `TM_CCOEFF_NORMED`）。
 //! - [`warp_affine`]：アフィン変換（`warpAffine` の `INTER_LINEAR`）。
+//! - [`remap`]：座標マップに従って画像を再サンプリングする（`remap` の `INTER_LINEAR`）。
 //! - [`sobel`]：Sobelの微分（`Sobel`）。
 //! - [`threshold`]：二値化（`threshold`）。
 //! - [`get_structuring_element`]・[`erode`]・[`dilate`]・[`morphology_ex`]：形の処理（`getStructuringElement`・`erode`・`dilate`・`morphologyEx`）。
@@ -15,7 +16,8 @@
 //!
 //! 端の扱いはOpenCVの既定。ぼかしは `BORDER_REFLECT_101`。
 //! `INTER_CUBIC` と双線形の拡大（どちらかの軸を拡大する `INTER_AREA` を含む）は端の画素の複製。
-//! どちらの軸も拡大しない `INTER_AREA` は画像に収まる範囲の面積の重み、`warpAffine` は0。色の変換は画素ごとで、端を扱わない。
+//! どちらの軸も拡大しない `INTER_AREA` は画像に収まる範囲の面積の重み、`warpAffine` は0。
+//! `remap` は端の画素の複製。色の変換は画素ごとで、端を扱わない。
 
 mod color;
 mod connectedcomponents;
@@ -24,6 +26,7 @@ mod contours;
 mod convhull;
 mod deriv;
 mod morph;
+mod remap;
 mod resize;
 mod shapedescr;
 mod smooth;
@@ -39,6 +42,7 @@ pub use deriv::{Derivative, sobel};
 pub use morph::{
     Kernel, Morphology, StructuringShape, dilate, erode, get_structuring_element, morphology_ex,
 };
+pub use remap::remap;
 pub use resize::{Interpolation, resize};
 pub use shapedescr::{Circle, contour_area, min_enclosing_circle};
 pub use smooth::{gaussian_blur, gaussian_blur_f32};
@@ -48,6 +52,8 @@ pub use warp::warp_affine;
 
 #[cfg(feature = "paths")]
 pub(crate) use contours::find_contours_path;
+#[cfg(feature = "paths")]
+pub(crate) use remap::remap_path;
 #[cfg(feature = "paths")]
 pub(crate) use resize::resize_path;
 #[cfg(feature = "paths")]

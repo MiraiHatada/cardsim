@@ -185,6 +185,7 @@ fn the_cards_of_the_mock_show_the_rows_of_the_mock() {
     give(&mut blast, Seat::First, STORM_BLAST);
     let mut state = blast.players[first].hand[0].state().clone();
     state.spellboosts = 4;
+    state.x_raised = 4;
     let id = blast.players[first].hand[0].id;
     blast.players[first].hand[0] = ReserveCard::with_state(id, CardId::new(STORM_BLAST), state);
     assert_eq!(
@@ -230,7 +231,7 @@ fn a_goal_row_shows_the_next_goal_and_then_the_largest() {
     assert_eq!(at(3), pairs(&[("X（場に出た同名カードの数）", "3/2")]));
 }
 
-/// 回数の条件の数は、Xの初期値を足してXの行に付ける。
+/// Xの行には、条件が指定する増加分に初期値を足して目標値を表示する。
 #[test]
 fn a_spellboost_condition_is_a_goal_of_x() {
     let cards = common::table_cards(None);
@@ -239,6 +240,7 @@ fn a_spellboost_condition_is_a_goal_of_x() {
         let id = give(&mut game, Seat::First, 10131320);
         let mut state = game.players[Seat::First.index()].hand[0].state().clone();
         state.spellboosts = spellboosts;
+        state.x_raised = spellboosts;
         game.players[Seat::First.index()].hand[0] = ReserveCard::with_state(id, card, state);
         let view = BoardView::build(&game, db, cards.catalog(), open());
         text(face_up_rows(view.seat(Seat::First), 0))
@@ -263,9 +265,9 @@ fn a_spellboost_condition_is_a_goal_of_x() {
         abilities: vec![Ability::new(
             Trigger::Spell,
             Effect::Seq(vec![
-                Effect::Damage(Target::EnemyLeader, Value::SpellboostsFrom(2)),
+                Effect::Damage(Target::EnemyLeader, Value::XFrom(2)),
                 Effect::If(
-                    Cond::SpellboostsAtLeast(3),
+                    Cond::XRaisedAtLeast(3),
                     Box::new(Effect::Draw(Value::Const(1))),
                 ),
             ]),

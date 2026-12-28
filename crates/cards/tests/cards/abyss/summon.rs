@@ -378,3 +378,15 @@ fn almina_evolve_summons_the_reindeer() {
     assert_eq!((reindeer.atk, reindeer.life), (2, 4));
     assert!(reindeer.keywords.contains(Keywords::RUSH));
 }
+
+/// 相手の場にフォロワーがいなくても【進化時】のネクロマンスは働き、墓場を4消費する 《カードQ&A:10153120》。
+#[test]
+fn ortros_consumes_the_cemetery_without_enemy_followers() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, 10153120, 2, 2)];
+    common::player_mut(&mut g, Seat::First).cemetery = 4;
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    assert_eq!(g.player(Seat::First).cemetery, 0);
+    assert_eq!(g.player(Seat::Second).life, 20);
+}

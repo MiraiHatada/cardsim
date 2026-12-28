@@ -187,7 +187,6 @@ fn english_falls_back_to_the_japanese_labels() {
         en.status(true, false, false, false),
         ja.status(true, false, false, false)
     );
-    assert_eq!(en.humans([true, false]), ja.humans([true, false]));
     assert_eq!(
         en.tribes(&["妖精".to_string()]),
         ja.tribes(&["妖精".to_string()])
@@ -423,7 +422,7 @@ fn the_deck_problem_sentences_keep_their_shape() {
     let incomplete = DeckProblem::Incomplete { cards: 39 };
     assert_eq!(
         labels.deck_problem(&incomplete, None),
-        "途中（枚数が39枚、40枚に足りない）"
+        "枚数不足（枚数が39枚、40枚に足りない）"
     );
     let too_many = DeckProblem::TooManyCards { cards: 41 };
     assert_eq!(labels.deck_problem(&too_many, None), "枚数が41枚（40枚）");

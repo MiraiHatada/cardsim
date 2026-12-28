@@ -797,7 +797,7 @@ fn resuming_reports_the_annotation_mismatches() {
     let moves = move_number(&record, step - 1);
     assert_eq!(
         cardsim_app::Labels::JA.notice(session.notice().expect("a notice")),
-        format!("記録の{moves}手目から再開した（注釈が目録と違う所が1か所）（games.kamo）")
+        format!("記録の{moves}手目から再開（注釈が目録と違う所が1か所）（games.kamo）")
     );
 }
 

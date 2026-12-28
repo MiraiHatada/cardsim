@@ -1163,12 +1163,22 @@ dependencies = [
  "cardsim-gui-board",
  "cardsim-gui-frame",
  "cardsim-gui-parts",
+ "cardsim-gui-playback",
  "cardsim-kamo",
  "cardsim-record",
  "cardsim-testcards",
  "gpui-kit",
  "image",
  "serde_json",
+]
+
+[[package]]
+name = "cardsim-gui-playback"
+version = "0.1.0"
+dependencies = [
+ "cardsim-app",
+ "cardsim-core",
+ "cardsim-testcards",
 ]
 
 [[package]]

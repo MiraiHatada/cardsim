@@ -1,0 +1,15 @@
+allow-print-in-tests = true
+
+disallowed-methods = [
+    { path = "cardsim_app::Session::game", reason = "playback reads the game only through cardsim-app views, not the hidden game state" },
+    { path = "cardsim_app::AgentJob::game", reason = "playback reads the game only through cardsim-app views, not the hidden game state" },
+    { path = "cardsim_app::Cards::db", reason = "playback uses cardsim-app card views, not the card definitions" },
+    { path = "cardsim_app::Cards::catalog", reason = "playback uses cardsim-app card views, not the card catalog" },
+    { path = "cardsim_app::describe_action", reason = "playback uses cardsim-app values, not the core action description" },
+    { path = "std::time::Instant::now", reason = "the screen owns the clock and passes the elapsed time" },
+    { path = "std::time::SystemTime::now", reason = "the screen owns the clock and passes the elapsed time" },
+]
+
+disallowed-fields = [
+    { path = "cardsim_app::Step::game", reason = "playback reads game steps only through cardsim-app views, not the hidden game state" },
+]

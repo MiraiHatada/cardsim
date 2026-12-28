@@ -524,3 +524,25 @@ fn albert_enhance_nine_attacks_twice_and_damages_all() {
             .contains(Keywords::DOUBLE_ATTACK)
     );
 }
+
+/// (card:10204110) の【ファンファーレ】で(card:10224120) を消滅させる。
+/// 消滅したフォロワーは、プレイしたフォロワーが場に出たことに反応しない 《カードQ&A:10224120》。
+#[test]
+fn yurius_banished_by_odin_does_not_react_to_odin() {
+    let db = card_db();
+    let odin = 10204110;
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[odin], 7);
+    common::player_mut(&mut game, Seat::First).board.clear();
+    common::player_mut(&mut game, Seat::Second).life = 10;
+    common::player_mut(&mut game, Seat::Second).board = vec![card_unit(&db, 700, YURIUS)];
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert!(game.player(Seat::Second).board.is_empty());
+    assert_eq!(game.player(Seat::Second).life, 10);
+    assert_eq!(game.player(Seat::First).life, 20);
+    assert!(game.legal_actions(&db).contains(&Action::Attack {
+        attacker: 0,
+        target: AttackTarget::Leader
+    }));
+}

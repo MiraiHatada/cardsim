@@ -187,6 +187,11 @@ impl HiddenGame {
         self.0.state_hash()
     }
 
+    /// 番号の違いを消した盤面のハッシュ（[`Game::state_hash_up_to_ids`]）。
+    pub fn state_hash_up_to_ids(&self) -> u64 {
+        self.0.state_hash_up_to_ids()
+    }
+
     pub fn legal_actions(&self, db: &CardDb) -> Vec<Action> {
         self.0.legal_actions(db)
     }

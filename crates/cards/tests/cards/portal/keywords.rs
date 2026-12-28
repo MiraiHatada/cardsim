@@ -7,7 +7,7 @@ use crate::common::card_db;
 /// 《文面:10474120》
 ///
 /// 能力を失ったフォロワーは【ラストワード】もキーワードも失う [rule:silence.scope] [rule:silence.no-lastword] [rule:text.lost-with-abilities]。
-/// 相手のリーダーは受けるダメージが1増える。
+/// 相手のリーダーは受けるダメージが1増える 《FAQ:hinlfe74c》。
 #[test]
 fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extra() {
     let db = common::card_db();
@@ -57,7 +57,7 @@ fn beelzebub_silences_and_kills_without_last_words_and_the_leader_takes_one_extr
     assert_eq!(g.player(Seat::Second).life, life - 4);
 }
 
-/// (card:10474120) が相手リーダーに与えるダメージ増加は重複する《カードQ&A:10474120#1》 [rule:damage.taken-plus-one-stacks]。
+/// (card:10474120) が相手リーダーに与えるダメージ増加は重複する《カードQ&A:10474120#1》 《FAQ:m40wp2v8u1》 [rule:damage.taken-plus-one-stacks]。
 #[test]
 fn beelzebub_damage_bonus_stacks() {
     let db = card_db();
@@ -276,7 +276,7 @@ fn iron_confidant_highlander() {
 
 /// 《文面:10171140》
 ///
-/// (card:10171310) で2枚出ても【必殺】は1枚目だけ。
+/// (card:10171310) で2枚出ても【必殺】は1枚目だけ 《カードQ&A:10171140》。
 #[test]
 fn automata_assassin_grants_bane_once_per_turn() {
     let db = common::card_db();
@@ -532,4 +532,23 @@ fn devotion_jasper_copies_only_artifacts_costing_five_or_less() {
         picks,
         [Action::Choose(Pick::Hand(0)), Action::Choose(Pick::Hand(2))]
     );
+}
+
+/// (card:10871120) で【潜伏】を得た(card:10774120) は、相手の場にフォロワーがなければ進化しても【潜伏】を失わない 《カードQ&A:10871120》。
+#[test]
+fn myuu_keeps_the_ambush_when_nothing_is_damaged() {
+    let db = card_db();
+    let mut g = setup(&db, &Setup::evolvable(&[], 10));
+    common::player_mut(&mut g, Seat::First).board = vec![
+        board_card(&db, 600, 10871120),
+        board_card(&db, 601, 10774120),
+    ];
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::Evolve { unit: 1 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 3, "the artifact entered");
+    assert!(me.board[1].keywords.contains(Keywords::AMBUSH));
 }

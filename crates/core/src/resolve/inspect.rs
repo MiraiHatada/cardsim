@@ -34,8 +34,8 @@ pub(super) struct PlayedForm {
     pub id: CardId,
     /// 「これのコスト」で読むコスト。
     pub cost: u8,
-    /// `SpellboostsFrom` が参照するプレイ時のスペルブースト回数。
-    pub spellboosts: u8,
+    /// `XFrom` が参照するプレイ時点のXの増加分。
+    pub x_raised: u8,
 }
 
 /// プレイした時点で決まる値と、実際にプレイしたカードの形。
@@ -58,7 +58,7 @@ pub(super) fn played_form_of(
 ) -> Result<PlayedForm, Unseen> {
     let (own, state) = card.seen()?;
     let mut cost = state.cost(db.get(own));
-    let mut spellboosts = state.spellboosts;
+    let mut x_raised = state.x_raised;
     let mut id = own;
     if let Some(form) = played_as {
         // 別の形のコストには手札でのコスト変更を反映しない。
@@ -66,14 +66,14 @@ pub(super) fn played_form_of(
         id = form;
         if db.get(form).kind != CardKind::Spell {
             card = ReserveCard::new(card.id, form);
-            spellboosts = 0;
+            x_raised = 0;
         }
     }
     Ok(PlayedForm {
         card,
         id,
         cost,
-        spellboosts,
+        x_raised,
     })
 }
 
@@ -221,7 +221,7 @@ impl Game {
         ctx.gauge = Some(gauge);
         ctx.fused_kinds = fused_kinds;
         ctx.this_cost = Some(played.cost);
-        ctx.this_spellboosts = played.spellboosts;
+        ctx.this_x_raised = played.x_raised;
         ctx.rally = Some(rally);
 
         let kind = db.get(played.id).kind;

@@ -254,9 +254,7 @@ fn transformed_rinkle_does_not_fire_the_rinkle_crest() {
 fn homework_becomes_the_grown_version_at_five_spellboosts() {
     let db = common::card_db();
     let mut g = setup(&db, &Setup::evolve(vec![HOMEWORK, WISDOM], 3, 10));
-    common::player_mut(&mut g, Seat::First).hand[0]
-        .state_mut()
-        .spellboosts = 5;
+    set_boosted(&mut common::player_mut(&mut g, Seat::First).hand[0], 5);
     step(&mut g, &db, Action::Play { hand: 1 }); // (card:10031310) で1回ブーストされてX＝6
     assert!(
         hand_ids(&g, Seat::First).contains(&GROWN_DESU),
@@ -264,13 +262,178 @@ fn homework_becomes_the_grown_version_at_five_spellboosts() {
     );
 
     let mut g = setup(&db, &Setup::evolve(vec![HOMEWORK, WISDOM], 3, 10));
-    common::player_mut(&mut g, Seat::First).hand[0]
-        .state_mut()
-        .spellboosts = 3;
+    set_boosted(&mut common::player_mut(&mut g, Seat::First).hand[0], 3);
     step(&mut g, &db, Action::Play { hand: 1 }); // X＝4なので変身しない
     let hand = hand_ids(&g, Seat::First);
     assert!(hand.contains(&HOMEWORK), "does not transform at 4");
     assert!(!hand.contains(&GROWN_DESU));
+}
+
+/// 「Xが5以上なら」は「その後、」の後ろなので、ブーストを受けた後のXで判定する [rule:resolve.afterwards]。
+/// (card:10431120) は、自分のターン終了時に自分の手札すべてを攻撃力の回数だけスペルブーストする。
+/// 1つの能力でXが0から5になれば変身し、4なら変身しない。
+#[test]
+fn homework_transforms_when_one_ability_boosts_it_five_times() {
+    let db = common::card_db();
+    for (attack, expected) in [(4, HOMEWORK), (5, GROWN_DESU)] {
+        let mut g = setup(&db, &Setup::new(vec![HOMEWORK], 1));
+        common::player_mut(&mut g, Seat::First).board =
+            vec![unit(9001, HOMEROOM, attack, 1, Keywords::NONE, 1)];
+        step(&mut g, &db, Action::EndTurn);
+        assert_eq!(
+            hand_ids(&g, Seat::First),
+            vec![expected],
+            "boosted {attack} times by one ability"
+        );
+    }
+}
+
+/// 2回スペルブーストすると、【スペルブースト時】の能力は1回ごとにXを1増やしてから条件を判定する [rule:spellboost.x-raised] [rule:spellboost.n-times-order]。
+/// Xが3なら2回目で変身する。Xが4なら1回目で変身し、2回目は働かない [rule:in-hand.held-at-resolve]。
+#[test]
+fn homework_raises_x_and_checks_it_on_each_of_its_abilities() {
+    let db = common::card_db();
+    for (x, fired) in [(3, 2), (4, 1)] {
+        let mut g = setup(&db, &Setup::evolve(vec![HOMEWORK], 4, 10));
+        set_boosted(&mut common::player_mut(&mut g, Seat::First).hand[0], x);
+        common::player_mut(&mut g, Seat::First).board =
+            vec![unit_from_db(&db, 600, DREAMY_PENGUIN_WIZARD)];
+
+        // (card:10131140)【進化時】：手札すべては2回スペルブーストする。
+        let moments = g
+            .step_recording(&db, Action::Evolve { unit: 0 })
+            .expect("evolve");
+
+        let abilities = moments
+            .iter()
+            .filter(|m| {
+                matches!(m.event, cardsim_core::ViewEvent::AbilityFired { card, .. }
+                    if card == CardId::new(HOMEWORK))
+            })
+            .count();
+        assert_eq!(abilities, fired, "X = {x}");
+        assert_eq!(hand_ids(&g, Seat::First), [GROWN_DESU], "X = {x}");
+    }
+}
+
+/// 相手が(card:90033310) をプレイした後に候補を作る。
+/// 候補でも手札の(card:10133310) は5回目のスペルブーストでXが5になって変身する。
+/// 変身元を特定できるように、山札にはその1枚だけを入れ、最初のスペルブーストの前に引かせる。
+#[test]
+fn a_candidate_transforms_the_homework_at_the_same_time_as_the_game() {
+    let db = common::card_db();
+    let mut g = common::build_game(
+        &db,
+        [common::deck(QUICKBLADER, 40), common::deck(QUICKBLADER, 40)],
+        1,
+    );
+    g.detach_with_seed(1);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.hand = vec![ReserveCard::new(
+            InstanceId(1000),
+            CardId::new(ANN_AND_GREA),
+        )];
+        me.deck = vec![ReserveCard::new(InstanceId(1001), CardId::new(HOMEWORK))].into();
+        me.board = vec![
+            unit_from_db(&db, 600, ONION_CORPS),
+            unit_from_db(&db, 601, ONION_CORPS),
+        ];
+        me.max_pp = 9;
+    }
+    g.seal_setup(&db).expect("the setup seals");
+    // 両者とも何もせずにターンを終え、次の自分のターンの開始時に引く。
+    step(&mut g, &db, Action::EndTurn);
+    step(&mut g, &db, Action::EndTurn);
+    // ファンファーレで3回、(card:90032110) の攻撃で1回ずつスペルブーストする。
+    let hand = hand_index(&g, ANN_AND_GREA);
+    step(&mut g, &db, Action::Play { hand });
+    for attacker in [0, 1] {
+        step(
+            &mut g,
+            &db,
+            Action::Attack {
+                attacker,
+                target: cardsim_core::Target::Leader,
+            },
+        );
+    }
+    assert_eq!(hand_ids(&g, Seat::First), [GROWN_DESU]);
+    step(&mut g, &db, Action::Play { hand: 0 });
+
+    let knowledge =
+        cardsim_belief::PlayerKnowledge::observe(&g, Seat::Second).expect("opponent knowledge");
+    let truth = cardsim_belief::Hypothesis::from_truth(&g, Seat::Second).expect("the trace");
+    let boosts_before_transform = |trace: &cardsim_core::Trace| {
+        let mut boosts = 0;
+        for event in trace.events() {
+            match event {
+                cardsim_core::Event::HandGroupQueued {
+                    origin: cardsim_core::HandOrigin::Spellboosted,
+                    ..
+                } => boosts += 1,
+                cardsim_core::Event::Private { event, .. }
+                    if matches!(**event, cardsim_core::Event::Transform { .. }) =>
+                {
+                    return Some(boosts);
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    assert_eq!(boosts_before_transform(&truth.completed), Some(5));
+    let prior = cardsim_belief::KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..8 {
+        let candidate = cardsim_belief::generate(&db, &knowledge, &prior, seed)
+            .unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+        assert_eq!(
+            boosts_before_transform(&candidate.hypothesis.completed),
+            Some(5),
+            "seed {seed}"
+        );
+        let report = cardsim_belief::check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+    }
+}
+
+/// (card:10031310) で1回ずつスペルブーストする。
+/// 相手から見た手札の候補で能力を働かせ直しても、Xが4では変身せず、5で変身する。
+#[test]
+fn homework_replayed_from_the_opponents_view_transforms_at_five_spellboosts() {
+    let db = common::card_db();
+    let mut g = common::build_game(
+        &db,
+        [common::deck(QUICKBLADER, 40), common::deck(QUICKBLADER, 40)],
+        1,
+    );
+    g.detach_with_seed(1);
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.hand = [HOMEWORK, WISDOM, WISDOM, WISDOM, WISDOM, WISDOM]
+            .into_iter()
+            .zip(1000..)
+            .map(|(card, id)| ReserveCard::new(InstanceId(id), CardId::new(card)))
+            .collect();
+        me.board.clear();
+        me.max_pp = 10;
+        me.pp = 10;
+    }
+    g.seal_setup(&db).expect("the setup seals");
+    for x in 1..=5 {
+        let hand = hand_ids(&g, Seat::First)
+            .iter()
+            .position(|&card| card == WISDOM)
+            .expect("a spell is left to play");
+        step(&mut g, &db, Action::Play { hand });
+        assert_eq!(hand_ids(&g, Seat::First).contains(&GROWN_DESU), x == 5);
+
+        let knowledge =
+            cardsim_belief::PlayerKnowledge::observe(&g, Seat::Second).expect("opponent knowledge");
+        let truth = cardsim_belief::Hypothesis::from_truth(&g, Seat::Second).expect("the trace");
+        let report = cardsim_belief::check(&db, &knowledge, &truth);
+        assert!(report.passed(), "X = {x}: {report:?}");
+    }
 }
 
 /// 《文面:10334120》
@@ -334,7 +497,7 @@ fn homework_returned_to_the_deck_transforms_there() {
     {
         let me = common::player_mut(&mut g, Seat::First);
         me.hand[0].state_mut().cost = cardsim_core::Timed::settled(-8);
-        me.hand[1].state_mut().spellboosts = 4;
+        set_boosted(&mut me.hand[1], 4);
     }
     let next_id = g.next_instance_id();
     let next_hidden = g.next_hidden_id(Seat::First);

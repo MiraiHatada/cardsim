@@ -12,7 +12,7 @@ fn a_spell_lights_up_once_it_has_been_boosted_enough() {
     let db = common::card_db();
     let boosted = |times| {
         let mut g = turn_holding(&db, DROWSY, 10);
-        hand_card_mut(&mut g, DROWSY).state_mut().spellboosts = times;
+        set_boosted(hand_card_mut(&mut g, DROWSY), times);
         lights_up(&db, &g)
     };
     assert!(boosted(5));

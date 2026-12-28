@@ -201,3 +201,53 @@ fn warden_recovers_one_pp_on_evolve() {
     game.step(&db, Action::Evolve { unit: 0 }).unwrap();
     assert_eq!(game.player(Seat::First).pp, 3);
 }
+
+/// 能力で超進化した(card:10001130) にも超進化のルールが適用される 《カードQ&A:10104110#1》。
+/// 自分のターン中は受けるダメージが0で、能力で破壊されない。攻撃でフォロワーを破壊すると相手のリーダーに1ダメージ。
+#[test]
+fn a_goliath_super_evolved_by_olivier_has_the_super_evolution_rules() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![
+        board_card(&db, 600, 10104110),
+        board_card(&db, 601, 10001130),
+    ];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 3, 1, Keywords::NONE)];
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    attack_follower(&mut g, &db, 1, 0);
+    let goliath = &g.player(Seat::First).board[1];
+    assert_eq!(goliath.evolution, Evolution::SuperEvolved);
+    assert_eq!(goliath.life, goliath.max_life);
+    assert_eq!(g.player(Seat::Second).life, 19);
+
+    // (card:10151310) で選んでも破壊されない。
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(701, QUICKBLADER, 1, 1, Keywords::NONE)];
+    let me = common::player_mut(&mut g, Seat::First);
+    me.pp = 1;
+    me.hand = vec![common::make_hand_card(800, 10151310)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(g.player(Seat::First).board.len(), 2);
+}
+
+/// 能力で超進化した(card:10002110) の【進化時】【超進化時】は働かない 《カードQ&A:10104110#2》。
+#[test]
+fn a_henriette_super_evolved_by_olivier_does_not_heal() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![
+        board_card(&db, 600, 10104110),
+        board_card(&db, 601, HENRIETTE),
+    ];
+    common::player_mut(&mut g, Seat::First).life = 10;
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(1))).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board[1].evolution, Evolution::SuperEvolved);
+    assert_eq!(me.life, 10);
+}

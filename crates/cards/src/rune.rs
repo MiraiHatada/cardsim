@@ -2,8 +2,8 @@
 //!
 //! スペルをプレイすると、その時点の手札すべてのスペルブーストの回数が1増える [rule:spellboost.each-spell]。
 //! 回数は `ReserveState::spellboosts` に持ち、デッキに戻しても引き継ぐ。
-//! Xを回数から読むカードはスクリプトに【スペルブースト時】の能力を書かない。
-//! Xを読むのは `Value::SpellboostsFrom` と `Cond::SpellboostsAtLeast`。
+//! 【スペルブースト時】の `RaiseX` でXの増加分を `ReserveState::x_raised` に加算する [rule:spellboost.x-raised]。
+//! `Value::XFrom` は初期値と増加分の和を返し、`Cond::XRaisedAtLeast` は増加分だけを参照する。
 //! カードの【スペルブースト時】の有無（`CardDef::has_spellboost`）も各カードのスクリプトが書き込む。
 //!
 //! 【土の印】はタイプID 8（`CardDef::sigil_kind`）と場に出たときの規則で決まり、スクリプトには書かない。
@@ -78,11 +78,10 @@ pub(crate) fn register(r: &mut impl Registry) {
     .spellboost();
 
     // 《文面:10131320》
-    // （Xは回数から読むので、Xを+1する能力はスクリプトに書かない）
     fn storm_blast() -> Vec<Ability> {
         vec![
-            Ability::new(Spell, Damage(Chosen(0), Value::SpellboostsFrom(2)))
-                .choose(EnemyFollower, 1),
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(Spell, Damage(Chosen(0), Value::XFrom(2))).choose(EnemyFollower, 1),
         ]
     }
     r.script(10131320, &[], storm_blast()).spellboost();
@@ -228,41 +227,45 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:10833310》
-    // （Xは回数から読むので、Xを+1する能力はスクリプトに書かない）
     r.script(
         10833310,
         &[],
-        vec![Ability::new(
-            Spell,
-            Seq(vec![
-                Draw(2.into()),
-                If(
-                    Cond::SpellboostsAtLeast(5),
-                    Box::new(Seq(vec![Heal(OwnLeader, 2.into()), RecoverPp(2.into())])),
-                ),
-            ]),
-        )],
+        vec![
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(
+                Spell,
+                Seq(vec![
+                    Draw(2.into()),
+                    If(
+                        Cond::XRaisedAtLeast(5),
+                        Box::new(Seq(vec![Heal(OwnLeader, 2.into()), RecoverPp(2.into())])),
+                    ),
+                ]),
+            ),
+        ],
     )
     .spellboost();
 
     // 《文面:10834110》
-    // （Xは回数から読むので、Xを+1する能力はスクリプトに書かない）
     r.script(
         10834110,
         &[],
-        vec![Ability::new(
-            Fanfare,
-            Seq(vec![
-                If(
-                    Cond::SpellboostsAtLeast(10),
-                    Box::new(AddToHand(SONIC_FOUR, 1.into())),
-                ),
-                If(
-                    Cond::SpellboostsAtLeast(20),
-                    Box::new(AddToHand(GREAT_RETURN, 1.into())),
-                ),
-            ]),
-        )],
+        vec![
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(
+                Fanfare,
+                Seq(vec![
+                    If(
+                        Cond::XRaisedAtLeast(10),
+                        Box::new(AddToHand(SONIC_FOUR, 1.into())),
+                    ),
+                    If(
+                        Cond::XRaisedAtLeast(20),
+                        Box::new(AddToHand(GREAT_RETURN, 1.into())),
+                    ),
+                ]),
+            ),
+        ],
     )
     .keywords(Keywords::STORM)
     .spellboost();
@@ -1575,12 +1578,12 @@ pub(crate) fn register(r: &mut impl Registry) {
     .spellboost();
 
     // 《文面:10132130》
-    // （Xは回数から読むので、Xを+1する能力はスクリプトに書かない）
     r.script(
         10132130,
         &[],
         vec![
-            Ability::new(Fanfare, Damage(EnemyFollowers, Value::SpellboostsFrom(0))),
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(Fanfare, Damage(EnemyFollowers, Value::XFrom(0))),
             Ability::new(Evolve, Spellboost(AllyHandCards, 2.into())),
         ],
     )
@@ -1614,17 +1617,20 @@ pub(crate) fn register(r: &mut impl Registry) {
     .spellboost();
 
     // 《文面:10133310》
-    // （Xは回数から読むので、Xを+1する能力はスクリプトに書かない。変身は手札で働く）
+    // 変身の処理を待つ間にデッキに戻っても変身する [rule:in-hand.held-at-resolve]。
     r.script(
         10133310,
         &[],
         vec![
             Ability::new(
                 Trigger::spellboosted(),
-                If(
-                    Cond::SpellboostsAtLeast(5),
-                    Box::new(TransformThis(GROWN_DESU)),
-                ),
+                Seq(vec![
+                    RaiseX(1),
+                    Afterwards(Box::new(If(
+                        Cond::XRaisedAtLeast(5),
+                        Box::new(TransformThis(GROWN_DESU)),
+                    ))),
+                ]),
             ),
             Ability::new(Spell, Draw(2.into())),
         ],
@@ -1785,14 +1791,13 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:10232310》
-    // （Xは回数から読むので、Xを+1する能力はスクリプトに書かない）
     r.script(
         10232310,
         &[],
-        vec![Ability::new(
-            Spell,
-            SplitDamage(EnemyFollowers, Value::SpellboostsFrom(0)),
-        )],
+        vec![
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(Spell, SplitDamage(EnemyFollowers, Value::XFrom(0))),
+        ],
     )
     .spellboost();
 
@@ -2193,12 +2198,12 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:11131110》
-    // Xはスペルブースト回数そのものなので、別に持たない。
     r.script(
         11131110,
         &[],
         vec![
-            Ability::new(Fanfare, Summon(SNOWMAN, Value::SpellboostsFrom(0))),
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(Fanfare, Summon(SNOWMAN, Value::XFrom(0))),
             Ability::new(Trigger::last_words(), Spellboost(AllyHandCards, 1.into())),
         ],
     )
@@ -2293,18 +2298,20 @@ pub(crate) fn register(r: &mut impl Registry) {
     );
 
     // 《文面:11133310》
-    // Xはスペルブースト回数そのものなので、別に持たない。
     r.script(
         11133310,
         &[],
-        vec![Ability::new(
-            Spell,
-            IfElse(
-                Cond::SpellboostsAtLeast(5),
-                Box::new(Summon(WILD_SNOWMAN, 1.into())),
-                Box::new(Summon(SNOW_KNIGHT, 1.into())),
+        vec![
+            Ability::new(Trigger::spellboosted(), RaiseX(1)),
+            Ability::new(
+                Spell,
+                IfElse(
+                    Cond::XRaisedAtLeast(5),
+                    Box::new(Summon(WILD_SNOWMAN, 1.into())),
+                    Box::new(Summon(SNOW_KNIGHT, 1.into())),
+                ),
             ),
-        )],
+        ],
     )
     .spellboost();
 

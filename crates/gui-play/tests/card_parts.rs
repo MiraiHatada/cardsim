@@ -9,17 +9,17 @@
 
 mod common;
 
+use common::{Config, Humans, config};
+
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use cardsim_app::{Cards, DeckFile, GameSetup, HandView, Match, PlayerRecord, Seat, Session};
 use cardsim_core::{Action, Evolution};
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_frame::WINDOW_SIZE;
 use cardsim_gui_parts::art::{ArtSize, card_art_size};
-use cardsim_gui_play::Humans;
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView};
+use cardsim_gui_play::PlayView;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, TestAppContext, Window, WindowBounds,
     point, px, size, test::TestWindowExt as _,
@@ -43,18 +43,10 @@ fn opponent(deck: &DeckFile) -> PlayerRecord {
     cardsim_app::deck_player(deck, "greedy")
 }
 
-fn config(humans: Humans) -> PlayConfig {
-    PlayConfig {
-        humans,
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
-    }
-}
-
 fn open(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
-    config: PlayConfig,
+    config: Config,
     session: Option<Session>,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
     // 盤面の領域が等倍の1236×720になる大きさ。左の一覧84と左の列404、上下の欄380を足す。
@@ -65,7 +57,7 @@ fn open(
 fn open_sized(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
-    config: PlayConfig,
+    config: Config,
     session: Option<Session>,
     width: f32,
     height: f32,
@@ -85,20 +77,13 @@ fn open_sized(
 fn open_with_bounds(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
-    config: PlayConfig,
+    config: Config,
     session: Option<Session>,
     window_bounds: WindowBounds,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
     let initial_match = session
         .map(|session| Match::from_session(cards.clone(), session, config.agent, config.seed));
-    let options = PlayOptions {
-        decks: common::test_decks(),
-        config,
-        initial_match,
-        show_hidden: false,
-        record_file_name: None,
-        name: None,
-    };
+    let options = config.options(common::test_decks(), initial_match);
     let opened = common::open_play(
         cx,
         cards,

@@ -8,13 +8,13 @@ use cardsim_solve::{Question, solve};
 use crate::common::*;
 use crate::line::{Cue, Gauge, Step, gauge, observe_second, play_line, step, try_cues};
 use crate::measure::{Expected, hand_only, measure};
-use crate::{assert_no_win, assert_same_answer, assert_wins, replaced, second_turn};
+use crate::{assert_learns, assert_no_win, assert_same_answer, assert_wins, replaced, second_turn};
 
 /// (card:10031210)。土の印を持つアミュレット。
 const CAULDRON: u32 = 10031210;
-/// (card:10833310)。2枚引く。スペルブーストが5回以上なら、自分のリーダーの体力とPPも2ずつ回復する。
+/// (card:10833310)。2枚引く。Xが5以上なら、自分のリーダーの体力とPPも2ずつ回復する。
 const NAPTIME: u32 = 10833310;
-/// (card:10834110)。6コスト5/5の【疾走】。スペルブーストの回数でトークンを加える。
+/// (card:10834110)。6コスト5/5の【疾走】。Xに応じてトークンを手札に加える。
 const TETRA: u32 = 10834110;
 /// (card:10132310)。3コストのスペル。
 const TEACHINGS: u32 = 10132310;
@@ -64,8 +64,11 @@ fn quiz(db: &CardDb, life: i32, deck: u32) -> Game {
     game.players[ME.index()].board = vec![cauldron];
     set_hand(&mut game, ME, &[FORESIGHT, NAPTIME, TETRA, TEACHINGS]);
     let hand = &mut game.players[ME.index()].hand;
-    hand[1].state_mut().spellboosts = 4;
-    hand[2].state_mut().spellboosts = 18;
+    for (slot, boosts) in [(1, 4), (2, 18)] {
+        let state = hand[slot].state_mut();
+        state.spellboosts = boosts;
+        state.x_raised = boosts;
+    }
     set_deck(&mut game, ME, &[deck; 20]);
 
     let fox = (FOX, 2, 3, Keywords::WARD | Keywords::RUSH, 17, Tribes::NONE);
@@ -115,6 +118,14 @@ fn the_first_board_is_solved_in_nine() {
     let db = db();
     for (name, game) in positions(&db, 16) {
         assert_wins(&db, &game, 9, name);
+    }
+}
+
+#[test]
+fn learning_finds_a_line_in_the_whole_quiz() {
+    let db = db();
+    for (_, game) in positions(&db, 16) {
+        assert_learns(&db, &own(&game), 300_000);
     }
 }
 

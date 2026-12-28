@@ -97,6 +97,17 @@ pub fn warp_affine(
     crate::imgproc::warp_affine_path(image, matrix, width, height, path)
 }
 
+/// 実行経路を指定し、座標マップに従って画像を再サンプリングする。
+pub fn remap(
+    image: Image8<'_>,
+    map_x: ImageF32<'_>,
+    map_y: ImageF32<'_>,
+    path: Simd,
+) -> Option<Image8Buf> {
+    assert_supported(path);
+    crate::imgproc::remap_path(image, map_x, map_y, path)
+}
+
 /// 実行経路を指定するHOGの記述子計算。
 pub mod hog {
     use crate::Image8;

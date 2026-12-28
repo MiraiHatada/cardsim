@@ -28,6 +28,7 @@ mod tally;
 mod timed;
 pub mod trace;
 mod unordered;
+mod up_to_ids;
 
 pub use action::{ACTION_SPACE, Action, ActionError, Target};
 pub use card::{

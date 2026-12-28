@@ -1,7 +1,9 @@
 //! 人間と対局するCPU。描画を止めずに手を選べるよう、別のスレッドで実行できる形にする。
 //!
 //! [`Match::start_agent`](crate::Match::start_agent) が最新の盤面を複製して [`AgentTurn`] を仕事に渡す。
-//! 別のスレッドで [`AgentJob::think`](crate::AgentJob::think) が手を選び、[`Match::finish_agent`](crate::Match::finish_agent) が選んだ手を履歴に追加する。
+//! 別のスレッドで [`AgentJob::think`](crate::AgentJob::think) が手を確定するまで選択を続ける。
+//! [`Match::receive_agent`](crate::Match::receive_agent) が結果を受け取って保持する。
+//! [`Match::commit_agent`](crate::Match::commit_agent) が持っている手を履歴に追加する。
 
 use cardsim_core::{Action, Game};
 use cardsim_eumenides::{Agent, GreedyAgent, RandomAgent};

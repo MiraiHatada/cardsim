@@ -309,3 +309,47 @@ fn feena_adds_the_goblin_mage_only_on_an_enhanced_fanfare() {
         assert_eq!(g.player(Seat::First).board.len(), board_size, "pp {pp}");
     }
 }
+
+/// 【解放奥義】の5回のダメージは毎回、相手のリーダーと相手の場に残っているフォロワーから対象を選び直す 《カードQ&A:10404110#2》。
+/// (card:90011110) は1回で破壊されるので、リーダーが受けるダメージは `2 × (5 - 破壊された枚数)`。
+#[test]
+fn sandalphon_chooses_again_among_the_living_followers_and_the_leader() {
+    let db = card_db();
+    let ids: Vec<_> = (0..4).map(|i| test_id(900 + i)).collect();
+    let mut first_targets = std::collections::BTreeSet::new();
+    for seed in 0..60 {
+        let mut game = common::build_game(
+            &db,
+            [
+                common::deck(common::QUICKBLADER, 40),
+                common::deck(common::QUICKBLADER, 40),
+            ],
+            seed,
+        );
+        common::player_mut(&mut game, Seat::Second).board = (0..4)
+            .map(|i| unit(900 + i, common::FAIRY, 1, 1, Keywords::NONE))
+            .collect();
+        let me = common::player_mut(&mut game, Seat::First);
+        me.turns_taken = 15;
+        me.max_pp = 10;
+        me.pp = 10;
+        me.hand = vec![common::make_hand_card(800, 10404110)];
+        let moments = game.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+        // 最初の対象：フォロワーなら左から数えた位置、相手のリーダーなら4。
+        let first = moments.iter().find_map(|m| match m.event {
+            cardsim_core::ViewEvent::UnitDamaged { unit, .. } => {
+                ids.iter().position(|&id| id == unit)
+            }
+            cardsim_core::ViewEvent::LeaderDamaged { .. } => Some(4),
+            _ => None,
+        });
+        first_targets.insert(first.expect("something is damaged"));
+        let opp = game.player(Seat::Second);
+        let destroyed = 4 - opp.board.len() as i32;
+        assert_eq!(20 - opp.life, 2 * (5 - destroyed), "seed {seed}");
+    }
+    assert!(
+        first_targets.into_iter().eq(0..=4),
+        "each follower and the leader can be the first target"
+    );
+}

@@ -8,6 +8,7 @@ import { run as runCrateDeps } from "./commands/crate-deps.ts";
 import { run as runCrateGraph } from "./commands/crate-graph.ts";
 import { run as runDataTests } from "./commands/data-tests/data-tests.ts";
 import { run as runEol } from "./commands/eol.ts";
+import { run as runFmt } from "./commands/fmt.ts";
 import { run as runFuzz } from "./commands/fuzz.ts";
 import { run as runJaStyle } from "./commands/ja-style/ja-style.ts";
 import { run as runNpmDeps } from "./commands/npm-deps.ts";
@@ -57,6 +58,12 @@ const COMMANDS: readonly Command[] = [
       "check that tracked text files end with a newline and have no disallowed control characters",
     takesArguments: false,
     run: (root) => runEol(root),
+  },
+  {
+    name: "fmt",
+    summary: "format every crate of the root workspace, or check it with --check",
+    takesArguments: true,
+    run: (root, args) => runFmt(root, args),
   },
   {
     name: "fullcheck",

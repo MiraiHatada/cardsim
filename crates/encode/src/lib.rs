@@ -32,7 +32,7 @@ use cardsim_core::{
 /// `option_0_used`…`option_7_used` は働いた選択肢（`Unit::options_used`・`Crest::options_used`）で、働いた能力の表示として両者に見える [rule:visible.random-option]。
 /// `seq_step` は `InTurn` で次に働く選択肢の番号。場のカードとクレストのどちらも両者に公開する。
 /// 能力が働いた回数を両者が数えられ、その回数から次の番号が分かる。
-pub const ENCODING_VERSION: u32 = 59;
+pub const ENCODING_VERSION: u32 = 60;
 
 /// 場の枠を見る立場。行動の可否と非公開の能力喪失は自分のユニットだけに出す。
 #[derive(Clone, Copy)]
@@ -53,7 +53,7 @@ impl SlotView {
 }
 
 /// カード定義ごとの静的特徴の数。
-pub const CARD_FEATS: usize = 281;
+pub const CARD_FEATS: usize = 282;
 
 const ZERO_CARD_FEATS: [f32; CARD_FEATS] = [0.0; CARD_FEATS];
 
@@ -1645,6 +1645,8 @@ struct EffectSummary {
     add_to_deck: f32,
     /// カードが手札に与えるスペルブーストの回数の合計（/10）。
     spellboost_total: f32,
+    /// このカード自身のXを増やす量の合計（/10）。
+    raise_x: f32,
     /// 自分の場の土の印を増やす量の合計（/10）。
     sigil_gain: f32,
     /// 自分の場の証拠を減らす量の合計（/10）。
@@ -1774,6 +1776,7 @@ impl EffectSummary {
             steal_copy,
             add_to_deck,
             spellboost_total,
+            raise_x,
             sigil_gain,
             sigil_spend,
             opponent_draw,
@@ -1863,7 +1866,7 @@ fn walk_cond(cond: &Cond, s: &mut EffectSummary) {
         | Cond::HandSameCostAtLeast(_)
         | Cond::OwnLifeAboveEnemy
         | Cond::OwnLastWordsCard
-        | Cond::SpellboostsAtLeast(_)
+        | Cond::XRaisedAtLeast(_)
         | Cond::EnteredThisBattleNamedAtLeast(_, _)
         // 手札・クレストの数と場の名前を見る条件は、値の特徴に含める。
         | Cond::OwnNamedOnBoard(_)
@@ -1938,7 +1941,7 @@ fn eval_value_max(v: &Value, s: &mut EffectSummary) -> i32 {
             3
         }
         // 対局中のスペルブーストを3回と見積もり、初期値に足す。
-        Value::SpellboostsFrom(start) => start + 3,
+        Value::XFrom(start) => start + 3,
         // 印の数も試合で変わる（Xに読むカードの典型値）。
         Value::AllySigils(_) => 3,
         Value::Combo => {
@@ -2465,6 +2468,8 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
             walk_target(target, s);
             s.spellboost_total += eval_value_max(value, s) as f32 / 10.0;
         }
+        // このカード自身のXを増やす。
+        Effect::RaiseX(n) => s.raise_x += f32::from(*n) / 10.0,
         // 自分の場の土の印を増やす。印が無いときに出す欠片は、場に出るカードとして数える。
         Effect::AddEarthSigils { count, .. } => {
             s.sigil_gain += f32::from(*count) / 10.0;
@@ -2715,7 +2720,7 @@ fn emit_card_features(db: Option<&CardDb>, def: Option<&CardDef>, mut f: impl Fn
     f("card_leader_change", eff.leader_change);
     f("card_faith", eff.faith);
     f("card_has_faith", bool_f32(d.faith.is_some()));
-    // 【スペルブースト時】の能力は各カードのスクリプトが書く。Xを回数から読むカードは能力を書かないので、この欄が要る。
+    // 【スペルブースト時】の有無は各カードのスクリプトが書き込む（`CardDef::has_spellboost`）。
     f("card_has_spellboost", bool_f32(d.has_spellboost));
     // 【土の印】を持つアミュレットかはデータのタイプ8から読む。
     f(
@@ -2736,6 +2741,7 @@ fn emit_card_features(db: Option<&CardDb>, def: Option<&CardDef>, mut f: impl Fn
     f("card_steal_copy", eff.steal_copy);
     f("card_add_to_deck", eff.add_to_deck);
     f("card_spellboost_total", eff.spellboost_total);
+    f("card_raise_x", eff.raise_x);
     f("card_sigil_gain", eff.sigil_gain);
     f("card_sigil_spend", eff.sigil_spend);
     f("card_opponent_draw", eff.opponent_draw);

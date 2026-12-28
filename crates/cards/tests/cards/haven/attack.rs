@@ -68,3 +68,22 @@ fn agnes_attack_does_nothing_with_one_amulet() {
     attack(&mut g, &db, 0, cardsim_core::Target::Follower(0));
     assert_eq!(g.player(Seat::Second).board.len(), 2);
 }
+
+/// 超進化した(card:10263110) が交戦相手でないフォロワーを能力で破壊しても、相手のリーダーに1ダメージを与える能力は働かない 《カードQ&A:10263110》。
+#[test]
+fn super_evolved_agnes_destroying_a_bystander_deals_no_knockback() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![
+        board_card(&db, 600, 10263110),
+        amulet(601, GENTLE_CHURCH, Some(3)),
+        amulet(602, SECRET_HOLY_LAND, Some(0)),
+    ];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 1, 30), unit(701, QUICKBLADER, 2, 2)];
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    attack(&mut g, &db, 0, cardsim_core::Target::Follower(0));
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.board.len(), 1);
+    assert_eq!(opp.life, 20);
+}

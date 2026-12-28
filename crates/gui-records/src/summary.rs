@@ -2,7 +2,7 @@
 //! 2件以上を選んでいるときは、同じ枠に `batch_panel` の中身を出す。
 //!
 //! 直す欄は、見本の並び（名前・種類・先攻と後攻の箱・タグ・メモ）に揃える。
-//! 選ぶ欄は `fields::select`、タグを外す×は `gui-parts` の `close_mark` を使う。
+//! 選ぶ欄は `gui-parts` の `select`、タグを外す×は `gui-parts` の `close_mark` を使う。
 
 use cardsim_app::{DeckId, MatchKind, PlayerId, RecordChoices, Seat};
 use cardsim_gui_parts::mark::close_mark;
@@ -14,10 +14,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Entity, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::edit::PlayerPick;
-use crate::fields::{SelectItem, on, select};
 use crate::input::{BulkInput, DetailInput};
 use crate::screen::{RecordDetail, RecordSeatDetail, RecordsScreen};
 use crate::{RecordsUi, ids};
+use cardsim_gui_parts::widgets::{SelectItem, on, select};
 
 /// 詳細の欄の幅。画面の見本に揃える。
 const WIDTH: f32 = 420.;

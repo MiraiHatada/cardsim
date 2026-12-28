@@ -184,7 +184,7 @@ await test("an entry reads only its own interface and nothing else", () => {
   deepStrictEqual(violations(devOnly, sampleTable()), []);
 });
 
-/** 画面を5つの段に分けた表。窓口だけを読む形で組む。 */
+/** 画面を6つの段に分けた表。窓口だけを読む形で組む。 */
 function screensTable(): Row[] {
   return [
     screenRow("cardsim-gui", "entry"),
@@ -193,6 +193,7 @@ function screensTable(): Row[] {
     screenRow("cardsim-gui-frame", "frame"),
     screenRow("cardsim-gui-board", "board"),
     screenRow("cardsim-gui-parts", "parts"),
+    screenRow("cardsim-gui-playback", "playback"),
     ...sampleTable().filter((candidate) => candidate.name !== "cardsim-gui"),
   ];
 }
@@ -205,7 +206,7 @@ function screens(name: string, deps: readonly Dep[], bins: readonly string[] = [
 }
 
 await test("a screen crate reads the lower layers of the screens and the interface", () => {
-  const all = ["play", "frame", "board", "parts"].map((name) =>
+  const all = ["play", "frame", "board", "parts", "playback"].map((name) =>
     dep(`cardsim-gui-${name}`, ["normal"]),
   );
   const app = dep("cardsim-app", ["normal"]);
@@ -272,7 +273,7 @@ await test("the screens fold into one entry that reads the interface", () => {
   deepStrictEqual(
     screenTable(screensTable())
       .split("\n")
-      .slice(2, 7)
+      .slice(2, 8)
       .map((line) => line.split("|")[2]),
     [
       " `cardsim-gui` ",
@@ -280,6 +281,7 @@ await test("the screens fold into one entry that reads the interface", () => {
       " `cardsim-gui-frame` ",
       " `cardsim-gui-board` ",
       " `cardsim-gui-parts` ",
+      " `cardsim-gui-playback` ",
     ],
   );
 });

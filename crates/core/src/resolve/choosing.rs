@@ -483,10 +483,10 @@ impl Game {
                 let (_, state) = card.seen()?;
                 ctx.gauge = Some(self.gauge_of(seat, state));
                 ctx.fused_kinds = state.fused_kinds();
-                // Xはプレイしたカードのスペルブーストを数える。【結晶】のアミュレットの形は新しいカードなので0から。
-                ctx.this_spellboosts = match played_as {
+                // 【結晶】のアミュレットは新しいカードなので、Xの増加分を引き継がない。
+                ctx.this_x_raised = match played_as {
                     Some(form) if db.get(*form).kind != CardKind::Spell => 0,
-                    _ => state.spellboosts,
+                    _ => state.x_raised,
                 };
             }
             Activation::Evolve { unit, .. } | Activation::Engage { unit } => {
@@ -932,8 +932,8 @@ impl Game {
         let fused_kinds;
         // 融合の素材にアミュレットがあったか（アミュレットを素材にした融合の見張り）。
         let mut fused_amulet = false;
-        // このカードのスペルブースト回数をプレイした時点で読む（X用）。
-        let mut this_spellboosts = 0;
+        // このカードのXの増加分をプレイ時に読む [rule:spellboost.x-raised]。
+        let mut this_x_raised = 0;
         // プレイしたスペルが墓場に残すカード（【アクセラレート】ではプレイした形ではなくカード自身）。
         let mut cemetery_card = None;
         // プレイ時に手札で働く能力を集める。プレイしたカード自身と中身の無い札は含めない。
@@ -1020,7 +1020,7 @@ impl Game {
                 fused_kinds = at_play.fused_kinds;
                 let played = at_play.played;
                 this_cost = Some(played.cost);
-                this_spellboosts = played.spellboosts;
+                this_x_raised = played.x_raised;
                 let (cid, card) = (played.id, played.card);
                 match db.get(cid).kind {
                     CardKind::Spell => (cid, None, enhance, false, Trigger::Spell),
@@ -1107,20 +1107,30 @@ impl Game {
                 && self.follower_fanfare_suppressed(db, seat));
         // プレイした時点で決める条件 [rule:cond.highlander-at-play]。
         // どの能力が働くよりも前に、働くすべての能力の分を判定し、再実行の段もこの答えを読む。
-        let at_play: Vec<(usize, bool)> = if matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
-            let probe = self.eval_ctx(seat, enhance, super_evolving);
+        let at_play: Vec<(usize, Option<bool>)> =
+            if matches!(trigger, Trigger::Spell | Trigger::Fanfare) {
+                let probe = self.eval_ctx(seat, enhance, super_evolving);
+                def.card_abilities()
+                    .filter(|(_, ability)| activates(ability.trigger, trigger, super_evolving))
+                    .flat_map(|(_, ability)| ability.effect.at_play_conds())
+                    .map(|c| {
+                        Ok((
+                            core::ptr::from_ref::<Cond>(c) as usize,
+                            Some(self.eval_cond(db, c, &probe)?),
+                        ))
+                    })
+                    .collect::<Result<_, Unseen>>()?
+            } else {
+                Vec::new()
+            };
+        // プレイしたカードの能力はプレイ時に番が来るので、どの能力も働く前に支払えるかをまとめて判定する [rule:resolve.payment-at-start]。
+        let unpayable: Vec<usize> = {
+            let mut probe = self.eval_ctx(seat, enhance, super_evolving);
+            probe.source_card = Some(card);
             def.card_abilities()
                 .filter(|(_, ability)| activates(ability.trigger, trigger, super_evolving))
-                .flat_map(|(_, ability)| ability.effect.at_play_conds())
-                .map(|c| {
-                    Ok((
-                        core::ptr::from_ref::<Cond>(c) as usize,
-                        self.eval_cond(db, c, &probe)?,
-                    ))
-                })
-                .collect::<Result<_, Unseen>>()?
-        } else {
-            Vec::new()
+                .flat_map(|(_, ability)| self.unpayable_steps(db, &ability.effect, &probe))
+                .collect()
         };
         // 【アクト】・【進化時】・【超進化時】・「これに【融合】したとき」を実行する前に、その行動で誘発する能力を積む [rule:resolve.queue-order]。
         if matches!(trigger, Trigger::Engage(_)) {
@@ -1204,8 +1214,9 @@ impl Game {
                 remembered: Vec::new(),
                 returned: 0,
                 gone: None,
-                this_spellboosts,
+                this_x_raised,
                 settled: at_play.clone(),
+                unpayable: unpayable.clone(),
                 faith_split: [0; 3],
                 destroyed: 0,
                 deck_banished: 0,

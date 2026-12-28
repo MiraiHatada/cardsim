@@ -30,7 +30,7 @@ const WIDE_ART_H: f32 = 96.;
 const FACE_ART_ASPECT: f32 = 353. / 397.;
 /// 枠の太さと角の丸み。
 const BORDER: f32 = 2.;
-const CARD_RADIUS: f32 = 7.;
+pub const CARD_RADIUS: f32 = 7.;
 const ART_RADIUS: f32 = 10.;
 /// 進化の飾りの分。場の段は常にこれを上に空ける。
 pub const ORNAMENT_H: f32 = 9.;
@@ -159,8 +159,6 @@ pub enum CardFrame {
     Limited,
     /// 行き先か、選べる対象。
     Target,
-    /// マリガンで戻す。
-    Swap,
     /// 選択中の札。
     Picked,
 }
@@ -174,7 +172,6 @@ impl CardFrame {
             Self::AltForm => palette.alt_form,
             Self::Limited => palette.limited,
             Self::Target => palette.target,
-            Self::Swap => palette.swap,
             Self::Picked => palette.picked,
         }
     }
@@ -228,7 +225,7 @@ fn shell(
 ) -> Stateful<Div> {
     let color = frame.color(ui.palette);
     labelled(id, Role::Image, label)
-        .aria_selected(matches!(frame, CardFrame::Picked | CardFrame::Swap))
+        .aria_selected(frame == CardFrame::Picked)
         .flex_none()
         .w(unit(size.width()))
         .h(unit(size.height()))

@@ -181,3 +181,23 @@ fn wishful_twins_strike_finishes_before_the_snack_crest_heals() {
     );
     assert_eq!(g.player(Seat::First).life, 15);
 }
+
+/// 超進化した(card:10154120) が能力で交戦相手を破壊しても、攻撃での破壊として相手のリーダーに1ダメージ 《カードQ&A:10154120》。
+#[test]
+fn super_evolved_medusa_still_deals_the_knockback_damage() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![board_card(&db, 10154120)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 20)];
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    )
+    .unwrap();
+    assert!(g.player(Seat::Second).board.is_empty());
+    assert_eq!(g.player(Seat::Second).life, 19);
+}

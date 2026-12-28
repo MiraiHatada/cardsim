@@ -125,15 +125,27 @@ impl CardText {
     }
 
     /// 【モード】の選択肢「（1）…」「（2）…」の文面。番号の順に続くものを並べ、無ければ空。
-    pub fn mode_options(&self) -> Vec<String> {
-        let mut out = Vec::new();
+    ///
+    /// 【進化時】が別の選択肢を持つカードでは、`evolving` ならそちらを返す。
+    /// 「【ファンファーレ】と同じ能力が働く。」のように1組しか無ければ、どちらでもその組を返す。
+    pub fn mode_options(&self, evolving: bool) -> Vec<String> {
+        let mut groups: Vec<(bool, Vec<String>)> = Vec::new();
         for line in self.lines() {
-            let n = out.len() + 1;
-            let prefix = format!("（{}）", char::from_digit(n as u32, 10).unwrap_or('?'));
-            if let Some(rest) = line.text.trim().strip_prefix(prefix.as_str()) {
-                out.push(rest.to_string());
+            let text = line.text.trim();
+            if let Some(rest) = text.strip_prefix("（1）") {
+                let evolved = line.scope != TextScope::Always;
+                groups.push((evolved, vec![rest.to_string()]));
+            } else if let Some((_, options)) = groups.last_mut() {
+                let next = char::from_digit(options.len() as u32 + 1, 10).unwrap_or('?');
+                if let Some(rest) = text.strip_prefix(format!("（{next}）").as_str()) {
+                    options.push(rest.to_string());
+                }
             }
         }
-        out
+        if groups.is_empty() {
+            return Vec::new();
+        }
+        let wanted = groups.iter().position(|&(evolved, _)| evolved == evolving);
+        groups.swap_remove(wanted.unwrap_or(0)).1
     }
 }

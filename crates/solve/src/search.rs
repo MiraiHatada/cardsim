@@ -85,7 +85,7 @@ impl<'a> Search<'a> {
     }
 
     fn search(&mut self, game: &HiddenGame, depth: u32) -> SearchOutcome {
-        let key = game.state_hash();
+        let key = game.state_hash_up_to_ids();
         if let Some(known) = self.memo.get(&key).copied() {
             if known.never {
                 return SearchOutcome::NoWin { complete: true };

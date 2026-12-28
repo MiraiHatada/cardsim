@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cardsim_app::{Cards, Labels, ScreenName, Settings, Theme};
+use cardsim_app::{Cards, Labels, NewGame, ScreenName, Settings, Theme};
 use cardsim_gui_parts::{art::ArtStore, palette};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity};
@@ -132,6 +132,26 @@ impl SettingsStore {
     ) -> Result<(), String> {
         self.current.record_filter_open = open;
         self.saved.record_filter_open = open;
+        cx.notify();
+        self.save()
+    }
+
+    /// 次の対局の始め方。
+    pub fn new_game(&self) -> &NewGame {
+        &self.current.new_game
+    }
+
+    /// 対局の始め方を覚え、設定のファイルに保存する。
+    ///
+    /// 保存先の指定が無ければメモリ上の値だけを更新する。
+    /// 保存できなくても、覚えた値はそのまま使う。
+    pub fn set_new_game(
+        &mut self,
+        new_game: NewGame,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.current.new_game = new_game;
+        self.saved.new_game = new_game;
         cx.notify();
         self.save()
     }

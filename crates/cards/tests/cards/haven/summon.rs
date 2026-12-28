@@ -165,3 +165,46 @@ fn snowbound_sprinter_summons_two_snow_knights() {
             .contains(Keywords::STORM)
     );
 }
+
+/// 破壊されたアミュレットのうち、元のコストが2以下で【ラストワード】を持つものが1枚ずつ抽選の候補になる。
+/// 2枚目の抽選では1枚目と同名のカードを除く 《FAQ:bka8hmi5weh9》。
+/// 同じ種類が2枚あっても場に出るのは1枚ずつで、3種類あればどの2つの組も出る。
+#[test]
+fn kandima_picks_two_different_amulets_from_the_destroyed_ones() {
+    let db = common::card_db();
+    let kandima = 10664110;
+    let church = 10161210;
+    let pact = 10163210;
+    let statue = 10062210;
+    let run = |destroyed: &[u32], seed: u64| {
+        let mut g = common::build_game(
+            &db,
+            [common::deck(QUICKBLADER, 40), common::deck(QUICKBLADER, 40)],
+            seed,
+        );
+        let me = common::player_mut(&mut g, Seat::First);
+        me.hand = vec![common::make_hand_card(900, kandima)];
+        me.board.clear();
+        me.pp = 4;
+        me.max_pp = 4;
+        me.tally.destroyed_amulets = destroyed.iter().map(|&c| CardId::new(c)).collect();
+        g.step(&db, Action::Play { hand: 0 }).unwrap();
+        let mut ids = board_ids(&g, Seat::First);
+        ids.retain(|&c| c != kandima);
+        ids.sort_unstable();
+        ids
+    };
+    for seed in 0..10 {
+        assert_eq!(run(&[church, church], seed), vec![church]);
+        assert_eq!(run(&[church, church, pact], seed), vec![church, pact]);
+    }
+    let mut pairs: Vec<Vec<u32>> = (0..60)
+        .map(|seed| run(&[church, church, pact, statue], seed))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    assert_eq!(
+        pairs,
+        vec![vec![statue, church], vec![statue, pact], vec![church, pact],]
+    );
+}

@@ -29,6 +29,7 @@ members = [
     "crates/gui-frame",
     "crates/gui-parts",
     "crates/gui-play",
+    "crates/gui-playback",
     "crates/gui-records",
     "crates/probe",
     "crates/arena",

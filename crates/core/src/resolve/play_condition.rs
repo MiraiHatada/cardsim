@@ -5,6 +5,7 @@
 use alloc::vec::Vec;
 
 use super::inspect::AtPlay;
+use super::triggers::settled_at;
 use super::{
     CardDb, CardKind, Cond, Ctx, Effect, Game, QueueItem, Seat, Trigger, Unseen, Value, activates,
 };
@@ -123,7 +124,7 @@ impl Game {
             ctx.rally = Some(rally);
             ctx.fused_kinds = fused_kinds;
             ctx.this_cost = Some(form.cost);
-            ctx.this_spellboosts = form.spellboosts;
+            ctx.this_x_raised = form.x_raised;
             for (_, ability) in def.card_abilities() {
                 if activates(ability.trigger, trigger, false) {
                     met = met.max(self.ability_met(db, ability, &ctx));
@@ -136,12 +137,11 @@ impl Game {
                 continue;
             };
             let q = entry.q;
-            let mut ctx = self.eval_ctx(seat, 0, false);
-            ctx.source = Some(q.source);
-            ctx.source_card = Some(q.card);
-            ctx.subject = q.subject;
-            ctx.this_cost = q.cost;
-            met = met.max(self.ability_met(db, &db.get(q.card).abilities[q.ability], &ctx));
+            let ability = &db.get(q.card).abilities[q.ability];
+            let mut ctx = self.queued_ctx(&q, q.gone.clone());
+            // 条件を判定し直さず、場に出た時点で処理待ちの項目に記録した結果を使う [rule:resolve.condition-at-event]。
+            ctx.settled = settled_at(ability, entry.settled);
+            met = met.max(self.ability_met(db, ability, &ctx));
         }
         Ok(met)
     }
@@ -212,7 +212,7 @@ impl Game {
             | Value::AllyWardFollowerCount
             | Value::HandAmuletCount
             | Value::ReturnedCount
-            | Value::SpellboostsFrom(_)
+            | Value::XFrom(_)
             | Value::AllySigils(_)
             | Value::EnteredThisBattleNamed(_)
             | Value::FaithSplit(_)
@@ -351,6 +351,7 @@ impl Game {
             | Effect::SummonDeadCard
             | Effect::DestroyOwnCrest(..)
             | Effect::Spellboost(..)
+            | Effect::RaiseX(..)
             | Effect::AddEarthSigils { .. }
             | Effect::DrawForOpponent(..)
             | Effect::LowerEnemyLeaderMaxLife(..)

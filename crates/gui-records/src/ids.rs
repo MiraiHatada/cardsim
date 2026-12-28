@@ -167,9 +167,7 @@ pub fn new_player_input(seat: usize) -> &'static str {
 
 /// 選択欄 `field` の値 `value` を指すメニュー項目のID。
 /// 値の名前には種類の語や値のIDを使い、ラベルや並び順は使わない。
-pub fn select_item(field: &str, value: &str) -> ElementId {
-    id(format!("{field}-item-{value}"))
-}
+pub use cardsim_gui_parts::widgets::select_item;
 
 /// 記録の詳細でプレイヤーを選ぶときの値の名前。
 pub fn player_pick_value(pick: PlayerPick) -> String {

@@ -122,3 +122,15 @@ fn lumiore_raises_max_pp_and_jailer_damages_at_accelerate() {
     assert_eq!(g.player(Seat::Second).board[0].life, 3);
     assert!(g.player(Seat::First).board.is_empty());
 }
+
+/// 残りPPが5以上なら(card:10672110) は【アクセラレート】できない 《FAQ:y9jxauh4t9》。
+/// 場が埋まっていればフォロワーとしてもプレイできない。
+#[test]
+fn clumsy_puppet_cannot_be_accelerated_with_enough_pp() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::new(&[CLUMSY_PUPPET], 5));
+    common::player_mut(&mut g, Seat::First).board = (0..5)
+        .map(|i| unit(600 + i, common::QUICKBLADER, 1, 1, 0))
+        .collect();
+    assert!(!g.legal_actions(&db).contains(&Action::Play { hand: 0 }));
+}

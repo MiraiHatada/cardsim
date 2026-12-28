@@ -26,14 +26,6 @@ pub(crate) fn actions_pane(ui: Ui, screen: &PlayScreen, input: &DockInput) -> An
                 .child(labels.mode_prompt(&prompt.card_name)),
         );
     }
-    if let Some((seat, _)) = screen.mulligan {
-        controls = controls.child(
-            div()
-                .text_size(px(13.))
-                .text_color(palette.header)
-                .child(labels.mulligan_prompt(seat)),
-        );
-    }
     let (heading, entries) = if screen.selected_actions.is_empty() {
         (labels.playable(screen.actions.len()), &screen.actions)
     } else {
@@ -74,10 +66,12 @@ pub(crate) fn actions_pane(ui: Ui, screen: &PlayScreen, input: &DockInput) -> An
         }
     }
     let mut buttons = h_flex().gap(px(6.)).flex_wrap();
-    for &(button, action) in &screen.buttons {
+    // 【モード】は盤面の選択肢で選ぶ。
+    let shown = |&&(button, _): &&(GameButton, _)| !matches!(button, GameButton::Mode(_));
+    for &(button, action) in screen.buttons.iter().filter(shown) {
         let label = labels.button(button, screen.mode.as_ref());
         let role = match button {
-            GameButton::EndTurn | GameButton::Mulligan => ButtonRole::Primary,
+            GameButton::EndTurn => ButtonRole::Primary,
             _ => ButtonRole::Normal,
         };
         let press = input.button.clone();

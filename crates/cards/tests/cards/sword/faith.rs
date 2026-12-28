@@ -171,6 +171,7 @@ fn idometa_evolve_shows_the_faith_paid_down_by_five() {
     );
 }
 
+// 信仰値を5ずつ2回消費すると、1回の【エンハンス】で+1/+1する能力が2回働く 《FAQ:iwip48z6s9kh》。
 #[test]
 fn idometa_evolve_pays_five_and_the_faith_buffs_on_enhanced_plays_stacking() {
     let db = card_db();
@@ -304,4 +305,30 @@ fn idometa_faith_buffs_before_the_rezeal_crest() {
     let me = game.player(Seat::First);
     assert_eq!((me.board[0].atk, me.board[0].life), (10, 10));
     assert_eq!((me.board[1].atk, me.board[1].life), (4, 4));
+}
+
+/// 【進化時】には自身の信仰値だけを参照する。
+/// 別の信仰の信仰値が5でも(card:10624120) の【進化時】は働かない 《FAQ:3magt62y9n》。
+#[test]
+fn idometa_evolve_ignores_the_value_of_another_faith() {
+    let db = card_db();
+    let sham = 10354110;
+    let mut g = faith_game(&db, &[]);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.leader_area.faiths.push(cardsim_core::Faith {
+        source: CardId::new(sham),
+        value: 5,
+        granted: Vec::new(),
+    });
+    me.board = vec![follower_with_tribes(
+        600,
+        IDOMETA,
+        1,
+        1,
+        cardsim_core::Tribes::ENCROACHER,
+    )];
+    g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+    let faiths = &g.player(Seat::First).leader_area.faiths;
+    assert_eq!((faiths[0].value, faiths[0].granted.len()), (0, 0));
+    assert_eq!((faiths[1].value, faiths[1].granted.len()), (5, 0));
 }

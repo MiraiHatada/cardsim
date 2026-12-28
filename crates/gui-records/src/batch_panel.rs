@@ -1,7 +1,7 @@
 //! 2件以上を選んだときの「まとめて直す」欄。
 //!
 //! 欄の順は見本に揃える：読むだけの事実・種類・自分のデッキと版・タグを足す・タグ・「ごみ箱へ」と「書き出す」・注記。
-//! 選ぶ欄は `fields::select`、タグを外す×は `gui-parts` の `close_mark` を使う。
+//! 選ぶ欄は `gui-parts` の `select`、タグを外す×は `gui-parts` の `close_mark` を使う。
 
 use cardsim_app::MatchKind;
 use cardsim_gui_parts::mark::close_mark;
@@ -12,11 +12,11 @@ use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Entity, ParentElement, Role, TestSupportExt as _, div, px};
 
-use crate::fields::{SelectItem, on, select};
 use crate::input::BulkInput;
 use crate::screen::BulkPanel;
 use crate::summary::{input_field, label_row};
 use crate::{RecordsUi, ids};
+use cardsim_gui_parts::widgets::{SelectItem, on, select};
 
 /// 左の見出しの幅（`summary` と揃える）。
 const LABEL_W: f32 = 76.;

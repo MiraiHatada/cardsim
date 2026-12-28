@@ -349,3 +349,30 @@ fn drake_alzard_gains_its_crest_when_destroyed() {
         10844112
     );
 }
+
+/// (card:10144112) を持つリーダーが0回復しても、1ダメージの能力は働く 《カードQ&A:10144110#2》。
+#[test]
+fn scorching_crest_triggers_on_a_heal_of_zero() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    hold(&mut game, Seat::First, SCORCHING_CREST, None);
+    play(&db, &mut game, Seat::First, BUTLER, 10);
+    assert_eq!(game.player(Seat::First).life, 19);
+}
+
+/// 【超進化時】で相手にクレストを持たせるが、相手がすでに持っていれば2つ目は持たない 《カードQ&A:10144110#3》。
+#[test]
+fn burnite_super_evolve_does_not_give_a_second_scorching_crest() {
+    let db = card_db();
+    for held in [false, true] {
+        let mut game = setup(&db, &[], 7);
+        common::player_mut(&mut game, Seat::First).board = vec![unit(&db, 1, 10144110)];
+        if held {
+            hold(&mut game, Seat::Second, SCORCHING_CREST, None);
+        }
+        game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+        let crests = &game.player(Seat::Second).leader_area.crests;
+        assert_eq!(crests.len(), 1, "held before: {held}");
+        assert_eq!(crests[0].card, CardId::new(SCORCHING_CREST));
+    }
+}

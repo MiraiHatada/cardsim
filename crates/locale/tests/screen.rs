@@ -147,17 +147,27 @@ fn the_board_texts_put_their_arguments_in_place() {
     assert_eq!(Locale::Ja.cost_line(5), "コスト 5");
     assert_eq!(Locale::Ja.mode_button(0, Some("A")), "（1）A");
     assert_eq!(Locale::Ja.mode_button(2, None), "（3）");
+    assert_eq!(
+        Locale::Ja.mode_heading(1, 0),
+        "モードを1つ選択してください。"
+    );
+    assert_eq!(
+        Locale::Ja.mode_heading(2, 1),
+        "モードを2つ選択してください。（1/2）"
+    );
     assert_eq!(Locale::Ja.fuse_done(), "【融合】の素材を決める");
+    assert_eq!(Locale::Ja.card_action(Some(1)), "アクト（1）");
+    assert_eq!(Locale::Ja.card_action(None), "融合");
+    assert_eq!(
+        Locale::Ja.fuse_heading(),
+        "【融合】するカードを選択してください。"
+    );
     assert_eq!(Locale::Ja.mulligan_button(), "マリガンを決定");
 }
 
 /// 開始画面と状態の文が引数をそれぞれの位置に出す。
 #[test]
 fn the_start_texts_put_their_arguments_in_place() {
-    assert_eq!(Locale::Ja.humans([true, true]), "両方");
-    assert_eq!(Locale::Ja.humans([true, false]), "先攻");
-    assert_eq!(Locale::Ja.humans([false, true]), "後攻");
-    assert_eq!(Locale::Ja.humans([false, false]), "なし");
     assert_eq!(Locale::Ja.player("人間", Some("デッキ")), "人間 / デッキ");
     assert_eq!(
         Locale::Ja.player("CPU（貪欲）", Some("テスト用ドラゴン（ランプ除去）")),
@@ -165,10 +175,6 @@ fn the_start_texts_put_their_arguments_in_place() {
         "the deck name keeps its own parentheses instead of nesting them"
     );
     assert_eq!(Locale::Ja.player("人間", None), "人間");
-    assert_eq!(Locale::Ja.seat_deck(SeatName::First), "先攻のデッキ");
-    assert_eq!(Locale::Ja.your_seat(), "あなたの席");
-    assert_eq!(Locale::Ja.opponent(), "相手");
-    assert_eq!(Locale::Ja.agent_delay(), "相手の着手間隔");
     assert_eq!(Locale::Ja.start_game(), "対局を始める");
     assert_eq!(Locale::Ja.status(false, true, false, false), "対戦終了");
     assert_eq!(Locale::Ja.status(false, false, false, true), "記録の再生");
@@ -241,7 +247,7 @@ fn the_notice_texts_put_their_arguments_in_place() {
         "設定を保存できない：エラー"
     );
     assert_eq!(Locale::Ja.record_opened(), "記録を開いた");
-    assert_eq!(Locale::Ja.record_resumed(3), "記録の3手目から再開した");
+    assert_eq!(Locale::Ja.record_resumed(3), "記録の3手目から再開");
     assert_eq!(Locale::Ja.reseeded(3), "3手目の盤面から新しい乱数で続けた");
     assert_eq!(
         Locale::Ja.annotations_differ(2),
@@ -275,7 +281,7 @@ fn the_problem_texts_put_their_arguments_in_place() {
     // 同名の枚数と禁止の文は、app の `the_deck_problem_sentences_keep_their_shape` が確かめる。
     assert_eq!(
         Locale::Ja.deck_incomplete(39),
-        "途中（枚数が39枚、40枚に足りない）"
+        "枚数不足（枚数が39枚、40枚に足りない）"
     );
     assert_eq!(Locale::Ja.deck_size(41), "枚数が41枚（40枚）");
     assert_eq!(
@@ -284,7 +290,7 @@ fn the_problem_texts_put_their_arguments_in_place() {
     );
     assert_eq!(
         Locale::Ja.unavailable_cards(&["1".to_string(), "2".to_string()]),
-        "この形式で使えないカードがある（1、2）"
+        "この形式で使用できないカードがある（1、2）"
     );
     assert_eq!(
         Locale::Ja.unknown_limits(3, 4),
@@ -351,7 +357,6 @@ fn the_agent_kind_names_are_the_words_inside_the_cpu_parentheses() {
 fn the_menu_status_and_panel_texts_read_as_written() {
     assert_eq!(Locale::Ja.seed(), "seed");
     assert_eq!(Locale::Ja.seed_value(42), "seed 42");
-    assert_eq!(Locale::Ja.delay_ms(500), "500 ms");
     assert_eq!(Locale::Ja.turn_tag(2), "T2");
     assert_eq!(Locale::Ja.menu_title("題", 'F'), "題(F)");
     assert_eq!(
@@ -406,7 +411,6 @@ fn the_menu_status_and_panel_texts_read_as_written() {
     assert_eq!(Locale::Ja.menu_rename(), "名前を変更");
     assert_eq!(Locale::Ja.menu_about(), "バージョン情報");
     assert_eq!(Locale::Ja.about("1.2"), "cardsim 1.2");
-    assert_eq!(Locale::Ja.play_title(), "cardsim 対戦");
 
     assert_eq!(Locale::Ja.new_game(), "新しい対局");
     assert_eq!(Locale::Ja.tab_close(), "タブを閉じる");
@@ -426,9 +430,7 @@ fn the_menu_status_and_panel_texts_read_as_written() {
         "相手：CPU（貪欲）"
     );
     assert_eq!(Locale::Ja.step_number(3), "手 3");
-    assert_eq!(Locale::Ja.hidden_state(true), "非公開情報：表示");
-    assert_eq!(Locale::Ja.hidden_state(false), "非公開情報：隠す");
-    assert_eq!(Locale::Ja.swap(), "交換");
+    assert_eq!(Locale::Ja.hidden_shown(), "非公開情報を表示中");
     assert_eq!(Locale::Ja.disc(DiscName::EndTurn), "ターン\n終了");
     assert_eq!(Locale::Ja.disc(DiscName::Waiting), "相手の番");
     assert_eq!(Locale::Ja.disc(DiscName::Latest), "最新の手へ\n戻る");
@@ -472,15 +474,26 @@ fn the_menu_status_and_panel_texts_read_as_written() {
         "読み筋はまだ記録されていません。候補ごとの先の手の並びを、ここに出します。"
     );
     assert_eq!(Locale::Ja.mode_prompt("カード"), "カード：【モード】を選ぶ");
+    assert_eq!(Locale::Ja.mulligan_own(true), "自分");
+    assert_eq!(Locale::Ja.mulligan_own(false), "相手");
     assert_eq!(
-        Locale::Ja.mulligan_prompt(SeatName::First),
-        "マリガン（先攻）：戻すカードをクリックして選ぶ"
+        Locale::Ja.mulligan_class_line(ClassName::Dragon, Some(SeatName::Second)),
+        "ドラゴン・後攻"
     );
+    assert_eq!(
+        Locale::Ja.mulligan_class_line(ClassName::Dragon, None),
+        "ドラゴン"
+    );
+    assert_eq!(Locale::Ja.mulligan_returned(0), "何も戻しませんでした");
+    assert_eq!(Locale::Ja.mulligan_returned(2), "2枚を戻しました");
+    assert_eq!(Locale::Ja.mulligan_decide(0), "何も戻さない");
+    assert_eq!(Locale::Ja.mulligan_decide(3), "3枚を戻す");
+    assert_eq!(Locale::Ja.mulligan_keep_lane(true), "手札");
+    assert_eq!(Locale::Ja.mulligan_keep_lane(false), "残す");
+    assert_eq!(Locale::Ja.mulligan_deck("自分"), "自分のデッキ");
+    assert_eq!(Locale::Ja.mulligan_deck_count(36), "36枚");
     assert_eq!(Locale::Ja.playable(3), "指せる手（3）");
-    assert_eq!(
-        Locale::Ja.selected_actions(),
-        "選んだカードの行動（強調された対象をクリックしても指せます）"
-    );
+    assert_eq!(Locale::Ja.selected_actions(), "選んだカードの行動");
     assert_eq!(Locale::Ja.battle_log(), "対戦ログ");
     assert_eq!(Locale::Ja.position(1, 10), "1 / 10手");
     assert_eq!(Locale::Ja.replay_first(), "最初の盤面（Home）");

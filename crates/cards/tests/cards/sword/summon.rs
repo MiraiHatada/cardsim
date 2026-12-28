@@ -270,6 +270,7 @@ fn tenken_juyo_summons_three_soldiers() {
 
 /// 【ファンファーレ】【エンハンス_7】【エンハンス_8】の3行がそれぞれ1体ずつ出し、各行の「それ」だけにキーワードを与える [rule:referent.same-sentence]。
 /// 8 PPでは3行とも働くが、(card:10621110) のキーワードは1体ずつ違う。
+/// 【エンハンス_8】でプレイすれば【エンハンス_7】の行も働く 《FAQ:m4yms1o-4pig》。
 #[test]
 fn lord_noel_summons_soldiers_with_different_keywords_by_enhance() {
     let db = card_db();

@@ -31,7 +31,7 @@ fn name(cards: &Cards, id: CardId) -> String {
 }
 
 /// 対局の見出しに従って操作権限と手札の公開範囲を決める。
-/// 画面が足すのは「隠れた情報を見せる」だけ。
+/// 画面が足すのは「隠れた情報を見せる」だけ。人間のいない対局は両方の手札を公開する。
 #[test]
 fn the_header_decides_who_plays_and_what_shows() {
     let cards = common::test_cards();
@@ -59,13 +59,37 @@ fn the_header_decides_who_plays_and_what_shows() {
 
     let agents = session_of_agents(&cards);
     assert_eq!(agents.human_seats(), [false, false]);
-    assert_eq!(agents.visibility(false), Visibility::hidden());
+    assert_eq!(
+        agents.visibility(false),
+        Visibility {
+            hand_face_up: [true, true]
+        }
+    );
     assert!(!cards.interaction(&agents).operable());
     assert!(cards.interaction(&agents).can_step_agent());
 }
 
 fn session_of_agents(cards: &Cards) -> Session {
     session(cards, ["greedy", "greedy"])
+}
+
+/// 読むだけで開いた記録は、人間がいなくても手札を伏せる。
+#[test]
+fn an_opened_record_of_agents_keeps_the_hands_face_down() {
+    let cards = common::test_cards();
+    let mut played = session_of_agents(&cards);
+    let mut greedy = GreedyAgent::new(3);
+    // 記録には1手以上が要る。
+    played
+        .step_agent(&cards, &mut greedy)
+        .expect("the agent acts");
+    let record = played.to_record(&cards).expect("the record is written");
+    let mut opened = Session::default();
+    opened
+        .open(&cards, &record, "test")
+        .expect("the record opens");
+    assert!(opened.is_read_only());
+    assert_eq!(opened.visibility(false), Visibility::hidden());
 }
 
 /// どの手札も裏のとき、ログと `Agent` の候補は手札に残ったカードの名前を出さない。
@@ -116,7 +140,7 @@ fn the_log_of_face_down_hands_names_only_played_cards() {
 
     let timeline = cards.timeline(
         &session,
-        session.visibility(false),
+        Visibility::hidden(),
         Seat::First,
         cardsim_app::Labels::JA,
     );
@@ -331,6 +355,7 @@ fn the_faith_is_on_the_board() {
         faiths[0].name,
         cards.catalog().get(faith).expect("the card").def.name
     );
+    assert_eq!(faiths[0].giver.as_ref().map(|card| card.id), Some(faith));
     assert_eq!(faiths[0].value, 0);
     assert_eq!(faiths[0].granted, 0);
     assert!(board.seat(Seat::Second).faiths.is_empty());

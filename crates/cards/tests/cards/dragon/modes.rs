@@ -243,3 +243,51 @@ fn bird_eye_view_summons_the_mouse_and_damages_a_random_enemy() {
     assert_eq!(board_ids(&game, Seat::First), vec![CURIOUS_MOUSE]);
     assert_eq!(game.player(Seat::Second).board[0].life, 6);
 }
+
+/// (card:10941110)。
+const RIPPER_CLAWED_THIEF: u32 = 10941110;
+/// (card:10703210)。元のコスト1のアミュレット。
+const CITY_OF_BABELON: u32 = 10703210;
+
+/// 《文面:11043310》
+/// 《文面:11012110》
+///
+/// （1）の途中で誘発した能力は（2）の後ろに並ぶ [rule:mode.options-separate]。
+/// 実機でも、（2）の+1/+0の後に(card:11012110) が+2/+1した。
+#[test]
+fn the_mouse_summoned_by_a_mode_reacts_after_the_remaining_mode() {
+    let db = card_db();
+    let mut game = setup(&db, &[BIRD_EYE_VIEW], 3);
+    common::player_mut(&mut game, Seat::First).board = vec![
+        unit(&db, 10, RIPPER_CLAWED_THIEF),
+        unit(&db, 11, CITY_OF_BABELON),
+    ];
+
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    let moments = game
+        .step_recording(&db, Action::Choose(Pick::Mode(1)))
+        .unwrap();
+
+    let order: Vec<String> = common::event_trace(&moments)
+        .into_iter()
+        .filter(|line| line.starts_with("stats changed") || line.starts_with("fired"))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            format!("stats changed {RIPPER_CLAWED_THIEF}"),
+            format!("stats changed {CURIOUS_MOUSE}"),
+            format!("fired First {CURIOUS_MOUSE}"),
+            format!("stats changed {CURIOUS_MOUSE}"),
+        ]
+    );
+    let stats: Vec<(i32, i32)> = game
+        .player(Seat::First)
+        .board
+        .iter()
+        .filter(|u| u.card != CardId::new(CITY_OF_BABELON))
+        .map(|u| (u.atk, u.life))
+        .collect();
+    assert_eq!(stats, vec![(2, 1), (4, 2)]);
+}

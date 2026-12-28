@@ -1,10 +1,11 @@
 //! 下の右の欄：対戦ログと再生の操作。入力は [`DockInput`] で呼び側へ返す。
 
-use cardsim_app::{TimelineEntry, TimelineView};
+use cardsim_app::{DeckRow, TimelineEntry, TimelineView};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, IntoElement, ParentElement, Role, ScrollHandle, TestSupportExt as _, div, px,
+    AnyElement, FontWeight, IntoElement, ParentElement, Role, ScrollHandle, TestSupportExt as _,
+    div, px,
 };
 
 use crate::ids;
@@ -16,9 +17,13 @@ use super::DockInput;
 const LOG_W: f32 = 380.;
 
 /// 下の右：対戦ログと、その下の再生の操作。`scroll` はログのスクロールの位置。
+/// `deck` があれば、ログと再生の操作の代わりに、見出しとデッキの残りを出す。
+/// `can` は、再生の操作で前へ戻れるか、次へ進めるか。
 pub(crate) fn log_pane(
     ui: Ui,
     timeline: &TimelineView,
+    can: [bool; 2],
+    deck: Option<(&str, &[DeckRow])>,
     scroll: &ScrollHandle,
     input: &DockInput,
 ) -> AnyElement {
@@ -84,13 +89,25 @@ pub(crate) fn log_pane(
         });
     }
 
-    v_flex()
+    let pane = v_flex()
         .w(px(LOG_W))
         .flex_none()
         .h_full()
         .p(px(8.))
-        .gap(px(6.))
-        .child(pane_heading(palette, ui.labels.battle_log()))
+        .gap(px(6.));
+    if let Some((title, rows)) = deck {
+        let count = rows.iter().map(|row| row.remaining).sum();
+        return pane
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(pane_heading(palette, ui.labels.mulligan_deck(title)))
+                    .child(pane_heading(palette, ui.labels.mulligan_deck_count(count))),
+            )
+            .child(deck_rows(ui, rows))
+            .into_any_element();
+    }
+    pane.child(pane_heading(palette, ui.labels.battle_log()))
         .child(log.role(Role::List).test_support())
         .child(
             h_flex()
@@ -101,7 +118,7 @@ pub(crate) fn log_pane(
                 .border_color(palette.border)
                 .children(transport(
                     ui,
-                    timeline,
+                    can,
                     [
                         ids::PLAY_LOG_FIRST,
                         ids::PLAY_LOG_PREVIOUS,
@@ -113,6 +130,69 @@ pub(crate) fn log_pane(
                 ))
                 .child(position(ui, timeline)),
         )
+        .into_any_element()
+}
+
+/// デッキの残りを2列に並べる。左の列を上から下まで埋めてから右の列に移る。
+/// 欄が狭いので、3列にすると名前が読めない。
+fn deck_rows(ui: Ui, rows: &[DeckRow]) -> AnyElement {
+    let palette = ui.palette;
+    let per_column = rows.len().div_ceil(2).max(1);
+    let line = |index: usize, row: &DeckRow| {
+        labelled(
+            ids::deck_left(index),
+            Role::ListItem,
+            format!("{} {} {}", row.cost, row.name, row.remaining),
+        )
+        .h(px(25.))
+        .flex_none()
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .border_b_1()
+        .border_color(palette.border)
+        .text_size(px(12.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(20.))
+                .rounded_full()
+                .bg(palette.cost)
+                .text_color(palette.cost_text)
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_weight(FontWeight::BOLD)
+                .child(row.cost.to_string()),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+        .child(row.remaining.to_string())
+        .test_support()
+    };
+    let lines: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| line(index, row))
+        .collect();
+    let mut lines = lines.into_iter().peekable();
+    let mut grid = h_flex().items_start().gap(px(12.));
+    while lines.peek().is_some() {
+        grid = grid.child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .children(lines.by_ref().take(per_column)),
+        );
+    }
+    v_flex()
+        .id(ids::PLAY_DECK_LEFT)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(grid)
+        .role(Role::List)
+        .test_support()
         .into_any_element()
 }
 
@@ -198,9 +278,14 @@ mod tests {
                 zoom: 1.,
             };
             let input = recording(&self.log);
-            div()
-                .size_full()
-                .child(log_pane(ui, &self.timeline, &self.scroll, &input))
+            div().size_full().child(log_pane(
+                ui,
+                &self.timeline,
+                [true, true],
+                None,
+                &self.scroll,
+                &input,
+            ))
         }
     }
 

@@ -1676,3 +1676,31 @@ fn fierce_landing_summons_and_hits_every_enemy() {
     assert_eq!(g.player(Seat::Second).life, enemy_life - 5);
     assert_eq!(g.player(Seat::First).life, own_life);
 }
+
+/// 手札がこのカードだけなら捨てるカードは無いが【ファンファーレ】は働き、Xを0としてダメージを与える 《カードQ&A:10144110#1》。
+#[test]
+fn burnite_alone_in_hand_deals_zero_damage_to_every_enemy_follower() {
+    let db = card_db();
+    let mut game = setup(&db, &[10144110], 7);
+    common::player_mut(&mut game, Seat::Second).board = vec![
+        follower(900, QUICKBLADER, 1, 3),
+        follower(901, QUICKBLADER, 1, 3),
+    ];
+    let ids: Vec<_> = game
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.id)
+        .collect();
+    let cemetery = game.player(Seat::First).cemetery;
+    let moments = game.step_recording(&db, Action::Play { hand: 0 }).unwrap();
+    let damaged: Vec<_> = moments
+        .iter()
+        .filter_map(|m| match m.event {
+            cardsim_core::ViewEvent::UnitDamaged { unit, amount } => Some((unit, amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(damaged, vec![(ids[0], 0), (ids[1], 0)]);
+    assert_eq!(game.player(Seat::First).cemetery, cemetery);
+}

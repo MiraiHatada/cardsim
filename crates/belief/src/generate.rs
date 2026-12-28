@@ -515,10 +515,13 @@ fn transforms_into(effect: &cardsim_core::Effect, into: CardId) -> bool {
             .any(|e| transforms_into(e, into))
 }
 
-/// 手札で働く能力が効くまでに要る起点の数。【スペルブースト時】の回数の条件は、その回数。
+/// 手札で変身するまでに必要な起点の数。
 fn required_firings(effect: &cardsim_core::Effect) -> u32 {
     match effect {
-        cardsim_core::Effect::If(cardsim_core::Cond::SpellboostsAtLeast(n), _) => u32::from(*n),
+        cardsim_core::Effect::If(cardsim_core::Cond::XRaisedAtLeast(n), _) => u32::from(*n),
+        cardsim_core::Effect::Afterwards(inner) => required_firings(inner),
+        // 起点ごとにXが1ずつ増えるので、すべての段の条件を満たすには最大の増加分が必要。
+        cardsim_core::Effect::Seq(steps) => steps.iter().map(required_firings).max().unwrap_or(1),
         _ => 1,
     }
 }
@@ -4950,6 +4953,19 @@ mod tests {
         });
         assert!(!choice.matches_hand(&db, &card));
         assert!(choice.matches_deck(&db, &card));
+    }
+
+    /// 「その後、」に続くXの条件からも、変身に必要な起点の数を求める [rule:resolve.afterwards]。
+    #[test]
+    fn a_spellboost_count_after_afterwards_is_the_required_firings() {
+        let effect = Effect::Afterwards(Box::new(Effect::If(
+            cardsim_core::Cond::XRaisedAtLeast(5),
+            Box::new(Effect::TransformThis(CardId::new(91))),
+        )));
+        assert_eq!(required_firings(&effect), 5);
+        // 条件を判定する前にXが1増えるので、5回目の起点で変身する。
+        let raising = Effect::Seq(vec![Effect::RaiseX(1), effect]);
+        assert_eq!(required_firings(&raising), 5);
     }
 
     /// 複数枚を選ぶ選択は、同じまとまりの `Pick` が続く。まとまりの最後の次の移動で出るなら、先の `Pick` も避ける。

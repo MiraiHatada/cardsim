@@ -138,3 +138,50 @@ fn festive_cerberus_adds_coco_then_mimi() {
     assert_eq!(hand_ids(&g, Seat::First), vec![COCO, MIMI]);
     assert_eq!(g.player(Seat::First).life, own - 2);
 }
+
+/// (card:10651310)。
+const ADVENT_OF_THE_ELD_SIGHT: u32 = 10651310;
+
+/// 手札9枚、墓場 `cemetery` で(card:10651310) をプレイする。
+fn play_advent_with_a_full_hand(cemetery: u32) -> cardsim_core::Game {
+    let db = common::card_db();
+    let mut hand = [QUICKBLADER; 9];
+    hand[0] = ADVENT_OF_THE_ELD_SIGHT;
+    let mut g = setup(&db, &hand, 3);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.cemetery = cemetery;
+    me.life = 18;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g
+}
+
+/// 《文面:10651310》
+///
+/// 【ネクロマンス】を払えるかは引く前の墓場の数で決まる。引いたときに燃えた1枚は数えない [rule:resolve.payment-at-start]。
+/// 実機では手札9枚・墓場3で1枚燃えたが、墓場を消費しなかった。
+/// 処理後の墓場は `3 + 1（燃えたカード）+ 1（スペル自身）= 5`。
+#[test]
+fn a_card_burned_by_an_earlier_step_does_not_make_necromancy_payable() {
+    let g = play_advent_with_a_full_hand(3);
+
+    let me = g.player(Seat::First);
+    assert_eq!(
+        me.hand.len(),
+        9,
+        "8 cards after the play, and one of the 2 burns"
+    );
+    assert_eq!(me.cemetery, 5, "nothing is paid");
+    assert_eq!(me.life, 18, "no heal");
+}
+
+/// 引く前の墓場が4なら払う。処理後の墓場は `4 + 1（燃えたカード）- 4 + 1（スペル自身）= 2` [rule:resolve.payment-at-start]。
+#[test]
+fn necromancy_after_a_draw_pays_when_the_cemetery_was_enough_at_the_start() {
+    let g = play_advent_with_a_full_hand(4);
+
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 9);
+    assert_eq!(me.cemetery, 2, "4 are paid");
+    assert_eq!(me.life, 20, "healed by 2");
+}

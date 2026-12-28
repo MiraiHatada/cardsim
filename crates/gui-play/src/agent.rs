@@ -1,33 +1,28 @@
-use std::time::Instant;
-
-use cardsim_app::{AgentOutcome, Match};
+use cardsim_app::AgentOutcome;
 use gpui_kit::prelude::*;
 
-use super::view::{PlayView, SelectionState};
+use super::view::PlayView;
 
 impl PlayView {
     /// 相手の手番なら、別のスレッドでCPUに手を選ばせる。
-    /// 計算開始から少なくとも `config.delay` が経過してから適用し、1手ごとの変化を目で追えるようにする。
+    /// 選んだ手は `Match` が保持し、手と手の間が過ぎたらまとめ役が対局に入れる。
     ///
     /// 画面か自分のタブが後ろにいる間は考え始めない。人間が指す対局が、見ていない間に進むのを防ぐ。
-    /// 考えている途中の手は、そのまま終わらせて適用する。
+    /// すでに始めた思考は中断せず、結果を保持して前に戻ってから適用する。
     pub(super) fn schedule_agent(&mut self, cx: &mut Context<Self>) {
-        if !self.in_front(cx) {
-            return;
-        }
-        let Some(job) = self.game.as_mut().and_then(Match::start_agent) else {
+        let Some(job) = self
+            .game
+            .as_mut()
+            .zip(self.director.as_mut())
+            .and_then(|(game, director)| director.start_agent(game))
+        else {
             return;
         };
-        let delay = self.config.delay;
         cx.spawn(async move |this, cx| {
-            let started = Instant::now();
             let outcome = cx
                 .background_executor()
                 .spawn(async move { job.think() })
                 .await;
-            if let Some(rest) = delay.checked_sub(started.elapsed()) {
-                cx.background_executor().timer(rest).await;
-            }
             this.update(cx, |this, cx| {
                 this.agent_moved(outcome, cx);
             })
@@ -38,15 +33,20 @@ impl PlayView {
 
     /// やめた対局の結果では、今の対局のログの位置も計測も動かさない。
     fn agent_moved(&mut self, outcome: AgentOutcome, cx: &mut Context<Self>) {
-        let Some(game) = self.game.as_mut().filter(|game| game.owns(&outcome)) else {
+        if !self.game.as_ref().is_some_and(|game| game.owns(&outcome)) {
             return;
-        };
+        }
         self.metrics
             .borrow_mut()
             .agent_ms
             .push(outcome.elapsed.as_secs_f64() * 1000.0);
-        if game.finish_agent(outcome) {
-            self.selection = SelectionState::default();
+        let moved = self.direct(cx, |director, game| {
+            let before = game.session().len();
+            director.receive_agent(game, outcome);
+            game.session().len() != before
+        });
+        if moved == Some(true) {
+            self.selection.clear();
         }
         self.changed(cx);
     }

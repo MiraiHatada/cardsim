@@ -1,39 +1,59 @@
 //! クレストと【信仰】の丸。5つの枠を分け合う [rule:crest.shared-slots]。
 
-use cardsim_app::{FaceView, SeatView};
+use cardsim_app::{CardInfo, CrestKey, FaceView, SeatView};
 use cardsim_gui_parts::art::{ArtSize, Drawn};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, FontWeight, IntoElement, ObjectFit, ParentElement, Role, TestSupportExt as _, div,
-    img,
+    AnyElement, BorderStyle, Div, FontWeight, IntoElement, ObjectFit, ParentElement, Rgba, Role,
+    Stateful, TestSupportExt as _, canvas, div, img, px, quad, transparent_black,
 };
 
 use crate::ids;
+use crate::input::{InfoCard, Touch};
+use crate::scene::BoardScene;
 use crate::view::at;
-use cardsim_gui_parts::unit::unit;
+use cardsim_gui_parts::unit::{unit, zoom};
 use cardsim_gui_parts::widgets::{Ui, labelled, with_tooltip};
 
 const SLOTS: usize = 5;
 const DISC: f32 = 34.;
 const GAP: f32 = 5.;
+/// 読んでいる印の線を、丸の縁から外へ離す幅。信仰の縁は印と同じ色なので、離さないと縁に紛れる。
+const RING_OUT: f32 = 3.5;
 
 /// 各枠に表示するクレストか【信仰】。
 struct Crest<'a> {
+    key: CrestKey,
+    giver: Option<&'a CardInfo>,
     name: &'a str,
     face: &'a FaceView,
     faith: bool,
     count: Option<u32>,
 }
 
+impl Crest<'_> {
+    /// カード情報に出す付与元のカード。絵は丸と同じものを使う。
+    fn info(&self) -> Option<InfoCard> {
+        self.giver.map(|info| InfoCard {
+            image_key: self.face.image_key.clone(),
+            info: info.clone(),
+        })
+    }
+}
+
 /// 枠の並び。信仰が先で、クレストは得た順に続く。
 fn crests(view: &SeatView) -> Vec<Crest<'_>> {
     let faiths = view.faiths.iter().map(|faith| Crest {
+        key: CrestKey::Faith(view.seat, faith.card),
+        giver: faith.giver.as_ref(),
         name: &faith.name,
         face: &faith.face,
         faith: true,
         count: Some(faith.value),
     });
     let crests = view.crests.iter().map(|crest| Crest {
+        key: CrestKey::Crest(crest.instance),
+        giver: crest.giver.as_ref(),
         name: &crest.name,
         face: &crest.face,
         faith: false,
@@ -65,12 +85,15 @@ fn initials(name: &str) -> String {
 }
 
 /// 5つの枠。`mirrored` なら右端から埋める。
+/// 選んでいる途中は幕の下にあり、押すと選択をやめる。
 pub(crate) fn crest_row(
     ui: Ui,
+    scene: &BoardScene,
     view: &SeatView,
     left: f32,
     top: f32,
     mirrored: bool,
+    touch: Touch<'_>,
 ) -> Vec<AnyElement> {
     let crests = crests(view);
     (0..SLOTS)
@@ -78,7 +101,18 @@ pub(crate) fn crest_row(
             let column = if mirrored { SLOTS - 1 - slot } else { slot };
             let x = left + column as f32 * (DISC + GAP);
             match crests.get(slot) {
-                Some(crest) => disc(ui, view, slot, crest, x, top),
+                Some(crest) => {
+                    let reading = scene.marks.reading_crest == Some(crest.key);
+                    let press =
+                        (!scene.marks.dimmed()).then(|| touch.press_crest(crest.key, crest.info()));
+                    let disc = disc(ui, view, slot, crest, (x, top), reading);
+                    match press.flatten() {
+                        Some(press) => disc.on_click(press),
+                        None => disc,
+                    }
+                    .test_support()
+                    .into_any_element()
+                }
                 None => at(x, top)
                     .size(unit(DISC))
                     .rounded_full()
@@ -91,7 +125,35 @@ pub(crate) fn crest_row(
         .collect()
 }
 
-fn disc(ui: Ui, view: &SeatView, slot: usize, crest: &Crest<'_>, x: f32, y: f32) -> AnyElement {
+/// 読んでいる丸を囲む輪。位置と大きさを別々に画素へ丸めると中心が丸とずれるので、丸の実際の範囲を同じ画素数だけ広げて描く。
+fn ring_around(color: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let zoom = zoom(window);
+            let out = window.pixel_snap(px(RING_OUT * zoom));
+            let around = bounds.dilate(out);
+            window.paint_quad(quad(
+                around,
+                around.size.width / 2.,
+                transparent_black(),
+                px(1.5 * zoom),
+                color,
+                BorderStyle::Solid,
+            ));
+        },
+    )
+    .size_full()
+}
+
+fn disc(
+    ui: Ui,
+    view: &SeatView,
+    slot: usize,
+    crest: &Crest<'_>,
+    (x, y): (f32, f32),
+    reading: bool,
+) -> Stateful<Div> {
     let palette = ui.palette;
     let ring = if crest.faith {
         palette.text
@@ -142,6 +204,15 @@ fn disc(ui: Ui, view: &SeatView, slot: usize, crest: &Crest<'_>, x: f32, y: f32)
                 .border(unit(1.))
                 .border_color(ring),
         )
+        .when(reading, |disc| {
+            disc.child(
+                at(0., 0.)
+                    .id(ids::reading_crest(view.seat, slot))
+                    .size_full()
+                    .child(ring_around(palette.text.opacity(0.9)))
+                    .test_support(),
+            )
+        })
         .children(crest.count.map(|count| {
             let text = count.to_string();
             let width = if text.len() > 1 { 22. } else { 17. };
@@ -161,8 +232,6 @@ fn disc(ui: Ui, view: &SeatView, slot: usize, crest: &Crest<'_>, x: f32, y: f32)
                 .child(text)
         }));
     with_tooltip(disc, Some(label))
-        .test_support()
-        .into_any_element()
 }
 
 #[cfg(test)]

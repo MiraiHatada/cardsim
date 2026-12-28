@@ -357,3 +357,27 @@ fn covert_intrusion_destroys_a_follower_and_brings_the_ninja_master() {
     let ninja = &game.player(Seat::First).board[0];
     assert_eq!((ninja.card.raw(), ninja.atk, ninja.life), (10221120, 4, 5));
 }
+
+/// (card:10524122) がターン終了時に金貨を加えても、ターン終了を押した時点のスペルが1枚なら(card:10522120) は働かない 《カードQ&A:10522120》。
+#[test]
+fn kissho_frog_does_not_count_the_coin_the_unkei_crest_adds_at_the_same_turn_end() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    enemy_followers_of(&db, &mut game, FEROCIOUS_COMMANDER, 1);
+    common::player_mut(&mut game, Seat::Second).board[0].life = 9;
+    common::player_mut(&mut game, Seat::Second).board[0].max_life = 9;
+    let me = common::player_mut(&mut game, Seat::First);
+    me.board = vec![card_unit(&db, 1, KISSHO_FROG)];
+    me.leader_area.crests.push(cardsim_core::Crest {
+        id: common::test_id(800),
+        card: CardId::new(10524122),
+        countdown: Some(4),
+        once_used: false,
+        options_used: 0,
+        seq_step: 0,
+    });
+    put_in_hand(&mut game, Seat::First, &[GOLD_COIN], 0);
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(hand_ids(&game, Seat::First), vec![GOLD_COIN, GOLD_COIN]);
+    assert_eq!(game.player(Seat::Second).board[0].life, 9);
+}

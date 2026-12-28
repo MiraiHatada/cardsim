@@ -19,7 +19,7 @@ mod turn_start_damage;
 use std::mem;
 
 use cardsim_core::{CardDb, CardId, Game, Phase, ReserveCard, Seat};
-use cardsim_solve::{Answer, Plan, Question, Solution, solve};
+use cardsim_solve::{Answer, Plan, Question, Solution, learn, solve};
 
 use common::*;
 
@@ -120,4 +120,14 @@ fn assert_finds(db: &CardDb, question: &Question, shortest: u32, max_steps: u64)
     assert!(plan.length() >= shortest, "shorter than the shortest win");
     follow(db, question, &plan, 0, "found line");
     plan
+}
+
+/// 行動の実行回数を `max_steps` 回に制限しても `learn` が勝ち筋を見つけ、その手順がどの分岐でも勝つことを確かめる。
+fn assert_learns(db: &CardDb, question: &Question, max_steps: u64) {
+    let solution = learn(db, question, 0, |steps| steps < max_steps);
+    let Answer::Found(ref plan) = solution.answer else {
+        panic!("no line in {} step calls", solution.steps);
+    };
+    assert_every_branch_wins(db, question, plan, "learned line");
+    follow(db, question, plan, 0, "learned line");
 }

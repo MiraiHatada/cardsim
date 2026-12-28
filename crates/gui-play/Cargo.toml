@@ -18,6 +18,7 @@ cardsim-app = { path = "../app" }
 cardsim-gui-board = { path = "../gui-board" }
 cardsim-gui-frame = { path = "../gui-frame" }
 cardsim-gui-parts = { path = "../gui-parts" }
+cardsim-gui-playback = { path = "../gui-playback" }
 gpui-kit.workspace = true
 serde_json = { workspace = true, features = ["std"], optional = true }
 

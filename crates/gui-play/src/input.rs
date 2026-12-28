@@ -5,7 +5,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use cardsim_app::{Action, Button as GameButton, Zone};
+use cardsim_app::{
+    Action, AgentKind, Button as GameButton, CrestKey, DeckId, Environment, FormatWord, GameForm,
+    Seat, TurnOrder, Zone,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, WeakEntity};
 
@@ -13,7 +16,7 @@ use cardsim_gui_board::{BoardInput, DragCard, DragPreview, InfoCard};
 use cardsim_gui_parts::widgets::Handler;
 
 use super::dock::DockInput;
-use super::setup::{SetupChange, SetupInput};
+use super::setup::{Picker, SetupInput};
 use super::side::SideInput;
 use super::toolbar::ToolbarInput;
 use super::view::{Metrics, Nav, PlayView};
@@ -28,7 +31,12 @@ impl PlayView {
         let view = cx.entity().downgrade();
         let (metrics, drag_frames) = (metrics.clone(), drag_frames.clone());
         BoardInput {
-            inspect: Self::inspect_input(cx),
+            inspect: Rc::new(cx.listener(|this, (zone, card): &(Zone, InfoCard), _, cx| {
+                this.read_card(*zone, card, cx);
+            })),
+            inspect_crest: Rc::new(cx.listener(
+                |this, (key, card): &(CrestKey, InfoCard), _, cx| this.read_crest(*key, card, cx),
+            )),
             press: Rc::new(cx.listener(|this, zone: &Zone, _, cx| this.press_zone(*zone, cx))),
             drop: Rc::new(cx.listener(|this, &(from, onto): &(Zone, Zone), _, cx| {
                 this.dropped(from, onto, cx);
@@ -38,6 +46,24 @@ impl PlayView {
             end_turn: Rc::new(cx.listener(|this, (): &(), _, cx| this.end_turn(cx))),
             latest: Rc::new(cx.listener(|this, (): &(), _, cx| this.navigate(Nav::Last, cx))),
             extra_pp: Rc::new(cx.listener(|this, (): &(), _, cx| this.toggle_extra_pp(cx))),
+            card_action: Rc::new(cx.listener(|this, &action: &Action, _, cx| {
+                this.press_action(action, cx);
+            })),
+            mode: Rc::new(cx.listener(|this, &index: &usize, _, cx| this.press_mode(index, cx))),
+            fuse: Rc::new(cx.listener(|this, (): &(), _, cx| this.decide_fusion(cx))),
+            mulligan_inspect: Rc::new(cx.listener(
+                |this, (seat, card): &(Seat, InfoCard), _, cx| {
+                    this.show_mulligan_info(*seat, card, cx);
+                },
+            )),
+            mulligan_swap: Rc::new(cx.listener(
+                |this, &(seat, column, swap): &(Seat, usize, bool), _, cx| {
+                    this.set_mulligan_swap(seat, column, swap, cx);
+                },
+            )),
+            mulligan_decide: Rc::new(cx.listener(|this, &seat: &Seat, _, cx| {
+                this.decide_mulligan(seat, cx);
+            })),
         }
     }
 
@@ -77,10 +103,8 @@ impl PlayView {
             })),
             save: Rc::new(cx.listener(|this, (): &(), _, cx| this.save(cx))),
             end_turn: Rc::new(cx.listener(|this, (): &(), _, cx| this.end_turn(cx))),
-            toggle_hidden: Rc::new(cx.listener(|this, (): &(), _, cx| {
-                let show = !this.show_hidden;
-                this.set_show_hidden(show, cx);
-            })),
+            toggle_hidden: Rc::new(cx.listener(|this, (): &(), _, cx| this.toggle_show_hidden(cx))),
+            can_toggle_hidden: self.can_toggle_hidden(),
         }
     }
 
@@ -94,22 +118,44 @@ impl PlayView {
         }
     }
 
-    /// カードをクリックしたときにカード情報の欄へ出す。
+    /// 左の一覧の行をクリックしたときにカード情報の欄へ出す。
     fn inspect_input(cx: &Context<Self>) -> Handler<InfoCard> {
         Rc::new(cx.listener(|this, card: &InfoCard, _, cx| {
-            this.show_info(card.image_key.clone(), Some(card.info.clone()), cx);
+            this.read_listed(card, cx);
         }))
     }
 
     /// 始める前の画面の部品へ渡す入力。
     pub(super) fn setup_input(&self, cx: &Context<Self>) -> SetupInput {
         SetupInput {
-            change: Rc::new(cx.listener(|this, change: &SetupChange, _, cx| {
-                let mut config = this.config.clone();
-                change.apply(&mut config);
-                this.set_config(config, cx);
+            open: Rc::new(
+                cx.listener(|this, &(picker, open): &(Picker, bool), window, cx| {
+                    this.set_picker(picker, open, window, cx);
+                }),
+            ),
+            pick_deck: Rc::new(cx.listener(|this, &(side, deck): &(usize, DeckId), _, cx| {
+                this.pick_deck(side, deck, cx);
+            })),
+            pick_agent: Rc::new(cx.listener(|this, agent: &AgentKind, _, cx| {
+                this.pick_agent(*agent, cx);
+            })),
+            toggle_unusable: Rc::new(cx.listener(|this, (): &(), _, cx| this.toggle_unusable(cx))),
+            swap: Rc::new(cx.listener(|this, (): &(), _, cx| this.swap_decks(cx))),
+            form: Rc::new(cx.listener(|this, form: &GameForm, _, cx| {
+                this.set_game_form(*form, cx);
+            })),
+            turn_order: Rc::new(cx.listener(|this, order: &TurnOrder, _, cx| {
+                this.set_turn_order(*order, cx);
+            })),
+            reroll: Rc::new(cx.listener(|this, (): &(), window, cx| this.reroll_seed(window, cx))),
+            format: Rc::new(cx.listener(|this, format: &FormatWord, _, cx| {
+                this.set_setup_format(*format, cx);
+            })),
+            environment: Rc::new(cx.listener(|this, environment: &Environment, _, cx| {
+                this.set_environment(*environment, cx);
             })),
             start: Rc::new(cx.listener(|this, (): &(), _, cx| this.start(cx))),
+            import: Rc::new(cx.listener(|this, (): &(), _, cx| this.choose_deck_file(cx))),
         }
     }
 }
@@ -127,7 +173,7 @@ fn start_drag(
     view.update(cx, |view, cx| view.drag_started(drag.from, cx))
         .ok();
     let (metrics, drag_frames) = (metrics.clone(), drag_frames.clone());
-    let preview = DragPreview::new(drag.name.clone(), move |window| {
+    let preview = DragPreview::new(drag, move |window| {
         // 計測時だけ毎フレーム描き直す。通常はマウスの移動に合わせて描き直す。
         if drag_frames.get() {
             window.request_animation_frame();

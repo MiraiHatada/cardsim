@@ -8,8 +8,7 @@
 //!   部品が付ける id（`("table-row", n)` は表の見出しと本体で重なる）も使わない。
 //! - ここに並ぶ id は1フレームの中で一意。重複すると `window.find` がパニックする。
 
-use cardsim_app::Seat;
-use cardsim_gui_board::ids::seat;
+use cardsim_app::DeckId;
 pub use cardsim_gui_parts::id;
 use gpui_kit::ElementId;
 
@@ -65,18 +64,75 @@ pub const PLAY_DOC_ADD: &str = "play-doc-add";
 pub const TAB_EDIT: &str = "play-doc-tab-edit";
 /// 対局を始める。
 pub const PLAY_START: &str = "play-start";
-/// 人間が先攻を操作する。
-pub const PLAY_HUMAN_FIRST: &str = "play-human-first";
-/// 人間が後攻を操作する。
-pub const PLAY_HUMAN_SECOND: &str = "play-human-second";
-/// 人間が両方の席を操作する。
+/// 左右の枠に対応するIDの末尾（0が左）。
+const SIDES: [&str; 2] = ["own", "opponent"];
+/// 枠 `side` のデッキの名前。押すと一覧が開く。
+pub fn play_change(side: usize) -> ElementId {
+    id(format!("play-change-{}", SIDES[side]))
+}
+/// 枠 `side` のCPUの名前。押すと一覧が開く。
+pub fn play_cpu(side: usize) -> ElementId {
+    id(format!("play-cpu-{}", SIDES[side]))
+}
+/// 枠 `side` のデッキで始められない理由を示す帯。
+pub fn play_trouble(side: usize) -> ElementId {
+    id(format!("play-trouble-{}", SIDES[side]))
+}
+/// 枠 `side` のコスト曲線。`value` は段ごとの枚数。
+pub fn play_curve(side: usize) -> ElementId {
+    id(format!("play-curve-{}", SIDES[side]))
+}
+/// 枠 `side` に出す、デッキ `deck` のカードの一覧。
+pub fn play_cards(side: usize, deck: DeckId) -> ElementId {
+    id(format!("play-cards-{}-{deck}", SIDES[side]))
+}
+/// 枠 `side` のカードの行。
+pub fn play_card(side: usize, index: usize) -> String {
+    format!("play-card-{}-{index}", SIDES[side])
+}
+/// 枠 `side` の席の呼び名。`value` は表示文字列。
+pub fn play_seat(side: usize) -> ElementId {
+    id(format!("play-seat-{}", SIDES[side]))
+}
+/// 枠 `side` のクラス・判定・枚数の行。`value` は表示文字列。
+pub fn play_judgment(side: usize) -> ElementId {
+    id(format!("play-judgment-{}", SIDES[side]))
+}
+/// デッキの一覧。
+pub const PLAY_DECK_PICKER: &str = "play-deck-picker";
+/// CPUの一覧。
+pub const PLAY_CPU_PICKER: &str = "play-cpu-picker";
+/// デッキ一覧の検索欄。
+pub const PLAY_DECK_SEARCH: &str = "play-deck-search";
+/// 使用不可のデッキをまとめて畳んだ行。
+pub const PLAY_DECK_UNUSABLE: &str = "play-deck-unusable";
+/// 左右のデッキを入れ替える。
+pub const PLAY_SWAP: &str = "play-swap";
+/// 対戦の形：CPUと対戦。
+pub const PLAY_HUMAN_ONE: &str = "play-human-one";
+/// 対戦の形：全て手動。
 pub const PLAY_HUMAN_BOTH: &str = "play-human-both";
-/// seed を1減らす。
-pub const PLAY_SEED_DOWN: &str = "play-seed-down";
-/// seed を1増やす。
-pub const PLAY_SEED_UP: &str = "play-seed-up";
-/// seed の表示。`value` は表示文字列。
+/// 対戦の形：CPU同士。
+pub const PLAY_HUMAN_NONE: &str = "play-human-none";
+/// 自分の手番：ランダム。
+pub const PLAY_ORDER_RANDOM: &str = "play-order-random";
+/// 自分の手番：先攻。
+pub const PLAY_ORDER_FIRST: &str = "play-order-first";
+/// 自分の手番：後攻。
+pub const PLAY_ORDER_SECOND: &str = "play-order-second";
+/// シードの入力欄。
 pub const PLAY_SEED: &str = "play-seed";
+/// シードを振り直す。
+pub const PLAY_SEED_RANDOM: &str = "play-seed-random";
+/// 形式の欄。
+pub const PLAY_FORMAT: &str = "play-format";
+/// 環境の欄。
+pub const PLAY_ENVIRONMENT: &str = "play-environment-choice";
+/// デッキが1つも無いときの画面。
+pub const PLAY_SETUP_EMPTY: &str = "play-setup-empty";
+/// デッキを読み込む。
+pub const PLAY_EMPTY_IMPORT: &str = "play-empty-import";
+
 /// 対局画面のステータスバーの seed。
 pub const PLAY_SEED_VALUE: &str = "play-seed-value";
 /// 手番または対局結果の表示。`value` は表示文字列。
@@ -87,6 +143,8 @@ pub const PLAY_NOTICE: &str = "play-notice";
 pub const PLAY_STATUS: &str = "play-status";
 /// 対局画面のステータスバーに出す相手のCPUの呼び名。`value` は表示文字列。
 pub const PLAY_OPPONENT: &str = "play-opponent";
+/// 非公開情報を表示している間だけ、ステータスバーに出る。
+pub const PLAY_HIDDEN_SHOWN: &str = "play-hidden-shown";
 /// 新しい対局（始める前の画面へ）。
 pub const PLAY_NEW: &str = "play-new";
 /// 記録を保存する。
@@ -97,20 +155,17 @@ pub const PLAY_TOGGLE_HIDDEN: &str = "play-toggle-hidden";
 pub const PLAY_ACTIONS: &str = "play-actions";
 /// 対戦ログ。
 pub const PLAY_LOG: &str = "play-log";
+/// マリガンの間、対戦ログの代わりに出すデッキの残り。
+pub const PLAY_DECK_LEFT: &str = "play-deck-left";
 
-/// デッキの選択。席と、利用者のDBのデッキの一覧（`id` の昇順）の中の位置。
-pub fn play_deck(of: Seat, index: usize) -> ElementId {
-    id(format!("play-deck-{}-{index}", seat(of)))
+/// デッキの一覧の行。
+pub fn play_deck(deck: DeckId) -> ElementId {
+    id(format!("play-deck-{deck}"))
 }
 
 /// 相手のCPUの選択（`greedy`・`random`）。
 pub fn play_agent(name: &str) -> ElementId {
     id(format!("play-agent-{name}"))
-}
-
-/// 相手の着手間隔の選択（ミリ秒）。
-pub fn play_delay(ms: u64) -> ElementId {
-    id(format!("play-delay-{ms}"))
 }
 
 /// 選んだカードの行動。`Interaction::actions_from` の順。
@@ -139,6 +194,11 @@ pub fn play_candidate(index: usize) -> ElementId {
 /// 対戦ログの、表示の行の添え字が `index` の行。0は対戦開始。
 pub fn play_step(index: usize) -> ElementId {
     id(format!("play-step-{index}"))
+}
+
+/// デッキの残りの行。並びの番号で指す。
+pub fn deck_left(index: usize) -> ElementId {
+    id(format!("play-deck-left-{index}"))
 }
 
 /// 左のプレイ・墓場の一覧の行。一覧の並びの番号で指す（同じ名前とコストのカードが並んでも重ならない）。

@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use super::{
     CardDb, CardFilter, CardId, CardKind, Cond, Ctx, Evolution, Game, InstanceId, Keywords,
-    ReferentGroups, SUPER_EVOLVE_TURN, Seat, Settled, Tribes, Unit, Value,
+    ReferentGroups, SUPER_EVOLVE_TURN, Seat, Tribes, Unit, Value,
 };
 use crate::reserve::try_count;
 use crate::state::Unseen;
@@ -59,8 +59,9 @@ impl Game {
             remembered: Vec::new(),
             returned: 0,
             gone: None,
-            this_spellboosts: 0,
+            this_x_raised: 0,
             settled: Vec::new(),
+            unpayable: Vec::new(),
             faith_split: [0; 3],
             destroyed: 0,
             deck_banished: 0,
@@ -116,7 +117,7 @@ impl Game {
                 Ok(db.get(h.seen()?.0).kind == CardKind::Amulet)
             })? as i32,
             Value::ReturnedCount => ctx.returned as i32,
-            Value::SpellboostsFrom(start) => start + i32::from(ctx.this_spellboosts),
+            Value::XFrom(start) => start + i32::from(ctx.this_x_raised),
             // 自分の場のその種類の印の数をXとする（土の印・証拠）。
             Value::AllySigils(kind) => self
                 .player(ctx.controller)
@@ -228,27 +229,10 @@ impl Game {
         })
     }
 
-    /// ターン終了を押した時点で決める条件を判定する [rule:turn-end.settled]。
-    pub(super) fn eval_settled(
-        &self,
-        db: &CardDb,
-        settled: Settled<'_>,
-        ctx: &Ctx,
-    ) -> Result<bool, Unseen> {
-        match settled {
-            Settled::Cond(c) => self.eval_cond(db, c, ctx),
-            // 「信仰値を-nして」は、ターン終了を押した時点のこのカードに紐づく信仰の値がn以上かで決まる [rule:turn-end.faith-pay-settled] [rule:faith.linked]。
-            // 払うときに値を見直すのは `Effect::PayFaith` の解決。
-            Settled::FaithPay { cost, .. } => Ok(self.faith_of(db, ctx).is_some_and(|i| {
-                self.player(ctx.controller).leader_area.faiths[i].value >= u32::from(cost)
-            })),
-        }
-    }
-
     pub(super) fn eval_cond(&self, db: &CardDb, c: &Cond, ctx: &Ctx) -> Result<bool, Unseen> {
         let at = core::ptr::from_ref::<Cond>(c) as usize;
         if let Some(&(_, held)) = ctx.settled.iter().find(|(a, _)| *a == at) {
-            return Ok(held);
+            return held.ok_or(Unseen);
         }
         let me = self.player(ctx.controller);
         Ok(match c {
@@ -401,7 +385,7 @@ impl Game {
                 .board
                 .iter()
                 .any(|u| !u.is_dead() && u.has_last_words(db)),
-            Cond::SpellboostsAtLeast(n) => ctx.this_spellboosts >= *n,
+            Cond::XRaisedAtLeast(n) => ctx.this_x_raised >= *n,
             // このバトル中に場に出た、このカード以外のカードXの枚数がn以上なら（(card:10931110)） [rule:count.same-name-entered]。
             Cond::EnteredThisBattleNamedAtLeast(card, n) => {
                 self.entered_this_battle(ctx.controller, *card, ctx.source) >= i32::from(*n)

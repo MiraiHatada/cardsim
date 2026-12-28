@@ -3,10 +3,13 @@
 use std::rc::Rc;
 
 use cardsim_app::{
-    ActionCue, BoardView, Class, DiscName, EndReason, HandView, Outcome, Seat, Zone,
+    ActionCue, BoardCardView, BoardView, CardAction, Class, CrestKey, DiscName, EndReason,
+    FusionPrompt, HandView, ModePrompt, Outcome, Place, PlayingCard, Seat, Zone,
 };
 use cardsim_gui_parts::art::{ArtSize, card_art_size};
 use cardsim_gui_parts::widgets::CardFrame;
+
+use crate::mulligan::MulliganScene;
 
 /// 盤面の表示データ。画面側で作り、[`Board::show`](crate::Board::show) に渡す。
 #[derive(Clone, Debug)]
@@ -28,6 +31,18 @@ pub struct BoardScene {
     /// 対局の操作を受けてよいか。偽でも印は描き、カードの詳細は返す。
     pub operable: bool,
     pub marks: Marks,
+    /// 選んだカードでできる【アクト】か【融合】。あれば持ち主の側のボタンを押せる。
+    pub card_action: Option<CardAction>,
+    /// プレイしてから対象などを選び終えるまでのカード。盤面の手札にはもう無い。
+    pub playing: Option<PlayingCard>,
+    /// 【モード】の選択中に拡大表示する場のカード。場には宣言前の姿で残る。
+    pub acting: Option<BoardCardView>,
+    /// 利用者が選んでいる【モード】。
+    pub mode: Option<ModePrompt>,
+    /// 利用者が選んでいる【融合】の素材。融合するカードと素材は、手札から抜いて盤面の上に並べる。
+    pub fusion: Option<FusionPrompt>,
+    /// マリガンの場面。あれば盤面を暗くして重ねる。
+    pub mulligan: Option<MulliganScene>,
 }
 
 /// 終局の勝敗と理由。
@@ -40,18 +55,28 @@ pub struct ResultView {
 /// 盤面の場所に付ける印。
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
-    /// クリックで選んだ起点のカード。
+    /// クリックで選んだ起点のカード。見た目は変えず、支援技術にだけ伝える。
     pub selected: Option<Zone>,
+    /// 対象などを選んでいる途中の、効果を使っているカード。
+    pub using: Option<Zone>,
+    /// カード情報に出しているカード。
+    pub reading: Option<Zone>,
+    /// 付与元のカードをカード情報に出しているクレストか信仰。
+    pub reading_crest: Option<CrestKey>,
+    /// 攻撃先を選ぶためにつかんだカード。
+    pub attacker: Option<Zone>,
     /// 行動の起点になるカード。操作を受けるときはドラッグできる。
     pub sources: Vec<Zone>,
     /// カードごとに取れる行動。枠の色を決める。
     pub cues: Vec<(Zone, ActionCue)>,
     /// 点滅させる行き先か対象。
     pub targets: Vec<Zone>,
+    /// 複数の対象を選ぶ途中で、すでに選んだ場所。
+    pub picked: Vec<Zone>,
+    /// 選んでいる途中で盤面を暗くするとき、明るく残すカード。`None` なら暗くしない。
+    pub bright: Option<Vec<Zone>>,
     /// 行動一覧でカーソルを合わせた項目が指す場所。
     pub hovered: Vec<Zone>,
-    /// マリガンで交換に指定した手札。
-    pub swaps: Vec<Zone>,
     /// 各落とし先と、そこへ落とせるカード。
     pub drops: Vec<(Zone, Vec<Zone>)>,
 }
@@ -61,6 +86,9 @@ impl Marks {
     pub(crate) fn at(&self, zone: Zone) -> Mark {
         Mark {
             selected: self.selected == Some(zone),
+            using: self.using == Some(zone),
+            reading: self.reading == Some(zone),
+            attacker: self.attacker == Some(zone),
             source: self.sources.contains(&zone),
             cue: self
                 .cues
@@ -68,9 +96,26 @@ impl Marks {
                 .find(|(known, _)| *known == zone)
                 .map(|&(_, cue)| cue),
             target: self.targets.contains(&zone),
+            attacked: self.attacker.is_some() && self.targets.contains(&zone),
+            picked: self.picked.contains(&zone),
+            dark: self
+                .bright
+                .as_ref()
+                .is_some_and(|bright| !bright.contains(&zone)),
             hovered: self.hovered.contains(&zone),
-            swap: self.swaps.contains(&zone),
         }
+    }
+
+    /// 対象の選択中に盤面を暗くしているか。【モード】と【融合】は専用の幕を使うので含めない。
+    pub(crate) fn dimmed(&self) -> bool {
+        self.bright.is_some()
+    }
+
+    /// `seat` の手札に、選べるカードがあるか。
+    pub(crate) fn picks_from_hand(&self, seat: Seat) -> bool {
+        self.targets
+            .iter()
+            .any(|zone| zone.seat == seat && matches!(zone.place, Place::Hand(_)))
     }
 
     /// `onto` へ落とせるカード。
@@ -85,29 +130,45 @@ impl Marks {
 /// 盤面の場所の強調。枠の色を決める（[`Marks::at`]）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Mark {
-    /// クリックで選んだ起点のカード。
+    /// クリックで選んだ起点のカード。浮かせず、枠の色にも反映しない。
     pub selected: bool,
+    /// 効果を使っているカード。浮かせるだけで、枠の色には反映しない。
+    pub using: bool,
+    /// カード情報に出しているカード。枠の内側に線を引く。
+    pub reading: bool,
+    /// 攻撃の相手を選んでいるカード。
+    pub attacker: bool,
     /// 押して行動の起点にできる。枠の色には反映しない。
     pub source: bool,
     /// カードが取れる行動の印。
     pub cue: Option<ActionCue>,
     /// 点滅させる行き先か対象。
     pub target: bool,
+    /// 攻撃の相手に選べる `target`。
+    pub attacked: bool,
+    /// 選び終えた対象。点滅させず、浮かせない。
+    pub picked: bool,
+    /// 暗くするカード。
+    pub dark: bool,
     /// 行動一覧でカーソルを合わせた項目がこの場所を指すか。
     pub hovered: bool,
-    /// マリガンで交換に指定した手札。
-    pub swap: bool,
 }
 
 impl Mark {
+    /// 札を浮かせるか。攻撃の相手は、狙っている間だけ浮かせるので含めない [fact:screen.attack-lift]。
+    pub(crate) fn lifted(self) -> bool {
+        self.using || self.attacker || self.target && !self.attacked
+    }
+
+    /// 枠の外に橙の輪を付けるか。
+    pub(crate) fn ringed(self) -> bool {
+        self.target || self.attacker
+    }
+
     /// 札の枠。取れる行動と選べる対象の色は実機に合わせる [fact:screen.card-frames]。
-    /// 印が重なれば、選択中・マリガン・対象・取れる行動の順に優先する。
+    /// 印が重なれば、対象・取れる行動の順に優先する。
     pub(crate) fn frame(self) -> CardFrame {
-        if self.selected {
-            CardFrame::Picked
-        } else if self.swap {
-            CardFrame::Swap
-        } else if self.hovered || self.target {
+        if self.attacker || self.hovered || self.target || self.picked {
             CardFrame::Target
         } else {
             match self.cue {
@@ -156,9 +217,17 @@ mod tests {
             cue: Some(cue),
             ..Mark::default()
         };
+        let selected = Mark {
+            selected: true,
+            ..cue(ActionCue::AttackLeader)
+        };
         let target = Mark {
             target: true,
             ..cue(ActionCue::AttackLeader)
+        };
+        let attacker = Mark {
+            attacker: true,
+            ..selected
         };
         for theme in Theme::ALL {
             let palette = Palette::of(theme);
@@ -169,7 +238,9 @@ mod tests {
                 (cue(ActionCue::AttackLeader), "green"),
                 (cue(ActionCue::AttackFollowers), "yellow"),
                 (cue(ActionCue::Engage), "yellow"),
+                (selected, "green"),
                 (target, "orange"),
+                (attacker, "orange"),
             ] {
                 let color = mark.frame().color(palette);
                 assert_eq!(hue(color), expected, "{}: {mark:?}", theme.name());

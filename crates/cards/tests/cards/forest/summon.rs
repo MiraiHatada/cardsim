@@ -509,3 +509,22 @@ fn icy_lily_sharpens_arriving_snowmen_and_hands_over_two_more() {
     let wild = &g.player(Seat::First).board[3];
     assert_eq!((wild.card.raw(), wild.atk, wild.life), (90001140, 3, 1));
 }
+
+/// (card:10412110) が場の最後の空きを埋めると、選んだ(card:10001130) は場に出ず、プレイしたカードは手札に戻る 《カードQ&A:10412110》。
+#[test]
+fn chloe_returns_without_the_follower_when_the_board_is_full() {
+    let db = card_db();
+    let mut game = setup_game(&db);
+    for i in 0..4 {
+        add_follower(&mut game, Seat::First, 600 + i, QUICKBLADER, 1, 1);
+    }
+    common::player_mut(&mut game, Seat::First).pp = 8;
+    give_hand(&mut game, Seat::First, CHLOE);
+    give_hand(&mut game, Seat::First, 10001130);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.board.len(), 4);
+    assert!(me.board.iter().all(|u| u.card == CardId::new(QUICKBLADER)));
+    assert!(me.hand.iter().any(|h| h.card() == CardId::new(CHLOE)));
+}

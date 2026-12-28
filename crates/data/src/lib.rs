@@ -119,9 +119,9 @@ pub struct CardCatalog {
 }
 
 impl CardMeta {
-    /// 【モード】の選択肢「（1）…」「（2）…」の文面。順に並べ、無ければ空。
-    pub fn mode_options(&self) -> Vec<String> {
-        self.text.mode_options()
+    /// 【モード】の選択肢「（1）…」「（2）…」の文面。詳細は [`CardText::mode_options`]。
+    pub fn mode_options(&self, evolving: bool) -> Vec<String> {
+        self.text.mode_options(evolving)
     }
 }
 

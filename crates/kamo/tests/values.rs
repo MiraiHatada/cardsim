@@ -194,6 +194,13 @@ fn state_fields() -> Vec<(&'static str, ReserveState)> {
             },
         ),
         (
+            "{x:1}",
+            ReserveState {
+                x_raised: 1,
+                ..Default::default()
+            },
+        ),
+        (
             "{fused:10111110/10111120,fused-turn:7}",
             ReserveState {
                 fused: vec![CardId::new(10111110), CardId::new(10111120)],
@@ -257,7 +264,7 @@ fn cost_fields_at_the_bounds_read_back_as_written() {
 fn a_state_with_every_field_reads_and_writes() {
     let (text, _) = with_state(
         "{atk:+1,life:-2,deck-atk:+3,deck-life:-4,cost:-1,cost-until-first:-1,\
-         cost-until-second:+1,deck-halve:2,deck-cost:-2,lost:2,evolves-seen:3,boost:1,\
+         cost-until-second:+1,deck-halve:2,deck-cost:-2,lost:2,evolves-seen:3,boost:1,x:2,\
          fused:10111110/10111120,granted:10272310.1,kw:ward/rush,fused-turn:7}",
     );
     let record = parse_record(&text).expect("the record is readable");

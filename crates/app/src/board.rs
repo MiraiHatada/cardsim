@@ -17,8 +17,9 @@ use std::sync::LazyLock;
 
 use cardsim_cards::{CrestCrop, CrestIdTable, crest_id_table};
 use cardsim_core::{
-    Action, CardDb, CardDef, CardId, CardKind, Class, DeckBottom, Evolution, Game, InstanceId,
-    Keywords, LeaderMarks, Outcome, Phase, Seat, SigilKind, Tribes, ViewEvent,
+    Action, Activation, CardDb, CardDef, CardId, CardKind, Class, DeckBottom, Evolution, Game,
+    InstanceId, Keywords, LeaderMarks, Outcome, Phase, ReserveCard, Seat, SigilKind, Tribes,
+    ViewEvent,
 };
 use cardsim_data::{CardCatalog, CardMeta};
 
@@ -83,17 +84,22 @@ pub struct FaceView {
     pub diameter: u32,
 }
 
+/// クレストか信仰のIDに対応する絵の切り抜き範囲。表に無ければ進化前の絵の中央やや上を切り抜く。
+fn crest_crop(id: CardId) -> CrestCrop {
+    static TABLE: LazyLock<CrestIdTable> = LazyLock::new(crest_id_table);
+    TABLE.get(id).copied().unwrap_or(CrestCrop {
+        crest: id,
+        evolved: false,
+        x: 500,
+        y: 350,
+        diameter: 195,
+    })
+}
+
 impl FaceView {
-    /// `id` はクレストか信仰のID。切り方の表に無ければ、進化前の絵の上寄りの真ん中を切る。
+    /// `id` はクレストか信仰のID。
     fn new(catalog: &CardCatalog, id: CardId) -> Self {
-        static TABLE: LazyLock<CrestIdTable> = LazyLock::new(crest_id_table);
-        let crop = TABLE.get(id).copied().unwrap_or(CrestCrop {
-            crest: id,
-            evolved: false,
-            x: 500,
-            y: 350,
-            diameter: 195,
-        });
+        let crop = crest_crop(id);
         let evolution = if crop.evolved {
             Evolution::Evolved
         } else {
@@ -113,6 +119,13 @@ fn faith_id(source: CardId) -> CardId {
     CardId::new(source.raw() / 10 * 10 + 2)
 }
 
+/// 盤面の丸を識別するキー。クレストは個体IDで、個体IDの無い信仰は持ち主と信仰を置いたカードのIDで区別する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrestKey {
+    Crest(InstanceId),
+    Faith(Seat, CardId),
+}
+
 /// リーダーが持つクレスト。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrestView {
@@ -122,6 +135,8 @@ pub struct CrestView {
     /// カード名から「クレスト：」を外したもの。
     pub name: String,
     pub face: FaceView,
+    /// 付与元のカード。定義が無ければ `None`。
+    pub giver: Option<CardInfo>,
     pub countdown: Option<u8>,
     /// カードが読む数。
     pub counts: Vec<CountRow>,
@@ -134,6 +149,8 @@ pub struct FaithView {
     pub card: CardId,
     pub name: String,
     pub face: FaceView,
+    /// 置いたカードの情報。定義が無ければ `None`。
+    pub giver: Option<CardInfo>,
     /// 信仰値。
     pub value: u32,
     /// 得ている能力の数（「自分の信仰は「…」を持つ」。繰り返しを含む）。
@@ -292,6 +309,8 @@ pub enum HandView {
 /// 表の手札のカード。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HandCardView {
+    /// 個体。場に出ると、場のカードとして新しい個体になる。
+    pub instance: InstanceId,
     pub id: CardId,
     pub name: String,
     pub image_key: Option<String>,
@@ -327,12 +346,51 @@ pub struct ChoiceView {
     pub card: Option<CardId>,
     /// その名前。データが無ければ `"?"`。
     pub card_name: String,
+    /// 能力を使うカードの場所。プレイしたカードはどの領域にも無いので `None`（[`PlayingCard`] が持つ）。
+    pub source: Option<Zone>,
     /// これまでに選んだ場所。
     pub picked: Vec<Zone>,
     /// 相手のリーダーを選んだか。
     pub picked_leader: bool,
     /// これまでに選んだ【モード】の選択肢。
     pub picked_modes: Vec<usize>,
+}
+
+/// プレイしてから対象や【モード】を選び終えるまでのカード。
+/// 盤面ではもう手札に無いので、プレイする前の手札から作る。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayingCard {
+    pub seat: Seat,
+    /// プレイする前の手札での位置。
+    pub hand: usize,
+    pub card: HandCardView,
+}
+
+/// `seat` が盤面 `before` でプレイした手札の `hand` 番のカード。
+/// 手札を見せない席では、選んでいることも相手に見えないので `None` [rule:choose.pending-hidden]。
+pub(crate) fn playing_card(
+    before: &Game,
+    db: &CardDb,
+    catalog: &CardCatalog,
+    seat: Seat,
+    hand: usize,
+    visibility: Visibility,
+) -> Option<PlayingCard> {
+    if !visibility.hand_face_up[seat.index()] {
+        return None;
+    }
+    let counter = Counter {
+        game: before,
+        db,
+        catalog,
+        visibility,
+    };
+    let card = before.player(seat).hand.get(hand)?;
+    Some(PlayingCard {
+        seat,
+        hand,
+        card: hand_card_view(&counter, seat, card),
+    })
 }
 
 /// 画面が見せる対局の段階。
@@ -356,7 +414,23 @@ impl PhaseView {
     }
 }
 
+/// 先攻のマリガンを隠す場合は、履歴上のその手の添え字を返す。
+/// 後攻の手札だけが見えるときは、後攻が決めるまで先攻が戻した枚数を隠す [fact:screen.mulligan]。
+pub(crate) fn concealed_mulligan(steps: &[Step], visibility: Visibility) -> Option<usize> {
+    if visibility.hand_face_up != [false, true] {
+        return None;
+    }
+    // 履歴の末尾でマリガンの手番が先攻から後攻に移っていれば、後攻はまだ決めていない。
+    let [.., before, last] = steps else {
+        return None;
+    };
+    (before.game.phase == Phase::Mulligan(Seat::First)
+        && last.game.phase == Phase::Mulligan(Seat::Second))
+    .then(|| steps.len() - 1)
+}
+
 /// 手札を非公開にする席の選択開始と途中の `Choose` を、確定まで隠す。
+/// [`concealed_mulligan`] の手も隠す。
 pub(crate) struct HiddenChoices {
     /// 非表示にする手。添字はセッション内の位置。
     pub hidden: Vec<bool>,
@@ -369,6 +443,9 @@ impl HiddenChoices {
         let mut hidden = vec![false; steps.len()];
         let mut declaration = vec![None; steps.len()];
         let mut pending: [Option<usize>; 2] = [None, None];
+        if let Some(index) = concealed_mulligan(steps, visibility) {
+            hidden[index] = true;
+        }
         for index in 1..steps.len() {
             let before = steps[index - 1].game.phase;
             let after = steps[index].game.phase;
@@ -634,6 +711,11 @@ fn choice_view(game: &Game, catalog: &CardCatalog) -> ChoiceView {
         ..ChoiceView::default()
     };
     if let Some(pending) = &game.pending {
+        choice.source = match &pending.activation {
+            Activation::Play { .. } => None,
+            Activation::Evolve { unit, .. } | Activation::Engage { unit } => zone_of(game, *unit),
+            Activation::Fuse { card } => zone_of(game, *card),
+        };
         for slot in &pending.slots {
             for &id in &slot.picked {
                 if let Some(zone) = zone_of(game, id) {
@@ -663,6 +745,32 @@ fn zone_of(game: &Game, id: InstanceId) -> Option<Zone> {
     })
 }
 
+fn hand_card_view(counter: &Counter<'_>, seat: Seat, card: &ReserveCard) -> HandCardView {
+    let Counter { db, catalog, .. } = *counter;
+    let meta = catalog.get(card.card());
+    let def = db.contains(card.card()).then(|| db.get(card.card()));
+    let stats = def.map(|def| HandStats {
+        cost: i32::from(card.cost(def)),
+        printed_cost: i32::from(def.cost),
+        atk: def.atk + card.atk_mod_total(),
+        life: def.life + card.life_mod_total(),
+        printed_atk: def.atk,
+        printed_life: def.life,
+        is_follower: def.kind == CardKind::Follower,
+        kind: def.kind,
+    });
+    HandCardView {
+        instance: card.id,
+        id: card.card(),
+        name: card_name(db, meta, card.card()),
+        image_key: meta.map(|meta| meta.image_hash.clone()),
+        class: def.map(|def| def.class),
+        stats,
+        info: card_info(db, catalog, meta, card.card()),
+        counts: counter.hand(seat, card.id),
+    }
+}
+
 fn seat_view(
     game: &Game,
     db: &CardDb,
@@ -685,6 +793,7 @@ fn seat_view(
         catalog,
         visibility,
     };
+    let giver = |id: CardId| card_info(db, catalog, catalog.get(id), id);
     let crests = player
         .leader_area
         .crests
@@ -697,6 +806,7 @@ fn seat_view(
                 |meta| meta.def.name.trim_start_matches("クレスト：").to_string(),
             ),
             face: FaceView::new(catalog, crest.card),
+            giver: giver(crest_crop(crest.card).parent()),
             countdown: crest.countdown,
             counts: counter.crest(seat, crest.card, crest.id),
         })
@@ -709,6 +819,7 @@ fn seat_view(
             card: faith.source,
             name: card_name(db, catalog.get(faith.source), faith.source),
             face: FaceView::new(catalog, faith_id(faith.source)),
+            giver: giver(faith.source),
             value: faith.value,
             granted: faith.granted.len(),
         })
@@ -760,27 +871,7 @@ fn seat_view(
             if !visibility.hand_face_up[seat.index()] {
                 return HandView::Hidden;
             }
-            let meta = catalog.get(card.card());
-            let def = db.contains(card.card()).then(|| db.get(card.card()));
-            let stats = def.map(|def| HandStats {
-                cost: i32::from(card.cost(def)),
-                printed_cost: i32::from(def.cost),
-                atk: def.atk + card.atk_mod_total(),
-                life: def.life + card.life_mod_total(),
-                printed_atk: def.atk,
-                printed_life: def.life,
-                is_follower: def.kind == CardKind::Follower,
-                kind: def.kind,
-            });
-            HandView::FaceUp(HandCardView {
-                id: card.card(),
-                name: card_name(db, meta, card.card()),
-                image_key: meta.map(|meta| meta.image_hash.clone()),
-                class: def.map(|def| def.class),
-                stats,
-                info: card_info(db, catalog, meta, card.card()),
-                counts: counter.hand(seat, card.id),
-            })
+            HandView::FaceUp(hand_card_view(&counter, seat, card))
         })
         .collect();
     let marks = player.leader_marks.current(LeaderMarks::NONE);

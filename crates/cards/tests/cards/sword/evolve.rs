@@ -183,3 +183,57 @@ fn musasabi_evolve_summons_a_copy() {
     assert_eq!(p1.board[1].life, 1);
     assert!(p1.board[1].keywords.contains(Keywords::AMBUSH));
 }
+
+/// 超進化したフォロワーが相手のフォロワーを攻撃すると、受けるダメージが0でも【バリア】を失う 《カードQ&A:10123110》 《カードQ&A:10124120》。
+#[test]
+fn super_evolved_attackers_lose_the_barrier_on_attacking() {
+    let db = card_db();
+    let spends_barrier = |game: &mut Game| {
+        let id = game.player(Seat::First).board[0].id;
+        let moments = game
+            .step_recording(
+                &db,
+                Action::Attack {
+                    attacker: 0,
+                    target: AttackTarget::Follower(0),
+                },
+            )
+            .unwrap();
+        assert!(moments.iter().any(|m| matches!(
+            m.event,
+            cardsim_core::ViewEvent::KeywordsChanged {
+                unit,
+                change: cardsim_core::KeywordChange::BarrierSpent,
+            } if unit == id
+        )));
+        assert!(
+            !game.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::BARRIER)
+        );
+    };
+
+    // (card:10123110) は自身の【攻撃時】で得た【バリア】を失う。
+    let mut game = evolvable_game(&db, &[], 0);
+    common::player_mut(&mut game, Seat::First).board = vec![card_unit(&db, 600, 10123110)];
+    common::player_mut(&mut game, Seat::Second).board = vec![follower(700, QUICKBLADER, 1, 30)];
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    spends_barrier(&mut game);
+
+    // (card:10124120) の超進化で【バリア】を得た(card:90021110) を次の自分のターンに超進化させる。
+    let mut game = evolvable_game(&db, &[], 0);
+    common::player_mut(&mut game, Seat::First).sep = 2;
+    common::player_mut(&mut game, Seat::First).board =
+        vec![card_unit(&db, 600, KNIGHT), card_unit(&db, 601, EMILIA)];
+    common::player_mut(&mut game, Seat::Second).board = vec![follower(700, QUICKBLADER, 1, 30)];
+    game.step(&db, Action::SuperEvolve { unit: 1 }).unwrap();
+    assert!(
+        game.player(Seat::First).board[0]
+            .keywords
+            .contains(Keywords::BARRIER)
+    );
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    spends_barrier(&mut game);
+}

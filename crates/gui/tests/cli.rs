@@ -35,13 +35,14 @@ fn an_unknown_argument_exits_with_two() {
     assert_eq!(run(&["--no-such-flag"]).status.code(), Some(2));
 }
 
-/// 手で書いた値の解析（席・相手・テーマ・言語）は知らない値を断る。
+/// 独自に解析する引数（席・相手・手と手の間・テーマ・言語）は、未定義の値を受け付けない。
 #[test]
 fn values_the_tool_parses_are_refused_when_unknown() {
     // 終了コードは `--open`・`--play` の無いときも2なので、解析が断った値と引数の名前を誤りの文で見る。
     for (flag, value) in [
         ("--human", "nobody"),
         ("--agent", "nobody"),
+        ("--gap", "400"),
         ("--theme", "plaid"),
         ("--lang", "fr"),
     ] {

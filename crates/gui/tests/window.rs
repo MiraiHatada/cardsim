@@ -814,8 +814,9 @@ fn the_play_screen_reads_its_decks_from_the_user_store() {
     let state = gui.state();
     assert_eq!(state["screen"].as_str(), Some("setup"));
     let tree = gui.tree();
-    for (index, name) in ["test sword", "test dragon"].into_iter().enumerate() {
-        let id = ids::play_deck(Seat::First, index).to_string();
+    // 未使用のデッキは作成日時の新しい順に並ぶ。先頭を左、次を右に入れる。
+    for (side, name) in ["test dragon", "test sword"].into_iter().enumerate() {
+        let id = ids::play_change(side).to_string();
         let element = gui
             .element(&tree, &id)
             .unwrap_or_else(|| panic!("{id} is observed"));

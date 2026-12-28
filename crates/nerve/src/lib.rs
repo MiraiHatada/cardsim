@@ -70,4 +70,4 @@ pub use reading::{
 pub use scene::{Overlay, Scene, SceneState, TurnClue};
 
 /// 1行の文法と型の意味の版。いつ上げるかは crate の doc の「版」の節。
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;

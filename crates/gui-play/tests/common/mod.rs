@@ -13,13 +13,17 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+/// 手と手の間が「ふつう」のときの長さ。
+pub(crate) const NORMAL_GAP: Duration = Duration::from_millis(420);
+
 use cardsim_app::{
-    Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, DeckId, DeckVersionId,
-    GameSetup, Match, PlayerRecord, ScreenName, Seat, Session, StoredDeck, load_deck,
+    AgentKind, Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, DeckId,
+    DeckVersionId, GameForm, GameSetup, Match, PlayerRecord, ScreenName, Seat, Session, StoredDeck,
+    TurnOrder, load_deck,
 };
 use cardsim_core::{Action, Phase, Rng};
 use cardsim_gui_frame::{RecordNames, ScreenEntry, SettingsStore, Shared, Shell};
-use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayTabs, PlayView, ids};
+use cardsim_gui_play::{Gap, PlayOptions, PlayTabs, PlayView, ids};
 use cardsim_testcards::TestDeck;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
@@ -56,6 +60,13 @@ pub(crate) fn open_play(
     cx.update(cardsim_gui_play::register);
     let (shared, requests, record_names) = cx.update(|cx| {
         let shared = Shared::new(cards, user_db, images_dir, SettingsStore::default(), cx);
+        // 新しいタブでも指定した対局設定を使えるように、あらかじめ保存する。
+        if let Some(new_game) = options.new_game {
+            shared
+                .settings
+                .update(cx, |settings, cx| settings.set_new_game(new_game, cx))
+                .expect("the settings are kept in memory");
+        }
         let requests = shared.requests.clone();
         let record_names = shared.record_names.clone();
         (shared, requests, record_names)
@@ -92,31 +103,81 @@ pub(crate) fn open_play(
     }
 }
 
-/// `humans` で人が操作する席を指定し、待ち時間をなくす。
-pub(crate) fn config(humans: Humans) -> PlayConfig {
-    PlayConfig {
-        humans,
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
+/// 人が操作する席。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Humans {
+    First,
+    Second,
+    Both,
+}
+
+/// テストの対局の始め方。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Config {
+    pub(crate) humans: Humans,
+    /// 先攻・後攻のデッキID。
+    pub(crate) decks: [i64; 2],
+    pub(crate) agent: AgentKind,
+    pub(crate) seed: u64,
+    pub(crate) gap: Gap,
+}
+
+impl Config {
+    /// CPUと対戦するときは左が自分なので、自分が後攻ならデッキを逆順に並べる。
+    fn new_game(self) -> cardsim_app::NewGame {
+        let [first, second] = self.decks.map(|index| Some(DeckId::new(index)));
+        let (form, turn_order, decks) = match self.humans {
+            Humans::First => (GameForm::AgainstAgent, TurnOrder::First, [first, second]),
+            Humans::Second => (GameForm::AgainstAgent, TurnOrder::Second, [second, first]),
+            Humans::Both => (GameForm::Manual, TurnOrder::Random, [first, second]),
+        };
+        cardsim_app::NewGame {
+            decks,
+            form,
+            turn_order,
+            agent: self.agent,
+            ..cardsim_app::NewGame::default()
+        }
+    }
+
+    /// この始め方で画面を開く設定。
+    pub(crate) fn options(
+        self,
+        decks: Vec<StoredDeck>,
+        initial_match: Option<Match>,
+    ) -> PlayOptions {
+        PlayOptions {
+            decks,
+            new_game: Some(self.new_game()),
+            seed: Some(self.seed),
+            gap: self.gap,
+            initial_match,
+            show_hidden: false,
+            record_file_name: None,
+            name: None,
+        }
     }
 }
 
+/// `humans` で人が操作する席を指定し、手と手の間をなくす。
+pub(crate) fn config(humans: Humans) -> Config {
+    Config {
+        humans,
+        decks: [0, 1],
+        agent: AgentKind::Greedy,
+        seed: 1,
+        gap: Gap::None,
+    }
+}
 /// 対局を始める前の画面を開く。
 pub(crate) fn open_setup(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
     decks: Vec<StoredDeck>,
-    config: PlayConfig,
+    config: Config,
     user_db: PathBuf,
 ) -> OpenedPlay {
-    let options = PlayOptions {
-        decks,
-        config,
-        initial_match: None,
-        show_hidden: false,
-        record_file_name: None,
-        name: None,
-    };
+    let options = config.options(decks, None);
     open_play(cx, cards, options, None, user_db, None)
 }
 
@@ -290,19 +351,11 @@ pub(crate) fn open_tabs(
     decks: Vec<StoredDeck>,
     user_db: PathBuf,
 ) -> OpenedPlay {
-    let config = PlayConfig {
-        decks: [0, 1],
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
-    };
+    let config = config(Humans::First);
     let initial_match = Match::from_session(cards.clone(), session, config.agent, config.seed);
     let options = PlayOptions {
-        decks,
-        config,
-        initial_match: Some(initial_match),
         show_hidden,
-        record_file_name: None,
-        name: None,
+        ..config.options(decks, Some(initial_match))
     };
     open_play(cx, cards, options, None, user_db, None)
 }

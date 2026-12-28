@@ -232,3 +232,17 @@ fn aether_snow_white_draws_a_follower_of_cost_5_or_more() {
         .collect();
     assert_eq!(hand, vec![90041120]);
 }
+
+/// 手札9枚で(card:10562120) を進化させて引いたカードは燃えるので、(card:10564122) は働かない 《カードQ&A:10564120》。
+#[test]
+fn kukishiro_crest_ignores_a_burned_draw() {
+    let db = common::card_db();
+    for (held, summoned) in [(9, 0), (8, 1)] {
+        let mut g = setup(&db, &[QUICKBLADER; 9][..held], 0);
+        common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 10]);
+        common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(10564122, None)];
+        common::player_mut(&mut g, Seat::First).board = vec![unit(600, CORNERED_MAIDEN, 1, 3)];
+        g.step(&db, Action::Evolve { unit: 0 }).unwrap();
+        assert_eq!(g.player(Seat::First).board.len(), 1 + summoned);
+    }
+}

@@ -33,6 +33,10 @@ const EMBEDDED_MARKS: &[u8] = include_bytes!("../../../assets/recognition/marks.
 #[cfg(windows)]
 const EMBEDDED_BOARD: &[u8] = include_bytes!("../../../assets/recognition/board.bin");
 
+/// 実行ファイルに埋め込む【守護】と【バリア】の重み（`assets/recognition/covers.bin`）。
+#[cfg(windows)]
+const EMBEDDED_COVERS: &[u8] = include_bytes!("../../../assets/recognition/covers.bin");
+
 #[cfg(windows)]
 #[derive(Parser)]
 #[command(
@@ -452,6 +456,7 @@ fn run_read(args: ReadArgs, dirs: &cardsim_files::DataDirs) -> Result<(), String
         gallery,
         digits: Some(digits),
         board_model: Some(board_model),
+        covers: Some(std::borrow::Cow::Borrowed(EMBEDDED_COVERS)),
         marks: Some(std::borrow::Cow::Borrowed(EMBEDDED_MARKS)),
         no_hand,
         no_board,
@@ -520,6 +525,7 @@ mod tests {
             gallery: None,
             digits: Some(std::borrow::Cow::Borrowed(EMBEDDED_DIGITS)),
             board_model: Some(std::borrow::Cow::Borrowed(EMBEDDED_BOARD)),
+            covers: Some(std::borrow::Cow::Borrowed(EMBEDDED_COVERS)),
             marks: Some(std::borrow::Cow::Borrowed(EMBEDDED_MARKS)),
             no_hand: false,
             no_board: true,

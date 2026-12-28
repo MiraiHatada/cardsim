@@ -22,18 +22,20 @@ use std::time::Duration;
 
 mod common;
 
+use common::{Config, Humans, NORMAL_GAP, config};
+
 use cardsim_app::{
     Action, AgentKind, AgentRecord, Annotated, Annotations, Button, CardEntry, CardId, Cards,
-    DeckBody, DeckFile, Environment, Format, GameSetup, Interaction, Match, MenuName, NewDeck,
-    Notice, Place, PlayerRecord, ScreenName, Seat, Session, StoredDeck, UserStore, Zone,
+    DeckBody, DeckFile, Environment, Format, GameSetup, Interaction, Match, MenuName, MoveList,
+    NewDeck, Notice, Place, PlayerRecord, ScreenName, Seat, Session, StoredDeck, UserStore, Zone,
     export_record,
 };
 use cardsim_core::{Phase, Pick, Target, ViewEvent};
 use cardsim_eumenides::{Agent, GreedyAgent};
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_parts::art::{ArtSize, Drawn};
-use cardsim_gui_play::{DELAYS_MS, Humans, Metrics, Panel};
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView, ids};
+use cardsim_gui_play::{Gap, PlayOptions, PlayView, ids};
+use cardsim_gui_play::{Metrics, Panel};
 use cardsim_kamo::{Position, Row};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Entity, InputEvent as _, KeyDownEvent,
@@ -44,6 +46,11 @@ use gpui_kit::{
 
 /// 【モード】のスペルだけのデッキ。
 fn mode_deck() -> DeckFile {
+    deck_of(cardsim_testcards::MODE_SPELL)
+}
+
+/// `card` だけのデッキ（40枚）。
+fn deck_of(card: cardsim_app::CardId) -> DeckFile {
     DeckFile {
         header: Annotations::default(),
         format: None,
@@ -51,18 +58,10 @@ fn mode_deck() -> DeckFile {
         deck: DeckBody {
             name: Some(Annotated::new("mode".to_string())),
             cards: vec![Annotated::new(CardEntry {
-                id: cardsim_testcards::MODE_SPELL,
+                id: card,
                 count: 40,
             })],
         },
-    }
-}
-
-fn config(humans: Humans) -> PlayConfig {
-    PlayConfig {
-        humans,
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
     }
 }
 
@@ -71,7 +70,7 @@ fn open(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
     decks: Vec<StoredDeck>,
-    config: PlayConfig,
+    config: Config,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
     open_with(cx, cards, decks, config, None)
 }
@@ -81,7 +80,7 @@ fn open_with(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
     decks: Vec<StoredDeck>,
-    config: PlayConfig,
+    config: Config,
     initial_session: Option<Session>,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
     let opened = open_shell(cx, cards, decks, config, initial_session, None);
@@ -93,7 +92,7 @@ fn open_with_images(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
     decks: Vec<StoredDeck>,
-    config: PlayConfig,
+    config: Config,
     images_dir: Option<PathBuf>,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
     let opened = open_shell(cx, cards, decks, config, None, images_dir);
@@ -105,22 +104,24 @@ fn open_shell(
     cx: &mut TestAppContext,
     cards: Arc<Cards>,
     decks: Vec<StoredDeck>,
-    config: PlayConfig,
+    config: Config,
     initial_session: Option<Session>,
     images_dir: Option<PathBuf>,
 ) -> common::OpenedPlay {
     let initial_match = initial_session
         .map(|session| Match::from_session(cards.clone(), session, config.agent, config.seed));
-    let options = PlayOptions {
-        decks,
-        config,
-        initial_match,
-        show_hidden: false,
-        record_file_name: None,
-        name: None,
-    };
-    let user_db = common::root().join("out/test-records/cardsim.db");
-    common::open_play(cx, cards, options, images_dir, user_db, None)
+    let options = config.options(decks, initial_match);
+    common::open_play(cx, cards, options, images_dir, unused_db(), None)
+}
+
+/// 呼び出しごとに別のDBのパスを返す。DBがあると開始画面がデッキの一覧を読み直すため、テスト間で共有しない。
+fn unused_db() -> PathBuf {
+    static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let index = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("play")
+        .join(format!("{}-{index}", std::process::id()))
+        .join("cardsim.db")
 }
 
 fn with_interaction<R>(
@@ -250,135 +251,7 @@ fn hand_card_to_play(interaction: &Interaction<'_>) -> Option<Zone> {
 }
 
 #[gpui_kit::test]
-fn the_setup_screen_starts_a_game_at_the_mulligan(cx: &mut TestAppContext) {
-    let cards = common::test_cards();
-    let decks = common::test_decks();
-    let opened = open_shell(
-        cx,
-        Arc::new(cards),
-        decks,
-        config(Humans::First),
-        None,
-        None,
-    );
-    let handle = opened.handle;
-    let view = opened.view.clone();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(view.read(cx).session().is_none());
-        window.click(ids::play_deck(Seat::Second, 2), cx);
-        assert_eq!(view.read(cx).config().decks, [0, 2]);
-        window.click(ids::play_agent("random"), cx);
-        window.click(ids::PLAY_HUMAN_BOTH, cx);
-        window.click(ids::PLAY_SEED_UP, cx);
-        window.render_frame(cx);
-        assert_eq!(window.find(ids::PLAY_SEED).value(), Some("2"));
-        assert_eq!(view.read(cx).config().agent, AgentKind::Random);
-        window.click(ids::PLAY_START, cx);
-        window.render_frame(cx);
-        let session = view.read(cx).session().expect("the game started");
-        assert_eq!(session.human_seats(), [true, true]);
-        assert_eq!(session.setup().unwrap().seed, Some(2));
-        assert!(
-            window
-                .find(ids::PLAY_PHASE)
-                .value()
-                .unwrap()
-                .starts_with("マリガン")
-        );
-    })
-    .unwrap();
-    // 「新しい対局」は、今の対局を残したまま始める前の画面のタブを足す。
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click(ids::PLAY_NEW, cx);
-    })
-    .unwrap();
-    let (count, setup) = cx.update(|cx| {
-        let tabs = opened.tabs.read(cx);
-        (
-            tabs.tab_count(),
-            tabs.front_view().read(cx).session().is_none(),
-        )
-    });
-    assert_eq!(count, 2, "the new tab is added");
-    assert!(setup, "the new tab is the screen before a game");
-    assert!(
-        cx.update(|cx| view.read(cx).session().is_some()),
-        "the game stays in its tab"
-    );
-}
-
-/// 開始画面で「両方」を選んでいる間は、CPUの種類と着手間隔を押せず、設定も変わらない。
-/// 「先攻」に戻すと、前の選択がそのまま押せるようになる。
-#[gpui_kit::test]
-fn choosing_two_humans_disables_the_cpu_settings(cx: &mut TestAppContext) {
-    let (handle, view) = open(
-        cx,
-        Arc::new(common::test_cards()),
-        common::test_decks(),
-        config(Humans::First),
-    );
-    let previous_delay = Duration::from_millis(DELAYS_MS[2]);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert_ne!(
-            window.find(ids::play_agent("greedy")).disabled(),
-            Some(true),
-            "the CPU kind is selectable while one seat is the CPU"
-        );
-        // 前の選択を、既定の着手間隔とは違う値にしておく。
-        window.click(ids::play_delay(DELAYS_MS[2]), cx);
-        window.render_frame(cx);
-        let previous_agent = view.read(cx).config().agent;
-        assert_eq!(view.read(cx).config().delay, previous_delay);
-        window.click(ids::PLAY_HUMAN_BOTH, cx);
-        window.render_frame(cx);
-        for kind in AgentKind::ALL {
-            assert_eq!(
-                window.find(ids::play_agent(kind.name())).disabled(),
-                Some(true),
-                "the CPU kind {} is not selectable with two human seats",
-                kind.name()
-            );
-        }
-        for ms in DELAYS_MS {
-            assert_eq!(
-                window.find(ids::play_delay(ms)).disabled(),
-                Some(true),
-                "the delay {ms} is not selectable with two human seats"
-            );
-        }
-        // 押しても設定は変わらない。
-        window.click(ids::play_agent("random"), cx);
-        window.click(ids::play_delay(0), cx);
-        window.render_frame(cx);
-        assert_eq!(view.read(cx).config().agent, previous_agent);
-        assert_eq!(view.read(cx).config().delay, previous_delay);
-        // 「先攻」に戻すと、前の選択が戻って押せるようになる。
-        window.click(ids::PLAY_HUMAN_FIRST, cx);
-        window.render_frame(cx);
-        assert_ne!(
-            window.find(ids::play_agent("greedy")).disabled(),
-            Some(true)
-        );
-        assert_ne!(
-            window.find(ids::play_delay(DELAYS_MS[2])).disabled(),
-            Some(true)
-        );
-        assert_eq!(view.read(cx).config().agent, previous_agent);
-        assert_eq!(view.read(cx).config().delay, previous_delay);
-        window.click(ids::play_agent("random"), cx);
-        window.click(ids::play_delay(0), cx);
-        window.render_frame(cx);
-        assert_eq!(view.read(cx).config().agent, AgentKind::Random);
-        assert_eq!(view.read(cx).config().delay, Duration::ZERO);
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
-fn the_mulligan_toggles_cards_and_confirms_the_swap(cx: &mut TestAppContext) {
+fn the_mulligan_swipes_cards_and_confirms_the_swap(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let (handle, view) = open(
         cx,
@@ -389,8 +262,7 @@ fn the_mulligan_toggles_cards_and_confirms_the_swap(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.click(ids::PLAY_START, cx);
         window.render_frame(cx);
-        window.click(board_ids::hand(Seat::First, 0), cx);
-        window.render_frame(cx);
+        let card = |column| board_ids::mulligan_card(Seat::First, column);
         let first_hand = view
             .read(cx)
             .screen()
@@ -401,39 +273,41 @@ fn the_mulligan_toggles_cards_and_confirms_the_swap(cx: &mut TestAppContext) {
             .expect("a face-up hand card")
             .name
             .clone();
-        // マリガンでも、クリックしたカードの詳細を出す。
-        assert_eq!(view.read(cx).info_card_name(), Some(first_hand.as_str()));
-        window.click(board_ids::hand(Seat::First, 2), cx);
+        // 押しただけなら、カードの詳細を出して段を変えない。
+        window.click(card(0), cx);
         window.render_frame(cx);
-        assert_eq!(
-            window.find(board_ids::hand(Seat::First, 0)).selected(),
-            Some(true)
-        );
-        assert_eq!(
-            window.find(board_ids::hand(Seat::First, 1)).selected(),
-            Some(false)
-        );
-        // 2回クリックすると戻る。
-        window.click(board_ids::hand(Seat::First, 2), cx);
+        assert_eq!(view.read(cx).info_card_name(), Some(first_hand.as_str()));
+        assert_eq!(window.find(card(0)).selected(), Some(false));
+        let swipe = |window: &mut Window, column, by: f32, cx: &mut App| {
+            let from = window.find(card(column)).bounds().center();
+            window.drag(from, from + point(px(0.), px(by)), cx);
+            window.render_frame(cx);
+        };
+        swipe(window, 0, -160., cx);
+        swipe(window, 2, -160., cx);
+        assert_eq!(window.find(card(0)).selected(), Some(true));
+        assert_eq!(window.find(card(1)).selected(), Some(false));
+        assert_eq!(window.find(card(2)).selected(), Some(true));
+        // 下へ払うと残す段に戻る。
+        swipe(window, 2, 160., cx);
+        assert_eq!(window.find(card(2)).selected(), Some(false));
         window.click(ids::play_button(Button::Mulligan), cx);
         assert_eq!(
             last_action(&view, cx),
             Some(Action::Mulligan { swap: 0b0001 })
         );
         window.render_frame(cx);
-        assert!(
-            window
-                .find(ids::PLAY_PHASE)
-                .value()
-                .unwrap()
-                .contains("後攻")
+        assert_eq!(
+            window.find(ids::PLAY_PHASE).value(),
+            Some("マリガン（後攻）")
         );
     })
     .unwrap();
 }
 
+/// 手札はつかんで場へ落としたときだけプレイする。クリックで選んで場をクリックすると、選択が外れるだけ。
 #[gpui_kit::test]
-fn a_hand_card_is_played_by_clicking_it_and_then_the_field(cx: &mut TestAppContext) {
+fn clicking_a_hand_card_and_then_the_field_only_clears_the_selection(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let (handle, view) = open(
         cx,
@@ -458,7 +332,7 @@ fn a_hand_card_is_played_by_clicking_it_and_then_the_field(cx: &mut TestAppConte
         window.render_frame(cx);
         assert_eq!(window.find(board_ids::zone(from)).selected(), Some(true));
         let screen = view.read(cx).screen().unwrap();
-        assert!(screen.targets.contains(&Zone::field(seat)));
+        assert!(screen.targets.is_empty(), "a click aims at nothing");
         assert!(window.try_find(ids::play_action(0)).is_some());
         // Esc で選び直せる。
         window.press("escape", cx);
@@ -466,42 +340,8 @@ fn a_hand_card_is_played_by_clicking_it_and_then_the_field(cx: &mut TestAppConte
         assert_eq!(window.find(board_ids::zone(from)).selected(), Some(false));
         window.click(board_ids::zone(from), cx);
         window.click(board_ids::field(seat), cx);
-        assert_eq!(steps(&view, cx), before + 1);
-        assert!(matches!(last_action(&view, cx), Some(Action::Play { .. })));
-    })
-    .unwrap();
-}
-
-/// 選んだカードをもう一度クリックしても選択は解けない。クリックした直後にも解けない。
-#[gpui_kit::test]
-fn pressing_a_selected_hand_card_again_keeps_it_selected(cx: &mut TestAppContext) {
-    let cards = common::test_cards();
-    let (handle, view) = open(
-        cx,
-        Arc::new(cards),
-        common::test_decks(),
-        config(Humans::Both),
-    );
-    cx.update_window(handle, |_, window, cx| {
-        window.click(ids::PLAY_START, cx);
-        advance(
-            &view,
-            window,
-            cx,
-            |_| None,
-            |i| hand_card_to_play(i).is_some(),
-        );
-        let from = with_interaction(&view, cx, hand_card_to_play).unwrap();
-        // クリックした直後に解除されない（盤面の欄へ伝播していない）。
-        window.click(board_ids::zone(from), cx);
-        window.render_frame(cx);
-        assert_eq!(window.find(board_ids::zone(from)).selected(), Some(true));
-        assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
-        // 選択中のカードをもう一度クリックしても解除しない。
-        window.click(board_ids::zone(from), cx);
-        window.render_frame(cx);
-        assert_eq!(window.find(board_ids::zone(from)).selected(), Some(true));
-        assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
+        assert_eq!(steps(&view, cx), before);
+        assert_eq!(view.read(cx).screen().unwrap().selected, None);
     })
     .unwrap();
 }
@@ -726,9 +566,9 @@ fn pressing_a_card_shows_its_detail(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-/// 選択中に選べないカードをクリックすると、選択はそのままで詳細だけが替わる。
+/// 選べないカードをクリックすると、詳細と読んでいる印がそのカードへ移り、選んでいたカードは外れる。リーダーでは何も変わらない。
 #[gpui_kit::test]
-fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
+fn pressing_an_unselectable_card_reads_it_and_drops_the_selection(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let (handle, view) = open(
         cx,
@@ -746,8 +586,6 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
                     .iter()
                     .any(|zone| matches!(zone.place, cardsim_app::Place::Hand(_)))
         });
-        // 選べる手札のカードを選び、選べない場のカード・リーダー・手札をクリックしても、選択はそのまま。
-        // 詳細は場のカードと手札のクリックで替わり、リーダーでは替わらない。
         let (from, board_zone) = {
             let screen = view.read(cx).screen().unwrap();
             let board_zones: Vec<Zone> = [Seat::First, Seat::Second]
@@ -796,13 +634,22 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
         window.click(board_ids::zone(from), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
+        let before = steps(&view, cx);
         window.click(board_ids::board(board_seat, board_slot), cx);
         window.render_frame(cx);
-        assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
+        assert_eq!(view.read(cx).screen().unwrap().selected, None);
+        // 前に選んでいたカードの行き先を続けて押しても、そのカードは動かない。
+        window.click(board_ids::field(from.seat), cx);
+        window.render_frame(cx);
+        assert_eq!(steps(&view, cx), before);
+        window.click(board_ids::zone(from), cx);
+        window.click(board_ids::board(board_seat, board_slot), cx);
         assert_eq!(
             view.read(cx).info_card_name(),
             Some(board_card.name.as_str())
         );
+        window.click(board_ids::zone(from), cx);
+        window.render_frame(cx);
         // リーダーをクリックしても選択は変わらず、詳細も変えない。
         let leader_zone = with_interaction(&view, cx, |i| {
             let targets = i.drop_targets(from);
@@ -812,14 +659,12 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
                 .find(|zone| !i.sources().contains(zone) && !targets.contains(zone))
                 .expect("an unselectable leader")
         });
+        let shown = view.read(cx).info_card_name().map(str::to_string);
         window.click(board_ids::leader(leader_zone.seat), cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
-        assert_eq!(
-            view.read(cx).info_card_name(),
-            Some(board_card.name.as_str())
-        );
-        // 選べない手札（表向きの手札）をクリックしても選択は変わらず、詳細だけ替わる。
+        assert_eq!(view.read(cx).info_card_name(), shown.as_deref());
+        // 選べない手札（表向きの手札）でも、詳細が替わって選択が外れる。
         let (hand_seat, hand_slot, hand_name) = {
             let screen = view.read(cx).screen().unwrap();
             let mut found = None;
@@ -846,8 +691,63 @@ fn pressing_an_unselectable_card_keeps_the_selection(cx: &mut TestAppContext) {
         };
         window.click(board_ids::hand(hand_seat, hand_slot), cx);
         window.render_frame(cx);
-        assert_eq!(view.read(cx).screen().unwrap().selected, Some(from));
+        assert_eq!(view.read(cx).screen().unwrap().selected, None);
         assert_eq!(view.read(cx).info_card_name(), Some(hand_name.as_str()));
+    })
+    .unwrap();
+}
+
+/// 対象を選んでいる途中は、選べないカードと空いた所のクリック、`Escape` のどれでも、プレイする前の盤面に戻る。
+/// カード情報は変わらず、読んでいる印も付かない。リーダーを押しても選び続ける。
+#[gpui_kit::test]
+fn pressing_a_dark_place_while_choosing_takes_the_play_back(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let session = session_of(&cards, &deck_of(cardsim_testcards::PICK_HAND_SPELL));
+    let (handle, view) = open_with(
+        cx,
+        cards,
+        common::test_decks(),
+        config(Humans::Both),
+        Some(session),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        advance(
+            &view,
+            window,
+            cx,
+            |_| None,
+            |i| hand_card_to_play(i).is_some(),
+        );
+        let play = with_interaction(&view, cx, |i| first_play(i).unwrap());
+        view.update(cx, |view, cx| view.press_action(play, cx));
+        window.render_frame(cx);
+        // 自分の手札は選べて、相手の手札は選べない。
+        let me = with_interaction(&view, cx, |i| i.acting().unwrap());
+        let dark = Zone::hand(me.other(), 0);
+        with_interaction(&view, cx, |i| {
+            assert!(i.click(Zone::hand(me, 0)).is_some());
+            assert!(i.click(dark).is_none());
+        });
+        let chosen = steps(&view, cx);
+        let shown = view.read(cx).info_card_name().map(str::to_string);
+        window.click(board_ids::leader(me), cx);
+        window.render_frame(cx);
+        assert_eq!(steps(&view, cx), chosen, "a leader keeps the choice");
+        for way in ["card", "field", "escape"] {
+            match way {
+                "card" => window.click(board_ids::zone(dark), cx),
+                "field" => window.click(board_ids::PLAY_FIELD_GAP, cx),
+                _ => window.press("escape", cx),
+            }
+            window.render_frame(cx);
+            assert_eq!(steps(&view, cx), chosen - 1, "{way} takes the play back");
+            let screen = view.read(cx).screen().unwrap();
+            assert_eq!(screen.selected, None, "{way}");
+            assert_eq!(view.read(cx).info_card_name(), shown.as_deref(), "{way}");
+            view.update(cx, |view, cx| view.press_action(play, cx));
+            window.render_frame(cx);
+            assert_eq!(steps(&view, cx), chosen, "the card can be played again");
+        }
     })
     .unwrap();
 }
@@ -905,7 +805,9 @@ fn dragging_plays_a_card_and_attacks_and_a_bad_drop_does_nothing(cx: &mut TestAp
             (i.source(action).unwrap(), i.destination(action).unwrap())
         });
         let before = steps(&view, cx);
+        assert_eq!(view.read(cx).screen().unwrap().attacker, None);
         window.drag_to(board_ids::zone(from), board_ids::zone(onto), cx);
+        assert_eq!(view.read(cx).screen().unwrap().attacker, None);
         assert_eq!(steps(&view, cx), before + 1);
         assert!(matches!(
             last_action(&view, cx),
@@ -917,6 +819,64 @@ fn dragging_plays_a_card_and_attacks_and_a_bad_drop_does_nothing(cx: &mut TestAp
         let metrics = view.read(cx).metrics();
         assert!(metrics.drags.len() >= 3, "each drag is measured");
         assert!(metrics.drags.iter().all(|frames| !frames.is_empty()));
+    })
+    .unwrap();
+}
+
+/// 場のカードはつかんだときだけ攻撃の相手を示す。クリックで選んで相手をクリックしても攻撃しない [fact:screen.attack-lift]。
+#[gpui_kit::test]
+fn an_attack_is_aimed_by_dragging_and_never_by_clicking(cx: &mut TestAppContext) {
+    let (handle, view) = open(
+        cx,
+        Arc::new(common::test_cards()),
+        common::test_decks(),
+        config(Humans::Both),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click(ids::PLAY_START, cx);
+        // 相手のフォロワーを攻撃できる場面まで、フォロワーを並べながら進める。
+        let attack = |i: &Interaction<'_>| {
+            i.actions(cardsim_app::Labels::JA)
+                .into_iter()
+                .map(|entry| entry.action)
+                .find(|action| {
+                    matches!(
+                        action,
+                        Action::Attack {
+                            target: Target::Follower(_),
+                            ..
+                        }
+                    )
+                })
+        };
+        advance(&view, window, cx, first_play, |i| attack(i).is_some());
+        let (from, onto) = with_interaction(&view, cx, |i| {
+            let action = attack(i).unwrap();
+            (i.source(action).unwrap(), i.destination(action).unwrap())
+        });
+        let before = steps(&view, cx);
+        for target in [Zone::leader(onto.seat), onto] {
+            window.click(board_ids::zone(from), cx);
+            window.render_frame(cx);
+            let screen = view.read(cx).screen().unwrap();
+            assert_eq!(screen.selected, Some(from));
+            assert_eq!(screen.attacker, None);
+            assert!(screen.targets.is_empty(), "a click aims at nothing");
+            window.click(board_ids::zone(target), cx);
+            window.render_frame(cx);
+            assert_eq!(steps(&view, cx), before, "{target:?}");
+        }
+        assert_eq!(view.read(cx).screen().unwrap().selected, None);
+
+        let start = window.find(board_ids::zone(from)).bounds().center();
+        let held = point(start.x + px(24.), start.y);
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(held, Some(MouseButton::Left), cx);
+        let screen = view.read(cx).screen().unwrap();
+        assert_eq!(screen.attacker, Some(from));
+        assert!(screen.targets.contains(&onto));
+        window.pointer_up(held, MouseButton::Left, cx);
     })
     .unwrap();
 }
@@ -1051,20 +1011,24 @@ fn a_target_is_chosen_by_clicking_it(cx: &mut TestAppContext) {
 /// 【モード】のスペルだけのデッキ（40枚）の対局。
 /// デッキの規則に合わないので、開始画面の検査を通さずにセッションを作る。
 fn mode_session(cards: &Cards) -> Session {
-    let deck = mode_deck();
+    session_of(cards, &mode_deck())
+}
+
+/// 両者が `deck` を使う、人どうしの対局。
+fn session_of(cards: &Cards, deck: &DeckFile) -> Session {
     let setup = cardsim_app::GameSetup::new(
         7,
         [deck.deck_list().expand(), deck.deck_list().expand()],
         [
-            cardsim_app::deck_player(&deck, "human"),
-            cardsim_app::deck_player(&deck, "human"),
+            cardsim_app::deck_player(deck, "human"),
+            cardsim_app::deck_player(deck, "human"),
         ],
     );
-    Session::start(cards, setup).expect("a game with the mode deck")
+    Session::start(cards, setup).expect("the deck starts a game")
 }
 
 #[gpui_kit::test]
-fn a_mode_is_chosen_with_its_button(cx: &mut TestAppContext) {
+fn a_mode_is_chosen_on_the_board(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());
     let session = mode_session(&cards);
     let (handle, view) = open_with(
@@ -1090,14 +1054,14 @@ fn a_mode_is_chosen_with_its_button(cx: &mut TestAppContext) {
         let screen = view.read(cx).screen().unwrap();
         let prompt = screen.mode.clone().expect("the mode prompt");
         assert_eq!(prompt.modes.len(), 2);
-        // ボタンの文字は選択肢の文。
+        assert_eq!(prompt.count, 1);
         let label = window
-            .find(ids::play_button(Button::Mode(1)))
+            .find(board_ids::mode(1))
             .label()
             .map(str::to_string)
             .unwrap();
-        assert!(label.starts_with("（2）"), "{label}");
-        window.click(ids::play_button(Button::Mode(1)), cx);
+        assert_eq!(label, "リーダーを打つ");
+        window.click(board_ids::mode(1), cx);
         assert_eq!(
             view.read(cx)
                 .session()
@@ -1196,10 +1160,10 @@ fn list_rows_of_the_same_card_have_unique_ids(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_opponent_moves_by_itself_after_the_delay(cx: &mut TestAppContext) {
+fn the_opponent_moves_by_itself_after_the_gap(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let mut config = config(Humans::First);
-    config.delay = Duration::from_millis(400);
+    config.gap = Gap::Normal;
     let (handle, view) = open(cx, Arc::new(cards), common::test_decks(), config);
     cx.update_window(handle, |_, window, cx| {
         window.click(ids::PLAY_START, cx);
@@ -1209,17 +1173,21 @@ fn the_opponent_moves_by_itself_after_the_delay(cx: &mut TestAppContext) {
             "the agent's mulligan is scheduled"
         );
         window.render_frame(cx);
+        // マリガンの間は、相手が考えているかを出さない。
         assert_eq!(
             window.find(ids::PLAY_STATUS).value(),
-            Some("相手が考えています…")
+            Some("戻すカードを選んでいます")
         );
     })
     .unwrap();
-    // 計算が終わっても、待ち時間が経過するまで選んだ手は盤面に適用されない。
+    // 計算が終わっても、手と手の間が過ぎるまで選んだ手は盤面に適用されない。
     cx.run_until_parked();
     let waiting = cx.update(|cx| steps(&view, cx));
     assert_eq!(waiting, 2);
     cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| steps(&view, cx)), 2, "still inside the gap");
+    cx.executor().advance_clock(Duration::from_millis(20));
     cx.run_until_parked();
     let after = cx.update(|cx| steps(&view, cx));
     assert_eq!(after, 3, "the agent's mulligan");
@@ -1230,20 +1198,30 @@ fn the_opponent_moves_by_itself_after_the_delay(cx: &mut TestAppContext) {
         assert!(view.read(cx).thinking());
     })
     .unwrap();
-    // 相手のターンが終わるまで1手ずつ進む。
-    let mut moves = 0;
+    // 相手のターンが終わるまで、手と手の間ごとに1手ずつ進む。選択の途中の盤面は1手に数えない。
+    let moves = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let session = view.read(cx).session().expect("a game");
+            MoveList::of(session, session.visibility(false))
+                .moves()
+                .len()
+        })
+    };
+    let ended = moves(cx);
+    let mut played = ended;
     for _ in 0..200 {
-        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.executor().advance_clock(NORMAL_GAP);
         cx.run_until_parked();
-        moves += 1;
+        let now = moves(cx);
+        assert!(now <= played + 1, "one move per gap: {played} -> {now}");
+        played = now;
         if cx.update(|cx| with_interaction(&view, cx, operable)) {
             break;
         }
     }
-    let (operable, len) = cx.update(|cx| (with_interaction(&view, cx, operable), steps(&view, cx)));
+    let operable = cx.update(|cx| with_interaction(&view, cx, operable));
     assert!(operable, "the turn came back");
-    assert!(len > after + 1, "the agent made its moves");
-    assert!(moves >= len - after - 1);
+    assert!(played > ended, "the agent made its moves");
     let agent_ms = cx.update(|cx| view.read(cx).metrics().agent_ms);
     assert!(!agent_ms.is_empty());
 }
@@ -1253,7 +1231,7 @@ fn the_opponent_moves_by_itself_after_the_delay(cx: &mut TestAppContext) {
 fn a_move_of_a_game_left_behind_does_not_reach_the_next_one(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let mut config = config(Humans::First);
-    config.delay = Duration::from_millis(400);
+    config.gap = Gap::Normal;
     let opened = open_shell(
         cx,
         Arc::new(cards),
@@ -1281,7 +1259,7 @@ fn a_move_of_a_game_left_behind_does_not_reach_the_next_one(cx: &mut TestAppCont
     })
     .unwrap();
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.executor().advance_clock(NORMAL_GAP);
     cx.run_until_parked();
     cx.update(|cx| {
         let front = opened.tabs.read(cx).front_view();
@@ -1656,10 +1634,17 @@ fn stored_test_decks(db: &Path) -> Vec<StoredDeck> {
 fn the_game_is_saved_as_a_record(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let cards = Arc::new(cards);
-    let db = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/test-records/cardsim.db");
+    let db = unused_db();
+    std::fs::create_dir_all(db.parent().expect("a directory")).expect("a place to write");
     let decks = stored_test_decks(&db);
     let versions = [decks[0].version_id, decks[1].version_id];
-    let (handle, view) = open(cx, cards.clone(), decks, config(Humans::Both));
+    let start = Config {
+        decks: [decks[0].id.raw(), decks[1].id.raw()],
+        ..config(Humans::Both)
+    };
+    let options = start.options(decks, None);
+    let opened = common::open_play(cx, cards.clone(), options, None, db.clone(), None);
+    let (handle, view) = (opened.handle, opened.view);
     cx.update_window(handle, |_, window, cx| {
         window.click(ids::PLAY_START, cx);
         window.click(ids::play_button(Button::Mulligan), cx);
@@ -1715,16 +1700,19 @@ fn the_start_screen_refuses_a_deck_outside_the_environment(cx: &mut TestAppConte
     });
     let (handle, view) = open(cx, cards, decks, config(Humans::Both));
     cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
         window.click(ids::PLAY_START, cx);
         window.render_frame(cx);
         assert!(view.read(cx).session().is_none(), "the game does not start");
-        let notice = window
-            .find(ids::PLAY_NOTICE)
-            .value()
-            .map(str::to_string)
-            .unwrap();
-        assert!(notice.starts_with("対局を始められない"), "{notice}");
-        assert!(notice.contains(&outside.to_string()), "{notice}");
+        assert_eq!(window.find(ids::PLAY_START).disabled(), Some(true));
+        assert_eq!(
+            window.find(ids::play_judgment(0)).value(),
+            Some("ロイヤル 使用不可 39／40枚")
+        );
+        assert_eq!(
+            window.find(ids::PLAY_NOTICE).value(),
+            Some("先攻のデッキを直すと始められます")
+        );
     })
     .unwrap();
 }
@@ -1735,6 +1723,19 @@ fn the_start_screen_refuses_a_deck_outside_the_environment(cx: &mut TestAppConte
 fn draw(cx: &mut TestAppContext, handle: AnyWindowHandle) {
     cx.update_window(handle, |_, window, cx| {
         window.draw(cx).clear(cx);
+    })
+    .unwrap();
+}
+
+/// `zone` のカードをつかみ、離さずに少し動かす。
+fn grab(cx: &mut TestAppContext, handle: AnyWindowHandle, zone: Zone) {
+    cx.update_window(handle, |_, window, cx| {
+        let start = window.find(board_ids::zone(zone)).bounds().center();
+        let held = point(start.x + px(24.), start.y);
+        window.pointer_move(start, None, cx);
+        window.pointer_down(start, MouseButton::Left, cx);
+        window.pointer_move(held, Some(MouseButton::Left), cx);
+        assert!(cx.has_active_drag(), "the move starts the drag");
     })
     .unwrap();
 }
@@ -1920,6 +1921,33 @@ fn with_a_source(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PlayView>)
     (handle, view)
 }
 
+/// リーダーを攻撃できるカードがあり、手札から場へ落とせるカードもある場面。攻撃できるカードの場所も返す。
+fn with_an_attacker(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PlayView>, Zone) {
+    let (handle, view) = mulliganed(cx);
+    let attacker = |screen: &cardsim_gui_play::PlayScreen| {
+        let fields = [Zone::field(Seat::First), Zone::field(Seat::Second)];
+        screen
+            .drops
+            .iter()
+            .find(|(onto, _)| fields.contains(onto))?;
+        let (_, froms) = screen
+            .drops
+            .iter()
+            .find(|(onto, _)| onto.place == Place::Leader)?;
+        froms.first().copied()
+    };
+    let from = cx
+        .update_window(handle, |_, window, cx| {
+            advance_board(&view, window, cx, first_play, |screen| {
+                attacker(screen).is_some()
+            });
+            attacker(&view.read(cx).screen().unwrap()).unwrap()
+        })
+        .unwrap();
+    settle(cx, handle);
+    (handle, view, from)
+}
+
 /// ターン終了だけが合法手になると緑の枠が出る。ターン終了ボタンの大きさは変わらない。
 #[gpui_kit::test]
 fn the_end_turn_button_is_ready_only_when_no_other_move_is_left(cx: &mut TestAppContext) {
@@ -1945,14 +1973,18 @@ fn the_end_turn_button_is_ready_only_when_no_other_move_is_left(cx: &mut TestApp
     .unwrap();
 }
 
-/// 相手のCPUが考え終わるまで、時計を進めて待つ。
+/// 相手のCPUが考え終わり、その手が対局に入るまで、時計を進めて待つ。
 fn wait_for_agent(cx: &mut TestAppContext, view: &Entity<PlayView>) {
     for _ in 0..200 {
-        if !cx.update(|cx| view.read(cx).thinking()) {
+        let busy = cx.update(|cx| {
+            let view = view.read(cx);
+            view.thinking() || view.game().is_some_and(Match::has_agent_move)
+        });
+        if !busy {
             return;
         }
         cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.executor().advance_clock(NORMAL_GAP);
         cx.run_until_parked();
     }
     panic!("the agent does not finish");
@@ -1974,6 +2006,134 @@ fn mulliganed_against_the_agent(cx: &mut TestAppContext) -> (AnyWindowHandle, En
     wait_for_agent(cx, &view);
     settle(cx, handle);
     (handle, view)
+}
+
+/// 過去の盤面を表示中にCPUが選んだ手は、最新の盤面に戻ってから適用する。
+/// 適用を待つ間は思考中の表示を消す。
+#[gpui_kit::test]
+fn a_cpu_move_decided_while_looking_back_waits_for_the_latest_board(cx: &mut TestAppContext) {
+    let (handle, view) = mulliganed_against_the_agent(cx);
+    click_drawn(cx, handle, ids::play_button(Button::EndTurn));
+    let before = cx.update(|cx| steps(&view, cx));
+    click_drawn(cx, handle, ids::PLAY_PREVIOUS);
+    cx.run_until_parked();
+    cx.executor().advance_clock(NORMAL_GAP);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = view.read(cx);
+        assert_eq!(view.session().expect("a game").len(), before);
+        assert!(!view.thinking());
+        assert!(view.game().expect("a game").has_agent_move());
+    });
+    draw(cx, handle);
+    assert_ne!(
+        drawn_value(cx, handle, ids::PLAY_STATUS).as_deref(),
+        Some("相手が考えています…")
+    );
+
+    click_drawn(cx, handle, ids::PLAY_LAST);
+    cx.run_until_parked();
+    assert!(cx.update(|cx| steps(&view, cx)) > before, "the held move");
+}
+
+/// 演出が「なし」なので、まとめ役が描く盤面は、どの操作の後も画面の盤面と同じになる。
+#[gpui_kit::test]
+fn the_director_draws_the_board_that_the_screen_shows(cx: &mut TestAppContext) {
+    let mut config = config(Humans::First);
+    config.gap = Gap::Normal;
+    let (handle, view) = open(
+        cx,
+        Arc::new(common::test_cards()),
+        common::test_decks(),
+        config,
+    );
+    let same = |cx: &mut TestAppContext, after: &str| {
+        cx.update(|cx| {
+            let view = view.read(cx);
+            let session = view.session().expect("a game");
+            let shown = view
+                .cards()
+                .board(session, session.visibility(view.show_hidden()));
+            assert_eq!(view.playback_board(), Some(&shown), "after {after}");
+        });
+    };
+    cx.update_window(handle, |_, window, cx| window.click(ids::PLAY_START, cx))
+        .unwrap();
+    same(cx, "the start");
+    click_drawn(cx, handle, ids::play_button(Button::Mulligan));
+    same(cx, "the human's mulligan");
+    wait_for_agent(cx, &view);
+    same(cx, "the agent's mulligan");
+    click_drawn(cx, handle, ids::play_button(Button::EndTurn));
+    same(cx, "the end of the turn");
+    wait_for_agent(cx, &view);
+    same(cx, "the agent's turn");
+    for id in [
+        ids::PLAY_PREVIOUS,
+        ids::PLAY_PREVIOUS,
+        ids::PLAY_NEXT,
+        ids::PLAY_FIRST,
+        ids::PLAY_NEXT,
+    ] {
+        click_drawn(cx, handle, id);
+        same(cx, id);
+    }
+    cx.update(|cx| view.update(cx, |view, cx| assert!(view.go_to(1, cx))));
+    same(cx, "a row of the log");
+    cx.update_window(handle, |_, window, cx| window.press("h", cx))
+        .unwrap();
+    assert!(cx.update(|cx| view.read(cx).show_hidden()));
+    same(cx, "showing the hidden cards");
+    click_drawn(cx, handle, ids::PLAY_LAST);
+    same(cx, "the latest board");
+    click_drawn(cx, handle, ids::PLAY_PREVIOUS);
+    cx.dispatch_action(handle, cardsim_gui_play::ResumeFromHere);
+    cx.run_until_parked();
+    same(cx, "resuming from a past board");
+}
+
+/// 静止している間は、時計を進めても表示データを作り直さず、欄も描き直さない。
+#[gpui_kit::test]
+fn a_still_board_is_not_drawn_again_as_time_passes(cx: &mut TestAppContext) {
+    let mut config = config(Humans::First);
+    config.gap = Gap::Normal;
+    let (handle, view) = open(
+        cx,
+        Arc::new(common::test_cards()),
+        common::test_decks(),
+        config,
+    );
+    cx.update_window(handle, |_, window, cx| window.click(ids::PLAY_START, cx))
+        .unwrap();
+    click_drawn(cx, handle, ids::play_button(Button::Mulligan));
+    wait_for_agent(cx, &view);
+    click_drawn(cx, handle, ids::play_button(Button::EndTurn));
+    wait_for_agent(cx, &view);
+    let still = |cx: &mut TestAppContext, when: &str| {
+        // 手と手の間のタイマーと、押したボタンのツールチップの表示を待ってから計測する。
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        settle(cx, handle);
+        let before = metrics(cx, &view);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        draw(cx, handle);
+        let after = metrics(cx, &view);
+        assert_eq!(after.screen_builds, before.screen_builds, "{when}");
+        for panel in Panel::ALL {
+            assert_eq!(
+                after.panel_renders(panel),
+                before.panel_renders(panel),
+                "{when}: {}",
+                panel.name()
+            );
+        }
+    };
+    still(cx, "waiting for the human");
+    click_drawn(cx, handle, ids::PLAY_PREVIOUS);
+    still(cx, "looking back");
+    click_drawn(cx, handle, ids::PLAY_LAST);
+    still(cx, "back at the latest board");
 }
 
 /// 人間が手番を渡した後にほかの画面へ移ると、CPUは次の手を考えない。戻ると続ける。
@@ -2068,6 +2228,33 @@ fn no_entry_moves_the_game_from_a_past_position(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// 先攻のCPUのマリガンを見て1手戻り、非公開情報を隠しても、後攻はマリガンを決められる。
+#[gpui_kit::test]
+fn hiding_the_first_mulligan_from_a_past_position_does_not_block_the_second_player(
+    cx: &mut TestAppContext,
+) {
+    let (handle, view) = open(
+        cx,
+        Arc::new(common::test_cards()),
+        common::test_decks(),
+        config(Humans::Second),
+    );
+    cx.update_window(handle, |_, window, cx| window.click(ids::PLAY_START, cx))
+        .unwrap();
+    wait_for_agent(cx, &view);
+    cx.update_window(handle, |_, window, cx| {
+        assert_eq!(steps(&view, cx), 2, "the first player decided");
+        view.update(cx, |view, cx| {
+            view.set_show_hidden(true, cx);
+            assert!(view.go_to(0, cx));
+            view.set_show_hidden(false, cx);
+        });
+        window.click(ids::play_button(Button::Mulligan), cx);
+        assert_eq!(steps(&view, cx), 3, "the second player decides");
+    })
+    .unwrap();
+}
+
 /// 最新の盤面でもCPUの番なら、どの操作でも対局は進まない。
 #[gpui_kit::test]
 fn no_entry_moves_the_game_in_the_turn_of_the_agent(cx: &mut TestAppContext) {
@@ -2116,12 +2303,8 @@ fn the_title_names_the_opened_record_until_a_new_game(cx: &mut TestAppContext) {
     let game = Match::open(cards.clone(), &record, "test", 0, AgentKind::Greedy, 1)
         .expect("the record opens");
     let options = PlayOptions {
-        decks: common::test_decks(),
-        config: config(Humans::Both),
-        initial_match: Some(game),
-        show_hidden: false,
         record_file_name: Some("game.kamo".to_string()),
-        name: None,
+        ..config(Humans::Both).options(common::test_decks(), Some(game))
     };
     let opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
     let title = |cx: &mut TestAppContext| cx.update(|cx| opened.shell.read(cx).title().to_string());
@@ -2144,7 +2327,9 @@ fn stepping_back_and_forward_redraws_the_position_and_the_log(cx: &mut TestAppCo
         drawn_value(cx, handle, ids::PLAY_POSITION),
         Some(format!("0 / {moves}手"))
     );
-    assert_eq!(drawn_selected(cx, handle, ids::play_step(0)), Some(true));
+    // マリガンの手では、ログの代わりにデッキの残りを出す。
+    assert!(drawn_exists(cx, handle, ids::PLAY_DECK_LEFT));
+    assert!(!drawn_exists(cx, handle, ids::play_step(0)));
     let after = metrics(cx, &view);
     assert!(
         after.screen_builds > before.screen_builds,
@@ -2164,7 +2349,8 @@ fn stepping_back_and_forward_redraws_the_position_and_the_log(cx: &mut TestAppCo
         drawn_value(cx, handle, ids::PLAY_POSITION),
         Some(format!("1 / {moves}手"))
     );
-    assert_eq!(drawn_selected(cx, handle, ids::play_step(1)), Some(true));
+    press_drawn(cx, handle, "right");
+    assert_eq!(drawn_selected(cx, handle, ids::play_step(2)), Some(true));
 }
 
 #[gpui_kit::test]
@@ -2225,14 +2411,23 @@ fn selecting_a_card_redraws_its_border_and_the_action_list(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn clicking_a_log_row_redraws_the_position_and_the_board_at_that_step(cx: &mut TestAppContext) {
     let (handle, view) = mulliganed(cx);
-    let last = cx.update(|cx| view.read(cx).screen().expect("a game").last_step());
+    cx.update_window(handle, |_, window, cx| {
+        advance_board(&view, window, cx, first_play, |screen| {
+            screen.last_step() >= 4
+        });
+    })
+    .unwrap();
+    settle(cx, handle);
+    let moves = cx.update(|cx| view.read(cx).screen().expect("a game").timeline.moves);
     let before = metrics(cx, &view);
-    click_drawn(cx, handle, ids::play_step(1));
+    // ログは末尾まで送られているので、末尾の近くの行を押す。
+    let row = moves - 1;
+    click_drawn(cx, handle, ids::play_step(row));
     assert_eq!(
         drawn_value(cx, handle, ids::PLAY_POSITION),
-        Some(format!("1 / {last}手"))
+        Some(format!("{row} / {moves}手"))
     );
-    assert_eq!(drawn_selected(cx, handle, ids::play_step(1)), Some(true));
+    assert_eq!(drawn_selected(cx, handle, ids::play_step(row)), Some(true));
     let after = metrics(cx, &view);
     assert!(
         after.screen_builds > before.screen_builds,
@@ -2575,7 +2770,7 @@ fn resizing_the_window_redraws_the_panels_at_the_new_width(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn the_opponent_move_redraws_the_status_and_the_board(cx: &mut TestAppContext) {
     let mut config = config(Humans::First);
-    config.delay = Duration::from_millis(400);
+    config.gap = Gap::Normal;
     let (handle, view) = open(
         cx,
         Arc::new(common::test_cards()),
@@ -2704,9 +2899,32 @@ fn a_record_resumed_between_two_humans_shows_no_opponent(cx: &mut TestAppContext
 fn a_pulse_redraws_only_its_stage_and_keeps_the_display_data(cx: &mut TestAppContext) {
     let (handle, view) = with_a_source(cx);
     let source = cx.update(|cx| view.read(cx).screen().expect("a game").sources[0]);
-    click_drawn(cx, handle, board_ids::zone(source));
+    redraws_only_the_targets(cx, handle, &view, source);
+}
+
+/// リーダーの器の光が明暗する間も、描き直すのはその段だけ。
+#[gpui_kit::test]
+fn the_light_of_a_leader_redraws_only_its_stage(cx: &mut TestAppContext) {
+    let (handle, view, attacker) = with_an_attacker(cx);
+    redraws_only_the_targets(cx, handle, &view, attacker);
+    let leader = Zone::leader(attacker.seat.other());
+    assert!(
+        cx.update(|cx| view.read(cx).screen().unwrap().targets)
+            .contains(&leader)
+    );
+}
+
+/// `source` をつかんでいる間、時間の経過に応じて描き直すのは行き先のある段だけ。
+fn redraws_only_the_targets(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    view: &Entity<PlayView>,
+    source: Zone,
+) {
+    grab(cx, handle, source);
+    draw(cx, handle);
     let targets = cx.update(|cx| view.read(cx).screen().expect("a game").targets);
-    assert!(!targets.is_empty(), "the selected card blinks its targets");
+    assert!(!targets.is_empty(), "the held card blinks its targets");
     let mut pulsing: Vec<Panel> = Vec::new();
     for zone in targets {
         let panel = stage_of(zone);
@@ -2715,7 +2933,10 @@ fn a_pulse_redraws_only_its_stage_and_keeps_the_display_data(cx: &mut TestAppCon
         }
     }
     assert!(!pulsing.is_empty());
-    let before = metrics(cx, &view);
+    // つかんだ札が浮き切るまでは、その段も描き直す。
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx, handle);
+    let before = metrics(cx, view);
     for _ in 0..5 {
         // 点滅の通知は、上限があればタイマー、無ければ次のフレームの予約で届く。どちらでも進める。
         cx.executor().advance_clock(Duration::from_millis(60));
@@ -2726,7 +2947,7 @@ fn a_pulse_redraws_only_its_stage_and_keeps_the_display_data(cx: &mut TestAppCon
         })
         .unwrap();
     }
-    let after = metrics(cx, &view);
+    let after = metrics(cx, view);
     assert_eq!(
         after.screen_builds, before.screen_builds,
         "the pulse does not build the display data again"
@@ -2805,23 +3026,332 @@ fn scrolling_the_log_redraws_the_dock_without_building_the_display_data(cx: &mut
     assert_eq!(after.screen_builds, before.screen_builds);
 }
 
+/// 信仰の丸を押すと置いたカードを読み、手札の選択は外れる。もう一度押しても印は外れず、手札のカードを押すとそちらへ移る。
+#[gpui_kit::test]
+fn a_faith_and_a_card_stay_marked_when_clicked_again(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let session = session_of(&cards, &deck_of(cardsim_testcards::FAITH_FOLLOWER));
+    let (handle, view) = open_with(
+        cx,
+        cards,
+        common::test_decks(),
+        config(Humans::Both),
+        Some(session),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        advance_board(
+            &view,
+            window,
+            cx,
+            |_| None,
+            |screen| screen.operable && !screen.sources.is_empty(),
+        );
+    })
+    .unwrap();
+    let (seat, card) = cx.update(|cx| {
+        let screen = view.read(cx).screen().unwrap();
+        (screen.sources[0].seat, screen.sources[0])
+    });
+    let marks = |cx: &mut TestAppContext| {
+        draw(cx, handle);
+        let selected = cx.update(|cx| view.read(cx).screen().unwrap().selected);
+        (
+            drawn_exists(cx, handle, board_ids::reading_crest(seat, 0)),
+            drawn_exists(cx, handle, board_ids::reading(card)),
+            selected,
+        )
+    };
+    for _ in 0..2 {
+        click_drawn(cx, handle, board_ids::zone(card));
+        assert_eq!(marks(cx), (false, true, Some(card)));
+    }
+    for _ in 0..2 {
+        click_drawn(cx, handle, board_ids::crest(seat, 0));
+        assert_eq!(marks(cx), (true, false, None));
+    }
+    let name = cx.update(|cx| view.read(cx).info_card_name().map(str::to_string));
+    assert_eq!(name.as_deref(), Some("試験の信徒"));
+    click_drawn(cx, handle, board_ids::PLAY_FIELD_GAP);
+    assert_eq!(marks(cx), (false, false, None));
+    click_drawn(cx, handle, board_ids::zone(card));
+    assert_eq!(marks(cx), (false, true, Some(card)));
+}
+
+/// 左の一覧のカードを読むと、盤面で選んでいたカードは外れ、その行動も下のパネルに残らない。
+#[gpui_kit::test]
+fn reading_a_listed_card_lets_go_of_the_selected_card(cx: &mut TestAppContext) {
+    let (handle, view) = with_a_source(cx);
+    let play = cx.update(|cx| with_interaction(&view, cx, first_play).expect("a card to play"));
+    view.update(cx, |view, cx| view.press_action(play, cx));
+    cx.update_window(handle, |_, window, cx| {
+        advance_board(
+            &view,
+            window,
+            cx,
+            |_| None,
+            |screen| screen.operable && !screen.sources.is_empty(),
+        );
+    })
+    .unwrap();
+    settle(cx, handle);
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let screen = view.read(cx).screen().unwrap();
+            (screen.selected, screen.selected_actions.len())
+        })
+    };
+    let source = cx.update(|cx| view.read(cx).screen().unwrap().sources[0]);
+    click_drawn(cx, handle, board_ids::zone(source));
+    assert_eq!(shown(cx).0, Some(source));
+    // どちらの席が指しても、プレイの一覧のどちらかには行がある。
+    if !drawn_exists(cx, handle, ids::play_list_row(0)) {
+        click_drawn(cx, handle, ids::play_tab(2));
+        draw(cx, handle);
+    }
+    click_drawn(cx, handle, ids::play_list_row(0));
+    assert_eq!(shown(cx), (None, 0));
+}
+
+/// 【融合】の素材はもう一度押すと外れる。「決定」を押すまで対局は進まない。
+/// 下のパネルの行動でも、盤面と同じ素材を選んで外せる。
+#[gpui_kit::test]
+fn materials_are_toggled_until_the_fusion_is_decided(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let session = session_of(&cards, &deck_of(cardsim_testcards::FUSE_SPELL));
+    let (handle, view) = open_with(
+        cx,
+        cards,
+        common::test_decks(),
+        config(Humans::Both),
+        Some(session),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        advance(
+            &view,
+            window,
+            cx,
+            |_| None,
+            |i| {
+                i.actions(cardsim_app::Labels::JA)
+                    .iter()
+                    .any(|entry| matches!(entry.action, Action::Fuse { .. }))
+            },
+        );
+    })
+    .unwrap();
+    let start = cx.update(|cx| view.read(cx).session().unwrap().steps().len());
+    let hand = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let board = view.read(cx).screen().unwrap().board;
+            let cardsim_app::PhaseView::Main { seat } = board.phase else {
+                panic!("a main phase: {:?}", board.phase);
+            };
+            (seat, board.seat(seat).hand.len())
+        })
+    };
+    let (seat, held) = hand(cx);
+    // カードを選ぶまで、盤面のボタンでは始まらない。
+    click_drawn(cx, handle, board_ids::card_action(seat));
+    assert_eq!(hand(cx), (seat, held));
+    click_drawn(cx, handle, board_ids::hand(seat, 0));
+    // 盤面の空いた所を押すと選択が外れ、ボタンも押せなくなる。
+    click_drawn(cx, handle, board_ids::PLAY_FIELD_GAP);
+    click_drawn(cx, handle, board_ids::card_action(seat));
+    assert_eq!(hand(cx), (seat, held));
+    click_drawn(cx, handle, board_ids::hand(seat, 0));
+    click_drawn(cx, handle, board_ids::card_action(seat));
+    let picked = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = view.read(cx);
+            assert_eq!(view.session().unwrap().steps().len(), start + 1);
+            view.screen().unwrap().fusion.expect("a fusion").picked()
+        })
+    };
+    let last = held - 1;
+    click_drawn(cx, handle, board_ids::FUSE);
+    assert!(picked(cx).is_empty());
+    click_drawn(cx, handle, board_ids::hand(seat, last));
+    assert_eq!(picked(cx), [last]);
+    click_drawn(cx, handle, board_ids::hand(seat, last));
+    assert!(picked(cx).is_empty());
+    click_drawn(cx, handle, board_ids::hand(seat, last));
+    view.update(cx, |view, cx| {
+        view.press_action(Action::Choose(Pick::Hand(1)), cx);
+    });
+    assert_eq!(picked(cx), [1, last]);
+    click_drawn(cx, handle, board_ids::FUSE);
+    assert_eq!(hand(cx), (seat, held - 2));
+
+    // やめれば、選んだ素材も残らない。
+    view.update(cx, |view, cx| {
+        view.press_action(Action::Fuse { hand: 1 }, cx);
+        view.press_action(Action::Choose(Pick::Hand(0)), cx);
+        view.cancel_selection(cx);
+    });
+    assert_eq!(hand(cx), (seat, held - 2));
+    view.update(cx, |view, cx| {
+        view.press_action(Action::Fuse { hand: 1 }, cx);
+    });
+    let again = cx.update(|cx| view.read(cx).screen().unwrap().fusion.unwrap().picked());
+    assert!(again.is_empty());
+}
+
+/// 選ぶのをやめても、ターンを終えればCPUが続けて指す。CPUの手が入っても、読んでいるカードの線は残る。
+#[gpui_kit::test]
+fn the_cpu_goes_on_after_a_cancelled_play_and_the_mark_stays(cx: &mut TestAppContext) {
+    let cards = Arc::new(common::test_cards());
+    let deck = deck_of(cardsim_testcards::PICK_HAND_SPELL);
+    let setup = cardsim_app::GameSetup::new(
+        7,
+        [deck.deck_list().expand(), deck.deck_list().expand()],
+        ["human", "greedy"].map(|agent| cardsim_app::deck_player(&deck, agent)),
+    );
+    let session = Session::start(&cards, setup).expect("the deck starts a game");
+    let (handle, view) = open_with(
+        cx,
+        cards,
+        common::test_decks(),
+        config(Humans::First),
+        Some(session),
+    );
+    click_drawn(cx, handle, ids::play_button(Button::Mulligan));
+    wait_for_agent(cx, &view);
+    settle(cx, handle);
+    let count = |cx: &mut TestAppContext| cx.update(|cx| steps(&view, cx));
+    let before = count(cx);
+    let play = cx.update(|cx| with_interaction(&view, cx, first_play).expect("a card to play"));
+    view.update(cx, |view, cx| view.press_action(play, cx));
+    assert_eq!(count(cx), before + 1);
+    click_drawn(cx, handle, board_ids::PLAY_FIELD_GAP);
+    assert_eq!(count(cx), before, "the play is taken back");
+
+    let card = Zone::hand(Seat::First, 0);
+    click_drawn(cx, handle, board_ids::zone(card));
+    click_drawn(cx, handle, ids::play_button(Button::EndTurn));
+    wait_for_agent(cx, &view);
+    settle(cx, handle);
+    let turn = cx.update(|cx| view.read(cx).screen().unwrap().board.phase.clone());
+    assert_eq!(turn, cardsim_app::PhaseView::Main { seat: Seat::First });
+    assert!(count(cx) > before + 1, "the CPU has moved");
+    assert!(drawn_exists(cx, handle, board_ids::reading(card)));
+}
+
+/// カード情報に出しているカードには線が付き、盤面の空いた所を押すと消える。つかんでいる間は隠し、手札からいなくなっても隣のカードへは移らない。
+#[gpui_kit::test]
+fn the_card_in_the_card_info_is_marked_and_the_mark_never_moves_to_another(
+    cx: &mut TestAppContext,
+) {
+    let (handle, view) = with_a_source(cx);
+    let marked = |cx: &mut TestAppContext, zone: Zone| {
+        draw(cx, handle);
+        drawn_exists(cx, handle, board_ids::reading(zone))
+    };
+    let (from, play) = cx.update(|cx| {
+        with_interaction(&view, cx, |i| {
+            // 手札からいなくなるカード。
+            let play = first_play(i).expect("a card to play");
+            (i.source(play).unwrap(), play)
+        })
+    });
+    assert!(!marked(cx, from));
+    click_drawn(cx, handle, board_ids::zone(from));
+    assert!(marked(cx, from));
+    // 空いた所を押すと線は消え、カード情報は残る。
+    let name = |cx: &mut TestAppContext| {
+        cx.update(|cx| view.read(cx).info_card_name().map(str::to_string))
+    };
+    let read = name(cx);
+    assert!(read.is_some());
+    click_drawn(cx, handle, board_ids::PLAY_FIELD_GAP);
+    assert!(!marked(cx, from));
+    assert_eq!(name(cx), read);
+    click_drawn(cx, handle, board_ids::zone(from));
+    // 場の列の、カードの無い端も同じ。
+    cx.update_window(handle, |_, window, cx| {
+        window.click_at(board_ids::field(from.seat), point(px(2.), px(2.)), cx);
+    })
+    .unwrap();
+    assert!(!marked(cx, from));
+    click_drawn(cx, handle, board_ids::zone(from));
+    grab(cx, handle, from);
+    assert!(!marked(cx, from), "a held card shows only what it aims at");
+    cx.update_window(handle, |_, window, cx| {
+        window.pointer_up(window.mouse_position(), MouseButton::Left, cx);
+    })
+    .unwrap();
+    assert!(marked(cx, from));
+    view.update(cx, |view, cx| view.press_action(play, cx));
+    assert!(
+        !marked(cx, from),
+        "the next card takes the place in the hand"
+    );
+}
+
+/// 手札だけを受ける自分の場の上で、つかんだ場のカードを離すと、浮いた姿と行き先が消える。
+/// ドロップ先が受け取れないカードを離しても gpui は再描画を要求しない。
+#[gpui_kit::test]
+fn releasing_an_attacker_over_its_own_field_puts_it_back(cx: &mut TestAppContext) {
+    let (handle, _, from) = with_an_attacker(cx);
+    let width = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, _| {
+            window.find(board_ids::zone(from)).bounds().size.width
+        })
+        .unwrap()
+    };
+    let still = width(cx);
+    grab(cx, handle, from);
+    draw(cx, handle);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx, handle);
+    assert!(width(cx) > still * 1.04, "the held card is lifted");
+    cx.update_window(handle, |_, window, cx| {
+        // `pointer_up` は自分で描き直すので使わない。
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: window.mouse_position(),
+                modifiers: window.modifiers(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        assert!(!cx.has_active_drag());
+    })
+    .unwrap();
+    // ここで描くのは画面側が要求したフレームだけ。
+    cx.run_until_parked();
+    assert_eq!(width(cx), still, "the drawn card is back in its place");
+}
+
+/// 状態が変わったら次のフレームで盤面の段まで描き直す。別の再描画要求を待たない。
+#[gpui_kit::test]
+fn a_change_reaches_the_stages_in_the_frame_it_asks_for(cx: &mut TestAppContext) {
+    let (handle, view) = with_a_source(cx);
+    settle(cx, handle);
+    let (source, action) = cx.update(|cx| {
+        with_interaction(&view, cx, |i| {
+            let source = i.sources()[0];
+            (
+                source,
+                i.actions_from(source, cardsim_app::Labels::JA)[0].action,
+            )
+        })
+    });
+    let before = metrics(cx, &view);
+    view.update(cx, |view, cx| view.hover_action(Some(action), cx));
+    cx.run_until_parked();
+    let after = metrics(cx, &view);
+    let stage = stage_of(source);
+    assert!(after.panel_renders(stage) > before.panel_renders(stage));
+}
+
 /// 落とし先の無い所でドラッグを離すと、キャッシュした表示データから行き先の点滅が消える。
 #[gpui_kit::test]
 fn releasing_a_drag_outside_a_target_clears_the_blinking_targets(cx: &mut TestAppContext) {
     let (handle, view) = with_a_source(cx);
     let source = cx.update(|cx| view.read(cx).screen().expect("a game").sources[0]);
-    cx.update_window(handle, |_, window, cx| {
-        let start = window.find(board_ids::zone(source)).bounds().center();
-        window.pointer_move(start, None, cx);
-        window.pointer_down(start, MouseButton::Left, cx);
-        window.pointer_move(
-            point(start.x + px(24.), start.y),
-            Some(MouseButton::Left),
-            cx,
-        );
-        assert!(cx.has_active_drag(), "the move starts the drag");
-    })
-    .unwrap();
+    grab(cx, handle, source);
     draw(cx, handle);
     let targets = cx.update(|cx| view.read(cx).screen().expect("a game").targets);
     assert!(!targets.is_empty(), "the drag blinks its targets");

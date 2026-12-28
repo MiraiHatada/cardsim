@@ -11,7 +11,7 @@ use cardsim_cards::{
     CardIdTable, DbError, TextFingerprints, card_db_at, check_environment, last_serial,
     legal_cards, newest_environment, newest_format,
 };
-use cardsim_core::{CardDb, CardId, CardSet, InstanceId, Seat};
+use cardsim_core::{Action, CardDb, CardId, CardSet, InstanceId, Pick, Seat};
 use cardsim_data::{CardCatalog, CardQuery};
 use cardsim_deckcheck::{DeckProblem, card_definition_ids, check_deck_in};
 use cardsim_drift::{DataDrift, data_drift};
@@ -19,14 +19,17 @@ use cardsim_kamo::{DeckFile, Record};
 use cardsim_loadout::{Environment, Format, FormatWord, LimitId};
 use cardsim_record::PlayerRecord;
 
-use crate::board::{BoardView, ListedCardView, PlayedCardView, Visibility, played_cards};
+use crate::board::{
+    BoardView, ListedCardView, PlayedCardView, PlayingCard, Visibility, played_cards, playing_card,
+};
 use crate::counts::{SeatDetail, seat_details};
 use crate::cue::{ActionCue, action_cues};
 use crate::deck::deck_player;
 use crate::grants::{GrantView, unit_grants};
-use crate::interaction::{Interaction, Zone};
+use crate::interaction::{CardAction, FusionMaterial, FusionPrompt, Interaction, Zone};
 use crate::labels::Labels;
 use crate::moments::MomentView;
+use crate::mulligan::{DeckRow, MulliganView, mulligan_view, remaining_deck};
 use crate::notice::DeckRejection;
 use crate::session::{GameSetup, Session};
 use crate::timeline::{LogView, TimelineView};
@@ -519,6 +522,8 @@ impl Cards {
 
     /// `visibility` に従って公開範囲を制限した盤面。
     ///
+    /// 選んでいる途中のPPやEPの扱いは [`Cards::board_at`] と同じ。
+    ///
     /// 画面の数値は、このデータの `CardDb`（環境を指定したなら巻き戻した定義）から作る。
     /// 名前・文面・画像のキーは目録から取る。
     ///
@@ -526,7 +531,60 @@ impl Cards {
     /// 空ならパニックする。
     /// 対局の有無は [`Session::is_empty`] で確認できる。
     pub fn board(&self, session: &Session, visibility: Visibility) -> BoardView {
-        BoardView::build(session.game(), &self.db, &self.catalog, visibility)
+        self.board_at(session, session.current(), visibility)
+            .expect("the session has a game")
+    }
+
+    /// 表示中の盤面で対象や【モード】を選んでいるなら、プレイしたカードと手札での元の位置。
+    /// プレイの途中でなければ `None`。手札を見せない席の分も出さない。
+    pub fn playing(&self, session: &Session, visibility: Visibility) -> Option<PlayingCard> {
+        let before = session.before_choice()?;
+        let Some(Action::Play { hand }) = session.step(before + 1)?.action else {
+            return None;
+        };
+        let game = &session.step(before)?.game;
+        let seat = game.deciding_seat()?;
+        playing_card(game, &self.db, &self.catalog, seat, hand, visibility)
+    }
+
+    /// `zone` のカードで実行できる【アクト】か【融合】。人が操作できない盤面では `None`。
+    pub fn card_action(&self, session: &Session, zone: Zone) -> Option<CardAction> {
+        let action = self.interaction(session).engage_or_fuse(zone)?;
+        let cost = match action {
+            Action::Engage { unit } => {
+                let unit = session.game().player(zone.seat).board.get(unit)?;
+                self.db.get(unit.card).engage_cost()
+            }
+            _ => None,
+        };
+        Some(CardAction {
+            action,
+            seat: zone.seat,
+            cost,
+        })
+    }
+
+    /// 人が【融合】の素材を選んでいる間の候補と選択状況。
+    pub fn fusion_prompt(&self, session: &Session) -> Option<FusionPrompt> {
+        let start = session.fusion_start()?;
+        let step = session.step(start)?;
+        let Some(Action::Fuse { hand }) = step.action else {
+            return None;
+        };
+        let taken = &session.steps()[start + 1..=session.current()];
+        let materials = step.game.legal_actions(&self.db).into_iter();
+        Some(FusionPrompt {
+            card: Zone::hand(step.game.deciding_seat()?, hand),
+            materials: materials
+                .filter_map(|action| match action {
+                    Action::Choose(Pick::Hand(slot)) => Some(FusionMaterial {
+                        slot,
+                        picked: taken.iter().any(|step| step.action == Some(action)),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+        })
     }
 
     /// 両方の席の対局中の集計（先攻・後攻の順）。
@@ -568,6 +626,29 @@ impl Cards {
         labels: Labels,
     ) -> TimelineView {
         TimelineView::build(session, &self.db, &self.catalog, visibility, viewer, labels)
+    }
+
+    /// 履歴の位置 `step` に対応するマリガンの場面を返す。
+    /// マリガン中と後攻が決めた直後以外は `None`。
+    /// 途中の盤面から始まる記録や対局がない場合も `None`。
+    pub fn mulligan(
+        &self,
+        session: &Session,
+        step: usize,
+        visibility: Visibility,
+    ) -> Option<MulliganView> {
+        mulligan_view(session, &self.db, &self.catalog, step, visibility)
+    }
+
+    /// `seat` のデッキに残るカードをコストの順に返す。
+    /// `visibility` で手札を見せない席と、デッキの分からない対局では `None`。
+    pub fn remaining_deck(
+        &self,
+        session: &Session,
+        seat: Seat,
+        visibility: Visibility,
+    ) -> Option<Vec<DeckRow>> {
+        remaining_deck(session, &self.db, &self.catalog, seat, visibility)
     }
 
     /// 手 `step` の経過を起きた順に、見る側に出すものだけ返す。

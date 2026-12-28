@@ -12,10 +12,10 @@ use gpui_kit::{
 };
 
 use crate::columns::Column;
-use crate::fields::on;
 use crate::screen::TrashPanel;
 use crate::table::{CELL_PAD, CELL_TEXT, ROW_H, seat_color, text_color};
 use crate::{BandLine, RecordsUi, ids};
+use cardsim_gui_parts::widgets::on;
 
 /// ダイアログの中身の、左右の余白。箱の幅を決めるときにも使う。
 const BODY_PAD: f32 = 10.;

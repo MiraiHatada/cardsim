@@ -8,7 +8,7 @@ use cardsim_core::{Action, CardId, CardKind, Keywords, Phase, Pick, Seat};
 
 /// 《文面:10101110》
 /// 戻した1枚は手札から消え、1枚引く。
-/// 手札がこのカード1枚のときは戻さずに1枚引く 《カードQ&A:10101110》。
+/// 手札がこのカード1枚のときは戻さずに1枚引く 《カードQ&A:10101110#1》。
 #[test]
 fn greed_kelp_ruby_returns_a_card_and_draws() {
     let db = common::card_db();
@@ -149,4 +149,42 @@ fn eltalo_draws_at_turn_end() {
 
     // ターン終了時に1枚引く。
     assert_eq!(game.player(Seat::First).deck.len(), deck_len - 1);
+}
+
+/// (card:10101110) で戻した(card:10032120) は、引き直してもコスト5のまま 《カードQ&A:10101110#2》。
+/// 戻したカードは続けて引くことがある 《FAQ:zovycv1914》。
+#[test]
+fn greed_cherub_redraws_the_returned_blaze_with_its_cost() {
+    let db = card_db();
+    let blaze = 10032120;
+    let mut g = setup(&db, &[10101110, blaze], 10);
+    common::player_mut(&mut g, Seat::First).deck.clear();
+    let held = &mut common::player_mut(&mut g, Seat::First).hand[1];
+    held.state_mut().spellboosts = 5;
+    held.state_mut().cost = cardsim_core::Timed::settled(-5);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    let hand = &g.player(Seat::First).hand;
+    assert_eq!(hand.len(), 1);
+    assert_eq!(hand[0].card(), CardId::new(blaze));
+    assert_eq!(hand[0].cost(db.get(CardId::new(blaze))), 5);
+}
+
+/// 超進化で引いて【疾走】を得た(card:10022120) は、戻して引き直しても【疾走】を持つ 《カードQ&A:10101110#3》。
+#[test]
+fn greed_cherub_redraws_the_returned_rusty_with_storm() {
+    let db = card_db();
+    let rusty = 10022120;
+    let mut g = setup(&db, &[10101110], 10);
+    common::set_deck(&mut g, Seat::First, &[rusty]);
+    common::player_mut(&mut g, Seat::First).board = vec![board_card(&db, 600, rusty)];
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    assert_eq!(hand_ids(&g, Seat::First), vec![10101110, rusty]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    assert_eq!(hand_ids(&g, Seat::First), vec![rusty]);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let last = g.player(Seat::First).board.last().unwrap();
+    assert_eq!(last.card, CardId::new(rusty));
+    assert!(last.keywords.contains(Keywords::STORM));
 }

@@ -1,22 +1,25 @@
-//! 詳細の選ぶ欄。今の値を出したボタンを押すと、下に選択肢が開く。
+//! 選ぶ欄。今の値を出したボタンを押すと、選択肢が開く。
 //!
 //! 画面のビューも `Context` も持たない。選択肢の行き先は呼ぶ側が `Handler` で渡す。
 
 use std::rc::Rc;
 
-use cardsim_gui_parts::palette::Palette;
-use cardsim_gui_parts::widgets::{Handler, labelled, named_menu_item};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _};
+use gpui_kit::{
+    Anchor, AnyElement, ElementId, IntoElement, ParentElement, Role, TestSupportExt as _, px,
+};
 
-use crate::ids;
+use crate::id;
+use crate::palette::Palette;
+
+use super::{Handler, labelled, named_menu_item};
 
 /// 選ぶ欄の選択肢。
 #[derive(Clone)]
-pub(super) struct SelectItem {
+pub struct SelectItem {
     pub label: String,
     /// メニューの項目のIDに使う値の名前。名前がなければ部品の番号のIDだけが付く。
     pub value: Option<String>,
@@ -34,7 +37,7 @@ pub(super) struct SelectItem {
 
 impl SelectItem {
     /// 選べる選択肢。`value` は値の名前。
-    pub(super) fn pick(
+    pub fn pick(
         value: impl Into<Option<String>>,
         label: impl Into<String>,
         checked: bool,
@@ -52,7 +55,7 @@ impl SelectItem {
     }
 
     /// 案内の文。選べない。
-    pub(super) fn note(label: impl Into<String>) -> Self {
+    pub fn note(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             value: None,
@@ -65,29 +68,69 @@ impl SelectItem {
     }
 
     /// 前に区切りを置く。
-    pub(super) fn after_separator(mut self) -> Self {
+    #[must_use]
+    pub fn after_separator(mut self) -> Self {
         self.separator = true;
         self
     }
 }
 
 /// `Handler<T>` に値 `value` を閉じ込めて、`Handler<()>` にする。
-pub(super) fn on<T: Clone + 'static>(handler: &Handler<T>, value: T) -> Handler<()> {
+pub fn on<T: Clone + 'static>(handler: &Handler<T>, value: T) -> Handler<()> {
     let handler = handler.clone();
     Rc::new(move |(), window, cx| handler(&value, window, cx))
+}
+
+/// 欄のID `field` と値の名前 `value` から選択肢の要素IDを作る。
+pub fn select_item(field: &str, value: &str) -> ElementId {
+    id(format!("{field}-item-{value}"))
+}
+
+/// 選択肢の開き方。
+#[derive(Clone, Copy)]
+enum Opening {
+    Below,
+    /// 上に開き、この高さを超える分は中でスクロールする。
+    Above {
+        max_height: f32,
+    },
 }
 
 /// 今の値を出すボタン。押すと下に選択肢が開く。`muted` なら薄い字で出す。
 /// `enabled` が偽なら薄くして押せなくし、選択肢を開かない。
 ///
 /// 地・枠・高さ・角の丸めは、`outline` にした既定の `Button`（入力欄と同じテーマの色）で名前の入力欄に揃える。
-pub(super) fn select(
+pub fn select(
     palette: &'static Palette,
     id: &str,
     text: &str,
     muted: bool,
     enabled: bool,
     items: Vec<SelectItem>,
+) -> AnyElement {
+    build(palette, id, text, muted, enabled, items, Opening::Below)
+}
+
+/// [`select`] と同じ欄で、選択肢を上に開く。`max_height` を超える分は中でスクロールする。
+pub fn select_above(
+    palette: &'static Palette,
+    id: &str,
+    text: &str,
+    items: Vec<SelectItem>,
+    max_height: f32,
+) -> AnyElement {
+    let opening = Opening::Above { max_height };
+    build(palette, id, text, false, true, items, opening)
+}
+
+fn build(
+    palette: &'static Palette,
+    id: &str,
+    text: &str,
+    muted: bool,
+    enabled: bool,
+    items: Vec<SelectItem>,
+    opening: Opening,
 ) -> AnyElement {
     let trigger_id = format!("{id}-trigger");
     let label = text.to_string();
@@ -102,8 +145,15 @@ pub(super) fn select(
     }
     let button = if enabled {
         let field = id.to_string();
+        let anchor = match opening {
+            Opening::Below => Anchor::TopLeft,
+            Opening::Above { .. } => Anchor::BottomLeft,
+        };
         button
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(anchor, move |mut menu, _, _| {
+                if let Opening::Above { max_height } = opening {
+                    menu = menu.scrollable(true).max_h(px(max_height));
+                }
                 for item in &items {
                     if item.separator {
                         menu = menu.item(PopupMenuItem::separator());
@@ -113,7 +163,7 @@ pub(super) fn select(
                     } else {
                         let entry = match &item.value {
                             Some(value) => named_menu_item(
-                                ids::select_item(&field, value),
+                                select_item(&field, value),
                                 item.label.clone(),
                                 item.disabled,
                                 None,

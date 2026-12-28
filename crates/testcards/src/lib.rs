@@ -10,7 +10,7 @@
 //! どの名前も別の名前の部分文字列にならない。
 
 use cardsim_cards::{CardIdTable, TableCard, TablePrinting};
-use cardsim_core::effect::{Event, FaithDef, FaithGain, Target};
+use cardsim_core::effect::{Event, FaithDef, FaithGain, FusionFilter, Target};
 use cardsim_core::{
     Ability, Actor, AttackTargetKind, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class,
     Effect, EvolutionKind, EvolutionMethod, Keywords, OptionReveal, Tribes, Trigger, Value, Watch,
@@ -29,6 +29,8 @@ pub const PICK_HAND_SPELL: CardId = CardId::new(402);
 pub const PICK_ENEMY_SPELL: CardId = CardId::new(403);
 /// 【モード】のスペル。選択肢はドローとリーダーへのダメージ。デッキに入れない。
 pub const MODE_SPELL: CardId = CardId::new(404);
+/// 手札のどのカードでも【融合】できるスペル。デッキに入れない。
+pub const FUSE_SPELL: CardId = CardId::new(406);
 /// 結果を隠す選択肢の当て先が、手札に加えたカードではないスペル。わざと候補が引き直せない形にしてある。
 /// `cardsim_belief::option_effect_is_replayable` が偽を返す形（当て先が `Target::This`）の見本。
 /// `crates/belief` の単体テストは同じ形を手で組み立てて確かめる。
@@ -203,6 +205,18 @@ pub fn db() -> CardDb {
         "試験の一撃",
         Ability::new(Trigger::Spell, Effect::Damage(Target::Chosen(0), 2.into()))
             .choose(ChoiceFilter::EnemyFollower, 1),
+    ));
+    db.insert(spell(
+        FUSE_SPELL,
+        "試験の融合",
+        Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+            ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                kind: None,
+                class: None,
+                tribe: Tribes::NONE,
+            }),
+            8,
+        ),
     ));
     db.insert(spell(
         MODE_SPELL,

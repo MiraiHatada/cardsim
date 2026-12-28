@@ -32,10 +32,11 @@ pub enum Panel {
     Status,
     Field(Seat),
     Hand(Seat),
+    Aside(Seat),
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] = [
+    pub const ALL: [Panel; 10] = [
         Panel::Toolbar,
         Panel::Left,
         Panel::Dock,
@@ -44,6 +45,8 @@ impl Panel {
         Panel::Field(Seat::Second),
         Panel::Hand(Seat::First),
         Panel::Hand(Seat::Second),
+        Panel::Aside(Seat::First),
+        Panel::Aside(Seat::Second),
     ];
     pub const COUNT: usize = Self::ALL.len();
 
@@ -58,6 +61,8 @@ impl Panel {
             Panel::Field(Seat::Second) => "field-second",
             Panel::Hand(Seat::First) => "hand-first",
             Panel::Hand(Seat::Second) => "hand-second",
+            Panel::Aside(Seat::First) => "aside-first",
+            Panel::Aside(Seat::Second) => "aside-second",
         }
     }
 
@@ -71,6 +76,8 @@ impl Panel {
             Panel::Field(Seat::Second) => 5,
             Panel::Hand(Seat::First) => 6,
             Panel::Hand(Seat::Second) => 7,
+            Panel::Aside(Seat::First) => 8,
+            Panel::Aside(Seat::Second) => 9,
         }
     }
 }
@@ -80,6 +87,7 @@ impl From<Stage> for Panel {
         match stage {
             Stage::Field(seat) => Panel::Field(seat),
             Stage::Hand(seat) => Panel::Hand(seat),
+            Stage::Aside(seat) => Panel::Aside(seat),
         }
     }
 }
@@ -199,7 +207,14 @@ impl PlayView {
                     .bg(ui.palette.dock)
                     .child(actions_pane(ui, &screen, &input))
                     .child(think_pane(ui, &screen.timeline))
-                    .child(log_pane(ui, &screen.timeline, &self.log_scroll, &input))
+                    .child(log_pane(
+                        ui,
+                        &screen.timeline,
+                        [screen.can_back, screen.can_forward],
+                        screen.choosing_deck(),
+                        &self.log_scroll,
+                        &input,
+                    ))
                     .into_any_element()
             }
             Pane::Status => {

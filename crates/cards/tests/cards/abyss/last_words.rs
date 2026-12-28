@@ -3,7 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::QUICKBLADER;
-use cardsim_core::{Action, CardId, CardKind, Keywords, Seat};
+use cardsim_core::{Action, CardId, CardKind, Keywords, Pick, Seat};
 
 /// 《文面:10151130》
 /// 破壊されると(card:90051110) が2枚出る。
@@ -233,7 +233,7 @@ fn revenge_goat_hurts_my_leader_on_death() {
 }
 
 /// 《文面:11054120》
-/// 《カードQ&A:11054120》 破壊されて墓場が増えた後、その2を消費する。
+/// 破壊されて墓場が1から2に増えた後、墓場を2消費する 《カードQ&A:11054120》 《FAQ:6a55y6-pl》。
 /// 墓場が1から2になり、その2を消費して1枚引く。
 #[test]
 fn doomsday_change_gremory_draws_with_the_cemetery_it_made() {
@@ -258,4 +258,78 @@ fn doomsday_change_gremory_draws_with_the_cemetery_it_made() {
     let me = g.player(Seat::First);
     assert_eq!(me.cemetery, 0, "the cemetery went from 2 to 0");
     assert_eq!(me.hand.len(), hand_before + 1, "one card drawn");
+}
+
+/// 《文面:90073130》
+/// 1枚目のγが(card:90051140) を破壊する。
+/// 2枚目のγの能力が働いた後に、【ラストワード】を持たない同名のフォロワーが出る 《カードQ&A:90051140》。
+#[test]
+fn putrid_zombie_replacement_is_not_hit_by_the_second_artifact_of_the_same_turn_end() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![board_card(&db, PUTRID_ZOMBIE)];
+    common::player_mut(&mut g, Seat::Second).board = vec![
+        card_on_board(&db, 700, 90073130),
+        card_on_board(&db, 701, 90073130),
+    ];
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.board.len(), 1);
+    assert_eq!(me.board[0].card, CardId::new(PUTRID_ZOMBIE));
+    assert_ne!(me.board[0].id, common::test_id(600), "a new follower");
+    assert_eq!(me.board[0].life, 2, "untouched by the second artifact");
+    // 次の相手のターン終了時に破壊されると、【ラストワード】が無いので自分の場は空になる。
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    assert!(g.player(Seat::First).board.is_empty());
+}
+
+/// 両方のリーダーの体力が1で超進化フォロワーが相手の(card:90054110) を攻撃で破壊すると、自分の勝ち 《カードQ&A:90054110》。
+#[test]
+fn super_evolved_attacker_wins_before_mimi_last_words_land() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, QUICKBLADER, 5, 5)];
+    common::player_mut(&mut g, Seat::Second).board = vec![card_on_board(&db, 700, MIMI)];
+    common::player_mut(&mut g, Seat::First).life = 1;
+    common::player_mut(&mut g, Seat::Second).life = 1;
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    g.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: cardsim_core::Target::Follower(0),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        g.phase,
+        cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::First))
+    );
+}
+
+/// 《文面:10052310》
+/// 【ラストワード】の番が来るのはスペルの処理が終わって墓場が2になってからなので、【ネクロマンス】を払える 《FAQ:8vmpcexgbi39》 [rule:resolve.payment-at-start]。
+#[test]
+fn a_queued_last_words_pays_with_the_cemetery_at_its_own_turn() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10052310], 2);
+    common::player_mut(&mut g, Seat::First).board = vec![card_on_board(&db, 600, 11054120)];
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER; 5]);
+
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty(), "the follower is destroyed");
+    assert_eq!(
+        me.hand.len(),
+        3,
+        "2 cards by the spell and 1 by the last words"
+    );
+    assert_eq!(
+        me.cemetery, 0,
+        "the follower and the spell, then 2 are paid"
+    );
 }

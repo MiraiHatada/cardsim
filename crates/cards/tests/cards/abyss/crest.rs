@@ -42,7 +42,7 @@ fn milteo_luzon_crest_suppresses_fanfare_and_enhance() {
 }
 
 /// (card:10554112) を持ち、残り4PPで(card:10152110) をプレイする。
-/// 【エンハンス_4】は働かず2PPを払う《カードQ&A:10554110》 [rule:play.fanfare-enhance-suppressed]。
+/// 【エンハンス_4】は働かず2PPを払う《カードQ&A:10554110》 《FAQ:5g_ce_zeqr7v》 [rule:play.fanfare-enhance-suppressed]。
 #[test]
 fn milteo_luzon_crest_suppresses_mino_enhance_and_its_cost() {
     let db = common::card_db();
@@ -400,4 +400,20 @@ fn a_barriered_leader_still_gets_the_bat_and_the_wild_snowman_from_vanias_damage
         .map(|u| u.card.raw())
         .collect();
     assert_eq!(board, vec![VANIA, BAT, WILD_SNOWMAN]);
+}
+
+/// 《文面:10153142》
+/// 両方のリーダーの体力が1で持ち主がターンを終えると、相手の勝ち 《カードQ&A:10153140》。
+#[test]
+fn baruto_crest_at_one_life_each_gives_the_opponent_the_win() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10153140], 3);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    common::player_mut(&mut g, Seat::First).life = 1;
+    common::player_mut(&mut g, Seat::Second).life = 1;
+    g.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(
+        g.phase,
+        cardsim_core::Phase::Over(cardsim_core::Outcome::Win(Seat::Second))
+    );
 }

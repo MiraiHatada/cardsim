@@ -14,6 +14,7 @@
 
 pub mod board;
 pub mod board_read;
+pub mod covers;
 pub mod crests;
 pub mod detect;
 pub mod digits;

@@ -222,7 +222,7 @@ fn render_value(value: &Value, numbers: &mut Numbers) -> String {
         Value::AllyWardFollowerCount => "AllyWardFollowerCount".to_string(),
         Value::HandAmuletCount => "HandAmuletCount".to_string(),
         Value::ReturnedCount => "ReturnedCount".to_string(),
-        Value::SpellboostsFrom(n) => format!("SpellboostsFrom({n})"),
+        Value::XFrom(n) => format!("XFrom({n})"),
         Value::AllySigils(kind) => format!("AllySigils({})", sigil_name(*kind)),
         Value::EnteredThisBattleNamed(card) => format!("EnteredThisBattleNamed({card})"),
         Value::FaithSplit(index) => format!("FaithSplit({index})"),
@@ -583,7 +583,7 @@ fn render_hand_public(public: HandPublic) -> String {
 fn render_reserve_state(state: &ReserveState, _numbers: &mut Numbers) -> String {
     let fused = state.fused.len();
     format!(
-        "State(atk={},life={},cost={},cost_first={},cost_second={},kw={},evolutions={},spellboosts={},fused={})",
+        "State(atk={},life={},cost={},cost_first={},cost_second={},kw={},evolutions={},spellboosts={},x_raised={},fused={})",
         state.atk_mod,
         state.life_mod,
         state.cost.permanent(),
@@ -592,6 +592,7 @@ fn render_reserve_state(state: &ReserveState, _numbers: &mut Numbers) -> String 
         keyword_flags(state.keywords),
         state.evolutions_seen,
         state.spellboosts,
+        state.x_raised,
         fused
     )
 }
@@ -666,6 +667,7 @@ fn render_reserve_mutation(
         ReserveMutation::LoseLastWords => "LoseLastWords".to_string(),
         ReserveMutation::AddEvolutions(n) => format!("AddEvolutions({n})"),
         ReserveMutation::AddSpellboosts(n) => format!("AddSpellboosts({n})"),
+        ReserveMutation::RaiseX(n) => format!("RaiseX({n})"),
         ReserveMutation::Fuse { turn, .. } => match view {
             ViewMode::Observer(_) => format!("Fuse(materials=<hidden>,turn={turn})"),
         },

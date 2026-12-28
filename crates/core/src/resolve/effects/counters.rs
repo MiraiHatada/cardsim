@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation};
-use crate::effect::{Event, WatchEvent};
+use crate::effect::{Event, Target, WatchEvent};
 use crate::occurrence::Occurrence;
 use crate::state::Gained;
 use crate::state::Unseen;
@@ -145,6 +145,17 @@ impl Game {
                     self.mutate_targets(db, ctx, &ids, ReserveMutation::AddSpellboosts(n));
                 for _ in 0..n {
                     self.queue_spellboosted(db, ctx.controller, &applied);
+                }
+            }
+            Effect::RaiseX(n) => {
+                // 手札・デッキにあるこのカードのXを増やす。記録の公開範囲は `ModifyCost(This, …)` と同じ [rule:visible.hand-events]。
+                let ids = self.change_targets(db, &Target::This, ctx)?;
+                let applied = self.mutate_targets(db, ctx, &ids, ReserveMutation::RaiseX(*n));
+                // 同じ能力の後の段は増えた後のXを読む [rule:spellboost.x-raised]。
+                if let Some(&id) = applied.first()
+                    && let Some(card) = self.card_in_hand_or_deck(ctx.controller, id)
+                {
+                    ctx.this_x_raised = card.seen()?.1.x_raised;
                 }
             }
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。

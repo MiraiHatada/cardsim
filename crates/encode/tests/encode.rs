@@ -239,8 +239,8 @@ fn segment_field(
 
 #[test]
 fn test_vocab_and_spec_consistency() {
-    assert_eq!(ENCODING_VERSION, 59);
-    assert_eq!(CARD_FEATS, 281);
+    assert_eq!(ENCODING_VERSION, 60);
+    assert_eq!(CARD_FEATS, 282);
 
     let db = test_db();
     let vocab = Vocab::new(&db);
@@ -492,10 +492,13 @@ fn test_spellboost_features_and_hand_slots() {
         atk: 2,
         life: 2,
         has_spellboost: true,
-        abilities: vec![Ability::new(
-            Trigger::spellboosted(),
-            Effect::Spellboost(EffectTarget::AllyHandCards, 2.into()),
-        )],
+        abilities: vec![
+            Ability::new(
+                Trigger::spellboosted(),
+                Effect::Spellboost(EffectTarget::AllyHandCards, 2.into()),
+            ),
+            Ability::new(Trigger::spellboosted(), Effect::RaiseX(1)),
+        ],
         ..Default::default()
     });
     let enc = Encoder::new(&db);
@@ -519,6 +522,7 @@ fn test_spellboost_features_and_hand_slots() {
     assert_eq!(feats[idx_of("card_watch_zone_deck")], 1.0);
     assert_eq!(feats[idx_of("card_has_spellboost")], 1.0);
     assert!((feats[idx_of("card_spellboost_total")] - 0.2).abs() < 1e-6);
+    assert!((feats[idx_of("card_raise_x")] - 0.1).abs() < 1e-6);
 
     // 自分の手札はスペルブーストの回数を出す。相手の手札は枚数しか出さないので、相手の回数は数値化に無い [rule:spellboost.count-hidden]。
     let deck = make_deck(30);

@@ -88,3 +88,35 @@ fn rimarga_grants_the_damage_text_that_works_at_both_turn_ends() {
     let opp = g.player(Seat::Second);
     assert_eq!((opp.board[0].life, opp.board[1].life), (1, 2));
 }
+
+/// 超進化したフォロワーは持ち主のターン中、付与された能力によるターン終了時のダメージも受けない 《FAQ:0lzxxcjw_l_0》。
+#[test]
+fn a_super_evolved_follower_takes_no_damage_from_the_granted_turn_end_text() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[RIMARGA], 10);
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 1, 10), unit(701, QUICKBLADER, 1, 10)];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    choose_first(&mut g, &db);
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    choose_first(&mut g, &db);
+    g.step(&db, Action::EndTurn).unwrap();
+    common::player_mut(&mut g, Seat::Second).sep = 1;
+    g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+    let before: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    let leader = g.player(Seat::Second).life;
+    g.step(&db, Action::EndTurn).unwrap();
+    let after: Vec<i32> = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .map(|u| u.life)
+        .collect();
+    assert_eq!(after, vec![before[0], before[1] - 2]);
+    assert_eq!(g.player(Seat::Second).life, leader - 2);
+}

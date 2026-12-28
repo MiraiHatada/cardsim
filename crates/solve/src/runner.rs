@@ -10,6 +10,16 @@ use cardsim_core::{Action, HiddenGame, RandomClass, RandomRequest, RandomValue};
 use crate::rules::{Refusal, Rules, Stepped};
 use crate::{Answer, Solution};
 
+/// 乱数の値を列挙して行動を試した結果。
+pub(crate) enum Spread {
+    /// すべての分岐で `leaf` が `true` を返した。
+    Open,
+    /// 見えない情報が必要な分岐か、`leaf` が `false` を返した分岐がある。
+    Dead,
+    /// `keep_going` が `false` を返した。
+    Stopped,
+}
+
 /// 行動を流そうとした結果。
 pub(crate) enum Ran {
     /// `keep_going` が `false` を返したので、行動を流していない。
@@ -73,6 +83,53 @@ impl<'a> Runner<'a> {
                 }
             }
         }
+    }
+
+    /// 乱数の値の組ごとに `action` を実行し、値の組と実行後の局面を `leaf` に渡す。
+    /// `leaf` が `false` を返すか、行動を実行できない分岐があれば、残りの値は試さない。
+    pub(crate) fn spread(
+        &mut self,
+        game: &HiddenGame,
+        action: Action,
+        leaf: &mut impl FnMut(&Rules<'a>, &[RandomValue], HiddenGame) -> bool,
+    ) -> Spread {
+        self.spread_from(game, action, &mut Vec::new(), leaf)
+    }
+
+    fn spread_from(
+        &mut self,
+        game: &HiddenGame,
+        action: Action,
+        values: &mut Vec<RandomValue>,
+        leaf: &mut impl FnMut(&Rules<'a>, &[RandomValue], HiddenGame) -> bool,
+    ) -> Spread {
+        match self.run(game, action, values) {
+            Ran::Stopped => Spread::Stopped,
+            Ran::Refused => Spread::Dead,
+            Ran::Reached(trial) => {
+                if leaf(&self.rules, values, trial) {
+                    Spread::Open
+                } else {
+                    Spread::Dead
+                }
+            }
+            Ran::Values(choices) => {
+                for value in choices {
+                    values.push(value);
+                    let spread = self.spread_from(game, action, values, leaf);
+                    values.pop();
+                    if !matches!(spread, Spread::Open) {
+                        return spread;
+                    }
+                }
+                Spread::Open
+            }
+        }
+    }
+
+    /// ここまでに行動を実行した回数。
+    pub(crate) fn steps(&self) -> u64 {
+        self.steps
     }
 
     /// 調べ切って手順が無かったときの答え。

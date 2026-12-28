@@ -2,11 +2,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use cardsim_app::{
-    ActionCue, BoardCardView, BoardStats, BoardView, CardId, CardInfo, CardKind, Class, CrestView,
-    DiscName, Evolution, ExtraPp, FaceView, FaithView, HandCardView, HandStats, HandView,
-    InstanceId, Keywords, Labels, PhaseView, Place, Seat, SeatView, Theme, Zone,
+    Action, ActionCue, BoardCardView, BoardStats, BoardView, CardAction, CardId, CardInfo,
+    CardKind, Class, CrestKey, CrestView, DiscName, Evolution, ExtraPp, FaceView, FaithView,
+    FusionMaterial, FusionPrompt, HandCardView, HandStats, HandView, InstanceId, Keywords, Labels,
+    ModeOption, ModePrompt, PhaseView, Place, PlayingCard, Seat, SeatView, Theme, Zone,
 };
 use cardsim_gui_board::{Board, BoardInput, BoardScene, DragPreview, InfoCard, Marks, ids};
 use cardsim_gui_parts::art::ArtStore;
@@ -15,8 +17,8 @@ use gpui_kit::base::Root;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, Bounds, Entity, MouseButton, TestAppContext, WindowBounds, WindowOptions,
-    point, px, size,
+    AnyWindowHandle, Bounds, Entity, MouseButton, Pixels, TestAppContext, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -80,6 +82,7 @@ fn follower(instance: u32, name: &str) -> BoardCardView {
 
 fn hand_card(name: &str) -> HandView {
     HandView::FaceUp(HandCardView {
+        instance: InstanceId(0),
         id: CardId::new(1),
         name: name.to_string(),
         image_key: None,
@@ -159,6 +162,12 @@ fn scene(operable: bool) -> BoardScene {
             ],
             ..Marks::default()
         },
+        playing: None,
+        acting: None,
+        mode: None,
+        fusion: None,
+        card_action: None,
+        mulligan: None,
     }
 }
 
@@ -187,9 +196,14 @@ fn open_sized(
     let (inspect, press, drop, drag, cancel) =
         (push(&log), push(&log), push(&log), push(&log), push(&log));
     let (end_turn, latest, extra_pp) = (push(&log), push(&log), push(&log));
+    let (mode, fuse, card_action) = (push(&log), push(&log), push(&log));
+    let inspect_crest = push(&log);
     let input = BoardInput {
-        inspect: Rc::new(move |card: &InfoCard, _, _| {
+        inspect: Rc::new(move |(_, card): &(Zone, InfoCard), _, _| {
             inspect(format!("inspect {}", card.info.name));
+        }),
+        inspect_crest: Rc::new(move |(key, card): &(CrestKey, InfoCard), _, _| {
+            inspect_crest(format!("{key:?} {}", card.info.name));
         }),
         press: Rc::new(move |&zone: &Zone, _, _| press(format!("press {}", ids::zone(zone)))),
         drop: Rc::new(move |&(from, onto): &(Zone, Zone), _, _| {
@@ -197,12 +211,18 @@ fn open_sized(
         }),
         drag: Rc::new(move |card, _, cx| {
             drag(format!("drag {}", ids::zone(card.from)));
-            cx.new(|_| DragPreview::new(card.name.clone(), |_| {}))
+            cx.new(|_| DragPreview::new(card, |_| {}))
         }),
         cancel: Rc::new(move |(): &(), _, _| cancel("cancel".to_string())),
         end_turn: Rc::new(move |(): &(), _, _| end_turn("end turn".to_string())),
         latest: Rc::new(move |(): &(), _, _| latest("latest".to_string())),
         extra_pp: Rc::new(move |(): &(), _, _| extra_pp("extra pp".to_string())),
+        mode: Rc::new(move |&index: &usize, _, _| mode(format!("mode {index}"))),
+        card_action: Rc::new(move |action: &Action, _, _| card_action(format!("{action:?}"))),
+        fuse: Rc::new(move |(): &(), _, _| fuse("fuse".to_string())),
+        mulligan_inspect: Rc::new(|_: &(Seat, InfoCard), _, _| {}),
+        mulligan_swap: Rc::new(|_: &(Seat, usize, bool), _, _| {}),
+        mulligan_decide: Rc::new(|_: &Seat, _, _| {}),
     };
     let options = cx.update(|cx| {
         gpui_kit::init(cx);
@@ -268,6 +288,524 @@ fn an_operable_board_reports_the_presses_the_drags_and_the_drops(cx: &mut TestAp
             "drop board-first-0 board-second-0",
         ]
     );
+}
+
+/// マウスを `to` の札（`None` なら盤面の隅）へ動かし、浮き終えたところで攻撃側と相手の札の幅を測る。
+fn widths_pointing_at(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    to: Option<Zone>,
+    button: Option<MouseButton>,
+) -> [Pixels; 2] {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let to = to.map_or(point(px(1.), px(1.)), |zone| {
+            window.find(ids::zone(zone)).bounds().center()
+        });
+        window.pointer_move(to, button, cx);
+    })
+    .expect("the window is open");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.update_window(handle, |_, window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+        [ATTACKER, ENEMY].map(|zone| window.find(ids::zone(zone)).bounds().size.width)
+    })
+    .expect("the window is open")
+}
+
+/// クリックで選んだだけの札は浮かず、効果を使っている札は浮く。
+#[gpui_kit::test]
+fn a_card_is_lifted_while_it_acts_and_not_while_it_is_read(cx: &mut TestAppContext) {
+    let mut read = scene(true);
+    read.marks.targets.clear();
+    let mut using = read.clone();
+    using.marks.using = Some(ATTACKER);
+    let [[read, _], [used, other]] = [read, using].map(|scene| {
+        let (handle, _) = open(cx, scene);
+        widths_pointing_at(cx, handle, None, None)
+    });
+    assert_eq!(read, other, "a card being read keeps its size");
+    assert!(used > other * 1.04, "{used:?} {other:?}");
+}
+
+/// 攻撃の相手を選んでいる間、攻撃する札は初めから浮き、相手の札はマウスがその上にある間だけ浮く [fact:screen.attack-lift]。
+/// ボタンを押したまま運んでいる間も、マウスの位置で決まる。
+#[gpui_kit::test]
+fn only_the_aimed_card_is_lifted_while_attacking(cx: &mut TestAppContext) {
+    let mut attack = scene(true);
+    attack.marks.attacker = Some(ATTACKER);
+    for button in [None, Some(MouseButton::Left)] {
+        let (handle, log) = open(cx, attack.clone());
+        let [attacker, enemy] = widths_pointing_at(cx, handle, None, None);
+        assert!(attacker > enemy * 1.04, "{attacker:?} {enemy:?}");
+        if let Some(button) = button {
+            cx.update_window(handle, |_, window, cx| {
+                let from = window.find(ids::zone(ATTACKER)).bounds().center();
+                window.pointer_down(from, button, cx);
+            })
+            .expect("the window is open");
+        }
+        let aimed = widths_pointing_at(cx, handle, Some(ENEMY), button);
+        assert_eq!(aimed, [attacker, attacker], "{button:?}");
+        let away = widths_pointing_at(cx, handle, None, button);
+        assert_eq!(away, [attacker, enemy], "{button:?}");
+        assert_eq!(!log.borrow().is_empty(), button.is_some(), "it is held");
+    }
+}
+
+/// 相手の手札が7枚で、相手のリーダーを選べる場面。`choosing` なら効果の対象として選ぶ。
+fn leader_target(choosing: bool) -> BoardScene {
+    let mut scene = scene(true);
+    let mut board = (*scene.board).clone();
+    board.seats[1].hand = (0..7)
+        .map(|slot| hand_card(&format!("far{slot}")))
+        .collect();
+    board.seats[1].hand_len = 7;
+    scene.board = Rc::new(board);
+    let leader = Zone::leader(Seat::Second);
+    scene.marks.targets = vec![leader];
+    scene.marks.drops = vec![(leader, vec![ATTACKER])];
+    scene.marks.bright = choosing.then(|| vec![leader]);
+    scene
+}
+
+/// リーダーを選べる間は、器の中と、その奥にある手札のどこを押してもリーダーになる。
+/// 器の横へ外れた所は、場に近い側では拾わない。攻撃でも効果でも、盤面の倍率がいくつでも同じ。
+#[gpui_kit::test]
+fn a_leader_is_picked_in_the_light_and_anywhere_behind_it(cx: &mut TestAppContext) {
+    for (scale, area) in [(0.9, (1236., 648.)), (1.4, (1731., 1008.))] {
+        for choosing in [false, true] {
+            let (handle, _, log) = open_sized(cx, leader_target(choosing), Some(area));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                // 体力の帯の左上（盤面の450, 143）からの位置で押す。器は盤面の横250〜810、縦40〜190。
+                let bar = window.find(ids::leader(Seat::Second)).bounds().origin;
+                let mut press = |x: f32, y: f32| {
+                    let at = point(px((x - 450.) * scale), px((y - 143.) * scale)) + bar;
+                    window.pointer_down(at, MouseButton::Left, cx);
+                    window.pointer_up(at, MouseButton::Left, cx);
+                };
+                press(716., 66.); // 器の光が掛かった手札
+                press(791., 131.); // 器の丸い角の外にある手札
+                press(166., 46.); // 器から離れた、左端の手札
+                press(330., 160.); // 体力の横の、器の中
+                press(422., 163.); // 器の中のEPの丸
+                press(638., 163.); // 器の中のSEPの丸
+                press(262., 180.); // 器の丸い角の外で、手札より場の側
+            })
+            .expect("the window is open");
+            let leader = "press leader-second";
+            assert_eq!(
+                *log.borrow(),
+                [leader, leader, leader, leader, leader, leader, "cancel"],
+                "scale {scale}, choosing {choosing}"
+            );
+            log.borrow_mut().clear();
+            cx.update_window(handle, |_, window, cx| {
+                window.drag_to(ids::zone(ATTACKER), ids::reach(Seat::Second), cx);
+            })
+            .expect("the window is open");
+            assert_eq!(
+                log.borrow().last().map(String::as_str),
+                Some("drop board-first-0 leader-second"),
+                "scale {scale}"
+            );
+        }
+    }
+}
+
+/// 選んでいる途中は、「ターン終了」の丸と「PP+1」も暗い所になり、押すと選択をやめる。
+/// 明るく残した体力とPP、使っている札を押しても何も起きない。
+#[gpui_kit::test]
+fn the_dark_board_only_takes_a_choice_back(cx: &mut TestAppContext) {
+    let mut scene = scene(true);
+    let mut board = (*scene.board).clone();
+    board.seats[1].active = true;
+    board.seats[1].extra_pp = ExtraPp::Available;
+    scene.board = Rc::new(board);
+    let HandView::FaceUp(card) = hand_card("played") else {
+        unreachable!("the card is face up");
+    };
+    scene.playing = Some(PlayingCard {
+        seat: Seat::First,
+        hand: 0,
+        card,
+    });
+    scene.marks = Marks {
+        targets: vec![ENEMY],
+        bright: Some(vec![ENEMY]),
+        ..Marks::default()
+    };
+    let (handle, log) = open(cx, scene);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ids::pp(Seat::First), cx);
+        window.click(ids::playing(Seat::First), cx);
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+        window.click(ids::TURN_DISC, cx);
+        window.click(ids::extra_pp(Seat::Second), cx);
+        window.click(ids::deck(Seat::First), cx);
+        window.click(ids::zone(ENEMY), cx);
+    })
+    .expect("the window is open");
+    assert_eq!(
+        *log.borrow(),
+        [
+            "cancel",
+            "cancel",
+            "cancel",
+            "inspect enemy",
+            "press board-second-0"
+        ]
+    );
+}
+
+/// 相手の手札が9枚で、場が左から `field` の5枚のとき、相手の場を対象に選んでいる場面。
+fn choosing_among(field: [Evolution; 5]) -> BoardScene {
+    let mut scene = scene(true);
+    let enemy = &mut Rc::make_mut(&mut scene.board).seats[1];
+    enemy.hand = (0..9)
+        .map(|slot| hand_card(&format!("far{slot}")))
+        .collect();
+    enemy.hand_len = 9;
+    let card = enemy.board[0].clone();
+    // 相手の場は0番が右端 [rule:order.board]。
+    let cards = field
+        .into_iter()
+        .rev()
+        .enumerate()
+        .map(|(slot, evolution)| {
+            let mut card = card.clone();
+            card.slot = slot;
+            card.evolution = evolution;
+            card
+        });
+    enemy.board = cards.collect();
+    let targets: Vec<Zone> = (0..5).map(|slot| Zone::board(Seat::Second, slot)).collect();
+    scene.marks = Marks {
+        targets: targets.clone(),
+        bright: Some(targets),
+        ..Marks::default()
+    };
+    let HandView::FaceUp(card) = hand_card("played") else {
+        unreachable!("the card is face up");
+    };
+    scene.playing = Some(PlayingCard {
+        seat: Seat::First,
+        hand: 0,
+        card,
+    });
+    scene
+}
+
+/// 使っている札は手札の1.3倍で場の左に出る。
+/// 相手の手札が9枚でも、超進化2枚を含む5枚が場に並んでも、低い窓でも、どの札にも掛からない。
+#[gpui_kit::test]
+fn the_card_being_played_stands_clear_of_the_other_cards(cx: &mut TestAppContext) {
+    use Evolution::{None as Plain, SuperEvolved as Wide};
+    for area in [(1236., 720.), (1113., 560.)] {
+        let scene = choosing_among([Wide, Wide, Plain, Plain, Plain]);
+        let (handle, _, _) = open_sized(cx, scene, Some(area));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let played = window.find(ids::playing(Seat::First)).bounds();
+            let hand = window.find(ids::hand(Seat::Second, 0)).bounds();
+            let field = window
+                .find(ids::zone(Zone::board(Seat::Second, 4)))
+                .bounds();
+            let ratio = f32::from(played.size.width) / f32::from(hand.size.width);
+            assert!((ratio - 1.3).abs() < 0.02, "{area:?} {ratio}");
+            assert!(
+                played.top() > hand.bottom().max(px(0.)),
+                "{area:?} {played:?}"
+            );
+            assert!(
+                played.right() < field.left(),
+                "{area:?} {played:?} {field:?}"
+            );
+        })
+        .expect("the window is open");
+    }
+}
+
+/// 超進化が4枚以上並ぶと使っている札が左端の札に掛かるが、残った右の側を押せば選べる。
+#[gpui_kit::test]
+fn the_leftmost_card_stays_pickable_beside_the_card_being_played(cx: &mut TestAppContext) {
+    use Evolution::{None as Plain, SuperEvolved as Wide};
+    for leftmost in [Wide, Plain] {
+        for area in [(1236., 720.), (1113., 560.)] {
+            let scene = choosing_among([leftmost, Wide, Wide, Wide, Wide]);
+            let (handle, _, log) = open_sized(cx, scene, Some(area));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let played = window.find(ids::playing(Seat::First)).bounds();
+                let card = window
+                    .find(ids::zone(Zone::board(Seat::Second, 4)))
+                    .bounds();
+                assert!(played.right() > card.left(), "the played card overlaps");
+                let open = card.right() - played.right();
+                assert!(
+                    open > card.size.width * 0.4,
+                    "{leftmost:?} {area:?} {open:?}"
+                );
+                // 残った所の左の端、右の端、その下の帯。
+                for at in [
+                    point(played.right() + px(4.), card.center().y),
+                    point(card.right() - px(6.), card.center().y),
+                    point(card.left() + px(8.), card.bottom() - px(6.)),
+                ] {
+                    window.pointer_down(at, MouseButton::Left, cx);
+                    window.pointer_up(at, MouseButton::Left, cx);
+                }
+            })
+            .expect("the window is open");
+            let pressed: Vec<String> = log
+                .borrow()
+                .iter()
+                .filter(|line| !line.starts_with("inspect"))
+                .cloned()
+                .collect();
+            assert_eq!(
+                pressed, ["press board-second-4"; 3],
+                "{leftmost:?} {area:?}"
+            );
+        }
+    }
+}
+
+/// 4つから2つを選ぶ【モード】で、1つ目を選び終えた場面。選択肢のうち1つは53字。
+fn choosing_modes() -> BoardScene {
+    let mut scene = choosing_among([Evolution::None; 5]);
+    scene.marks = Marks::default();
+    let option = |index: usize, text: String| ModeOption {
+        index,
+        text,
+        picked: index == 1,
+    };
+    scene.mode = Some(ModePrompt {
+        card_name: "played".to_string(),
+        count: 2,
+        modes: (0..4)
+            .map(|index| option(index, "字".repeat(if index == 0 { 53 } else { 20 })))
+            .collect(),
+    });
+    scene
+}
+
+/// 【アクト】と【融合】のボタンは選んだカードの持ち主の側だけで有効になる。反対側を押しても選択は外れない。
+/// 操作を受けない盤面では、どちらも押せない。
+#[gpui_kit::test]
+fn only_the_side_of_the_chosen_card_can_engage_or_fuse(cx: &mut TestAppContext) {
+    for operable in [true, false] {
+        let mut scene = scene(operable);
+        scene.card_action = Some(CardAction {
+            action: Action::Fuse { hand: 0 },
+            seat: Seat::First,
+            cost: None,
+        });
+        let (handle, log) = open(cx, scene);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for (seat, label) in [(Seat::First, "融合"), (Seat::Second, "アクト・融合")] {
+                let button = window.find(ids::card_action(seat));
+                assert_eq!(button.label().map(str::to_string).as_deref(), Some(label));
+                window.click(ids::card_action(seat), cx);
+            }
+        })
+        .expect("the window is open");
+        let expected: &[&str] = if operable { &["Fuse { hand: 0 }"] } else { &[] };
+        assert_eq!(*log.borrow(), expected);
+    }
+}
+
+/// 手札の2枚目に【融合】する場面。`count` は素材の候補の枚数、`picked` は選んだ素材の位置。
+fn choosing_materials(count: usize, picked: &[usize]) -> BoardScene {
+    let mut scene = scene(true);
+    scene.marks = Marks::default();
+    let mut board = (*scene.board).clone();
+    let hand = &mut board.seats[Seat::First.index()].hand;
+    *hand = (0..=count)
+        .map(|slot| hand_card(&format!("held {slot}")))
+        .collect();
+    board.seats[Seat::First.index()].hand_len = count + 1;
+    scene.board = Rc::new(board);
+    scene.fusion = Some(FusionPrompt {
+        card: Zone::hand(Seat::First, 1),
+        materials: (0..=count)
+            .filter(|&slot| slot != 1)
+            .map(|slot| FusionMaterial {
+                slot,
+                picked: picked.contains(&slot),
+            })
+            .collect(),
+    });
+    scene
+}
+
+/// 素材を押すとその場所を返す。「決定」は1枚選ぶまで何も返さず、押しても選択をやめない。
+/// 素材が何枚でも、低い窓でも、盤面に収まり、融合するカードにも「決定」にも掛からない。
+#[gpui_kit::test]
+fn materials_are_picked_beside_the_card_they_are_fused_into(cx: &mut TestAppContext) {
+    for area in [(1236., 720.), (1113., 560.)] {
+        for count in [1, 5, 8] {
+            let (handle, board, log) = open_sized(cx, choosing_materials(count, &[]), Some(area));
+            let last = Zone::hand(Seat::First, if count == 1 { 0 } else { count });
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let base = window.find(ids::hand(Seat::First, 1)).bounds();
+                let decide = window.find(ids::FUSE).bounds();
+                assert!(base.top() > px(0.) && decide.bottom() < px(area.1));
+                for slot in (0..=count).filter(|&slot| slot != 1) {
+                    let tile = window.find(ids::hand(Seat::First, slot)).bounds();
+                    assert!(tile.left() > base.right() && tile.right() < px(area.0));
+                    assert!(tile.top() > px(0.) && tile.bottom() < decide.top());
+                }
+                window.click(ids::FUSE, cx);
+                window.click(ids::hand(Seat::First, 1), cx);
+                // 札と「決定」の間や、札のすぐ外の押しそこねでは、選択をやめない。
+                let tile = window.find(ids::zone(last)).bounds();
+                for missed in [
+                    point(tile.right() + px(5.), tile.center().y),
+                    point(base.right() + px(20.), base.center().y),
+                    point(decide.left() - px(9.), decide.center().y),
+                    point(decide.center().x, decide.top() - px(4.)),
+                ] {
+                    window.pointer_down(missed, MouseButton::Left, cx);
+                    window.pointer_up(missed, MouseButton::Left, cx);
+                }
+                window.click(ids::zone(last), cx);
+                // 「決定」の横や、短い段の外の何も無い所では、選択をやめる。
+                let row = window.find(ids::zone(last)).bounds();
+                for empty in [
+                    point(decide.right() + px(60.), decide.center().y),
+                    point(row.right() + px(40.), row.center().y),
+                ] {
+                    window.pointer_down(empty, MouseButton::Left, cx);
+                    window.pointer_up(empty, MouseButton::Left, cx);
+                }
+            })
+            .expect("the window is open");
+            let picks = |log: &Log| -> Vec<String> {
+                let log = log.borrow();
+                let lines = log.iter().filter(|line| !line.starts_with("inspect"));
+                lines.cloned().collect()
+            };
+            let pressed = format!("press {}", ids::zone(last));
+            assert_eq!(picks(&log), [pressed.as_str(), "cancel", "cancel"]);
+            log.borrow_mut().clear();
+            board.update(cx, |board, cx| {
+                board.show(Some(choosing_materials(count, &[0])), cx);
+            });
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(ids::FUSE, cx);
+                window.click(ids::deck(Seat::First), cx);
+            })
+            .expect("the window is open");
+            assert_eq!(picks(&log), ["fuse", "cancel"], "{area:?} {count}");
+        }
+    }
+}
+
+/// 行動一覧で指している素材だけが、中心を動かさずに大きくなる。
+#[gpui_kit::test]
+fn the_material_pointed_at_in_the_action_list_stands_out(cx: &mut TestAppContext) {
+    let plain = choosing_materials(3, &[]);
+    let mut pointed = plain.clone();
+    pointed.marks.hovered = vec![Zone::hand(Seat::First, 2)];
+    let [plain, pointed] = [plain, pointed].map(|scene| {
+        let (handle, _) = open(cx, scene);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            [0, 2].map(|slot| window.find(ids::hand(Seat::First, slot)).bounds())
+        })
+        .expect("the window is open")
+    });
+    assert_eq!(pointed[0], plain[0]);
+    assert!(pointed[1].size.width > plain[1].size.width * 1.04);
+    let moved = pointed[1].center() - plain[1].center();
+    assert!(
+        moved.x.abs() < px(0.5) && moved.y.abs() < px(0.5),
+        "{moved:?}"
+    );
+}
+
+/// 選択肢を押すとその番号を返す。選んだ選択肢も、外せるように番号を返す。選択肢の間は何も返さず、暗い札を押すと選択をやめる。
+/// 選択肢は、低い窓でも盤面に収まり、使っている札に掛からず、いくつあっても札と真ん中の高さがそろう。
+#[gpui_kit::test]
+fn a_mode_is_picked_from_the_options_on_the_board(cx: &mut TestAppContext) {
+    for area in [(1236., 720.), (1113., 560.)] {
+        let (handle, _, log) = open_sized(cx, choosing_modes(), Some(area));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let options = [0, 1, 2, 3].map(|index| window.find(ids::mode(index)).bounds());
+            let played = window.find(ids::playing(Seat::First)).bounds();
+            assert!(options[0].left() > played.right(), "{area:?}");
+            assert!(options[0].top() > px(0.) && options[3].bottom() < px(area.1));
+            assert!(
+                options[0].size.height > options[2].size.height,
+                "the long text takes two lines"
+            );
+            let middle = (options[0].top() + options[3].bottom()) / 2.;
+            assert!(
+                (middle - played.center().y).abs() < px(1.),
+                "{area:?}: {middle:?} {played:?}"
+            );
+            window.click(ids::mode(0), cx);
+            window.click(ids::mode(3), cx);
+            window.click(ids::mode(1), cx);
+            let between = point(
+                options[0].center().x,
+                (options[0].bottom() + options[1].top()) / 2.,
+            );
+            let beside = point(options[2].left() - px(12.), options[2].center().y);
+            let below = point(options[3].center().x, options[3].bottom() + px(12.));
+            for missed in [between, beside, below] {
+                window.pointer_down(missed, MouseButton::Left, cx);
+                window.pointer_up(missed, MouseButton::Left, cx);
+            }
+            assert_eq!(*log.borrow(), ["mode 0", "mode 3", "mode 1"], "{area:?}");
+            window.click(ids::deck(Seat::First), cx);
+        })
+        .expect("the window is open");
+        assert_eq!(
+            *log.borrow(),
+            ["mode 0", "mode 3", "mode 1", "cancel"],
+            "{area:?}"
+        );
+    }
+}
+
+/// 場の札の【モード】では、選び終えた後の姿を選択肢の横に大きく出し、場の札も元の位置に残す。
+#[gpui_kit::test]
+fn a_card_on_the_field_stays_while_its_new_form_stands_beside_the_options(cx: &mut TestAppContext) {
+    for source in [ATTACKER, ENEMY] {
+        let mut scene = choosing_modes();
+        scene.playing = None;
+        scene.marks.using = Some(source);
+        let mut acting = scene.board.seat(source.seat).board[0].clone();
+        acting.name = "new form".to_string();
+        acting.evolution = Evolution::Evolved;
+        scene.acting = Some(acting);
+        let (handle, log) = open(cx, scene);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let used = window.find(ids::playing(source.seat));
+            assert!(used.label().is_some_and(|label| label.contains("new form")));
+            let card = window.find(ids::zone(source));
+            assert!(
+                card.label()
+                    .is_some_and(|label| !label.contains("new form"))
+            );
+            assert_eq!(card.selected(), Some(false));
+            assert!(used.bounds().size.width > card.bounds().size.width * 1.3);
+            assert!(used.bounds().right() < window.find(ids::mode(0)).bounds().left());
+            window.click(ids::playing(source.seat), cx);
+        })
+        .expect("the window is open");
+        assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    }
 }
 
 /// 印が同じでも、操作を受けない盤面はカードの詳細と選択の解除だけを返す。
@@ -576,6 +1114,7 @@ fn faiths_and_crests_fill_the_slots_from_the_outer_end(cx: &mut TestAppContext) 
             card: CardId::new(1),
             name: "crest".to_string(),
             face: face(),
+            giver: None,
             countdown: None,
             counts: Vec::new(),
         }];
@@ -583,6 +1122,7 @@ fn faiths_and_crests_fill_the_slots_from_the_outer_end(cx: &mut TestAppContext) 
             card: CardId::new(1),
             name: "faith".to_string(),
             face: face(),
+            giver: None,
             value: 12,
             granted: 0,
         }];
@@ -602,6 +1142,129 @@ fn faiths_and_crests_fill_the_slots_from_the_outer_end(cx: &mut TestAppContext) 
         })
         .expect("the window is open");
     }
+}
+
+/// 手札と自分のリーダーを一緒に選べるときは、リーダーの範囲が手札を覆わず、どちらも押せる。
+#[gpui_kit::test]
+fn a_leader_offered_with_its_hand_leaves_the_hand_pressable(cx: &mut TestAppContext) {
+    let mut scene = scene(true);
+    let targets = vec![HAND, Zone::leader(Seat::First)];
+    scene.marks = Marks {
+        targets: targets.clone(),
+        bright: Some(targets),
+        ..Marks::default()
+    };
+    let (handle, log) = open(cx, scene);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ids::zone(HAND), cx);
+        window.click(ids::leader(Seat::First), cx);
+    })
+    .expect("the window is open");
+    let presses: Vec<_> = log
+        .take()
+        .into_iter()
+        .filter(|line| line.starts_with("press"))
+        .collect();
+    assert_eq!(presses, ["press hand-first-0", "press leader-first"]);
+}
+
+/// 低い窓で上の手札から選ぶ間も、マウスを乗せた札は下へ出て全部見える。
+#[gpui_kit::test]
+fn a_hidden_card_comes_out_under_the_mouse_while_it_can_be_chosen(cx: &mut TestAppContext) {
+    let card = Zone::hand(Seat::Second, 0);
+    let mut scene = scene(true);
+    Rc::make_mut(&mut scene.board).seats[1].hand = vec![hand_card("upper")];
+    scene.marks = Marks {
+        targets: vec![card],
+        bright: Some(vec![card]),
+        ..Marks::default()
+    };
+    let (handle, _, _) = open_sized(cx, scene, Some((1236., 568.)));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let bounds = window.find(ids::zone(card)).bounds();
+        assert!(bounds.top() < px(0.));
+        window.pointer_move(point(bounds.center().x, bounds.bottom() - px(5.)), None, cx);
+        window.render_frame(cx);
+        assert!(window.find(ids::zone(card)).bounds().top() >= px(0.));
+    })
+    .expect("the window is open");
+}
+
+/// つかんだカードの絵は、盤面と同じ倍率で描く。
+#[gpui_kit::test]
+fn the_held_card_is_as_large_as_the_board_makes_it(cx: &mut TestAppContext) {
+    for (scale, width) in [(0.9, 68.4), (1., 76.), (1.4, 106.4)] {
+        let area = ((1236_f32 * scale).ceil(), (720_f32 * scale).ceil());
+        let (handle, _, _) = open_sized(cx, scene(true), Some(area));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let from = window.find(ids::zone(HAND)).bounds().center();
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.pointer_move(from + point(px(0.), px(-30.)), Some(MouseButton::Left), cx);
+            window.render_frame(cx);
+            let held = window.find(ids::DRAG_PREVIEW).bounds().size.width.as_f32();
+            assert!((held - width).abs() <= 1., "{scale}: {held}");
+            window.pointer_up(window.mouse_position(), MouseButton::Left, cx);
+        })
+        .expect("the window is open");
+    }
+}
+
+/// 丸を押すと付与元のカードを読む。読んでいる丸だけに線が付き、対象を選ぶ間は押すと選択をやめる。
+#[gpui_kit::test]
+fn a_crest_and_a_faith_are_read_by_a_click(cx: &mut TestAppContext) {
+    let mut scene = scene(false);
+    let own = &mut Rc::make_mut(&mut scene.board).seats[0];
+    own.faiths = vec![FaithView {
+        card: CardId::new(1),
+        name: "faith".to_string(),
+        face: face(),
+        giver: Some(info("faith giver")),
+        value: 12,
+        granted: 0,
+    }];
+    own.crests = vec![CrestView {
+        instance: InstanceId(50),
+        card: CardId::new(1),
+        name: "crest".to_string(),
+        face: face(),
+        giver: Some(info("crest giver")),
+        countdown: None,
+        counts: Vec::new(),
+    }];
+    scene.marks.reading_crest = Some(CrestKey::Crest(InstanceId(50)));
+    let mut choosing = scene.clone();
+    choosing.marks.bright = Some(Vec::new());
+    let click = |cx: &mut TestAppContext, scene: BoardScene| {
+        let (handle, log) = open(cx, scene);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(ids::reading_crest(Seat::First, 0))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(ids::reading_crest(Seat::First, 1))
+                    .is_some()
+            );
+            window.click(ids::crest(Seat::First, 0), cx);
+            window.click(ids::crest(Seat::First, 1), cx);
+        })
+        .expect("the window is open");
+        log.take()
+    };
+    assert_eq!(
+        click(cx, scene),
+        [
+            "Faith(First, CardId(1)) faith giver",
+            "Crest(InstanceId(50)) crest giver"
+        ]
+    );
+    assert_eq!(click(cx, choosing), ["cancel", "cancel"]);
 }
 
 /// 効果が無ければ札は出ない。受けるダメージの増加は合計値を表示する。どちらの席でも札の領域は場の段と重ならない。

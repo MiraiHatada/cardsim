@@ -12,7 +12,7 @@ use crate::line::{
     Cue, Gauge, Nth, Step, after_moves, gauge, observe_second, play_line, step, try_cues,
 };
 use crate::measure::{Expected, measure};
-use crate::{assert_no_win, assert_wins, both, second_turn};
+use crate::{assert_learns, assert_no_win, assert_wins, both, second_turn};
 
 /// (card:10112210)。【アクト】で味方のフォロワーを+1/+1する。
 const ROCK: u32 = 10112210;
@@ -214,6 +214,20 @@ fn the_last_seven_moves_after_the_arrows_are_solved() {
     for (name, game) in both(&after_moves(&db, quiz(&db, 20), &LINE[..ARROW_MOVE]), ME) {
         assert_wins(&db, &game, 7, name);
     }
+}
+
+#[test]
+fn learning_finds_the_last_seven_moves_after_the_arrows() {
+    let db = db();
+    let game = after_moves(&db, quiz(&db, 20), &LINE[..ARROW_MOVE]);
+    assert_learns(&db, &own(&game), 200_000);
+}
+
+#[test]
+#[ignore = "plays the whole quiz up to 30 million step calls; takes long in a release build"]
+fn learning_finds_a_line_however_the_arrows_hit() {
+    let db = db();
+    assert_learns(&db, &own(&quiz(&db, 20)), 30_000_000);
 }
 
 #[test]

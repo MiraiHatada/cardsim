@@ -342,3 +342,28 @@ fn cesar_buffs_other_sword_followers_only() {
     let cesar = find(CESAR).next().unwrap();
     assert_eq!((cesar.atk, cesar.life), (5, 7), "not itself");
 }
+
+/// (card:90044310) でコストが3になった(card:10621110) でも【エンハンス_3】は働く 《FAQ:58l6gieuz2》。
+#[test]
+fn brave_soldier_enhances_with_its_cost_raised_to_the_enhance_value() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    put_in_hand(&mut game, Seat::First, &[VALIANT_SOLDIER], 3);
+    common::player_mut(&mut game, Seat::First).board.clear();
+    game.step(&db, Action::EndTurn).unwrap();
+    put_in_hand(&mut game, Seat::Second, &[90044310], 10);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    common::player_mut(&mut game, Seat::First).pp = 3;
+    let at = hand_ids(&game, Seat::First)
+        .iter()
+        .position(|&c| c == VALIANT_SOLDIER)
+        .expect("the soldier is still in the hand");
+    let def = db.get(CardId::new(VALIANT_SOLDIER));
+    assert_eq!(game.player(Seat::First).hand[at].cost(def), 3);
+    game.step(&db, Action::Play { hand: at }).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.pp, 0);
+    assert_eq!((me.board[0].atk, me.board[0].life), (3, 3));
+}

@@ -93,6 +93,8 @@ pub struct Palette {
     pub card_back_dark: Rgba,
     pub placeholder: Rgba,
     pub overlay: Rgba,
+    /// 対戦画面：選んでいる途中の盤面を覆う幕。盤面を沈めるものなので、どのテーマでも暗い。
+    pub veil: Rgba,
     /// 選んだ環境で使えないカードの絵に重ねる黒。
     pub dim: Rgba,
     /// 進化の飾りと段の黄。
@@ -115,16 +117,19 @@ pub struct Palette {
     pub picked: Rgba,
     /// 選んだカードの行の地。`picked` の不透明度を下げる。
     pub picked_row: Rgba,
+    /// マリガンで戻すカードの絵に重ねる丸の背景色と矢印の色。
+    pub pick_art: Rgba,
+    pub on_pick_art: Rgba,
     /// 絵が無い札に使うクラスごとの色。
     pub classes: ClassColors,
     /// 対戦画面：行き先・選べる対象（点滅させる）。
     pub target: Rgba,
     /// 対戦画面：ドラッグ中に指している落とし先。
     pub drop_hover: Rgba,
-    /// 対戦画面：マリガンで戻すカード。
-    pub swap: Rgba,
     /// 対戦画面：有効化したエクストラPPの塗りと「+1」。
     pub armed: Rgba,
+    /// 【アクト】と【融合】のボタンの背景色。警告に見えないように、枠より落ち着いた黄色を使う。
+    pub extra: Rgba,
     /// 対戦画面：使ったエクストラPPの案内。`muted` より1段沈める。
     pub spent: Rgba,
     /// 対戦画面：増えた攻撃力・体力の緑と、減った赤。
@@ -279,6 +284,7 @@ const fn dark(c: &Scale, s: &Surfaces) -> Palette {
         card_back_dark: s.card_back_dark,
         placeholder: s.panel2,
         overlay: black(170),
+        veil: primer::DARK.neutral[0],
         dim: black(148),
         evolved: c.yellow[3],
         evolved_strip: s.evolved_strip,
@@ -291,11 +297,13 @@ const fn dark(c: &Scale, s: &Surfaces) -> Palette {
         limited: c.yellow[2],
         picked: c.neutral[10],
         picked_row: alpha(c.neutral[10], PICKED_ROW),
+        pick_art: c.neutral[10],
+        on_pick_art: c.neutral[0],
         classes: class_colors(c, c.yellow[3], c.yellow[0]),
         target: c.orange[4],
         drop_hover: alpha(c.orange[4], 60),
-        swap: c.red[3],
         armed: c.orange[3],
+        extra: c.yellow[5],
         spent: c.neutral[8],
         up: c.green[3],
         down: c.red[3],
@@ -415,6 +423,7 @@ pub const LIGHT: Palette = {
         card_back_dark: c.neutral[7],
         placeholder: c.neutral[2],
         overlay: black(96),
+        veil: primer::DARK.neutral[0],
         dim: black(148),
         evolved: c.yellow[4],
         evolved_strip: c.yellow[1],
@@ -428,11 +437,14 @@ pub const LIGHT: Palette = {
         // カードの濃い枠の隣でも見分けられる段。
         picked: c.neutral[12],
         picked_row: alpha(c.neutral[10], PICKED_ROW),
+        // `picked` は黒に近く、暗くした絵の上で見えにくいので、丸には明るい灰色を使う。
+        pick_art: c.neutral[6],
+        on_pick_art: c.neutral[13],
         classes: class_colors(c, c.yellow[4], c.yellow[2]),
         target: c.orange[5],
         drop_hover: alpha(c.orange[5], 50),
-        swap: c.red[5],
         armed: c.orange[5],
+        extra: c.yellow[5],
         spent: c.neutral[8],
         up: c.green[5],
         down: c.red[5],
@@ -824,13 +836,13 @@ mod tests {
             ("limited", p.limited),
             ("picked", p.picked),
             ("target", p.target),
-            ("swap", p.swap),
             ("super_evolved", p.super_evolved),
             ("evolved", p.evolved),
         ] {
             pairs.push((name, frame, p.background, LARGE));
         }
         pairs.push(("picked on card", p.picked, p.card, LARGE));
+        pairs.push(("on_pick_art on pick_art", p.on_pick_art, p.pick_art, TEXT));
         pairs.push(("picked beside card_line", p.picked, p.card_line, LARGE));
         for below in [p.background, p.side, p.panel] {
             let row = over(p.picked_row, below);

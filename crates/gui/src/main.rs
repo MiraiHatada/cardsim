@@ -4,7 +4,7 @@
 //! cardsim-gui
 //! cardsim-gui --open <record.kamo> [--step N] [--hidden]
 //! cardsim-gui --open-record <id> [--step N] [--hidden]
-//! cardsim-gui --play [--seed N] [--delay MS] [--human first|second|both] [--agent greedy|random]
+//! cardsim-gui --play [--seed N] [--gap none|short|normal|long] [--human first|second|both] [--agent greedy|random]
 //! cardsim-gui --play --from <record.kamo> [--step N]
 //! cardsim-gui --play --from-record <id> [--step N]
 //!             [--human first|second|both] [--agent greedy|random]
@@ -23,7 +23,10 @@
 //! - `--play --from <record>`：記録の続きを、時刻から作った新しい乱数で指す。DBには入れない。
 //! - `--play --from-record <id>`：DBの記録の続きを、時刻から作った新しい乱数で指す。
 //! - `--play`：対局を始める前の画面を開く。デッキと記録は利用者のDB（`user/cardsim.db`）。
-//!   `--seed`・`--delay`（相手の着手間隔）・`--human`・`--agent` はその画面の初期値。
+//!   デッキが1つも無ければ、画面で `.damo` を読み込む。
+//!   `--seed`・`--human`・`--agent` は最初のタブの初期値。手番・対戦の形・CPUは対局開始時に保存し、シードは保存しない。
+//!   `--human first` なら先攻、`--human second` なら後攻でCPUと対戦する。`both` なら全て手動。
+//!   `--gap` は手と手の間の長さ（既定は `normal`）。CPUの手も、この間をあけて入る。
 //! - `--from <record>`：`--play` と組で、記録の途中から対局を続ける。`--human` を書かなければ指定した盤面で行動する席を人間が操作する。
 //!   明示した場合はその指定に従う。
 //! - `--data-root`：利用者のデータディレクトリのルート（`fetched/`・`cache/`・`user/`）。
@@ -48,16 +51,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::Parser;
 
 use cardsim_app::{
-    AgentKind, Cards, DataDirs, DataLang, Environment, LocalTime, Locale, Match, OpenedRecord,
-    RecordId, ScreenName, Settings, Theme, UserStore,
+    AgentKind, Cards, DataDirs, DataLang, Environment, GameForm, LocalTime, Locale, Match,
+    NewGame as NewGameSettings, OpenedRecord, RecordId, ScreenName, Settings, Theme, TurnOrder,
+    UserStore,
 };
 use cardsim_gui_frame::{ScreenEntry, SettingsStore, Shared, Shell, WindowMode};
-use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, PlayTabs, seed_from_time};
+use cardsim_gui_play::{Gap, PlayOptions, PlayTabs, seed_from_time};
 use cardsim_gui_records::RecordsView;
 
 struct Args {
@@ -68,9 +71,11 @@ struct Args {
     play: bool,
     step: Option<usize>,
     hidden: bool,
-    config: PlayConfig,
+    seed: Option<u64>,
+    gap: Gap,
     /// `--human` に書かれた席。書かれていなければ `None`。
-    humans: Option<Humans>,
+    human: Option<HumanSeat>,
+    agent: Option<AgentKind>,
     data_root: Option<PathBuf>,
     data: Option<PathBuf>,
     images: Option<PathBuf>,
@@ -170,17 +175,17 @@ struct Cli {
         help = "Show every hand face up (to see the hidden information of a record)"
     )]
     hidden: bool,
-    #[arg(long, value_name = "N", help = "Initial seed on the play screen")]
-    seed: Option<u64>,
     #[arg(
         long,
-        value_name = "MS",
-        help = "Initial delay in milliseconds between the moves of the opponent on the play screen"
+        value_name = "N",
+        help = "Initial seed on the play screen (default: random)"
     )]
-    delay: Option<u64>,
-    #[arg(long, value_name = "SEAT", value_parser = parse_humans, help = "Seat the human plays: first, second or both")]
-    human: Option<Humans>,
-    #[arg(long, value_name = "KIND", value_parser = parse_agent, help = "Opponent: greedy or random")]
+    seed: Option<u64>,
+    #[arg(long, value_name = "GAP", value_parser = parse_gap, help = "Wait between moves: none, short, normal or long (default: normal)")]
+    gap: Option<Gap>,
+    #[arg(long, value_name = "SEAT", value_parser = parse_human, help = "Seat the human plays: first or second against the CPU, or both")]
+    human: Option<HumanSeat>,
+    #[arg(long, value_name = "KIND", value_parser = parse_agent, help = "CPU: greedy or random")]
     agent: Option<AgentKind>,
     #[arg(
         long,
@@ -247,17 +252,74 @@ struct Cli {
 /// `--control` だけのときのポート（`cardsim_gui_frame::DEFAULT_CONTROL_PORT` と同じ数）。
 const DEFAULT_CONTROL_PORT_TEXT: &str = "7351";
 
-fn parse_humans(raw: &str) -> Result<Humans, String> {
+/// `--human` で指定する人間の席。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HumanSeat {
+    First,
+    Second,
+    Both,
+}
+
+impl HumanSeat {
+    /// 人が操作する席（先攻・後攻の順）。
+    fn seats(self) -> [bool; 2] {
+        match self {
+            Self::First => [true, false],
+            Self::Second => [false, true],
+            Self::Both => [true, true],
+        }
+    }
+
+    /// 始める前の画面の初期値にする。
+    fn apply(self, new_game: &mut NewGameSettings) {
+        let (form, turn_order) = match self {
+            Self::First => (GameForm::AgainstAgent, Some(TurnOrder::First)),
+            Self::Second => (GameForm::AgainstAgent, Some(TurnOrder::Second)),
+            Self::Both => (GameForm::Manual, None),
+        };
+        new_game.form = form;
+        if let Some(turn_order) = turn_order {
+            new_game.turn_order = turn_order;
+        }
+    }
+}
+
+fn parse_human(raw: &str) -> Result<HumanSeat, String> {
     match raw {
-        "first" => Ok(Humans::First),
-        "second" => Ok(Humans::Second),
-        "both" => Ok(Humans::Both),
+        "first" => Ok(HumanSeat::First),
+        "second" => Ok(HumanSeat::Second),
+        "both" => Ok(HumanSeat::Both),
         _ => Err("needs first, second or both".to_string()),
     }
 }
 
+/// 保存した対局設定に起動引数を反映する。
+fn initial_new_game(
+    mut saved: NewGameSettings,
+    human: Option<HumanSeat>,
+    agent: Option<AgentKind>,
+) -> NewGameSettings {
+    if let Some(human) = human {
+        human.apply(&mut saved);
+    }
+    if let Some(agent) = agent {
+        saved.agent = agent;
+    }
+    saved
+}
+
 fn parse_agent(raw: &str) -> Result<AgentKind, String> {
     AgentKind::parse(raw).ok_or_else(|| "needs greedy or random".to_string())
+}
+
+fn parse_gap(raw: &str) -> Result<Gap, String> {
+    match raw {
+        "none" => Ok(Gap::None),
+        "short" => Ok(Gap::Short),
+        "normal" => Ok(Gap::Normal),
+        "long" => Ok(Gap::Long),
+        _ => Err("needs none, short, normal or long".to_string()),
+    }
 }
 
 fn parse_theme(raw: &str) -> Result<Theme, String> {
@@ -274,19 +336,6 @@ fn parse_args() -> Args {
     if cli.control.is_some() && !cfg!(feature = "control") {
         fail("--control needs a build with --features control");
     }
-    let mut config = PlayConfig::default();
-    if let Some(seed) = cli.seed {
-        config.seed = seed;
-    }
-    if let Some(delay) = cli.delay {
-        config.delay = Duration::from_millis(delay);
-    }
-    if let Some(humans) = cli.human {
-        config.humans = humans;
-    }
-    if let Some(agent) = cli.agent {
-        config.agent = agent;
-    }
     Args {
         open: cli.open,
         open_record: cli.open_record,
@@ -295,8 +344,10 @@ fn parse_args() -> Args {
         play: cli.play,
         step: cli.step,
         hidden: cli.hidden,
-        config,
-        humans: cli.human,
+        seed: cli.seed,
+        gap: cli.gap.unwrap_or(Gap::Normal),
+        human: cli.human,
+        agent: cli.agent,
         data_root: cli.data_root,
         data: cli.data,
         images: cli.images,
@@ -521,7 +572,7 @@ fn main() {
     } else {
         ScreenName::Records
     };
-    let mut config = args.config.clone();
+    let new_game = initial_new_game(saved.new_game, args.human, args.agent);
     let options = if args.play {
         let decks = UserStore::open(&dirs.user_db())
             .and_then(|store| store.list_decks())
@@ -531,40 +582,32 @@ fn main() {
                     dirs.user_db().display()
                 ))
             });
-        if decks.len() < 2 {
-            fail(&format!(
-                "the play screen needs two decks in {} (import them with --import-deck <file.damo>)",
-                dirs.user_db().display()
-            ));
-        }
-        config.decks = [0, 1];
         let initial_match = match &source {
             Some(source) => {
                 let record = record.as_ref().expect("the record is read");
-                let humans = args.humans.map(Humans::seats);
+                let humans = args.human.map(HumanSeat::seats);
                 let matched = Match::resume_record(
                     cards.clone(),
                     record,
                     &source.label(),
                     args.step,
                     humans,
-                    config.agent,
+                    new_game.agent,
                     seed_from_time(),
                 )
                 .unwrap_or_else(|error| {
                     eprintln!("cardsim-gui: cannot continue the record: {error}");
                     std::process::exit(1);
                 });
-                if let Some(seed) = matched.session().seed() {
-                    config.seed = seed;
-                }
                 Some(matched)
             }
             None => None,
         };
         PlayOptions {
             decks,
-            config,
+            new_game: Some(new_game),
+            seed: args.seed,
+            gap: args.gap,
             initial_match,
             show_hidden: false,
             record_file_name,
@@ -578,8 +621,8 @@ fn main() {
                 record,
                 &source.label(),
                 args.step.unwrap_or(0),
-                config.agent,
-                config.seed,
+                new_game.agent,
+                args.seed.unwrap_or_default(),
             )
             .unwrap_or_else(|error| fail(&format!("cannot open the record: {error}")));
             match source {
@@ -595,10 +638,11 @@ fn main() {
         } else {
             Vec::new()
         };
-        config.decks = [0, 1.min(decks.len().saturating_sub(1))];
         PlayOptions {
             decks,
-            config,
+            new_game: None,
+            seed: None,
+            gap: args.gap,
             initial_match,
             show_hidden: args.hidden,
             record_file_name,
@@ -688,6 +732,24 @@ mod tests {
         // ファイルは変わらない。
         assert_eq!(Settings::load(&path).0, saved);
         assert_eq!(Settings::load(&path).0.theme, Theme::GitHubDark);
+    }
+
+    /// `--human` と `--agent` で対戦の形・手番・CPUを指定する。全て手動なら保存した手番を残す。
+    #[test]
+    fn the_human_and_agent_arguments_override_only_their_values() {
+        let saved = NewGameSettings {
+            turn_order: TurnOrder::Second,
+            ..NewGameSettings::default()
+        };
+        assert_eq!(initial_new_game(saved, None, None), saved);
+        let both = initial_new_game(saved, Some(HumanSeat::Both), Some(AgentKind::Random));
+        assert_eq!(both.form, GameForm::Manual);
+        assert_eq!(both.turn_order, TurnOrder::Second);
+        assert_eq!(both.agent, AgentKind::Random);
+        let first = initial_new_game(both, Some(HumanSeat::First), None);
+        assert_eq!(first.form, GameForm::AgainstAgent);
+        assert_eq!(first.turn_order, TurnOrder::First);
+        assert_eq!(first.agent, AgentKind::Random);
     }
 
     /// `--control` だけのときの文字列の既定が、`gui-ctl` の既定のポートと食い違わない。

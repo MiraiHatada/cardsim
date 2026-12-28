@@ -106,14 +106,40 @@ mod hand_overflow {
             None,
         );
         let mut g = setup(&db, 3);
+        player_mut(&mut g, Seat::First).cemetery = 3;
+
+        cast(&mut g, &db);
+
+        // 3 + 2 - 3 + 1（スペル自身）。
+        assert_eq!(g.player(Seat::First).cemetery, 3);
+        assert_eq!(g.player(Seat::Second).life, 19);
+        assert_eq!(g.player(Seat::First).cards_sent_to_cemetery, 1);
+    }
+
+    /// 【ネクロマンス】を払えるかは能力の番が来た時点の墓場の数で決まる。同じ能力の前の段で増えた分は数えない [rule:resolve.payment-at-start]。
+    #[test]
+    fn cemetery_added_by_an_earlier_step_does_not_make_necromancy_payable() {
+        let db = spell_db(
+            Effect::Seq(vec![
+                Effect::AddCemetery(2),
+                Effect::Necromancy {
+                    cost: 3,
+                    then: Box::new(Effect::Damage(
+                        cardsim_core::effect::Target::EnemyLeader,
+                        1.into(),
+                    )),
+                },
+            ]),
+            None,
+        );
+        let mut g = setup(&db, 3);
         player_mut(&mut g, Seat::First).cemetery = 1;
 
         cast(&mut g, &db);
 
-        // 1 + 2 - 3 + 1（スペル自身）。
-        assert_eq!(g.player(Seat::First).cemetery, 1);
-        assert_eq!(g.player(Seat::Second).life, 19);
-        assert_eq!(g.player(Seat::First).cards_sent_to_cemetery, 1);
+        // 1 + 2 + 1（スペル自身）。何も払わない。
+        assert_eq!(g.player(Seat::First).cemetery, 4);
+        assert_eq!(g.player(Seat::Second).life, 20);
     }
 
     /// 働く相手がいなくても、【ネクロマンス】は墓場を使う [rule:necromance.forced]。

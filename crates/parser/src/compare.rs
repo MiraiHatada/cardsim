@@ -235,7 +235,7 @@ fn cond_reads_chosen_facts(cond: &Cond) -> bool {
         | Cond::FusedKindsAtLeast(_)
         | Cond::DeckHighlander
         | Cond::Chose(_)
-        | Cond::SpellboostsAtLeast(_)
+        | Cond::XRaisedAtLeast(_)
         | Cond::EnteredThisBattleNamedAtLeast(..)
         | Cond::BothMaxPpAtLeast(_)
         | Cond::NoAllyFollowerAttackedThisTurn

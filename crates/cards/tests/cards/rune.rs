@@ -306,6 +306,13 @@ pub(super) fn spellboosts(g: &Game, card: u32) -> u8 {
     hand_card(g, card).state().spellboosts
 }
 
+/// Xを持つカードを、`times` 回スペルブーストして能力も `times` 回働いた状態にする。
+pub(super) fn set_boosted(card: &mut ReserveCard, times: u8) {
+    let state = card.state_mut();
+    state.spellboosts = times;
+    state.x_raised = times;
+}
+
 /// キーワード `keywords` を持ち、`entered_turn` に場に出たフォロワー。
 pub(super) fn unit(
     id: u32,

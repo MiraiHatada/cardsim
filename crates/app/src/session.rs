@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cardsim_core::state::OPENING_HAND;
-use cardsim_core::{Action, CardDb, CardId, Class, Game, Moment, Phase, Seat, SetupError};
+use cardsim_core::{Action, CardDb, CardId, Class, Game, Moment, Phase, Pick, Seat, SetupError};
 use cardsim_eumenides::Agent;
 use cardsim_kamo::{Hash, Record, SeatClass, row_to_action, write_record};
 use cardsim_record::{
@@ -27,6 +27,7 @@ use cardsim_store::{
 
 use crate::board::Visibility;
 use crate::cards::Cards;
+use crate::interaction::Zone;
 use crate::notice::{Notice, RecordProblem};
 use crate::opponent::AgentTurn;
 
@@ -281,7 +282,7 @@ impl Session {
         self.steps.is_empty()
     }
 
-    /// 履歴の版。手を足す・戻した所から先を消す・乱数を作り直す・記録を開く・記録から再開するたびに増える。
+    /// 履歴の版。手を足す・戻した所から先を消す・選択をやめる・乱数を作り直す・記録を開く・記録から再開するたびに増える。
     /// 表示位置を動かすだけでは増えない。
     /// 考え始めたときの版と比べ、古い手を捨てる。
     pub fn version(&self) -> u64 {
@@ -364,8 +365,11 @@ impl Session {
     }
 
     /// 人間が操作するプレイヤーの手札を公開する。`show_hidden` なら両方の手札を公開する。
+    /// CPU同士の対局では両方の手札を公開する。ただし、読み取り専用で開いた記録は除く。
     pub fn visibility(&self, show_hidden: bool) -> Visibility {
-        Visibility::for_seats(self.human_seats(), show_hidden)
+        let humans = self.human_seats();
+        let no_human = !self.read_only && humans == [false, false];
+        Visibility::for_seats(humans, show_hidden || no_human)
     }
 
     /// 画面のマリガンのトグル。
@@ -373,9 +377,10 @@ impl Session {
         self.mulligan_swaps
     }
 
-    pub fn toggle_mulligan_swap(&mut self, index: usize) {
-        if let Some(swap) = self.mulligan_swaps.get_mut(index) {
-            *swap = !*swap;
+    /// マリガンで最初の手札の `index` 番目を戻すかを指定する。範囲外なら何もしない。
+    pub fn set_mulligan_swap(&mut self, index: usize, swap: bool) {
+        if let Some(slot) = self.mulligan_swaps.get_mut(index) {
+            *slot = swap;
         }
     }
 
@@ -439,6 +444,113 @@ impl Session {
         true
     }
 
+    /// 表示中の選択を始める直前の盤面を指す履歴の添え字。選択中でなければ `None`。
+    pub(crate) fn before_choice(&self) -> Option<usize> {
+        self.before_choice_at(self.current)
+    }
+
+    /// [`Session::before_choice`] を、履歴の `at` 番目の盤面について返す。
+    pub(crate) fn before_choice_at(&self, at: usize) -> Option<usize> {
+        let choosing = |step: &Step| matches!(step.game.phase, Phase::Choosing(_));
+        if !choosing(self.steps.get(at)?) {
+            return None;
+        }
+        self.steps[..at].iter().rposition(|step| !choosing(step))
+    }
+
+    /// 人が選んでいる途中の行動をやめ、始める直前の盤面に戻す。いくつか選んだ後でも全部戻す。
+    /// 履歴にも記録にも、やめた行動は残らない。同じ手を指し直せば同じ結果になる。
+    /// CPUが選んでいるとき、対局を進められないときは何もせず `false`。
+    pub fn cancel_choice(&mut self) -> bool {
+        let Some(before) = self.before_choice().filter(|_| self.human_can_advance()) else {
+            return false;
+        };
+        self.take_back(before);
+        true
+    }
+
+    /// 人が選んでいる途中の【モード】から `index` 番だけを外し、残りは選んだ順のままにする。
+    /// 履歴にも記録にも、外した選択は残らない。選んでいないとき、CPUが選んでいるとき、対局を進められないときは何もせず `false`。
+    pub fn unpick_mode(&mut self, cards: &Cards, index: usize) -> bool {
+        let Some(before) = self.before_choice().filter(|_| self.human_can_advance()) else {
+            return false;
+        };
+        let unpicked = Some(Action::Choose(Pick::Mode(index)));
+        let Some(at) = (before + 2..=self.current).find(|&at| self.steps[at].action == unpicked)
+        else {
+            return false;
+        };
+        let kept: Vec<Action> = self.steps[at + 1..=self.current]
+            .iter()
+            .filter_map(|step| step.action)
+            .collect();
+        self.take_back(at - 1);
+        for action in kept {
+            // 選択を1つ外しても、残りの【モード】を選ぶ順序と選択数の上限は変わらない。
+            let applied = self.push_action(cards, action, None);
+            debug_assert!(applied, "a kept mode is still legal");
+        }
+        true
+    }
+
+    /// 人が素材を選んでいる場合に、【融合】の宣言直後の盤面を指す履歴の添え字を返す。
+    pub(crate) fn fusion_start(&self) -> Option<usize> {
+        let start = self.before_choice().filter(|_| self.human_can_advance())? + 1;
+        matches!(self.steps[start].action, Some(Action::Fuse { .. })).then_some(start)
+    }
+
+    /// 手札の位置 `slots` で指定した素材で【融合】を確定する。`slots` の順は問わない。
+    ///
+    /// 合法手として選べるのは手札の順だけで、最後の候補を選ぶとその場で融合が確定する。
+    /// 好きな順に選んだり外したりできるように、画面側で選択を保持し、確定時にまとめて受け取る。
+    /// 素材が無いか、素材にできない手札が混ざっていれば、何もせず `false`。
+    pub fn fuse(&mut self, cards: &Cards, slots: &[usize]) -> bool {
+        let (Some(start), Some(prompt)) = (self.fusion_start(), cards.fusion_prompt(self)) else {
+            return false;
+        };
+        let mut slots = slots.to_vec();
+        slots.sort_unstable();
+        slots.dedup();
+        let offered = |&slot: &usize| prompt.offers(Zone::hand(prompt.card.seat, slot));
+        if slots.is_empty() || !slots.iter().all(offered) {
+            return false;
+        }
+        if self.current > start {
+            self.take_back(start);
+        }
+        for slot in slots {
+            let applied = self.push_action(cards, Action::Choose(Pick::Hand(slot)), None);
+            debug_assert!(applied, "a material in the order of the hand is legal");
+        }
+        let done = Action::Choose(Pick::Done);
+        if self.game().legal_actions(cards.db()).contains(&done) {
+            let applied = self.push_action(cards, done, None);
+            debug_assert!(applied, "a legal action applies");
+        }
+        true
+    }
+
+    /// 対局を進められて、次に行動を選ぶのが人か。
+    fn human_can_advance(&self) -> bool {
+        let seat = self.game().deciding_seat();
+        self.can_advance() && seat.is_some_and(|seat| self.is_human(seat))
+    }
+
+    /// 履歴の `to` 番目より後を捨て、その盤面に戻す。
+    fn take_back(&mut self, to: usize) {
+        let taken = self.steps.split_off(to + 1);
+        // 選んでいる途中から再開した対局では、新しい乱数を途中の盤面が持つ。
+        // 戻した盤面は記録の値を使い切っているので、引き継がないと続けられない。
+        if let Some(seed) = taken.iter().rev().find_map(|step| step.next_seed) {
+            self.steps[to].next_seed = Some(seed);
+        }
+        if let Some(origin) = &mut self.origin {
+            origin.step = origin.step.min(to);
+        }
+        self.current = to;
+        self.version += 1;
+    }
+
     /// 今見ている盤面の乱数の元。分岐した後は分岐の seed、分岐の前は元の seed。
     ///
     /// 記録から開いただけの盤面は seed を持たないので `None`。
@@ -499,19 +611,35 @@ impl Session {
         })
     }
 
-    /// 履歴の版が `version` のときに選んだ手を、履歴の末尾に適用する。
-    /// 版が変わった場合、対局を進められない場合、終局後、合法でない手の場合は手を捨てて `false`。
-    pub(crate) fn apply_agent_move(
+    /// 履歴の版が `version` のときにCPUが選んだ行動を順に適用し、すべて成功したときだけ履歴に追加する。
+    /// 版が変わった場合、対局を進められない場合、終局後、行動が空か違法な行動を含む場合は、何も追加せずに `false`。
+    pub(crate) fn apply_agent_moves(
         &mut self,
         cards: &Cards,
         version: u64,
-        action: Action,
-        thought: Option<ThinkRecord>,
+        moves: Vec<(Action, Option<ThinkRecord>)>,
     ) -> bool {
-        if version != self.version || !self.can_advance() || self.is_over() {
+        if version != self.version || !self.can_advance() || self.is_over() || moves.is_empty() {
             return false;
         }
-        self.push_action(cards, action, thought)
+        let mut game = self.continuation_game();
+        let mut steps = Vec::with_capacity(moves.len());
+        for (action, thought) in moves {
+            let Ok(moments) = game.step_recording(cards.db(), action) else {
+                return false;
+            };
+            steps.push(Step {
+                game: game.clone(),
+                action: Some(action),
+                next_seed: None,
+                thought,
+                moments,
+            });
+        }
+        for step in steps {
+            self.push(step);
+        }
+        true
     }
 
     fn push_action(&mut self, cards: &Cards, action: Action, thought: Option<ThinkRecord>) -> bool {
@@ -998,10 +1126,31 @@ impl Session {
     }
 
     fn push(&mut self, step: Step) {
+        // 人が先に付けた戻す印は、相手のCPUのマリガンでは消さない。
+        let agent_mulligan = matches!(step.action, Some(Action::Mulligan { .. }))
+            && self.steps.last().is_some_and(
+                |last| matches!(last.game.phase, Phase::Mulligan(seat) if !self.is_human(seat)),
+            );
         self.steps.push(step);
         self.current = self.steps.len() - 1;
-        self.mulligan_swaps = [false; OPENING_HAND];
+        if !agent_mulligan {
+            self.mulligan_swaps = [false; OPENING_HAND];
+        }
         self.version += 1;
+    }
+
+    /// 後攻が人で、先攻のCPUがマリガンを決めたところか。
+    /// 人の手はまだ履歴に無いので、未保存の変更に数えない。
+    pub(crate) fn only_agent_mulligan(&self) -> bool {
+        matches!(
+            self.steps.as_slice(),
+            [start, decided]
+                if matches!(
+                    start.game.phase,
+                    Phase::Mulligan(seat) if !self.is_human(seat) && self.is_human(seat.other())
+                )
+                    && matches!(decided.action, Some(Action::Mulligan { .. }))
+        )
     }
 }
 
@@ -1024,7 +1173,7 @@ fn single_human(humans: [bool; 2]) -> Option<Seat> {
 }
 
 /// 今の時刻（UNIXの秒）。時刻は shell のこの crate が持つ。
-fn now_seconds() -> i64 {
+pub(crate) fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -1471,6 +1620,19 @@ mod tests {
             session.to_record(&cards),
             Err(RecordError::StepMismatch { step: intermediate })
         );
+    }
+
+    #[test]
+    fn moves_with_an_illegal_one_add_nothing() {
+        let (cards, mut session) = started(7);
+        let version = session.version();
+        let mulligan = (Action::Mulligan { swap: 0 }, None);
+        let illegal = (Action::Play { hand: 0 }, None);
+        assert!(!session.apply_agent_moves(&cards, version, vec![mulligan.clone(), illegal]));
+        assert_eq!(session.len(), 1);
+        assert_eq!(session.version(), version);
+        assert!(session.apply_agent_moves(&cards, version, vec![mulligan.clone(), mulligan]));
+        assert_eq!(session.len(), 3);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use cardsim_app::{CardInfo, DiscName, Seat, Zone};
+use cardsim_app::{Action, CardInfo, CrestKey, DiscName, Seat, Zone};
 use cardsim_gui_parts::palette::Palette;
 use cardsim_gui_parts::widgets::Handler;
 use gpui_kit::prelude::*;
@@ -18,11 +18,13 @@ pub struct InfoCard {
 }
 
 /// 盤面での操作を画面に知らせるコールバック。
-/// 操作を受けない盤面（[`BoardScene::operable`](crate::BoardScene::operable) が偽）は、`inspect`・`cancel`・`latest` だけを返す。
+/// 操作を受けない盤面（[`BoardScene::operable`](crate::BoardScene::operable) が偽）は、`inspect`・`inspect_crest`・`cancel`・`latest` だけを返す。
 #[derive(Clone)]
 pub struct BoardInput {
-    /// クリックしたカードに詳細情報があれば `press` より先に呼ぶ。
-    pub inspect: Handler<InfoCard>,
+    /// クリックしたカードに詳細情報があれば、`press` より先に場所と一緒に呼ぶ。
+    pub inspect: Handler<(Zone, InfoCard)>,
+    /// クレストか信仰の丸をクリックした。付与元のカードの情報と一緒に返す。
+    pub inspect_crest: Handler<(CrestKey, InfoCard)>,
     /// 盤面の場所をクリックした。
     pub press: Handler<Zone>,
     /// `.0` のカードを `.1` に落とした。
@@ -37,6 +39,18 @@ pub struct BoardInput {
     pub latest: Handler<()>,
     /// 番の側の「PP+1」を押した。有効化と解除を切り替える。
     pub extra_pp: Handler<()>,
+    /// 選んだカードの【アクト】か【融合】のボタンを押した。
+    pub card_action: Handler<Action>,
+    /// 【モード】の選択肢を押した。値は選択肢の番号。
+    pub mode: Handler<usize>,
+    /// 選んだ素材で【融合】を決めるボタンを押した。素材そのもののクリックは `press` で返す。
+    pub fuse: Handler<()>,
+    /// マリガンの場面の札を押した。`.0` は札の持ち主の席。
+    pub mulligan_inspect: Handler<(Seat, InfoCard)>,
+    /// マリガンの場面の札を払って段を移した。席、列、戻す段か。
+    pub mulligan_swap: Handler<(Seat, usize, bool)>,
+    /// マリガンを決めるボタンを押した。
+    pub mulligan_decide: Handler<Seat>,
 }
 
 /// つかんだカードを受け、カーソルに付ける絵を返す関数。
@@ -80,6 +94,55 @@ impl Touch<'_> {
         (self.operable && owned).then(|| on_press(&self.input.extra_pp))
     }
 
+    /// クレストと信仰の丸。対局を進めないので、操作できない盤面でも詳細を表示できる。
+    pub(crate) fn press_crest(
+        self,
+        key: CrestKey,
+        info: Option<InfoCard>,
+    ) -> Option<impl Fn(&ClickEvent, &mut Window, &mut App) + use<>> {
+        let shown = (key, info?);
+        let inspect = self.input.inspect_crest.clone();
+        Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            inspect(&shown, window, cx);
+        })
+    }
+
+    /// 【アクト】と【融合】のボタン。
+    pub(crate) fn press_card_action(
+        self,
+        action: Option<Action>,
+    ) -> Option<impl Fn(&ClickEvent, &mut Window, &mut App) + use<>> {
+        let action = action.filter(|_| self.operable)?;
+        let call = self.input.card_action.clone();
+        Some(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            call(&action, window, cx);
+        })
+    }
+
+    /// 【モード】の選択肢のクリック。
+    pub(crate) fn press_mode(
+        self,
+        index: usize,
+    ) -> Option<impl Fn(&ClickEvent, &mut Window, &mut App) + use<>> {
+        self.operable.then(|| {
+            let mode = self.input.mode.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                mode(&index, window, cx);
+            }
+        })
+    }
+
+    /// 【融合】を決めるボタン。`ready` は素材を選んだか。
+    pub(crate) fn press_fuse(
+        self,
+        ready: bool,
+    ) -> Option<impl Fn(&ClickEvent, &mut Window, &mut App) + use<>> {
+        (self.operable && ready).then(|| on_press(&self.input.fuse))
+    }
+
     /// カードかリーダーのクリック。`info` があれば詳細を出してから場所を返す。
     pub(crate) fn press(
         self,
@@ -88,6 +151,7 @@ impl Touch<'_> {
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
         let inspect = self.input.inspect.clone();
         let press = self.operable.then(|| self.input.press.clone());
+        let info = info.map(|card| (zone, card));
         move |_, window, cx| {
             // マリガンでも手を確定するときでも、盤面が変わる前にカードの詳細を表示する。
             if let Some(card) = &info {
@@ -122,6 +186,7 @@ impl Touch<'_> {
         tile: Stateful<Div>,
         from: Zone,
         name: String,
+        scale: f32,
     ) -> Stateful<Div> {
         if !self.operable {
             return tile;
@@ -131,6 +196,7 @@ impl Touch<'_> {
             DragCard {
                 from,
                 name: name.into(),
+                scale,
             },
             move |card, _offset, window, cx| drag(card, window, cx),
         )

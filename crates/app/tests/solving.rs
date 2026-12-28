@@ -15,9 +15,10 @@ use cardsim_app::{
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
     Ability, Action, BoardLoss, CardDef, CardId, CardKind, Effect, Evolution, Game, Held,
-    InstanceId, Keywords, Outcome, Phase, ReserveCard, Seat, Timed, Tribes, Trigger, Unit,
+    InstanceId, Keywords, Outcome, Phase, ReserveCard, ReserveMutation, ReserveZone, Seat, Timed,
+    Tribes, Trigger, Unit,
 };
-use cardsim_solve::{Question, solve};
+use cardsim_solve::{Question, STACK_BYTES, solve};
 
 use common::table_cards;
 
@@ -446,4 +447,135 @@ fn a_job_on_another_thread_stops_when_the_handle_is_dropped() {
         ),
         "the shortest search was cut: {outcome:?}"
     );
+}
+
+/// (card:10113210)。3コストのアミュレット。【アクト】で自身を破壊し、味方の別のカードを手札に戻す。
+const STAFF: u32 = 10113210;
+/// (card:10112210)。2コストのアミュレット。【アクト】で自身を破壊し、味方のフォロワーを+1/+1する。
+const ROCK: u32 = 10112210;
+/// (card:10031210)。土の印を持つアミュレット。
+const CAULDRON: u32 = 10031210;
+/// (card:10234120)。6コスト5/5。
+const NORMAN: u32 = 10234120;
+/// (card:90031120)。3コスト3/3、【守護】。
+const GOLEM: u32 = 90031120;
+/// (card:90011310)。0コストのスペル。自分のリーダーの体力を1回復する。
+const BOUNTY: u32 = 90011310;
+/// (card:10112130)。2コスト2/2。
+const CARBUNCLE: u32 = 10112130;
+/// (card:10113130)。8コスト4/4。
+const BAYLE: u32 = 10113130;
+/// (card:10012110)。1コスト1/1。
+const MAY: u32 = 10012110;
+/// (card:10113140)。3コスト、【疾走】。
+const RHINOCEROUS: u32 = 10113140;
+
+/// 場の `index` 番をアミュレットにする。
+fn make_amulet(game: &mut Game, seat: Seat, index: usize) {
+    let unit = &mut game.players[seat.index()].board[index];
+    unit.kind = CardKind::Amulet;
+    unit.atk_parts = Timed::settled(0);
+}
+
+/// 先攻の8ターン目の盤面。(card:10113140) を出し直して17手で勝つクイズ。
+fn rhinoceros_quiz(cards: &Cards) -> Game {
+    let mut game = base_game(cards);
+    game.turn = 15;
+    game.players[Seat::First.index()].turns_taken = 8;
+    game.players[Seat::Second.index()].turns_taken = 7;
+    let me = &mut game.players[Seat::First.index()];
+    me.life = 17;
+    me.max_pp = 8;
+    me.pp = 8;
+    me.sep = 2;
+    set_board(
+        &mut game,
+        Seat::First,
+        &[(STAFF, 0, 0, Keywords::NONE), (ROCK, 0, 0, Keywords::NONE)],
+    );
+    make_amulet(&mut game, Seat::First, 0);
+    make_amulet(&mut game, Seat::First, 1);
+    set_hand(
+        &mut game,
+        Seat::First,
+        &[
+            BOUNTY,
+            BOUNTY,
+            CARBUNCLE,
+            BAYLE,
+            RHINOCEROUS,
+            FAIRY,
+            BOUNTY,
+            ROCK,
+            MAY,
+        ],
+    );
+    // (card:10113130) はコストが3になっている。
+    game.players[Seat::First.index()].hand[3].apply_mutation(
+        cards.db(),
+        ReserveZone::Hand,
+        &ReserveMutation::AddCost(-5),
+    );
+    set_deck(&mut game, Seat::First, &[FAIRY; 23]);
+
+    let golem = Keywords::WARD | Keywords::BARRIER;
+    set_board(
+        &mut game,
+        Seat::Second,
+        &[
+            (CAULDRON, 0, 0, Keywords::NONE),
+            (NORMAN, 7, 2, Keywords::NONE),
+            (GOLEM, 3, 3, golem),
+            (GOLEM, 3, 3, golem),
+        ],
+    );
+    make_amulet(&mut game, Seat::Second, 0);
+    let board = &mut game.players[Seat::Second.index()].board;
+    board[0].sigils = 5;
+    // 進化した5/5は7/7 [rule:evolve.bonus]。ダメージを受けて体力が2まで減っている。
+    board[1].max_life = 7;
+    board[1].evolution = Evolution::Evolved;
+    set_hand(&mut game, Seat::Second, &[FAIRY; 6]);
+    set_deck(&mut game, Seat::Second, &[FAIRY; 24]);
+    for player in &mut game.players {
+        for unit in &mut player.board {
+            unit.tribes = cards.db().get(unit.card).tribes;
+        }
+    }
+    game
+}
+
+#[test]
+#[ignore = "solves the whole quiz; takes about a minute in a release build"]
+fn a_long_combo_line_is_handed_over() {
+    const LIMIT: Duration = Duration::from_secs(600);
+
+    let cards = cards();
+    let (job, handle) = job(&cards, &rhinoceros_quiz(&cards), Standpoint::Own);
+    let (done, waiting) = mpsc::channel::<()>();
+    let handed = thread::scope(|scope| {
+        // 手順が渡されないときに、仕事を終わらせる。
+        let watched = &handle;
+        scope.spawn(move || {
+            if waiting.recv_timeout(LIMIT).is_err() {
+                watched.stop();
+            }
+        });
+        let solving = thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, || {
+                let mut handed = None;
+                job.run(|plan| {
+                    handed = Some(plan.clone());
+                    handle.stop();
+                });
+                handed
+            })
+            .expect("a thread for the job");
+        let handed = solving.join().expect("the job");
+        done.send(()).expect("the watchdog waits");
+        handed
+    });
+    let plan = handed.expect("a line is handed over");
+    assert!(plan.length() >= 17, "shorter than the shortest win");
 }

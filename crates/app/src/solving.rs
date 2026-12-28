@@ -1,10 +1,13 @@
 //! 画面から局面の探索を始めるためのAPI。
 //!
 //! [`SolveJob::new`] は仕事と取っ手を返す。呼び出し側は取っ手を手元に残し、別のスレッドを起こして [`SolveJob::run`] を実行する。
-//! まず [`find`] で手順を1つ探し、見つかればすぐに渡す。手順が無いと分かった場合を除き、続いて [`solve`] で最短の手順を探す。
-//! 回数と時間の上限は無い。途中で止めるには [`SolveHandle::stop`] を呼ぶか、取っ手を捨てる。
-//! [`solve`] は手数の上限まで調べても答えが決まらなければ「分からない」を返す。
-//! 分岐が多いと現実的な時間内に上限まで調べられないので、探索を止める手段を必ず用意する。
+//! まず実行回数を制限して [`find`] で手順を探す。見つかればすぐに渡し、続いて [`solve`] で最短の手順を探す。
+//! [`find`] で手順の有無が分からなければ、[`learn`] と [`solve`] を並行して実行する。
+//! [`learn`] が手順を見つけたらすぐに渡し、[`solve`] は最短の手順を探し続ける。
+//!
+//! [`solve`] が実行回数の上限に達しても [`learn`] は止まらない。
+//! 目標を達成できない局面では探索が終わらないことがあるので、必ず停止手段を用意する。
+//! 途中で止めるには [`SolveHandle::stop`] を呼ぶか、取っ手を捨てる。
 //! スレッドのスタックは [`STACK_BYTES`](cardsim_solve::STACK_BYTES) 以上にする。
 
 use std::any::Any;
@@ -13,12 +16,22 @@ use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
 
 use cardsim_core::{Game, Phase};
-use cardsim_solve::{Answer, Goal, Plan, Question, Solution, SolveError, find, solve};
+use cardsim_solve::{
+    Answer, Goal, Plan, Question, STACK_BYTES, Solution, SolveError, find, learn, solve,
+};
 
 use crate::board::Visibility;
 use crate::cards::Cards;
+
+/// [`find`] で行動を実行する回数の上限。実戦の100局面で測ると、この範囲で勝ち筋の有無が79局面で分かった。
+const FIND_STEPS: u64 = 200_000;
+/// [`solve`] で行動を実行する回数の上限。記憶する局面が増え続けるため、長いコンボの局面でメモリー使用量が約0.8GiBに収まった回数を採用した。
+const SOLVE_STEPS: u64 = 30_000_000;
+/// [`learn`] の乱数の種。
+const LEARN_SEED: u64 = 0;
 
 /// 解く立場。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +79,7 @@ pub enum SolveAnswer {
     /// 指定した立場で必ず目標を達成できる手順は無い。
     /// `hidden_branches` は、問いのターンに見えない情報に左右されるため除外した分岐があったか（[`cardsim_solve::Answer::NoWin`]）。
     NoWin { hidden_branches: bool },
-    /// 分からない。探索を止めたか、手数の上限まで調べても決まらなかった。`tested` の意味は [`Shortness::Unproven`] と同じ。
+    /// 分からない。探索を止めたか、手数か回数の上限まで調べても決まらなかった。`tested` の意味は [`Shortness::Unproven`] と同じ。
     Unknown { tested: u32 },
     /// 計算中または手順を渡すときにパニックが起きた。`message` はそのメッセージ。先に渡した手順も信用できない。
     Broken { message: String },
@@ -76,7 +89,7 @@ pub enum SolveAnswer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SolveOutcome {
     pub answer: SolveAnswer,
-    /// 手を試した回数。2つの探し方の合計。
+    /// 各探索で手を試した回数の合計。
     pub steps: u64,
 }
 
@@ -154,22 +167,24 @@ impl SolveJob {
         Ok((job, handle))
     }
 
-    /// 答えが出るか停止の合図を受けるまで、手数の上限の範囲で探索する。
+    /// 答えが出るか停止の合図を受けるまで探索する。
     ///
-    /// [`find`] で手順が見つかれば、最短かどうかを調べる前に `on_found` に1回だけ渡す。
+    /// [`find`] か [`learn`] で手順が見つかれば、[`solve`] の結果を待たずに `on_found` に1回だけ渡す。
     /// [`solve`] で初めて見つかった手順は結果にだけ含める。
+    /// [`learn`] と [`solve`] の進み具合によっては、同じ局面でも異なる手順を返す。両方が手順を見つけたら短い方を、同じ長さなら先に渡した方を返す。
     /// 探索中や `on_found` でパニックが起きた場合は [`SolveAnswer::Broken`] を返す。
+    /// 探索用に起動したスレッドが終了してから戻る。
     pub fn run(self, on_found: impl FnOnce(&Plan)) -> SolveOutcome {
         let db = self.cards.db();
         let question = &self.question;
         let progress = &*self.progress;
-        let keep_going = |_| progress.keep_going();
         let answer = caught(|| {
             settle(
                 progress,
                 on_found,
-                || find(db, question, keep_going),
-                || solve(db, question, keep_going),
+                |go| find(db, question, go),
+                |go| learn(db, question, LEARN_SEED, go),
+                |go| solve(db, question, go),
             )
         });
         SolveOutcome {
@@ -185,7 +200,7 @@ impl SolveHandle {
         self.progress.stop.store(true, Ordering::Relaxed);
     }
 
-    /// ここまでに手を試した回数。2つの探し方の合計。
+    /// 各探索でここまでに手を試した回数の合計。
     pub fn steps(&self) -> u64 {
         self.progress.steps()
     }
@@ -197,31 +212,95 @@ impl Drop for SolveHandle {
     }
 }
 
-/// 2つの探索結果から答えを決める。停止の合図があれば次の探索を始めない。
+/// 探索を続けるかどうかを判定する関数。引数はその探索でここまでに手を試した回数。
+type KeepGoing<'a> = &'a mut dyn FnMut(u64) -> bool;
+
+/// 3つの探索結果から答えを決める。停止の合図があれば次の探索を始めない。
 fn settle(
     progress: &Progress,
     on_found: impl FnOnce(&Plan),
-    find: impl FnOnce() -> Solution,
-    solve: impl FnOnce() -> Solution,
+    find: impl FnOnce(KeepGoing<'_>) -> Solution,
+    learn: impl FnOnce(KeepGoing<'_>) -> Solution,
+    solve: impl FnOnce(KeepGoing<'_>) -> Solution + Send,
 ) -> SolveAnswer {
     if progress.stopped() {
         return SolveAnswer::Unknown { tested: 0 };
     }
-    let first = match find().answer {
-        Answer::Found(plan) => {
-            on_found(&plan);
-            Some(plan)
-        }
+    let found = find(&mut |steps| steps < FIND_STEPS && progress.keep_going());
+    let first = match found.answer {
+        Answer::Found(plan) => plan,
         Answer::NoWin { hidden_branches } => return SolveAnswer::NoWin { hidden_branches },
-        Answer::Unknown { .. } => None,
+        Answer::Unknown { .. } if progress.stopped() => return SolveAnswer::Unknown { tested: 0 },
+        Answer::Unknown { .. } => return race(progress, on_found, learn, solve),
     };
+    on_found(&first);
     if progress.stopped() {
-        return match first {
-            Some(plan) => cut_short(plan, 0),
-            None => SolveAnswer::Unknown { tested: 0 },
-        };
+        return cut_short(first, 0);
     }
-    match (first, solve().answer) {
+    let shortest = solve(&mut |steps| steps < SOLVE_STEPS && progress.keep_going());
+    conclude(Some(first), shortest.answer)
+}
+
+/// `learn` と `on_found` は呼び出し元のスレッドで、`solve` は別のスレッドで実行する。
+///
+/// `solve` が打ち切られずに終われば `learn` を止める。答えが「分からない」でも、`learn` が返せる手数の範囲は調べ尽くしている。
+/// `solve` が実行回数の上限に達しただけなら `learn` を止めない。外部から停止の合図があれば両方を止める。
+fn race(
+    progress: &Progress,
+    on_found: impl FnOnce(&Plan),
+    learn: impl FnOnce(KeepGoing<'_>) -> Solution,
+    solve: impl FnOnce(KeepGoing<'_>) -> Solution + Send,
+) -> SolveAnswer {
+    // 外部からの停止とは別に、`solve` の完了時か、どちらかのスレッドでパニックが起きたときにもう片方の探索を止める。
+    let halt = AtomicBool::new(false);
+    let halted = || halt.load(Ordering::Relaxed);
+    let (handed, solved) = thread::scope(|scope| {
+        let solving = thread::Builder::new()
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, || {
+                let _halt = HaltOnPanic(&halt);
+                let mut cut = false;
+                let solution = solve(&mut |steps| {
+                    let go = !halted() && steps < SOLVE_STEPS && progress.keep_going();
+                    cut |= !go;
+                    go
+                });
+                if !cut {
+                    halt.store(true, Ordering::Relaxed);
+                }
+                solution.answer
+            })
+            .expect("a thread for the search for the shortest line");
+        let _halt = HaltOnPanic(&halt);
+        let handed = match learn(&mut |_| !halted() && progress.keep_going()).answer {
+            Answer::Found(plan) => {
+                on_found(&plan);
+                Some(plan)
+            }
+            Answer::NoWin { .. } | Answer::Unknown { .. } => None,
+        };
+        (handed, solving.join())
+    });
+    conclude(
+        handed,
+        solved.unwrap_or_else(|payload| panic::resume_unwind(payload)),
+    )
+}
+
+/// パニックで抜けるときに、もう片方の探索を止める。
+struct HaltOnPanic<'a>(&'a AtomicBool);
+
+impl Drop for HaltOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 渡した手順と `solve` の答えから、仕事の答えを決める。
+fn conclude(handed: Option<Plan>, solved: Answer) -> SolveAnswer {
+    match (handed, solved) {
         (Some(first), Answer::Found(shortest)) => SolveAnswer::Found {
             // 同じ長さなら、すでに渡した手順を残す。
             plan: if shortest.length() < first.length() {
@@ -280,9 +359,16 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
     use cardsim_core::{Action, ReserveCard, Seat};
 
     use super::*;
+
+    /// テスト用の探索が合図を待つ時間の上限。停止の合図や手順が届かなければ、待ち続けずにテストを失敗させる。
+    const PATIENCE: Duration = Duration::from_secs(10);
 
     /// 自作のカードで対局を始め、両者がマリガンを済ませた盤面。
     fn opening() -> (Cards, Game) {
@@ -331,14 +417,38 @@ mod tests {
         }
     }
 
-    /// `find` と `solve` の答えを指定して仕事の答えを求める。
+    /// `find` と `solve` の答えを指定して仕事の答えを求める。`learn` は何も見つけずに終わる。
     fn settled(first: Answer, second: Answer) -> SolveAnswer {
         settle(
             &Progress::default(),
             |_| {},
-            || answered(first),
-            || answered(second),
+            |_| answered(first),
+            |_| answered(undecided()),
+            |_| answered(second),
         )
+    }
+
+    fn undecided() -> Answer {
+        Answer::Unknown { tested: 0 }
+    }
+
+    fn no_win() -> Answer {
+        Answer::NoWin {
+            hidden_branches: false,
+        }
+    }
+
+    /// 停止を待つテスト用の探索。制限時間内に停止を確認したら `stopped` を立てる。
+    fn until_stopped(go: KeepGoing<'_>, stopped: &AtomicBool) -> Solution {
+        let start = Instant::now();
+        while start.elapsed() < PATIENCE {
+            if !go(0) {
+                stopped.store(true, Ordering::Relaxed);
+                break;
+            }
+            thread::yield_now();
+        }
+        answered(undecided())
     }
 
     fn answered(answer: Answer) -> Solution {
@@ -395,17 +505,32 @@ mod tests {
             settle(
                 &progress,
                 |_| {},
-                || answered(Answer::Found(plan)),
-                || {
-                    answered(Answer::NoWin {
-                        hidden_branches: false,
-                    })
-                },
+                |_| answered(Answer::Found(plan.clone())),
+                |_| panic!("the learning search must not start"),
+                |_| answered(no_win()),
             )
         });
         assert!(
             matches!(answer, SolveAnswer::Broken { .. }),
             "the two searches disagree: {answer:?}"
+        );
+
+        let (sender, handed) = mpsc::channel();
+        let answer = caught(|| {
+            settle(
+                &progress,
+                move |_| sender.send(()).expect("the other search listens"),
+                |_| answered(undecided()),
+                |_| answered(Answer::Found(plan.clone())),
+                move |_| {
+                    handed.recv_timeout(PATIENCE).expect("the line arrives");
+                    answered(no_win())
+                },
+            )
+        });
+        assert!(
+            matches!(answer, SolveAnswer::Broken { .. }),
+            "the learned line is denied: {answer:?}"
         );
     }
 
@@ -422,6 +547,7 @@ mod tests {
             Goal::ClearBoard,
         )
         .expect("a turn with its hand face up");
+        // `find` が見つけた手順を渡すときのパニック。
         assert_eq!(
             job.run(|_| panic!("boom")).answer,
             SolveAnswer::Broken {
@@ -484,11 +610,12 @@ mod tests {
         let answer = settle(
             &progress,
             |_| {},
-            || {
+            |_| {
                 progress.stop.store(true, Ordering::Relaxed);
-                answered(Answer::Unknown { tested: 0 })
+                answered(undecided())
             },
-            || panic!("the search for the shortest line must not start"),
+            |_| panic!("the learning search must not start"),
+            |_| panic!("the search for the shortest line must not start"),
         );
         assert_eq!(answer, SolveAnswer::Unknown { tested: 0 });
 
@@ -496,10 +623,222 @@ mod tests {
         let answer = settle(
             &progress,
             |_| {},
-            || panic!("the first search must not start"),
-            || panic!("the search for the shortest line must not start"),
+            |_| panic!("the first search must not start"),
+            |_| panic!("the learning search must not start"),
+            |_| panic!("the search for the shortest line must not start"),
         );
         assert_eq!(answer, SolveAnswer::Unknown { tested: 0 });
+    }
+
+    #[test]
+    fn a_learned_line_is_handed_over_while_the_shortest_one_is_searched() {
+        let learned = three_move_plan();
+        let shortest = empty_plan();
+        let (sender, arrived) = mpsc::channel();
+        let mut handed = Vec::new();
+        let answer = settle(
+            &Progress::default(),
+            |plan| {
+                handed.push(plan.clone());
+                sender.send(()).expect("the other search listens");
+            },
+            |_| answered(undecided()),
+            |_| answered(Answer::Found(learned.clone())),
+            {
+                let shortest = shortest.clone();
+                move |go| {
+                    arrived.recv_timeout(PATIENCE).expect("the line arrives");
+                    assert!(go(0), "a learned line does not stop the search");
+                    answered(Answer::Found(shortest))
+                }
+            },
+        );
+        assert_eq!(handed, [learned]);
+        assert_eq!(
+            answer,
+            SolveAnswer::Found {
+                plan: shortest,
+                shortness: Shortness::Proven
+            }
+        );
+    }
+
+    #[test]
+    fn an_answer_of_the_exhaustive_search_stops_the_learning() {
+        let plan = three_move_plan();
+        for (second, expected) in [
+            (
+                Answer::Found(plan.clone()),
+                SolveAnswer::Found {
+                    plan: plan.clone(),
+                    shortness: Shortness::Proven,
+                },
+            ),
+            (
+                no_win(),
+                SolveAnswer::NoWin {
+                    hidden_branches: false,
+                },
+            ),
+            // 打ち切られずに「分からない」なら、手数の上限まで調べ切っている。
+            (
+                Answer::Unknown { tested: 64 },
+                SolveAnswer::Unknown { tested: 64 },
+            ),
+        ] {
+            let stopped = AtomicBool::new(false);
+            let answer = settle(
+                &Progress::default(),
+                |_| panic!("no line is handed over"),
+                |_| answered(undecided()),
+                |go| until_stopped(go, &stopped),
+                |_| answered(second),
+            );
+            assert_eq!(answer, expected);
+            assert!(stopped.load(Ordering::Relaxed), "{expected:?}");
+        }
+    }
+
+    #[test]
+    fn the_learning_goes_on_after_the_exhaustive_search_hits_its_limit() {
+        thread_local! {
+            /// スレッドの終了時に送信側を破棄し、受信側に終了を知らせる。
+            static ENDING: RefCell<Option<mpsc::Sender<()>>> = const { RefCell::new(None) };
+        }
+        let plan = three_move_plan();
+        let (sender, ended) = mpsc::channel::<()>();
+        let mut handed = Vec::new();
+        let answer = settle(
+            &Progress::default(),
+            |plan| handed.push(plan.clone()),
+            |_| answered(undecided()),
+            |go| {
+                assert_eq!(
+                    ended.recv_timeout(PATIENCE),
+                    Err(mpsc::RecvTimeoutError::Disconnected),
+                    "the thread of the exhaustive search ends"
+                );
+                assert!(go(0), "the learning goes on");
+                answered(Answer::Found(plan.clone()))
+            },
+            |go| {
+                ENDING.set(Some(sender));
+                assert!(!go(SOLVE_STEPS), "the limit is reached");
+                answered(Answer::Unknown { tested: 1 })
+            },
+        );
+        assert_eq!(handed, std::slice::from_ref(&plan));
+        assert_eq!(
+            answer,
+            SolveAnswer::Found {
+                plan,
+                shortness: Shortness::Unproven { tested: 1 }
+            }
+        );
+    }
+
+    #[test]
+    fn the_stop_ends_both_searches() {
+        let progress = Progress::default();
+        let [learning, exhaustive] = [AtomicBool::new(false), AtomicBool::new(false)];
+        let answer = settle(
+            &progress,
+            |_| panic!("no line is handed over"),
+            |_| answered(undecided()),
+            |go| until_stopped(go, &learning),
+            |go| {
+                progress.stop.store(true, Ordering::Relaxed);
+                until_stopped(go, &exhaustive)
+            },
+        );
+        assert_eq!(answer, SolveAnswer::Unknown { tested: 0 });
+        assert!(learning.load(Ordering::Relaxed));
+        assert!(exhaustive.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_panic_on_either_thread_ends_the_other_search_and_is_broken() {
+        let broken = SolveAnswer::Broken {
+            message: "boom".to_owned(),
+        };
+        let plan = three_move_plan();
+
+        let stopped = AtomicBool::new(false);
+        let answer = caught(|| {
+            settle(
+                &Progress::default(),
+                |_| {},
+                |_| answered(undecided()),
+                |_| panic!("boom"),
+                |go| until_stopped(go, &stopped),
+            )
+        });
+        assert_eq!(answer, broken);
+        assert!(stopped.load(Ordering::Relaxed), "the learning panicked");
+
+        let stopped = AtomicBool::new(false);
+        let answer = caught(|| {
+            settle(
+                &Progress::default(),
+                |_| {},
+                |_| answered(undecided()),
+                |go| until_stopped(go, &stopped),
+                |_| panic!("boom"),
+            )
+        });
+        assert_eq!(answer, broken);
+        assert!(stopped.load(Ordering::Relaxed), "the other search panicked");
+
+        let stopped = AtomicBool::new(false);
+        let answer = caught(|| {
+            settle(
+                &Progress::default(),
+                |_| panic!("boom"),
+                |_| answered(undecided()),
+                |_| answered(Answer::Found(plan.clone())),
+                |go| until_stopped(go, &stopped),
+            )
+        });
+        assert_eq!(answer, broken);
+        assert!(stopped.load(Ordering::Relaxed), "handing the line panicked");
+    }
+
+    #[test]
+    fn the_first_and_the_exhaustive_search_are_limited_and_every_step_counts() {
+        let progress = Progress::default();
+        settle(
+            &progress,
+            |_| {},
+            |go| {
+                assert!(go(FIND_STEPS - 1));
+                assert!(!go(FIND_STEPS));
+                answered(undecided())
+            },
+            |go| {
+                assert!(go(u64::MAX), "the learning has no limit");
+                answered(undecided())
+            },
+            |go| {
+                assert!(go(SOLVE_STEPS - 1));
+                assert!(!go(SOLVE_STEPS));
+                answered(undecided())
+            },
+        );
+        assert_eq!(progress.steps(), 3);
+
+        // `find` が見つけた後の `solve` にも同じ上限がある。
+        let plan = three_move_plan();
+        settle(
+            &Progress::default(),
+            |_| {},
+            |_| answered(Answer::Found(plan.clone())),
+            |_| panic!("the learning search must not start"),
+            |go| {
+                assert!(go(SOLVE_STEPS - 1));
+                assert!(!go(SOLVE_STEPS));
+                answered(undecided())
+            },
+        );
     }
 
     #[test]

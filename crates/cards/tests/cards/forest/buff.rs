@@ -147,6 +147,42 @@ fn curious_rat_buffs_itself_with_two_other_original_cost_one_cards() {
     }
 }
 
+/// 元のコスト1のフォロワーが `earlier` 枚いる場で(card:10813310) をプレイする。
+/// `rat_first` が真なら(card:11012110) が(card:10911110) より先に出る乱数の種を探し、偽なら逆の順になる種を探す。
+/// (card:11012110) の攻撃力と体力を返す。
+fn curious_rat_after_water_mirror(db: &CardDb, earlier: u32, rat_first: bool) -> (i32, i32) {
+    for seed in 0..64 {
+        let mut game = setup_with(db, &[WATER_MIRROR_TRUST], CURIOUS_RAT, seed);
+        common::set_deck(&mut game, Seat::First, &[CURIOUS_RAT, SPROUTING_CREW]);
+        for id in 0..earlier {
+            add_follower(&mut game, Seat::First, 101 + id, FAIRY, 1, 1);
+        }
+        game.step(db, Action::Play { hand: 0 }).unwrap();
+        let board = &game.player(Seat::First).board;
+        assert_eq!(board.len(), earlier as usize + 2);
+        let rat = &board[earlier as usize + usize::from(!rat_first)];
+        if rat.card == CardId::new(CURIOUS_RAT) {
+            return (rat.atk, rat.life);
+        }
+    }
+    panic!("no seed summons the two followers in the wanted order");
+}
+
+// 《文面:10813310》
+//
+// (card:11012110) の条件は場に出た時点の盤面で決まる [rule:resolve.condition-at-event]。
+// 後から出たカードは数えない。
+#[test]
+fn curious_rat_settles_its_condition_when_it_enters() {
+    let db = card_db();
+    // 場に出た時点で元のコスト1のカードが他に1枚しかなければ、+1/+1だけ。
+    assert_eq!(curious_rat_after_water_mirror(&db, 1, true), (2, 2));
+    // (card:10911110) が先に出れば2枚になる。
+    assert_eq!(curious_rat_after_water_mirror(&db, 1, false), (4, 3));
+    // 出る前から2枚あれば、順によらない。
+    assert_eq!(curious_rat_after_water_mirror(&db, 2, true), (4, 3));
+}
+
 // 《文面:11014110》
 #[test]
 fn detective_noshe_buffs_the_other_followers_on_super_evolve() {

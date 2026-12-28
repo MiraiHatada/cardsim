@@ -2,6 +2,7 @@
 
 use alloc::string::{String, ToString};
 
+use cardsim_core::state::Activation;
 use cardsim_core::{Action, CardId, Game, Pick, Seat, Target};
 use cardsim_data::CardCatalog;
 use cardsim_locale::{Locale, SeatName};
@@ -40,6 +41,18 @@ impl HandNames {
         played: true,
         picked: Picked::Name,
     };
+}
+
+/// 選択中の【モード】の文面。`index` は0オリジン。文面が見つからなければ空。
+pub fn mode_text(game: &Game, catalog: &CardCatalog, index: usize) -> String {
+    let evolving = game
+        .pending
+        .as_ref()
+        .is_some_and(|pending| matches!(pending.activation, Activation::Evolve { .. }));
+    game.pending_card()
+        .and_then(|card| catalog.get(card))
+        .and_then(|meta| meta.mode_options(evolving).into_iter().nth(index))
+        .unwrap_or_default()
 }
 
 /// 行動前の盤面から行動の説明文を作る。
@@ -205,14 +218,7 @@ fn describe(
                 Picked::Place => locale.choose_place(&hand_card(i, false)),
             },
             Pick::Done => locale.choose_done().to_string(),
-            Pick::Mode(i) => {
-                let text = game
-                    .pending_card()
-                    .and_then(|c| catalog.get(c))
-                    .and_then(|m| m.mode_options().into_iter().nth(i))
-                    .unwrap_or_default();
-                locale.mode_action(i, &text)
-            }
+            Pick::Mode(i) => locale.mode_action(i, &mode_text(game, catalog, i)),
         },
         Action::EndTurn => locale.end_turn().to_string(),
     };

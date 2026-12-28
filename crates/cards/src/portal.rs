@@ -1070,10 +1070,11 @@ pub(crate) fn register(r: &mut impl Registry) {
             Ability::new(Evolve, Summon(ANCIENT_ARTIFACT, 1.into())),
             Ability::new(
                 SuperEvolve,
-                If(
+                // 「その後、」に続く条件は直前の処理が終わってから判定する [rule:resolve.afterwards]。
+                Afterwards(Box::new(If(
                     Cond::ArtifactKindsAtLeast(3),
                     Box::new(Grant(This, Keywords::STORM.into())),
-                ),
+                ))),
             ),
         ],
     );
@@ -1592,13 +1593,13 @@ pub(crate) fn register(r: &mut impl Registry) {
             Evolve,
             Seq(vec![
                 DrawFiltered(PORTAL_BANE_FOLLOWER, 1),
-                If(
+                Afterwards(Box::new(If(
                     Cond::DeckHighlander,
                     Box::new(GainCrest {
                         crest: CUTTHROAT_CREST,
                         enemy: false,
                     }),
-                ),
+                ))),
             ]),
         )],
     )
@@ -2424,13 +2425,13 @@ pub(crate) fn register_environments(r: &mut impl Registry) {
             Evolve,
             Seq(vec![
                 BanishDeck(DeckBanish::Card(CardId::new(10974110))),
-                If(
+                Afterwards(Box::new(If(
                     Cond::DeckHighlander,
                     Box::new(GainCrest {
                         crest: CUTTHROAT_CREST,
                         enemy: false,
                     }),
-                ),
+                ))),
             ]),
         )],
     )

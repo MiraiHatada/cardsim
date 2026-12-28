@@ -1,4 +1,4 @@
-//! 読み手（カードの見本・数字の見本・盤面の重み・目印の見本）の組み立て。
+//! 読み手（カードの見本・数字の見本・盤面の重み・【守護】と【バリア】の重み・目印の見本）の組み立て。
 //!
 //! 入口は成果物のパスと数字の見本の中身を [`ReaderConfig`] に詰めて渡し、[`ReaderConfig::build`] がデータディレクトリの既定を解いて [`Reader`] を組む。
 //! 撮った1枚を読むのは [`Reader::read`] で、欠けた成果物は [`Reader::missing_artifacts`] が返す。
@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use cardsim_nerve::{Artifact, BoardKind, Overlay, Scene, SceneState, TurnClue};
 
 use crate::board_read::{self, BoardModel};
+use crate::covers::CoverModel;
 use crate::crests::CrestReader;
 use crate::digits::Digits;
 use crate::gallery::Gallery;
@@ -31,6 +32,8 @@ pub struct ReaderConfig {
     pub digits: Option<Cow<'static, [u8]>>,
     /// 盤面の並びの重みの中身。`None` なら盤面を読まない。
     pub board_model: Option<Cow<'static, [u8]>>,
+    /// 【守護】と【バリア】の重みのバイト列。`None` なら盤面のカードの【守護】と【バリア】を読まない。
+    pub covers: Option<Cow<'static, [u8]>>,
     /// 目印の見本のバイト列。`None` なら成果物の不足を通知する。
     pub marks: Option<Cow<'static, [u8]>>,
     pub no_hand: bool,
@@ -59,6 +62,7 @@ struct EyeReader {
     /// 手札と盤面は場面が対戦中だと分かるときだけ読む。
     marks: Option<Marks>,
     board_model: Option<BoardModel>,
+    covers: Option<CoverModel>,
     /// 手札と盤面のカードを照合する公式の絵の見本。
     gallery: Option<Gallery>,
     /// クレストと信仰の読み手。読み取りを無効にした場合や数字・輪・縁の見本が使えない場合は `None`。
@@ -112,6 +116,7 @@ impl ReaderConfig {
             gallery,
             digits,
             board_model,
+            covers,
             marks,
             no_hand,
             no_board,
@@ -172,6 +177,25 @@ impl ReaderConfig {
                 None
             }
         };
+        // 盤面を読まないときは使わないので、不足に数えない。
+        let covers = match covers {
+            _ if board_model.is_none() => None,
+            Some(bytes) => match CoverModel::from_bytes(&bytes) {
+                Ok(model) => Some(model),
+                Err(error) => {
+                    artifacts.fail(error, Some(Artifact::Covers), &mut *log);
+                    None
+                }
+            },
+            None => {
+                let _ = writeln!(
+                    log,
+                    "warning: no covers model given, skipping ward and barrier"
+                );
+                artifacts.note(Artifact::Covers);
+                None
+            }
+        };
         // 見本が無ければ、手札は並びと枚数だけ、盤面は枠と数字だけ、クレストは有無と数だけを読む。
         let gallery = if no_hand && no_board && no_crests {
             None
@@ -208,6 +232,7 @@ impl ReaderConfig {
                 digits,
                 marks,
                 board_model,
+                covers,
                 gallery,
                 cards: cardsim_cards::card_id_table(),
                 missing: artifacts.missing,
@@ -233,6 +258,7 @@ impl Reader for EyeReader {
             digits,
             marks,
             board_model,
+            covers,
             gallery,
             crests,
             cards,
@@ -277,6 +303,7 @@ impl Reader for EyeReader {
             Some(model) if state.as_ref().is_some_and(board_visible) => {
                 let layout = board_read::read_layout(&image, model, digits.as_ref());
                 let turn = scene::button_side(frame, &Place::new(frame.width, frame.height));
+                let mut covers_time = std::time::Duration::ZERO;
                 let seen_cards = layout
                     .cards
                     .into_iter()
@@ -304,13 +331,29 @@ impl Reader for EyeReader {
                                 debug,
                             )
                         });
+                        let (kind, _) =
+                            board::kind_and_evolved(identity, seen.kind, seen.super_evolved);
+                        let covers = covers
+                            .as_ref()
+                            .filter(|_| kind == Some(BoardKind::Follower))
+                            .map(|model| {
+                                let started = std::time::Instant::now();
+                                let read =
+                                    model.read(&image, &seen.rect, seen.side, seen.super_evolved);
+                                covers_time += started.elapsed();
+                                read
+                            });
                         reading::SeenBoardCard {
                             seen,
                             identity,
                             overlay,
+                            covers,
                         }
                     })
                     .collect();
+                if *timing {
+                    let _ = writeln!(log, "covers: {:.2} ms", covers_time.as_secs_f64() * 1000.0);
+                }
                 Some(reading::SeenBoard {
                     my_count: layout.my_count,
                     enemy_count: layout.enemy_count,

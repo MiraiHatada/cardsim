@@ -47,6 +47,103 @@ mod ordering {
     }
 }
 
+/// 誘発能力の条件は契機の時点で決まり、値は能力が働く時点で読む [rule:resolve.condition-at-event]。
+mod at_event {
+    use crate::cards::ordering::*;
+    use cardsim_core::effect::{Event, Target};
+    use cardsim_core::{
+        Ability, Actor, CardDb, CardDef, CardId, CardKind, Cond, Effect, Seat, Trigger, Value,
+        Watch,
+    };
+
+    const SUBJECT: u32 = 130;
+
+    /// `spell` を持つスペルの定義に加え、`trigger` を契機に `effect` が働くフォロワーを定義する。
+    fn db_with_subject(spell: Effect, trigger: Trigger, effect: Effect) -> CardDb {
+        let mut db = order_db(spell);
+        db.insert(CardDef {
+            id: CardId::new(SUBJECT),
+            name: "subject".to_string(),
+            kind: CardKind::Follower,
+            cost: 2,
+            atk: 2,
+            life: 2,
+            abilities: vec![Ability::new(trigger, effect)],
+            ..Default::default()
+        });
+        db
+    }
+
+    fn hit(damage: Value) -> Effect {
+        Effect::Damage(Target::EnemyLeader, damage)
+    }
+
+    #[test]
+    fn a_condition_is_settled_at_the_event_that_triggers_the_ability() {
+        let summon = || Effect::Summon(CardId::new(SUBJECT), 1.into());
+        let hurt = || Effect::Damage(Target::OwnLeader, 15.into());
+        let low = || Cond::OwnLeaderLifeAtMost(10);
+        // 自分のリーダーの体力は契機の時点で20、能力が働く時点で5。
+        // 条件を満たしていた方だけが働き、後から満たした方は働かない。
+        let effect = || {
+            Effect::Seq(vec![
+                Effect::If(Cond::Not(Box::new(low())), Box::new(hit(1.into()))),
+                Effect::If(low(), Box::new(hit(2.into()))),
+            ])
+        };
+        let cases: [(&str, Trigger, Effect, bool); 3] = [
+            (
+                "this enters",
+                Watch::on(Event::Entered).into(),
+                Effect::Seq(vec![summon(), hurt()]),
+                false,
+            ),
+            (
+                "you play a spell",
+                Watch::on(Event::Played)
+                    .by(Actor::Ally)
+                    .kind(CardKind::Spell)
+                    .into(),
+                hurt(),
+                true,
+            ),
+            (
+                "last words",
+                Trigger::last_words(),
+                Effect::Seq(vec![Effect::Destroy(Target::AllyFollowers), hurt()]),
+                true,
+            ),
+        ];
+        for (name, trigger, spell, on_board) in cases {
+            let db = db_with_subject(spell, trigger, effect());
+            let mut g = setup(&db);
+            if on_board {
+                player_mut(&mut g, Seat::First).board = vec![unit(600, SUBJECT)];
+            }
+            cast(&mut g, &db);
+            assert_eq!(g.player(Seat::First).life, 5, "{name}");
+            assert_eq!(g.player(Seat::Second).life, 19, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_read_when_the_ability_resolves() {
+        // 場に出た時点の味方は1枚で、能力が働くときは2枚。
+        let spell = Effect::Seq(vec![
+            Effect::Summon(CardId::new(SUBJECT), 1.into()),
+            Effect::Summon(CardId::new(PLAIN), 1.into()),
+        ]);
+        let db = db_with_subject(
+            spell,
+            Watch::on(Event::Entered).into(),
+            hit(Value::AllyFollowerCount),
+        );
+        let mut g = setup(&db);
+        cast(&mut g, &db);
+        assert_eq!(g.player(Seat::Second).life, 18);
+    }
+}
+
 /// 選んだときの事実と、プレイした時点の条件。
 mod decided_earlier {
     use crate::cards::ordering::*;

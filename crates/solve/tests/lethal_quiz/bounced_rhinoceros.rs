@@ -11,7 +11,7 @@ use cardsim_solve::{Answer, solve};
 use crate::common::*;
 use crate::line::{Cue, Nth, Step, after_moves, play_line, step};
 use crate::measure::{Expected, measure};
-use crate::{assert_no_win, assert_same_answer, assert_wins, both};
+use crate::{assert_learns, assert_no_win, assert_same_answer, assert_wins, both};
 
 /// (card:10113210)。3コストのアミュレット。【アクト】で自身を破壊し、味方の別のカードを手札に戻す。
 const STAFF: u32 = 10113210;
@@ -294,6 +294,19 @@ fn the_last_seven_moves_are_solved_in_seven() {
     for (name, game) in both(&position(&db, 10), Seat::First) {
         assert_wins(&db, &game, 7, name);
     }
+}
+
+#[test]
+fn learning_finds_the_last_seven_moves() {
+    let db = db();
+    assert_learns(&db, &own(&position(&db, 10)), 200_000);
+}
+
+#[test]
+#[ignore = "plays the whole quiz up to 30 million step calls; takes long in a release build"]
+fn learning_finds_a_line_in_the_whole_quiz() {
+    let db = db();
+    assert_learns(&db, &own(&quiz(&db)), 30_000_000);
 }
 
 /// 残り6手で相手のリーダーにちょうど20ダメージ。

@@ -59,8 +59,8 @@ export function checkItems(): Item[] {
   return [
     {
       name: "fmt",
-      what: "cargo fmt --all --check",
-      task: command(["cargo", "fmt", "--all", "--check"]),
+      what: "pnpm ward fmt --check",
+      task: wardCommand(["fmt", "--check"]),
       skipReason: "",
       build: "skip",
     },

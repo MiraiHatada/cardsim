@@ -7,14 +7,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use cardsim_app::{
     Action, AgentKind, Cards, Match, MenuName, RecordId, ScreenName, Session, StoredDeck, UserStore,
 };
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_frame::Request;
-use cardsim_gui_play::{Humans, PlayOptions, PlayView, ids};
+use cardsim_gui_play::{Gap, PlayOptions, PlayView, ids};
 use cardsim_kamo::parse_record;
 use gpui_kit::test::{TestInput, TestWindowExt as _};
 use gpui_kit::{
@@ -23,7 +22,7 @@ use gpui_kit::{
 
 mod common;
 
-use common::{click, config, frame, open_setup as open, press, start};
+use common::{Humans, NORMAL_GAP, click, config, frame, open_setup as open, press, start};
 
 /// ウィンドウを前に出す。フォーカスが外れた知らせは、前にあるウィンドウにだけ届く。
 fn activate(opened: &common::OpenedPlay, cx: &mut TestAppContext) {
@@ -424,7 +423,7 @@ fn a_new_game_after_showing_hidden_information_starts_hidden(cx: &mut TestAppCon
     let label = cx
         .update_window(opened.handle, |_, window, _| {
             window
-                .find(board_ids::hand(cardsim_app::Seat::Second, 0))
+                .find(board_ids::mulligan_card(cardsim_app::Seat::Second, 0))
                 .label()
                 .map(str::to_string)
         })
@@ -436,12 +435,12 @@ fn a_new_game_after_showing_hidden_information_starts_hidden(cx: &mut TestAppCon
     );
 }
 
-/// 考えている途中でタブを移ると、その手は元の対局に入り、次の手は始まらない。戻ると続ける。
+/// CPUの思考中に別のタブへ移ると、選んだ手は元のタブに戻ってから対局に入る。
 #[gpui_kit::test]
-fn a_move_of_a_background_tab_is_applied_and_the_next_move_waits(cx: &mut TestAppContext) {
+fn a_move_of_a_background_tab_is_held_until_the_tab_returns(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());
     let mut config = config(Humans::Second);
-    config.delay = Duration::from_millis(400);
+    config.gap = Gap::Normal;
     let opened = open(cx, cards, common::test_decks(), config, PathBuf::new());
     start(&opened, cx);
     let game = opened.view.clone();
@@ -450,8 +449,6 @@ fn a_move_of_a_background_tab_is_applied_and_the_next_move_waits(cx: &mut TestAp
         "the mulligan starts"
     );
     // 先攻のCPUのマリガンを終わらせ、後攻の人間のマリガンでCPUの手番にする。
-    cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
     cx.update_window(opened.handle, |_, window, cx| {
         window.click(ids::play_button(cardsim_app::Button::Mulligan), cx);
@@ -462,27 +459,31 @@ fn a_move_of_a_background_tab_is_applied_and_the_next_move_waits(cx: &mut TestAp
         "the first seat starts its turn"
     );
 
-    // 後ろに回す。考えている手は終わらせて適用する。
+    // タブを後ろに回す。CPUの思考は終わっても、選んだ手は対局に入れない。
+    let before = cx.update(|cx| steps(&game, cx));
     click(&opened, cx, ids::PLAY_NEW.into());
     assert_eq!(tab_count(&opened, cx), 2);
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.executor().advance_clock(NORMAL_GAP * 10);
     cx.run_until_parked();
-    let after = cx.update(|cx| steps(&game, cx));
-    assert!(after >= 3, "the move is applied to the game behind");
-    assert!(
-        !cx.update(|cx| game.read(cx).thinking()),
-        "the next move does not start while the tab is behind"
-    );
+    let held = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = game.read(cx);
+            (
+                view.thinking(),
+                view.game().is_some_and(Match::has_agent_move),
+            )
+        })
+    };
+    assert_eq!(cx.update(|cx| steps(&game, cx)), before);
+    assert_eq!(held(cx), (false, true), "the move waits behind");
 
-    // 戻ると続きを考える。
+    // タブに戻ると、保持していた手が対局に入る。
     select_tab(&opened, cx, 0);
-    cx.run_until_parked();
-    assert!(cx.update(|cx| game.read(cx).thinking()));
-    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.executor().advance_clock(NORMAL_GAP);
     cx.run_until_parked();
     assert!(
-        cx.update(|cx| steps(&game, cx)) > after,
+        cx.update(|cx| steps(&game, cx)) > before,
         "the game goes on after the return"
     );
 }
@@ -1274,14 +1275,7 @@ fn a_quick_add_does_not_start_renaming(cx: &mut TestAppContext) {
 fn a_quick_close_does_not_start_renaming(cx: &mut TestAppContext) {
     let cards = Arc::new(common::test_cards());
     let record = opened_record(cards.clone(), 7).with_record(RecordId::new(7));
-    let options = PlayOptions {
-        decks: common::test_decks(),
-        config: config(Humans::Both),
-        initial_match: Some(record),
-        show_hidden: false,
-        record_file_name: None,
-        name: None,
-    };
+    let options = config(Humans::Both).options(common::test_decks(), Some(record));
     let opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
     frame(cx, opened.handle);
     assert!(cx.update(|cx| front(&opened, cx).read(cx).is_read_only()));
@@ -2017,12 +2011,8 @@ fn a_named_record_and_a_file_record_name_their_tabs(cx: &mut TestAppContext) {
 
     let file_game = opened_record(cards.clone(), 9);
     let options = PlayOptions {
-        decks: common::test_decks(),
-        config: config(Humans::Both),
-        initial_match: Some(file_game),
-        show_hidden: false,
         record_file_name: Some("game.kamo".to_string()),
-        name: None,
+        ..config(Humans::Both).options(common::test_decks(), Some(file_game))
     };
     let file_opened = common::open_play(cx, cards, options, None, PathBuf::new(), None);
     frame(cx, file_opened.handle);

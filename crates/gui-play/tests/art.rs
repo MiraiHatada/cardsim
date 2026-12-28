@@ -10,13 +10,12 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use cardsim_app::{Cards, DeckFile, GameSetup, HandView, Match, PlayerRecord, Seat, Session};
 use cardsim_eumenides::GreedyAgent;
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_parts::art::{ArtSize, ArtState, Drawn};
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayView};
+use cardsim_gui_play::{PlayOptions, PlayView};
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, TestAppContext, test::TestWindowExt as _,
 };
@@ -79,19 +78,14 @@ fn open(
     show_hidden: bool,
     images_dir: Option<PathBuf>,
 ) -> (AnyWindowHandle, Entity<PlayView>) {
-    let config = PlayConfig {
+    let config = common::Config {
         decks: [0, 0],
-        delay: Duration::ZERO,
-        ..PlayConfig::default()
+        ..common::config(common::Humans::First)
     };
     let initial_match = Match::from_session(cards.clone(), session, config.agent, config.seed);
     let options = PlayOptions {
-        decks: Vec::new(),
-        config,
-        initial_match: Some(initial_match),
         show_hidden,
-        record_file_name: None,
-        name: None,
+        ..config.options(Vec::new(), Some(initial_match))
     };
     let opened = common::open_play(
         cx,
@@ -367,7 +361,7 @@ fn the_card_info_stays_blank_until_the_detail_is_loaded(cx: &mut TestAppContext)
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(board_ids::hand(Seat::Second, 0), cx);
+        window.click(board_ids::mulligan_card(Seat::Second, 0), cx);
         assert!(
             view.read(cx).info_card_name().is_some(),
             "the card is in the panel"

@@ -1,7 +1,7 @@
 //! 読み手の結果を、`cardsim-nerve` の「見えたもの」に写す。
 //!
 //! 目は意味づけをしない。
-//! ターンボタンは緑の輪が見えたかだけを出し、盤面の球と縁の光はそれぞれ測った色を別の欄へ出す。
+//! ターンボタンは緑の輪が見えたかだけを出し、盤面の【守護】と【バリア】は見えたかを、縁の光は測った色を出す。
 
 use cardsim_nerve::{
     AbilityBadge, Board, BoardCard, BoardKind, Colour, Crests, Hand, HandCard, Hud, Reading, Side,
@@ -10,6 +10,7 @@ use cardsim_nerve::{
 
 use crate::board;
 use crate::board_read::SeenCard;
+use crate::covers::CoverRead;
 use crate::hand;
 use crate::hud::{GREEN_RING_MIN, TurnRing};
 use crate::overlay;
@@ -43,6 +44,8 @@ pub struct SeenBoardCard {
     pub identity: Option<board::Identity>,
     /// カードのフレームや光などの認識結果。超進化とアミュレットは読まないので `None`。
     pub overlay: Option<overlay::SlotOverlay>,
+    /// 【守護】と【バリア】の読み。フォロワーと分かった枠だけを読むので、ほかは `None`。
+    pub covers: Option<CoverRead>,
 }
 
 impl SeenFrame {
@@ -92,6 +95,7 @@ fn nerve_card(card: &SeenBoardCard) -> BoardCard {
         seen,
         identity,
         overlay,
+        covers,
     } = card;
     let overlay = overlay.as_ref();
     let (kind, evolved) = board::kind_and_evolved(*identity, seen.kind, seen.super_evolved);
@@ -117,10 +121,9 @@ fn nerve_card(card: &SeenBoardCard) -> BoardCard {
         inliers: identity.map(|identity| identity.inliers),
         unidentified: identity.and_then(|identity| identity.card.err()),
         rarity: frame.and_then(|overlay| overlay.rarity),
-        // 球は `read_sphere` が報告する色（青・紫・マゼンタ）だけを出す。
-        // 緑などは形から縁の光と区別できず、読みを確かめていないので出さない。
+        ward: covers.and_then(|covers| covers.ward.answer),
+        barrier: covers.and_then(|covers| covers.barrier.answer),
         // `SlotOverlay::light` は球があれば球の色を返すので使わない。
-        sphere: frame.and_then(|overlay| overlay.sphere.and_then(nerve_colour)),
         light: frame.and_then(|overlay| {
             overlay
                 .halo
@@ -171,6 +174,7 @@ mod tests {
     use super::*;
     use crate::board::{Rect, Side as BoardSide};
     use crate::board_read::Numbers;
+    use crate::covers::MarkRead;
     use crate::overlay::{BandColour, Halo, SideLight, SlotOverlay};
     use cardsim_core::{CardId, Rarity};
 
@@ -215,23 +219,31 @@ mod tests {
             },
             identity: None,
             overlay: Some(overlay),
+            covers: None,
         }
     }
 
-    /// 球の色は `sphere` に、縁の光の色は `light` に書き込む。`light` に球の色を混ぜない。
+    /// 縁の光の色は `light` に書き込み、カードを包む球の色は混ぜない。
+    /// 【守護】と【バリア】の判定結果はそれぞれの欄に写し、「分からない」は `None` のままにする。
     #[test]
-    fn the_ball_and_the_edge_light_go_to_separate_fields() {
-        // 球：左右と上部の3つの帯が同じ色で明るい。縁の光としては判定しない。
+    fn the_edge_light_and_the_covers_go_to_separate_fields() {
         let ball = halo(210.0, 212.0, 211.0, 1.0);
         assert!(ball.ball().is_some());
-        assert!(ball.edge_light().is_none());
-        let sphere = nerve_card(&card(SlotOverlay {
+        let mut seen = card(SlotOverlay {
             halo: ball,
-            sphere: overlay::read_sphere(&ball, BoardSide::Me, None),
             ..SlotOverlay::default()
-        }));
-        assert_eq!(sphere.sphere, Some(Colour::Blue));
-        assert_eq!(sphere.light, None);
+        });
+        seen.covers = Some(CoverRead {
+            ward: MarkRead {
+                answer: Some(false),
+                ..MarkRead::default()
+            },
+            barrier: MarkRead::default(),
+        });
+        let shown = nerve_card(&seen);
+        assert_eq!(shown.ward, Some(false));
+        assert_eq!(shown.barrier, None);
+        assert_eq!(shown.light, None);
 
         // 縁の光：左右だけが同じ色で明るく、上部へ広がらない。
         let edge = halo(30.0, 31.0, 0.0, 0.0);
@@ -241,25 +253,10 @@ mod tests {
             halo: edge,
             ..SlotOverlay::default()
         }));
-        assert_eq!(light.sphere, None);
+        assert_eq!(light.ward, None);
+        assert_eq!(light.barrier, None);
         assert_eq!(light.light, Some(Colour::Orange));
     }
-
-    /// 緑の球は報告しない。形から縁の光と区別できず、球の色の読みを確かめていない。
-    #[test]
-    fn a_green_ball_is_not_reported_as_a_sphere() {
-        let green = halo(120.0, 122.0, 121.0, 1.0);
-        assert_eq!(green.ball().map(|(colour, _)| colour), Some(overlay::GREEN));
-        assert_eq!(overlay::read_sphere(&green, BoardSide::Me, None), None);
-        let sphere = nerve_card(&card(SlotOverlay {
-            halo: green,
-            sphere: overlay::read_sphere(&green, BoardSide::Me, None),
-            ..SlotOverlay::default()
-        }));
-        assert_eq!(sphere.sphere, None);
-        assert_eq!(sphere.light, None);
-    }
-
     /// 同定結果がアミュレットなら、フレームと光を報告せず能力バッジは報告する。
     #[test]
     fn an_answered_amulet_reports_the_badge_but_not_the_frame_or_the_light() {

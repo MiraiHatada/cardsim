@@ -162,3 +162,24 @@ fn working_grasshopper_draws_a_follower_of_cost_equal_to_the_combo() {
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(hand_ids(&game, Seat::First), vec![10001110]);
 }
+
+/// 【コンボ_3】は、そのカード自身を含めてこのターンにプレイした枚数が3以上なら働く 《FAQ:sptbzf490w》。
+/// (card:10012110) は3枚目と4枚目で働き、2枚目までは働かない。
+#[test]
+fn combo_three_works_from_the_third_card_onwards() {
+    let db = card_db();
+    let may = 10012110;
+    let mut game = setup_hand(&db, &[may; 4], 10);
+    common::player_mut(&mut game, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 20)];
+    let mut fired = Vec::new();
+    for _ in 0..4 {
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        let choosing = game.phase == Phase::Choosing(Seat::First);
+        if choosing {
+            game.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+        }
+        fired.push(choosing);
+    }
+    assert_eq!(fired, vec![false, false, true, true]);
+    assert_eq!(game.player(Seat::Second).board[0].life, 14);
+}

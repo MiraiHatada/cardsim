@@ -1316,9 +1316,9 @@ pub enum Value {
     HandAmuletCount,
     /// Xは、これでデッキに戻したカードの数：解決中の能力の最後の `Effect::HandAllToDeck` がデッキに戻したカード。
     ReturnedCount,
-    /// 「Xはこれのスペルブーストした回数 + n」：Xがスペルブーストの回数を数えるカードのX（例：(card:10131320) はn = 2）。
-    /// プレイした時点で読む [rule:spellboost.x-from-count]。
-    SpellboostsFrom(i32),
+    /// 初期値nに【スペルブースト時】の能力で増えた分を足したX（`n + ReserveState::x_raised`）。
+    /// (card:10131320) なら `n = 2`。プレイしたカードのXはプレイ時点の値 [rule:spellboost.x-raised]。
+    XFrom(i32),
     /// Xは、自分の場のその種類の印の数（土の印・証拠）。
     AllySigils(SigilKind),
     /// このバトルで自分の場に出た、同名の別のカードの数（(card:10931110)）。
@@ -1487,8 +1487,9 @@ pub enum Cond {
     HandAndDeckAtLeast(CardFilter, u8),
     /// 自分の場に、ラストワードを持ったカードがあるとき（印刷されていて失っていないもの、または付与されたもの）。
     OwnLastWordsCard,
-    /// Xがスペルブーストの回数を数えるカードの「Xがn以上なら」（例：(card:10834110)）。
-    SpellboostsAtLeast(u8),
+    /// Xの増加分がn以上なら。初期値は含めない [rule:spellboost.x-raised]。
+    /// 例：(card:10834110)。
+    XRaisedAtLeast(u8),
     /// このバトルで自分の場に出た、同名の別のカードがn枚以上なら（(card:10931110) [rule:count.same-name-entered]）。
     /// `Value::EnteredThisBattleNamed` と同じ数え方。
     EnteredThisBattleNamedAtLeast(CardId, u8),
@@ -2521,6 +2522,9 @@ pub enum Effect {
     DestroyOwnCrest(CardId),
     /// 対象はn回スペルブーストする：`Target` の手札のカードのスペルブーストの回数をn上げ、その【スペルブースト時】の能力をn回、処理待ちに積む [rule:spellboost.n-times-order]。
     Spellboost(Target, Value),
+    /// このカードのXをn増やす。同じ能力の後続の段は更新後のXを読む [rule:spellboost.x-raised]。
+    /// ほかのカードのXを増やす文面は無いので、対象を持たない。
+    RaiseX(u8),
     /// 「自分の場の土の印を+nする」：土の印のアミュレットが自分の場にあるならその数を+nし、無ければ `token`（(card:90031210)）を場に出してその印をnにする [rule:earth-sigil.add]。
     /// 場が埋まっていて出せないときは何も起きない [rule:zones.board-overflow-created]。
     AddEarthSigils {
@@ -2737,7 +2741,7 @@ impl Cond {
             | Cond::OwnLifeAboveEnemy
             | Cond::OwnLifeBelowEnemy
             | Cond::OwnLastWordsCard
-            | Cond::SpellboostsAtLeast(_)
+            | Cond::XRaisedAtLeast(_)
             | Cond::EnteredThisBattleNamedAtLeast(..)
             | Cond::OwnNamedOnBoard(_)
             | Cond::BothMaxPpAtLeast(_)
@@ -2766,6 +2770,16 @@ pub enum AbilityRead<'a> {
 }
 
 impl Ability {
+    /// この能力を処理待ちに積む時点で判定する条件を、判定結果の保存順に返す。
+    /// 誘発能力（`Trigger::On`）の条件は契機の時点で決まる [rule:resolve.condition-at-event]。
+    /// 支払えるかどうかは能力の番が来てから判定するので含めない [rule:resolve.payment-at-start]。
+    pub(crate) fn settled(&self) -> Vec<&Cond> {
+        if self.trigger.watch().is_none() {
+            return Vec::new();
+        }
+        self.effect.settled_conds()
+    }
+
     /// 能力が読む条件と値を、段（`AbilityRead::Step`）とともに文面の順に返す。
     /// 選択の枚数、`Effect` の値、フィルターのコストも含む。入れ子の条件と値は外側から内側の順に返す。
     pub fn reads(&self) -> Vec<AbilityRead<'_>> {
@@ -2811,7 +2825,7 @@ impl Value {
             | Value::FusedKinds
             | Value::AllyWardFollowerCount
             | Value::HandAmuletCount
-            | Value::SpellboostsFrom(_)
+            | Value::XFrom(_)
             | Value::AllySigils(_)
             | Value::EnteredThisBattleNamed(_)
             | Value::EnemyMinusAllyFollowerCount
@@ -2854,7 +2868,7 @@ impl Value {
             | Value::AllyWardFollowerCount
             | Value::HandAmuletCount
             | Value::ReturnedCount
-            | Value::SpellboostsFrom(_)
+            | Value::XFrom(_)
             | Value::AllySigils(_)
             | Value::EnteredThisBattleNamed(_)
             | Value::FaithSplit(_)
@@ -2947,7 +2961,7 @@ impl Cond {
             | Cond::OwnLifeAboveEnemy
             | Cond::OwnLifeBelowEnemy
             | Cond::OwnLastWordsCard
-            | Cond::SpellboostsAtLeast(_)
+            | Cond::XRaisedAtLeast(_)
             | Cond::EnteredThisBattleNamedAtLeast(..)
             | Cond::OwnNamedOnBoard(_)
             | Cond::BothMaxPpAtLeast(_)
@@ -3150,6 +3164,7 @@ impl Effect {
             | Effect::RecoverEp(_)
             | Effect::SummonDeadCard
             | Effect::DestroyOwnCrest(_)
+            | Effect::RaiseX(_)
             | Effect::AddEarthSigils { .. }
             | Effect::ConsumeSigil { .. }
             | Effect::EarthRite { .. }
@@ -3197,35 +3212,14 @@ impl Effect {
     }
 }
 
-/// ターン終了を押した時点で決めるもの。
-/// `Effect::settled` が集め、押した時点で判定して `Ctx::settled` に持ち、解決するときに見直さない [rule:turn-end.settled]。
-#[derive(Clone, Copy)]
-pub(crate) enum Settled<'a> {
-    /// 「…なら」などの条件。
-    Cond(&'a Cond),
-    /// ターン終了時の「信仰値を-nして」の、n払えるか [rule:turn-end.faith-pay-settled]。
-    /// `node` は `Effect::PayFaith` の番地で、積んだ値を取り出すときに使う。
-    FaithPay { node: &'a Effect, cost: u8 },
-}
-
-impl Settled<'_> {
-    /// 積んだ値を取り出す番地。条件と `Effect::PayFaith` は効果の木構造の別々の位置にある。
-    pub(crate) fn address(self) -> usize {
-        match self {
-            Settled::Cond(c) => core::ptr::from_ref::<Cond>(c) as usize,
-            Settled::FaithPay { node, .. } => core::ptr::from_ref::<Effect>(node) as usize,
-        }
-    }
-}
-
 impl Value {
-    fn settled<'a>(&'a self, out: &mut Vec<Settled<'a>>) {
+    fn collect_conds<'a>(&'a self, out: &mut Vec<&'a Cond>) {
         if let Value::If(c, a, b) = self {
             if !c.reads_resolution() {
-                out.push(Settled::Cond(c));
+                out.push(c);
             }
-            a.settled(out);
-            b.settled(out);
+            a.collect_conds(out);
+            b.collect_conds(out);
         }
     }
 }
@@ -3312,24 +3306,39 @@ impl Effect {
         }
     }
 
-    /// ターン終了時の能力が、ターン終了を押した時点で決めるもの：`Effect::If`・`Effect::IfElse`・`Value::If` の条件と、`Effect::PayFaith` で払えるか。
-    /// 決まった順に返す。`Effect::Afterwards` の中のものと、前の段を読むものを除くすべて [rule:turn-end.settled]。
-    pub(crate) fn settled(&self) -> Vec<Settled<'_>> {
+    /// 誘発能力の条件のうち、契機の時点で判定するものを決まった順に返す。
+    /// `Effect::If`・`Effect::IfElse`・`Value::If` の条件を集める。
+    /// `Effect::Afterwards` の中の条件と、前の段の結果を参照する条件は除く [rule:resolve.condition-at-event] [rule:resolve.afterwards]。
+    pub fn settled_conds(&self) -> Vec<&Cond> {
         let mut out = Vec::new();
-        self.collect_settled(&mut out);
+        self.collect_conds(&mut out);
         out
     }
 
-    /// ターン終了時の能力が、ターン終了を押した時点で決める条件を、決まった順に返す。
-    /// 払えるか（`Effect::PayFaith`）は条件ではないので含まない [rule:turn-end.settled]。
-    pub fn settled_conds(&self) -> Vec<&Cond> {
-        self.settled()
-            .into_iter()
-            .filter_map(|settled| match settled {
-                Settled::Cond(c) => Some(c),
-                Settled::FaithPay { .. } => None,
-            })
-            .collect()
+    /// 能力の番が来たときに支払えるかを判定する段を返す [rule:resolve.payment-at-start]。
+    /// 各選択肢の中と「その後、」に続く支払いは、それぞれの処理に進んでから判定するので除く。
+    pub fn payment_steps(&self) -> Vec<&Effect> {
+        match self {
+            Effect::Modes(_)
+            | Effect::InTurn(_)
+            | Effect::NextUnusedOption(_)
+            | Effect::RandomUnusedOption(_)
+            | Effect::RandomOptions(..)
+            | Effect::Afterwards(_) => Vec::new(),
+            _ => {
+                let own = matches!(
+                    self,
+                    Effect::Necromancy { .. }
+                        | Effect::EarthRite { .. }
+                        | Effect::PayFaith { .. }
+                        | Effect::ConsumeSigil { .. }
+                );
+                own.then_some(self)
+                    .into_iter()
+                    .chain(self.nested().into_iter().flat_map(Effect::payment_steps))
+                    .collect()
+            }
+        }
     }
 
     /// 直下の入れ子の効果。
@@ -3420,6 +3429,7 @@ impl Effect {
             | Effect::SummonDeadCard
             | Effect::DestroyOwnCrest(..)
             | Effect::Spellboost(..)
+            | Effect::RaiseX(..)
             | Effect::AddEarthSigils { .. }
             | Effect::ConsumeSigil { then: None, .. }
             | Effect::DrawForOpponent(..)
@@ -3468,7 +3478,7 @@ impl Effect {
             .collect()
     }
 
-    fn collect_settled<'a>(&'a self, out: &mut Vec<Settled<'a>>) {
+    fn collect_conds<'a>(&'a self, out: &mut Vec<&'a Cond>) {
         match self {
             Effect::Seq(steps)
             | Effect::Modes(steps)
@@ -3477,86 +3487,80 @@ impl Effect {
             | Effect::RandomUnusedOption(steps)
             | Effect::RandomOptions(_, _, steps) => {
                 for step in steps {
-                    step.collect_settled(out);
+                    step.collect_conds(out);
                 }
             }
             Effect::If(c, inner) => {
                 if !c.reads_resolution() {
-                    out.push(Settled::Cond(c));
+                    out.push(c);
                 }
-                inner.collect_settled(out);
+                inner.collect_conds(out);
             }
             // 両方の支流を決める：文面の条件は成り立っても成り立たなくても読まれる（支流は互いに排他なので、もう一度見られるのは高々1つ）。
             Effect::IfElse(c, then, otherwise) => {
                 if !c.reads_resolution() {
-                    out.push(Settled::Cond(c));
+                    out.push(c);
                 }
-                then.collect_settled(out);
-                otherwise.collect_settled(out);
+                then.collect_conds(out);
+                otherwise.collect_conds(out);
             }
             Effect::Afterwards(_) => {}
-            Effect::Repeat(_, inner) | Effect::OncePerTurn(inner) => inner.collect_settled(out),
-            // ターン終了時の「信仰値を-nして」も、押した時点で払えるかが決まる [rule:turn-end.faith-pay-settled]。
-            Effect::PayFaith { cost, then } => {
-                out.push(Settled::FaithPay {
-                    node: self,
-                    cost: *cost,
-                });
-                then.collect_settled(out);
-            }
-            Effect::Necromancy { then, .. } | Effect::PayPp { then, .. } => {
-                then.collect_settled(out);
-            }
-            Effect::EarthRite { then, .. } => then.collect_settled(out),
+            Effect::Repeat(_, inner) | Effect::OncePerTurn(inner) => inner.collect_conds(out),
+            Effect::PayFaith { then, .. }
+            | Effect::Necromancy { then, .. }
+            | Effect::PayPp { then, .. }
+            | Effect::EarthRite { then, .. } => then.collect_conds(out),
             Effect::ConsumeSigil {
                 then: Some(then), ..
-            } => then.collect_settled(out),
+            } => then.collect_conds(out),
             Effect::RepeatX(v, inner) => {
-                v.settled(out);
-                inner.collect_settled(out);
+                v.collect_conds(out);
+                inner.collect_conds(out);
             }
-            Effect::Damage(_, v) | Effect::SplitDamage(_, v) | Effect::Heal(_, v) => v.settled(out),
+            Effect::Damage(_, v) | Effect::SplitDamage(_, v) | Effect::Heal(_, v) => {
+                v.collect_conds(out);
+            }
             Effect::Summon(_, v)
             | Effect::SummonForOpponent(_, v)
             | Effect::AddToHand(_, v)
             | Effect::AddToOpponentHand(_, v)
             | Effect::Draw(v)
             | Effect::RecoverPp(v)
-            | Effect::CopyToBoard(_, v) => v.settled(out),
+            | Effect::CopyToBoard(_, v) => v.collect_conds(out),
             Effect::CopyBanishedToBoard => {}
             Effect::DestroyRandomEnemyFollowers(v)
             | Effect::AddCountdown(v)
-            | Effect::AddAllCrestCountdown(v) => v.settled(out),
+            | Effect::AddAllCrestCountdown(v) => v.collect_conds(out),
             Effect::SetStats { atk, life, .. } => {
                 for v in [atk, life].into_iter().flatten() {
-                    v.settled(out);
+                    v.collect_conds(out);
                 }
             }
-            Effect::Spellboost(_, v) => v.settled(out),
+            Effect::Spellboost(_, v) => v.collect_conds(out),
             Effect::ModifyDeckCosts { filter, .. } => {
                 if let Some(v) = &filter.cost {
-                    v.settled(out);
+                    v.collect_conds(out);
                 }
             }
             Effect::PutOnBoard(_, filter) => {
                 if let Some(v) = &filter.cost {
-                    v.settled(out);
+                    v.collect_conds(out);
                 }
             }
             Effect::DiscardHandMatching(filter) => {
                 if let Some(v) = &filter.cost {
-                    v.settled(out);
+                    v.collect_conds(out);
                 }
             }
             Effect::DiscardRandomHandMatching { filter, then } => {
                 if let Some(v) = &filter.cost {
-                    v.settled(out);
+                    v.collect_conds(out);
                 }
-                then.collect_settled(out);
+                then.collect_conds(out);
             }
             Effect::BuffX(_, a, b) => {
-                a.settled(out);
-                b.settled(out);
+                a.collect_conds(out);
+                b.collect_conds(out);
             }
             Effect::Buff(..)
             | Effect::SwapStats(_)
@@ -3613,6 +3617,7 @@ impl Effect {
             | Effect::StealCopy(_)
             | Effect::SummonDeadCard
             | Effect::DestroyOwnCrest(_)
+            | Effect::RaiseX(_)
             | Effect::AddEarthSigils { .. }
             | Effect::ConsumeSigil { then: None, .. }
             | Effect::DrawForOpponent(_)

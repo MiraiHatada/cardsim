@@ -5,20 +5,30 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cardsim_app::{
-    Action, Button as GameButton, Cards, Labels, Match, Notice, Place, RecordId, RenameOutcome,
-    ScreenName, Session, StoredDeck, Zone,
+    Action, AgentKind, Button as GameButton, Cards, DeckId, Environment, FormatWord, GameForm,
+    HandView, Labels, Match, MulliganState, MulliganView, NewGame as NewGameSettings, Notice,
+    RecordId, RenameOutcome, ScreenName, Seat, Session, TurnOrder,
 };
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, FocusHandle, Pixels, ScrollHandle, Size, Subscription};
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, Focusable as _, PathPromptOptions, Pixels, ScrollHandle,
+    Size, Subscription, Window,
+};
 
 use cardsim_gui_board::{Board, InfoCard, Stage};
-use cardsim_gui_frame::{Front, RecordNames, RecordRename, Shared};
+use cardsim_gui_frame::{Front, RecordNames, RecordRename, SettingsStore, Shared};
 use cardsim_gui_parts::art::{ArtSize, ArtStore};
+use cardsim_gui_playback::{Director, Gap};
+
+use super::clock::Clock;
 
 use super::layout::FOLLOW_FRAMES;
 use super::panels::{Panel, Panels};
-use super::screen::PlayScreen;
-use super::{PlayConfig, PlayOptions, seed_from_time};
+use super::screen::{Controls, PlayScreen};
+use super::selection::SelectionState;
+use super::setup::{Field, Picker, Setup, random_seed};
+use super::{PlayOptions, seed_from_time};
 
 /// 再生の操作の行き先。
 #[derive(Clone, Copy, Debug)]
@@ -82,26 +92,25 @@ pub struct Response {
     pub to_next_frame_ms: Option<f64>,
 }
 
-/// クリックで選んだもの・ドラッグ中のもの・マウスを置いた行動。
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SelectionState {
-    pub selected: Option<Zone>,
-    pub dragging: Option<Zone>,
-    pub hovered: Option<Action>,
-}
-
 /// 対局検証のタブ1つ分の状態。対局は多くても1つ。
 pub struct PlayView {
     /// 最新の環境のカードデータ。対局を開いていないときに使う。
     pub(super) shared_cards: Arc<Cards>,
-    pub(super) decks: Vec<StoredDeck>,
-    pub(super) config: PlayConfig,
+    /// 始める前の画面の値。対局を始めた後も残す。
+    pub(super) setup: Setup,
+    /// 手と手の間。
+    pub(super) gap: Gap,
+    /// 対局開始時に選択内容を保存する設定ストア。
+    settings: Entity<SettingsStore>,
     /// この画面が開いている対局。対局の開始前は `None`。
     pub(super) game: Option<Match>,
+    /// `game` の表示位置とCPUの手を適用するタイミングを管理する。対局が無ければ `None`。
+    pub(super) director: Option<Director>,
+    pub(super) clock: Clock,
     pub(super) selection: SelectionState,
     pub(super) show_hidden: bool,
-    /// 対局の開始画面に表示する通知（デッキの誤りなど）。
-    pub(super) setup_notice: Option<Notice>,
+    /// 対局開始時に設定の保存に失敗したときの通知。対局画面に出す。
+    start_notice: Option<Notice>,
     /// カード画像。描画はここから状態を読むだけ。
     pub(super) art: Entity<ArtStore>,
     /// 前にある画面。
@@ -138,6 +147,8 @@ pub struct PlayView {
     pub(super) left_tab: usize,
     /// カード情報の欄のカード。最後にクリックしたカードを表示し続ける。
     pub(super) info_card: Option<InfoCard>,
+    /// `info_card` がマリガンの場面の札なら、その持ち主。
+    pub(super) info_seat: Option<Seat>,
     /// 画面の文言の言語。
     pub(super) labels: Labels,
     /// 利用者が付けた名前。開いた記録ならDBで付いている名前。付いていなければ `None`。
@@ -160,6 +171,16 @@ impl PlayView {
         cx: &mut Context<Self>,
     ) -> Self {
         let game = options.initial_match;
+        let new_game = options
+            .new_game
+            .unwrap_or_else(|| *shared.settings.read(cx).new_game());
+        let setup = Setup::new(
+            &shared.cards,
+            new_game,
+            options.seed,
+            options.decks,
+            &shared.user_db,
+        );
         let record_names = shared.record_names.clone();
         let names_observed = cx.subscribe(&record_names, |this, _, event: &RecordRename, cx| {
             this.record_renamed(event, cx);
@@ -168,7 +189,10 @@ impl PlayView {
             cx.observe(&shared.art, |this, _, cx| this.changed_screen(cx)),
             cx.observe(&shared.settings, |this, _, cx| this.changed_screen(cx)),
             cx.observe(&shared.front, |this, _, cx| {
-                this.schedule_agent(cx);
+                if this.in_front(cx) {
+                    this.refresh_setup();
+                }
+                this.keep_playing(cx);
                 this.changed_screen(cx);
             }),
             names_observed,
@@ -185,12 +209,15 @@ impl PlayView {
         };
         let mut view = Self {
             shared_cards: shared.cards.clone(),
-            decks: options.decks,
-            config: options.config,
-            game,
+            setup,
+            gap: options.gap,
+            settings: shared.settings,
+            game: None,
+            director: None,
+            clock: Clock::default(),
             selection: SelectionState::default(),
             show_hidden: options.show_hidden,
-            setup_notice: None,
+            start_notice: None,
             art: shared.art,
             front: shared.front,
             _shared_observed: shared_observed,
@@ -211,6 +238,7 @@ impl PlayView {
             observed: None,
             left_tab: 0,
             info_card: None,
+            info_seat: None,
             labels: shared.labels,
             name: options.name,
             record_file_name: options.record_file_name,
@@ -218,13 +246,19 @@ impl PlayView {
             number,
             tab_in_front: true,
         };
-        if view.game.is_some() {
+        if let Some(game) = game {
+            view.set_game(game);
             // 両デッキの絵を描く前に読み始める。
             view.prefetch_decks(cx);
             // 記録から始めた盤面がCPUの手番なら、その手をすぐに選ばせる。
             view.changed(cx);
         }
-        view.observed = Some(cx.observe_self(|this, _| this.revision += 1));
+        // 表示データは次の `render` で作る。絵が続けて届いても、作り直しは1フレームに1回で済む。
+        view.observed = Some(cx.observe_self(|this, cx| {
+            this.revision += 1;
+            this.board.update(cx, |board, cx| board.redraw(cx));
+            this.redraw_panels(cx);
+        }));
         view
     }
 
@@ -241,7 +275,7 @@ impl PlayView {
     }
 
     /// この画面が使うカードデータの `Arc` の複製。対局を可変で借りる所で使う。
-    fn cards_arc(&self) -> Arc<Cards> {
+    pub(super) fn cards_arc(&self) -> Arc<Cards> {
         self.game
             .as_ref()
             .map_or_else(|| self.shared_cards.clone(), cardsim_app::Match::cards_arc)
@@ -264,8 +298,19 @@ impl PlayView {
         self.art.update(cx, |art, cx| art.request(&wanted, cx));
     }
 
-    pub fn config(&self) -> &PlayConfig {
-        &self.config
+    /// 選択中の対局設定。
+    pub fn new_game(&self) -> NewGameSettings {
+        self.setup.new_game
+    }
+
+    /// シード欄の入力文字列。
+    pub fn seed_text(&self) -> &str {
+        &self.setup.seed
+    }
+
+    /// 始める前の画面で選んでいる環境。
+    pub fn environment(&self) -> Environment {
+        self.setup.environment
     }
 
     /// この画面の対局。
@@ -339,12 +384,49 @@ impl PlayView {
         }
         self.tab_in_front = front;
         if front {
+            self.refresh_setup();
             self.changed(cx);
+        } else {
+            self.setup.open = None;
+            self.keep_playing(cx);
         }
     }
 
     pub fn thinking(&self) -> bool {
         self.game.as_ref().is_some_and(Match::thinking)
+    }
+
+    /// 画面に「考えています」と出すか。考え終えて、対局に入れる時を待っている手があるときも出す。
+    /// 過去の盤面を表示中は、適用待ちの手があっても思考中でなければ表示しない。
+    fn shows_cpu_working(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            game.thinking() || (game.has_agent_move() && game.session().at_latest())
+        })
+    }
+
+    /// まとめ役が描いている盤面。`PlayScreen` の盤面と食い違わないことを確かめる。
+    pub fn playback_board(&self) -> Option<&cardsim_app::BoardView> {
+        self.director
+            .as_ref()
+            .map(|director| director.frame().board)
+    }
+
+    /// 対局を差し替え、まとめ役を作り直す。
+    fn set_game(&mut self, game: Match) {
+        self.director = Some(self.director_for(&game));
+        self.game = Some(game);
+    }
+
+    /// 操作の可否。メニューの「ターン終了」、行動の一覧、盤面、ボタンの全部がこれを通る。
+    fn controls(&self) -> Controls {
+        self.game.as_ref().zip(self.director.as_ref()).map_or_else(
+            Controls::default,
+            |(game, director)| Controls {
+                operable: director.operable(game),
+                can_back: director.can_back(game),
+                can_forward: director.can_forward(game),
+            },
+        )
     }
 
     pub fn show_hidden(&self) -> bool {
@@ -382,11 +464,18 @@ impl PlayView {
             self.cards(),
             session,
             &self.selection,
-            self.operable(),
-            self.thinking(),
+            self.controls(),
+            self.shows_cpu_working(),
             self.show_hidden,
+            self.mulligan_view(),
             self.labels,
         ))
+    }
+
+    /// 表示中の盤面に対応するマリガンの表示データ。
+    fn mulligan_view(&self) -> Option<MulliganView> {
+        let game = self.game.as_ref()?;
+        game.mulligan(game.session().visibility(self.show_hidden))
     }
 
     /// 表示データを通知の版に合わせて作り直す。
@@ -397,15 +486,19 @@ impl PlayView {
             return;
         }
         if let Some(session) = self.session() {
-            let screen = PlayScreen::build(
+            let mut screen = PlayScreen::build(
                 self.cards(),
                 session,
                 &self.selection,
-                self.operable(),
-                self.thinking(),
+                self.controls(),
+                self.shows_cpu_working(),
                 self.show_hidden,
+                self.mulligan_view(),
                 self.labels,
             );
+            if screen.notice.is_none() {
+                screen.notice = self.start_notice.clone();
+            }
             self.metrics.borrow_mut().screen_builds += 1;
             self.screen_data = Some(Rc::new(screen));
         } else {
@@ -414,58 +507,252 @@ impl PlayView {
         self.screen_revision = Some(self.revision);
         let scene = self.screen_data.as_ref().map(|screen| screen.scene());
         self.board.update(cx, |board, cx| board.show(scene, cx));
+        self.redraw_panels(cx);
+    }
+
+    fn redraw_panels(&self, cx: &mut Context<Self>) {
         for panel in self.panels.all() {
             panel.update(cx, |_, cx| Context::notify(cx));
         }
     }
 
-    pub fn set_config(&mut self, config: PlayConfig, cx: &mut Context<Self>) {
-        self.config = config;
-        self.changed_screen(cx);
+    /// 始める前の画面で、DBのデッキの一覧を読み直す。
+    fn refresh_setup(&mut self) {
+        if self.is_setup() {
+            self.setup.reload(&self.user_db);
+        }
     }
 
-    /// `config` で対局を始める。
+    /// 選んだ通りに対局を始める。始められないときは何もしない。
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        let config = self.config.clone();
-        let (Some(first), Some(second)) = (
-            self.decks.get(config.decks[0]),
-            self.decks.get(config.decks[1]),
-        ) else {
-            self.setup_notice = Some(Notice::NoDecks);
-            self.changed_screen(cx);
+        let new_game = self.setup.new_game;
+        if self.setup.blocker(self.labels).is_some() {
+            return;
+        }
+        let Ok(seed) = self.setup.seed_value() else {
             return;
         };
-        // 過去の環境の記録を開いた後でも、新しい対局は最新の環境で始める。
-        match Match::start(
-            self.shared_cards.clone(),
+        let (Some(left), Some(right)) = (self.setup.deck(0), self.setup.deck(1)) else {
+            return;
+        };
+        let seating = new_game.seating(seed);
+        let [first, second] = seating.arrange([&left.stored, &right.stored]);
+        let started = Match::start(
+            self.setup.cards.clone(),
             [first, second],
-            config.humans.seats(),
-            config.agent,
-            config.seed,
-        ) {
+            seating.humans,
+            new_game.agent,
+            seed,
+        );
+        match started {
             Ok(game) => {
-                self.game = Some(game);
-                self.setup_notice = None;
+                self.set_game(game);
+                self.setup.open = None;
+                self.setup.notice = None;
                 self.reset_display();
+                let saved = self
+                    .settings
+                    .update(cx, |settings, cx| settings.set_new_game(new_game, cx));
+                self.start_notice = saved
+                    .err()
+                    .map(|error| Notice::SettingsSaveFailed { error });
                 self.input("start");
                 self.prefetch_decks(cx);
                 self.changed(cx);
             }
             Err(notice) => {
-                self.setup_notice = Some(notice);
+                self.setup.notice = Some(self.labels.notice(&notice));
                 self.changed_screen(cx);
             }
         }
     }
 
+    /// 未作成の入力欄を初期化する。
+    pub(super) fn ensure_setup_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup.seed_field.is_none() {
+            let text = self.setup.seed.clone();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(text)
+                    .validate(|value, _| value.bytes().all(|byte| byte.is_ascii_digit()))
+            });
+            let changed = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.setup.seed = input.read(cx).value().to_string();
+                    this.setup.notice = None;
+                    this.changed_screen(cx);
+                }
+            });
+            self.setup.seed_field = Some(Field {
+                input,
+                _changed: changed,
+            });
+        }
+        if self.setup.search_field.is_none() {
+            let placeholder = self.labels.deck_search_placeholder();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let changed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.changed_screen(cx);
+                }
+            });
+            self.setup.search_field = Some(Field {
+                input,
+                _changed: changed,
+            });
+        }
+    }
+
+    /// 一覧を開くか閉じる。開くときは検索と畳んだ行を元に戻す。
+    pub(super) fn set_picker(
+        &mut self,
+        picker: Picker,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if open {
+            self.setup.open = Some(picker);
+            self.setup.unusable_open = false;
+            if let Some(field) = &self.setup.search_field {
+                field.input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    // デッキ一覧を開いたら検索欄にフォーカスを移す。
+                    if matches!(picker, Picker::Deck(_)) {
+                        input.focus_handle(cx).focus(window, cx);
+                    }
+                });
+            }
+        } else if self.setup.open == Some(picker) {
+            self.setup.open = None;
+        }
+        self.changed_screen(cx);
+    }
+
+    /// 枠 `side` のデッキを選んで一覧を閉じる。
+    pub(super) fn pick_deck(&mut self, side: usize, deck: DeckId, cx: &mut Context<Self>) {
+        self.setup.new_game.decks[side] = Some(deck);
+        self.setup.open = None;
+        self.setup_changed(cx);
+    }
+
+    pub(super) fn pick_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
+        self.setup.new_game.agent = agent;
+        self.setup.open = None;
+        self.setup_changed(cx);
+    }
+
+    pub(super) fn toggle_unusable(&mut self, cx: &mut Context<Self>) {
+        self.setup.unusable_open = !self.setup.unusable_open;
+        self.changed_screen(cx);
+    }
+
+    pub(super) fn swap_decks(&mut self, cx: &mut Context<Self>) {
+        self.setup.new_game.decks.swap(0, 1);
+        self.setup_changed(cx);
+    }
+
+    pub(super) fn set_game_form(&mut self, form: GameForm, cx: &mut Context<Self>) {
+        self.setup.new_game.form = form;
+        self.setup_changed(cx);
+    }
+
+    pub(super) fn set_turn_order(&mut self, order: TurnOrder, cx: &mut Context<Self>) {
+        self.setup.new_game.turn_order = order;
+        self.setup_changed(cx);
+    }
+
+    pub(super) fn reroll_seed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = random_seed().to_string();
+        if let Some(field) = &self.setup.seed_field {
+            let text = seed.clone();
+            field
+                .input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.setup.seed = seed;
+        self.setup_changed(cx);
+    }
+
+    pub(super) fn set_setup_format(&mut self, format: FormatWord, cx: &mut Context<Self>) {
+        let environment = self.setup.environment;
+        self.setup
+            .set_cards(&self.shared_cards, format, environment);
+        self.changed_screen(cx);
+    }
+
+    pub(super) fn set_environment(&mut self, environment: Environment, cx: &mut Context<Self>) {
+        let format = self.setup.new_game.format;
+        self.setup
+            .set_cards(&self.shared_cards, format, environment);
+        self.changed_screen(cx);
+    }
+
+    /// 始める前の画面の値を変えた。直前に失敗した理由は消す。
+    fn setup_changed(&mut self, cx: &mut Context<Self>) {
+        self.setup.notice = None;
+        self.changed_screen(cx);
+    }
+
+    /// デッキのファイルを選んで取り込む。
+    pub(super) fn choose_deck_file(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(self.labels.import_damo().into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if let Some(path) = paths.first() {
+                    this.import_deck_file(path, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// `path` のデッキを利用者のDBに入れ、一覧を読み直す。
+    fn import_deck_file(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let imported = cardsim_app::UserStore::open(&self.user_db)
+            .and_then(|mut store| cardsim_app::import_deck(&mut store, path, &self.shared_cards));
+        match imported {
+            Ok(_) => {
+                self.setup.notice = None;
+                self.setup.reload(&self.user_db);
+            }
+            Err(error) => {
+                let file = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                self.setup.notice = Some(self.labels.deck_import_failed(&file, &error));
+            }
+        }
+        self.changed_screen(cx);
+    }
+
     /// 始める前の画面に戻す。CPUが計算中の手は破棄する。
-    /// タブの並びが、最後に残った始める前の画面のタブを閉じたときに呼ぶ。対局の設定はそのまま残し、非公開情報は伏せ、付けた名前は捨てる。
+    /// 対局開始前に最後のタブを閉じると `PlayTabs` が呼ぶ。設定を新しいタブと同じ初期値に戻す。
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.name = None;
         self.record_file_name = None;
         self.game = None;
+        self.director = None;
         self.show_hidden = false;
         self.reset_display();
+        let decks = std::mem::take(&mut self.setup.decks);
+        self.setup = Setup::new(
+            &self.shared_cards,
+            *self.settings.read(cx).new_game(),
+            None,
+            decks.into_iter().map(|deck| deck.stored).collect(),
+            &self.user_db,
+        );
         self.changed_screen(cx);
     }
 
@@ -473,7 +760,9 @@ impl PlayView {
     fn reset_display(&mut self) {
         self.selection = SelectionState::default();
         self.info_card = None;
-        self.setup_notice = None;
+        self.info_seat = None;
+        self.setup.notice = None;
+        self.start_notice = None;
         self.log_scroll = ScrollHandle::new();
         self.follow = FOLLOW_FRAMES;
     }
@@ -488,7 +777,7 @@ impl PlayView {
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.game = Some(game);
+        self.set_game(game);
         self.name = name;
         self.record_file_name = None;
         self.reset_display();
@@ -533,54 +822,122 @@ impl PlayView {
         self.name = rename.name.clone();
         self.changed_screen(cx);
     }
-    pub fn set_show_hidden(&mut self, show_hidden: bool, cx: &mut Context<Self>) {
-        self.show_hidden = show_hidden;
-        // カード情報の欄に、伏せた手札のカードを残さない。
-        if !show_hidden {
-            self.info_card = None;
-        }
-        self.changed_screen(cx);
+
+    /// 利用者が非公開情報の表示を切り替えられるか。
+    /// 対局が無い間と、全て手動・CPU同士の対局では切り替えを無効にする。
+    pub(super) fn can_toggle_hidden(&self) -> bool {
+        self.session().is_some_and(|session| {
+            let humans = session.human_seats();
+            session.is_read_only() || humans[0] != humans[1]
+        })
     }
 
-    /// 再生の操作。表示位置だけを動かす。最後の手へ戻ると、相手の手番ならCPUが続ける。
-    pub(super) fn navigate(&mut self, to: Nav, cx: &mut Context<Self>) {
-        let Some(game) = self.game.as_mut() else {
+    /// ツールバー、メニュー、キーの「非公開情報を表示」。
+    pub(super) fn toggle_show_hidden(&mut self, cx: &mut Context<Self>) {
+        if self.can_toggle_hidden() {
+            self.set_show_hidden(!self.show_hidden, cx);
+        }
+    }
+
+    pub fn set_show_hidden(&mut self, show_hidden: bool, cx: &mut Context<Self>) {
+        self.show_hidden = show_hidden;
+        let moved = !show_hidden && self.settle_on_visible_step(cx);
+        if let Some(game) = self.game.as_ref() {
+            let visibility = game.session().visibility(show_hidden);
+            self.direct(cx, |director, game| {
+                director.set_visibility(game, visibility);
+            });
+        }
+        if !show_hidden {
+            self.hide_info_card();
+        }
+        if moved {
+            self.changed(cx);
+        } else {
+            self.keep_playing(cx);
+            self.changed_screen(cx);
+        }
+    }
+
+    /// カード情報の欄に、伏せた手札のカードを残さない。
+    /// マリガン中は手札が見える側の札なら残し、それ以外は見える手札から情報を表示できる最初の札に替える。
+    fn hide_info_card(&mut self) {
+        self.selection.reading = None;
+        let Some(shown) = self.info_card.take() else {
             return;
         };
-        // 前後は表示上の手だけを動かす。
-        // 端は履歴の端へ移る（末尾が隠した手でも対局を続けられる） [rule:extra-pp.arm-hidden]。
-        let step = match to {
-            Nav::First => self
-                .screen_data
-                .as_ref()
-                .and_then(|screen| screen.timeline.session_step(0)),
-            Nav::Previous => self
-                .screen_data
-                .as_ref()
-                .and_then(|screen| screen.timeline.previous_step()),
-            Nav::Next => self
-                .screen_data
-                .as_ref()
-                .and_then(|screen| screen.timeline.next_step()),
-            Nav::Last => self
-                .screen_data
-                .as_ref()
-                .and_then(|screen| screen.timeline.session_step(screen.last_step())),
+        let seat = self.info_seat.take();
+        let Some(view) = self.mulligan_view().filter(|view| {
+            view.seats
+                .iter()
+                .any(|seat| seat.state != MulliganState::Decided)
+        }) else {
+            return;
         };
-        if let Some(step) = step {
-            game.goto(step);
+        let visible = view.seats.iter().filter_map(|frame| {
+            let info = frame.cards.iter().find_map(|card| match card {
+                HandView::FaceUp(card) => card.info.clone().map(|info| InfoCard {
+                    image_key: card.image_key.clone(),
+                    info,
+                }),
+                HandView::Hidden => None,
+            })?;
+            Some((frame.seat, info))
+        });
+        let kept = visible
+            .clone()
+            .find(|(own, _)| Some(*own) == seat)
+            .map(|(own, _)| (own, shown));
+        if let Some((own, card)) = kept.or_else(|| visible.clone().next()) {
+            self.info_card = Some(card);
+            self.info_seat = Some(own);
         }
-        self.selection = SelectionState::default();
+    }
+
+    /// 表示位置を、見える行が指す手へ合わせる。動いたら `true`。
+    /// 隠した手の手前に残ると、進む操作も対局を続ける操作もできなくなる。
+    fn settle_on_visible_step(&mut self, cx: &Context<Self>) -> bool {
+        let step = self
+            .screen()
+            .and_then(|screen| screen.timeline.session_step(screen.timeline.current));
+        let Some((current, step)) = self.session().map(Session::current).zip(step) else {
+            return false;
+        };
+        if current == step {
+            return false;
+        }
+        self.direct(cx, |director, game| director.jump(game, step));
+        self.selection.clear();
+        true
+    }
+
+    /// 再生の操作。1手の単位で表示位置を動かす。最後の手へ戻ると、相手の手番ならCPUが続ける。
+    ///
+    /// 「最後へ」は隠した手も含めて履歴の末尾へ移る。末尾の手が非公開でも対局を続けられるようにするため [rule:extra-pp.arm-hidden]。
+    pub(super) fn navigate(&mut self, to: Nav, cx: &mut Context<Self>) {
+        let moved = self.direct(cx, |director, game| match to {
+            Nav::First => director.first(game),
+            Nav::Previous => director.previous(game),
+            Nav::Next => director.next(game),
+            Nav::Last => director.last(game),
+        });
+        if moved.is_none() {
+            return;
+        }
+        self.selection.clear();
         self.changed(cx);
     }
 
     /// ログの行の操作。手 `index` を出す（0は開始時の盤面）。その手が無ければ `false`。
     pub fn go_to(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
-        let Some(game) = self.game.as_mut() else {
+        let Some(moved) = self.direct(cx, |director, game| {
+            let in_range = index < game.session().len();
+            director.jump(game, index);
+            in_range
+        }) else {
             return false;
         };
-        let moved = game.goto(index);
-        self.selection = SelectionState::default();
+        self.selection.clear();
         self.changed(cx);
         moved
     }
@@ -590,76 +947,55 @@ impl PlayView {
         self.changed_screen(cx);
     }
 
-    pub(super) fn show_info(
+    /// マリガンの場面の札の情報を出す。`seat` は札の持ち主。
+    pub(super) fn show_mulligan_info(
         &mut self,
-        image_key: Option<String>,
-        info: Option<cardsim_app::CardInfo>,
+        seat: Seat,
+        card: &InfoCard,
         cx: &mut Context<Self>,
     ) {
-        if let Some(info) = info
-            && self.info_card.as_ref().is_none_or(|card| card.info != info)
-        {
-            self.info_card = Some(InfoCard { image_key, info });
+        self.show_info(card, None, cx);
+        self.info_seat = Some(seat);
+    }
+
+    /// マリガンの場面で `seat` の `column` の札に戻す印を付けるか外す。
+    /// 人が選んでいる間だけ効く。
+    pub fn set_mulligan_swap(
+        &mut self,
+        seat: Seat,
+        column: usize,
+        swap: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let started = Instant::now();
+        let choosing = self.mulligan_view().is_some_and(|view| {
+            view.seats[seat.index()]
+                .choice
+                .is_some_and(|choice| !choice.queued)
+        });
+        if let Some(game) = self.game.as_mut().filter(|_| choosing) {
+            game.set_mulligan_swap(column, swap);
+            self.pending_input = Some(("mulligan-toggle", "drag", started));
             self.changed_screen(cx);
         }
     }
 
-    pub fn cancel_selection(&mut self, cx: &mut Context<Self>) {
-        self.selection.selected = None;
-        self.changed_screen(cx);
+    /// マリガンを決める。伏せた先攻のCPUがまだ決めていなければ、決めた内容を覚えて後で指す。
+    pub fn decide_mulligan(&mut self, seat: Seat, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        if self.direct(cx, |director, game| director.decide_mulligan(game, seat)) == Some(true) {
+            self.selection.clear();
+            self.pending_input = Some(("mulligan", "click", started));
+            self.changed(cx);
+        }
     }
 
     /// 利用者の操作で対局を動かしてよいか。
     ///
     /// 盤面のクリックやドロップ、ボタン、行動の一覧、メニューやキーの「ターン終了」はすべてこの判定を通す。
     /// 判定結果は盤面にも [`BoardScene::operable`](cardsim_gui_board::BoardScene::operable) で渡す。
-    fn operable(&self) -> bool {
-        self.session()
-            .is_some_and(|session| self.cards().interaction(session).operable())
-    }
-
-    /// 盤面のクリックを処理する。操作を受けない間は何もしない。
-    /// 対象の選択、マリガンの交換指定、選択済みカードの着手、カードの選択を行う。
-    /// 対応する手が無ければ、選べないカードとリーダーでは選択を変えず、場の行の空いた所では解除する。
-    pub fn press_zone(&mut self, zone: Zone, cx: &mut Context<Self>) {
-        let started = Instant::now();
-        if !self.operable() {
-            return;
-        }
-        let cards = self.cards_arc();
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        let interaction = cards.interaction(game.session());
-        if let Some(seat) = interaction.mulligan_seat() {
-            if let Place::Hand(slot) = zone.place
-                && zone.seat == seat
-            {
-                game.toggle_mulligan_swap(slot);
-                self.pending_input = Some(("mulligan-toggle", "click", started));
-                self.changed_screen(cx);
-            }
-            return;
-        }
-        if let Some(action) = interaction.click(zone) {
-            self.apply(action, "click", started, cx);
-            return;
-        }
-        if let Some(from) = self.selection.selected
-            && let Some(action) = interaction.drop_action(from, zone)
-        {
-            self.apply(action, "click", started, cx);
-            return;
-        }
-        let selectable = interaction.sources().contains(&zone);
-        if selectable {
-            // 選択中のカードをもう一度クリックしても解除しない。
-            self.selection.selected = Some(zone);
-        } else if zone.place == Place::Field {
-            self.selection.selected = None;
-        }
-        self.pending_input = Some(("select", "click", started));
-        self.changed_screen(cx);
+    pub(super) fn operable(&self) -> bool {
+        self.controls().operable
     }
 
     /// 盤面の外のボタン。
@@ -674,9 +1010,11 @@ impl PlayView {
             return;
         }
         match (button, action) {
+            (GameButton::FuseDone, _) => self.decide_fusion(cx),
             (GameButton::DisarmExtraPp, _) => {
-                if let Some(game) = self.game.as_mut()
-                    && game.disarm_extra_pp()
+                if self.direct(cx, |director, game| {
+                    director.operate(game, Match::disarm_extra_pp)
+                }) == Some(true)
                 {
                     self.pending_input = Some(("other", "click", started));
                     self.changed(cx);
@@ -689,70 +1027,40 @@ impl PlayView {
 
     /// 盤面の「PP+1」でエクストラPPの有効化と解除を切り替える。
     pub(super) fn toggle_extra_pp(&mut self, cx: &mut Context<Self>) {
+        self.press_legal(
+            |button| matches!(button, GameButton::ArmExtraPp | GameButton::DisarmExtraPp),
+            cx,
+        );
+    }
+
+    /// 有効なボタンのうち `wanted` を満たすものを押す。
+    pub(super) fn press_legal(
+        &mut self,
+        wanted: impl Fn(GameButton) -> bool,
+        cx: &mut Context<Self>,
+    ) {
         let button = self.session().and_then(|session| {
-            self.cards()
-                .interaction(session)
-                .buttons()
-                .into_iter()
-                .find(|(button, _)| {
-                    matches!(button, GameButton::ArmExtraPp | GameButton::DisarmExtraPp)
-                })
+            let buttons = self.cards().interaction(session).buttons();
+            buttons.into_iter().find(|&(button, _)| wanted(button))
         });
         if let Some((button, action)) = button {
             self.press_button(button, action, cx);
         }
     }
 
-    /// 選択したカードの行動一覧から指定された行動を適用する。
-    pub fn press_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.operable() {
-            self.apply(action, "click", Instant::now(), cx);
-        }
-    }
-
-    /// `from` のカードを `onto` にドロップする。対応する合法手がなければ何もしない。
-    pub fn dropped(&mut self, from: Zone, onto: Zone, cx: &mut Context<Self>) {
-        let started = Instant::now();
-        self.selection.dragging = None;
-        let action = self
-            .session()
-            .filter(|_| self.operable())
-            .and_then(|session| self.cards().interaction(session).drop_action(from, onto));
-        match action {
-            Some(action) => self.apply(action, "drag", started, cx),
-            None => self.changed_screen(cx),
-        }
-    }
-
-    /// 行動一覧でホバーしている項目を更新する。
-    pub fn hover_action(&mut self, action: Option<Action>, cx: &mut Context<Self>) {
-        if self.selection.hovered != action {
-            self.selection.hovered = action;
-            self.changed_screen(cx);
-        }
-    }
-
-    pub(super) fn drag_started(&mut self, from: Zone, cx: &mut Context<Self>) {
-        self.selection.dragging = Some(from);
-        self.selection.selected = None;
-        self.metrics.borrow_mut().drag_started = Some(Instant::now());
-        self.metrics.borrow_mut().drags.push(Vec::new());
-        self.changed_screen(cx);
-    }
-
     /// `action` を履歴の末尾に適用する。`Interaction` が出した行動だけを、`operable` を確かめてから渡す。
-    fn apply(
+    pub(super) fn apply(
         &mut self,
         action: Action,
         via: &'static str,
         started: Instant,
         cx: &mut Context<Self>,
     ) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        if game.apply(action) {
-            self.selection = SelectionState::default();
+        let applied = self.direct(cx, |director, game| {
+            director.operate(game, |game| game.apply(action))
+        });
+        if applied == Some(true) {
+            self.selection.clear();
             self.pending_input = Some((action_kind(action), via, started));
             self.changed(cx);
         }
@@ -771,13 +1079,10 @@ impl PlayView {
 
     /// 表示している盤面から、新しい乱数で続ける。seed は時刻から作る。
     pub(super) fn resume_from_here(&mut self, cx: &mut Context<Self>) {
-        let Some(game) = self.game.as_mut() else {
-            return;
-        };
-        if !game.resume(seed_from_time()) {
+        if self.direct(cx, |_, game| game.resume(seed_from_time())) != Some(true) {
             return;
         }
-        self.selection = SelectionState::default();
+        self.selection.clear();
         self.changed(cx);
     }
 
@@ -800,13 +1105,13 @@ impl PlayView {
         }
     }
 
-    fn input(&mut self, kind: &'static str) {
+    pub(super) fn input(&mut self, kind: &'static str) {
         self.pending_input = Some((kind, "click", Instant::now()));
     }
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.follow = FOLLOW_FRAMES;
-        self.schedule_agent(cx);
+        self.keep_playing(cx);
         self.changed_screen(cx);
     }
 

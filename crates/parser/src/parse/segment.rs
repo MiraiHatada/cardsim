@@ -38,7 +38,6 @@ pub(super) fn parse_segment(
     let mut trigger: Option<Trigger> = None;
     let mut in_hand = false;
     let mut in_deck = false;
-    let mut spellboost_header = false;
     let mut enhance: Option<u8> = None;
     let mut conds: Vec<Cond> = Vec::new();
     let mut once_per_turn = false;
@@ -76,14 +75,6 @@ pub(super) fn parse_segment(
                     prefix: Vec::new(),
                     prefix_choices: Vec::new(),
                 });
-            }
-            // 【スペルブースト時】のXを増やす文はXの成長の定義で、独自の能力ではない（スクリプトはスペルブーストの回数からXを読む）。
-            // 同じ区切りでその後に続く文は【スペルブースト時】の能力のまま。
-            if token == "スペルブースト時" && probe.rest().trim_start().starts_with("これのXを")
-            {
-                spellboost_header = true;
-                cur = probe;
-                continue;
             }
             let simple = match token {
                 "ファンファーレ" => Some(Trigger::Fanfare),
@@ -254,8 +245,7 @@ pub(super) fn parse_segment(
     body.trigger = trigger;
     body.settles = settles_trigger(trigger);
     body.set_last(trigger.map(trigger_subject).unwrap_or_default());
-    // 【スペルブースト時】の能力はプレイ時ではなく手札で働く。トリガーが決まる前なので見出しで区別する。
-    body.at_play = !spellboost_header && plays_the_card(trigger, ctx, enhance);
+    body.at_play = plays_the_card(trigger, ctx, enhance);
     if trigger
         == Some(Trigger::On(
             Watch::on(Event::Played)
@@ -269,10 +259,6 @@ pub(super) fn parse_segment(
     parse_body(&mut cur, ctx, &mut body)?;
     if body.played_cost == Some(false) {
         return Err("the X of the played card has no definition".into());
-    }
-    // 【スペルブースト時】のXを増やす文に「その後、」で文が続く形：Xの定義は能力ではないが、続く文は【スペルブースト時】の能力。
-    if spellboost_header && trigger.is_none() && !body.steps.is_empty() {
-        trigger = Some(Trigger::spellboosted());
     }
 
     let mut choices = std::mem::take(&mut body.choices);
@@ -657,12 +643,10 @@ fn starts_trigger_sentence(text: &str, ctx: &Ctx) -> bool {
     take_trigger_sentence(&mut cur, false, ctx).is_some()
 }
 
-/// 条件をターン終了を押した時点で決めるトリガー（`Effect::settled_conds` を見る能力）[rule:turn-end.settled]。
-/// `Body::assemble` はターン終了時とプレイ時の能力で「その後、」に続く条件を `Effect::Afterwards` で包む [rule:resolve.afterwards]。
+/// 契機の時点で条件が決まる誘発能力か [rule:resolve.condition-at-event]。
+/// `Body::assemble` は誘発能力とプレイ時の能力で「その後、」に続く条件を `Effect::Afterwards` で包む [rule:resolve.afterwards]。
 fn settles_trigger(trigger: Option<Trigger>) -> bool {
-    trigger
-        .and_then(Trigger::watch)
-        .is_some_and(|w| matches!(w.event, Event::TurnEnd(_)))
+    trigger.and_then(Trigger::watch).is_some()
 }
 
 /// カードをプレイしたときに働く能力か（【ファンファーレ】とスペル）。トリガーの無い能力は、スペルか【エンハンス】の【ファンファーレ】。
@@ -1004,12 +988,39 @@ mod tests {
         let abilities = abilities(text, &names, CardKind::Spell);
         assert_eq!(abilities.len(), 1);
         assert_eq!(abilities[0].trigger, Trigger::spellboosted());
+        // Xを増やしてから条件を判定するため、「その後、」に続く条件を `Afterwards` で包む [rule:resolve.afterwards]。
         assert_eq!(
             abilities[0].effect,
-            Effect::If(
-                Cond::SpellboostsAtLeast(7),
-                Box::new(Effect::TransformThis(CardId::new(5550001))),
-            )
+            Effect::Seq(vec![
+                Effect::RaiseX(3),
+                Effect::Afterwards(Box::new(Effect::If(
+                    Cond::XRaisedAtLeast(5),
+                    Box::new(Effect::TransformThis(CardId::new(5550001))),
+                ))),
+            ])
+        );
+    }
+
+    /// 文面の「Xがn以上」は初期値を含むので、増加分の条件は初期値を引いた数になる [rule:spellboost.x-raised]。
+    /// 数だけを繰り返す後の条件も同じ。
+    #[test]
+    fn a_threshold_of_x_leaves_out_the_starting_value() {
+        let text = "Xは2から始まる。\n【スペルブースト時】これのXを+3する。\n<hr>自分のデッキから1枚を引く。Xが6以上なら、自分のリーダーを3回復。9以上なら、自分のPPを1回復。";
+        let abilities = abilities(text, &Names::default(), CardKind::Spell);
+        assert_eq!(abilities.len(), 2);
+        assert_eq!(
+            abilities[1].effect,
+            Effect::Seq(vec![
+                Effect::Draw(1.into()),
+                Effect::If(
+                    Cond::XRaisedAtLeast(4),
+                    Box::new(Effect::Heal(Target::OwnLeader, 3.into())),
+                ),
+                Effect::If(
+                    Cond::XRaisedAtLeast(7),
+                    Box::new(Effect::RecoverPp(1.into())),
+                ),
+            ])
         );
     }
 

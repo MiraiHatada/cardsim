@@ -32,6 +32,7 @@ pub enum HandStep {
 pub fn hand_effect_is_replayable(effect: &Effect) -> bool {
     match effect {
         Effect::If(cond, inner) => cond_is_public(cond) && hand_effect_is_replayable(inner),
+        Effect::Afterwards(inner) => hand_effect_is_replayable(inner),
         // 段を並べた効果は、どの段も働かせ直せればよい。
         Effect::Seq(steps) => steps.iter().all(hand_effect_is_replayable),
         Effect::ModifyCost(Target::This, _)
@@ -40,6 +41,7 @@ pub fn hand_effect_is_replayable(effect: &Effect) -> bool {
         | Effect::SetCostUntilEndOfTurn(Target::This, _)
         | Effect::Buff(Target::This, _, _)
         | Effect::SwapStats(Target::This)
+        | Effect::RaiseX(_)
         | Effect::TransformThis(_) => true,
         Effect::Grant(Target::This, _) => matches!(
             effect.grant_shape(GrantReceiver::Reserve),
@@ -52,31 +54,44 @@ pub fn hand_effect_is_replayable(effect: &Effect) -> bool {
 fn cond_is_public(cond: &Cond) -> bool {
     match cond {
         Cond::Not(inner) => cond_is_public(inner),
-        Cond::OwnLeaderLifeAtMost(_) | Cond::ComboAtLeast(_) | Cond::SpellboostsAtLeast(_) => true,
+        Cond::OwnLeaderLifeAtMost(_) | Cond::ComboAtLeast(_) | Cond::XRaisedAtLeast(_) => true,
         _ => false,
     }
 }
 
-fn cond_holds(cond: &Cond, public: HandPublic, spellboosts: u8) -> bool {
+fn cond_holds(cond: &Cond, public: HandPublic, x_raised: u8) -> bool {
     match cond {
-        Cond::Not(inner) => !cond_holds(inner, public, spellboosts),
+        Cond::Not(inner) => !cond_holds(inner, public, x_raised),
         Cond::OwnLeaderLifeAtMost(n) => public.leader_life <= *n,
         Cond::ComboAtLeast(n) => public.combo >= *n,
-        Cond::SpellboostsAtLeast(n) => spellboosts >= *n,
+        Cond::XRaisedAtLeast(n) => x_raised >= *n,
         _ => false,
     }
 }
 
 /// 条件を満たす効果の操作。効果が操作を持たなければ空。
-fn fired(effect: &Effect, public: HandPublic, spellboosts: u8, controller: Seat) -> Vec<Fired> {
+/// `public` は条件が決まる時点の公開値。「その後、」に続く条件は能力が働く時点の公開値 `resolved` で判定する [rule:resolve.afterwards]。
+/// `RaiseX` で `x_raised` を更新し、後の段の条件を更新後の値で判定する [rule:spellboost.x-raised]。
+fn fired(
+    effect: &Effect,
+    public: HandPublic,
+    resolved: HandPublic,
+    x_raised: &mut u8,
+    controller: Seat,
+) -> Vec<Fired> {
     match effect {
-        Effect::If(cond, inner) if cond_holds(cond, public, spellboosts) => {
-            fired(inner, public, spellboosts, controller)
+        Effect::If(cond, inner) if cond_holds(cond, public, *x_raised) => {
+            fired(inner, public, resolved, x_raised, controller)
         }
+        Effect::Afterwards(inner) => fired(inner, resolved, resolved, x_raised, controller),
         Effect::Seq(steps) => steps
             .iter()
-            .flat_map(|step| fired(step, public, spellboosts, controller))
+            .flat_map(|step| fired(step, public, resolved, x_raised, controller))
             .collect(),
+        Effect::RaiseX(n) => {
+            *x_raised = x_raised.saturating_add(*n);
+            vec![Fired::Op(ReserveMutation::RaiseX(*n))]
+        }
         Effect::ModifyCost(Target::This, n) => vec![Fired::Op(ReserveMutation::AddCost(*n))],
         Effect::SetCost(Target::This, n) => vec![Fired::Op(ReserveMutation::SetCost(*n))],
         Effect::ModifyCostUntilEndOfTurn(Target::This, n) => {
@@ -241,11 +256,17 @@ fn steps_inner(
             if !in_reach {
                 continue;
             }
-            let spellboosts = match &state {
-                Some((_, c)) if ability.trigger.is_spellboosted() => c.state().spellboosts,
+            let mut x_raised = match &state {
+                Some((_, c)) if ability.trigger.is_spellboosted() => c.state().x_raised,
                 _ => 0,
             };
-            for step in fired(&ability.effect, public, spellboosts, queued.controller) {
+            for step in fired(
+                &ability.effect,
+                public,
+                resolved,
+                &mut x_raised,
+                queued.controller,
+            ) {
                 match step {
                     Fired::Op(op) => {
                         // 同じ能力の後の段は、前の段が変えた後の状態に当てる（`Seq` の順序）。
@@ -445,9 +466,55 @@ mod tests {
         assert_eq!(replayed.state(), played.state());
     }
 
-    /// 手札だけで働く【スペルブースト時】も自身のスペルブースト回数で条件を判定する。
+    /// ターン終了時の能力でも、「その後、」に続く条件は処理待ちに積んだ時点ではなく能力が働く時点の値で判定する [rule:resolve.afterwards]。
     #[test]
-    fn a_narrowed_spellboost_watch_reads_the_spellboost_count() {
+    fn a_condition_after_afterwards_reads_the_resolved_values_at_turn_end() {
+        let turn_end = |effect| {
+            let mut db = CardDb::new();
+            let hand = CardId::new(1);
+            db.insert(CardDef {
+                id: hand,
+                kind: CardKind::Follower,
+                abilities: vec![Ability::new(
+                    Watch::on(Event::TurnEnd(cardsim_core::TurnSide::Own)).at(Zone::HAND),
+                    effect,
+                )],
+                ..Default::default()
+            });
+            let id = InstanceId(10_002);
+            let reserve = Reserve {
+                hand: vec![ReserveCard::new(id, hand)],
+                deck: Vec::new(),
+            };
+            let at = |combo| HandPublic {
+                leader_life: 20,
+                combo,
+                active: Some(Seat::First),
+            };
+            let queued = QueuedHandGroup {
+                controller: Seat::First,
+                origin: HandOrigin::OwnTurnEnd {
+                    settled: Vec::new(),
+                },
+                snapshot: vec![(id, hand)],
+                actor: None,
+                public: at(0),
+            };
+            steps(&db, &reserve, &queued, at(3)).len()
+        };
+        let when = || {
+            Effect::If(
+                Cond::ComboAtLeast(3),
+                Box::new(Effect::ModifyCost(Target::This, -1)),
+            )
+        };
+        assert_eq!(turn_end(when()), 0);
+        assert_eq!(turn_end(Effect::Afterwards(Box::new(when()))), 1);
+    }
+
+    /// 手札だけで働く【スペルブースト時】も自身のXの増加分で条件を判定する。
+    #[test]
+    fn a_narrowed_spellboost_watch_reads_the_raised_x() {
         let mut db = CardDb::new();
         let hand = CardId::new(1);
         db.insert(CardDef {
@@ -460,7 +527,7 @@ mod tests {
             abilities: vec![Ability::new(
                 Watch::on(Event::Spellboosted).at(Zone::HAND),
                 Effect::If(
-                    Cond::SpellboostsAtLeast(2),
+                    Cond::XRaisedAtLeast(2),
                     Box::new(Effect::Buff(Target::This, 1, 1)),
                 ),
             )],
@@ -468,7 +535,7 @@ mod tests {
         });
         let id = InstanceId(10_001);
         let mut card = ReserveCard::new(id, hand);
-        card.state_mut().spellboosts = 2;
+        card.state_mut().x_raised = 2;
         let reserve = Reserve {
             hand: vec![card],
             deck: Vec::new(),

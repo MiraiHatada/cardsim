@@ -233,9 +233,9 @@ pub(super) fn rule_consume_sigil_then(
 pub(super) fn rule_spellboost_x(cur: &mut Cur<'_>, _body: &mut Body, _ctx: &Ctx) -> Option<Effect> {
     let _ = cur.eat("【スペルブースト時】");
     cur.eat("これのXを+").then_some(())?;
-    let _n = cur.take_u8()?;
+    let n = cur.take_u8()?;
     cur.eat("する").then_some(())?;
-    fin(cur).then_some(Effect::Seq(Vec::new()))
+    fin(cur).then_some(Effect::RaiseX(n))
 }
 
 pub(super) fn rule_recover_ep(cur: &mut Cur<'_>, _body: &mut Body, _ctx: &Ctx) -> Option<Effect> {

@@ -135,3 +135,31 @@ fn monica_tasting_grows_with_each_enhance_step() {
         assert_eq!(stats, expected, "pp {pp}");
     }
 }
+
+/// 相手のターン中に(card:10022110) の【ラストワード】で(card:90021110) が出る。
+/// この場合も(card:10122110) は相手のターン終了まで+1/+0される 《カードQ&A:10122110》。
+#[test]
+fn luminous_commander_grows_from_a_knight_summoned_in_the_opponents_turn() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    common::player_mut(&mut game, Seat::First).board = vec![
+        card_unit(&db, 1, LUMINOUS_KNIGHT),
+        card_unit(&db, 2, 10022110),
+    ];
+    common::player_mut(&mut game, Seat::Second).board = vec![follower(3, QUICKBLADER, 3, 3)];
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(
+        &db,
+        Action::Attack {
+            attacker: 0,
+            target: AttackTarget::Follower(1),
+        },
+    )
+    .unwrap();
+    let board = &game.player(Seat::First).board;
+    assert_eq!(board.len(), 2);
+    assert_eq!(board[1].card, CardId::new(KNIGHT));
+    assert_eq!((board[0].atk, board[0].life), (2, 1));
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(game.player(Seat::First).board[0].atk, 1);
+}

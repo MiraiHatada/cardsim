@@ -189,6 +189,7 @@ await test("the items are the ones of the public version", () => {
 /** `ward` のコマンドの項目は、`ward/main.ts` の子のプロセスで回す引数を持つ。What は `pnpm ward …` のまま。 */
 await test("the ward command items name their arguments", () => {
   for (const [name, args, what] of [
+    ["fmt", ["fmt", "--check"], "pnpm ward fmt --check"],
     ["refs", ["refs"], "pnpm ward refs"],
     ["eol", ["eol"], "pnpm ward eol"],
     ["ja-style", ["ja-style"], "pnpm ward ja-style"],

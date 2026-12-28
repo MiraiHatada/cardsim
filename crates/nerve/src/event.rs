@@ -73,6 +73,8 @@ pub enum Artifact {
     Marks,
     /// 盤面の並びを判定する重み。
     Board,
+    /// 盤面のカードの【守護】と【バリア】を読む重み。
+    Covers,
 }
 
 impl Artifact {
@@ -82,6 +84,7 @@ impl Artifact {
             Artifact::Digits => "digits",
             Artifact::Marks => "marks",
             Artifact::Board => "board",
+            Artifact::Covers => "covers",
         }
     }
 
@@ -91,6 +94,7 @@ impl Artifact {
             "digits" => Some(Artifact::Digits),
             "marks" => Some(Artifact::Marks),
             "board" => Some(Artifact::Board),
+            "covers" => Some(Artifact::Covers),
             _ => None,
         }
     }

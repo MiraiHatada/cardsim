@@ -167,7 +167,7 @@ fn twilight_of_fate_odin_banishes_an_enemy_card() {
 }
 
 /// 《文面:10304120》
-/// PP最大値が両方10のときだけ加える。
+/// PP最大値が両方10のときだけ加える 《FAQ:4cgp1-25-7》。
 #[test]
 fn gilnelise_adds_ambrosia_only_when_both_max_pp_are_ten() {
     let db = common::card_db();
@@ -202,4 +202,18 @@ fn gilnelise_adds_ambrosia_only_when_both_max_pp_are_ten() {
     g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
     let opp = g.player(Seat::Second);
     assert_eq!((opp.board[0].atk, opp.board[0].life), (4, 4), "+2/-2");
+}
+
+/// エクストラPPで10PP使えるようになっても自分のPP最大値は9なので、(card:90004330) は加わらない 《FAQ:iuagbeiqod7p》 [rule:extra-pp.not-max-pp]。
+#[test]
+fn gilnelise_does_not_count_the_extra_pp_as_max_pp() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[10304120], 9);
+    common::player_mut(&mut g, Seat::First).extra_pp = true;
+    common::player_mut(&mut g, Seat::Second).max_pp = 10;
+    common::player_mut(&mut g, Seat::First).board = vec![board_card(&db, 600, 10124120)];
+    g.step(&db, Action::ArmExtraPp).unwrap();
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    assert!(!hand_ids(&g, Seat::First).contains(&AMBROSIA));
 }

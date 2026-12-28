@@ -95,7 +95,7 @@ const ALLOWED_CONDS: &[&str] = &[
     "HandCountAtLeast",
     // 進化を見た回数と【スペルブースト】の回数（公開）。
     "GaugeAtLeast",
-    "SpellboostsAtLeast",
+    "XRaisedAtLeast",
     // 【融合】（融合した素材は公開） [rule:fusion.revealed]。
     "FusedCostAtLeast",
     "FusedKindsAtLeast",

@@ -1,0 +1,15 @@
+[package]
+name = "cardsim-gui-playback"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+cardsim-app = { path = "../app" }
+
+[dev-dependencies]
+cardsim-core = { path = "../core" }
+cardsim-testcards = { path = "../testcards" }
+
+[lints]
+workspace = true

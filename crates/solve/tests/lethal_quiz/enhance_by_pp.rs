@@ -8,7 +8,7 @@ use cardsim_solve::Answer;
 use crate::common::*;
 use crate::line::{Cue, Gauge, Nth, Step, after_moves, gauge, observe_second, play_line, step};
 use crate::measure::{Expected, hand_only, measure};
-use crate::{assert_finds, assert_no_win, assert_wins, both, second_turn};
+use crate::{assert_finds, assert_learns, assert_no_win, assert_wins, both, second_turn};
 
 /// (card:10124130)。2/2。超進化すると【疾走】を持つ。
 const KAGEMITSU: u32 = 10124130;
@@ -147,4 +147,10 @@ fn the_whole_quiz_wins_in_eleven_without_knowing_the_own_deck() {
 fn a_line_is_found_in_the_whole_quiz_within_the_step_limit() {
     let db = db();
     assert_finds(&db, &own(&quiz(&db, 11)), 11, 300_000);
+}
+
+#[test]
+fn learning_finds_a_line_in_the_whole_quiz() {
+    let db = db();
+    assert_learns(&db, &own(&quiz(&db, 11)), 300_000);
 }

@@ -24,6 +24,7 @@ use core::slice::IterMut;
 
 use crate::hash::Fnv1a64;
 use crate::state::ReserveCard;
+use crate::up_to_ids::{HashUpToIds, IdHasher};
 
 /// プレイヤーのデッキ。並びは意味を持たない。
 ///
@@ -72,6 +73,24 @@ impl Deck {
     /// その場で変えるためのカード（デッキ内カードへのコスト・ステータスの変化）。
     pub fn iter_mut(&mut self) -> IterMut<'_, ReserveCard> {
         self.cards_mut().iter_mut()
+    }
+}
+
+/// カードごとのハッシュを足し合わせるので並びによらない。番号は、ほかの欄から指されている札だけに残す。
+impl HashUpToIds for Deck {
+    fn hash_up_to_ids(&self, h: &mut IdHasher) {
+        // `..` を使わずに分解し、欄が増えたらここで止める。
+        let Deck { cards } = self;
+        let mut sum = 0u64;
+        for card in cards.iter() {
+            let outer = core::mem::take(&mut h.hasher);
+            h.deck_id(card.id);
+            card.hash_contents_up_to_ids(h);
+            sum = sum.wrapping_add(h.hasher.finish());
+            h.hasher = outer;
+        }
+        h.hasher.write_usize(cards.len());
+        h.hasher.write_u64(sum);
     }
 }
 

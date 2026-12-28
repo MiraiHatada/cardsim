@@ -221,7 +221,7 @@ fn sham_nakua_adds_a_mode_choice_through_faith() {
     );
 }
 
-/// 信仰値が10未満なら【ファンファーレ】で信仰に書き換えを与えない [rule:faith.spend]。
+/// 信仰値が10未満なら【ファンファーレ】で信仰値は減らず、選べる【モード】の数も増えない [rule:faith.spend] 《FAQ:5uu_go907apy》。
 #[test]
 fn sham_nakua_without_enough_faith_leaves_the_mode_count_unchanged() {
     use cardsim_core::{Action, Gained, Pick, Seat};
@@ -308,7 +308,8 @@ fn sham_nakua_takes_the_same_name_on_super_evolve() {
     assert_eq!(game.player(Seat::First).hand[0].card().raw(), 10021110);
 }
 
-/// 《カードQ&A:10354110》2回使えば選ぶ数は+2。【モード】を2つ以上選んでも信仰値は+1だけ [rule:faith.increase]。
+/// 【ファンファーレ】を2回使うと選べる【モード】の数が2増える 《カードQ&A:10354110》 《FAQ:7fyzdg-1w》。
+/// 【モード】を2つ以上選んでも信仰値は1しか増えない [rule:faith.increase]。
 #[test]
 fn sham_nakua_stacks_and_faith_gains_one_per_mode_play() {
     use cardsim_core::{Action, CardId, Gained, Rewrite, Seat};
@@ -353,4 +354,26 @@ fn sham_nakua_stacks_and_faith_gains_one_per_mode_play() {
         "mode 2 brought the follower back and mode 3 raised every attack by 1"
     );
     assert_eq!(me.leader_area.faiths[0].value, 1);
+}
+
+/// (card:10353310) のプレイで【モード】を2つ選んでも、信仰値は1しか増えない 《FAQ:gx0w6jdoyy》。
+#[test]
+fn sham_nakua_faith_rises_once_for_two_modes_of_one_play() {
+    use cardsim_core::{Action, Pick, Seat};
+    let db = common::card_db();
+    let sham = 10354110;
+    let mut game = setup(&db, &[10353310], 10);
+    common::player_mut(&mut game, Seat::First)
+        .leader_area
+        .faiths
+        .push(cardsim_core::Faith {
+            source: CardId::new(sham),
+            value: 0,
+            granted: Vec::new(),
+        });
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(0))).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(1))).unwrap();
+    assert!(matches!(game.phase, Phase::Main(_)));
+    assert_eq!(game.player(Seat::First).leader_area.faiths[0].value, 1);
 }

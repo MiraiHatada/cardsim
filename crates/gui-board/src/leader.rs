@@ -5,7 +5,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, BoxShadow, Div, FontWeight, IntoElement, ParentElement, PathBuilder, Rgba, Role,
-    TestSupportExt as _, canvas, div, point, px,
+    Stateful, TestSupportExt as _, canvas, div, point, px,
 };
 
 use crate::ids;
@@ -14,8 +14,10 @@ use cardsim_gui_parts::unit::{unit, zoom};
 use cardsim_gui_parts::widgets::{Ui, labelled};
 
 use crate::input::Touch;
+use crate::reach::{Shape, reach};
 use crate::scene::BoardScene;
-use crate::view::{at, pulse};
+use crate::veil::{VEIL, hold};
+use crate::view::at;
 
 /// 帯の大きさ。角は半円。
 const BAR_W: f32 = 160.;
@@ -95,24 +97,52 @@ pub(crate) fn leader_bar(
         bar = bar.child(shield(palette.accent));
     }
     if mark.target {
-        bar = bar.child(pulse(
-            palette,
-            format!("pulse-leader-{}", ids::seat(seat)),
-            BAR_H / 2.,
-        ));
+        // 明暗するのは器だけで、体力の枠の光は動かさない。
+        bar = bar.shadow(vec![BoxShadow {
+            color: palette.target.opacity(0.45).into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(4. * ui.zoom),
+            inset: false,
+        }]);
     }
-    let mut parts = vec![
-        points(ui, StatRow::Ep, view.ep, palette.evolved)
+    let held = scene.marks.dimmed();
+    // 同じ席の手札も選べるときは、手札を覆わないようにリーダーの選択範囲を体力の帯に限る。
+    let reach = (mark.target && !scene.marks.picks_from_hand(seat)).then(|| {
+        let drops = scene.marks.droppers(zone);
+        let shape = Shape {
+            mirrored: seat == scene.bottom,
+        };
+        reach(ui, seat, shape, top, drops, touch)
+    });
+    // 器を出している間は、その中の丸を押してもリーダーを選べるように、クリックを器へ通す。
+    let held_points = held && reach.is_none();
+    let mut parts: Vec<AnyElement> = reach.into_iter().collect();
+    parts.extend([
+        points(ui, seat, held_points, StatRow::Ep, view.ep, palette.evolved)
             .left(unit(402.))
             .top(unit(top))
             .into_any_element(),
         bar.test_support().into_any_element(),
-        points(ui, StatRow::Sep, view.sep, palette.super_evolved)
-            .left(unit(618.))
-            .top(unit(top))
-            .into_any_element(),
-    ];
-    parts.extend(tags(ui, view, top, seat != scene.bottom));
+        points(
+            ui,
+            seat,
+            held_points,
+            StatRow::Sep,
+            view.sep,
+            palette.super_evolved,
+        )
+        .left(unit(618.))
+        .top(unit(top))
+        .into_any_element(),
+    ]);
+    // 効果の札は、選ぶ間の幕に沈める。
+    parts.extend(tags(ui, view, top, seat != scene.bottom).map(|tags| {
+        div()
+            .when(held, |layer| layer.opacity(1. - VEIL))
+            .child(tags)
+            .into_any_element()
+    }));
     parts
 }
 
@@ -241,8 +271,9 @@ fn tags(ui: Ui, view: &SeatView, top: f32, mirrored: bool) -> Option<AnyElement>
 }
 
 /// EPかSEPの丸。
-fn points(ui: Ui, name: StatRow, count: u8, ring: Rgba) -> Div {
-    at(0., 0.)
+fn points(ui: Ui, seat: Seat, held: bool, name: StatRow, count: u8, ring: Rgba) -> Stateful<Div> {
+    let id = ids::points(seat, if name == StatRow::Ep { "ep" } else { "sep" });
+    hold(held, at(0., 0.).id(id))
         .size(unit(40.))
         .rounded_full()
         .border(unit(2.))

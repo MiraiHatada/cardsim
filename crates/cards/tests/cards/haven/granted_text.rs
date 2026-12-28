@@ -114,3 +114,29 @@ fn himeka_crest_does_nothing_without_himeka() {
     g.step(&db, Action::EndTurn).unwrap();
     assert!(g.player(Seat::Second).board[0].granted.is_empty());
 }
+
+/// 能力を与えるフォロワーの枚数を決めるとき、【信仰】はクレストに数えない 《カードQ&A:10364110》。
+/// クレスト1つと信仰1つなら、攻撃力4以下の2枚のうち選ばれるのは1枚。
+#[test]
+fn himeka_crest_does_not_count_faith() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let me = common::player_mut(&mut g, Seat::First);
+    me.board = vec![unit(600, HIMEKA, 0, 4)];
+    me.leader_area.crests = vec![crest(HIMEKA_CREST, Some(4))];
+    me.leader_area.faiths = vec![cardsim_core::Faith {
+        source: CardId::new(10664120),
+        value: 3,
+        granted: Vec::new(),
+    }];
+    common::player_mut(&mut g, Seat::Second).board =
+        vec![unit(700, QUICKBLADER, 4, 5), unit(701, QUICKBLADER, 4, 5)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let given = g
+        .player(Seat::Second)
+        .board
+        .iter()
+        .filter(|u| !u.granted.is_empty())
+        .count();
+    assert_eq!(given, 1);
+}

@@ -370,13 +370,6 @@ impl Locale {
         }
     }
 
-    /// 相手の呼び名。
-    pub fn opponent(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "相手",
-        }
-    }
-
     /// カウントダウンの呼び名。
     pub fn countdown(self) -> &'static str {
         match self {
@@ -686,23 +679,109 @@ impl Locale {
         }
     }
 
-    // --- 対局の開始 ---
+    // --- マリガンの場面 ---
 
-    /// 人間が操作する席。
-    pub fn humans(self, humans: [bool; 2]) -> &'static str {
-        match humans {
-            [true, true] => self.both_humans(),
-            [true, false] => self.seat(SeatName::First),
-            [false, true] => self.seat(SeatName::Second),
-            [false, false] => self.none(),
+    /// 枠に表示する席の名前。人が1人なら「自分」「相手」と呼ぶ。
+    pub fn mulligan_own(self, own: bool) -> &'static str {
+        match (self, own) {
+            (Locale::Ja | Locale::En, true) => "自分",
+            (Locale::Ja | Locale::En, false) => "相手",
         }
     }
 
-    fn both_humans(self) -> &'static str {
+    /// 枠のクラスと手番。`seat` が `None` ならクラスだけ。
+    pub fn mulligan_class_line(self, class: ClassName, seat: Option<SeatName>) -> String {
+        match (self, seat) {
+            (Locale::Ja | Locale::En, Some(seat)) => {
+                format!("{}・{}", self.class_name(class), self.seat(seat))
+            }
+            (Locale::Ja | Locale::En, None) => self.class_name(class).to_string(),
+        }
+    }
+
+    pub fn mulligan_decided(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => "両方",
+            Locale::Ja | Locale::En => "決定済み",
         }
     }
+
+    pub fn mulligan_please_choose(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "選んでください",
+        }
+    }
+
+    pub fn mulligan_choosing(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "選んでいます",
+        }
+    }
+
+    pub fn mulligan_next(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "次に選びます",
+        }
+    }
+
+    /// 上の段の名前。
+    pub fn mulligan_return_lane(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "戻す",
+        }
+    }
+
+    /// 下の段の名前。決めた後は手札。
+    pub fn mulligan_keep_lane(self, decided: bool) -> &'static str {
+        match (self, decided) {
+            (Locale::Ja | Locale::En, false) => "残す",
+            (Locale::Ja | Locale::En, true) => "手札",
+        }
+    }
+
+    pub fn mulligan_hint(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "戻すカードを、ここへ上げてください",
+        }
+    }
+
+    /// 決めた席が戻した枚数。
+    pub fn mulligan_returned(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En if count == 0 => "何も戻しませんでした".to_string(),
+            Locale::Ja | Locale::En => format!("{count}枚を戻しました"),
+        }
+    }
+
+    /// 決めるボタン。
+    pub fn mulligan_decide(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En if count == 0 => "何も戻さない".to_string(),
+            Locale::Ja | Locale::En => format!("{count}枚を戻す"),
+        }
+    }
+
+    /// ステータスバーの状態。
+    pub fn mulligan_status(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "戻すカードを選んでいます",
+        }
+    }
+
+    /// デッキの一覧の見出し。
+    pub fn mulligan_deck(self, title: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{title}の{}", self.stat(StatRow::Deck)),
+        }
+    }
+
+    /// デッキに残る枚数の合計。
+    pub fn mulligan_deck_count(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{count}枚"),
+        }
+    }
+
+    // --- 対局の開始 ---
 
     /// 対局の見出しのプレイヤー。`name` は誰が指すかの呼び名（[`Self::agent_name`]）で、デッキの名前をスラッシュでつなぐ。
     pub fn player(self, name: &str, deck: Option<&str>) -> String {
@@ -716,33 +795,285 @@ impl Locale {
         }
     }
 
-    /// 開始画面の席のラベル。
-    pub fn seat_deck(self, seat: SeatName) -> String {
-        match self {
-            Locale::Ja | Locale::En => {
-                format!("{}の{}", self.seat(seat), self.stat(StatRow::Deck))
-            }
-        }
-    }
-
-    /// 開始画面の席の欄の名前。
-    pub fn your_seat(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "あなたの席",
-        }
-    }
-
-    /// 開始画面の「相手の着手間隔」。
-    pub fn agent_delay(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "相手の着手間隔",
-        }
-    }
-
     /// 開始画面の「対局を始める」。
     pub fn start_game(self) -> &'static str {
         match self {
             Locale::Ja | Locale::En => "対局を始める",
+        }
+    }
+
+    /// 始める前の画面の席の呼び名（CPUと対戦するとき）。
+    pub fn side_name(self, own: bool) -> &'static str {
+        if own { self.own() } else { self.other() }
+    }
+
+    /// 各席の操作方法を示す欄の見出し。
+    pub fn driver_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "操作",
+        }
+    }
+
+    /// 人間が操作する席。
+    pub fn driver_manual(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "手動",
+        }
+    }
+
+    /// CPUが操作する席。
+    pub fn driver_cpu(self, name: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("CPU：{name}"),
+        }
+    }
+
+    /// CPUの種類を1文で説明する。`agent` は記録に書く名前。未知の名前には空文字列を返す。
+    pub fn agent_kind_note(self, agent: &str) -> &'static str {
+        match (self, agent) {
+            (Locale::Ja | Locale::En, "greedy") => {
+                "1手ごとに、指した直後の盤面がいちばん良い手を選ぶ"
+            }
+            (Locale::Ja | Locale::En, "random") => "指せる手から、でたらめに選ぶ",
+            _ => "",
+        }
+    }
+
+    /// デッキの判定：対局に使える。
+    pub fn deck_usable(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "使用可能",
+        }
+    }
+
+    /// デッキの判定：枚数が足りない。
+    pub fn deck_short(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "枚数不足",
+        }
+    }
+
+    /// デッキの判定：使えない。
+    pub fn deck_unusable(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "使用不可",
+        }
+    }
+
+    /// デッキの枚数。
+    pub fn deck_card_count(self, cards: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{cards}／40枚"),
+        }
+    }
+
+    /// 選んだ形式で使えないカードがあるときの帯。`copies` はその枚数。
+    pub fn deck_has_unusable_cards(self, format_name: &str, copies: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => {
+                format!("{format_name}で使用できないカードが{copies}枚あります")
+            }
+        }
+    }
+
+    /// 枚数が足りないデッキの帯。
+    pub fn deck_cards_missing(self, missing: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("あと{missing}枚で使用可能になります"),
+        }
+    }
+
+    /// 始める前の画面の「対戦の形」。
+    pub fn game_form_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "対戦の形",
+        }
+    }
+
+    /// 対戦の形：人間とCPU。
+    pub fn form_against_agent(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "CPUと対戦",
+        }
+    }
+
+    /// 対戦の形：両方の席を人間が操作する。
+    pub fn form_manual(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "全て手動",
+        }
+    }
+
+    /// 対戦の形：両方の席をCPUが操作する。
+    pub fn form_agents(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "CPU同士",
+        }
+    }
+
+    /// 始める前の画面の「自分の手番」。
+    pub fn own_turn_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "自分の手番",
+        }
+    }
+
+    /// 手番を乱数で決める。
+    pub fn turn_random(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "ランダム",
+        }
+    }
+
+    /// 対局を始める前にシードを指定する欄。
+    pub fn setup_seed_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "シード",
+        }
+    }
+
+    /// シードを振り直すボタン。
+    pub fn reroll_seed(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "再生成",
+        }
+    }
+
+    /// 始める前の画面の「形式」。
+    pub fn format_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "形式",
+        }
+    }
+
+    /// ローテーション。
+    pub fn format_rotation(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "ローテーション",
+        }
+    }
+
+    /// アンリミテッド。
+    pub fn format_unlimited(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "アンリミテッド",
+        }
+    }
+
+    /// インフィニティ。
+    pub fn format_infinity(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "インフィニティ",
+        }
+    }
+
+    /// 始める前の画面の「環境」。
+    pub fn environment_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "環境",
+        }
+    }
+
+    /// 一番新しい環境の呼び名。
+    pub fn latest_environment(self, environment: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("最新（{environment}）"),
+        }
+    }
+
+    /// デッキが原因で始められないときの案内。`sides` はデッキを直す必要がある席の呼び名。
+    /// `change_environment` が真なら環境の変更も案内する。
+    pub fn fix_decks_to_start(self, sides: &[&str], change_environment: bool) -> String {
+        match self {
+            Locale::Ja | Locale::En => {
+                let sides = sides.join("と");
+                let other = if change_environment {
+                    "か、環境を変える"
+                } else {
+                    ""
+                };
+                format!("{sides}のデッキを直す{other}と始められます")
+            }
+        }
+    }
+
+    /// シードの欄が空か、数字以外を含むときの案内。
+    pub fn seed_needs_digits(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "シードに数字を入れると始められます",
+        }
+    }
+
+    /// シードが大きすぎるときの案内。
+    pub fn seed_too_large(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "シードの数が大きすぎます",
+        }
+    }
+
+    /// デッキが1つも無いときの見出し。
+    pub fn no_deck_yet(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "デッキがまだありません",
+        }
+    }
+
+    /// デッキが1つも無いときの説明。
+    pub fn no_deck_yet_note(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => {
+                "対局を始めるにはデッキが要ります。1つあれば、自分と相手の両方に使えます。"
+            }
+        }
+    }
+
+    /// デッキのファイルを読み込むボタン。
+    pub fn import_damo(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => ".damo を読み込む…",
+        }
+    }
+
+    /// デッキの読み込みに失敗したときの通知。`detail` は下位層が返した英語のエラーメッセージ。
+    pub fn deck_import_failed(self, file_name: &str, detail: &str) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("{file_name} を読み込めませんでした（{detail}）"),
+        }
+    }
+
+    /// デッキ一覧の検索欄に出す案内。
+    pub fn deck_search_placeholder(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "名前・クラス・タグで探す",
+        }
+    }
+
+    /// 使えないデッキを畳んだ行。
+    pub fn unusable_decks(self, count: usize) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("使用不可のデッキ {count}件"),
+        }
+    }
+
+    /// 今日の時刻。
+    pub fn today_at(self, hour: u32, minute: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("今日 {hour:02}:{minute:02}"),
+        }
+    }
+
+    /// 昨日の時刻。
+    pub fn yesterday_at(self, hour: u32, minute: u32) -> String {
+        match self {
+            Locale::Ja | Locale::En => format!("昨日 {hour:02}:{minute:02}"),
+        }
+    }
+
+    /// 昨日より前の日付。`year` は今年でないときだけ指定する。
+    pub fn earlier_date(self, year: Option<i32>, month: u32, day: u32) -> String {
+        match (self, year) {
+            (Locale::Ja | Locale::En, Some(year)) => format!("{year:04}/{month:02}/{day:02}"),
+            (Locale::Ja | Locale::En, None) => format!("{month:02}/{day:02}"),
         }
     }
 
@@ -907,7 +1238,7 @@ impl Locale {
     /// 記録を再開した通知。
     pub fn record_resumed(self, step: usize) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("記録の{step}手目から再開した"),
+            Locale::Ja | Locale::En => format!("記録の{step}手目から再開"),
         }
     }
 
@@ -961,7 +1292,7 @@ impl Locale {
     pub fn deck_incomplete(self, cards: usize) -> String {
         match self {
             Locale::Ja | Locale::En => {
-                format!("途中（枚数が{cards}枚、40枚に足りない）")
+                format!("枚数不足（枚数が{cards}枚、40枚に足りない）")
             }
         }
     }
@@ -1014,7 +1345,7 @@ impl Locale {
         match self {
             Locale::Ja | Locale::En => {
                 format!(
-                    "この形式で使えないカードがある（{}）",
+                    "この形式で使用できないカードがある（{}）",
                     self.joined_cards(ids)
                 )
             }
@@ -1106,13 +1437,6 @@ impl Locale {
     pub fn seed_value(self, seed: u64) -> String {
         match self {
             Locale::Ja | Locale::En => format!("seed {seed}"),
-        }
-    }
-
-    /// 相手の着手間隔の選択肢（ミリ秒）。
-    pub fn delay_ms(self, ms: u64) -> String {
-        match self {
-            Locale::Ja | Locale::En => format!("{ms} ms"),
         }
     }
 
@@ -1275,13 +1599,6 @@ impl Locale {
         }
     }
 
-    /// 対局を始める前の見出し。
-    pub fn play_title(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "cardsim 対戦",
-        }
-    }
-
     /// ツールバーの「新しい対局」。
     pub fn new_game(self) -> &'static str {
         match self {
@@ -1394,7 +1711,7 @@ impl Locale {
     /// ステータスバーの相手のCPU。`name` は [`Self::agent_name`] の呼び名。
     pub fn opponent_agent(self, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => format!("{}：{name}", self.opponent()),
+            Locale::Ja | Locale::En => format!("相手：{name}"),
         }
     }
 
@@ -1405,11 +1722,10 @@ impl Locale {
         }
     }
 
-    /// ステータスバーの非公開情報の状態。
-    pub fn hidden_state(self, shown: bool) -> &'static str {
-        match (self, shown) {
-            (Locale::Ja | Locale::En, true) => "非公開情報：表示",
-            (Locale::Ja | Locale::En, false) => "非公開情報：隠す",
+    /// 非公開情報を表示している間、ステータスバーに出す文。
+    pub fn hidden_shown(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "非公開情報を表示中",
         }
     }
 
@@ -1491,13 +1807,6 @@ impl Locale {
         }
     }
 
-    /// マリガンで戻す印。
-    pub fn swap(self) -> &'static str {
-        match self {
-            Locale::Ja | Locale::En => "交換",
-        }
-    }
-
     /// 一覧が空のときの文。
     pub fn no_cards(self) -> &'static str {
         match self {
@@ -1572,15 +1881,42 @@ impl Locale {
         }
     }
 
-    /// マリガンの案内。
-    pub fn mulligan_prompt(self, seat: SeatName) -> String {
-        match self {
-            Locale::Ja | Locale::En => {
-                format!(
-                    "{}：戻すカードをクリックして選ぶ",
-                    self.mulligan_phase(seat)
-                )
+    /// 盤面で【モード】を選ぶときの見出し。`count` は選ぶ数、`picked` はもう選んだ数。
+    pub fn mode_heading(self, count: usize, picked: usize) -> String {
+        match (self, count) {
+            (Locale::Ja | Locale::En, 1) => "モードを1つ選択してください。".to_string(),
+            (Locale::Ja | Locale::En, _) => {
+                format!("モードを{count}つ選択してください。（{picked}/{count}）")
             }
+        }
+    }
+
+    /// 【アクト】も【融合】もできないときの共通ボタンのラベル。
+    pub fn card_action_idle(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "アクト・融合",
+        }
+    }
+
+    /// 選んだカードの【アクト】のボタン。`cost` は払うPP。`None` なら【融合】のボタン。
+    pub fn card_action(self, cost: Option<u8>) -> String {
+        match (self, cost) {
+            (Locale::Ja | Locale::En, Some(cost)) => format!("アクト（{cost}）"),
+            (Locale::Ja | Locale::En, None) => "融合".to_string(),
+        }
+    }
+
+    /// 盤面で【融合】の素材を選ぶときの見出し。
+    pub fn fuse_heading(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "【融合】するカードを選択してください。",
+        }
+    }
+
+    /// 盤面で選んだ素材を確定するボタン。
+    pub fn fuse_decide(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "決定",
         }
     }
 
@@ -1594,9 +1930,7 @@ impl Locale {
     /// 選んだカードの行動の見出し。
     pub fn selected_actions(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => {
-                "選んだカードの行動（強調された対象をクリックしても指せます）"
-            }
+            Locale::Ja | Locale::En => "選んだカードの行動",
         }
     }
 

@@ -321,7 +321,7 @@ fn a_crest_last_word_summons_lapis_when_the_board_has_room() {
     assert_eq!(me.board.len(), 3);
 }
 
-/// 《FAQ:uloaaq5ue7》カウントダウンで破壊されたアミュレットが場を空け、召喚 → ラストワード → 手札に戻る → ドローの順。
+/// 《FAQ:uloaaq5ue7》《カードQ&A:10404110#4》カウントダウンで破壊されたアミュレットが場を空け、召喚 → ラストワード → 手札に戻る → ドローの順。
 /// (card:10161210) のラストワードが2枚引いた後で戻るので、戻ったカードが手札の右端の手前に並ぶ。
 #[test]
 fn sandalphon_summons_before_the_last_words_of_a_broken_amulet_and_returns_after_them() {
@@ -337,7 +337,17 @@ fn sandalphon_summons_before_the_last_words_of_a_broken_amulet_and_returns_after
     let mut church = board_card(&db, 700, QUIET_CHURCH);
     church.countdown = Some(1);
     p.board = vec![church];
-    game.step(&db, Action::EndTurn).unwrap();
+    let moments = game.step_recording(&db, Action::EndTurn).unwrap();
+    assert_order(
+        &common::event_trace(&moments),
+        &[
+            format!("destroyed Second {QUIET_CHURCH}"),
+            format!("entered Second {SANDALPHON}"),
+            "drawn Second".to_string(),
+            format!("returned Second {SANDALPHON}"),
+            "drawn Second".to_string(),
+        ],
+    );
     let hand = hand_ids(&game, Seat::Second);
     assert_eq!(hand.len(), 4, "two by the last words, the return, the draw");
     assert_eq!(hand[2], SANDALPHON);
@@ -499,6 +509,7 @@ fn tatsuhitsu_counts_cost_one_cards_on_both_boards() {
 
 /// 《文面:10503210》
 /// 相手の場のカードも数える。プレイしたカード自身は数えない。
+/// コスト2のカードをプレイしても、カウントは2ではなく1減る 《FAQ:9fj2szjd7hh》。
 #[test]
 fn big_game_world_counts_down_only_with_another_card_of_the_same_original_cost() {
     let db = card_db();
@@ -794,7 +805,7 @@ fn the_deck_bottom_is_transformed_after_the_deck_is_replaced_first() {
     );
 }
 
-/// 《FAQ:ou7i9z25jss》クレストの能力の後に【直接召喚】され、手札に戻り、最後にターン開始時のドロー。
+/// クレストの能力が働いた後に【直接召喚】され、手札に戻る。最後にターン開始時のドロー 《FAQ:ou7i9z25jss》 《カードQ&A:10404110#3》。
 #[test]
 fn sandalphon_summons_after_the_crest_abilities() {
     let db = card_db();
@@ -804,7 +815,16 @@ fn sandalphon_summons_after_the_crest_abilities() {
         .tally
         .battle_evolves = 6;
     hold_crest(&mut game, Seat::Second, 800, 10214112, None);
-    game.step(&db, Action::EndTurn).unwrap();
+    let moments = game.step_recording(&db, Action::EndTurn).unwrap();
+    assert_order(
+        &common::event_trace(&moments),
+        &[
+            format!("added Second {}", common::FAIRY),
+            format!("entered Second {SANDALPHON}"),
+            format!("returned Second {SANDALPHON}"),
+            "drawn Second".to_string(),
+        ],
+    );
     assert_eq!(
         hand_ids(&game, Seat::Second),
         vec![common::FAIRY, SANDALPHON, 10021110]
@@ -861,7 +881,7 @@ fn big_game_world_counts_down_before_the_crown_buffs_the_played_follower() {
 }
 
 /// 《カードQ&A:10503210》相手の(card:10001130) だけがある場で(card:10103310) をプレイすると、対象が消えてもカウントは-1される。
-/// 場を見るのは能力が働く前 [rule:play.other-same-cost-on-board]。
+/// 場を見るのは能力が働く前 [rule:play.other-same-cost-on-board] 《FAQ:g8bws_syte》。
 #[test]
 fn big_game_world_reads_the_board_before_the_played_card_resolves() {
     let db = card_db();
@@ -1071,4 +1091,146 @@ fn zerael_deals_nine_with_its_fanfare() {
     game.step(&db, Action::Choose(cardsim_core::Pick::Enemy(0)))
         .unwrap();
     assert_eq!(game.player(Seat::Second).board[0].life, 3);
+}
+
+/// 【結晶】や【アクセラレート】でプレイしたカードの元のコストは、それぞれの能力に示された値 《FAQ:tj6dh0zhwo》 《FAQ:t6a_y_vd15lf》 [rule:accelerate.original-cost]。
+/// (card:10661110) の【結晶】と(card:10671110) の【アクセラレート】はどちらもコスト2。
+/// 場にコスト2のカードがあれば(card:10503210) のカウントが1減る。
+#[test]
+fn big_game_world_counts_a_crystal_or_accelerate_play_by_its_own_value() {
+    let db = card_db();
+    for card in [10661110, 10671110] {
+        let mut game = setup(&db, &[], 2);
+        let mut world = board_card(&db, 700, 10503210);
+        world.countdown = Some(5);
+        common::player_mut(&mut game, Seat::First).board =
+            vec![world, board_card(&db, 701, 10001110)];
+        play(&db, &mut game, card, 2);
+        assert_eq!(
+            game.player(Seat::First).board[0].countdown,
+            Some(4),
+            "card {card}"
+        );
+    }
+}
+
+/// (card:10503210) は元のコストを参照する。
+/// 元のコストが7の(card:10133320) を2PPでプレイしても、場にコスト2のカードがあってもコスト7のカードがなければカウントは減らない 《FAQ:5erv-0p680vq》。
+#[test]
+fn big_game_world_ignores_the_paid_cost_of_a_discounted_card() {
+    let db = card_db();
+    let demonic_call = 10133320;
+    let mut game = setup(&db, &[demonic_call], 2);
+    let mut world = board_card(&db, 700, 10503210);
+    world.countdown = Some(5);
+    let me = common::player_mut(&mut game, Seat::First);
+    me.board = vec![world, board_card(&db, 701, 10001110)];
+    me.hand[0].state_mut().spellboosts = 5;
+    me.hand[0].state_mut().cost = cardsim_core::Timed::settled(-5);
+    let def = db.get(CardId::new(demonic_call));
+    assert_eq!(game.player(Seat::First).hand[0].cost(def), 2);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert_eq!(game.player(Seat::First).board[0].countdown, Some(5));
+}
+
+/// (card:10244120) でコストが半分の3になっても、【直接召喚】の後に手札に戻ると新しいカードとして扱うのでコストは6 《カードQ&A:10404110#1》 《FAQ:yzbqj75mbu》。
+#[test]
+fn a_halved_sandalphon_returns_to_the_hand_at_its_original_cost() {
+    let db = card_db();
+    let def = db.get(CardId::new(SANDALPHON));
+    // 進化が6回に満たなければ、デッキで半分になったコスト3のまま引く。6回なら【直接召喚】で戻る。
+    for (evolves, cost) in [(0, 3), (6, 6)] {
+        let mut game = setup(&db, &[10244120], 8);
+        common::set_deck(&mut game, Seat::First, &[SANDALPHON]);
+        common::set_deck(&mut game, Seat::Second, &[10021110; 10]);
+        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        game.step(&db, Action::EndTurn).unwrap();
+        if evolves == 6 {
+            // 手札に戻った後、ターン開始時に引くカード。
+            let spare = common::deck_card(&mut game, 10021110);
+            common::player_mut(&mut game, Seat::First).deck.push(spare);
+        }
+        common::player_mut(&mut game, Seat::First)
+            .tally
+            .battle_evolves = evolves;
+        game.step(&db, Action::EndTurn).unwrap();
+        let card = game
+            .player(Seat::First)
+            .hand
+            .iter()
+            .find(|h| h.card().raw() == SANDALPHON)
+            .expect("Sandalphon is in the hand");
+        assert_eq!(card.cost(def), cost, "{evolves} evolutions");
+    }
+}
+
+/// 【直接召喚】でなく手札からプレイした(card:10404110) は、クレストを持たせない 《FAQ:40t5ctj313vw》。
+#[test]
+fn a_played_sandalphon_does_not_give_its_crest() {
+    let db = card_db();
+    let mut game = setup(&db, &[SANDALPHON], 6);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = game.player(Seat::First);
+    assert_eq!(me.board[0].card.raw(), SANDALPHON);
+    assert!(me.leader_area.crests.is_empty());
+}
+
+/// 【直接召喚】された(card:10404110) が手札に戻ると場を離れたことになり、(card:10113130) のコストは-1 《FAQ:v-pnzzw3o_b》。
+#[test]
+fn bayle_counts_the_returning_sandalphon_as_leaving() {
+    let db = card_db();
+    let bayle = 10113130;
+    let mut game = setup(&db, &[], 5);
+    common::set_deck(&mut game, Seat::Second, &[10021110, 10021110, SANDALPHON]);
+    hand(&mut game, Seat::Second, 800, &[bayle]);
+    common::player_mut(&mut game, Seat::Second)
+        .tally
+        .battle_evolves = 6;
+    game.step(&db, Action::EndTurn).unwrap();
+    let def = db.get(CardId::new(bayle));
+    let held = &game.player(Seat::Second).hand[0];
+    assert_eq!(held.card().raw(), bayle);
+    assert_eq!(held.cost(def), 7);
+}
+
+/// (card:10163210) の【ラストワード】が働く前に【直接召喚】で場が埋まるので、(card:90061120) は出ない 《カードQ&A:10404110#5》。
+#[test]
+fn sandalphon_fills_the_last_slot_before_the_pacts_last_words() {
+    let db = card_db();
+    let pact = 10163210;
+    let falcon = 90061110;
+    let mut game = setup(&db, &[], 5);
+    common::set_deck(&mut game, Seat::Second, &[10021110, 10021110, SANDALPHON]);
+    let p = common::player_mut(&mut game, Seat::Second);
+    p.tally.battle_evolves = 6;
+    let mut amulet = board_card(&db, 700, pact);
+    amulet.countdown = Some(1);
+    p.board = std::iter::once(amulet)
+        .chain((1..5).map(|i| board_card(&db, 700 + i, falcon)))
+        .collect();
+    let moments = game.step_recording(&db, Action::EndTurn).unwrap();
+    assert_order(
+        &common::event_trace(&moments),
+        &[
+            format!("destroyed Second {pact}"),
+            format!("entered Second {SANDALPHON}"),
+            format!("returned Second {SANDALPHON}"),
+            "drawn Second".to_string(),
+        ],
+    );
+    let me = game.player(Seat::Second);
+    assert_eq!(me.board.len(), 4);
+    assert!(me.board.iter().all(|u| u.card.raw() == falcon));
+    assert!(hand_ids(&game, Seat::Second).contains(&SANDALPHON));
+}
+
+/// `expected` の各文字列で始まる行が `trace` にこの順で現れることを確かめる。
+fn assert_order(trace: &[String], expected: &[String]) {
+    let mut rest = trace.iter();
+    for want in expected {
+        assert!(
+            rest.any(|line| line.starts_with(want.as_str())),
+            "{want} is missing in order: {trace:?}"
+        );
+    }
 }

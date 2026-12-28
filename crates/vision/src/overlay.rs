@@ -864,7 +864,7 @@ pub fn turn_side(turn: Option<Turn>) -> Option<Side> {
 
 /// 縁の光が示す可能な操作。光が無いか縁の光と判定できなければ `None`。
 ///
-/// 色に加えて側と手番で意味を判断する。手番と反対側の緑は攻撃可能の表示として扱わず、球は [`read_sphere`] で判定する。
+/// 色に加えて側と手番で意味を判断する。手番と反対側の緑は攻撃可能の表示として扱わず、カードを包む球は縁の光にしない。
 pub fn read_edge(halo: &Halo, side: Side, turn: Option<Turn>) -> Option<Edge> {
     if halo.ball().is_some() {
         // 球はカード全体を包むため、縁の光として扱わない。
@@ -880,17 +880,6 @@ pub fn read_edge(halo: &Halo, side: Side, turn: Option<Turn>) -> Option<Edge> {
     }
 }
 
-/// カードを包む球の色。球が無いか確定できなければ `None`。
-///
-/// 青は【バリア】。青・紫・赤紫だけを報告する。緑・青緑・黄は形からも縁の光と区別できない場合があるため出力しない。
-pub fn read_sphere(halo: &Halo, _side: Side, _turn: Option<Turn>) -> Option<&'static str> {
-    let (colour, _) = halo.ball()?;
-    match colour {
-        BLUE | VIOLET | MAGENTA => Some(colour),
-        _ => None,
-    }
-}
-
 /// 盤面の枠のフレームと光の認識結果。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SlotOverlay {
@@ -898,8 +887,7 @@ pub struct SlotOverlay {
     /// 測定した帯で一致した光の色の分類。光が無いか不確かなら `None`。
     pub light: Option<&'static str>,
     pub edge: Option<Edge>,
-    /// 球の色。青は【バリア】。
-    pub sphere: Option<&'static str>,
+
     pub rarity: Option<Rarity>,
     /// 左右とアーチ上部の構造的な走査から得るレアリティ。
     /// レジェンドの肩は淡い紫、頂点はクリーム色になるため、アーチ中央の行とは別に測る。
@@ -1157,7 +1145,6 @@ pub fn read_overlay(
         halo,
         light,
         edge: read_edge(&halo, side, turn),
-        sphere: read_sphere(&halo, side, turn),
         rarity: read_rarity(frame, rect),
         shoulder_rarity: read_shoulder_rarity(frame, rect),
         ability_badge: ability_badge.ability_badge,
@@ -1176,7 +1163,7 @@ pub fn read_overlay(
         };
         let _ = writeln!(
             writer,
-            "OVERLAY {}: left {} | right {} | top {} | shoulders {:?} {:?} -> light {:?} edge {:?} sphere {:?} rarity {:?} shoulder {:?} ability_badge {:?} ({:.2}/{:.2} {:.2})",
+            "OVERLAY {}: left {} | right {} | top {} | shoulders {:?} {:?} -> light {:?} edge {:?} rarity {:?} shoulder {:?} ability_badge {:?} ({:.2}/{:.2} {:.2})",
             side.name(),
             f(scan.left),
             f(scan.right),
@@ -1185,7 +1172,6 @@ pub fn read_overlay(
             scan_shoulder(frame, rect, Side::Enemy).frame,
             out.light,
             out.edge.map(Edge::name),
-            out.sphere,
             out.rarity.map(cardsim_core::Rarity::name),
             out.shoulder_rarity.map(cardsim_core::Rarity::name),
             ability_badge.ability_badge.map(AbilityBadge::name),
@@ -1453,19 +1439,14 @@ mod tests {
             (0.5, 212.0, 0.6, 215.0),
             (0.5, 208.0),
         );
-        assert_eq!(
-            read_sphere(&blue, Side::Enemy, Some(Turn::Enemy)),
-            Some(BLUE)
-        );
+        assert_eq!(blue.ball().map(|(colour, _)| colour), Some(BLUE));
         assert_eq!(read_edge(&blue, Side::Enemy, Some(Turn::Enemy)), None);
-        // 手番側の緑の球は縁の光と区別しにくいため報告しない。
-        // カード上部にも光があるので `edge_light` も返さない。
+        // カード上部にも光があるので、緑の球も縁の光にしない。
         let green = halo(
             (0.6, 140.0, 0.6, 145.0),
             (0.5, 142.0, 0.6, 140.0),
             (0.5, 141.0),
         );
-        assert_eq!(read_sphere(&green, Side::Me, Some(Turn::Me)), None);
         assert_eq!(read_edge(&green, Side::Me, Some(Turn::Me)), None);
     }
     #[test]

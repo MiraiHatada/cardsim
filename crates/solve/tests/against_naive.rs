@@ -4,10 +4,7 @@
 
 mod common;
 
-use cardsim_core::{
-    Action, ActionError, CardDb, Game, HiddenGame, Outcome, Phase, RandomClass, RandomRequest,
-    RandomValue, Seat,
-};
+use cardsim_core::{Action, CardDb, Game, HiddenGame, Phase, Seat};
 use cardsim_solve::{Answer, Goal, Question, solve};
 
 use common::*;
@@ -21,23 +18,6 @@ struct Naive {
     cut: bool,
     /// 見えないカードに左右される分岐があった。
     hidden: bool,
-}
-
-/// 乱数の値の分岐で、先へ進めない理由。
-#[derive(Clone, Copy, Debug)]
-enum Stop {
-    /// この値では何手かけても達成できない。
-    Never,
-    /// 見えないカードに左右される。
-    Hidden,
-}
-
-/// 解く本人と問いのターン。
-#[derive(Clone, Copy, Debug)]
-struct Asker {
-    seat: Seat,
-    turn: u32,
-    goal: Goal,
 }
 
 /// 素朴な解き方。表を使わず、深さを広げず、渡された深さまで全部を再帰で調べる。
@@ -102,9 +82,8 @@ fn naive_action(
     cost: u32,
     budget: &mut usize,
 ) -> Naive {
-    let mut values = Vec::new();
     let mut leaves = Vec::new();
-    match naive_values(db, game, action, asker, &mut values, &mut leaves) {
+    match every_value(db, game, action, asker, &mut Vec::new(), &mut leaves) {
         Err(Stop::Hidden) => {
             return Naive {
                 hidden: true,
@@ -118,7 +97,7 @@ fn naive_action(
     let mut longest = 0;
     let mut cut = false;
     let mut hidden = false;
-    for leaf in leaves {
+    for (_, leaf) in leaves {
         if reaches_goal(&leaf, asker) {
             continue;
         }
@@ -140,84 +119,6 @@ fn naive_action(
         win: Some(cost.saturating_add(longest)),
         cut,
         hidden,
-    }
-}
-
-/// 行動の乱数の値をすべて並べ、終わった盤面を `leaves` に置く。
-fn naive_values(
-    db: &CardDb,
-    game: &HiddenGame,
-    action: Action,
-    asker: Asker,
-    values: &mut Vec<RandomValue>,
-    leaves: &mut Vec<HiddenGame>,
-) -> Result<(), Stop> {
-    let mut trial = game.clone();
-    match trial.step(db, action, values.clone()) {
-        Ok(()) => {
-            leaves.push(trial);
-            Ok(())
-        }
-        Err(ActionError::NeedsValue(request)) => {
-            let secret = is_opponents_secret(&request, asker.seat);
-            // 相手のターンに入った後は、相手だけが知る乱数の値を試さない。
-            if secret && request.turn != asker.turn {
-                return Err(Stop::Never);
-            }
-            let mut distinct: Vec<RandomValue> = Vec::new();
-            for candidate in &request.candidates {
-                if !distinct.contains(candidate) {
-                    distinct.push(candidate.clone());
-                }
-            }
-            if secret && distinct.len() > 1 {
-                return Err(Stop::Hidden);
-            }
-            for value in distinct {
-                values.push(value);
-                naive_values(db, game, action, asker, values, leaves)?;
-                values.pop();
-            }
-            Ok(())
-        }
-        Err(ActionError::Unseen { turn }) => Err(if turn == asker.turn {
-            Stop::Hidden
-        } else {
-            Stop::Never
-        }),
-        Err(ActionError::Illegal) => panic!("{action:?} was legal but rejected"),
-        Err(ActionError::RandomValue) => panic!("the values do not follow the request"),
-    }
-}
-
-/// 相手の公開でない乱数か。山札切れは除く。
-fn is_opponents_secret(request: &RandomRequest, seat: Seat) -> bool {
-    request.class != RandomClass::Public
-        && request.seat != seat
-        && !request
-            .candidates
-            .iter()
-            .all(|candidate| matches!(candidate, RandomValue::DeckOut { .. }))
-}
-
-/// この局面で目標を達成したか。`solve` の判定を呼ばず、テストの側で書く。
-fn reaches_goal(game: &HiddenGame, asker: Asker) -> bool {
-    let seat = asker.seat;
-    if matches!(game.phase(), Phase::Over(Outcome::Win(winner)) if winner == seat) {
-        // 勝てば相手の場は意味を失うので、フォロワーを全部いなくする目標でも勝ちを達成と数える。
-        return true;
-    }
-    match asker.goal {
-        Goal::Lethal => false,
-        // ターン終了を選ぶ前の自分の入力待ちで判定する。処理中の選択待ちとアミュレットは対象外。
-        Goal::ClearBoard => {
-            matches!(game.phase(), Phase::Main(s) if s == seat)
-                && game
-                    .side(seat.other())
-                    .board
-                    .iter()
-                    .all(|unit| !unit.is_follower() || unit.is_dead())
-        }
     }
 }
 

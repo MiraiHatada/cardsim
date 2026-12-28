@@ -15,7 +15,7 @@ use crate::error::{ErrorKind, ReadError};
 use crate::syntax::{Token, is_name, number_text, ordinal_u8};
 
 /// 欄のキー [kamo:values]。並びが正規の順。
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 17] = [
     "atk",
     "life",
     "deck-atk",
@@ -28,6 +28,7 @@ const KEYS: [&str; 16] = [
     "lost",
     "evolves-seen",
     "boost",
+    "x",
     "fused",
     "granted",
     "kw",
@@ -132,10 +133,11 @@ pub(crate) fn parse(token: Token<'_>, block: &str) -> Result<Box<ReserveState>, 
             9 => state.held = lost(value, token)?,
             10 => state.evolutions_seen = count(value, token, u8::MAX.into())? as u8,
             11 => state.spellboosts = count(value, token, u8::MAX.into())? as u8,
-            12 => state.fused = card_list(value, token)?,
-            13 => state.granted = Some(Box::new(granted(value, token)?)),
-            14 => state.keywords = keywords(value, token)?,
-            15 => state.fused_turn = count(value, token, u32::MAX.into())? as u32,
+            12 => state.x_raised = count(value, token, u8::MAX.into())? as u8,
+            13 => state.fused = card_list(value, token)?,
+            14 => state.granted = Some(Box::new(granted(value, token)?)),
+            15 => state.keywords = keywords(value, token)?,
+            16 => state.fused_turn = count(value, token, u32::MAX.into())? as u32,
             _ => unreachable!("the key table has the fields"),
         }
     }
@@ -162,6 +164,7 @@ pub(crate) fn write(state: &ReserveState) -> Option<String> {
         held,
         evolutions_seen,
         spellboosts,
+        x_raised,
         fused,
         granted,
         keywords,
@@ -237,6 +240,9 @@ pub(crate) fn write(state: &ReserveState) -> Option<String> {
     }
     if *spellboosts != 0 {
         push(&mut fields, "boost", &spellboosts.to_string());
+    }
+    if *x_raised != 0 {
+        push(&mut fields, "x", &x_raised.to_string());
     }
     if !fused.is_empty() {
         let mut ids = String::new();

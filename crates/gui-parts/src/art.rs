@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cardsim_app::{Evolution, FaceView};
-use gpui_kit::{Context, RenderImage};
+use gpui_kit::{Context, RenderImage, Rgba};
 
 /// 公式のカード画像の大きさ（画素）。
 const SOURCE_W: f32 = 530.;
@@ -285,6 +285,15 @@ pub fn read(path: &Path, size: ArtSize) -> Option<Arc<RenderImage>> {
         }
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+/// 画素ごとに `color` で決めた絵。作るたびに別の絵として扱われるので、呼び出し側が使い回す。
+pub fn painted(width: u32, height: u32, color: impl Fn(u32, u32) -> Rgba) -> Arc<RenderImage> {
+    let buffer = image::RgbaImage::from_fn(width, height, |x, y| {
+        let Rgba { r, g, b, a } = color(x, y);
+        image::Rgba([b, g, r, a].map(|part| (part * 255.).round() as u8))
+    });
+    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
 }
 
 #[cfg(test)]

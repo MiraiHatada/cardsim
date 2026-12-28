@@ -2,17 +2,24 @@
 
 use cardsim_app::{BoardCardView, Evolution, Seat, Zone};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div};
+use gpui_kit::{
+    AnyElement, Div, ElementId, IntoElement, ParentElement, Role, Stateful, TestSupportExt as _,
+    div,
+};
 
 use crate::ids;
 use cardsim_gui_parts::unit::unit;
 use cardsim_gui_parts::widgets::{
-    BOARD_W, CardFace, CardNumbers, CardSize, ORNAMENT_H, StatValues, Ui, card as card_part,
-    labelled, ornament,
+    BOARD_W, CardFace, CardFrame, CardNumbers, CardSize, ORNAMENT_H, StatValues, Ui,
+    card as card_part, labelled, ornament,
 };
 
 use crate::input::{InfoCard, Touch};
+use crate::lift::{
+    GROWN, GROWN_WIDE, lift_shadow, lifted, lifted_while_pointed, reading_line, target_ring,
+};
 use crate::scene::{BoardScene, Mark};
+use crate::veil::{VEIL, card_veil};
 use crate::view::{FIELD_ROW_H, FIELD_ROW_W, pulse};
 
 /// 場のカードの間隔。
@@ -39,14 +46,10 @@ pub(crate) fn board_row(ui: Ui, scene: &BoardScene, seat: Seat, touch: Touch<'_>
     row = touch.droppable(palette, row, scene.marks.droppers(zone), zone);
     let tiles = view.board.iter().map(|card| {
         let zone = Zone::board(seat, card.slot);
-        board_tile(
-            ui,
-            seat,
-            card,
-            scene.marks.at(zone),
-            scene.marks.droppers(zone),
-            touch,
-        )
+        let mut mark = scene.marks.at(zone);
+        // 【モード】では、大きく出した札が使うカードを示すので、場では浮かせない。
+        mark.using &= scene.mode.is_none();
+        board_tile(ui, seat, card, mark, scene.marks.droppers(zone), touch)
     });
     // 上の席の場は、最も古い0番を右端に描く [rule:order.board]。カードの番号は変えない。
     row = if seat == scene.bottom {
@@ -77,23 +80,14 @@ pub(crate) fn board_row(ui: Ui, scene: &BoardScene, seat: Seat, touch: Touch<'_>
     row.test_support().into_any_element()
 }
 
-/// 場のカード。`drops` はこのカードへ落とせるカードの位置。
-fn board_tile(
+/// 場のカードの見た目。操作は呼び出し側が付ける。
+pub(crate) fn field_card(
     ui: Ui,
-    seat: Seat,
+    id: ElementId,
     card: &BoardCardView,
-    mark: Mark,
-    drops: &[Zone],
-    touch: Touch<'_>,
-) -> AnyElement {
-    let palette = ui.palette;
-    let zone = Zone::board(seat, card.slot);
-    let lines = ui.labels.board_card(card);
-    let size = if card.evolution == Evolution::SuperEvolved {
-        CardSize::super_evolved()
-    } else {
-        CardSize::tile(BOARD_W)
-    };
+    size: CardSize,
+    frame: CardFrame,
+) -> Stateful<Div> {
     let numbers = if card.is_follower {
         CardNumbers::Stats(StatValues {
             atk: card.stats.atk,
@@ -129,6 +123,26 @@ fn board_tile(
         numbers,
         unusable: false,
     };
+    let label = ui.labels.board_card(card).join(" ");
+    card_part(ui, id, label, size, &face, frame)
+}
+
+/// 場のカード。`drops` はこのカードへ落とせるカードの位置。
+fn board_tile(
+    ui: Ui,
+    seat: Seat,
+    card: &BoardCardView,
+    mark: Mark,
+    drops: &[Zone],
+    touch: Touch<'_>,
+) -> AnyElement {
+    let palette = ui.palette;
+    let zone = Zone::board(seat, card.slot);
+    let size = if card.evolution == Evolution::SuperEvolved {
+        CardSize::super_evolved()
+    } else {
+        CardSize::tile(BOARD_W)
+    };
     let info = card.info.clone().map(|info| InfoCard {
         image_key: card.image_key.clone(),
         info,
@@ -140,17 +154,16 @@ fn board_tile(
         .w(unit(size.width()))
         .h(unit(FIELD_ROW_H))
         .pt(unit(ORNAMENT_H));
-    let mut tile = card_part(
-        ui,
-        ids::board(seat, card.slot),
-        lines.join(" "),
-        size,
-        &face,
-        mark.frame(),
-    )
-    .on_click(touch.press(zone, info));
+    let mut tile = field_card(ui, ids::board(seat, card.slot), card, size, mark.frame())
+        .aria_selected(mark.selected)
+        .on_click(touch.press(zone, info));
+    if mark.lifted() {
+        tile = tile.shadow(lift_shadow(ui, mark));
+    } else if mark.ringed() {
+        tile = tile.shadow(vec![target_ring(ui)]);
+    }
     if mark.source {
-        tile = touch.drag_source(tile, zone, card.name.clone());
+        tile = touch.drag_source(tile, zone, card.name.clone(), ui.zoom);
     }
     tile = touch.droppable(palette, tile, drops, zone);
     if mark.target {
@@ -160,11 +173,36 @@ fn board_tile(
             6.,
         ));
     }
+    if mark.reading {
+        tile = tile.child(reading_line(ui, zone));
+    }
     wrapper = wrapper.child(tile.test_support());
     if let Some(ornament) = ornament(palette, card.evolution) {
-        wrapper = wrapper.child(ornament);
+        wrapper = wrapper.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .when(mark.dark, |layer| layer.opacity(1. - VEIL))
+                .child(ornament),
+        );
     }
-    wrapper.into_any_element()
+    if mark.dark {
+        wrapper = wrapper.child(card_veil(ui, ORNAMENT_H, (size.width(), size.height())));
+    }
+    let grown = match card.evolution {
+        Evolution::SuperEvolved => GROWN_WIDE,
+        _ => GROWN,
+    };
+    let (id, room) = (ids::lift(zone), (size.width(), FIELD_ROW_H));
+    let tile = wrapper.into_any_element();
+    if mark.attacked && touch.operable {
+        lifted_while_pointed(id, room, ORNAMENT_H, grown, tile)
+    } else {
+        lifted(id, room, if mark.lifted() { grown } else { 1. }, tile)
+    }
+    .into_any_element()
 }
 
 #[cfg(test)]

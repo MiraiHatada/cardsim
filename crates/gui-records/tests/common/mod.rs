@@ -15,7 +15,7 @@ use cardsim_app::{
     Match, PlayerRecord, RecordId, ScreenName, Session, Settings, UserStore,
 };
 use cardsim_gui_frame::{Requests, ScreenEntry, SettingsStore, Shared, Shell};
-use cardsim_gui_play::{PlayConfig, PlayOptions, PlayTabs, PlayView};
+use cardsim_gui_play::{Gap, PlayOptions, PlayTabs, PlayView};
 use cardsim_gui_records::{RecordsScreen, RecordsView};
 use cardsim_kamo::write_record;
 use cardsim_testcards::TestDeck;
@@ -517,7 +517,9 @@ pub(crate) fn open_records_with(
     });
     let options = PlayOptions {
         decks: Vec::new(),
-        config: PlayConfig::default(),
+        new_game: None,
+        seed: None,
+        gap: Gap::Normal,
         initial_match: None,
         show_hidden: false,
         record_file_name: None,

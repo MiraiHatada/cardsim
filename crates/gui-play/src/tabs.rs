@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::ids;
 use crate::view::PlayView;
-use crate::{PlayConfig, PlayOptions};
+use crate::{Gap, PlayOptions};
 
 /// 前に出したタブを、横にスクロールして見える所まで動かすフレーム数。
 /// 最初のフレームで頼んだスクロールは捨てられるので、数フレームのあいだ頼み直す。
@@ -47,8 +47,10 @@ struct Editing {
 pub struct PlayTabs {
     tabs: TabSet<Entity<PlayView>>,
     shared: Shared,
-    /// 起動のときに読んだデッキの一覧。全部のタブで使う。
+    /// 起動時に読み込んだデッキの一覧。DBが無いときは新しいタブでもこの一覧を使う。
     decks: Vec<StoredDeck>,
+    /// 手と手の間。全タブで共通。
+    gap: Gap,
     labels: Labels,
     tab_scroll: ScrollHandle,
     /// 前に出したタブを横スクロールで見える所まで動かす残りのフレーム数。
@@ -69,6 +71,7 @@ impl PlayTabs {
     pub fn new(shared: Shared, options: PlayOptions, cx: &mut Context<Self>) -> Self {
         let labels = shared.labels;
         let decks = options.decks.clone();
+        let gap = options.gap;
         let record_tab = options
             .initial_match
             .as_ref()
@@ -79,6 +82,7 @@ impl PlayTabs {
             tabs: TabSet::new(view.clone()),
             shared,
             decks,
+            gap,
             labels,
             tab_scroll: ScrollHandle::new(),
             follow: 0,
@@ -253,9 +257,14 @@ impl PlayTabs {
         if front.read(cx).is_setup() {
             return;
         }
-        let config = front.read(cx).config().clone();
         let number = self.take_number();
-        let view = new_view(&self.shared, &self.decks, setup_options(config), number, cx);
+        let view = new_view(
+            &self.shared,
+            &self.decks,
+            setup_options(self.gap),
+            number,
+            cx,
+        );
         let previous = self.tabs.front_id();
         let id = self.tabs.add(view.clone());
         self.watch(id, &view, cx);
@@ -366,9 +375,9 @@ impl PlayTabs {
                 view.update(cx, PlayView::reset);
                 self.tabs.close(id, Some(view));
             } else {
-                let config = view.read(cx).config().clone();
                 let number = self.take_number();
-                let setup = new_view(&self.shared, &self.decks, setup_options(config), number, cx);
+                let options = setup_options(self.gap);
+                let setup = new_view(&self.shared, &self.decks, options, number, cx);
                 self.observed.retain(|(tab, _)| *tab != id);
                 self.watch(id, &setup, cx);
                 self.tabs.close(id, Some(setup));
@@ -536,11 +545,13 @@ impl Focusable for PlayTabs {
     }
 }
 
-/// 始める前の画面のタブの設定。デッキの一覧は [`new_view`] が入れる。
-fn setup_options(config: PlayConfig) -> PlayOptions {
+/// 新しいタブでは保存した対局設定を使う。デッキの一覧は [`new_view`] が渡す。
+fn setup_options(gap: Gap) -> PlayOptions {
     PlayOptions {
         decks: Vec::new(),
-        config,
+        new_game: None,
+        seed: None,
+        gap,
         initial_match: None,
         show_hidden: false,
         record_file_name: None,
@@ -720,7 +731,7 @@ impl cardsim_gui_frame::Screen for PlayTabs {
                 initial_match: Some(game),
                 record_file_name: None,
                 name,
-                ..setup_options(front.read(cx).config().clone())
+                ..setup_options(self.gap)
             },
             0,
             cx,

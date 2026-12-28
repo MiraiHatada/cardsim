@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cardsim_app::{
-    AgentKind, Cards, Locale, Match, MenuName, Notice, ScreenName, Session, Settings, Theme,
+    AgentKind, Cards, DeckId, GameForm, Locale, Match, MenuName, NewGame, Notice, ScreenName,
+    Session, Settings, Theme,
 };
 use cardsim_gui_frame::{
     About, ChooseTheme, MenuItem, OpenMenu, Request, Screen, ScreenEntry, ScreenMenus,
@@ -545,6 +546,25 @@ fn the_theme_switches_and_is_saved(cx: &mut TestAppContext) {
     }
 }
 
+/// 対局の設定を変更するとすぐにファイルに保存し、テーマは変えない。
+#[gpui_kit::test]
+fn the_new_game_is_saved_to_the_settings_file(cx: &mut TestAppContext) {
+    let dark = settings(Theme::GitHubDark, Locale::Ja);
+    let path = temp_settings("new-game", &dark);
+    let store = SettingsStore::new(dark.clone(), dark.clone(), Some(path.clone()));
+    let new_game = NewGame {
+        decks: [Some(DeckId::new(3)), None],
+        form: GameForm::Manual,
+        ..NewGame::default()
+    };
+    let store = cx.update(|cx| cx.new(|_| store));
+    cx.update(|cx| store.update(cx, |store, cx| store.set_new_game(new_game, cx)))
+        .expect("the settings are written");
+    assert_eq!(cx.update(|cx| *store.read(cx).new_game()), new_game);
+    let saved = Settings::load(&path).0;
+    assert_eq!(saved.new_game, new_game);
+    assert_eq!(saved.theme, dark.theme);
+}
 #[gpui_kit::test]
 fn the_language_of_the_launch_argument_is_not_saved(cx: &mut TestAppContext) {
     // 期待する値はどちらも既定と違うものにする。既定と同じだと、ファイルが消えても通る。

@@ -46,7 +46,7 @@ impl Game {
                 }
                 ctx.fanfare_activated += 1;
                 for ability in db.get(card).abilities(Trigger::Fanfare) {
-                    self.exec(db, &ability.effect, ctx)?;
+                    self.exec_turn(db, &ability.effect, ctx)?;
                 }
             }
             Effect::Repeat(n, inner) => {
@@ -62,7 +62,8 @@ impl Game {
             Effect::Modes(options) => {
                 for (i, option) in options.iter().enumerate() {
                     if ctx.modes.contains(&(i as u8)) {
-                        self.exec(db, option, ctx)?;
+                        // 選択肢ごとに別の能力として働く [rule:mode.options-separate]。
+                        self.exec_turn(db, option, ctx)?;
                     }
                 }
             }
@@ -112,7 +113,7 @@ impl Game {
                 };
                 let step = usize::from(*seq_step) % options.len();
                 *seq_step = ((step + 1) % options.len()) as u8;
-                self.exec(db, &options[step], ctx)?;
+                self.exec_turn(db, &options[step], ctx)?;
             }
             Effect::NextUnusedOption(options) => {
                 // まだ働いていない最初の能力を働かせる [rule:crest.sequential]。
@@ -124,7 +125,7 @@ impl Game {
                     return Ok(());
                 };
                 self.mark_option_used(ctx.controller, source, pick);
-                self.exec(db, &options[pick], ctx)?;
+                self.exec_turn(db, &options[pick], ctx)?;
             }
             Effect::Remember(t) => {
                 ctx.remembered = self.target_units(db, t, ctx)?;
@@ -181,7 +182,7 @@ impl Game {
                 let pick = pool[self.pick_public(&candidates)];
                 // 働いた選択肢を覚える（次回以降は選ばれない）。
                 self.mark_option_used(ctx.controller, source, pick);
-                self.exec(db, &options[pick], ctx)?;
+                self.exec_turn(db, &options[pick], ctx)?;
             }
             // `exec_step` はこの関数が扱う効果だけを送る（この match にワイルドカードは無い）。
             _ => unreachable!("exec_step routes {effect:?} to another group"),
@@ -245,9 +246,9 @@ impl Game {
         ctx: &mut Ctx,
     ) -> Result<(), Unseen> {
         if matches!(reveal, OptionReveal::Owner) {
-            self.with_private_options(ctx.controller, |game| game.exec(db, effect, ctx))
+            self.with_private_options(ctx.controller, |game| game.exec_turn(db, effect, ctx))
         } else {
-            self.exec(db, effect, ctx)
+            self.exec_turn(db, effect, ctx)
         }
     }
 }

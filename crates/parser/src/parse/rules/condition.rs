@@ -311,7 +311,7 @@ pub(in crate::parse) fn take_cond_prefix(cur: &mut Cur<'_>, prev: Option<&Cond>)
     }
     if let Some(n) = take_num_before(&mut probe, "Xが", "以上なら、") {
         *cur = probe;
-        return Some(Cond::SpellboostsAtLeast(n));
+        return Some(Cond::XRaisedAtLeast(n));
     }
     if let Some(n) = take_num_before(&mut probe, "これのコストが", "でないなら、") {
         *cur = probe;
@@ -374,7 +374,7 @@ pub(in crate::parse) fn take_cond_prefix(cur: &mut Cur<'_>, prev: Option<&Cond>)
 }
 
 /// 「5なら、」「20以上なら、」「15以下なら、」：
-/// 直前の条件の数を繰り返すだけの条件の節で、主語は文面が省く（「これのコストが7なら、…。5なら、…。」はこのカードのコスト、「Xが10以上なら、…。20以上なら、…。」はスペルブーストの回数）。
+/// 直前の条件の数を繰り返すだけの条件の節で、主語は文面が省く（「これのコストが7なら、…。5なら、…。」はこのカードのコスト、「Xが10以上なら、…。20以上なら、…。」はX）。
 /// 述語は同じ能力の前の条件から取る。数の形がその述語に合わない節は読まない。
 pub(in crate::parse) fn take_elided_cond_prefix(cur: &mut Cur<'_>, prev: &Cond) -> Option<Cond> {
     let mut probe = *cur;
@@ -410,7 +410,7 @@ fn cond_with_at_least(cond: &Cond, n: u8) -> Option<Cond> {
         Cond::ComboAtLeast(_) => Cond::ComboAtLeast(n),
         Cond::RallyAtLeast(_) => Cond::RallyAtLeast(n),
         Cond::GaugeAtLeast(_) => Cond::GaugeAtLeast(n),
-        Cond::SpellboostsAtLeast(_) => Cond::SpellboostsAtLeast(n),
+        Cond::XRaisedAtLeast(_) => Cond::XRaisedAtLeast(n),
         Cond::FusedCostAtLeast(_) => Cond::FusedCostAtLeast(n),
         Cond::FusedKindsAtLeast(_) => Cond::FusedKindsAtLeast(n),
         Cond::HandCountAtLeast(_) => Cond::HandCountAtLeast(n),

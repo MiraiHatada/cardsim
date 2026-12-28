@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, SigilKind, Tribes};
 use crate::effect::{
     AbilityHome, Actor, CardFilter, ChoiceFilter, Cond, Effect, EvolveKind, FaithGain,
-    FusionFilter, PlayFacts, Settled, Target, Trigger, Value, WatchCommon, WatchEvent,
+    FusionFilter, PlayFacts, Target, Trigger, Value, WatchCommon, WatchEvent,
 };
 use crate::random::RandomValue;
 use crate::rules::SUPER_EVOLVE_TURN;
@@ -120,11 +120,16 @@ pub(crate) struct Ctx {
     /// 消滅を見張る能力には、能力を持つカードではなく消滅したカードの姿が入る。
     /// [rule:grant.lastword-evolved-state]
     pub gone: Option<crate::state::GoneUnit>,
-    /// このカードがスペルブーストした回数：解決中のカードのプレイ時のスペルブーストの回数（`Value::SpellboostsFrom`、`Cond::SpellboostsAtLeast`） [rule:spellboost.x-from-count]。
-    pub this_spellboosts: u8,
-    /// ターン終了を押した時点で決めたものを、効果の木構造の中の番地（`Settled::address`）と値の組で持つ。
-    /// 条件は `eval_cond` が、ターン終了時の「信仰値を-nして」を払えるかは `Effect::PayFaith` の解決が、判定し直さずにこれを使う [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。
-    pub settled: Vec<(usize, bool)>,
+    /// 解決中のカードのXの増加分（`Value::XFrom`、`Cond::XRaisedAtLeast`） [rule:spellboost.x-raised]。
+    /// プレイしたカードではプレイ時点の値を使う。`Effect::RaiseX` は同じ能力の後続の段が参照するこの値も更新する。
+    pub this_x_raised: u8,
+    /// 契機やプレイの時点での条件の判定結果を、効果の木構造の中の番地と組にして持つ。
+    /// `eval_cond` は条件を再判定せず、この結果を使う [rule:resolve.condition-at-event] [rule:cond.highlander-at-play]。
+    /// `None` は見えないカードがあって判定できなかったことを表す。
+    pub settled: Vec<(usize, Option<bool>)>,
+    /// 能力の番が来た時点で支払えなかった段の番地 [rule:resolve.payment-at-start]。
+    /// ここに無い段でも、支払う時点で足りなければ払わない。
+    pub unpayable: Vec<usize>,
     /// X・Y・Zの合計が信仰値になるよう、ランダムに分ける。
     /// `Effect::SplitFaith` が引いた3つの取り分（`Value::FaithSplit`）を持つ [rule:faith.random-split]。
     pub faith_split: [i32; 3],
@@ -237,6 +242,20 @@ impl Game {
         self.exec_step(db, effect, ctx)?;
         self.check_leaders();
         Ok(())
+    }
+
+    /// 能力の番が来たら、支払えるかを判定してから `effect` を働かせる [rule:resolve.payment-at-start]。
+    pub(crate) fn exec_turn(
+        &mut self,
+        db: &CardDb,
+        effect: &Effect,
+        ctx: &mut Ctx,
+    ) -> Result<(), Unseen> {
+        let unpayable = self.unpayable_steps(db, effect, ctx);
+        let outer = core::mem::replace(&mut ctx.unpayable, unpayable);
+        let result = self.exec(db, effect, ctx);
+        ctx.unpayable = outer;
+        result
     }
 
     /// リーダーを参照せずに `effect` を働かせる。`exec` がこれを包む。
@@ -359,7 +378,8 @@ impl Game {
             | Effect::SplitFaith
             | Effect::AddCemetery(..)
             | Effect::DestroyOwnCrest(..)
-            | Effect::Spellboost(..) => self.effect_counters(db, effect, ctx),
+            | Effect::Spellboost(..)
+            | Effect::RaiseX(..) => self.effect_counters(db, effect, ctx),
         }
     }
 }

@@ -16,6 +16,9 @@
 //! | [`Cards`]         | カードデータの保持と表示・操作用の情報の構築 |
 //! | [`Labels`]        | 画面に出す固定の文言とその言語               |
 //! | [`Settings`]      | 画面の設定（[`Theme`]・[`Locale`]・記録の一覧の列の幅）とデータのルートの読み書き |
+//! | [`NewGame`]       | 対局の始め方（次の対局に引き継ぐ設定）       |
+//! | [`DeckView`]      | デッキを画面に出す形と、対局に使えるかの判定 |
+//! | [`MulliganView`]  | 公開範囲に応じたマリガンの表示内容           |
 //! | [`DataDirs`]      | 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`） |
 //! | [`UserStore`]     | 利用者のDB（`cardsim-store` の型を出し直す。デッキと記録の表） |
 //! | [`EyePort`]       | 目を起こし、握手を確かめ、読んだ1件を渡し、止める |
@@ -32,6 +35,7 @@ mod cards;
 mod counts;
 mod cue;
 mod deck;
+mod deck_view;
 mod eye_config;
 mod grants;
 mod interaction;
@@ -39,12 +43,15 @@ pub mod labels;
 mod library;
 mod r#match;
 mod moments;
+mod mulligan;
+mod new_game;
 mod notice;
 mod opponent;
 mod record_choices;
 mod record_edit;
 mod record_filter;
 mod rehash;
+mod replay;
 mod rows;
 mod session;
 mod settings;
@@ -63,9 +70,9 @@ pub use archetype::{
     rename_archetype_variant, set_archetype_attributes, set_archetype_name, set_deck_archetype,
 };
 pub use board::{
-    BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestView, ExtraPp, FaceView,
-    FaithView, HandCardView, HandStats, HandView, ListedCardView, PhaseView, PlayedCardView,
-    SeatView, Visibility,
+    BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestKey, CrestView, ExtraPp,
+    FaceView, FaithView, HandCardView, HandStats, HandView, ListedCardView, PhaseView,
+    PlayedCardView, PlayingCard, SeatView, Visibility,
 };
 pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError};
 pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
@@ -75,9 +82,16 @@ pub use deck::{
     deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
     save_deck,
 };
+pub use deck_view::{
+    COST_BUCKETS, DECK_FACES, DeckJudgment, DeckLastUse, DeckReason, DeckUsed, DeckView,
+    DeckViewRow, deck_last_uses, deck_used,
+};
 pub use eye_config::eye_config;
 pub use grants::{GrantEffect, GrantSource, GrantView, unit_grants};
-pub use interaction::{ActionEntry, Button, Interaction, ModeOption, ModePrompt, Place, Zone};
+pub use interaction::{
+    ActionEntry, Button, CardAction, FusionMaterial, FusionPrompt, Interaction, ModeOption,
+    ModePrompt, Place, Zone,
+};
 pub use labels::{CARD_BACK, DiscName, Labels, MenuName, RecordCell, ScreenName, StatRow};
 pub use library::{
     ExportFailure, ExportReport, ImportError, ImportFailure, ImportReport, Imported, PlayerName,
@@ -86,6 +100,10 @@ pub use library::{
 };
 pub use r#match::{AgentJob, AgentOutcome, DeckTitle, Match, RenameOutcome};
 pub use moments::{EndReason, MomentEvent, MomentView, end_reason};
+pub use mulligan::{
+    DeckRow, MulliganChoice, MulliganExchange, MulliganSeat, MulliganState, MulliganView,
+};
+pub use new_game::{GameForm, NewGame, Seating, TurnOrder};
 pub use notice::{DeckRejection, Notice, RecordProblem};
 pub use opponent::AgentKind;
 pub use record_choices::{
@@ -102,6 +120,7 @@ pub use record_filter::{
     RecordFilterChoices, SelfOutcome, TagFilter,
 };
 pub use rehash::{RehashError, RehashStop, RehashedRecord, rehash_record, rehash_record_file};
+pub use replay::{Chosen, Declaration, MoveList, MoveOrigin, MoveSpan, ReplayMove};
 pub use rows::LogPart;
 pub use session::{
     CandidateRecord, GameSetup, RecordError, Resume, Session, Step, ThinkRecord, think_record,
@@ -194,7 +213,7 @@ pub use cardsim_kamo::{
 // 上のビューが持つ core の型。画面はこのクレートだけに依存し、`Game` に触れない。
 pub use cardsim_core::{
     Action, AttackTarget, CardId, CardKind, Class, Evolution, InstanceId, KeywordChange, Keywords,
-    Outcome, RandomValue, Rarity, Seat, Stage, StageKind, StatsChange, Tribes,
+    LeaderMarkChange, Outcome, RandomValue, Rarity, Seat, Stage, StageKind, StatsChange, Tribes,
 };
 
 // 記録の種類（再現できる記録と観測の記録）。記録の文法の型なので、記録の側から再エクスポートする。

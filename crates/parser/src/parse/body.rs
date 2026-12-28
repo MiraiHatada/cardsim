@@ -41,8 +41,8 @@ pub(super) struct Body {
     pub(super) two_slots: bool,
     /// 「元のコストX」のトリガーの定義の文。トリガーの能力で `Some`、文を読むと `Some(true)`。
     pub(super) played_cost: Option<bool>,
-    /// ターン終了時に働く能力：条件はターン終了を押した時点で決まる[rule:turn-end.settled]。
-    /// `afterwards` の後ろの条件だけは決め直す[rule:resolve.afterwards]。
+    /// 誘発能力：条件は契機の時点で決まる [rule:resolve.condition-at-event]。
+    /// 「その後、」に続く条件は能力が働く時点で判定する [rule:resolve.afterwards]。
     pub(super) settles: bool,
     /// 「その後、」の位置（空でない段の数）。後ろの段が条件を持つときだけ `Effect::Afterwards` に包む（スクリプトも条件のときに包む）。
     pub(super) afterwards: Option<usize>,
@@ -101,15 +101,20 @@ impl Body {
             .into_iter()
             .filter(|e| !matches!(e, Effect::Seq(v) if v.is_empty()))
             .collect();
-        // 「その後、」に続く条件はターン終了を押した時点では判定しない [rule:resolve.afterwards]。
+        // 「その後、」に続く条件は契機の時点や能力の働き始めには判定しない [rule:resolve.afterwards]。
         // 手札の枠が黄色に光るかの判定にも使わないので、プレイ時の能力でも区別する [fact:screen.card-frames]。
-        if (self.settles || self.at_play)
-            && let Some(at) = self.afterwards
-        {
+        if let Some(at) = self.afterwards {
             let at = at.min(steps.len());
-            // 後続の効果が条件を持つときだけ包む。支払いを条件とするのは、手札の枠の判定だけ。
-            let conditional =
-                |e: &Effect| !e.settled_conds().is_empty() || (self.at_play && holds_payment(e));
+            let judges_conditions = self.settles
+                || self.at_play
+                || matches!(self.trigger, Some(Trigger::Evolve | Trigger::SuperEvolve));
+            // 「その後、」に続く支払いは能力の開始時に判定しないよう、契機を問わず包む [rule:resolve.payment-at-start]。
+            // PPの支払いや手札を捨てる効果は、手札の枠の色を判定するためだけに包む。
+            let conditional = |e: &Effect| {
+                (judges_conditions && !e.settled_conds().is_empty())
+                    || !e.payment_steps().is_empty()
+                    || (self.at_play && holds_payment(e))
+            };
             if steps.iter().skip(at).any(conditional) {
                 let tail = steps.split_off(at);
                 let tail = match tail.len() {
@@ -155,9 +160,7 @@ impl Body {
                 other => other.clone(),
             });
         }
-        self.vars
-            .x_base
-            .map(|n| Value::SpellboostsFrom(i32::from(n)))
+        self.vars.x_base.map(|n| Value::XFrom(i32::from(n)))
     }
 
     /// 「Y」：Xと同じ文が定義する2つ目の値（「X/Yは…元の攻撃力/体力の合計である」）。
@@ -314,15 +317,19 @@ fn parse_body_until(
         // 「…なら、」と書いた条件（「【覚醒】なら、…」を本体の残りを覆う条件のヘッダーと取り違えない）、
         // 本体の途中の条件のヘッダー、前の条件の数を繰り返すだけの節（「これのコストが7なら、…。5なら、…。」）。
         if let Some(mut cond) = take_condition(cur, ctx, last_cond.as_ref()) {
-            // 「Xがn以上なら、」のXは定義の文で決まる。定義が無ければスペルブーストの回数。
-            if matches!(cond, Cond::SpellboostsAtLeast(_)) && body.played_cost.is_some() {
+            // 「Xがn以上なら、」のXは定義の文で決まる。定義が無ければ【スペルブースト時】の能力で増えた数。
+            if matches!(cond, Cond::XRaisedAtLeast(_)) && body.played_cost.is_some() {
                 return Err("a threshold of the X of the played card".into());
             }
-            if let (Cond::SpellboostsAtLeast(n), Some(x)) = (&cond, &body.vars.x) {
+            if let (Cond::XRaisedAtLeast(n), Some(x)) = (&cond, &body.vars.x) {
                 let Value::EnteredThisBattleNamed(id) = x else {
                     return Err("a threshold of X that has no condition".into());
                 };
                 cond = Cond::EnteredThisBattleNamedAtLeast(*id, *n);
+            }
+            // 文面の数は初期値を含み、条件は増加分だけを数える [rule:spellboost.x-raised]。
+            if let (Cond::XRaisedAtLeast(n), Some(start)) = (&cond, body.vars.x_base) {
+                cond = Cond::XRaisedAtLeast(n.saturating_sub(start));
             }
             // 「その後、」の無い重複の条件はプレイした時点で判定する [rule:cond.highlander-at-play]。
             // 前の段が無ければ時点は同じ。
@@ -652,6 +659,56 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_condition_after_afterwards_in_a_triggered_ability_is_a_difference() {
+        // ターン終了時以外の誘発能力でも、「その後、」に続く条件を `Effect::Afterwards` で包まないと契機の時点で判定してしまう [rule:resolve.condition-at-event]。
+        let parsed = abilities(
+            "自分がスペルをプレイしたとき、自分のデッキから9枚を引く。その後、自分のPP最大値が12なら、自分のリーダーを2回復。",
+            &Names::default(),
+            CardKind::Follower,
+        );
+        let condition = Effect::If(
+            Cond::MaxPpAtLeast(12),
+            Box::new(Effect::Heal(Target::OwnLeader, Value::Const(2))),
+        );
+        let with_condition = |condition| {
+            let mut ability = parsed[0].clone();
+            ability.effect = Effect::Seq(vec![Effect::Draw(Value::Const(9)), condition]);
+            [ability]
+        };
+        let differs = |script: &[Ability]| {
+            let check = crate::compare::compare(
+                crate::compare::Target {
+                    id: CardId::new(5550031),
+                    abilities: script,
+                    enhance: &[],
+                    keywords: Keywords::NONE,
+                    countdown: None,
+                    rewrites: &[],
+                    has_spellboost: false,
+                    faith: None,
+                    faith_link: None,
+                },
+                crate::compare::Parsed {
+                    abilities: &parsed,
+                    enhance: &[],
+                    keywords: Keywords::NONE,
+                    countdown: None,
+                    rewrites: &[],
+                    has_spellboost: false,
+                    faith: None,
+                    faith_text_unread: false,
+                    incomplete: false,
+                },
+            );
+            !check.fields.abilities
+        };
+        assert!(differs(&with_condition(condition.clone())));
+        assert!(!differs(&with_condition(Effect::Afterwards(Box::new(
+            condition
+        )))));
+    }
+
+    #[test]
     fn a_condition_after_afterwards_in_a_spell_is_kept_apart() {
         // 手札の枠が黄色に光るかの判定から「その後、」に続く条件を除くため、スペルでも区別する [fact:screen.card-frames]。
         let spell = abilities(
@@ -692,25 +749,59 @@ mod tests {
     }
 
     #[test]
-    fn afterwards_is_not_placed_in_other_abilities_or_without_a_condition() {
-        // 【進化時】などの能力は解決時に条件を判定し、手札の枠の色にも関わらないので包まない。
-        // ターン終了時でも後ろに条件が無ければ包まない。
-        let no_names = Names::default();
-        let evolving = abilities(
-            "【進化時】自分のPP最大値を+2する。その後、自分のPP最大値が12なら、自分のデッキから9枚を引く。",
-            &no_names,
-            CardKind::Follower,
-        );
-        assert_eq!(
-            evolving[0].effect,
-            Effect::Seq(vec![
-                Effect::RaiseMaxPp(2),
-                Effect::If(
-                    Cond::MaxPpAtLeast(12),
-                    Box::new(Effect::Draw(Value::Const(9))),
+    fn a_condition_after_afterwards_in_an_evolve_ability_is_kept_apart() {
+        // 【進化時】【超進化時】でも「その後、」に続く条件は直前の処理が終わってから判定する [rule:resolve.afterwards]。
+        for header in ["【進化時】", "【超進化時】"] {
+            let evolving = abilities(
+                &format!(
+                    "{header}自分のPP最大値を+2する。その後、自分のPP最大値が12なら、自分のデッキから9枚を引く。"
                 ),
-            ])
-        );
+                &Names::default(),
+                CardKind::Follower,
+            );
+            assert_eq!(
+                evolving[0].effect,
+                Effect::Seq(vec![
+                    Effect::RaiseMaxPp(2),
+                    Effect::Afterwards(Box::new(Effect::If(
+                        Cond::MaxPpAtLeast(12),
+                        Box::new(Effect::Draw(Value::Const(9))),
+                    ))),
+                ]),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_payment_after_afterwards_is_kept_apart_under_any_trigger() {
+        // 「その後、」に続く支払いは契機を問わず `Effect::Afterwards` で包む [rule:resolve.payment-at-start]。
+        for header in ["【進化時】", "【アクト】", "【ラストワード】"] {
+            let ability = abilities(
+                &format!(
+                    "{header}自分のPP最大値を+2する。その後、【土の秘術_1】自分のデッキから9枚を引く。"
+                ),
+                &Names::default(),
+                CardKind::Follower,
+            );
+            assert_eq!(
+                ability[0].effect,
+                Effect::Seq(vec![
+                    Effect::RaiseMaxPp(2),
+                    Effect::Afterwards(Box::new(Effect::EarthRite {
+                        cost: 1,
+                        then: Box::new(Effect::Draw(Value::Const(9))),
+                    })),
+                ]),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn afterwards_is_not_placed_without_a_condition() {
+        // ターン終了時でも「その後、」に続く処理に条件も支払いも無ければ包まない。
+        let no_names = Names::default();
         let abilities = abilities(
             "自分のターン終了時、自分のデッキから9枚を引く。その後、自分のリーダーを3回復。",
             &no_names,

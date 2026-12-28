@@ -41,6 +41,7 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | 枠 | `cardsim-gui-frame` | ウィンドウ・メニュー・左の一覧と、画面が共有する状態。どの画面も知らない |
 | 盤面 | `cardsim-gui-board` | 渡された1枚の盤面を描き、押された場所を返す。共有する状態も対局の決まりも知らない |
 | 部品 | `cardsim-gui-parts` | 色・絵・札など、どの画面も使う見た目。状態を持つビューを知らない |
+| 再生 | `cardsim-gui-playback` | いつ、どの盤面と、どの動きを出すかを決める。gpuiも時刻も知らない |
 
 ## crate ごとの表
 
@@ -66,7 +67,8 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/gui-board` | 画面（盤面） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
 | `crates/gui-frame` | 画面（枠） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
 | `crates/gui-parts` | 画面（部品） | shell | lib | — | `cards` | cardsim-app |
-| `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-board, cardsim-gui-frame, cardsim-gui-parts, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
+| `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-board, cardsim-gui-frame, cardsim-gui-parts, cardsim-gui-playback, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
+| `crates/gui-playback` | 画面（再生） | shell | lib | — | — | cardsim-app, cardsim-core(dev), cardsim-testcards(dev) |
 | `crates/gui-records` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-eumenides(dev), cardsim-gui-play(dev), cardsim-kamo(dev), cardsim-testcards(dev) |
 | `crates/kamo` | 素材 | 純粋 | lib | — | `rewrite-decks` | cardsim-core, cardsim-loadout |
 | `crates/loadout` | 値 | 純粋 | lib | — | — | cardsim-core |
@@ -80,7 +82,7 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/solve` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-cards(dev) |
 | `crates/store` | サービス | shell | lib | — | — | cardsim-core, cardsim-kamo, cardsim-loadout, cardsim-record, cardsim-testcards(dev) |
 | `crates/testcards` | 道具 | 純粋 | lib | — | — | cardsim-cards, cardsim-core, cardsim-data |
-| `crates/vision` | 窓口 | shell | lib | — | `eye` | cardsim-cards, cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-nerve |
+| `crates/vision` | 窓口 | shell | lib | — | `covers`, `eye` | cardsim-cards, cardsim-core, cardsim-cv, cardsim-data, cardsim-files, cardsim-nerve |
 
 ## 製品
 
@@ -209,12 +211,16 @@ graph TD
     subgraph parts["部品"]
         gui-parts
     end
+    subgraph playback["再生"]
+        gui-playback
+    end
     gui --> gui-frame
     gui --> gui-play
     gui --> gui-records
     gui-play --> gui-board
     gui-play --> gui-frame
     gui-play --> gui-parts
+    gui-play --> gui-playback
     gui-records --> gui-frame
     gui-records --> gui-parts
     gui-frame --> gui-parts

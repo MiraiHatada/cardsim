@@ -475,3 +475,21 @@ fn scale_spread_lowers_enemy_life_on_its_owners_two_turn_ends() {
     step(&mut g, &db, Action::EndTurn);
     assert!(g.player(Seat::First).leader_area.crests.is_empty());
 }
+
+/// (card:10813310) の+1/+1が先に働き、(card:10314112) の-1/-1が次に働く 《FAQ:6nbopbk97ngm》。
+/// 1/1で出たフォロワーはどちらも1/1で場に残る。
+#[test]
+fn water_mirror_buff_works_before_the_kururu_crest() {
+    let db = card_db();
+    let mut g = setup_hand(&db, &[10813310], 5);
+    common::set_deck(&mut g, Seat::First, &[QUICKBLADER, common::KNIGHT]);
+    hold_crest(&mut g, Seat::First, KURURU_CREST, Some(2));
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let stats: Vec<(i32, i32)> = g
+        .player(Seat::First)
+        .board
+        .iter()
+        .map(|u| (u.atk, u.life))
+        .collect();
+    assert_eq!(stats, vec![(1, 1), (1, 1)]);
+}

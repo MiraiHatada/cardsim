@@ -1,4 +1,4 @@
-//! 画面の設定（テーマ・言語・データのルート・記録の一覧の列の幅）。
+//! 画面の設定（テーマ・言語・データのルート・記録の一覧の列の幅・新しい対局の始め方）。
 //!
 //! 画面は設定を `%APPDATA%\cardsim\settings.toml` に保存する（`APPDATA` が無ければ保存しない）。
 //! 起動の引数（`--theme`・`--lang`・`--data-root`）は保存した値に重ねるだけで、書き戻さない。
@@ -11,8 +11,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cardsim_files::settings::{SettingValue, SettingsContents};
+use cardsim_loadout::FormatWord;
+use cardsim_store::DeckId;
 
 use crate::Locale;
+use crate::new_game::{GameForm, NewGame, TurnOrder};
+use crate::opponent::AgentKind;
 use crate::theme::Theme;
 
 /// 画面の設定。
@@ -28,6 +32,10 @@ pub struct Settings {
     pub record_columns: BTreeMap<String, f32>,
     /// 記録の画面の絞り込みの欄を開いておくか。既定は開く。
     pub record_filter_open: bool,
+    /// 前回の対局を始めたときの設定。
+    ///
+    /// 消えたデッキのIDが残ることがあるので、使う前に [`NewGame::forget_missing_decks`] に今のデッキの一覧を渡す。
+    pub new_game: NewGame,
 }
 
 impl Default for Settings {
@@ -38,6 +46,7 @@ impl Default for Settings {
             data_root: None,
             record_columns: BTreeMap::new(),
             record_filter_open: true,
+            new_game: NewGame::default(),
         }
     }
 }
@@ -83,7 +92,8 @@ impl Settings {
 
     /// 設定の表。列の幅は名前の昇順に並べる。
     ///
-    /// 既定のままの欄も書く。書いて読んで書くと、同じ文書になる。
+    /// テーマと言語は既定のままでも書く。`[records]` と `[new_game]` は既定のままなら書かない。
+    /// 保存した設定を読み込んで再び保存しても内容は変わらない。
     fn to_table(&self) -> BTreeMap<String, SettingValue> {
         let mut table = BTreeMap::new();
         table.insert(
@@ -116,8 +126,33 @@ impl Settings {
             }
             table.insert("records".to_string(), SettingValue::Table(records));
         }
+        if self.new_game != NewGame::default() {
+            table.insert(
+                "new_game".to_string(),
+                SettingValue::Table(new_game_table(&self.new_game)),
+            );
+        }
         table
     }
+}
+
+/// `[new_game]` の表。デッキなしの欄は書かない。
+fn new_game_table(new_game: &NewGame) -> BTreeMap<String, SettingValue> {
+    let mut table = BTreeMap::new();
+    for (key, deck) in ["left_deck", "right_deck"].into_iter().zip(new_game.decks) {
+        if let Some(deck) = deck {
+            table.insert(key.to_string(), SettingValue::Integer(deck.raw()));
+        }
+    }
+    for (key, word) in [
+        ("form", new_game.form.name()),
+        ("turn_order", new_game.turn_order.name()),
+        ("agent", new_game.agent.name()),
+        ("format", new_game.format.as_str()),
+    ] {
+        table.insert(key.to_string(), SettingValue::String(word.to_string()));
+    }
+    table
 }
 
 /// 読んだ表を設定にする。読めない欄は警告にして飛ばす。
@@ -164,8 +199,105 @@ fn read_field(
             SettingValue::Table(records) => read_records(path, records, settings, warnings),
             other => warn_type(path, warnings, "records", "a table", &other),
         },
+        "new_game" => match value {
+            SettingValue::Table(table) => read_new_game(path, table, settings, warnings),
+            other => warn_type(path, warnings, "new_game", "a table", &other),
+        },
         other => warn(path, warnings, other, "unknown field"),
     }
+}
+
+/// `[new_game]` の表を読む。読めない欄はその欄だけを既定のままにする。
+fn read_new_game(
+    path: &Path,
+    table: BTreeMap<String, SettingValue>,
+    settings: &mut Settings,
+    warnings: &mut Vec<String>,
+) {
+    let new_game = &mut settings.new_game;
+    for (key, value) in table {
+        let field = format!("new_game.{key}");
+        match key.as_str() {
+            "left_deck" => read_deck(path, warnings, &field, value, &mut new_game.decks[0]),
+            "right_deck" => read_deck(path, warnings, &field, value, &mut new_game.decks[1]),
+            "form" => read_word(
+                path,
+                warnings,
+                &field,
+                value,
+                GameForm::parse,
+                &mut new_game.form,
+            ),
+            "turn_order" => read_word(
+                path,
+                warnings,
+                &field,
+                value,
+                TurnOrder::parse,
+                &mut new_game.turn_order,
+            ),
+            "agent" => read_word(
+                path,
+                warnings,
+                &field,
+                value,
+                AgentKind::parse,
+                &mut new_game.agent,
+            ),
+            "format" => read_word(
+                path,
+                warnings,
+                &field,
+                value,
+                parse_format_word,
+                &mut new_game.format,
+            ),
+            _ => warn(path, warnings, &field, "unknown field"),
+        }
+    }
+}
+
+/// デッキのIDを読む。
+fn read_deck(
+    path: &Path,
+    warnings: &mut Vec<String>,
+    field: &str,
+    value: SettingValue,
+    deck: &mut Option<DeckId>,
+) {
+    match value {
+        SettingValue::Integer(id) => *deck = Some(DeckId::new(id)),
+        other => warn_type(path, warnings, field, "an integer", &other),
+    }
+}
+
+/// 語の欄を読む。知らない語なら `target` を変えない。
+fn read_word<T>(
+    path: &Path,
+    warnings: &mut Vec<String>,
+    field: &str,
+    value: SettingValue,
+    parse: impl FnOnce(&str) -> Option<T>,
+    target: &mut T,
+) {
+    match value {
+        SettingValue::String(text) => match parse(&text) {
+            Some(parsed) => *target = parsed,
+            None => warn(path, warnings, field, &format!("unknown word {text:?}")),
+        },
+        other => warn_type(path, warnings, field, "a string", &other),
+    }
+}
+
+/// 形式の語を読む。
+fn parse_format_word(text: &str) -> Option<FormatWord> {
+    [
+        FormatWord::Rotation,
+        FormatWord::Unlimited,
+        FormatWord::Infinity,
+    ]
+    .into_iter()
+    .find(|word| word.as_str() == text)
 }
 
 /// `[records]` の表を読む。読む欄は `columns` と `filter_open` で、ほかの欄は警告にする。

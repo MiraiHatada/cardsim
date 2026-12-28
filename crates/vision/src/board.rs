@@ -107,18 +107,24 @@ const MAX_OFFSET: f32 = 0.75;
 /// バッジの重心は数字によってずれる。1080pで測ったずれの中央値を使い、矩形を広げて上に寄せる。
 #[must_use]
 pub fn overlay_rect(rect: &Rect, side: Side) -> Rect {
+    let (x0, y0, width) = overlay_origin(rect, side);
+    Rect {
+        x0,
+        y0,
+        x1: x0 + width,
+        y1: y0 + width / SLOT_ASPECT,
+    }
+}
+
+/// [`overlay_rect`] の左上の角と幅。右端と左端の差から幅を求めると丸め誤差が生じるので、計算に使った幅を返す。
+pub(crate) fn overlay_origin(rect: &Rect, side: Side) -> (f32, f32, f32) {
     let (rise, grow) = match side {
         Side::Enemy => (2.9, 4.7),
         Side::Me => (4.1, 5.6),
     };
     let width = rect.width() * ((165.0 + grow) / 165.0);
     let y0 = rect.y0 - rect.height() * (rise / 235.0);
-    Rect {
-        x0: rect.x0,
-        y0,
-        x1: rect.x0 + width,
-        y1: y0 + width / SLOT_ASPECT,
-    }
+    (rect.x0, y0, width)
 }
 
 /// 盤面のカードの同定結果。

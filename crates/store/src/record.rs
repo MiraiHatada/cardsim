@@ -15,7 +15,7 @@ use cardsim_loadout::FormatKind;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::archetype::{ArchetypeId, ArchetypeIds, SeatArchetype, VariantId, parse_seat_state};
-use crate::deck::{DeckVersionId, class_from_word, format_kind, trimmed_tags};
+use crate::deck::{DeckId, DeckVersionId, class_from_word, format_kind, trimmed_tags};
 use crate::open::{StoreRead, StoreWrite, UserStore, unix_seconds};
 use crate::player::PlayerId;
 
@@ -264,6 +264,11 @@ impl UserStore {
         self.read()?.list_records()
     }
 
+    /// デッキごとの最終使用日時。集計方法は [`StoreRead::deck_last_played`] を参照。
+    pub fn deck_last_played(&self) -> Result<BTreeMap<DeckId, i64>, String> {
+        self.read()?.deck_last_played()
+    }
+
     /// ごみ箱の記録を、入れた新しい順に返す。同じ秒でも、後から入れたものが先。
     /// 原文は読まない。
     pub fn trashed_records(&self) -> Result<Vec<RecordEntry>, String> {
@@ -475,6 +480,29 @@ impl StoreRead<'_> {
     /// 原文は読まない。
     pub fn trashed_records(&self) -> Result<Vec<RecordEntry>, String> {
         self.records("deleted_at IS NOT NULL", "trash_order DESC, id DESC")
+    }
+
+    /// デッキの全版を通じて最も新しい対戦日時を返す。対戦日時の無い記録には登録日時を使う。
+    /// ごみ箱の記録は数えず、記録の無いデッキは表に含めない。
+    pub fn deck_last_played(&self) -> Result<BTreeMap<DeckId, i64>, String> {
+        let db = &self.db;
+        let mut statement = self
+            .transaction
+            .prepare(
+                "SELECT v.deck_id, MAX(COALESCE(r.played_at, r.added_at)) \
+                 FROM records r JOIN deck_versions v \
+                 ON v.id = r.first_deck_version_id OR v.id = r.second_deck_version_id \
+                 WHERE r.deleted_at IS NULL GROUP BY v.deck_id",
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
+            .map_err(|error| format!("{db}: {error}"))?;
+        rows.map(|row| {
+            row.map(|(deck, time)| (DeckId::new(deck), time))
+                .map_err(|error| format!("{db}: {error}"))
+        })
+        .collect()
     }
 
     /// 記録に結ばれた仮定のシートを `id` の昇順で返す。

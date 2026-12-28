@@ -45,11 +45,11 @@ impl PlayView {
                     MenuItem::action(labels.menu_cancel_selection(), CancelSelection),
                 ],
             )),
-            view: vec![MenuItem::check(
-                self.show_hidden,
-                labels.show_hidden(),
-                ToggleHidden,
-            )],
+            view: vec![if self.can_toggle_hidden() {
+                MenuItem::check(self.show_hidden, labels.show_hidden(), ToggleHidden)
+            } else {
+                MenuItem::enabled_if(false, labels.show_hidden(), ToggleHidden)
+            }],
             ..ScreenMenus::default()
         }
     }

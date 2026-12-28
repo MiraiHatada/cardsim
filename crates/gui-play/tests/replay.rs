@@ -26,7 +26,7 @@ use common::{armed_tail, open_in, open_session as open, open_tabs, reopened};
 use cardsim_app::{
     Cards, DeckFile, DiscName, GameSetup, Labels, PlayerRecord, Seat, Session, TimelineEntry, Zone,
 };
-use cardsim_core::{Action, Pick, ViewEvent};
+use cardsim_core::{Action, Phase, Pick, ViewEvent};
 use cardsim_eumenides::GreedyAgent;
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_play::{PlayView, ids};
@@ -78,9 +78,15 @@ fn display_step(timeline: &cardsim_app::TimelineView, raw: usize) -> usize {
 #[gpui_kit::test]
 fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
     let cards = common::test_cards();
-    let mut session = played(&cards, 3, ["greedy", "greedy"], 400);
+    let mut session = played(&cards, 3, ["human", "greedy"], 400);
     session.goto(0);
     let last = session.len() - 1;
+    // 手札から選ぶ途中の盤面。‹・› はここで止まらない。
+    let mid_choice: Vec<bool> = session
+        .steps()
+        .iter()
+        .map(|step| matches!(step.game.phase, Phase::Choosing(_)))
+        .collect();
     let (handle, view) = open(cx, Arc::new(cards), session, false);
 
     cx.update_window(handle, |_, window, cx| {
@@ -99,7 +105,7 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
                 })
                 .expect("the display step has a move number")
         };
-        // 3手目は手札からの選択を宣言した手なので、確定した4手目の行を使う。
+        // 3つ目の盤面は手札からの選択の途中なので、確定した4つ目の盤面の行を使う。
         let confirmed = display_step(&timeline, 4);
         let earlier = display_step(&timeline, 2);
         let visible: Vec<usize> = (0..timeline.total)
@@ -114,13 +120,18 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         );
         // 先頭では戻れない。
         window.click(ids::PLAY_PREVIOUS, cx);
-        window.click(ids::PLAY_LOG_FIRST, cx);
         assert_eq!(current(cx), 0);
 
         window.click(ids::PLAY_NEXT, cx);
-        window.click(ids::PLAY_LOG_NEXT, cx);
+        window.click(ids::PLAY_NEXT, cx);
         assert_eq!(current(cx), 2);
-        window.click(ids::PLAY_PREVIOUS, cx);
+        // 人がマリガンで選んでいる間はログの代わりにデッキの残りが出るので、済んだ後の手で押す。
+        assert!(mid_choice[3], "the game chooses from the hand here");
+        window.click(ids::PLAY_LOG_NEXT, cx);
+        assert_eq!(current(cx), 4);
+        window.click(ids::PLAY_LOG_FIRST, cx);
+        assert_eq!(current(cx), 0);
+        window.click(ids::PLAY_NEXT, cx);
         assert_eq!(current(cx), 1);
 
         // `cardsim_gui_play::register` のキーの割り当て。
@@ -163,7 +174,10 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
         assert_eq!(window.find(ids::PLAY_PREVIOUS).disabled(), Some(true));
         assert_ne!(window.find(ids::PLAY_LAST).disabled(), Some(true));
 
-        // 一覧の行はその手を示し、画面の手の行に印が付く。
+        // 一覧の行はその手を示し、画面の手の行に印が付く。マリガンの後まで進めて一覧を出す。
+        window.press("right", cx);
+        window.press("right", cx);
+        window.render_frame(cx);
         window.click(ids::play_step(confirmed), cx);
         assert_eq!(current(cx), 4);
         window.render_frame(cx);
@@ -177,8 +191,12 @@ fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
             Some(position_text(move_at(confirmed), last_move).as_str())
         );
 
-        // 表示上の手を順に進めてから開始時まで戻す。隠した手は飛ばす。
-        for &raw in visible.iter().skip(confirmed + 1) {
+        // 1手ずつ進めてから開始時まで戻す。隠した手と選択の途中は飛ばす。
+        for &raw in visible
+            .iter()
+            .skip(confirmed + 1)
+            .filter(|&&raw| !mid_choice[raw])
+        {
             window.press("right", cx);
             assert_eq!(current(cx), raw);
         }
@@ -251,6 +269,7 @@ fn a_hidden_tail_belongs_to_the_last_visible_step(cx: &mut TestAppContext) {
         assert_eq!(view.read(cx).session().unwrap().current(), previous);
 
         // 有効化前の盤面を直接開いても、選択中の行が指すのは履歴の末尾。
+        // 隠した手は最後の1手に含まれるので、「次へ」はその手の終わりへ移る。
         assert!(view.update(cx, |view, cx| view.go_to(last - 1, cx)));
         window.render_frame(cx);
         let before_tail = view.read(cx).screen().expect("a game").timeline.clone();
@@ -258,10 +277,11 @@ fn a_hidden_tail_belongs_to_the_last_visible_step(cx: &mut TestAppContext) {
         assert_eq!(before_tail.session_step(before_tail.current), Some(last));
         assert!(!before_tail.can_go_forward(), "only hidden steps are ahead");
         window.click(ids::PLAY_NEXT, cx);
-        window.click(ids::PLAY_LAST, cx);
-        assert_eq!(view.read(cx).session().unwrap().current(), last - 1);
+        assert_eq!(view.read(cx).session().unwrap().current(), last);
 
-        // 選択中の行を押すと履歴の末尾へ移る。
+        // 選択中の行を押しても履歴の末尾へ移る。
+        assert!(view.update(cx, |view, cx| view.go_to(last - 1, cx)));
+        window.render_frame(cx);
         window.click(ids::play_step(before_tail.current), cx);
         assert_eq!(view.read(cx).session().unwrap().current(), last);
     })
@@ -272,9 +292,9 @@ fn a_hidden_tail_belongs_to_the_last_visible_step(cx: &mut TestAppContext) {
 fn a_step_shows_its_board_and_its_candidates(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     // 思考はメモリの上だけなので、候補は指した対局で確かめる（記録には書かない）。
-    let original = played(&cards, 4, ["greedy", "greedy"], 400);
+    let original = played(&cards, 4, ["human", "greedy"], 400);
     let session = original.clone();
-    // 期待する候補の行は、指した対局の思考から、画面の文字の形を書き下して作る。手札は伏せている。
+    // 期待する候補の行は、指した対局の思考から、画面の文字の形を書き下して作る。後攻の手札は伏せている。
     let last = original.steps().last().expect("a last step");
     let before = &original.steps()[original.len() - 2].game;
     let think = last
@@ -297,7 +317,7 @@ fn a_step_shows_its_board_and_its_candidates(cx: &mut TestAppContext) {
                 cards.catalog(),
                 action,
                 last.action,
-                cardsim_app::Visibility::hidden().hand_face_up,
+                cardsim_app::Visibility::for_seats([true, false], false).hand_face_up,
                 cardsim_app::Locale::Ja,
             );
             let value = candidate.value.expect("the greedy agent scores each move");
@@ -319,17 +339,15 @@ fn a_step_shows_its_board_and_its_candidates(cx: &mut TestAppContext) {
         window.press("end", cx);
         window.render_frame(cx);
         let screen = view.read(cx).screen().expect("a game");
-        // 両方のリーダー・手札の裏・一覧が描かれ、最後の手には候補がある。
+        // 両方のリーダー・後攻の手札の裏・一覧が描かれ、最後の手には候補がある。
         for seat in [Seat::First, Seat::Second] {
-            let leader = window.find(board_ids::leader(seat));
-            assert!(leader.visible());
-            let hand = screen.board.seat(seat).hand_len;
-            for slot in 0..hand {
-                assert_eq!(
-                    window.find(board_ids::hand(seat, slot)).label(),
-                    Some("SV:WB")
-                );
-            }
+            assert!(window.find(board_ids::leader(seat)).visible());
+        }
+        for slot in 0..screen.board.seat(Seat::Second).hand_len {
+            assert_eq!(
+                window.find(board_ids::hand(Seat::Second, slot)).label(),
+                Some("SV:WB")
+            );
         }
         // 画面の候補の行が記録と同じ。記録された行動の行に印が付く。
         let mut shown: Vec<String> = (0..expected.len())
@@ -354,17 +372,18 @@ fn a_step_shows_its_board_and_its_candidates(cx: &mut TestAppContext) {
                 .contains("対戦終了")
         );
 
-        // トグルで手札を表にする。
+        // CPU同士の対局では、ボタンもキーも効かない。
         window.click(ids::PLAY_TOGGLE_HIDDEN, cx);
-        assert!(view.read(cx).show_hidden());
-        window.render_frame(cx);
-        let label = window
-            .find(board_ids::hand(Seat::First, 0))
-            .label()
-            .map(str::to_string);
-        assert_ne!(label.as_deref(), Some("SV:WB"), "face up after the toggle");
         window.press("h", cx);
         assert!(!view.read(cx).show_hidden());
+        // 公開を直接指定すれば、手札が読める。
+        view.update(cx, |view, cx| view.set_show_hidden(true, cx));
+        window.render_frame(cx);
+        let label = window
+            .find(board_ids::hand(Seat::Second, 0))
+            .label()
+            .map(str::to_string);
+        assert_ne!(label.as_deref(), Some("SV:WB"), "face up");
     })
     .unwrap();
 }
@@ -489,8 +508,14 @@ fn assert_a_face_down_hand_is_never_named(
             }
             // 伏せた手札をクリックしてもカード情報の欄は変わらない。名前を出さず、前の詳細も消さない。
             for seat in [Seat::First, Seat::Second] {
+                // マリガン中は手札の段ではなく、マリガンの枠の札を押す。
+                let card = if screen.mulligan.is_some() {
+                    board_ids::mulligan_card(seat, 0)
+                } else {
+                    board_ids::hand(seat, 0)
+                };
                 if screen.board.seat(seat).hand_len > 0 {
-                    common::click_without_rendering(window, board_ids::hand(seat, 0), cx);
+                    common::click_without_rendering(window, card, cx);
                 }
             }
             window.render_frame(cx);
@@ -566,6 +591,7 @@ fn turning_off_hidden_clears_the_card_info(cx: &mut TestAppContext) {
     let session = greedy_game(&cards, 3);
     let (handle, view) = open(cx, Arc::new(cards), session, true);
     cx.update_window(handle, |_, window, cx| {
+        assert!(view.update(cx, |view, cx| view.go_to(2, cx)));
         window.render_frame(cx);
         window.click(board_ids::hand(Seat::Second, 0), cx);
         window.render_frame(cx);
@@ -836,9 +862,9 @@ fn a_new_game_without_decks_stays_on_the_setup_screen(cx: &mut TestAppContext) {
     let front = cx.update(|cx| opened.tabs.read(cx).front_view().clone());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click(ids::PLAY_START, cx);
-        window.render_frame(cx);
         assert!(front.read(cx).session().is_none());
+        assert!(window.try_find(ids::PLAY_SETUP_EMPTY).is_some());
+        assert!(window.try_find(ids::PLAY_START).is_none());
     })
     .unwrap();
 }
@@ -851,6 +877,7 @@ fn the_hand_of_the_human_seat_stays_face_up(cx: &mut TestAppContext) {
     let session = reopened(&cards, &played);
     let (handle, view) = open(cx, Arc::new(cards), session, false);
     cx.update_window(handle, |_, window, cx| {
+        assert!(view.update(cx, |view, cx| view.go_to(2, cx)));
         window.render_frame(cx);
         let label = |window: &gpui_kit::Window, seat| {
             window
@@ -871,8 +898,9 @@ fn the_hand_of_the_human_seat_stays_face_up(cx: &mut TestAppContext) {
 fn the_hidden_option_opens_with_both_hands_face_up(cx: &mut TestAppContext) {
     let cards = common::test_cards();
     let session = greedy_game(&cards, 3);
-    let (handle, _view) = open(cx, Arc::new(cards), session, true);
+    let (handle, view) = open(cx, Arc::new(cards), session, true);
     cx.update_window(handle, |_, window, cx| {
+        assert!(view.update(cx, |view, cx| view.go_to(2, cx)));
         window.render_frame(cx);
         for seat in [Seat::First, Seat::Second] {
             assert_ne!(window.find(board_ids::hand(seat, 0)).label(), Some("SV:WB"));

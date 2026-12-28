@@ -797,6 +797,7 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
         RecoverEp(count) => format!("RecoverEp({count})"),
         StealCopy(target) => call("StealCopy", &[target_expr(target, level + 1)], level),
         SummonDeadCard => "SummonDeadCard".to_string(),
+        RaiseX(n) => format!("RaiseX({n})"),
         Spellboost(target, count) => call(
             "Spellboost",
             &[target_expr(target, level + 1), value_arg(count, level + 1)],
@@ -979,7 +980,7 @@ fn value_expr(value: &Value, level: usize) -> String {
         AllyWardFollowerCount => "Value::AllyWardFollowerCount".to_string(),
         HandAmuletCount => "Value::HandAmuletCount".to_string(),
         ReturnedCount => "Value::ReturnedCount".to_string(),
-        SpellboostsFrom(n) => format!("Value::SpellboostsFrom({n})"),
+        XFrom(n) => format!("Value::XFrom({n})"),
         AllySigils(kind) => format!("Value::AllySigils(SigilKind::{kind:?})"),
         EnteredThisBattleNamed(card) => {
             format!("Value::EnteredThisBattleNamed({})", card_id(*card))
@@ -1081,7 +1082,7 @@ fn cond_expr(cond: &Cond, level: usize) -> String {
         HandSameCostAtLeast(n) => format!("Cond::HandSameCostAtLeast({n})"),
         OwnLifeAboveEnemy => "Cond::OwnLifeAboveEnemy".to_string(),
         OwnLastWordsCard => "Cond::OwnLastWordsCard".to_string(),
-        SpellboostsAtLeast(n) => format!("Cond::SpellboostsAtLeast({n})"),
+        XRaisedAtLeast(n) => format!("Cond::XRaisedAtLeast({n})"),
         EnteredThisBattleNamedAtLeast(card, n) => format!(
             "Cond::EnteredThisBattleNamedAtLeast({}, {n})",
             card_id(*card)

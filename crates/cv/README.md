@@ -55,6 +55,7 @@ assert_eq!(descriptor.len(), 6 * 7 * 4 * 9);
 | `cvtColor` | `imgproc::rgb_to_gray`<br>`imgproc::rgb_to_hsv` | `COLOR_RGB2GRAY` と `COLOR_RGB2HSV`（Hは0〜179） |
 | `resize` | `imgproc::resize` | 1・3チャンネル。`INTER_AREA` と `INTER_CUBIC`。OpenCVの既定の `INTER_LINEAR` は無い |
 | `warpAffine` | `imgproc::warp_affine` | 1・3チャンネル。`INTER_LINEAR` だけ。画像の外は0 |
+| `remap` | `imgproc::remap` | 3チャンネルだけ。`INTER_LINEAR` と `BORDER_REPLICATE`。地図は `f32` の2枚 |
 | `matchTemplate` | `imgproc::match_template`<br>`imgproc::match_template_f32` | 8ビットと `f32`。`TM_CCOEFF_NORMED` だけ。マスクは無い |
 | `GaussianBlur` | `imgproc::gaussian_blur`<br>`imgproc::gaussian_blur_f32` | 8ビットと `f32` |
 | `Sobel` | `imgproc::sobel` | 横か縦の1次微分。核は3×3、出力は `f32` |

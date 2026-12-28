@@ -249,9 +249,9 @@ fn a_hand_only_spellboost_watch_does_not_work_from_the_deck() {
     );
 }
 
-/// 手札だけで働く【スペルブースト時】も自身のスペルブースト回数を読む。
+/// 手札だけで働く【スペルブースト時】も自身のXの増加分を読む。このカードはXを増やさないので、増加分に2を書き込む。
 #[test]
-fn a_narrowed_spellboost_watch_reads_this_cards_spellboost_count() {
+fn a_narrowed_spellboost_watch_reads_this_cards_raised_x() {
     let mut db = db();
     db.insert(CardDef {
         id: CardId::new(HAND_SPELLBOOST_WATCHER),
@@ -263,7 +263,7 @@ fn a_narrowed_spellboost_watch_reads_this_cards_spellboost_count() {
         abilities: vec![Ability::new(
             Watch::on(Event::Spellboosted).at(Zone::HAND),
             Effect::If(
-                Cond::SpellboostsAtLeast(2),
+                Cond::XRaisedAtLeast(2),
                 Box::new(Effect::Damage(EffectTarget::EnemyLeader, 4.into())),
             ),
         )],
@@ -288,6 +288,7 @@ fn a_narrowed_spellboost_watch_reads_this_cards_spellboost_count() {
         make_hand_card(1200, BOOSTING_SPELL),
         make_hand_card(1201, HAND_SPELLBOOST_WATCHER),
     ];
+    me.hand[1].state_mut().x_raised = 2;
     game.step(&db, Action::Play { hand: 0 }).unwrap();
     assert_eq!(
         game.players[Seat::Second.index()].life,

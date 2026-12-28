@@ -29,6 +29,8 @@ pub(super) struct ToolbarInput {
     pub end_turn: Handler<()>,
     /// 非公開情報の切り替えをクリックした。
     pub toggle_hidden: Handler<()>,
+    /// 非公開情報の切り替えを押せるか。
+    pub can_toggle_hidden: bool,
 }
 
 /// ツールバー：再生の操作と手の位置、新しい対局、記録を保存、ターン終了、非公開情報。
@@ -56,7 +58,7 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
         .bg(palette.toolbar)
         .children(transport(
             ui,
-            &screen.timeline,
+            [screen.can_back, screen.can_forward],
             [
                 ids::PLAY_FIRST,
                 ids::PLAY_PREVIOUS,
@@ -110,7 +112,7 @@ pub(super) fn toolbar(ui: Ui, screen: &PlayScreen, input: &ToolbarInput) -> AnyE
             } else {
                 ui.labels.show_hidden()
             },
-            true,
+            input.can_toggle_hidden,
             screen.show_hidden,
             move |_, window, cx| toggle_hidden(&(), window, cx),
         ))
@@ -152,7 +154,9 @@ pub(super) fn status(ui: Ui, screen: &PlayScreen, opponent: &str) -> AnyElement 
         )
         .child(
             labelled(ids::PLAY_STATUS, Role::Status, screen.status())
-                .when(screen.thinking, |status| status.text_color(palette.notice))
+                .when(screen.shows_thinking(), |status| {
+                    status.text_color(palette.notice)
+                })
                 .child(screen.status())
                 .test_support(),
         )
@@ -186,7 +190,14 @@ pub(super) fn status(ui: Ui, screen: &PlayScreen, opponent: &str) -> AnyElement 
             )
         })
         .child(labels.step_number(screen.timeline.moves))
-        .child(labels.hidden_state(screen.show_hidden))
+        .when(screen.show_hidden, |bar| {
+            let text = labels.hidden_shown();
+            bar.child(
+                labelled(ids::PLAY_HIDDEN_SHOWN, Role::Status, text)
+                    .child(text)
+                    .test_support(),
+            )
+        })
         .into_any_element()
 }
 /// 手の位置（表示中の手 / 手数）。選択と、エクストラPPの有効化・解除を数えない。
@@ -199,9 +210,10 @@ pub(super) fn position(ui: Ui, timeline: &TimelineView) -> impl IntoElement {
 }
 
 /// `|◀ ◀ ▶ ▶|` の4つ。ツールバーとログの欄の下で同じ働きをする。端の手では動けない向きをクリックできない。
+/// `can` は、前へ戻れるか、次へ進めるか。
 pub(super) fn transport(
     ui: Ui,
-    timeline: &TimelineView,
+    can: [bool; 2],
     ids: [&'static str; 4],
     role: ButtonRole,
     navigate: &Handler<Nav>,
@@ -215,13 +227,8 @@ pub(super) fn transport(
         labels.replay_next(),
         labels.replay_last(),
     ];
-    let current = timeline.current;
-    let enabled = [
-        current > 0,
-        current > 0,
-        timeline.can_go_forward(),
-        timeline.can_go_forward(),
-    ];
+    let [back, forward] = can;
+    let enabled = [back, back, forward, forward];
     ids.into_iter()
         .zip(navs)
         .zip(icons)

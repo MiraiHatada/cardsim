@@ -12,7 +12,7 @@ use cardsim_core::{Action, CardDb, HiddenGame, RandomValue};
 use crate::mark::{Marks, Reach, Win};
 use crate::plan::{Branch, Next, Node, NodeId, Plan};
 use crate::rules::{Rules, action_cost};
-use crate::runner::{Ran, Runner};
+use crate::runner::{Runner, Spread};
 use crate::score::score;
 use crate::{Answer, Question, Solution};
 
@@ -48,20 +48,17 @@ enum Explored {
     Stopped,
 }
 
-/// 行動の実行結果。
-enum Flowed {
-    /// どの値でも目標を達成したか、探索を続けられる局面に到達した。
-    Open,
-    /// 探索を続けられない分岐があるため、この手を候補から外す。
-    Dead,
-    Stopped,
-}
-
 /// 乱数の値の組と、その値で行動を実行した結果。
 struct Leaf {
     values: Vec<RandomValue>,
     /// 目標に達したなら `None`。
-    state: Option<HiddenGame>,
+    state: Option<Position>,
+}
+
+/// 続きを調べる局面。表を何度も引くので、キーは作ったときに一度だけ計算する。
+struct Position {
+    game: HiddenGame,
+    key: u64,
 }
 
 /// すべての分岐を実行し、続きの探索を待つ行動。
@@ -83,7 +80,7 @@ impl Finder<'_> {
         if self.runner.rules.reaches_goal(root) {
             return Answer::Found(Plan::empty());
         }
-        self.marks.open(root.state_hash());
+        self.marks.open(root.state_hash_up_to_ids());
         match self.explore(root, 0) {
             Explored::Won(win) => Answer::Found(Plan::finish(&self.nodes, win.node, win.length)),
             Explored::NotFound if self.marks.proves_no_win() => self.runner.no_win(),
@@ -102,10 +99,10 @@ impl Finder<'_> {
         let mut candidates = Vec::new();
         for action in actions {
             let mut leaves = Vec::new();
-            match self.flow(game, action, &mut Vec::new(), &mut leaves) {
-                Flowed::Open => {}
-                Flowed::Dead => continue,
-                Flowed::Stopped => return Explored::Stopped,
+            match self.flow(game, action, &mut leaves) {
+                Spread::Open => {}
+                Spread::Dead => continue,
+                Spread::Stopped => return Explored::Stopped,
             }
             // どの値でも目標を達成できると分かっていれば、残りの手は試さない。
             if let Some(win) = self.known(action, &leaves, depth) {
@@ -114,7 +111,7 @@ impl Finder<'_> {
             let score = leaves
                 .iter()
                 .filter_map(|leaf| leaf.state.as_ref())
-                .map(|state| score(&self.runner.rules, state))
+                .map(|state| score(&self.runner.rules, &state.game))
                 .min()
                 .unwrap_or(i64::MAX);
             candidates.push(Candidate {
@@ -154,14 +151,14 @@ impl Finder<'_> {
     }
 
     /// `state` が未探索なら探索し、探索済みなら長さの上限内で手順を再利用する。
-    fn reach(&mut self, state: &HiddenGame, depth: usize) -> Explored {
-        let key = state.state_hash();
+    fn reach(&mut self, state: &Position, depth: usize) -> Explored {
+        let key = state.key;
         match self.marks.reach(key, depth) {
             Reach::Won(win) => return Explored::Won(win),
             Reach::NotWon => return Explored::NotFound,
             Reach::Unexplored => {}
         }
-        let explored = self.explore(state, depth);
+        let explored = self.explore(&state.game, depth);
         match explored {
             Explored::Won(win) => self.marks.close(key, Some(win)),
             Explored::NotFound => self.marks.close(key, None),
@@ -174,10 +171,7 @@ impl Finder<'_> {
     /// `leaves` のどの分岐でも目標を達成できると分かっていれば、`action` の節を作る。
     fn known(&mut self, action: Action, leaves: &[Leaf], depth: usize) -> Option<Win> {
         self.join(action, leaves, |finder, state| {
-            finder
-                .marks
-                .usable_win(state.state_hash(), depth + 1)
-                .ok_or(())
+            finder.marks.usable_win(state.key, depth + 1).ok_or(())
         })
         .ok()
     }
@@ -188,7 +182,7 @@ impl Finder<'_> {
         &mut self,
         action: Action,
         leaves: &[Leaf],
-        mut win_of: impl FnMut(&mut Self, &HiddenGame) -> Result<Win, E>,
+        mut win_of: impl FnMut(&mut Self, &Position) -> Result<Win, E>,
     ) -> Result<Win, E> {
         let mut branches = Vec::with_capacity(leaves.len());
         let mut length = 0;
@@ -218,43 +212,27 @@ impl Finder<'_> {
     }
 
     /// 乱数の値の組ごとに `action` を実行し、結果を `leaves` に追加する。
-    fn flow(
-        &mut self,
-        game: &HiddenGame,
-        action: Action,
-        values: &mut Vec<RandomValue>,
-        leaves: &mut Vec<Leaf>,
-    ) -> Flowed {
-        match self.runner.run(game, action, values) {
-            Ran::Stopped => Flowed::Stopped,
-            Ran::Refused => Flowed::Dead,
-            Ran::Reached(trial) => {
-                let state = if self.runner.rules.reaches_goal(&trial) {
+    /// 続きの無い局面に至る値があれば、この手は使えない。
+    fn flow(&mut self, game: &HiddenGame, action: Action, leaves: &mut Vec<Leaf>) -> Spread {
+        let marks = &mut self.marks;
+        self.runner
+            .spread(game, action, &mut |rules, values, trial| {
+                let state = if rules.reaches_goal(&trial) {
                     None
-                } else if self.runner.rules.is_terminal(&trial)
-                    || self.marks.rules_out(trial.state_hash())
-                {
-                    return Flowed::Dead;
+                } else if rules.is_terminal(&trial) {
+                    return false;
                 } else {
-                    Some(trial)
+                    let key = trial.state_hash_up_to_ids();
+                    if marks.rules_out(key) {
+                        return false;
+                    }
+                    Some(Position { game: trial, key })
                 };
                 leaves.push(Leaf {
-                    values: values.clone(),
+                    values: values.to_vec(),
                     state,
                 });
-                Flowed::Open
-            }
-            Ran::Values(choices) => {
-                for value in choices {
-                    values.push(value);
-                    let flowed = self.flow(game, action, values, leaves);
-                    values.pop();
-                    if !matches!(flowed, Flowed::Open) {
-                        return flowed;
-                    }
-                }
-                Flowed::Open
-            }
-        }
+                true
+            })
     }
 }

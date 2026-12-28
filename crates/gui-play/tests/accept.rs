@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use cardsim_app::{AgentKind, Cards, DeckFile, Environment, Match, ScreenName, Session, UserStore};
 use cardsim_gui_frame::Request;
-use cardsim_gui_play::{Humans, PlayConfig, PlayOptions, ids};
+use cardsim_gui_play::{PlayOptions, ids};
 use gpui_kit::AppContext as _;
 use gpui_kit::test::TestWindowExt as _;
 
@@ -22,16 +22,8 @@ fn options(
     record_file_name: Option<String>,
 ) -> PlayOptions {
     PlayOptions {
-        decks,
-        config: PlayConfig {
-            decks: [0, 1],
-            humans: Humans::Both,
-            ..PlayConfig::default()
-        },
-        initial_match,
-        show_hidden: false,
         record_file_name,
-        name: None,
+        ..common::config(common::Humans::Both).options(decks, initial_match)
     }
 }
 

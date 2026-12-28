@@ -3,8 +3,9 @@
 //! [`solve`] は最短の手順を返す。
 //! [`find`] は点の高い手から深さ優先で探索し、最初に見つけた手順を返す。手順は最短とは限らない。
 //! [`find`] は手順が見つからず、調べ漏れも無いと分かれば「無い」と答える。
+//! [`learn`] は試行を繰り返し、評価の高い手順に含まれる手を選びやすくする。長い手順も探せるが、「無い」とは答えない。
 //!
-//! 以下はどちらの関数にも共通する決まり。
+//! 以下はどの関数にも共通する決まり。
 //!
 //! 目標 [`Goal`] はリーサルと、相手の場からフォロワーを一掃すること。
 //! 問いの終わりは目標で決まり、ターン番号では区切らない。
@@ -22,7 +23,7 @@
 //! ほかの集まりと解けない局面は、[`Question`] を作るときに [`SolveError`] で断る。
 //! 「手札だけの本人」が自分の山札から引くと、引いた札は中身の無いまま手札に入る。その札を使う手は合法手から落ちる。
 //!
-//! 探索は局面を [`cardsim_core::Game::state_hash`] でまとめる。
+//! 探索は局面を [`cardsim_core::Game::state_hash_up_to_ids`] でまとめる。番号だけが違う局面は同じとみなす。
 //! 64ビットのハッシュは別の局面を同じとみなす可能性があるが、局面を丸ごと比べるコストを払わないための妥協。
 //!
 //! 解き始めるときに [`cardsim_core::Game::hide`] で見えないカードの中身を抜き、探索は [`cardsim_core::HiddenGame`] だけを見る。
@@ -40,6 +41,7 @@
 extern crate alloc;
 
 mod finder;
+mod learner;
 mod mark;
 mod plan;
 mod question;
@@ -53,6 +55,7 @@ use core::fmt;
 use cardsim_core::{CardDb, Game, HideError, Phase};
 
 pub use finder::find;
+pub use learner::learn;
 pub use plan::{Branch, Next, Node, NodeId, Plan};
 pub use question::{Goal, HiddenCards, Question};
 

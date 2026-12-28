@@ -111,7 +111,14 @@ export interface ToolPlace {
 }
 
 /** 画面の中の段。下から上へ並べる。 */
-export const SCREENS_BOTTOM_UP = ["parts", "board", "frame", "screen", "entry"] as const;
+export const SCREENS_BOTTOM_UP = [
+  "playback",
+  "parts",
+  "board",
+  "frame",
+  "screen",
+  "entry",
+] as const;
 
 export type ScreenLayer = (typeof SCREENS_BOTTOM_UP)[number];
 
@@ -122,6 +129,7 @@ export const SCREENS_TOP_DOWN: readonly ScreenLayer[] = [
   "frame",
   "board",
   "parts",
+  "playback",
 ];
 
 const SCREEN_LABELS: Readonly<Record<ScreenLayer, string>> = {
@@ -130,6 +138,7 @@ const SCREEN_LABELS: Readonly<Record<ScreenLayer, string>> = {
   frame: "枠",
   board: "盤面",
   parts: "部品",
+  playback: "再生",
 };
 
 export function screenLabel(layer: ScreenLayer): string {
@@ -143,6 +152,7 @@ const SCREEN_COMMON: Readonly<Record<ScreenLayer, string>> = {
   frame: "ウィンドウ・メニュー・左の一覧と、画面が共有する状態。どの画面も知らない",
   board: "渡された1枚の盤面を描き、押された場所を返す。共有する状態も対局の決まりも知らない",
   parts: "色・絵・札など、どの画面も使う見た目。状態を持つビューを知らない",
+  playback: "いつ、どの盤面と、どの動きを出すかを決める。gpuiも時刻も知らない",
 };
 
 /** 画面の入口のパッケージ名。まとめた1つの名前にも使う。 */
@@ -221,6 +231,7 @@ export const TABLE: readonly Row[] = [
   screenRow("cardsim-gui-frame", "frame"),
   screenRow("cardsim-gui-board", "board"),
   screenRow("cardsim-gui-parts", "parts"),
+  screenRow("cardsim-gui-playback", "playback"),
   entryRow("cardsim-eye", "cardsim-vision"),
   productRow("cardsim-app", "interface", "shell"),
   productRow("cardsim-vision", "interface", "shell"),

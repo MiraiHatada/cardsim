@@ -14,14 +14,15 @@ use cardsim_locale::{
 
 use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
 use crate::counts::{CountKind, CountRow, XForm};
-use crate::interaction::{Button, ModePrompt};
+use crate::interaction::{Button, CardAction, ModePrompt};
 use crate::moments::EndReason;
 use crate::notice::{DeckRejection, Notice, RecordProblem};
 use crate::rows::LogPart;
 use crate::timeline::{ThoughtCandidateView, ThoughtView, TimelineEntry};
 use crate::{
-    DeckTitle, Environment, FilterPeriod, ImportError, MatchKind, PlayerName, RecordId,
-    RecordOutcome, RecordPlayer, RecordSummary, SelfOutcome,
+    AgentKind, DeckJudgment, DeckReason, DeckTitle, DeckUsed, Environment, FilterPeriod,
+    FormatWord, GameForm, ImportError, MatchKind, PlayerName, RecordId, RecordOutcome,
+    RecordPlayer, RecordSummary, SelfOutcome, TurnOrder,
 };
 use cardsim_deckcheck::DeckProblem;
 
@@ -306,39 +307,194 @@ impl Labels {
         }
     }
 
-    /// 対局の開始画面に表示する、人間が操作する席の名前。
-    pub fn humans(self, humans: [bool; 2]) -> &'static str {
-        self.lang.humans(humans)
-    }
-
     /// 対局の見出しのプレイヤー。誰が指すかの呼び名とデッキの名前。
     pub fn player(self, name: &str, deck: Option<&str>) -> String {
         self.lang.player(name, deck)
     }
 
-    /// 対局の開始画面の席のラベル。
-    pub fn seat_deck(self, seat: Seat) -> String {
-        self.lang.seat_deck(self.seat_name(seat))
-    }
-
-    /// 開始画面の席の欄の名前。
-    pub fn your_seat(self) -> &'static str {
-        self.lang.your_seat()
-    }
-
-    /// 相手の欄の名前。
-    pub fn opponent(self) -> &'static str {
-        self.lang.opponent()
-    }
-
-    /// 開始画面の「相手の着手間隔」。
-    pub fn agent_delay(self) -> &'static str {
-        self.lang.agent_delay()
-    }
-
     /// 開始画面の「対局を始める」。
     pub fn start_game(self) -> &'static str {
         self.lang.start_game()
+    }
+
+    // --- 始める前の画面 ---
+
+    /// 枠の見出しに使う席の呼び名。`side` は枠の番号（0が左）。
+    /// CPUと対戦するときは自分と相手、ほかは先攻と後攻。
+    pub fn setup_seat_name(self, form: GameForm, side: usize) -> &'static str {
+        match form {
+            GameForm::AgainstAgent => self.lang.side_name(side == 0),
+            GameForm::Manual | GameForm::Agents => self.lang.seat(if side == 0 {
+                SeatName::First
+            } else {
+                SeatName::Second
+            }),
+        }
+    }
+
+    pub fn driver_heading(self) -> &'static str {
+        self.lang.driver_heading()
+    }
+
+    pub fn driver_manual(self) -> &'static str {
+        self.lang.driver_manual()
+    }
+
+    pub fn driver_cpu(self, agent: AgentKind) -> String {
+        self.lang
+            .driver_cpu(self.lang.agent_kind_name(agent.name()))
+    }
+
+    pub fn agent_kind_note(self, agent: AgentKind) -> &'static str {
+        self.lang.agent_kind_note(agent.name())
+    }
+
+    pub fn deck_judgment(self, judgment: &DeckJudgment) -> &'static str {
+        match judgment {
+            DeckJudgment::Usable => self.lang.deck_usable(),
+            DeckJudgment::Short { .. } => self.lang.deck_short(),
+            DeckJudgment::Unusable { .. } => self.lang.deck_unusable(),
+        }
+    }
+
+    /// 使えないカードの行に付ける印。
+    pub fn unusable_mark(self) -> &'static str {
+        self.lang.deck_unusable()
+    }
+
+    pub fn deck_card_count(self, cards: usize) -> String {
+        self.lang.deck_card_count(cards)
+    }
+
+    /// 使えないデッキの帯に出す文。使えるなら空。
+    pub fn deck_trouble(self, judgment: &DeckJudgment, format: FormatWord) -> Vec<String> {
+        match judgment {
+            DeckJudgment::Usable => Vec::new(),
+            DeckJudgment::Short { missing } => vec![self.lang.deck_cards_missing(*missing)],
+            DeckJudgment::Unusable { reasons, .. } => reasons
+                .iter()
+                .map(|reason| match reason {
+                    DeckReason::Unavailable { copies } => self
+                        .lang
+                        .deck_has_unusable_cards(self.format_name(format), *copies),
+                    DeckReason::Other { problem, card_name } => {
+                        self.deck_problem(problem, card_name.as_deref())
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    pub fn game_form_heading(self) -> &'static str {
+        self.lang.game_form_heading()
+    }
+
+    pub fn game_form(self, form: GameForm) -> &'static str {
+        match form {
+            GameForm::AgainstAgent => self.lang.form_against_agent(),
+            GameForm::Manual => self.lang.form_manual(),
+            GameForm::Agents => self.lang.form_agents(),
+        }
+    }
+
+    pub fn own_turn_heading(self) -> &'static str {
+        self.lang.own_turn_heading()
+    }
+
+    pub fn turn_order(self, order: TurnOrder) -> &'static str {
+        match order {
+            TurnOrder::Random => self.lang.turn_random(),
+            TurnOrder::First => self.lang.seat(SeatName::First),
+            TurnOrder::Second => self.lang.seat(SeatName::Second),
+        }
+    }
+
+    pub fn setup_seed_heading(self) -> &'static str {
+        self.lang.setup_seed_heading()
+    }
+
+    pub fn reroll_seed(self) -> &'static str {
+        self.lang.reroll_seed()
+    }
+
+    pub fn format_heading(self) -> &'static str {
+        self.lang.format_heading()
+    }
+
+    pub fn format_name(self, format: FormatWord) -> &'static str {
+        match format {
+            FormatWord::Rotation => self.lang.format_rotation(),
+            FormatWord::Unlimited => self.lang.format_unlimited(),
+            FormatWord::Infinity => self.lang.format_infinity(),
+        }
+    }
+
+    pub fn environment_heading(self) -> &'static str {
+        self.lang.environment_heading()
+    }
+
+    /// 環境の一覧の行。一番新しい環境に「最新」を付ける。
+    pub fn environment_choice(self, environment: Environment, latest: bool) -> String {
+        let text = self.environment(environment);
+        if latest {
+            self.lang.latest_environment(&text)
+        } else {
+            text
+        }
+    }
+
+    /// デッキが原因で始められないときの案内。`bad` は左右のデッキをそれぞれ直す必要があるかを表す。
+    pub fn fix_decks_to_start(
+        self,
+        form: GameForm,
+        bad: [bool; 2],
+        change_environment: bool,
+    ) -> String {
+        let sides: Vec<&str> = (0..2)
+            .filter(|&side| bad[side])
+            .map(|side| self.setup_seat_name(form, side))
+            .collect();
+        self.lang.fix_decks_to_start(&sides, change_environment)
+    }
+
+    pub fn seed_needs_digits(self) -> &'static str {
+        self.lang.seed_needs_digits()
+    }
+
+    pub fn seed_too_large(self) -> &'static str {
+        self.lang.seed_too_large()
+    }
+
+    pub fn no_deck_yet(self) -> &'static str {
+        self.lang.no_deck_yet()
+    }
+
+    pub fn no_deck_yet_note(self) -> &'static str {
+        self.lang.no_deck_yet_note()
+    }
+
+    pub fn import_damo(self) -> &'static str {
+        self.lang.import_damo()
+    }
+
+    pub fn deck_import_failed(self, file_name: &str, detail: &str) -> String {
+        self.lang.deck_import_failed(file_name, detail)
+    }
+
+    pub fn deck_search_placeholder(self) -> &'static str {
+        self.lang.deck_search_placeholder()
+    }
+
+    pub fn unusable_decks(self, count: usize) -> String {
+        self.lang.unusable_decks(count)
+    }
+
+    pub fn deck_used(self, used: DeckUsed) -> String {
+        match used {
+            DeckUsed::Today { hour, minute } => self.lang.today_at(hour, minute),
+            DeckUsed::Yesterday { hour, minute } => self.lang.yesterday_at(hour, minute),
+            DeckUsed::Earlier { year, month, day } => self.lang.earlier_date(year, month, day),
+        }
     }
 
     /// 対戦の終了・思考中・操作可能かどうかに応じた状態の文言。
@@ -523,7 +679,12 @@ impl Labels {
 
     /// クラスの名前（画面の文に使う。コードの識別子は英語版の語）。
     pub fn class_name(self, class: Class) -> &'static str {
-        self.lang.class_name(match class {
+        self.lang.class_name(self.class_key(class))
+    }
+
+    /// クラスを locale の語に写す。
+    fn class_key(self, class: Class) -> ClassName {
+        match class {
             Class::Neutral => ClassName::Neutral,
             Class::Forest => ClassName::Forest,
             Class::Sword => ClassName::Sword,
@@ -532,7 +693,7 @@ impl Labels {
             Class::Abyss => ClassName::Abyss,
             Class::Haven => ClassName::Haven,
             Class::Portal => ClassName::Portal,
-        })
+        }
     }
 
     /// 記録の再生で見つかった不一致の説明。
@@ -1338,11 +1499,6 @@ impl Labels {
         self.lang.seed_value(seed)
     }
 
-    /// 相手の着手間隔の選択肢（ミリ秒）。
-    pub fn delay_ms(self, ms: u64) -> String {
-        self.lang.delay_ms(ms)
-    }
-
     /// 履歴の一覧のターンの印。
     pub fn turn_tag(self, turn: u32) -> String {
         self.lang.turn_tag(turn)
@@ -1443,11 +1599,6 @@ impl Labels {
         self.lang.about(version)
     }
 
-    /// 対局を始める前の見出し。
-    pub fn play_title(self) -> &'static str {
-        self.lang.play_title()
-    }
-
     /// ツールバーのボタンの説明。
     pub fn new_game(self) -> &'static str {
         self.lang.new_game()
@@ -1540,9 +1691,9 @@ impl Labels {
         self.lang.step_number(step)
     }
 
-    /// ステータスバーの非公開情報の状態。
-    pub fn hidden_state(self, shown: bool) -> &'static str {
-        self.lang.hidden_state(shown)
+    /// 非公開情報を表示している間、ステータスバーに出す文。
+    pub fn hidden_shown(self) -> &'static str {
+        self.lang.hidden_shown()
     }
 
     /// 盤面の右の丸の文字。2行なら改行で分ける。
@@ -1598,11 +1749,6 @@ impl Labels {
             EndReason::Reaper => self.lang.decked_out(own_lost),
             EndReason::Victory => self.lang.victory_card(),
         }
-    }
-
-    /// マリガンで戻す印。
-    pub fn swap(self) -> &'static str {
-        self.lang.swap()
     }
 
     /// 盤面に出す数の名前。
@@ -1680,9 +1826,99 @@ impl Labels {
         self.lang.mode_prompt(card)
     }
 
-    /// マリガンの案内。
-    pub fn mulligan_prompt(self, seat: Seat) -> String {
-        self.lang.mulligan_prompt(self.seat_name(seat))
+    /// 盤面で【モード】を選ぶときの見出し。
+    pub fn mode_heading(self, count: usize, picked: usize) -> String {
+        self.lang.mode_heading(count, picked)
+    }
+
+    /// 盤面の【アクト】と【融合】に共通のボタン。`action` は選んだカードで実行できる行動。
+    pub fn card_action(self, action: Option<&CardAction>) -> String {
+        action.map_or_else(
+            || self.lang.card_action_idle().to_string(),
+            |action| self.lang.card_action(action.cost),
+        )
+    }
+
+    /// 盤面で【融合】の素材を選ぶときの見出し。
+    pub fn fuse_heading(self) -> &'static str {
+        self.lang.fuse_heading()
+    }
+
+    /// 盤面で選んだ素材を確定するボタン。
+    pub fn fuse_decide(self) -> &'static str {
+        self.lang.fuse_decide()
+    }
+
+    /// マリガンの枠に表示する席の名前。人が1人なら「自分」「相手」と呼ぶ。
+    pub fn mulligan_own(self, own: bool) -> &'static str {
+        self.lang.mulligan_own(own)
+    }
+
+    /// マリガンの枠のクラスと手番。`seat` が `None` ならクラスだけ。クラスが分からなければ手番だけ。
+    pub fn mulligan_class_line(self, class: Option<Class>, seat: Option<Seat>) -> String {
+        match class {
+            Some(class) => self
+                .lang
+                .mulligan_class_line(self.class_key(class), seat.map(|seat| self.seat_name(seat))),
+            None => seat.map_or_else(String::new, |seat| self.seat(seat).to_string()),
+        }
+    }
+
+    pub fn mulligan_decided(self) -> &'static str {
+        self.lang.mulligan_decided()
+    }
+
+    pub fn mulligan_please_choose(self) -> &'static str {
+        self.lang.mulligan_please_choose()
+    }
+
+    pub fn mulligan_choosing(self) -> &'static str {
+        self.lang.mulligan_choosing()
+    }
+
+    pub fn mulligan_next(self) -> &'static str {
+        self.lang.mulligan_next()
+    }
+
+    pub fn mulligan_return_lane(self) -> &'static str {
+        self.lang.mulligan_return_lane()
+    }
+
+    pub fn mulligan_keep_lane(self, decided: bool) -> &'static str {
+        self.lang.mulligan_keep_lane(decided)
+    }
+
+    pub fn mulligan_hint(self) -> &'static str {
+        self.lang.mulligan_hint()
+    }
+
+    /// 決めた席が戻した枚数。
+    pub fn mulligan_returned(self, count: usize) -> String {
+        self.lang.mulligan_returned(count)
+    }
+
+    /// マリガンを決めるボタン。
+    pub fn mulligan_decide(self, count: usize) -> String {
+        self.lang.mulligan_decide(count)
+    }
+
+    /// マリガン中のステータスバーの状態。
+    pub fn mulligan_status(self) -> &'static str {
+        self.lang.mulligan_status()
+    }
+
+    /// マリガン中のステータスバーの手番の行。
+    pub fn mulligan_phase(self, seat: Seat) -> String {
+        self.lang.mulligan_phase(self.seat_name(seat))
+    }
+
+    /// マリガン中に表示するデッキの一覧の見出し。
+    pub fn mulligan_deck(self, title: &str) -> String {
+        self.lang.mulligan_deck(title)
+    }
+
+    pub fn mulligan_deck_count(self, count: usize) -> String {
+        self.lang.mulligan_deck_count(count)
     }
 
     /// 指せる手の見出し（数つき）。

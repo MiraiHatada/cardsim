@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords};
 use crate::state::{Held, InstanceId, Seat, granted_text_is_last_words};
 use crate::timed::Timed;
+use crate::up_to_ids::{HashUpToIds, IdHasher};
 
 /// 控えの札：手札かデッキで待っているカード。
 /// カードにかかった変化（ステータス・キーワード・コスト・融合…）は、デッキ・手札間を往復してもカードと一緒に残る [rule:hand-to-deck.keeps]。
@@ -21,6 +22,23 @@ pub struct ReserveCard {
     card: CardId,
     /// このカードにかかった変化。中身の無い札では何も受けていない状態。
     state: ReserveState,
+}
+
+impl HashUpToIds for ReserveCard {
+    fn hash_up_to_ids(&self, h: &mut IdHasher) {
+        self.id.hash_up_to_ids(h);
+        self.hash_contents_up_to_ids(h);
+    }
+}
+
+impl ReserveCard {
+    /// 番号を除く中身をハッシュする。番号の扱いは呼ぶ側が決める（手札は読み替え、山札は指されている札だけ残す）。
+    pub(crate) fn hash_contents_up_to_ids(&self, h: &mut IdHasher) {
+        // `..` を使わずに分解し、欄が増えたらここで止める。
+        let Self { id: _, card, state } = self;
+        card.hash_up_to_ids(h);
+        state.hash_up_to_ids(h);
+    }
 }
 
 /// 中身の無い札の `card` に置く予約値。個体IDを共通の欄に置いたまま、`ReserveCard` を大きくせずに表せる。
@@ -72,9 +90,12 @@ pub struct ReserveState {
     pub held: Held,
     /// このカードが手札にある間の、このプレイヤーのフォロワーの進化の回数（【奥義】）。
     pub evolutions_seen: u8,
-    /// 「スペルブーストした回数」。手札とデッキで持ち越す [rule:hand-to-deck.keeps] [rule:spellboost.x-from-count]。
+    /// 「スペルブーストした回数」。手札とデッキで持ち越す [rule:hand-to-deck.keeps]。
     /// 場に出ると失われ、場から手札に戻ると新しいカードなので0から。
     pub spellboosts: u8,
+    /// Xの増加分。【スペルブースト時】の能力が働くときに加算するので、処理待ちの間は `spellboosts` より少ないことがある [rule:spellboost.x-raised]。
+    /// `spellboosts` と同じく手札とデッキで持ち越し、場に出ると失う。
+    pub x_raised: u8,
     /// ここまでにこのカードに融合したカード、融合した順（「これに【融合】した種類」）。
     pub fused: Vec<CardId>,
     /// 手札・デッキにある間にこのカードに与えられたテキスト（「それは…「【ラストワード】…」を持つ」、(card:10272310)）。
@@ -102,6 +123,7 @@ impl Default for ReserveState {
             held: Held::ALL,
             evolutions_seen: 0,
             spellboosts: 0,
+            x_raised: 0,
             fused: Vec::new(),
             granted: None,
             keywords: Keywords::NONE,
@@ -156,6 +178,8 @@ pub enum ReserveMutation {
     LoseLastWords,
     AddEvolutions(u8),
     AddSpellboosts(u8),
+    /// Xをn増やす（上限で止める） [rule:spellboost.x-raised]。
+    RaiseX(u8),
     /// 素材のカード定義を順に加え、融合したターンを記録する [rule:fusion.in-hand-once]。
     Fuse {
         materials: Vec<CardId>,
@@ -615,6 +639,10 @@ impl ReserveState {
                 }
                 // 回数が上限でも、正の回数を受けたカードは能力の予約を失わない。
                 self.spellboosts = self.spellboosts.saturating_add(n);
+                Applied
+            }
+            ReserveMutation::RaiseX(n) => {
+                self.x_raised = self.x_raised.saturating_add(n);
                 Applied
             }
             ReserveMutation::Fuse {

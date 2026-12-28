@@ -851,9 +851,9 @@ pub(crate) struct QueueEntry {
     pub q: Queued,
     /// 元が場の生きているユニットか持っているクレストだった。能力が解決するまでに離れていれば、能力は何もしない [rule:resolve.left-field]。
     pub on_field: bool,
-    /// ターン終了時の能力で、押した時点で決めるもの：条件と、ターン終了時の「信仰値を-nして」を払えるか。
-    /// 押した時点で判定したもので、`Effect::settled` の順 [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。ほかの能力では空。
-    pub settled: Vec<bool>,
+    /// 契機の時点での判定結果を `Ability::settled` の順に持つ [rule:resolve.condition-at-event] [rule:turn-end.settled]。
+    /// 見えないカードがあって判定できなかった条件は `None` とし、参照時に `Unseen` を返す。
+    pub settled: Vec<Option<bool>>,
     /// 手札内の能力の起点グループ（`HandGroupQueued` のまとまり）と、そのスナップショットでの位置。
     /// 手札のカード自身を指す対象（`Target::This`）の記録の当て先になる。
     pub hand: Option<(GroupRef, usize)>,
@@ -930,7 +930,8 @@ pub enum HandOrigin {
     /// 自分の【土の秘術】を使った [rule:in-hand.sigil-spent]。
     EarthRite,
     /// 自分のターン終了時 [rule:in-hand.turn-end]。
-    /// `settled` は積んだ時点で判定したもの [rule:turn-end.settled] [rule:turn-end.faith-pay-settled] で、`(カードの個体, 能力の番号)` ごとに `Effect::settled` の順。
+    /// `settled` は処理待ちに積んだ時点での条件の判定結果 [rule:turn-end.settled]。
+    /// `(カードの個体, 能力の番号)` ごとに `Ability::settled` の順で持つ。
     OwnTurnEnd {
         settled: Vec<((InstanceId, usize), Vec<bool>)>,
     },

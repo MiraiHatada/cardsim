@@ -64,7 +64,8 @@ fn sample_reading() -> Reading {
                 inliers: Some(42),
                 unidentified: None,
                 rarity: Some(Rarity::Gold),
-                sphere: None,
+                ward: Some(true),
+                barrier: Some(false),
                 light: Some(Colour::Green),
                 ability_badges: vec![AbilityBadge::LastWords, AbilityBadge::TurnFlag],
             }],
@@ -108,7 +109,7 @@ fn the_writer_matches_hand_written_samples() {
                 "hand=0,true,0.5,10122130,120,- ",
                 "board.cards=1 board.my_count=0 ",
                 "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
-                "10721120,42,-,gold,-,green,last_words|turn_flag ",
+                "10721120,42,-,gold,true,false,green,last_words|turn_flag ",
                 "turn_button.green_ring=true\n",
             ),
         ),
@@ -207,7 +208,7 @@ fn the_hand_written_samples_read_back() {
         "hand=0,true,0.5,10122130,120,- ",
         "board.cards=1 board.my_count=0 ",
         "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,true,3,raised,2,damaged,-,-,",
-        "10721120,42,-,gold,-,green,last_words|turn_flag ",
+        "10721120,42,-,gold,true,false,green,last_words|turn_flag ",
         "turn_button.green_ring=true\n",
     );
     assert_eq!(

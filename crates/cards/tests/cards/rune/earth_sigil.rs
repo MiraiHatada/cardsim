@@ -761,3 +761,21 @@ fn starry_princess_melvie_spends_two_sigils_and_leaves_one_behind() {
     assert_eq!(board.len(), 1);
     assert_eq!((board[0].kind, board[0].sigils), (CardKind::Amulet, 1));
 }
+
+/// 場に土の印があれば、(card:10131120) が最後の空きを埋めても土の印を1増やせる 《カードQ&A:10131120#3》。
+#[test]
+fn apprentice_astrologer_adds_a_sigil_from_the_last_empty_slot() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![10131120, WISDOM], 10));
+    let me = common::player_mut(&mut g, Seat::First);
+    me.board = vec![
+        earth_sigil_amulet(9001, 1),
+        unit(9101, QUICKBLADER, 1, 1, Keywords::NONE, 1),
+        unit(9102, QUICKBLADER, 1, 1, Keywords::NONE, 1),
+        unit(9103, QUICKBLADER, 1, 1, Keywords::NONE, 1),
+    ];
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Choose(Pick::Hand(0)));
+    assert_eq!(g.player(Seat::First).board.len(), 5);
+    assert_eq!(board_unit(&g, Seat::First, CAULDRON).unwrap().sigils, 2);
+}

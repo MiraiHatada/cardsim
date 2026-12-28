@@ -198,3 +198,20 @@ fn blizzard_dragonewt_destroys_only_damaged_enemies() {
     assert_eq!(ally_board[0].id.0, test_id(10).0);
     assert_eq!(ally_board[1].card, CardId::new(BLIZZARD_DRAGONEWT));
 }
+
+/// 「体力最大」は、ダメージを受けたかどうかにかかわらず、現在の体力が最も高いフォロワーを指す。
+/// 10/5の(card:10002120) と4/5の(card:10001130) に5ダメージ、2/2の(card:10001110) には与えない 《カードQ&A:10341310》。
+#[test]
+fn thunder_rage_counts_the_current_life_of_damaged_followers() {
+    let db = card_db();
+    let mut game = setup(&db, &[THUNDER_RAGE], 3);
+    let mut mammoth = unit(&db, 900, 10002120);
+    mammoth.life = 5;
+    common::player_mut(&mut game, Seat::Second).board =
+        vec![mammoth, unit(&db, 901, GOLIATH), unit(&db, 902, 10001110)];
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    let board = &game.player(Seat::Second).board;
+    assert_eq!(board.len(), 1);
+    assert_eq!(board[0].card, CardId::new(10001110));
+    assert_eq!(board[0].life, 2);
+}

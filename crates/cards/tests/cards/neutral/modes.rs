@@ -178,3 +178,29 @@ fn lazy_snack_summons_snowmen_or_grants_its_crest() {
         .collect();
     assert_eq!(crests, [(11103312, Some(4))]);
 }
+
+/// (card:10804110) の（3）は信仰を消滅させない 《カードQ&A:10804110》 《FAQ:fqou6s1-310s》。
+#[test]
+fn albion_bahamut_leaves_both_players_faiths() {
+    let db = card_db();
+    let mut game = common::init_game(&db);
+    for (seat, source) in [(Seat::First, 10624120), (Seat::Second, 10354110)] {
+        common::player_mut(&mut game, seat).leader_area.faiths = vec![cardsim_core::Faith {
+            source: CardId::new(source),
+            value: 3,
+            granted: Vec::new(),
+        }];
+    }
+    let p1 = common::player_mut(&mut game, Seat::First);
+    p1.pp = 10;
+    p1.max_pp = 10;
+    hand(&mut game, Seat::First, 600, &[ALBION]);
+    hold_crest(&mut game, Seat::Second, 960, UNKEI_CREST, Some(4));
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Mode(2))).unwrap();
+    assert!(game.player(Seat::Second).leader_area.crests.is_empty());
+    for seat in [Seat::First, Seat::Second] {
+        let faiths = &game.player(seat).leader_area.faiths;
+        assert_eq!((faiths.len(), faiths[0].value), (1, 3), "{seat:?}");
+    }
+}

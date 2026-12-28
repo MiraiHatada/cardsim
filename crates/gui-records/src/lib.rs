@@ -22,7 +22,6 @@ mod columns;
 mod control;
 mod edit;
 mod exporting;
-mod fields;
 mod filter;
 mod filtering;
 pub mod ids;

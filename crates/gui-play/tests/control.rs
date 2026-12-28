@@ -3,13 +3,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cardsim_gui_play::{Humans, ids};
+use cardsim_gui_play::ids;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 mod common;
 
-use common::{armed_tail, click, config, open_session, open_setup, press, reopened, start};
+use common::{Humans, armed_tail, click, config, open_session, open_setup, press, reopened, start};
 
 /// `gui-ctl state` は各タブの名前と、未保存の変更の有無、前面かどうか、名前を編集中かどうかを返す。
 #[gpui_kit::test]

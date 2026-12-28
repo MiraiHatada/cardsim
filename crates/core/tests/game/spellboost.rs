@@ -175,10 +175,10 @@ mod ordering {
         );
     }
 
-    /// 処理待ちの【スペルブースト時】は、解決する時点の回数を読む [rule:spellboost.x-at-resolve]。
-    /// スペルのプレイで1回、能力で1回ずつ2回ブーストすると、3つの項目はどれも3回後の回数を読み、3回働く。積んだ時点の回数なら、3つ目だけが働く。
+    /// 【スペルブースト時】の能力が働くたびにXが増え、後続の段は更新後のXを読む [rule:spellboost.x-raised]。
+    /// スペルのプレイで1回、能力の2つの段で1回ずつスペルブーストすると、与えるダメージは順に1、2、3になる。
     #[test]
-    fn a_queued_spellboost_trigger_reads_the_count_at_resolution() {
+    fn each_queued_spellboost_trigger_raises_x_before_reading_it() {
         let db = order_db(Effect::Seq(vec![
             Effect::Spellboost(Target::AllyHandCards, 1.into()),
             Effect::Spellboost(Target::AllyHandCards, 1.into()),
@@ -186,12 +186,12 @@ mod ordering {
         let mut g = setup(&db);
         player_mut(&mut g, Seat::First)
             .hand
-            .push(make_hand_card(700, BOOST_COUNT));
+            .push(make_hand_card(700, RAISE_X_PING));
         cast(&mut g, &db);
         assert_eq!(
             g.player(Seat::Second).life,
-            11,
-            "the three queued triggers all read three boosts and deal 3 each"
+            14,
+            "the three triggers deal 1, 2 and 3 as each raises X before reading it"
         );
     }
 
@@ -265,9 +265,9 @@ mod ordering {
         );
     }
 
-    /// デッキから直接場に出たカードは、手札で受けていたスペルブーストの回数を失う [rule:spellboost.deck-to-board-lost]。
+    /// デッキから直接場に出たカードは、手札で増えたXを引き継がない [rule:spellboost.deck-to-board-lost]。
     #[test]
-    fn a_card_summoned_from_the_deck_does_not_read_its_spellboost_count() {
+    fn a_card_summoned_from_the_deck_does_not_keep_its_raised_x() {
         const SUMMON_FROM_DECK: u32 = 150;
         const BOOSTED_ENTERED: u32 = 151;
         let mut db = order_db(Effect::Seq(vec![]));
@@ -288,7 +288,7 @@ mod ordering {
         });
         db.insert(CardDef {
             id: CardId::new(BOOSTED_ENTERED),
-            name: "entered: damaged if it kept spellboosts".to_string(),
+            name: "entered: 2 to the enemy leader if it kept the raised X".to_string(),
             kind: CardKind::Follower,
             cost: 1,
             atk: 1,
@@ -296,7 +296,7 @@ mod ordering {
             abilities: vec![Ability::new(
                 cardsim_core::Watch::on(cardsim_core::effect::Event::Entered),
                 Effect::If(
-                    cardsim_core::Cond::SpellboostsAtLeast(1),
+                    cardsim_core::Cond::XRaisedAtLeast(1),
                     Box::new(Effect::Damage(
                         cardsim_core::effect::Target::EnemyLeader,
                         2.into(),
@@ -311,6 +311,7 @@ mod ordering {
         me.deck.clear();
         let mut in_deck = deck_card(&mut g, BOOSTED_ENTERED);
         in_deck.state_mut().spellboosts = 2;
+        in_deck.state_mut().x_raised = 2;
         player_mut(&mut g, Seat::First).deck = vec![in_deck].into();
         cast(&mut g, &db);
         let me = g.player(Seat::First);
@@ -319,7 +320,7 @@ mod ordering {
         assert_eq!(
             g.player(Seat::Second).life,
             20,
-            "the field card does not carry the spellboost count"
+            "the field card does not carry the raised X"
         );
     }
 }

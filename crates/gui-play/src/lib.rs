@@ -10,17 +10,18 @@
 //! | クリック・ドラッグ・ボタンから行動を選ぶ             | `press_*`・`dropped`・`apply`        |
 //! | 対局を動かす操作を受けてよいか                       | `operable`                           |
 //! | 相手のCPUの手を別のスレッドで選ぶ                    | `schedule_agent`・`agent_moved`      |
+//! | 手の移動と、CPUの手を対局に入れる時                  | [`cardsim_gui_playback::Director`]   |
+//! | まとめ役に時間を渡し、次に起こす時を予約する         | `clock`                              |
 //!
 //! 合法手、操作の起点と落とし先、強調対象は [`Cards::interaction`](cardsim_app::Cards::interaction) の `Interaction` から取得する。
 //! 画面は行動が合法かを判定しない。
 //! 手札の公開範囲は [`cardsim_app::Session::visibility`] に従う。
 
-use std::time::Duration;
-
-use cardsim_app::{AgentKind, Match, StoredDeck};
+use cardsim_app::{Match, NewGame as NewGameSettings, StoredDeck};
 use gpui_kit::{App, KeyBinding};
 
 mod agent;
+mod clock;
 #[cfg(feature = "control")]
 mod control;
 mod dock;
@@ -30,17 +31,19 @@ mod input;
 mod layout;
 mod panels;
 mod screen;
+mod selection;
 mod setup;
 mod side;
 mod tabs;
 mod toolbar;
 mod view;
 
+pub use cardsim_gui_playback::Gap;
 pub use panels::Panel;
 pub use screen::PlayScreen;
-pub use setup::DELAYS_MS;
+pub use selection::{Reading, SelectionState};
 pub use tabs::PlayTabs;
-pub use view::{Metrics, PlayView, Response, SelectionState};
+pub use view::{Metrics, PlayView, Response};
 
 /// 対戦画面のキーコンテキスト。下のキーバインドはこのコンテキストで有効。
 pub const PLAY_KEY_CONTEXT: &str = "Play";
@@ -98,24 +101,6 @@ pub fn register(cx: &mut App) {
     ]);
 }
 
-/// 人間が操作する席。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Humans {
-    First,
-    Second,
-    Both,
-}
-
-impl Humans {
-    pub fn seats(self) -> [bool; 2] {
-        match self {
-            Humans::First => [true, false],
-            Humans::Second => [false, true],
-            Humans::Both => [true, true],
-        }
-    }
-}
-
 /// 時刻から新しい乱数の seed を作る。seed を作るのは画面で、`Session` は渡されたものを使うだけ。
 pub fn seed_from_time() -> u64 {
     let nanos = std::time::SystemTime::now()
@@ -124,35 +109,16 @@ pub fn seed_from_time() -> u64 {
     ((nanos >> 64) as u64) ^ (nanos as u64)
 }
 
-/// 対局の開始画面で指定する設定。
-#[derive(Clone, Debug)]
-pub struct PlayConfig {
-    /// 先攻・後攻のデッキ（`PlayOptions::decks` の番号）。
-    pub decks: [usize; 2],
-    pub humans: Humans,
-    pub agent: AgentKind,
-    pub seed: u64,
-    /// 相手の着手までの最短待ち時間。
-    pub delay: Duration,
-}
-
-impl Default for PlayConfig {
-    fn default() -> Self {
-        Self {
-            decks: [0, 1],
-            humans: Humans::First,
-            agent: AgentKind::Greedy,
-            seed: 1,
-            delay: Duration::from_millis(DELAYS_MS[1]),
-        }
-    }
-}
-
 /// 対戦画面の始め方。
 pub struct PlayOptions {
     /// 選べるデッキ（利用者のDBの `id` の昇順）。
     pub decks: Vec<StoredDeck>,
-    pub config: PlayConfig,
+    /// 最初のタブの対局設定。`None` なら保存した値を使う。
+    pub new_game: Option<NewGameSettings>,
+    /// 最初のタブのシード。`None` なら乱数を使う。
+    pub seed: Option<u64>,
+    /// 手と手の間。
+    pub gap: Gap,
     /// 開いた記録か、記録から再開する対局。`Some` なら対局の開始画面を省略する。
     pub initial_match: Option<Match>,
     /// 起動時に非公開情報を表示するか。

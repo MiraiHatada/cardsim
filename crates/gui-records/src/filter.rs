@@ -13,9 +13,9 @@ use gpui_kit::{
     AnyElement, ElementId, IntoElement, ParentElement, Role, TestSupportExt as _, div, px,
 };
 
-use crate::fields::{SelectItem, on, select};
 use crate::screen::{FilterField, FilterKind, FilterSlot, FilterValue};
 use crate::{RecordsUi, ids};
+use cardsim_gui_parts::widgets::{SelectItem, on, select};
 
 use crate::input::FilterInput;
 

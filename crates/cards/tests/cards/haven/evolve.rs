@@ -233,3 +233,40 @@ fn elana_winter_prayer_evolve_summons_the_prayer_without_healing() {
     );
     assert_eq!(g.player(Seat::First).life, 10);
 }
+
+/// 超進化したフォロワーが相手のフォロワーを攻撃すると、受けるダメージが0でも【バリア】を失う 《カードQ&A:10161120》 《カードQ&A:10162110》。
+/// (card:10161120) は印刷された【バリア】、(card:10162110) は【進化時】で得た【バリア】。
+#[test]
+fn super_evolved_haven_attackers_lose_the_barrier_on_attacking() {
+    let db = common::card_db();
+    for card in [10161120, 10162110] {
+        let mut g = setup(&db, &[], 0);
+        common::player_mut(&mut g, Seat::First).board = vec![board_card(&db, 600, card)];
+        common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 30)];
+        g.step(&db, Action::SuperEvolve { unit: 0 }).unwrap();
+        let barrier = |g: &Game| {
+            g.player(Seat::First).board[0]
+                .keywords
+                .contains(Keywords::BARRIER)
+        };
+        assert!(barrier(&g), "card {card}");
+        attack(&mut g, &db, 0, cardsim_core::Target::Follower(0));
+        assert!(!barrier(&g), "card {card}");
+    }
+}
+
+/// (card:10464110) がターン終了時に進化させた(card:10461120) の「進化後なら」の能力は、そのターン終了時には働かない 《カードQ&A:10461120》。
+#[test]
+fn lamretta_evolved_by_galleon_does_not_hit_at_the_same_turn_end() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 0);
+    let mut galleon = board_card(&db, 600, GALLEON);
+    galleon.evolution = Evolution::Evolved;
+    common::player_mut(&mut g, Seat::First).board = vec![galleon, board_card(&db, 601, 10461120)];
+    common::player_mut(&mut g, Seat::Second).board = vec![unit(700, QUICKBLADER, 1, 5)];
+    g.step(&db, Action::EndTurn).unwrap();
+    let mine = &g.player(Seat::First).board;
+    assert_eq!(mine[1].evolution, Evolution::Evolved);
+    assert_eq!((mine[0].life, mine[1].life), (5, 6));
+    assert_eq!(g.player(Seat::Second).board[0].life, 5);
+}

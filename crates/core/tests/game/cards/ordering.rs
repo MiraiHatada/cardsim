@@ -5,7 +5,7 @@ use cardsim_core::effect::Event;
 use cardsim_core::effect::{EvolveKind, FaithDef, FaithGain, Target};
 use cardsim_core::{
     Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Cond, Effect, Game,
-    Keywords, Rewrite, Seat, Trigger, TurnSide, Watch, Zone,
+    Keywords, Rewrite, Seat, Trigger, TurnSide, Value, Watch, Zone,
 };
 
 pub(crate) const SPELL: u32 = 100;
@@ -63,8 +63,8 @@ pub(crate) const DIRECT_SUMMONER: u32 = 123;
 /// 2/2。持ち主のターンが始まるとき、`DIRECT_SUMMONER` が場にいれば、相手プレイヤーに3ダメージ、自分のフォロワーすべてに+1/+1。
 pub(crate) const START_CHECKER: u32 = 124;
 
-/// 手札のフォロワー。スペルブーストが3回以上なら、相手プレイヤーに3ダメージ。
-pub(crate) const BOOST_COUNT: u32 = 125;
+/// 手札のフォロワー。Xは0から始まる。【スペルブースト時】Xを+1し、相手プレイヤーにXダメージ。
+pub(crate) const RAISE_X_PING: u32 = 125;
 
 /// クレスト。カウントダウン1。ラストワード：`ENTER_GROWER` を出す。
 pub(crate) const CREST_LW: u32 = 127;
@@ -269,14 +269,14 @@ pub(crate) fn order_db(spell: Effect) -> CardDb {
         )],
     ));
     db.insert(follower(
-        BOOST_COUNT,
-        "2/2 spellboosted three times: 3 to the enemy leader",
+        RAISE_X_PING,
+        "2/2 spellboosted: raise X by 1, then X damage to the enemy leader",
         vec![Ability::new(
             Trigger::spellboosted(),
-            Effect::If(
-                Cond::SpellboostsAtLeast(3),
-                Box::new(Effect::Damage(Target::EnemyLeader, 3.into())),
-            ),
+            Effect::Seq(vec![
+                Effect::RaiseX(1),
+                Effect::Damage(Target::EnemyLeader, Value::XFrom(0)),
+            ]),
         )],
     ));
     db.insert(CardDef {

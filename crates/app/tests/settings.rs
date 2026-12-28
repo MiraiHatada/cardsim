@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use cardsim_app::{Locale, Settings, Theme};
+use cardsim_app::{
+    AgentKind, DeckId, FormatWord, GameForm, Locale, NewGame, Settings, Theme, TurnOrder,
+};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cardsim-settings-{}-{name}", std::process::id()));
@@ -74,6 +76,7 @@ fn the_settings_round_trip() {
         data_root: None,
         record_columns: columns(&[("name", 180.), ("time", 140.)]),
         record_filter_open: true,
+        ..Settings::default()
     };
     settings.save(&path).expect("the settings are written");
     let text = std::fs::read_to_string(&path).expect("the file is readable");
@@ -105,6 +108,7 @@ fn the_data_root_round_trips() {
         data_root: Some(PathBuf::from("D:\\cardsim\\data")),
         record_columns: BTreeMap::new(),
         record_filter_open: true,
+        ..Settings::default()
     };
     settings.save(&path).expect("the settings are written");
     let (loaded, warnings) = Settings::load(&path);
@@ -349,4 +353,68 @@ fn the_column_widths_and_the_filter_pane_state_are_written_together() {
     let (loaded, warnings) = Settings::load(&path);
     assert_eq!(loaded, settings);
     assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// 既定でない始め方。
+fn chosen_new_game() -> NewGame {
+    NewGame {
+        decks: [Some(DeckId::new(3)), Some(DeckId::new(8))],
+        form: GameForm::Agents,
+        turn_order: TurnOrder::Second,
+        agent: AgentKind::Random,
+        format: FormatWord::Unlimited,
+    }
+}
+
+#[test]
+fn the_new_game_round_trips() {
+    let path = temp_dir("new-game").join("settings.toml");
+    let settings = Settings {
+        new_game: chosen_new_game(),
+        ..Settings::default()
+    };
+    settings.save(&path).expect("the settings are written");
+    let text = std::fs::read_to_string(&path).expect("the file is readable");
+    assert_eq!(
+        text,
+        "lang = \"ja\"\ntheme = \"github-dark\"\n\n[new_game]\nagent = \"random\"\nform = \"agents\"\nformat = \"unlimited\"\nleft_deck = 3\nright_deck = 8\nturn_order = \"second\"\n"
+    );
+    let (loaded, warnings) = Settings::load(&path);
+    assert_eq!(loaded, settings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn the_default_new_game_is_not_written() {
+    let path = temp_dir("new-game-default").join("settings.toml");
+    Settings::default()
+        .save(&path)
+        .expect("the settings are written");
+    let text = std::fs::read_to_string(&path).expect("the file is readable");
+    assert!(!text.contains("new_game"), "{text}");
+}
+
+/// 知らない語の欄だけが既定になり、ほかの欄は読める。
+#[test]
+fn an_unknown_word_of_the_new_game_resets_only_that_field() {
+    let (path, settings, warnings) = load_text(
+        "new-game-word",
+        "[new_game]\nleft_deck = 3\nform = \"agents\"\nturn_order = \"third\"\nagent = \"random\"\n",
+    );
+    assert_eq!(
+        settings.new_game,
+        NewGame {
+            decks: [Some(DeckId::new(3)), None],
+            form: GameForm::Agents,
+            agent: AgentKind::Random,
+            ..NewGame::default()
+        }
+    );
+    assert_eq!(
+        warnings,
+        [format!(
+            "cardsim: {}: new_game.turn_order: unknown word \"third\"",
+            path.display()
+        )]
+    );
 }

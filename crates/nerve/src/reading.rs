@@ -32,7 +32,7 @@ impl Side {
     }
 }
 
-/// 画面から測った色の分類。球と縁の光に使う。
+/// 画面から測った色の分類。縁の光に使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Colour {
     Red,
@@ -398,8 +398,10 @@ pub struct BoardCard {
     pub unidentified: Option<Unidentified>,
     /// フレームの色から読んだレアリティ。
     pub rarity: Option<Rarity>,
-    /// カードを包む球の色。
-    pub sphere: Option<Colour>,
+    /// 【守護】の盾が見えるか。超進化を含むフォロワーの枠だけを読む。読めなければ `None`。
+    pub ward: Option<bool>,
+    /// 【バリア】の球が見えるか。超進化を含むフォロワーの枠だけを読む。読めなければ `None`。
+    pub barrier: Option<bool>,
     /// 縁の光の色。
     pub light: Option<Colour>,
     /// 攻撃力と体力のバッジの間に見えた能力バッジ。
@@ -748,7 +750,9 @@ fn board_card_item(card: &BoardCard) -> Item {
     item.optional_number(card.inliers);
     item.optional_word(card.unidentified.map(Unidentified::name));
     item.optional_word(card.rarity.map(Rarity::name));
-    item.optional_word(card.sphere.map(Colour::name));
+    for shown in [card.ward, card.barrier] {
+        item.optional_word(shown.map(|shown| if shown { "true" } else { "false" }));
+    }
     item.optional_word(card.light.map(Colour::name));
     if card.ability_badges.is_empty() {
         item.none();
@@ -828,7 +832,7 @@ fn side_index(side: Side) -> usize {
 }
 
 fn read_board_card(field: &Field<'_>) -> Result<BoardCard, LineError> {
-    need_values(field, 22)?;
+    need_values(field, 23)?;
     let word = |position: usize| item_optional_word(field, position);
     let flag = |position: usize| match word(position)? {
         None => Ok(None),
@@ -870,9 +874,10 @@ fn read_board_card(field: &Field<'_>) -> Result<BoardCard, LineError> {
         rarity: word(18)?
             .map(|word| Rarity::parse(word).ok_or_else(|| item_error(field, 18, "a rarity")))
             .transpose()?,
-        sphere: colour(19)?,
-        light: colour(20)?,
-        ability_badges: read_badges(field, 21)?,
+        ward: flag(19)?,
+        barrier: flag(20)?,
+        light: colour(21)?,
+        ability_badges: read_badges(field, 22)?,
     };
     check_identity(field, 17, card.card, card.inliers, card.unidentified)?;
     if (card.attack.is_none() && card.attack_tone.is_some())

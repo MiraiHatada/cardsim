@@ -219,7 +219,7 @@ fn print_board(board: &Board) {
 
 fn print_card(card: &BoardCard) {
     println!(
-        "    side={}, index={}, box=({}, {})-({}, {}), kind={}, super_evolved={}, evolved={}, attack={}, attack_tone={}, health={}, health_tone={}, countdown={}, stack={}, card={}, inliers={}, unidentified={}, rarity={}, sphere={}, light={}, ability_badges={}",
+        "    side={}, index={}, box=({}, {})-({}, {}), kind={}, super_evolved={}, evolved={}, attack={}, attack_tone={}, health={}, health_tone={}, countdown={}, stack={}, card={}, inliers={}, unidentified={}, rarity={}, ward={}, barrier={}, light={}, ability_badges={}",
         card.side.name(),
         optional_number(card.index),
         card.x0,
@@ -239,7 +239,8 @@ fn print_card(card: &BoardCard) {
         optional_number(card.inliers),
         word_or_none(card.unidentified.map(cardsim_nerve::Unidentified::name)),
         word_or_none(card.rarity.map(cardsim_core::Rarity::name)),
-        word_or_none(card.sphere.map(cardsim_nerve::Colour::name)),
+        optional_number(card.ward),
+        optional_number(card.barrier),
         word_or_none(card.light.map(cardsim_nerve::Colour::name)),
         badges(card),
     );

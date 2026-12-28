@@ -290,3 +290,48 @@ fn false_proof_raises_follower_costs_and_destroys_the_enemy_board() {
         "destroy all enemy followers"
     );
 }
+
+/// コストが0の(card:10032120) のプレイでも働く 《カードQ&A:10332210#1》。
+#[test]
+fn truth_research_lab_triggers_on_a_follower_played_for_zero() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![TRUTH_RESEARCH_LAB, BLAZE], 10));
+    step(&mut g, &db, Action::Play { hand: 0 });
+    let blaze = hand_card_mut(&mut g, BLAZE);
+    blaze.state_mut().spellboosts = 10;
+    blaze.state_mut().cost = cardsim_core::Timed::settled(-10);
+    assert_eq!(hand_cost(&db, &g, BLAZE), 0);
+    let slot = hand_index(&g, BLAZE);
+    step(&mut g, &db, Action::Play { hand: slot });
+    assert_eq!(g.player(Seat::First).board[0].countdown, Some(4));
+    assert_eq!(g.player(Seat::First).hand.len(), 1);
+}
+
+/// 相手の(card:90044310) でコストが5になった(card:10001130) でも働く 《カードQ&A:10332210#2》。
+/// コストが9だった(card:10032120) は10に戻るので働かない 《カードQ&A:10332210#3》。
+#[test]
+fn truth_research_lab_compares_the_cost_raised_by_the_frost_breath() {
+    let db = common::card_db();
+    for (card, boosts, cost, fires) in [(GOLIATH, 0, 5, true), (BLAZE, 1, 10, false)] {
+        let mut g = setup(&db, &Setup::main(vec![TRUTH_RESEARCH_LAB, card], 10));
+        step(&mut g, &db, Action::Play { hand: 0 });
+        let held = hand_card_mut(&mut g, card);
+        held.state_mut().spellboosts = boosts;
+        held.state_mut().cost = cardsim_core::Timed::settled(-i32::from(boosts));
+        step(&mut g, &db, Action::EndTurn);
+        common::player_mut(&mut g, Seat::Second).hand = vec![common::make_hand_card(950, 90044310)];
+        common::player_mut(&mut g, Seat::Second).pp = 10;
+        step(&mut g, &db, Action::Play { hand: 0 });
+        step(&mut g, &db, Action::Choose(Pick::Mode(1)));
+        step(&mut g, &db, Action::EndTurn);
+        common::player_mut(&mut g, Seat::First).pp = 10;
+        assert_eq!(hand_cost(&db, &g, card), cost);
+        let countdown = g.player(Seat::First).board[0].countdown.unwrap();
+        let hand = g.player(Seat::First).hand.len();
+        let slot = hand_index(&g, card);
+        step(&mut g, &db, Action::Play { hand: slot });
+        let me = g.player(Seat::First);
+        assert_eq!(me.board[0].countdown, Some(countdown - u8::from(fires)));
+        assert_eq!(me.hand.len(), hand - 1 + usize::from(fires));
+    }
+}

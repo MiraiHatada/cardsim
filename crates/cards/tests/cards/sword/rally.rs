@@ -103,6 +103,7 @@ fn silent_draw_damages_one_or_all_at_rally_10() {
 }
 
 /// フォロワー自身の【ファンファーレ】と【連携】の数には、そのフォロワー自身を含めない [rule:rally.not-self]。
+/// 連携19でプレイしても超進化しない 《カードQ&A:10224110》 《FAQ:7t33ctn0hv_0》。
 #[test]
 fn silent_gildaria_does_not_count_itself_super_evolves_at_rally_twenty_and_triggers_on_other_followers()
  {

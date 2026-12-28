@@ -16,7 +16,7 @@ use cardsim_gui_parts::palette;
 use cardsim_gui_parts::widgets::{Ui, labelled};
 
 use super::panels::{Pane, cached_style};
-use super::setup::setup_panel;
+use super::setup::{art_keys, setup_panel};
 use super::view::{Nav, PlayView, Response};
 
 pub(super) const DOCK_H: f32 = 250.;
@@ -50,7 +50,13 @@ impl Render for PlayView {
         }
 
         let palette = palette::current(cx);
+        if self.is_setup() {
+            self.ensure_setup_fields(window, cx);
+            let wanted = art_keys(&self.setup);
+            self.art.update(cx, |art, cx| art.request(&wanted, cx));
+        }
         self.refresh_screen(cx);
+        self.request_clock_frame(window, cx);
         let screen = self.screen_data.clone();
         if let Some(screen) = &screen {
             // 描く前に画面に要る絵をまとめて頼む。描画は `ArtStore` の状態を読むだけ。
@@ -87,10 +93,7 @@ impl Render for PlayView {
             .track_focus(&self.focus)
             .key_context(crate::PLAY_KEY_CONTEXT)
             .on_action(cx.listener(|this, _: &CancelSelection, _, cx| this.cancel_selection(cx)))
-            .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| {
-                let show = !this.show_hidden;
-                this.set_show_hidden(show, cx);
-            }))
+            .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_show_hidden(cx)))
             .on_action(cx.listener(|this, _: &FirstStep, _, cx| this.navigate(Nav::First, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousStep, _, cx| this.navigate(Nav::Previous, cx)),
@@ -100,18 +103,19 @@ impl Render for PlayView {
             .on_action(cx.listener(|this, _: &SaveRecord, _, cx| this.save(cx)))
             .on_action(cx.listener(|this, _: &EndTurn, _, cx| this.end_turn(cx)))
             .on_action(cx.listener(|this, _: &ResumeFromHere, _, cx| this.resume_from_here(cx)))
+            // ドロップできない場所でカードを離しても gpui は再描画を要求しない。
+            // この後に呼ばれるドロップ先の処理にはカードが別途渡るので、ここでドラッグの状態を消してよい。
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+                if this.selection.dragging.take().is_some() {
+                    this.changed_screen(cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col();
 
         let Some(screen) = screen else {
-            return root.child(setup_panel(
-                ui,
-                &self.config,
-                &self.decks,
-                self.setup_notice.as_ref(),
-                &self.setup_input(cx),
-            ));
+            return root.child(setup_panel(ui, &self.setup, &self.setup_input(cx), cx));
         };
         // ツールバーと記録のずれの表示の下を左右に分ける。左にカード情報と一覧、右に盤面と下のパネルを置く。
         // 下のパネルには指せる手・思考の候補・対戦ログを並べる。ステータスバーは枠が描く。

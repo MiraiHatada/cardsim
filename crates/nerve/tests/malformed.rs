@@ -211,7 +211,7 @@ fn board_line(cards: usize, counts: &str, items: &str) -> String {
 }
 
 /// 側と番号の後の、盤面の項目の残りの値。
-const CARD: &str = "1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-,-";
+const CARD: &str = "1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-,-,-";
 
 /// 項目の値が足りなければ誤り（余分な値の読み飛ばしは unknown.rs）。
 #[test]
@@ -221,9 +221,9 @@ fn an_item_with_too_few_values_is_an_error() {
     let card = board_line(
         1,
         "",
-        "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-",
+        "board.card=enemy,-,1.5,2.25,3.75,4,follower,false,-,-,-,-,-,-,-,-,-,-,-,-,-,-",
     );
-    for (line, want) in [(hand.to_string(), "want 6"), (card, "want 22")] {
+    for (line, want) in [(hand.to_string(), "want 6"), (card, "want 23")] {
         let error = read_event(&line).expect_err("the item is short");
         assert!(
             error.to_string().contains(want),
@@ -275,7 +275,7 @@ fn a_tone_without_a_value_is_an_error() {
     let line = board_line(
         1,
         "",
-        "board.card=me,-,1,2,3,4,follower,false,-,-,base,-,-,-,-,-,-,-,-,-,-,-",
+        "board.card=me,-,1,2,3,4,follower,false,-,-,base,-,-,-,-,-,-,-,-,-,-,-,-",
     );
     let error = read_event(&line).expect_err("a tone without a value");
     assert!(error.to_string().contains("no tone"), "{error}");
@@ -288,7 +288,7 @@ fn a_card_id_a_reason_and_the_score_go_together() {
         board_line(
             1,
             "",
-            &format!("board.card=me,-,1,2,3,4,follower,false,-,-,-,-,-,-,-,{values},-,-,-,-"),
+            &format!("board.card=me,-,1,2,3,4,follower,false,-,-,-,-,-,-,-,{values},-,-,-,-,-"),
         )
     };
     for values in ["-,-,-", "10722120,31,-", "-,3,no_match", "-,14,unclear"] {

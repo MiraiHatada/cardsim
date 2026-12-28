@@ -233,3 +233,25 @@ fn monstrous_resurrection_reanimates_up_to_cost_7_and_hurts_the_caster() {
     assert_eq!(me.board[0].card, CardId::new(SNOWBALL_SCAMPS));
     assert_eq!(me.life, own - 3);
 }
+
+/// 《文面:10051310》
+/// 【リアニメイト】で場に出せるフォロワーがいなくても（2）を選べる。その場合は何も起きない 《カードQ&A:10051310》。
+#[test]
+fn chaotic_curse_reanimate_is_selectable_without_a_destroyed_follower() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[CHAOTIC_CURSE], 2);
+    common::player_mut(&mut g, Seat::First)
+        .tally
+        .destroyed_followers = vec![];
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    assert!(
+        g.legal_actions(&db)
+            .contains(&Action::Choose(cardsim_core::Pick::Mode(1))),
+        "the reanimate mode is offered"
+    );
+    g.step(&db, Action::Choose(cardsim_core::Pick::Mode(1)))
+        .unwrap();
+    let me = g.player(Seat::First);
+    assert!(me.board.is_empty());
+    assert!(me.hand.is_empty());
+}

@@ -82,7 +82,7 @@ fn four_copies_report_the_definition_id_and_the_catalog_name() {
     assert_eq!(found, (card, 4, 3, Some(name.as_str())));
 }
 
-/// 40枚に足りないデッキも対戦には出せず、理由の文が途中と分かる。
+/// 40枚未満のデッキは対局に使えず、理由に「枚数不足」と出る。
 #[test]
 fn an_incomplete_deck_is_rejected_for_a_game_as_incomplete() {
     let cards = common::test_cards();
@@ -94,7 +94,7 @@ fn an_incomplete_deck_is_rejected_for_a_game_as_incomplete() {
     assert_eq!(rejections.len(), 1, "{rejections:?}");
     assert_eq!(rejections[0].problem, DeckProblem::Incomplete { cards: 39 });
     let text = Labels::JA.deck_problem(&rejections[0].problem, None);
-    assert!(text.contains("途中"), "{text}");
+    assert!(text.contains("枚数不足"), "{text}");
 }
 
 /// デッキのファイルの値（組んだデッキと `format` の行）は、そのまま検査に渡せる。

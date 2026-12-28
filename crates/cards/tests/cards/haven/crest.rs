@@ -714,3 +714,25 @@ fn refined_baking_returns_a_card_and_grants_the_crest() {
     assert_eq!(me.hand.len(), 1);
     assert_eq!(me.life, 11);
 }
+
+/// 表示上の攻撃力が0でも内部では負の値を保つので、+1してもダメージを与えられないことがある 《FAQ:ub1zurgoiqz3》 [rule:stats.negative-attack]。
+/// (card:10361110) が(card:10361112) で-2/-0された後に(card:10162210) を使う。
+#[test]
+fn a_negative_attack_stays_at_zero_after_one_buff() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[], 4);
+    common::player_mut(&mut g, Seat::First).leader_area.crests = vec![crest(AFFIRM_CREST, Some(4))];
+    common::player_mut(&mut g, Seat::First).board = vec![unit(600, 10361110, 0, 4)];
+    g.step(&db, Action::EndTurn).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    let me = common::player_mut(&mut g, Seat::First);
+    me.hand = vec![common::make_hand_card(900, SECRET_HOLY_LAND)];
+    me.pp = 4;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Engage { unit: 1 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    let u = &g.player(Seat::First).board[0];
+    assert_eq!((u.atk, u.life), (-1, 5));
+    attack(&mut g, &db, 0, cardsim_core::Target::Leader);
+    assert_eq!(g.player(Seat::Second).life, 20);
+}

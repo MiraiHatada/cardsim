@@ -402,3 +402,108 @@ fn fennie_played_at_cost_5_damages_the_enemy_followers() {
     assert_eq!(enemy, vec![1]);
     assert_eq!(g.player(Seat::Second).life, enemy_life);
 }
+
+/// (card:10244120) はコストを半分にして端数を切り上げる。
+/// 2枚目は変更後のコストをさらに半分にする 《カードQ&A:10244120#1》 《カードQ&A:10244120#2》。
+/// 18は9に、9は5になる。
+#[test]
+fn two_fennies_halve_the_halved_cost_rounding_up() {
+    let db = card_db();
+    let dimension = 10134310;
+    let mut game = setup(&db, &[HOCHAN, HOCHAN], 8);
+    common::set_deck(&mut game, Seat::First, &[dimension]);
+    common::set_deck(&mut game, Seat::Second, &[QUICKBLADER; 10]);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    common::player_mut(&mut game, Seat::First).pp = 8;
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(costs(&db, &game, Seat::First), vec![(dimension, 5)]);
+}
+
+/// 半分にしてコスト2になった(card:10001130) を(card:10243310) で選ぶと0になる 《カードQ&A:10243310》。
+#[test]
+fn dragonic_strike_lowers_a_halved_goliath_to_zero() {
+    let db = card_db();
+    let mut game = setup(&db, &[HOCHAN], 8);
+    common::set_deck(&mut game, Seat::First, &[GOLIATH]);
+    common::set_deck(&mut game, Seat::Second, &[QUICKBLADER; 10]);
+    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(costs(&db, &game, Seat::First), vec![(GOLIATH, 2)]);
+    let me = common::player_mut(&mut game, Seat::First);
+    me.pp = 6;
+    me.hand.push(common::make_hand_card(990, STRIKE));
+    game.step(&db, Action::Play { hand: 1 }).unwrap();
+    game.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+    assert_eq!(costs(&db, &game, Seat::First), vec![(GOLIATH, 0)]);
+}
+
+/// (card:90044310) でコスト5になった(card:10001130) を(card:10101110) でデッキに戻す。
+/// すぐに引き直すとコストは5のままで、ターン終了時に4に戻る 《カードQ&A:90044310#1》。
+#[test]
+fn a_redrawn_goliath_keeps_the_frost_cost_until_the_turn_ends() {
+    let db = card_db();
+    let mut game = frost_then_ruby(&db, 1, 42);
+    assert_eq!(
+        costs(&db, &game, Seat::First),
+        vec![(QUICKBLADER, 1), (GOLIATH, 5)]
+    );
+    game.step(&db, Action::EndTurn).unwrap();
+    assert_eq!(
+        costs(&db, &game, Seat::First),
+        vec![(QUICKBLADER, 1), (GOLIATH, 4)]
+    );
+}
+
+/// (card:10001130) をデッキに戻して次の自分のターンに引くと、コストは4に戻っている 《カードQ&A:90044310#2》。
+#[test]
+fn a_goliath_left_in_the_deck_is_back_to_four_the_next_turn() {
+    let db = card_db();
+    // (card:10001130) がデッキに残る seed を探す。
+    let mut game = (0..40)
+        .map(|seed| frost_then_ruby(&db, 2, seed))
+        .find(|g| {
+            g.player(Seat::First)
+                .deck
+                .iter()
+                .any(|c| c.card() == CardId::new(GOLIATH))
+        })
+        .expect("some seed draws the other card");
+    game.step(&db, Action::EndTurn).unwrap();
+    game.step(&db, Action::EndTurn).unwrap();
+    assert!(costs(&db, &game, Seat::First).contains(&(GOLIATH, 4)));
+}
+
+/// 相手が(card:90044310) を使った次の自分のターンに、手札の(card:10001130) を(card:10101110) で戻した盤面。
+/// 自分のデッキは `deck` 枚の(card:10021110) で、そのうち1枚はターン開始時に引く。
+fn frost_then_ruby(db: &CardDb, deck: usize, seed: u64) -> Game {
+    let mut game = common::build_game(
+        db,
+        [common::deck(QUICKBLADER, 40), common::deck(QUICKBLADER, 40)],
+        seed,
+    );
+    set_hand_and_pp(&mut game, Seat::First, &[10101110, GOLIATH], 10);
+    common::set_deck(&mut game, Seat::First, &vec![QUICKBLADER; deck]);
+    game.step(db, Action::EndTurn).unwrap();
+    set_hand_and_pp(&mut game, Seat::Second, &[FROST_BREATH], 10);
+    game.step(db, Action::Play { hand: 0 }).unwrap();
+    game.step(db, Action::Choose(Pick::Mode(1))).unwrap();
+    game.step(db, Action::EndTurn).unwrap();
+    common::player_mut(&mut game, Seat::First).pp = 10;
+    assert_eq!(
+        costs(db, &game, Seat::First)[1],
+        (GOLIATH, 5),
+        "raised in the hand"
+    );
+    game.step(db, Action::Play { hand: 0 }).unwrap();
+    let at = game
+        .player(Seat::First)
+        .hand
+        .iter()
+        .position(|h| h.card() == CardId::new(GOLIATH))
+        .unwrap();
+    game.step(db, Action::Choose(Pick::Hand(at))).unwrap();
+    game
+}

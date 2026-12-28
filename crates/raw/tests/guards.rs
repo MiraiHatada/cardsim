@@ -550,6 +550,9 @@ fn structural_tags_become_sections_scopes_and_options() {
         ]
     );
     assert_eq!(text.sections.len(), 2);
-    assert_eq!(text.mode_options(), ["試験の一。", "試験の二。"]);
+    // 【進化時】が選択肢を持たなければ、進化でも同じ組を使う。
+    for evolving in [false, true] {
+        assert_eq!(text.mode_options(evolving), ["試験の一。", "試験の二。"]);
+    }
     assert!(!text.display().contains('<'), "{}", text.display());
 }

@@ -8,9 +8,10 @@
 use cardsim_core::Timed;
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Cond, Crest, DeckBottom, Effect,
-    Event, Evolution, Game, Held, HiddenGame, InstanceId, Keywords, OptionReveal, Outcome, Phase,
-    Pick, Player, RandomClass, RandomValue, ReserveCard, Rng, Seat, Tribes, Trigger, Unit,
+    Ability, Action, ActionError, BoardLoss, CardDb, CardDef, CardId, CardKind, Cond, Crest,
+    DeckBottom, Effect, Event, Evolution, Game, Held, HiddenGame, InstanceId, Keywords,
+    OptionReveal, Outcome, Phase, Pick, Player, RandomClass, RandomRequest, RandomValue,
+    ReserveCard, Rng, Seat, Tribes, Trigger, Unit,
 };
 use cardsim_solve::{Answer, Goal, Next, NodeId, Plan, Question, Solution, find, solve};
 use std::collections::BTreeSet;
@@ -730,6 +731,147 @@ pub(crate) fn stuffed(question: &Question, pool: &[CardId], seed: u64) -> Game {
     }
     game.renew_random(seed);
     game
+}
+
+/// 問いを解くプレイヤーと開始ターン、目標。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Asker {
+    pub(crate) seat: Seat,
+    pub(crate) turn: u32,
+    pub(crate) goal: Goal,
+}
+
+/// 乱数の値の分岐で、先へ進めない理由。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Stop {
+    /// この値では何手かけても達成できない。
+    Never,
+    /// 見えないカードに左右される。
+    Hidden,
+}
+
+/// 探索の実装とは独立に乱数の値を列挙し、値の組と行動後の盤面を `leaves` に追加する。
+pub(crate) fn every_value(
+    db: &CardDb,
+    game: &HiddenGame,
+    action: Action,
+    asker: Asker,
+    values: &mut Vec<RandomValue>,
+    leaves: &mut Vec<(Vec<RandomValue>, HiddenGame)>,
+) -> Result<(), Stop> {
+    let mut trial = game.clone();
+    match trial.step(db, action, values.clone()) {
+        Ok(()) => {
+            leaves.push((values.clone(), trial));
+            Ok(())
+        }
+        Err(ActionError::NeedsValue(request)) => {
+            let secret = is_opponents_secret(&request, asker.seat);
+            // 相手のターンに入った後は、相手だけが知る乱数の値を試さない。
+            if secret && request.turn != asker.turn {
+                return Err(Stop::Never);
+            }
+            let mut distinct: Vec<RandomValue> = Vec::new();
+            for candidate in &request.candidates {
+                if !distinct.contains(candidate) {
+                    distinct.push(candidate.clone());
+                }
+            }
+            if secret && distinct.len() > 1 {
+                return Err(Stop::Hidden);
+            }
+            for value in distinct {
+                values.push(value);
+                every_value(db, game, action, asker, values, leaves)?;
+                values.pop();
+            }
+            Ok(())
+        }
+        Err(ActionError::Unseen { turn }) => Err(if turn == asker.turn {
+            Stop::Hidden
+        } else {
+            Stop::Never
+        }),
+        Err(ActionError::Illegal) => panic!("{action:?} was legal but rejected"),
+        Err(ActionError::RandomValue) => panic!("the values do not follow the request"),
+    }
+}
+
+/// 相手だけが知る乱数か。山札切れは除く。
+fn is_opponents_secret(request: &RandomRequest, seat: Seat) -> bool {
+    request.class != RandomClass::Public
+        && request.seat != seat
+        && !request
+            .candidates
+            .iter()
+            .all(|candidate| matches!(candidate, RandomValue::DeckOut { .. }))
+}
+
+/// `solve` とは独立に、この局面で目標を達成したかを判定する。
+pub(crate) fn reaches_goal(game: &HiddenGame, asker: Asker) -> bool {
+    let seat = asker.seat;
+    if matches!(game.phase(), Phase::Over(Outcome::Win(winner)) if winner == seat) {
+        // 勝てば相手の場は問わないので、フォロワーの一掃が目標でも達成とみなす。
+        return true;
+    }
+    match asker.goal {
+        Goal::Lethal => false,
+        // ターン終了を選ぶ前の自分の入力待ちで判定する。処理中の選択待ちとアミュレットは対象外。
+        Goal::ClearBoard => {
+            matches!(game.phase(), Phase::Main(s) if s == seat)
+                && game
+                    .side(seat.other())
+                    .board
+                    .iter()
+                    .all(|unit| !unit.is_follower() || unit.is_dead())
+        }
+    }
+}
+
+/// `plan` のどの分岐でも目標を達成することを、乱数の値を全部試して確かめる。
+pub(crate) fn assert_every_branch_wins(db: &CardDb, question: &Question, plan: &Plan, name: &str) {
+    let game = hide(question);
+    let asker = Asker {
+        seat: game.active().expect("the question is inside a turn"),
+        turn: game.turn(),
+        goal: question.goal(),
+    };
+    if plan.is_empty() {
+        assert!(reaches_goal(&game, asker), "{name}: the empty plan");
+        return;
+    }
+    check_node(db, &game, plan, plan.root(), asker, name);
+}
+
+fn check_node(db: &CardDb, game: &HiddenGame, plan: &Plan, node: NodeId, asker: Asker, name: &str) {
+    let node = plan.node(node);
+    assert!(
+        game.legal_actions(db).contains(&node.action),
+        "{name}: {:?} is not legal",
+        node.action
+    );
+    let mut leaves = Vec::new();
+    if let Err(stop) = every_value(db, game, node.action, asker, &mut Vec::new(), &mut leaves) {
+        panic!(
+            "{name}: {:?} has a branch that stops: {stop:?}",
+            node.action
+        );
+    }
+    for (values, leaf) in leaves {
+        let branch = node
+            .branches
+            .iter()
+            .find(|branch| branch.values == values)
+            .unwrap_or_else(|| panic!("{name}: {:?} has no branch for {values:?}", node.action));
+        match branch.next {
+            Next::Win => assert!(
+                reaches_goal(&leaf, asker),
+                "{name}: {:?} does not reach the goal with {values:?}",
+                node.action
+            ),
+            Next::Node(next) => check_node(db, &leaf, plan, next, asker, name),
+        }
+    }
 }
 
 /// 勝ち筋のあるテスト局面。`(名前, 局面, 最短手数)`。

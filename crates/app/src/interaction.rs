@@ -8,7 +8,7 @@
 use cardsim_core::state::OPENING_HAND;
 use cardsim_core::{Action, CardDb, Game, Phase, Pick, Seat, Target};
 use cardsim_data::CardCatalog;
-use cardsim_describe::describe_action;
+use cardsim_describe::{describe_action, mode_text};
 
 use crate::labels::Labels;
 
@@ -92,13 +92,68 @@ pub struct ModeOption {
     /// 選択肢の添え字（`0 = （1）`）。
     pub index: usize,
     pub text: String,
+    /// 選択済みか。同じ選択肢を重複して選ぶことはできない。
+    pub picked: bool,
 }
 
 /// 【モード】の選択画面に表示するカード名と選択肢。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModePrompt {
     pub card_name: String,
+    /// 選ぶ数。選び終えた分も含む。
+    pub count: usize,
+    /// すべての選択肢。文面の順。
     pub modes: Vec<ModeOption>,
+}
+
+/// 【融合】の素材の候補。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FusionMaterial {
+    /// 手札での位置。
+    pub slot: usize,
+    pub picked: bool,
+}
+
+/// 【融合】の素材を選ぶ画面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FusionPrompt {
+    /// 融合するカードの場所。
+    pub card: Zone,
+    /// 素材にできるカードを手札の順に並べたもの。
+    pub materials: Vec<FusionMaterial>,
+}
+
+impl FusionPrompt {
+    /// `zone` の手札を素材にできるか。
+    pub fn offers(&self, zone: Zone) -> bool {
+        self.materials
+            .iter()
+            .any(|material| Zone::hand(self.card.seat, material.slot) == zone)
+    }
+
+    /// 行動一覧の `action` が選ぶ素材の場所。素材を選ぶ行動でなければ `None`。
+    pub fn material_of(&self, action: Action) -> Option<Zone> {
+        match action {
+            Action::Choose(Pick::Hand(slot)) => Some(Zone::hand(self.card.seat, slot)),
+            _ => None,
+        }
+    }
+
+    /// 選んだ素材の手札での位置。
+    pub fn picked(&self) -> Vec<usize> {
+        let picked = self.materials.iter().filter(|material| material.picked);
+        picked.map(|material| material.slot).collect()
+    }
+}
+
+/// カードから始める【アクト】か【融合】。盤面の専用のボタンで行う。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardAction {
+    pub action: Action,
+    /// 使うカードの持ち主。
+    pub seat: Seat,
+    /// 【アクト】で払うPP。【融合】はPPを払わないので `None`。
+    pub cost: Option<u8>,
 }
 
 /// 盤面上の操作と合法手の対応。
@@ -321,6 +376,13 @@ impl<'a> Interaction<'a> {
             .collect()
     }
 
+    /// `zone` のカードで実行できる【アクト】か【融合】。前者は場のカード、後者は手札に限る。
+    pub(crate) fn engage_or_fuse(&self, zone: Zone) -> Option<Action> {
+        self.actions_at(zone)
+            .into_iter()
+            .find(|action| matches!(action, Action::Engage { .. } | Action::Fuse { .. }))
+    }
+
     /// 行動の起点にできるカードの位置。重複を除き、`legal_actions` に最初に現れる順で返す。
     pub fn sources(&self) -> Vec<Zone> {
         let mut zones = Vec::new();
@@ -393,23 +455,29 @@ impl<'a> Interaction<'a> {
         if !self.operable() || !matches!(self.game.phase, Phase::Choosing(_)) {
             return None;
         }
-        let modes: Vec<ModeOption> = self
-            .legal
-            .iter()
-            .filter_map(|action| match action {
-                Action::Choose(Pick::Mode(index)) => Some(ModeOption {
-                    index: *index,
-                    text: self.mode_text(*index),
-                }),
-                _ => None,
-            })
-            .collect();
-        if modes.is_empty() {
+        let open = self.legal.iter().filter_map(|action| match action {
+            Action::Choose(Pick::Mode(index)) => Some((*index, false)),
+            _ => None,
+        });
+        let mut options: Vec<(usize, bool)> = open.collect();
+        if options.is_empty() {
             return None;
         }
+        let slots = &self.game.pending.as_ref()?.slots;
+        let slot = slots.iter().find(|slot| !slot.is_full())?;
+        options.extend(slot.modes.iter().map(|&mode| (usize::from(mode), true)));
+        options.sort_unstable();
         Some(ModePrompt {
             card_name: self.pending_card_name(),
-            modes,
+            count: slot.count,
+            modes: options
+                .into_iter()
+                .map(|(index, picked)| ModeOption {
+                    index,
+                    text: mode_text(self.game, self.catalog, index),
+                    picked,
+                })
+                .collect(),
         })
     }
 
@@ -419,14 +487,6 @@ impl<'a> Interaction<'a> {
             .and_then(|card| self.catalog.get(card))
             .map_or("?", |meta| meta.def.name.as_str())
             .to_string()
-    }
-
-    fn mode_text(&self, index: usize) -> String {
-        self.game
-            .pending_card()
-            .and_then(|card| self.catalog.get(card))
-            .and_then(|meta| meta.mode_options().into_iter().nth(index))
-            .unwrap_or_default()
     }
 }
 

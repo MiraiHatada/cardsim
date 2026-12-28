@@ -13,7 +13,7 @@ use cardsim_loadout::Environment;
 /// 自身のカードだけを変えて乱数を使わない効果か、内側の効果に処理を委ねる効果か。
 fn is_harmless(effect: &Effect) -> bool {
     match effect {
-        Effect::Seq(_) | Effect::If(..) | Effect::IfElse(..) => true,
+        Effect::Seq(_) | Effect::If(..) | Effect::IfElse(..) | Effect::Afterwards(_) => true,
         Effect::ModifyCost(target, _)
         | Effect::ModifyCostUntilEndOfTurn(target, _)
         | Effect::SetCost(target, _)
@@ -21,7 +21,7 @@ fn is_harmless(effect: &Effect) -> bool {
         | Effect::Buff(target, ..)
         | Effect::SwapStats(target)
         | Effect::Grant(target, _) => *target == EffectTarget::This,
-        Effect::TransformThis(_) => true,
+        Effect::TransformThis(_) | Effect::RaiseX(_) => true,
         _ => false,
     }
 }
@@ -101,4 +101,7 @@ fn a_hand_ability_that_reaches_beyond_its_own_card_is_reported() {
     }
     let drawn = Effect::ModifyCost(EffectTarget::This, -1);
     assert!(violations_of(in_hand, drawn).is_empty());
+    // 「その後、」の中身も調べる。
+    let later = Effect::Afterwards(Box::new(Effect::Draw(1.into())));
+    assert_eq!(violations_of(in_hand, later).len(), 1);
 }

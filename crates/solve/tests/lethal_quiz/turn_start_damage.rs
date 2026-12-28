@@ -11,7 +11,9 @@ use crate::line::{
     Cue, Gauge, Nth, Step, after_moves, gauge, life_only, observe_second, play_line, step,
 };
 use crate::measure::{Expected, hand_only, measure};
-use crate::{assert_finds, assert_no_win, assert_same_answer, assert_wins, both, second_turn};
+use crate::{
+    assert_finds, assert_learns, assert_no_win, assert_same_answer, assert_wins, both, second_turn,
+};
 
 /// (card:10344122)。
 const GALMIEUX_CREST: u32 = 10344122;
@@ -217,4 +219,12 @@ fn a_line_ending_the_turn_is_found_after_the_first_move() {
     let game = after_moves(&db, start, &LINE[..1]);
     let plan = assert_finds(&db, &own(&game), 7, 300_000);
     assert!(ends_the_turn_to_win(&plan, plan.root()));
+}
+
+#[test]
+fn learning_finds_a_line_ending_the_turn_after_the_super_knockout() {
+    let db = db();
+    let start = quiz(&db, 11, Some(BURNDNITE_CREST));
+    let game = after_moves(&db, start, &LINE[..3]);
+    assert_learns(&db, &own(&game), 300_000);
 }

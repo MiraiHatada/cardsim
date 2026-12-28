@@ -41,7 +41,7 @@ pub enum CountKind {
     FusedKinds,
     /// スペルブーストの回数。
     Spellboost,
-    /// 初期値にスペルブーストの回数を足したX。
+    /// 初期値に【スペルブースト時】の能力で増えた分を足したX。
     SpellboostX,
     ThisCost,
     AllyFollowers,
@@ -160,11 +160,11 @@ impl Counter<'_> {
             .into_iter()
             .map(|ability| (ability, ability.reads()))
             .collect();
-        let spellboost_from = reads
+        let x_start = reads
             .iter()
             .flat_map(|(_, reads)| reads)
             .find_map(|read| match read {
-                AbilityRead::Value(Value::SpellboostsFrom(n)) => Some(*n),
+                AbilityRead::Value(Value::XFrom(n)) => Some(*n),
                 _ => None,
             })
             .unwrap_or(0);
@@ -181,13 +181,19 @@ impl Counter<'_> {
         let many_values = read_values.len() > 1;
 
         let mut drafts: Vec<Draft> = Vec::new();
+        // 【スペルブースト時】の能力が処理待ちの間は、スペルブーストの回数とXの増加分が異なる [rule:spellboost.x-raised]。
         if let Place::Hand(id) = place
             && def.has_spellboost
-            && let Some(count) = self
-                .game
-                .play_value(self.db, seat, id, &Value::SpellboostsFrom(0))
+            && let Some(card) = self.game.player(seat).hand.iter().find(|h| h.id == id)
+            && let Ok((_, state)) = card.seen()
         {
-            add(&mut drafts, CountKind::Spellboost, count, None, false);
+            add(
+                &mut drafts,
+                CountKind::Spellboost,
+                i32::from(state.spellboosts),
+                None,
+                false,
+            );
         }
         for (ability, reads) in &reads {
             // 自身が場に出たときにしか働かない能力には、場で同名カードの数を表示しない。
@@ -203,7 +209,7 @@ impl Counter<'_> {
                         if spent => {}
                     AbilityRead::Cond(cond) => {
                         if let Some((kind, value, goal)) =
-                            self.condition(seat, card, place, cond, spellboost_from)
+                            self.condition(seat, card, place, cond, x_start)
                         {
                             let x = kind == CountKind::SpellboostX;
                             add(&mut drafts, kind, value, Some(goal), x);
@@ -319,7 +325,7 @@ impl Counter<'_> {
         card: CardId,
         place: Place<'_>,
         cond: &Cond,
-        spellboost_from: i32,
+        x_start: i32,
     ) -> Option<(CountKind, i32, i32)> {
         let tally = &self.game.player(seat).tally;
         match cond {
@@ -364,16 +370,12 @@ impl Counter<'_> {
                 let value = self.now(seat, place, &Value::ArtifactKinds)?;
                 Some((CountKind::ArtifactKinds, value, i32::from(*n)))
             }
-            Cond::SpellboostsAtLeast(n) => {
+            Cond::XRaisedAtLeast(n) => {
                 let Place::Hand(_) = place else {
                     return None;
                 };
-                let value = self.now(seat, place, &Value::SpellboostsFrom(spellboost_from))?;
-                Some((
-                    CountKind::SpellboostX,
-                    value,
-                    spellboost_from + i32::from(*n),
-                ))
+                let value = self.now(seat, place, &Value::XFrom(x_start))?;
+                Some((CountKind::SpellboostX, value, x_start + i32::from(*n)))
             }
             Cond::FusedKindsAtLeast(n) => {
                 if !self.visible(seat, place, &Secrecy::Fusion) {
@@ -452,7 +454,7 @@ impl Counter<'_> {
         let in_hand = matches!(place, Place::Hand(_));
         let (kind, secrecy) = match value {
             Value::ThisCost if in_hand => (CountKind::ThisCost, Secrecy::Public),
-            Value::SpellboostsFrom(_) if in_hand => (CountKind::SpellboostX, Secrecy::Public),
+            Value::XFrom(_) if in_hand => (CountKind::SpellboostX, Secrecy::Public),
             Value::AllyFollowerCount => (CountKind::AllyFollowers, Secrecy::Public),
             Value::AllFollowerCount => (CountKind::AllFollowers, Secrecy::Public),
             Value::Combo => (CountKind::Combo, Secrecy::Public),
@@ -495,7 +497,7 @@ impl Counter<'_> {
             // `Neg` と `If` の中の値は別に読まれる。
             Value::Const(_)
             | Value::ThisCost
-            | Value::SpellboostsFrom(_)
+            | Value::XFrom(_)
             | Value::DiscardedCost
             | Value::AddedCost
             | Value::LastHealed
@@ -573,7 +575,7 @@ fn moves_when_played(value: &Value) -> bool {
         | Value::FusedCost
         | Value::FusedKinds
         | Value::ReturnedCount
-        | Value::SpellboostsFrom(_)
+        | Value::XFrom(_)
         | Value::AllySigils(_)
         | Value::EnteredThisBattleNamed(_)
         | Value::FaithSplit(_)
@@ -702,7 +704,7 @@ fn moves(step: &Effect, choices: &[ChoiceSpec], kind: CardKind, value: &Value) -
         | Value::FusedCost
         | Value::FusedKinds
         | Value::ReturnedCount
-        | Value::SpellboostsFrom(_)
+        | Value::XFrom(_)
         | Value::FaithSplit(_)
         | Value::ChosenAttack(_)
         | Value::Neg(_)
@@ -906,6 +908,7 @@ fn changes(step: &Effect, choices: &[ChoiceSpec]) -> Changes {
         | Effect::AddCemetery(_)
         | Effect::RecoverEp(_)
         | Effect::Spellboost(..)
+        | Effect::RaiseX(_)
         | Effect::DrawForOpponent(_)
         | Effect::RandomOptions(..)
         | Effect::PayPp { .. }

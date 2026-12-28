@@ -37,6 +37,10 @@ const EMBEDDED_MARKS: &[u8] = include_bytes!("../../../assets/recognition/marks.
 #[cfg(windows)]
 const EMBEDDED_BOARD: &[u8] = include_bytes!("../../../assets/recognition/board.bin");
 
+/// 実行ファイルに埋め込む【守護】と【バリア】の重み（`assets/recognition/covers.bin`）。
+#[cfg(windows)]
+const EMBEDDED_COVERS: &[u8] = include_bytes!("../../../assets/recognition/covers.bin");
+
 /// 目のプロセスの引数。撮影の元と間隔、読みの成果物のパスを決める。
 #[cfg(windows)]
 #[derive(Parser)]
@@ -124,6 +128,7 @@ fn win_main() -> Result<(), String> {
         gallery: args.gallery,
         digits: Some(digits),
         board_model: Some(std::borrow::Cow::Borrowed(EMBEDDED_BOARD)),
+        covers: Some(std::borrow::Cow::Borrowed(EMBEDDED_COVERS)),
         marks: marks.map(std::borrow::Cow::Owned),
         remember_hand: true,
         // 計測と枠の測定値は、開発のときに環境変数で頼む。
@@ -187,6 +192,13 @@ mod tests {
     fn the_embedded_board_model_is_readable() {
         cardsim_vision::board_read::BoardModel::from_bytes(EMBEDDED_BOARD)
             .expect("the embedded board model has the current shape");
+    }
+
+    /// 埋め込んだ【守護】と【バリア】の重みを現行の形式で読み込める。
+    #[test]
+    fn the_embedded_covers_model_is_readable() {
+        cardsim_vision::covers::CoverModel::from_bytes(EMBEDDED_COVERS)
+            .expect("the embedded covers model has the current version");
     }
 
     /// 埋め込んだ目印の見本を `Marks` として読み込める。

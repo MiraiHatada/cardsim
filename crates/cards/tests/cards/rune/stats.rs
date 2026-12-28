@@ -218,6 +218,61 @@ fn immersive_subject_does_not_count_one_that_could_not_enter() {
     );
 }
 
+/// このバトルで(card:10931110) が `entered` 枚出て、うち `on_board` 枚が場に残った状態で `card` をプレイする。
+/// このプレイで新たに出た(card:10931110) の攻撃力と体力を出た順に返す。
+fn subjects_entering_with(card: u32, entered: u16, on_board: usize) -> Vec<(i32, i32)> {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![card], 10));
+    {
+        let me = common::player_mut(&mut g, Seat::First);
+        me.board = (0..on_board)
+            .map(|i| unit(9001 + i as u32, IMMERSIVE_SUBJECT, 2, 2, Keywords::RUSH, 0))
+            .collect();
+        me.tally.entered_by_card = vec![(CardId::new(IMMERSIVE_SUBJECT), entered)];
+    }
+    step(&mut g, &db, Action::Play { hand: 0 });
+    g.player(Seat::First)
+        .board
+        .iter()
+        .skip(on_board)
+        .filter(|u| u.card == CardId::new(IMMERSIVE_SUBJECT))
+        .map(|u| (u.atk, u.life))
+        .collect()
+}
+
+// 同じ能力で場に出ても、後から出た分は数えない [rule:count.same-name-entered]。
+// 1枚目は2/2、2枚目は5/5 《カードQ&A:10931110》。
+#[test]
+fn immersive_subjects_entering_together_count_only_those_before_them() {
+    assert_eq!(subjects_entering_with(SEFIE, 4, 2), [(2, 2), (5, 5)]);
+}
+
+// すでに3枚出ているので、【エンハンス_8】で出る3枚が数える「他の」枚数は順に3枚、4枚、5枚。
+#[test]
+fn immersive_subjects_of_an_enhanced_researcher_count_in_order_of_entry() {
+    assert_eq!(
+        subjects_entering_with(RESEARCHER, 3, 1),
+        [(2, 2), (2, 2), (5, 5)]
+    );
+}
+
+#[test]
+fn immersive_subjects_entering_after_five_others_are_all_buffed() {
+    assert_eq!(subjects_entering_with(SEFIE, 5, 2), [(5, 5), (5, 5)]);
+}
+
+// 数えるのはこのバトル中に出た枚数で、場に残っている数ではない [rule:count.same-name-entered]。
+#[test]
+fn immersive_subjects_count_those_that_left_the_board() {
+    for on_board in 0..=2 {
+        assert_eq!(
+            subjects_entering_with(SEFIE, 4, on_board),
+            [(2, 2), (5, 5)],
+            "{on_board} of the four are still on the board"
+        );
+    }
+}
+
 // 現在の攻撃力・体力と同じだけ+する。
 // 体力の分は最大値も上がる [rule:stats.double]。
 // ダメージを受けた2/1〔最大3〕なら4/2〔最大4〕。

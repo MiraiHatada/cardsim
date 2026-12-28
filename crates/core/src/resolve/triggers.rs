@@ -8,13 +8,12 @@ use alloc::vec::Vec;
 use super::{
     AbilityHome, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, Cond, Ctx, DirectSummonKind,
     Effect, FAITH_SOURCE, FaithGain, Game, HandGroup, HandOrigin, HandPublic, Held, InstanceId,
-    MAX_BOARD, PlayFacts, QueueEntry, QueueItem, Queued, ReferentGroups, ReserveCard,
-    ReserveMutation, ReserveZone, Seat, Selector, Settled, Trigger, Unit, Unseen, WatchCommon,
-    WatchEvent,
+    MAX_BOARD, PlayFacts, QueueEntry, QueueItem, Queued, ReserveCard, ReserveMutation, ReserveZone,
+    Seat, Selector, Trigger, Unit, Unseen, WatchCommon, WatchEvent,
 };
 use crate::card::Keywords;
 use crate::effect::{
-    AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
+    Ability, AttackTargetKind, Event, EvolutionKind, EvolutionMethod, Rewrite, TurnSide, Zone,
 };
 use crate::moments::{KeywordChange, LeaderMarkChange, StatsChange, ViewEvent};
 use crate::occurrence::{BoardLeave, Occurrence};
@@ -130,6 +129,22 @@ struct WatchCall<'a> {
     controller: Seat,
     event: &'a WatchEvent,
     extra: WatchExtra<'a>,
+}
+
+/// `QueueEntry::settled` の各判定結果を `ability` の条件の番地と組にする。
+pub(super) fn settled_at(
+    ability: &Ability,
+    values: Vec<Option<bool>>,
+) -> Vec<(usize, Option<bool>)> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    ability
+        .settled()
+        .into_iter()
+        .map(|c| core::ptr::from_ref::<Cond>(c) as usize)
+        .zip(values)
+        .collect()
 }
 
 /// 【直接召喚】を行う `Effect::If` から条件を取り出す。
@@ -249,7 +264,7 @@ impl Game {
     }
 
     fn push_queued(&self, queue: &mut VecDeque<QueueItem>, db: &CardDb, q: Queued) {
-        if let Some(entry) = self.queue_entry(db, q, Vec::new()) {
+        if let Some(entry) = self.queue_entry(db, q) {
             queue.push_back(QueueItem::Ability(entry));
         }
     }
@@ -321,7 +336,7 @@ impl Game {
                 cost: None,
                 gone,
             };
-            if let Some(entry) = self.queue_entry(db, q, Vec::new()) {
+            if let Some(entry) = self.queue_entry(db, q) {
                 queue.push_back(QueueItem::Ability(entry));
             }
         });
@@ -410,22 +425,6 @@ impl Game {
             {
                 return;
             }
-            let mut ctx = self.eval_ctx(controller, 0, false);
-            ctx.source = Some(source);
-            ctx.source_card = Some(given);
-            let settled = ability
-                .effect
-                .settled()
-                .into_iter()
-                .map(|settled| self.eval_settled(db, settled, &ctx))
-                .collect::<Result<Vec<bool>, Unseen>>();
-            let settled = match settled {
-                Ok(settled) => settled,
-                Err(Unseen) => {
-                    result = Err(Unseen);
-                    return;
-                }
-            };
             let q = Queued {
                 controller,
                 source,
@@ -436,7 +435,12 @@ impl Game {
                 cost: None,
                 gone: None,
             };
-            if let Some(entry) = self.queue_entry(db, q, settled) {
+            if let Some(entry) = self.queue_entry(db, q) {
+                // ターン終了を押した時点で判定できない項目があれば、ターン終了時の処理を始めない [rule:turn-end.settled]。
+                if entry.settled.contains(&None) {
+                    result = Err(Unseen);
+                    return;
+                }
                 visit(entry);
             }
         });
@@ -533,7 +537,7 @@ impl Game {
                 cost: None,
                 gone: None,
             };
-            if let Some(entry) = self.queue_entry(db, q, Vec::new()) {
+            if let Some(entry) = self.queue_entry(db, q) {
                 queue.push_back(QueueItem::Ability(entry));
             }
         });
@@ -695,7 +699,7 @@ impl Game {
     }
 
     /// `seat` の手札で働く自分のターン終了時の能力の起点グループを作る [rule:in-hand.turn-end]。
-    /// 条件と「信仰値を-nして」を払えるかはこの時点で判定し、解決では判定し直さない [rule:turn-end.settled] [rule:turn-end.faith-pay-settled]。
+    /// 条件はこの時点で判定し、解決では判定し直さない [rule:turn-end.settled]。
     fn hand_turn_end_group(
         &mut self,
         db: &CardDb,
@@ -723,10 +727,9 @@ impl Game {
                     continue;
                 }
                 let values = ability
-                    .effect
                     .settled()
                     .into_iter()
-                    .map(|settled| self.eval_settled(db, settled, &ctx))
+                    .map(|c| self.eval_cond(db, c, &ctx))
                     .collect::<Result<_, Unseen>>()?;
                 settled.push(((id, ai), values));
             }
@@ -1289,7 +1292,7 @@ impl Game {
     /// 処理待ちの能力の項目を1つ解決する。
     fn resolve_queued(&mut self, db: &CardDb, entry: QueueEntry) -> Result<(), Unseen> {
         let QueueEntry {
-            q,
+            mut q,
             on_field,
             settled,
             hand,
@@ -1303,11 +1306,11 @@ impl Game {
         }
         // 手札で働く能力と【スペルブースト時】は、処理待ちの間にカードが手札からデッキへ戻っても働く。
         // プレイ・破棄・変身などで本人が手札にもデッキにもなければ働かない [rule:in-hand.held-at-resolve]。
-        let mut spellboosts = 0;
+        let mut x_raised = 0;
         if in_hand {
             match self.card_in_hand_or_deck(q.controller, q.source) {
                 Some(h) if ability.trigger.is_spellboosted() => {
-                    spellboosts = h.seen()?.1.spellboosts;
+                    x_raised = h.seen()?.1.x_raised;
                 }
                 Some(_) => {}
                 None => return Ok(()),
@@ -1322,57 +1325,17 @@ impl Game {
             source: public_source.then_some(q.source),
             card: q.card,
         });
-        let mut ctx = Ctx {
-            controller: q.controller,
-            source: Some(q.source),
-            unplaced: None,
-            enhance: 0,
-            gauge: None,
-            super_evolving: q.super_evolving,
-            chosen: vec![Vec::new(); ability.choices.len()],
-            chosen_ally_kinds: Vec::new(),
-            chosen_cards: Vec::new(),
-            chosen_leader: vec![false; ability.choices.len()],
-            modes: Vec::new(),
-            referents: ReferentGroups::default(),
-            subject: q.subject,
-            discarded: Vec::new(),
-            overflow_cost: 0,
-            last_healed: 0,
-            this_cost: q.cost,
-            rally: None,
-            source_card: Some(q.card),
-            fused_cost: 0,
-            fused_kinds: 0,
-            remembered: Vec::new(),
-            returned: 0,
-            gone: q.gone,
-            this_spellboosts: spellboosts,
-            settled: ability
-                .effect
-                .settled()
-                .into_iter()
-                .map(Settled::address)
-                .zip(settled)
-                .collect(),
-            faith_split: [0; 3],
-            destroyed: 0,
-            deck_banished: 0,
-            fanfare_activated: 0,
-            activation_chosen: Vec::new(),
-            activation_added: Vec::new(),
-            activation_added_at: None,
-            source_selector: hand.map(|(group, index)| Selector::Element { group, index }),
-            reserve_at: None,
-            chosen_groups: Vec::new(),
-            added_group: None,
-            remembered_at: None,
-            last_pick: None,
-        };
+        let gone = q.gone.take();
+        let mut ctx = self.queued_ctx(&q, gone);
+        ctx.chosen = vec![Vec::new(); ability.choices.len()];
+        ctx.chosen_leader = vec![false; ability.choices.len()];
+        ctx.this_x_raised = x_raised;
+        ctx.settled = settled_at(ability, settled);
+        ctx.source_selector = hand.map(|(group, index)| Selector::Element { group, index });
         // 手札で働く能力の結果は持ち主だけが知る [rule:visible.hand-events]。
         let private = ctx.source_selector.is_some().then_some(q.controller);
         let before = self.history.set_private_to(private);
-        self.exec(db, &ability.effect, &mut ctx)?;
+        self.exec_turn(db, &ability.effect, &mut ctx)?;
         self.history.set_private_to(before);
         self.collect_deaths(db);
         // 段の終わりを記録してから公開範囲を戻す。手札の能力では始まりも終わりも持ち主だけが知る。
@@ -1429,7 +1392,7 @@ impl Game {
                         gone: None,
                     },
                     on_field: false,
-                    settled: origin.settled_for(id, ai),
+                    settled: origin.settled_for(id, ai).into_iter().map(Some).collect(),
                     hand: queued.map(|group| (group, index)),
                     in_hand: true,
                 }));
@@ -1441,23 +1404,19 @@ impl Game {
     /// ただし場のユニットがその能力を失っていれば入れない：`held` のビットがユニットのまだ持つ能力を表し、与えられたテキストは `granted` と一緒に落ちる。
     /// すでに待っている能力は積んだ後にユニットが能力を失っても順番を保つ [rule:resolve.queued-after-silence]。
     pub(crate) fn enqueue(&mut self, db: &CardDb, q: Queued) {
-        if let Some(entry) = self.queue_entry(db, q, Vec::new()) {
+        if let Some(entry) = self.queue_entry(db, q) {
             self.queue.push_back(QueueItem::Ability(entry));
         }
     }
 
     /// `q` の処理待ちの項目（ユニットが能力を失っていれば `None`）。
-    /// `settled` はそのまま `QueueEntry` の `settled` 欄に書き込まれる。
-    pub(crate) fn queue_entry(
-        &self,
-        db: &CardDb,
-        q: Queued,
-        settled: Vec<bool>,
-    ) -> Option<QueueEntry> {
+    /// 条件は処理待ちに積む時点の盤面で判定する [rule:resolve.condition-at-event]。
+    pub(crate) fn queue_entry(&self, db: &CardDb, q: Queued) -> Option<QueueEntry> {
         if self.abilities_lost(db, q.source, q.card) {
             return None;
         }
         let on_field = self.on_field(q.source);
+        let settled = self.settle_at_event(db, &q);
         Some(QueueEntry {
             q,
             on_field,
@@ -1465,6 +1424,31 @@ impl Game {
             hand: None,
             in_hand: false,
         })
+    }
+
+    /// `Ability::settled` が返す各項目を契機の時点で判定する。見えないカードがあって判定できない項目は `None`。
+    fn settle_at_event(&self, db: &CardDb, q: &Queued) -> Vec<Option<bool>> {
+        let settled = db.get(q.card).abilities[q.ability].settled();
+        if settled.is_empty() {
+            return Vec::new();
+        }
+        let ctx = self.queued_ctx(q, q.gone.clone());
+        settled
+            .into_iter()
+            .map(|c| self.eval_cond(db, c, &ctx).ok())
+            .collect()
+    }
+
+    /// 処理待ちに積むときと解決するときに、同じ出来事の情報から能力の文脈を作る [rule:resolve.condition-at-event]。
+    /// 解決時に `q.gone` を複製せずに済むよう、`gone` は別に渡す。
+    pub(super) fn queued_ctx(&self, q: &Queued, gone: Option<crate::state::GoneUnit>) -> Ctx {
+        let mut ctx = self.eval_ctx(q.controller, 0, q.super_evolving);
+        ctx.source = Some(q.source);
+        ctx.source_card = Some(q.card);
+        ctx.subject = q.subject;
+        ctx.this_cost = q.cost;
+        ctx.gone = gone;
+        ctx
     }
 
     /// `id` が場の生きているユニットか、誰かが持っているクレスト。
@@ -1668,6 +1652,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::card::{CardDef, Keywords};
+    use crate::effect::Watch;
     use alloc::string::ToString;
 
     /// 手札の能力を1つも持たないカードだけのゲーム。
@@ -2185,6 +2170,71 @@ mod tests {
         assert!(events.has(Event::CrestGained));
         assert!(events.has(Event::TurnStart(TurnSide::Own)));
         assert!(events.has(Event::TurnEnd(TurnSide::Own)));
+    }
+
+    /// 場に出たときに `cond` を判定するフォロワーだけでデッキを組んだゲーム。
+    fn game_with_entering_condition(cond: Cond) -> (CardDb, Game) {
+        let mut db = CardDb::new();
+        db.insert(CardDef {
+            id: CardId::new(1),
+            kind: CardKind::Follower,
+            cost: 1,
+            atk: 1,
+            life: 1,
+            abilities: vec![Ability::new(
+                Watch::on(Event::Entered),
+                Effect::If(cond, Box::new(Effect::Seq(Vec::new()))),
+            )],
+            ..Default::default()
+        });
+        let deck = vec![CardId::new(1); 10];
+        let game = Game::new(&db, [deck.clone(), deck], 1).expect("a valid deck");
+        (db, game)
+    }
+
+    /// カードIDが1のフォロワーを先手の場に出し、能力を処理待ちに積む。
+    fn enter(db: &CardDb, game: &mut Game) {
+        let card = ReserveCard::new(InstanceId(1 << 31), CardId::new(1));
+        game.enter_board(db, Seat::First, &card)
+            .expect("a seen card");
+    }
+
+    fn waiting_entry(game: &mut Game) -> &mut QueueEntry {
+        game.queue
+            .iter_mut()
+            .find_map(|item| match item {
+                QueueItem::Ability(entry) => Some(entry),
+                _ => None,
+            })
+            .expect("a waiting ability")
+    }
+
+    /// 処理待ちの能力の条件の判定結果だけが異なる局面を、等値比較とハッシュで区別する。
+    #[test]
+    fn a_waiting_entry_condition_distinguishes_positions() {
+        let (db, mut game) = game_with_entering_condition(Cond::OwnBoardAtLeast(2));
+        enter(&db, &mut game);
+        assert_eq!(waiting_entry(&mut game).settled, [Some(false)]);
+
+        let mut other = game.clone();
+        waiting_entry(&mut other).settled = vec![Some(true)];
+        assert_ne!(game, other);
+        assert_ne!(game.state_hash(), other.state_hash());
+        assert_ne!(game.state_hash_up_to_ids(), other.state_hash_up_to_ids());
+    }
+
+    /// 見えないカードがあって契機の時点で判定できなかった条件は、偽とせずに参照時に `Unseen` を返す。
+    #[test]
+    fn a_condition_unseen_at_the_event_fails_where_it_is_read() {
+        let (db, mut game) = game_with_entering_condition(Cond::DeckHighlander);
+        game.players[Seat::First.index()].deck = vec![
+            ReserveCard::unseen(InstanceId(900)),
+            ReserveCard::unseen(InstanceId(901)),
+        ]
+        .into();
+        enter(&db, &mut game);
+        assert_eq!(waiting_entry(&mut game).settled, [None]);
+        assert_eq!(game.drain_queue(&db), Err(Unseen));
     }
 
     /// 「これを引いたとき」の手札グループの `actor` は引いた個体。

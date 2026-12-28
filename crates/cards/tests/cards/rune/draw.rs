@@ -168,3 +168,31 @@ fn noble_philosopher_returns_the_hand_and_redraws() {
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 2);
 }
+
+/// (card:10131120) で戻した(card:10032120) は、引き直してもコストが5のまま 《カードQ&A:10131120#1》。
+/// 戻したカードは続けて引くことがある 《FAQ:zovycv1914》。
+#[test]
+fn apprentice_astrologer_redraws_the_returned_blaze_with_its_cost() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![10131120, BLAZE], 10));
+    common::player_mut(&mut g, Seat::First).deck.clear();
+    let blaze = hand_card_mut(&mut g, BLAZE);
+    blaze.state_mut().spellboosts = 5;
+    blaze.state_mut().cost = cardsim_core::Timed::settled(-5);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    step(&mut g, &db, Action::Choose(Pick::Hand(0)));
+    assert_eq!(hand_ids(&g, Seat::First), vec![BLAZE]);
+    assert_eq!(hand_cost(&db, &g, BLAZE), 5);
+}
+
+/// 手札がこのカード1枚でも働き、戻さずに1枚引いて土の印を+1する 《カードQ&A:10131120#2》。
+#[test]
+fn apprentice_astrologer_alone_in_hand_draws_and_adds_a_sigil() {
+    let db = common::card_db();
+    let mut g = setup(&db, &Setup::main(vec![10131120], 10));
+    common::set_deck(&mut g, Seat::First, &[WISDOM; 3]);
+    step(&mut g, &db, Action::Play { hand: 0 });
+    assert_eq!(hand_ids(&g, Seat::First), vec![WISDOM]);
+    let shard = board_unit(&g, Seat::First, SIGIL_SHARD).expect("the sigil shard");
+    assert_eq!(shard.sigils, 1);
+}
