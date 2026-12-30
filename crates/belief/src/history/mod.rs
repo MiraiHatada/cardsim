@@ -521,6 +521,21 @@ mod tests {
     }
 
     #[test]
+    fn a_card_needed_in_hand_is_not_merged_into_a_demand_for_a_card_born_publicly() {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        let token = InstanceId(InstanceId::hidden_base(Seat::Second));
+        analysis.demands = vec![Demand::new(FIRST, 100, Some(token))];
+        analysis.merge_presence(vec![(50, FIRST)], &[token].into());
+        let found: Vec<(usize, usize, bool)> = analysis
+            .demands
+            .iter()
+            .map(|d| (d.deadline, d.present_by, d.presence))
+            .collect();
+        assert_eq!(found, [(50, 50, true), (100, 100, false)]);
+    }
+
+    #[test]
     fn a_burned_draw_serves_a_missed_draw_but_not_a_later_use() {
         let (db, knowledge) = opening();
         let mut analysis = Analysis::new(&db, &knowledge);

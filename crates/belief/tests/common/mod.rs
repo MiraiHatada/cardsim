@@ -212,6 +212,8 @@ pub(crate) const HEAVY_LAST_WORDS: u32 = 116;
 pub(crate) const BANISH_CHEAP_DECK_SPELL: u32 = 117;
 /// コスト0のスペル：自分の手札に `GROWING_SPELL` を1枚加える。
 pub(crate) const ADD_GROWING_SPELL: u32 = 118;
+/// コスト0のスペル：相手の場のカード1枚を選んで手札に戻す。
+pub(crate) const BOUNCE_ENEMY_SPELL: u32 = 119;
 
 /// 【必殺】か【守護】からランダム1つを、手札に加えたカードに与える [rule:visible.random-option-hidden]。
 fn hidden_keyword(reveal: OptionReveal) -> Effect {
@@ -1151,6 +1153,17 @@ pub(crate) fn db() -> CardDb {
                 Effect::ReturnToHand(EffectTarget::Chosen(0)),
             )
             .choose(ChoiceFilter::OtherAllyFollower, 1),
+        ],
+    ));
+    db.insert(spell(
+        BOUNCE_ENEMY_SPELL,
+        0,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::ReturnToHand(EffectTarget::Chosen(0)),
+            )
+            .choose(ChoiceFilter::EnemyBoardCard, 1),
         ],
     ));
     db.insert(CardDef {

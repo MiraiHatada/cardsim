@@ -3,14 +3,15 @@
 //! 完了した出来事は件数とハッシュ、盤面は内部状態を含む場合と除く場合のハッシュで比べる。
 //!
 //! 書き出し：
-//! `cargo run -p cardsim-probe --release --example belief_fingerprint -- --out <file> [--games N] [--seed S] [--candidates K] [--decks <dir>]`
+//! `cargo run -p cardsim-probe --release --example belief_fingerprint -- --out <file> [--games N] [--seed S] [--candidates K] [--moves M,..] [--decks <dir>]`
 //! 比較：
 //! `cargo run -p cardsim-probe --release --example belief_fingerprint -- --left <a> --right <b>`
 //!
-//! `belief_bench` の `known` と同じ条件で、指定した範囲の対局から10・30・60手目の標本を取る。
+//! `belief_bench` の `known` と同じ条件で、指定した範囲の対局から `--moves` の手数（既定は10・30・60）の標本を取る。
 //! 観測者はその時点で行動を選ぶプレイヤー。事前分布には実際の相手デッキのリストを使う。
 //! `--decks` を指定すると、指定ディレクトリの異なるデッキ2つの組を順に使って対局する。
 //! 各標本では `seed + k`（`k = 0..candidates`）で候補を作る。既定の候補数は `belief_bench` と同じ4。
+//! 書き出した後に、作れた候補の数と、それらの候補を作るために進め直した回数の合計を出す。
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -29,8 +30,6 @@ use cardsim_eumenides::{Agent, GreedyAgent};
 use cardsim_files::{list_decks, load_deck};
 use cardsim_probe::fuzz::{card_pool, random_deck};
 use cardsim_probe::pair_of;
-
-const THRESHOLDS: [usize; 3] = [10, 30, 60];
 
 /// 対局のデッキの取り方。
 enum DeckSource {
@@ -65,6 +64,14 @@ struct Cli {
         help = "Candidates per sample"
     )]
     candidates: usize,
+    #[arg(
+        long,
+        value_name = "M",
+        value_delimiter = ',',
+        default_values_t = [10, 30, 60],
+        help = "Numbers of actions at which to sample a game"
+    )]
+    moves: Vec<usize>,
     #[arg(long, value_name = "file", help = "Write the summaries to this file")]
     out: Option<PathBuf>,
     #[arg(long, value_name = "file", help = "Left side of a comparison")]
@@ -80,7 +87,9 @@ struct Cli {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    cli.moves.sort_unstable();
+    cli.moves.dedup();
     match (cli.left, cli.right, cli.out) {
         (Some(left), Some(right), None) => {
             compare(&left, &right);
@@ -92,6 +101,7 @@ fn main() {
                 cli.games,
                 cli.seed,
                 cli.candidates,
+                &cli.moves,
             );
         }
         _ => {
@@ -101,7 +111,14 @@ fn main() {
     }
 }
 
-fn write_summaries(out: &Path, decks: Option<&Path>, games: u64, seed: u64, candidates: usize) {
+fn write_summaries(
+    out: &Path,
+    decks: Option<&Path>,
+    games: u64,
+    seed: u64,
+    candidates: usize,
+    moves: &[usize],
+) {
     let table = cardsim_cards::card_id_table();
     let catalog = cardsim_files::load_catalog(
         &cardsim_files::DataDirs::from_env(None)
@@ -134,7 +151,7 @@ fn write_summaries(out: &Path, decks: Option<&Path>, games: u64, seed: u64, cand
             "the deck directory needs two decks or more"
         );
     }
-    let samples = collect(&db, &source, games, seed);
+    let samples = collect(&db, &source, games, seed, moves);
     let mut text = String::new();
     writeln!(
         text,
@@ -142,7 +159,9 @@ fn write_summaries(out: &Path, decks: Option<&Path>, games: u64, seed: u64, cand
     )
     .unwrap();
     let mut written = 0usize;
-    for &threshold in &THRESHOLDS {
+    let mut made = 0usize;
+    let mut restarts = 0usize;
+    for &threshold in moves {
         for (sample_index, sample) in samples
             .iter()
             .filter(|s| s.threshold == threshold)
@@ -160,6 +179,8 @@ fn write_summaries(out: &Path, decks: Option<&Path>, games: u64, seed: u64, cand
                 writeln!(text, "[{key}]").unwrap();
                 match generator.generate(&prior, candidate_seed) {
                     Ok(candidate) => {
+                        made += 1;
+                        restarts += candidate.restarts;
                         let hidden = OpponentHidden::from_truth(&candidate.game, sample.observer);
                         let (trace_len, trace_hash_a, trace_hash_b) =
                             trace_summary(&candidate.hypothesis.completed);
@@ -208,6 +229,7 @@ fn write_summaries(out: &Path, decks: Option<&Path>, games: u64, seed: u64, cand
         samples.len(),
         out.display()
     );
+    println!("made {made} of {written} candidates, {restarts} restarts in the made ones");
 }
 
 fn compare(left: &Path, right: &Path) {
@@ -312,7 +334,13 @@ fn trace_summary(trace: &cardsim_core::Trace) -> (usize, u64, u64) {
     (count, a, b)
 }
 
-fn collect(db: &CardDb, source: &DeckSource, games: u64, seed: u64) -> Vec<Sample> {
+fn collect(
+    db: &CardDb,
+    source: &DeckSource,
+    games: u64,
+    seed: u64,
+    moves: &[usize],
+) -> Vec<Sample> {
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZero::get)
         .unwrap_or(1);
@@ -322,7 +350,7 @@ fn collect(db: &CardDb, source: &DeckSource, games: u64, seed: u64) -> Vec<Sampl
                 s.spawn(move || {
                     let mut out = Vec::new();
                     for g in (w..games).step_by(workers) {
-                        out.push((g, play(db, source, seed + g, g)));
+                        out.push((g, play(db, source, seed + g, g, moves)));
                     }
                     out
                 })
@@ -337,7 +365,8 @@ fn collect(db: &CardDb, source: &DeckSource, games: u64, seed: u64) -> Vec<Sampl
     out.into_iter().flat_map(|(_, s)| s).collect()
 }
 
-fn play(db: &CardDb, source: &DeckSource, seed: u64, index: u64) -> Vec<Sample> {
+/// `moves` は昇順。
+fn play(db: &CardDb, source: &DeckSource, seed: u64, index: u64, moves: &[usize]) -> Vec<Sample> {
     let decks = match source {
         DeckSource::FixturesAndRandom(fixtures) if index.is_multiple_of(2) => fixtures.clone(),
         DeckSource::FixturesAndRandom(_) => {
@@ -356,17 +385,14 @@ fn play(db: &CardDb, source: &DeckSource, seed: u64, index: u64) -> Vec<Sample> 
         let Some(seat) = game.deciding_seat() else {
             break;
         };
-        if next < THRESHOLDS.len()
-            && actions >= THRESHOLDS[next]
-            && matches!(game.phase, Phase::Main(_))
-        {
+        if next < moves.len() && actions >= moves[next] && matches!(game.phase, Phase::Main(_)) {
             samples.push(Sample {
-                threshold: THRESHOLDS[next],
+                threshold: moves[next],
                 game: game.clone(),
                 observer: seat,
             });
             next += 1;
-            while next < THRESHOLDS.len() && actions >= THRESHOLDS[next] {
+            while next < moves.len() && actions >= moves[next] {
                 next += 1;
             }
         }

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use cardsim_core::{CardId, InstanceId, ReserveZone};
 
-use super::super::assign::{Need, Pool, Pools, Slots, Stock, Workspace};
+use super::super::assign::{Back, Edit, Need, Pool, Pools, Shift, Slots, Stock, Table, Workspace};
 
 use super::super::choose::Chooser;
 use super::super::select::{Estimate, floored};
@@ -21,9 +21,12 @@ struct Held {
     slot: Option<usize>,
     /// 手札に来る出来事。今あるものは0。
     since: usize,
+    /// 後で名指される個体なら、最後に名指される出来事。それまでに手札にあれば足りる需要だけを満たせる。
+    until: Option<usize>,
 }
 
 /// 残りの需要1つ。
+#[derive(Clone)]
 struct Want {
     /// `hand` はこの需要を満たせる手札の番号の集合。
     need: Need<Key>,
@@ -31,6 +34,8 @@ struct Want {
     /// この出来事より前に手札に要る。
     limit: usize,
     fit: Option<Slots>,
+    /// 手札にあるだけで満たせる需要か。
+    presence: bool,
 }
 
 impl Want {
@@ -39,6 +44,9 @@ impl Want {
         matches!(self.need.key, Key::Kind(_))
             && held.kind == self.kind
             && held.since < self.limit
+            && held
+                .until
+                .is_none_or(|until| self.presence && self.limit <= until)
             && self
                 .fit
                 .as_ref()
@@ -56,29 +64,10 @@ struct Stored {
     returned: bool,
 }
 
-/// 山札に戻す札の扱い。
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Back {
-    /// 引き直しでも引ける。
-    Deck,
-    /// マリガンで戻す札。引き直しでは引けない。
-    Returned,
-}
-
-/// 山札の1区分の変化。
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Shift {
-    key: Key,
-    /// 山札から出る札が無ければ `None`。あれば、引けなかった出来事より前に出る必要があるか。
-    taken: Option<bool>,
-    /// この区分に戻す札の扱い。
-    back: Option<Back>,
-}
-
 /// 選択肢ごとの変化。同じ [`Outlook`] に対してこの値が等しければ見込みも等しい。
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Change {
-    pool: Option<Shift>,
+    pool: Option<Shift<Key>>,
     /// この選択で満たす需要が指定する個体のキー。
     met: Option<Key>,
     /// 手札に加わる札。
@@ -117,12 +106,6 @@ struct Outlook {
     stock: Stock<Key>,
 }
 
-/// [`Outlook::shift`] が変えた山札を元に戻すための値。
-struct Unshift {
-    pool: Option<(Key, Option<Pool>)>,
-    size: usize,
-}
-
 impl Outlook {
     fn new(mut wants: Vec<Want>, held: &[(Option<InstanceId>, Held)], stock: Stock<Key>) -> Self {
         for want in &mut wants {
@@ -145,73 +128,41 @@ impl Outlook {
         self.hand.iter().position(|&held| held == Some(id))
     }
 
+    /// `items` に含まれる需要と区分の決まりだけを残した `Outlook`。
+    fn only(&self, items: &[Item]) -> Self {
+        let wants = items
+            .iter()
+            .filter_map(|item| match *item {
+                Item::Want(i) => Some(i),
+                Item::Rule(_) => None,
+            })
+            .collect::<BTreeSet<usize>>();
+        let mut stock = self.stock.clone();
+        for rule in Rule::all(&self.stock) {
+            if items.contains(&Item::Rule(rule)) {
+                continue;
+            }
+            if let Some(pool) = stock.pools.get_mut(rule.key()) {
+                match rule {
+                    Rule::Held(_) => pool.held = 0,
+                    Rule::Kept(_) => pool.kept = None,
+                    Rule::Leaves(_) => pool.leaves = None,
+                }
+            }
+        }
+        Self {
+            wants: wants.iter().map(|&i| self.wants[i].clone()).collect(),
+            hand: self.hand.clone(),
+            stock,
+        }
+    }
+
     /// `key` が個体を指定していて、その個体の需要があれば、その需要の番号。
     fn individual_want(&self, key: Key) -> Option<usize> {
         if matches!(key, Key::Kind(_)) {
             return None;
         }
         self.wants.iter().position(|w| w.need.key == key)
-    }
-
-    /// 山札の枚数と区分の内訳を更新し、元に戻すための値を返す。
-    fn shift(&mut self, change: &Change) -> Unshift {
-        let undo = Unshift {
-            pool: change
-                .pool
-                .map(|shift| (shift.key, self.stock.pools.get(shift.key).cloned())),
-            size: self.stock.size,
-        };
-        let Some(Shift { key, taken, back }) = change.pool else {
-            return undo;
-        };
-        if let Some(leaving) = taken {
-            if let Some(pool) = self.stock.pools.get_mut(key) {
-                pool.deck = pool.deck.saturating_sub(1);
-                if leaving && let Some((_, count)) = &mut pool.leaves {
-                    *count = count.saturating_sub(1);
-                }
-            }
-            self.stock.size = self.stock.size.saturating_sub(1);
-        }
-        match back {
-            Some(Back::Deck) => {
-                self.stock.pools.or_default(key).deck += 1;
-                self.stock.size += 1;
-            }
-            Some(Back::Returned) => self.stock.pools.or_default(key).returned += 1,
-            None => {}
-        }
-        undo
-    }
-
-    fn unshift(&mut self, undo: Unshift) {
-        if let Some((key, pool)) = undo.pool {
-            self.stock.pools.set(key, pool);
-        }
-        self.stock.size = undo.size;
-    }
-
-    /// `change` を適用した後の見込みを求め、山札を元に戻す。
-    fn chance_after(&mut self, change: &Change, work: &mut Workspace<Key>) -> f64 {
-        let met = change.met.and_then(|key| self.individual_want(key));
-        work.needs.clear();
-        for (i, want) in self.wants.iter().enumerate() {
-            if met == Some(i) {
-                continue;
-            }
-            let mut need = want.need.clone();
-            if change.gained.is_some_and(|held| want.met_by(&held)) {
-                need.hand.insert(self.hand.len());
-            }
-            if let Some(lost) = change.lost {
-                need.hand.remove(lost);
-            }
-            work.needs.push(need);
-        }
-        let undo = self.shift(change);
-        let chance = work.chance(&self.stock);
-        self.unshift(undo);
-        chance
     }
 
     /// 既に出すと決めた札を見込みの元から除く。手札に加わる札は扱わない。
@@ -226,36 +177,225 @@ impl Outlook {
                 want.need.hand.remove(lost);
             }
         }
-        self.shift(change);
+        if let Some(shift) = &change.pool {
+            self.stock.shift(shift);
+        }
     }
+}
+
+/// 区分の枚数の決まり1つ。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Held(Key),
+    Kept(Key),
+    Leaves(Key),
+}
+
+impl Rule {
+    fn all(stock: &Stock<Key>) -> Vec<Self> {
+        let mut rules = Vec::new();
+        for (key, pool) in stock.pools.iter() {
+            if pool.held > 0 {
+                rules.push(Self::Held(key));
+            }
+            if pool.kept.is_some() {
+                rules.push(Self::Kept(key));
+            }
+            if pool.leaves.is_some() {
+                rules.push(Self::Leaves(key));
+            }
+        }
+        rules
+    }
+
+    fn key(self) -> Key {
+        match self {
+            Self::Held(key) | Self::Kept(key) | Self::Leaves(key) => key,
+        }
+    }
+}
+
+/// 全部は置けないときに、残すか外すかを決める項目。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Item {
+    /// [`Outlook::wants`] の番号の需要。
+    Want(usize),
+    Rule(Rule),
 }
 
 /// 選択肢ごとの見込み。変わる所が同じ選択肢は、結果を使い回す。
 struct Forecast {
     outlook: Outlook,
-    work: Workspace<Key>,
-    made: Vec<(Change, f64)>,
+    table: Table<Key>,
+    work: Workspace,
+    made: Vec<(Change, Option<f64>)>,
 }
 
 impl Forecast {
     fn new(outlook: Outlook) -> Self {
+        let needs: Vec<Need<Key>> = outlook.wants.iter().map(|w| w.need.clone()).collect();
+        // 手札に加える札の番号は、今の手札の次。
+        let table = Table::new(&needs, &outlook.stock, outlook.hand.len() + 1);
         Self {
             outlook,
+            table,
             work: Workspace::default(),
             made: Vec::new(),
         }
     }
 
-    fn chance(&mut self, change: Change) -> f64 {
-        if let Some(&(_, chance)) = self.made.iter().find(|(made, _)| *made == change) {
+    /// 選択肢ごとの重み。`None` の選択肢は0。
+    ///
+    /// どの選択肢でも割り当てに失敗したら、すべての選択肢から同じ需要と区分の決まりを除いて見積もる。
+    /// 選択肢ごとに除くと、需要を満たせなくする札が有利になる。
+    fn weights(
+        mut self,
+        changes: &[Option<Change>],
+        shuffle: impl FnMut(&mut [usize]),
+    ) -> Vec<f64> {
+        // どの選択肢でも満たせない需要があれば、割り当てを試さずに済む。
+        let stuck = self.stuck(changes);
+        let mut chances = if stuck.contains(&true) {
+            alloc::vec![None; changes.len()]
+        } else {
+            self.chances(changes)
+        };
+        if chances.iter().all(Option::is_none) && changes.iter().any(Option::is_some) {
+            let relaxed = self.relaxed(changes, &stuck, shuffle);
+            chances = Forecast::new(relaxed).chances(changes);
+        }
+        chances
+            .into_iter()
+            .map(|chance| chance.unwrap_or(0.0))
+            .collect()
+    }
+
+    fn chances(&mut self, changes: &[Option<Change>]) -> Vec<Option<f64>> {
+        changes
+            .iter()
+            .map(|change| change.and_then(|change| self.chance(change)))
+            .collect()
+    }
+
+    /// 割り当てを試さずに、どの選択肢でも満たせないと分かる需要に印を付ける。
+    fn stuck(&self, changes: &[Option<Change>]) -> Vec<bool> {
+        let stuck = |want: &Want| {
+            let key = want.need.key;
+            let copies = self
+                .outlook
+                .stock
+                .pools
+                .get(key)
+                .map_or(0, |pool| pool.deck + pool.returned);
+            want.need.hand.is_empty()
+                && (want.need.draws.is_empty() || copies == 0)
+                && !changes.iter().flatten().any(|change| {
+                    change.met == Some(key)
+                        || change.gained.is_some_and(|held| want.met_by(&held))
+                        || change
+                            .pool
+                            .is_some_and(|shift| shift.key == key && shift.back.is_some())
+                })
+        };
+        self.outlook.wants.iter().map(stuck).collect()
+    }
+
+    /// 需要を期限順に足し、次に区分の決まりを足す。どれかの選択肢ですべてを満たせる間は残す。
+    /// 同じ期限の需要の順は `shuffle` で決める。
+    /// 区分の決まりは `Rule::Held` を先にし、その中とほかの順も `shuffle` で決める。`stuck` の需要は足さない。
+    fn relaxed(
+        &self,
+        changes: &[Option<Change>],
+        stuck: &[bool],
+        mut shuffle: impl FnMut(&mut [usize]),
+    ) -> Outlook {
+        let outlook = &self.outlook;
+        let mut wants: Vec<usize> = (0..outlook.wants.len()).filter(|&i| !stuck[i]).collect();
+        shuffle(&mut wants);
+        wants.sort_by_key(|&i| outlook.wants[i].limit);
+        let rules = Rule::all(&outlook.stock);
+        let mut order: Vec<usize> = (0..rules.len()).collect();
+        shuffle(&mut order);
+        // 確保する枚数は、引けなかった出来事より前に出す札の数も減らす。先に足せば、決まりを足すほど置きにくくなり、二分探索できる。
+        order.sort_by_key(|&i| !matches!(rules[i], Rule::Held(_)));
+        let items: Vec<Item> = wants
+            .into_iter()
+            .map(Item::Want)
+            .chain(order.into_iter().map(|i| Item::Rule(rules[i])))
+            .collect();
+        let placeable = |items: &[Item]| {
+            let mut forecast = Forecast::new(outlook.only(items));
+            changes
+                .iter()
+                .flatten()
+                .any(|&change| forecast.chance(change).is_some())
+        };
+        let mut kept: Vec<Item> = Vec::new();
+        let mut rest = &items[..];
+        // 先頭から何項目まで残せるかを二分探索し、次の1項目を除いて繰り返す。
+        while !rest.is_empty() {
+            let with = |len: usize| [&kept[..], &rest[..len]].concat();
+            if placeable(&with(rest.len())) {
+                return outlook.only(&with(rest.len()));
+            }
+            // 何も足さなくても置けなければ、足して確かめることは無い。
+            if kept.is_empty() && !placeable(&[]) {
+                break;
+            }
+            let (mut fits, mut fails) = (0, rest.len());
+            while fails - fits > 1 {
+                let middle = fits.midpoint(fails);
+                if placeable(&with(middle)) {
+                    fits = middle;
+                } else {
+                    fails = middle;
+                }
+            }
+            kept = with(fits);
+            rest = &rest[fits + 1..];
+        }
+        outlook.only(&kept)
+    }
+
+    fn chance(&mut self, change: Change) -> Option<f64> {
+        let same = self.alike(change);
+        if let Some(&(_, chance)) = self.made.iter().find(|(made, _)| *made == same) {
             return chance;
         }
-        let chance = self.outlook.chance_after(&change, &mut self.work);
-        self.made.push((change, chance));
+        let chance = self.evaluate(&change);
+        self.made.push((same, chance));
         chance
     }
-}
 
+    /// `change` と同じ値になる変化の代表。どの需要にも区分の制限にも関係しない札は、種類を区別しない。
+    fn alike(&self, mut change: Change) -> Change {
+        if let Some(held) = change.gained
+            && !self.outlook.wants.iter().any(|want| want.met_by(&held))
+        {
+            change.gained = None;
+        }
+        if let Some(shift) = &mut change.pool
+            && !self.table.concerns(shift.key)
+        {
+            shift.key = Key::Made(usize::MAX);
+        }
+        change
+    }
+
+    /// `Outlook` を書き換えずに `change` を適用した後の見込みを求める。
+    fn evaluate(&mut self, change: &Change) -> Option<f64> {
+        let wants = &self.outlook.wants;
+        let edit = Edit {
+            removed: change.met.and_then(|key| self.outlook.individual_want(key)),
+            gained: change.gained.map(|_| self.outlook.hand.len()),
+            lost: change.lost,
+            shift: change.pool,
+        };
+        self.work.chance(&mut self.table, &edit, |i| {
+            change.gained.is_some_and(|held| wants[i].met_by(&held))
+        })
+    }
+}
 impl<C: Chooser> Walk<'_, '_, C> {
     /// 名前の付いた個体は、1つずつの区分。
     fn key_of(&self, id: InstanceId, kind: CardId) -> Key {
@@ -324,9 +464,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
         let mut counted: BTreeSet<InstanceId> = BTreeSet::new();
         // 山札に必要な時点が複数あれば、最後の時点まで引き切れない。
         let keep = |pool: &mut Pool, until: usize| {
-            let window: Slots = (0..analysis.slot_count())
-                .filter(|&slot| analysis.slot_at(slot) < until)
-                .collect();
+            let window = Slots::below(analysis.slots_before(until));
             if pool
                 .kept
                 .as_ref()
@@ -369,6 +507,16 @@ impl<C: Chooser> Walk<'_, '_, C> {
         }
     }
 
+    /// `kind` の札を引いて使える枠。[`Analysis::use_window`] と同じ。
+    fn use_window(&self, kind: CardId, since: usize, from: usize, limit: usize) -> Slots {
+        let mut windows = self.windows.borrow_mut();
+        let all = windows.entry((kind, since)).or_insert_with(|| {
+            self.analysis
+                .use_window(self.db, self.db.get(kind), since, 0, usize::MAX)
+        });
+        all.range(from, self.analysis.slots_before(limit))
+    }
+
     /// 出来事 `at` の時点の残りの需要。引きの枠は `next` 番から後を使う。
     fn wants(&self, at: usize, next: usize) -> Vec<Want> {
         let analysis = self.analysis;
@@ -407,16 +555,12 @@ impl<C: Chooser> Walk<'_, '_, C> {
                     _ => Key::Kind(target.kind),
                 },
             };
-            let def = self.db.get(target.kind);
-            let mut draws = analysis.use_window(self.db, def, after.unwrap_or(0), next, limit);
+            let mut draws = self.use_window(target.kind, after.unwrap_or(0), next, limit);
             if let Some(fit) = &target.fit {
                 draws = draws.intersection(fit);
             }
             if let Some(after) = after {
-                draws = draws
-                    .iter()
-                    .filter(|&slot| analysis.slot_at(slot) > after)
-                    .collect();
+                draws = draws.range(analysis.slots_before(after + 1), usize::MAX);
             }
             wants.push(Want {
                 need: Need {
@@ -427,6 +571,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 kind: target.kind,
                 limit,
                 fit: target.fit.clone(),
+                presence: target.presence,
             });
         }
         wants
@@ -449,6 +594,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
                     kind: *analysis.kinds.get(name)?,
                     slot: None,
                     since: born,
+                    until: None,
                 };
                 Some((None, held))
             })
@@ -490,12 +636,13 @@ impl<C: Chooser> Walk<'_, '_, C> {
         let mut held: Vec<(Option<InstanceId>, Held)> = reserve
             .hand
             .iter()
-            .filter(|c| !self.doomed.contains(&c.id) && !self.named_later(at, c.id))
+            .filter(|c| !self.doomed.contains(&c.id))
             .map(|c| {
                 let held = Held {
                     kind: c.card(),
                     slot: self.drawn_slot.get(&c.id).copied(),
                     since: 0,
+                    until: self.named_until(at, c.id),
                 };
                 (Some(c.id), held)
             })
@@ -506,24 +653,23 @@ impl<C: Chooser> Walk<'_, '_, C> {
 
     /// 相手が隠れて引く候補ごとの重み。`burned` の引きは手札に入らない。
     pub(super) fn draw_weights(
-        &self,
+        &mut self,
         at: usize,
         candidates: &[InstanceId],
         burned: bool,
     ) -> Estimate {
         let slot = self.analysis.hidden_initial_hand.len() + self.slot;
-        let mut forecast = Forecast::new(self.outlook(at, slot + 1));
+        let outlook = self.outlook(at, slot + 1);
         let mut kinds = Vec::with_capacity(candidates.len());
-        let weights = candidates
+        let changes: Vec<Option<Change>> = candidates
             .iter()
             .map(|&id| {
                 let card = self.reserve_card(id).expect("a candidate is in the deck");
-                let kind = card.card();
-                kinds.push(kind);
-                let change = self.draw_change(&forecast.outlook, at, card, slot, burned);
-                forecast.chance(change)
+                kinds.push(card.card());
+                Some(self.draw_change(&outlook, at, card, slot, burned))
             })
             .collect();
+        let weights = Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
         let mut odds = floored(weights);
         for (w, kind) in odds.weights.iter_mut().zip(kinds) {
             *w *= self.memory.draw_weight(kind, at);
@@ -549,11 +695,12 @@ impl<C: Chooser> Walk<'_, '_, C> {
         }
         if outlook.individual_want(key).is_some() {
             change.met = Some(key);
-        } else if !burned && !self.named_later(at, card.id) {
+        } else if !burned {
             change.gained = Some(Held {
                 kind,
                 slot: Some(slot),
                 since: 0,
+                until: self.named_until(at, card.id),
             });
         }
         change
@@ -561,10 +708,11 @@ impl<C: Chooser> Walk<'_, '_, C> {
 
     /// 相手の手札か山札から見えずに出る候補ごとの重み。`chosen` はこの選択で既に出すと決めた札。
     ///
-    /// `to_deck` は、手札からデッキへ戻す移動。
+    /// `to_deck` は、手札からデッキへ戻す移動。覚えた食い違いは `used_at` 番の出来事の記録を使う。
     pub(super) fn leave_weights(
-        &self,
+        &mut self,
         at: usize,
+        used_at: usize,
         chosen: &[InstanceId],
         candidates: &[InstanceId],
         to_deck: bool,
@@ -575,23 +723,19 @@ impl<C: Chooser> Walk<'_, '_, C> {
             let change = self.removal(&base, at, id, to_deck);
             base.apply(&change);
         }
-        let mut forecast = Forecast::new(base);
         let mut kinds = Vec::with_capacity(candidates.len());
-        let weights = candidates
+        let changes: Vec<Option<Change>> = candidates
             .iter()
             .map(|&id| {
                 kinds.push(self.kind_of(id));
                 // 後で名指される個体は、出るともう名指せない。
-                if !to_deck && self.named_later(at, id) {
-                    return 0.0;
-                }
-                let change = self.removal(&forecast.outlook, at, id, to_deck);
-                forecast.chance(change)
+                (to_deck || !self.named_later(at, id)).then(|| self.removal(&base, at, id, to_deck))
             })
             .collect();
+        let weights = Forecast::new(base).weights(&changes, |items| self.chooser.shuffle(items));
         let mut odds = floored(weights);
         for (w, kind) in odds.weights.iter_mut().zip(kinds) {
-            *w *= kind.map_or(1.0, |kind| self.memory.pick_weight(kind, at));
+            *w *= kind.map_or(1.0, |kind| self.memory.pick_weight(kind, used_at));
         }
         odds
     }
@@ -624,9 +768,10 @@ impl<C: Chooser> Walk<'_, '_, C> {
         change
     }
 
-    /// 初期の手札の `index` 番の枠に配る、残りの種類ごとの重み。`dealt` は先に配った札。
-    pub(super) fn deal_weights(&self, index: usize, rest: &[CardId], dealt: &[CardId]) -> Estimate {
+    /// 初期の手札の `index` 番の枠に配る、残りの種類ごとの重み。
+    pub(super) fn deal_weights(&mut self, index: usize, rest: &[CardId]) -> Estimate {
         let analysis = self.analysis;
+        let dealt = &self.initial_hand;
         let at = analysis.hidden_initial_hand[index];
         let stored = |&card: &CardId, returned: bool| Stored {
             key: Key::Kind(card),
@@ -652,6 +797,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
                     kind,
                     slot: Some(i),
                     since: 0,
+                    until: None,
                 };
                 (None, held)
             })
@@ -659,8 +805,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
         held.extend(self.coming(at));
         let outlook = Outlook::new(self.wants(at, index + 1), &held, stock);
         let returns = analysis.doomed.contains(&index);
-        let mut forecast = Forecast::new(outlook);
-        let weights = rest
+        let changes: Vec<Option<Change>> = rest
             .iter()
             .map(|&kind| {
                 let key = Key::Kind(kind);
@@ -673,11 +818,13 @@ impl<C: Chooser> Walk<'_, '_, C> {
                         kind,
                         slot: Some(index),
                         since: 0,
+                        until: None,
                     });
                 }
-                forecast.chance(change)
+                Some(change)
             })
             .collect();
+        let weights = Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
         let mut odds = floored(weights);
         for (w, &kind) in odds.weights.iter_mut().zip(rest) {
             *w *= self.memory.draw_weight(kind, at);
@@ -706,6 +853,7 @@ mod tests {
             kind: A,
             limit: 100,
             fit: fit.map(|fit| fit.iter().copied().collect()),
+            presence: false,
         }
     }
 
@@ -715,6 +863,7 @@ mod tests {
             kind: A,
             slot: Some(slot),
             since: 0,
+            until: None,
         }
     }
 
@@ -752,12 +901,195 @@ mod tests {
         let wants = vec![want(Some(&[0]), &[]), want(None, &[5])];
         let mut after_loss = forecast(wants, &[held(0), held(1)]);
         // 枠0の札を失うと1件目を満たせない。枠1の札を失うと2件目を満たすには枠5で `A` を引く必要がある（確率1/3）。
-        assert_eq!(after_loss.chance(losing(0)), 0.0);
-        assert!((after_loss.chance(losing(1)) - 1.0 / 3.0).abs() < 1e-12);
+        assert_eq!(after_loss.chance(losing(0)), None);
+        let lost = after_loss.chance(losing(1)).expect("placeable");
+        assert!((lost - 1.0 / 3.0).abs() < 1e-12);
 
         let mut after_draw = forecast(vec![want(Some(&[0]), &[])], &[]);
-        assert_eq!(after_draw.chance(gaining(0)), 1.0);
-        assert_eq!(after_draw.chance(gaining(1)), 0.0);
+        assert_eq!(after_draw.chance(gaining(0)), Some(1.0));
+        assert_eq!(after_draw.chance(gaining(1)), None);
+    }
+
+    #[test]
+    fn kinds_that_nothing_asks_for_are_computed_once_and_give_the_same_bits() {
+        let c = CardId::new(3);
+        let mut forecast = forecast(vec![want(None, &[0, 1])], &[]);
+        for kind in [B, c] {
+            forecast
+                .outlook
+                .stock
+                .pools
+                .or_default(Key::Kind(kind))
+                .deck = 1;
+        }
+        let mut forecast = Forecast::new(forecast.outlook);
+        let take = |kind| {
+            let mut change = Change::taking(Key::Kind(kind), false);
+            change.gained = Some(Held {
+                kind,
+                slot: Some(0),
+                since: 0,
+                until: None,
+            });
+            change
+        };
+        let bits = |forecast: &mut Forecast, kind| forecast.evaluate(&take(kind)).map(f64::to_bits);
+        assert_eq!(bits(&mut forecast, B), bits(&mut forecast, c));
+        assert!(forecast.alike(take(B)) == forecast.alike(take(c)));
+        assert!(forecast.alike(take(B)) != forecast.alike(take(A)));
+        for kind in [B, c, A] {
+            assert_eq!(
+                forecast.chance(take(kind)).map(f64::to_bits),
+                bits(&mut forecast, kind)
+            );
+        }
+    }
+
+    const C: CardId = CardId::new(3);
+
+    /// `draws` の枠で引ける `kind` の需要。
+    fn need_of(kind: CardId, limit: usize, draws: &[usize]) -> Want {
+        Want {
+            need: Need {
+                key: Key::Kind(kind),
+                hand: Slots::default(),
+                draws: draws.iter().copied().collect(),
+            },
+            kind,
+            limit,
+            fit: None,
+            presence: false,
+        }
+    }
+
+    /// 山札は `A` が1枚、`B` が3枚と、`extra` の種類と枚数。
+    fn outlook_of(wants: Vec<Want>, extra: &[(CardId, usize)]) -> Outlook {
+        let mut stock: Stock<Key> = Stock {
+            size: 4 + extra.iter().map(|&(_, deck)| deck).sum::<usize>(),
+            ..Default::default()
+        };
+        stock.pools.or_default(Key::Kind(A)).deck = 1;
+        stock.pools.or_default(Key::Kind(B)).deck = 3;
+        for &(kind, deck) in extra {
+            stock.pools.or_default(Key::Kind(kind)).deck = deck;
+        }
+        Outlook::new(wants, &[], stock)
+    }
+
+    /// 手札に入らずに山札から出る `kind`。
+    fn milled(kind: CardId) -> Option<Change> {
+        Some(Change::taking(Key::Kind(kind), false))
+    }
+
+    fn weights(outlook: Outlook, changes: &[Option<Change>], reverse: bool) -> Vec<f64> {
+        Forecast::new(outlook).weights(changes, |items| {
+            if reverse {
+                items.reverse();
+            }
+        })
+    }
+
+    #[test]
+    fn a_demand_that_cannot_be_placed_is_dropped_from_every_choice_alike() {
+        // `C` は山札に無く、置けない。`A` を失う選択肢だけから `A` の需要を外すと、失う方が重くなる。
+        let wants = vec![need_of(C, 100, &[1]), need_of(A, 100, &[0])];
+        let found = weights(outlook_of(wants, &[]), &[milled(B), milled(A)], false);
+        assert!((found[0] - 1.0 / 3.0).abs() < 1e-12, "{found:?}");
+        assert_eq!(found[1], 0.0, "{found:?}");
+    }
+
+    #[test]
+    fn demands_that_only_together_cannot_be_placed_are_cut_at_the_latest_deadline() {
+        // `C` は1枚で、需要は2件。期限の早い方と `A` の需要を残す。
+        let wants = vec![
+            need_of(C, 30, &[1, 2]),
+            need_of(C, 20, &[1, 2]),
+            need_of(A, 40, &[0]),
+        ];
+        let found = weights(outlook_of(wants, &[(C, 1)]), &[milled(B), milled(A)], false);
+        assert!(found[0] > 0.0 && found[1] == 0.0, "{found:?}");
+    }
+
+    #[test]
+    fn demands_with_the_same_deadline_are_kept_in_the_order_the_shuffle_gives() {
+        // 引ける枠が1つしかないので、`A` と `C` の需要のうち抽選で先になった方だけが残る。
+        let wants = || vec![need_of(A, 100, &[0]), need_of(C, 100, &[0])];
+        let changes = [milled(A), milled(C), milled(B)];
+        let kept_a = weights(outlook_of(wants(), &[(C, 1)]), &changes, false);
+        let kept_b = weights(outlook_of(wants(), &[(C, 1)]), &changes, true);
+        assert_eq!(kept_a[0], 0.0, "{kept_a:?}");
+        assert!(kept_a[1] > 0.0, "{kept_a:?}");
+        assert_eq!(kept_b[1], 0.0, "{kept_b:?}");
+        assert!(kept_b[0] > 0.0, "{kept_b:?}");
+    }
+
+    #[test]
+    fn an_earlier_demand_is_kept_whatever_the_shuffle_gives() {
+        let wants = || vec![need_of(A, 100, &[0]), need_of(C, 50, &[0])];
+        for reverse in [false, true] {
+            let found = weights(
+                outlook_of(wants(), &[(C, 1)]),
+                &[milled(A), milled(C), milled(B)],
+                reverse,
+            );
+            assert!(found[0] > 0.0 && found[1] == 0.0, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_pool_rule_is_relaxed_before_a_demand() {
+        // `A` の区分は後で使う1枚を残す決まりで、需要に使える札が無い。決まりを外して需要を残す。
+        let mut outlook = outlook_of(vec![need_of(A, 100, &[0])], &[]);
+        outlook.stock.pools.or_default(Key::Kind(A)).held = 1;
+        let found = weights(outlook, &[milled(B), milled(A)], false);
+        assert!((found[0] - 1.0 / 3.0).abs() < 1e-12, "{found:?}");
+        assert_eq!(found[1], 0.0, "{found:?}");
+    }
+
+    #[test]
+    fn a_leaving_rule_is_kept_when_a_card_held_for_later_meets_it() {
+        // `A` が山札から出る決まりは、後で出る1枚が満たすので、2つの決まりは両立する。`B` の決まりは満たせない。
+        let mut outlook = outlook_of(vec![], &[]);
+        let a = outlook.stock.pools.or_default(Key::Kind(A));
+        a.held = 1;
+        a.leaves = Some((Slots::default(), 1));
+        outlook.stock.pools.or_default(Key::Kind(B)).leaves = Some((Slots::default(), 1));
+        // 抽選では、単独では満たせない `A` の決まりが先になる。
+        let relaxed = Forecast::new(outlook).relaxed(&[Some(Change::default())], &[], |items| {
+            if items.len() == 3 {
+                items.copy_from_slice(&[1, 0, 2]);
+            }
+        });
+        let pool = |kind| relaxed.stock.pools.get(Key::Kind(kind)).expect("a pool");
+        assert_eq!(pool(A).held, 1);
+        assert!(pool(A).leaves.is_some());
+        assert!(pool(B).leaves.is_none());
+    }
+
+    #[test]
+    fn a_narrowed_window_is_restored_when_its_rule_is_relaxed() {
+        // `A` は枠0で山札から出る必要があるが、需要を満たせるのは枠1だけ。この制限を外すと枠1を使える。
+        let mut outlook = outlook_of(vec![need_of(A, 100, &[1])], &[]);
+        outlook.stock.pools.or_default(Key::Kind(A)).leaves = Some(([0].into_iter().collect(), 1));
+        let found = weights(outlook, &[milled(B), milled(A)], false);
+        assert!(found[0] > 0.0, "{found:?}");
+        assert_eq!(found[1], 0.0, "{found:?}");
+    }
+
+    #[test]
+    fn a_card_named_later_serves_only_a_demand_that_keeps_it_in_hand() {
+        let held = Held {
+            kind: A,
+            slot: None,
+            since: 0,
+            until: Some(20),
+        };
+        let mut want = need_of(A, 20, &[]);
+        assert!(!want.met_by(&held));
+        want.presence = true;
+        assert!(want.met_by(&held));
+        want.limit = 21;
+        assert!(!want.met_by(&held));
     }
 
     #[test]
@@ -769,12 +1101,12 @@ mod tests {
             Change::taking(Key::Kind(A), true).with_back(Back::Returned),
             Change::taking(Key::Kind(B), false).with_back(Back::Deck),
         ];
-        let outlook = &mut forecast.outlook;
         for change in changes {
-            outlook.chance_after(&change, &mut forecast.work);
-            let after = outlook.chance_after(&Change::default(), &mut forecast.work);
-            assert_eq!(after.to_bits(), base.to_bits());
+            forecast.evaluate(&change);
+            let after = forecast.evaluate(&Change::default());
+            assert_eq!(after.map(f64::to_bits), base.map(f64::to_bits));
         }
+        let outlook = &forecast.outlook;
         assert_eq!(outlook.stock.size, 3);
         assert!(outlook.stock.pools.get(Key::Kind(B)).is_none());
     }

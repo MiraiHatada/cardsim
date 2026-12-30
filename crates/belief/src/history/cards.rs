@@ -65,7 +65,9 @@ impl CardChanges {
             Effect::Summon(card, _)
             | Effect::SummonForOpponent(card, _)
             | Effect::AddToHand(card, _)
-            | Effect::AddToDeck(card, _) => {
+            | Effect::AddToOpponentHand(card, _)
+            | Effect::AddToDeck(card, _)
+            | Effect::AddEarthSigils { token: card, .. } => {
                 self.created.insert(*card);
             }
             Effect::SummonOneOf { cards, .. } => self.created.extend(cards.iter().copied()),
@@ -101,7 +103,7 @@ mod tests {
     use alloc::boxed::Box;
     use alloc::vec;
 
-    use cardsim_core::{Ability, CardDef};
+    use cardsim_core::{Ability, CardDef, Value};
 
     use super::*;
 
@@ -128,6 +130,23 @@ mod tests {
         // 条件を判定する前にXが1増えるので、5回目の起点で変身する。
         let raising = Effect::Seq(vec![Effect::RaiseX(1), effect]);
         assert_eq!(required_firings(&raising), 5);
+    }
+
+    #[test]
+    fn earth_sigils_and_cards_added_to_the_opponents_hand_are_created() {
+        let [sigil, added] = [90, 91].map(CardId::new);
+        let effect = Effect::Seq(vec![
+            Effect::AddEarthSigils {
+                token: sigil,
+                count: 1,
+            },
+            Effect::AddToOpponentHand(added, Value::Const(1)),
+        ]);
+        let db = db_of([(
+            CardId::new(10),
+            vec![Ability::new(Trigger::Fanfare, effect)],
+        )]);
+        assert_eq!(CardChanges::scan(&db).created, [sigil, added].into());
     }
 
     #[test]

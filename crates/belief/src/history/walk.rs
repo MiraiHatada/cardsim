@@ -9,6 +9,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use cardsim_core::{
     CardDb, CardFilter, CardId, DrawMethod, EnterSource, Event, GroupRef, HandOrigin, HandPublic,
@@ -16,6 +17,7 @@ use cardsim_core::{
     Seat, SeatSet, Selector,
 };
 
+use super::assign::Slots;
 use super::choose::{Chooser, Site};
 use super::demand::{Analysis, hand_origin_actor, selector_zone};
 use super::origin::Plan;
@@ -100,6 +102,8 @@ pub(super) struct Walk<'a, 'r, C> {
     filled_origins: BTreeMap<GroupRef, HandOrigin>,
     next_private_group: u32,
     approx: Vec<Approximation>,
+    /// 札の種類と山札に加わった時点ごとに、引いて使える枠を記録する。経歴をたどる間は [`Analysis::use_window`] の結果を使い回せる。
+    windows: RefCell<BTreeMap<(CardId, usize), Slots>>,
 }
 
 impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
@@ -161,6 +165,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             filled_origins: BTreeMap::new(),
             next_private_group: 0,
             approx: Vec::new(),
+            windows: RefCell::default(),
         };
         walk.deal_initial_hand(rest)?;
         Ok(walk)
@@ -382,7 +387,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             if rest.is_empty() {
                 break;
             }
-            let odds = self.deal_weights(index, &rest, &self.initial_hand);
+            let odds = self.deal_weights(index, &rest);
             let j = self.chooser.initial_card(index, &rest, &odds)?;
             self.initial_hand.push(rest.swap_remove(j));
         }
@@ -473,17 +478,20 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
 
     /// 相手の個体が `at` より後で名指されるか。燃えた個体は二度と現れない。
     fn named_later(&self, at: usize, id: InstanceId) -> bool {
+        self.named_until(at, id).is_some()
+    }
+
+    /// `at` より後で名指される個体なら、最後に名指される出来事。
+    fn named_until(&self, at: usize, id: InstanceId) -> Option<usize> {
         if !self.bound.contains(&id) {
-            return false;
+            return None;
         }
-        self.names.iter().any(|(name, &bound)| {
-            bound == id
-                && self
-                    .analysis
-                    .last_named
-                    .get(name)
-                    .is_some_and(|&last| last > at)
-        })
+        self.names
+            .iter()
+            .filter(|&(_, &bound)| bound == id)
+            .filter_map(|(name, _)| self.analysis.last_named.get(name).copied())
+            .filter(|&last| last > at)
+            .max()
     }
 
     // ----- 出来事 -----------------------------------------------------------
@@ -951,7 +959,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             }
             let odds = if seat == self.opp {
                 let to_deck = to == Some(ReserveZone::Deck);
-                self.leave_weights(at, &ids, &candidates, to_deck)
+                self.leave_weights(at, at, &ids, &candidates, to_deck)
             } else {
                 self.remembered(at, &candidates)
             };
@@ -1188,7 +1196,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     let odds = match (goes, zone) {
                         (Some((_, to)), Some((seat, _))) if seat == self.opp => {
                             let to_deck = to == Some(ReserveZone::Deck);
-                            self.leave_weights(at + 1, &ids, &candidates, to_deck)
+                            self.leave_weights(at + 1, at, &ids, &candidates, to_deck)
                         }
                         _ => self.remembered(at, &candidates),
                     };

@@ -13,9 +13,9 @@
 //! 対局は seed の `N..N+games` を使う。
 //! 落ちた seed は `--seed <seed> 1` で1局だけ回し直せる。
 //!
-//! 回っている間は、30秒ごとの経過を標準エラーに出す。
+//! 回っている間は、30秒ごとの経過を標準エラーに出し、30秒を超えて続いている局の seed と秒数を添える。
 //! 落ちた局は見つけた時点で1行を標準エラーに出すので、途中で止められても落ちた seed がログに残る。
-//! 最後に `totals:` の1行を標準出力に出す。
+//! 最後に8秒を超えた局の数と合計の秒数、遅い局の seed と秒数を出し、`totals:` の1行を標準出力に出す。
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
@@ -65,11 +66,27 @@ struct HiddenTotals {
 /// 経過を出す間隔。
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 
-/// ワーカーのスレッドが共有する、済んだ局と落ちた局の数。
+/// この時間を超えた局は、最後に数と合計の秒数を出す。
+const SLOW_GAME: Duration = Duration::from_secs(8);
+
+/// 最後に所要時間の長い順に表示する局数の上限。
+const SLOWEST: usize = 5;
+
+/// ワーカーのスレッドが共有する、局の進み具合。
 struct Progress {
     games: u64,
     done: AtomicU64,
     failing: AtomicU64,
+    clock: Mutex<Clock>,
+}
+
+/// 局ごとの時間。
+#[derive(Default)]
+struct Clock {
+    /// 進行中の局の seed と開始時刻。
+    running: BTreeMap<u64, Instant>,
+    /// 終了した局の所要時間と seed。
+    finished: Vec<(Duration, u64)>,
 }
 
 impl Progress {
@@ -78,6 +95,7 @@ impl Progress {
             games,
             done: AtomicU64::new(0),
             failing: AtomicU64::new(0),
+            clock: Mutex::default(),
         }
     }
 
@@ -88,6 +106,64 @@ impl Progress {
     fn failing(&self) -> u64 {
         self.failing.load(Ordering::Relaxed)
     }
+
+    fn clock(&self) -> std::sync::MutexGuard<'_, Clock> {
+        self.clock.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `seed` の局を始める。
+    fn begin(&self, seed: u64) {
+        self.clock().running.insert(seed, Instant::now());
+    }
+
+    /// `seed` の局を終える。
+    fn end(&self, seed: u64) {
+        let mut clock = self.clock();
+        if let Some(start) = clock.running.remove(&seed) {
+            clock.finished.push((start.elapsed(), seed));
+        }
+        drop(clock);
+        self.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `limit` を超えて続いている局の行。長い順。無ければ `None`。
+    fn running_line(&self, limit: Duration) -> Option<String> {
+        let games: Vec<(Duration, u64)> = self
+            .clock()
+            .running
+            .iter()
+            .map(|(&seed, start)| (start.elapsed(), seed))
+            .filter(|&(elapsed, _)| elapsed > limit)
+            .collect();
+        (!games.is_empty()).then(|| format!("running: {}", slowest(games, usize::MAX)))
+    }
+
+    /// [`SLOW_GAME`] を超えた局数と合計時間を1行目に、所要時間の長い順に最大 `SLOWEST` 局を2行目に出す。
+    fn timing_lines(&self) -> [String; 2] {
+        let finished = self.clock().finished.clone();
+        let slow = finished.iter().filter(|&&(elapsed, _)| elapsed > SLOW_GAME);
+        let count = slow.clone().count();
+        let total: Duration = slow.map(|&(elapsed, _)| elapsed).sum();
+        [
+            format!(
+                "games over {} s: {count}, {:.1} s in total",
+                SLOW_GAME.as_secs(),
+                total.as_secs_f64()
+            ),
+            format!("slowest games: {}", slowest(finished, SLOWEST)),
+        ]
+    }
+}
+
+/// 時間の長い順に `limit` 局の seed と秒数を並べる。
+fn slowest(mut games: Vec<(Duration, u64)>, limit: usize) -> String {
+    games.sort_unstable_by(|a, b| b.cmp(a));
+    games
+        .iter()
+        .take(limit)
+        .map(|&(elapsed, seed)| format!("seed {seed} {:.1} s", elapsed.as_secs_f64()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// 一定の間隔で経過を標準エラーに出す。`stop` を受け取るか、送り手が消えたら終わる。
@@ -103,15 +179,20 @@ fn report_progress(
     loop {
         match stop.recv_timeout(PROGRESS_INTERVAL) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
-            Err(RecvTimeoutError::Timeout) => eprintln!(
-                "{}",
-                progress_line(
-                    progress.done(),
-                    progress.games,
-                    progress.failing(),
-                    start.elapsed()
-                )
-            ),
+            Err(RecvTimeoutError::Timeout) => {
+                eprintln!(
+                    "{}",
+                    progress_line(
+                        progress.done(),
+                        progress.games,
+                        progress.failing(),
+                        start.elapsed()
+                    )
+                );
+                if let Some(line) = progress.running_line(PROGRESS_INTERVAL) {
+                    eprintln!("{line}");
+                }
+            }
         }
     }
 }
@@ -237,6 +318,7 @@ fn main() {
             let progress = &progress;
             s.spawn(move || report_progress(progress, stop_rx, start));
             let results = fuzz::deal_games(games, workers, |totals: &mut HiddenTotals, g| {
+                progress.begin(seed + g);
                 match hidden::compare_game_catching(db, seed + g, 1) {
                     Ok(sum) => {
                         totals.steps += sum.steps;
@@ -253,7 +335,7 @@ fn main() {
                         totals.failures.push(f);
                     }
                 }
-                progress.done.fetch_add(1, Ordering::Relaxed);
+                progress.end(seed + g);
             });
             let _ = stop_tx.send(());
             results
@@ -287,6 +369,9 @@ fn main() {
         println!("{} failing games", failures.len());
         for f in failures.iter().take(20) {
             println!("  {f}");
+        }
+        for line in progress.timing_lines() {
+            println!("{line}");
         }
         println!("{}", totals_line(games, steps, turns, failures.len(), secs));
         if !failures.is_empty() {
@@ -333,6 +418,7 @@ fn main() {
         let progress = &progress;
         s.spawn(move || report_progress(progress, stop_rx, start));
         let results = fuzz::deal_games(games, workers, |totals: &mut Totals, g| {
+            progress.begin(seed + g);
             let mut setup = if mcts {
                 Setup::mcts_from_seed(db, seed + g)
             } else {
@@ -395,7 +481,7 @@ fn main() {
                     totals.failures.push(f);
                 }
             }
-            progress.done.fetch_add(1, Ordering::Relaxed);
+            progress.end(seed + g);
         });
         let _ = stop_tx.send(());
         results
@@ -446,6 +532,9 @@ fn main() {
     println!("{} failing games", failures.len());
     for f in failures.iter().take(20) {
         println!("  {f}");
+    }
+    for line in progress.timing_lines() {
+        println!("{line}");
     }
     println!("{}", totals_line(games, steps, turns, failures.len(), secs));
     if !failures.is_empty() {

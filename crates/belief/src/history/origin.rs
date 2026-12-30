@@ -22,6 +22,8 @@ pub(super) struct Target {
     pub deadline: usize,
     /// 使い切る前に手札にあることを求められる最初の出来事。無ければ期限と同じ。
     pub present_by: usize,
+    /// 手札にあるだけで満たせる需要か。
+    pub presence: bool,
     pub name: Option<InstanceId>,
     /// 使った時の値が合う枠。
     pub fit: Option<Slots>,
@@ -36,6 +38,7 @@ impl Target {
             kind,
             deadline,
             present_by: deadline,
+            presence: false,
             name: None,
             fit: None,
             after: None,
@@ -260,6 +263,7 @@ fn target(demand: &Demand) -> Target {
         kind: demand.kind,
         deadline: demand.deadline,
         present_by: demand.present_by,
+        presence: demand.presence,
         name: demand.name,
         fit: demand.fit.clone(),
         after: None,

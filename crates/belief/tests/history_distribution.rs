@@ -1161,3 +1161,72 @@ fn a_hidden_discount_on_one_card_leaves_both_arrivals_of_the_card_likely() {
     let rare = rows.iter().filter(|r| r.2 < r.1 / 2.0).count();
     assert!(rare * 10 <= rows.len(), "{rare} of {}", rows.len());
 }
+
+/// 次の指し手で観測者の手札の0番にある `card` が選ばれるように乱数を指定する。
+fn give_observer_card(game: &mut Game, card: u32) {
+    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+        seat: Seat::Second,
+        position: 0,
+        card: CardId::new(card),
+    }]);
+}
+
+/// どの経歴も、総当たりの割合の半分から2倍で出る。
+fn assert_within_double(name: &str, rows: &[(String, f64, f64)]) {
+    for (history, p, seen) in rows {
+        assert!(
+            *seen >= p / 2.0 && *seen <= p * 2.0,
+            "{name}: {seen} of {p}: {history}"
+        );
+    }
+}
+
+/// 先攻が観測者の手札を1枚コピーした盤面。コピーした札はデッキから引いた札と区別できない。
+/// 出どころの抽選でデッキを選ぶと、満たせない需要が残る。
+#[test]
+fn a_demand_that_no_choice_can_place_leaves_the_other_demands_weighed() {
+    let db = db();
+    let (hand, deck) = ([FREE_DRAW_SPELL, COPY_HAND_SPELL], [2, 1, 3, BLANK_SPELL]);
+    let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    give_observer_card(&mut game, 2);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    play(&mut game, &db, Seat::First, 2);
+    play(&mut game, &db, Seat::First, 1);
+    let name = "a demand nothing can place";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn demands_that_different_choices_cannot_place_are_dropped_from_all_of_them() {
+    let db = db();
+    let (hand, deck) = ([COPY_HAND_SPELL, FREE_DRAW_SPELL], [2, 1, 3, BLANK_SPELL]);
+    let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
+    give_observer_card(&mut game, 2);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    play(&mut game, &db, Seat::First, 2);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, 1);
+    let name = "demands that differ by choice";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn several_demands_of_the_same_card_are_weighed_after_one_cannot_be_placed() {
+    let db = db();
+    let (hand, deck) = ([FREE_DRAW_SPELL, COPY_HAND_SPELL], [2, 2, 3, BLANK_SPELL]);
+    let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
+    next_draw_is(&mut game, Seat::First, 2);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    give_observer_card(&mut game, 2);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    play(&mut game, &db, Seat::First, 2);
+    play(&mut game, &db, Seat::First, 2);
+    let name = "several demands of one card";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}

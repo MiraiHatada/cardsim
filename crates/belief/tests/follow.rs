@@ -281,6 +281,43 @@ fn a_hidden_token_kept_in_hand_and_one_played_later_can_both_be_followed() {
 }
 
 #[test]
+fn a_publicly_made_card_copied_before_it_is_played_can_be_followed() {
+    let db = db();
+    // 公開で加わったトークンを先攻がコピーし、後攻はそのトークンを後で使う。
+    // コピーの時点で手札にあれば足りる需要と、後で使う需要を分けて数える。
+    let token = cardsim_core::CardId::new(ADDED_TOKEN);
+    let mut followed_games = 0;
+    for seed in 0..16 {
+        let mut game = world(
+            &db,
+            &[COPY_HAND_SPELL],
+            &[1, 1, 1, 1],
+            &[ADD_TOKEN_SPELL],
+            &[1, 1, 1, 1],
+            seed,
+        );
+        end_turn(&mut game, &db);
+        play(&mut game, &db, Seat::Second, ADD_TOKEN_SPELL);
+        end_turn(&mut game, &db);
+        play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+        if !game
+            .player(Seat::First)
+            .hand
+            .iter()
+            .any(|h| h.card() == token)
+        {
+            continue;
+        }
+        followed_games += 1;
+        end_turn(&mut game, &db);
+        play(&mut game, &db, Seat::Second, ADDED_TOKEN);
+        selectable(&db, &game, Seat::First);
+        generated(&db, &game, Seat::First, seed);
+    }
+    assert!(followed_games > 0, "no game copied the token");
+}
+
+#[test]
 fn a_hidden_transform_can_be_followed_while_its_copy_is_being_played() {
     let db = db();
     // 相手の札が非公開で観測者のデッキのカードのコピーに変身する。観測者はそれをコピーして種類を知る。

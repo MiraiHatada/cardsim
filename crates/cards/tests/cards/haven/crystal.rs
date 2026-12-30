@@ -132,3 +132,51 @@ fn the_largest_form_within_the_remaining_pp_is_played() {
         CardId::new(ANOINTER_CRYSTAL)
     );
 }
+
+// 場の結晶をコピーすると、残りPPが本体のコスト以上でも結晶の形でプレイする [rule:crystal.board-card]。
+// 写すのは(card:10443310)。
+#[test]
+fn a_crystal_taken_from_the_board_is_still_the_crystal_card() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[ANOINTER], 3);
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::EndTurn).unwrap();
+    let opp = common::player_mut(&mut g, Seat::Second);
+    opp.hand = vec![common::make_hand_card(950, 10443310)];
+    opp.max_pp = 10;
+    opp.pp = 10;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.hand[0].card(), CardId::new(ANOINTER_CRYSTAL));
+    assert_eq!(opp.pp, 5, "enough for the body, which costs 4");
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let opp = g.player(Seat::Second);
+    assert_eq!(opp.pp, 4, "the crystal costs 1");
+    assert_eq!(
+        (opp.board[0].card, opp.board[0].kind),
+        (CardId::new(ANOINTER_CRYSTAL), CardKind::Amulet)
+    );
+}
+
+// 場の結晶を手札に戻すと結晶のカードのまま戻る [rule:crystal.board-card] [rule:bounce.new-card]。
+// 戻すのは(card:10112130)。
+#[test]
+fn a_bounced_crystal_returns_as_the_crystal_card() {
+    let db = common::card_db();
+    let mut g = setup(&db, &[ANOINTER, 10112130], 5);
+    common::player_mut(&mut g, Seat::First).pp = 3;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    common::player_mut(&mut g, Seat::First).pp = 5;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    g.step(&db, Action::Choose(Pick::Ally(0))).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.hand.len(), 1);
+    assert_eq!(me.hand[0].card(), CardId::new(ANOINTER_CRYSTAL));
+    // 残りPPが本体のコスト以上でも結晶の形で出る。
+    common::player_mut(&mut g, Seat::First).pp = 5;
+    g.step(&db, Action::Play { hand: 0 }).unwrap();
+    let me = g.player(Seat::First);
+    assert_eq!(me.pp, 4, "the crystal costs 1");
+    assert_eq!(me.board[1].card, CardId::new(ANOINTER_CRYSTAL));
+}

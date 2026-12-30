@@ -7,8 +7,8 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    Activation, CardDb, CardDef, CardId, DrawMethod, HandOrigin, InstanceId, LeaveTo, ReserveCard,
-    ReserveMutation, ReserveZone, Seat, Selector, Zone, state::deck_card_cost,
+    Activation, CardDb, CardDef, CardId, DrawMethod, HandOrigin, InstanceId, LeaveTo, PublicPlay,
+    ReserveCard, ReserveMutation, ReserveZone, Seat, Selector, Zone, state::deck_card_cost,
 };
 
 use super::assign::Slots;
@@ -151,7 +151,7 @@ pub(super) struct Analysis {
     pub hand_sources: BTreeMap<CardId, Vec<HandSource>>,
     /// 観測者のカードを相手がコピーしうる。見えないコピー・生成・変身があった。
     copies_observer: bool,
-    /// 観測者の持つカードの種類。コピー元になれる。
+    /// 相手が観測者の手札・デッキ・場からコピーしうるカードの種類。
     observer_cards: BTreeSet<CardId>,
     /// 観測者のデッキのリストの種類。
     observer_deck: BTreeSet<CardId>,
@@ -164,7 +164,7 @@ pub(super) struct Analysis {
 }
 
 /// 手札にあることだけが必要な札の種類と、それが分かった出来事。
-type Presence = (usize, CardId);
+pub(super) type Presence = (usize, CardId);
 
 /// 知識を順に読む間に記録する、相手の個体名ごとの状態。
 struct NameState {
@@ -202,6 +202,16 @@ impl Analysis {
     /// 引きの枠の数。番号は、初期の手札の隠れた札の後に、引きを出来事の順に並べる。
     pub(super) fn slot_count(&self) -> usize {
         self.hidden_initial_hand.len() + self.slots.len()
+    }
+
+    /// 出来事 `limit` より前の枠の数。枠は出来事の順に並ぶので、戻り値はその範囲の終端（含まない）でもある。
+    pub(super) fn slots_before(&self, limit: usize) -> usize {
+        let hand = self.hidden_initial_hand.partition_point(|&at| at < limit);
+        if hand < self.hidden_initial_hand.len() {
+            hand
+        } else {
+            hand + self.slots.partition_point(|slot| slot.at < limit)
+        }
     }
 
     /// `slot` 番の枠の出来事。
@@ -282,6 +292,7 @@ impl Analysis {
         let observer = knowledge.seat();
         let opp = observer.other();
         let kinds = known_kinds(knowledge);
+        let observer_cards = observer_cards(knowledge, &kinds);
         let changes = CardChanges::scan(db);
         let creatable: BTreeSet<CardId> = changes
             .created
@@ -313,7 +324,7 @@ impl Analysis {
             hand_targets: changes.hand_targets,
             hand_sources: changes.hand_sources,
             copies_observer: false,
-            observer_cards: BTreeSet::new(),
+            observer_cards,
             observer_deck: knowledge.own_deck_list().iter().copied().collect(),
             creatable,
             // 出来事が名指さない個体（場の札とクレスト、選択中のプレイの札、観測者の手札とデッキ）とも重ならないようにする。
@@ -427,16 +438,6 @@ impl Analysis {
                                     },
                                 );
                             }
-                        }
-                        KnowledgeSource::Initial { card } | KnowledgeSource::Generated { card }
-                            if *seat == observer =>
-                        {
-                            if let Reveal::Known(card) = card {
-                                out.observer_cards.insert(*card);
-                            }
-                        }
-                        KnowledgeSource::Returned { card } if *seat == observer => {
-                            out.observer_cards.insert(*card);
                         }
                         KnowledgeSource::Initial { .. } => {}
                         KnowledgeSource::Generated { card } if *seat == opp => {
@@ -671,14 +672,15 @@ impl Analysis {
             }
         }
         out.demands.sort_by_key(|d| (d.deadline, d.name, d.kind));
-        out.merge_presence(presence);
         let unborn = names
             .keys()
             .filter(|id| !born.contains(id))
             .copied()
             .collect();
-        out.seen = out.forced_initial(&unborn);
+        out.merge_presence(presence, &born);
         out.born = born;
+        out.seen = out.forced_initial(&unborn);
+        debug_assert!((1..out.slot_count()).all(|slot| out.slot_at(slot - 1) <= out.slot_at(slot)));
         out.add_unheld_of_deck();
         out.set_fits(db, knowledge);
         out
@@ -726,10 +728,14 @@ impl Analysis {
     /// 手札にあればよい札の需要を、後で同じ種類の札を使い切る需要にまとめる。該当する需要が無ければ1件追加する。
     ///
     /// 同じ札で両方を満たせるので、二重に数えない。手札に必要な時点が複数あれば、最も早いものに合わせる。
-    fn merge_presence(&mut self, mut presence: Vec<Presence>) {
+    /// `born` の個体を名指す需要とはまとめない。手札に必要な時点では、その個体がまだ生まれていないことがある。
+    pub(super) fn merge_presence(
+        &mut self,
+        mut presence: Vec<Presence>,
+        born: &BTreeSet<InstanceId>,
+    ) {
         presence.sort_unstable();
         for (at, kind) in presence {
-            let born = &self.born;
             let used = self
                 .demands
                 .iter_mut()
@@ -1091,6 +1097,34 @@ fn may_fire(
     trigger: cardsim_core::Trigger,
 ) -> bool {
     origin.fires(db, InstanceId::NONE, controller, actor, Zone::HAND, trigger)
+}
+
+/// 観測者の手札かデッキにあったカードは、どの経路で加わったものも相手のコピー元に数える。
+/// 【結晶】で場に出るアミュレットは本体とは別のカードなので、場に出た形も数える [rule:crystal.board-card]。
+/// 【アクセラレート】でプレイしたスペルは場からコピーできないので、その形は数えない。
+fn observer_cards(
+    knowledge: &PlayerKnowledge,
+    kinds: &BTreeMap<InstanceId, CardId>,
+) -> BTreeSet<CardId> {
+    let observer = knowledge.seat();
+    let held = kinds
+        .iter()
+        .filter(|(id, _)| id.hidden_owner() != Some(observer.other()))
+        .map(|(_, &kind)| kind);
+    let forms = knowledge.events().iter().filter_map(|event| match event {
+        KnowledgeEvent::Leave {
+            seat,
+            played:
+                Some(PublicPlay {
+                    played_as,
+                    entry: Some(_),
+                    ..
+                }),
+            ..
+        } if *seat == observer => *played_as,
+        _ => None,
+    });
+    held.chain(forms).collect()
 }
 
 /// 知識から分かる個体の種類。個体の種類は生まれてから終わるまで変わらない。

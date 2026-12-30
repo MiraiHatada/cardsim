@@ -107,6 +107,9 @@ pub(super) trait Chooser {
         guess
     }
 
+    /// 順位が同じ項目の順を決めるために、`items` を並べ替える。渡された経歴に従う側は並べ替えない。
+    fn shuffle(&mut self, _items: &mut [usize]) {}
+
     /// ランダムに選んだ札が直後に移動しない場合の選択枚数。`guess` は進め直しでの推定値。
     fn count(&mut self, guess: usize) -> usize {
         guess
@@ -131,6 +134,10 @@ impl Sampling<'_> {
 }
 
 impl Chooser for Sampling<'_> {
+    fn shuffle(&mut self, items: &mut [usize]) {
+        self.0.shuffle(items);
+    }
+
     fn individual(
         &mut self,
         _site: Site,

@@ -6,44 +6,59 @@
 
 use alloc::vec::Vec;
 
-/// 番号の集合。番号ごとに1ビットを使い、64以上の番号を追加するときだけヒープに領域を確保する。
+/// 番号の集合。番号ごとに1ビットを使い、128以上の番号を追加するときだけヒープに領域を確保する。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Slots {
-    /// 番号0〜63。
-    low: u64,
-    /// 64以上の番号。64個ごとに1語。
+    /// 番号0〜127。長い対局でも引きの枠はほぼこの範囲。
+    low: [u64; 2],
+    /// 128以上の番号。64個ごとに1語。
     high: Vec<u64>,
 }
 
 impl Slots {
     pub(super) fn insert(&mut self, slot: usize) {
-        if slot < 64 {
-            self.low |= 1 << slot;
-            return;
-        }
-        let word = slot / 64 - 1;
-        if word >= self.high.len() {
-            self.high.resize(word + 1, 0);
-        }
-        self.high[word] |= 1 << (slot % 64);
+        let word = slot / 64;
+        let words = if word < 2 {
+            &mut self.low[..]
+        } else {
+            if word - 2 >= self.high.len() {
+                self.high.resize(word - 1, 0);
+            }
+            &mut self.high[..]
+        };
+        words[if word < 2 { word } else { word - 2 }] |= 1 << (slot % 64);
     }
 
     pub(super) fn remove(&mut self, slot: usize) {
-        let word = if slot < 64 {
-            Some(&mut self.low)
-        } else {
-            self.high.get_mut(slot / 64 - 1)
+        let word = match slot / 64 {
+            i @ 0..=1 => Some(&mut self.low[i]),
+            i => self.high.get_mut(i - 2),
         };
         if let Some(word) = word {
             *word &= !(1 << (slot % 64));
         }
     }
 
+    /// 0以上 `end` 未満の番号。
+    pub(super) fn below(end: usize) -> Self {
+        let mut slots = Self::default();
+        for word in 0..end.div_ceil(64) {
+            let bits = match end - word * 64 {
+                n @ 0..64 => (1u64 << n) - 1,
+                _ => u64::MAX,
+            };
+            match word {
+                0..=1 => slots.low[word] = bits,
+                _ => slots.high.push(bits),
+            }
+        }
+        slots
+    }
+
     pub(super) fn contains(&self, slot: usize) -> bool {
-        let word = if slot < 64 {
-            Some(&self.low)
-        } else {
-            self.high.get(slot / 64 - 1)
+        let word = match slot / 64 {
+            i @ 0..=1 => Some(&self.low[i]),
+            i => self.high.get(i - 2),
         };
         word.is_some_and(|w| w & (1 << (slot % 64)) != 0)
     }
@@ -59,21 +74,13 @@ impl Slots {
 
     #[inline]
     fn words(&self) -> impl Iterator<Item = u64> + '_ {
-        core::iter::once(self.low).chain(self.high.iter().copied())
-    }
-
-    #[inline]
-    fn common(&self, other: &Self) -> usize {
-        self.words()
-            .zip(other.words())
-            .map(|(a, b)| (a & b).count_ones() as usize)
-            .sum()
+        self.low.iter().chain(&self.high).copied()
     }
 
     /// 両方にある番号。
     pub(super) fn intersection(&self, other: &Self) -> Self {
         Self {
-            low: self.low & other.low,
+            low: [self.low[0] & other.low[0], self.low[1] & other.low[1]],
             high: self
                 .high
                 .iter()
@@ -83,15 +90,23 @@ impl Slots {
         }
     }
 
-    /// `other` に無い番号。
-    fn difference(&self, other: &Self) -> Self {
+    /// `from` 以上 `end` 未満の番号。
+    pub(super) fn range(&self, from: usize, end: usize) -> Self {
+        // `i` 語目のうち範囲に入るビット。
+        let mask = |i: usize| {
+            let below = |n: usize| match n.saturating_sub(i * 64) {
+                n @ 0..64 => (1u64 << n) - 1,
+                _ => u64::MAX,
+            };
+            below(end) & !below(from)
+        };
         Self {
-            low: self.low & !other.low,
+            low: [self.low[0] & mask(0), self.low[1] & mask(1)],
             high: self
                 .high
                 .iter()
                 .enumerate()
-                .map(|(i, a)| a & !other.high.get(i).copied().unwrap_or(0))
+                .map(|(i, word)| word & mask(i + 2))
                 .collect(),
         }
     }
@@ -111,7 +126,6 @@ impl Slots {
         })
     }
 }
-
 impl FromIterator<usize> for Slots {
     fn from_iter<I: IntoIterator<Item = usize>>(iter: I) -> Self {
         let mut slots = Self::default();
@@ -145,6 +159,69 @@ pub(super) struct Pool {
     pub kept: Option<Slots>,
     /// 引けなかった出来事より前に山札から出る必要がある枚数と、出せる枠。
     pub leaves: Option<(Slots, usize)>,
+}
+
+impl Pool {
+    fn counts(&self) -> Counts {
+        Counts {
+            deck: self.deck,
+            returned: self.returned,
+            leaves: self.leaves.as_ref().map_or(0, |&(_, count)| count),
+        }
+    }
+}
+
+/// 山札に戻す札の扱い。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Back {
+    /// 引き直しでも引ける。
+    Deck,
+    /// マリガンで戻す札。引き直しでは引けない。
+    Returned,
+}
+
+/// 山札の1区分の変化。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Shift<K> {
+    pub key: K,
+    /// 山札から出る札が無ければ `None`。あれば、引けなかった出来事より前に出る必要があるか。
+    pub taken: Option<bool>,
+    /// この区分に戻す札の扱い。
+    pub back: Option<Back>,
+}
+
+/// 区分の値のうち、選択で変わるもの。
+#[derive(Clone, Copy, Debug, Default)]
+struct Counts {
+    deck: usize,
+    returned: usize,
+    /// [`Pool::leaves`] の枚数。
+    leaves: usize,
+}
+
+impl Counts {
+    /// `shift` を適用した後の区分 `pool` と山札の枚数 `size`。山札から出る札に対応する区分が無ければ、山札の枚数だけを減らす。
+    fn shifted<K>(pool: Option<Self>, size: usize, shift: &Shift<K>) -> (Option<Self>, usize) {
+        let (mut pool, mut size) = (pool, size);
+        if let Some(leaving) = shift.taken {
+            if let Some(counts) = &mut pool {
+                counts.deck = counts.deck.saturating_sub(1);
+                if leaving {
+                    counts.leaves = counts.leaves.saturating_sub(1);
+                }
+            }
+            size = size.saturating_sub(1);
+        }
+        match shift.back {
+            Some(Back::Deck) => {
+                pool.get_or_insert_default().deck += 1;
+                size += 1;
+            }
+            Some(Back::Returned) => pool.get_or_insert_default().returned += 1,
+            None => {}
+        }
+        (pool, size)
+    }
 }
 
 /// 山札の内訳。区分のキーの昇順に並べる。
@@ -192,15 +269,11 @@ impl<K: Ord + Copy> Pools<K> {
         }
     }
 
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
     pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut Pool> {
         self.0.iter_mut().map(|(_, pool)| pool)
     }
 
-    fn iter(&self) -> impl Iterator<Item = (K, &Pool)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (K, &Pool)> {
         self.0.iter().map(|(key, pool)| (*key, pool))
     }
 }
@@ -238,303 +311,847 @@ impl<K> Default for Stock<K> {
     }
 }
 
-/// マッチングの右側の番号から、割り当てた需要を引く表。
-#[derive(Debug, Default)]
-struct Owners(Vec<usize>);
+impl<K: Ord + Copy> Stock<K> {
+    pub(super) fn shift(&mut self, shift: &Shift<K>) {
+        let pool = self.pools.get(shift.key).map(Pool::counts);
+        let (counts, size) = Counts::shifted(pool, self.size, shift);
+        self.size = size;
+        if let Some(counts) = counts {
+            let pool = self.pools.or_default(shift.key);
+            pool.deck = counts.deck;
+            pool.returned = counts.returned;
+            if let Some((_, count)) = &mut pool.leaves {
+                *count = counts.leaves;
+            }
+        }
+    }
+}
 
-/// 需要を割り当てていないことを表す値。
+/// マッチングの右側の札か枠を、どの需要にも割り当てていないことを表す値。
 const FREE: usize = usize::MAX;
 
-impl Owners {
-    #[inline]
-    fn get(&self, i: usize) -> Option<usize> {
-        self.0.get(i).copied().filter(|&need| need != FREE)
-    }
+/// `words` 語にそろえたビット列。
+fn flat(slots: &Slots, words: usize) -> impl Iterator<Item = u64> + '_ {
+    slots.words().chain(core::iter::repeat(0)).take(words)
+}
 
-    #[inline]
-    fn set(&mut self, i: usize, need: usize) {
-        if i >= self.0.len() {
-            self.0.resize(i + 1, FREE);
+/// `words` 語にそろえたビット列を順に並べる。
+fn rows<'a>(sets: impl ExactSizeIterator<Item = &'a Slots>, words: usize) -> Vec<u64> {
+    let mut rows = alloc::vec![0; sets.len() * words];
+    for (row, set) in rows.chunks_exact_mut(words).zip(sets) {
+        for (out, word) in row.iter_mut().zip(set.words()) {
+            *out = word;
         }
-        self.0[i] = need;
     }
+    rows
+}
 
-    fn clear(&mut self) {
-        self.0.clear();
-    }
+/// 立っているビットをすべて含むのに要る語数。
+fn width(slots: &Slots) -> usize {
+    slots
+        .words()
+        .enumerate()
+        .filter(|&(_, word)| word != 0)
+        .map(|(i, _)| i + 1)
+        .max()
+        .unwrap_or(0)
+}
 
-    fn copy_from(&mut self, other: &Self) {
-        self.0.clone_from(&other.0);
-    }
+/// 両方にある番号の数。
+#[inline]
+fn common(a: &[u64], b: &[u64]) -> usize {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (a & b).count_ones() as usize)
+        .sum()
+}
 
-    /// (右側の番号, 需要) の組。番号の小さい順。
-    fn pairs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.0
+#[inline]
+fn count(a: &[u64]) -> usize {
+    a.iter().map(|w| w.count_ones() as usize).sum()
+}
+
+/// `row` にあって `seen` に無い、最小の番号。
+#[inline]
+fn first_open(row: &[u64], seen: &[u64]) -> Option<usize> {
+    row.iter()
+        .zip(seen)
+        .enumerate()
+        .find_map(|(i, (row, seen))| {
+            let open = row & !seen;
+            (open != 0).then(|| i * 64 + open.trailing_zeros() as usize)
+        })
+}
+
+#[inline]
+fn contains(a: &[u64], slot: usize) -> bool {
+    a.get(slot / 64)
+        .is_some_and(|w| w & (1 << (slot % 64)) != 0)
+}
+
+/// `from` の `head..tail` を除いた値を `to` に写す。
+fn copy_around<T: Copy>(to: &mut Vec<T>, from: &[T], head: usize, tail: usize) {
+    to.clear();
+    to.extend_from_slice(&from[..head]);
+    to.extend_from_slice(&from[tail..]);
+}
+
+/// 選択前の区分の状態。
+struct BasePool {
+    counts: Counts,
+    held: usize,
+    kept: Option<Vec<u64>>,
+    /// [`Pool::leaves`] の枠。
+    window: Option<Vec<u64>>,
+}
+
+/// 選択肢の間で共有する需要と山札の情報。
+///
+/// 需要は、引ける枠の少ない順、同じなら区分の順に並べ直して持つ。選択肢ごとの割り当てと見積もりはこの順に行う。
+pub(super) struct Table<K> {
+    /// 山札の区分と需要のキー。昇順。添え字を区分の番号にする。
+    keys: Vec<K>,
+    /// 区分の番号ごと。山札に区分が無ければ `None`。
+    pools: Vec<Option<BasePool>>,
+    /// 残す札や使えない札がある区分の番号。枚数の不足は、これらと選択で変わる区分だけで起こる。
+    reserved: Vec<usize>,
+    /// 需要か出る枠がある区分の番号。昇順。割り当ての不足は、これらだけで起こる。
+    demanded: Vec<usize>,
+    /// 並べ直した順の需要ごとの、呼び出し側の番号。
+    caller: Vec<usize>,
+    /// 呼び出し側の番号ごとの、並べ直した順。
+    position: Vec<usize>,
+    /// 需要ごとの区分の番号。
+    kinds: Vec<usize>,
+    /// 需要ごとの引ける枠の数。
+    lens: Vec<usize>,
+    /// 手札の番号の集合。需要ごとに `hand_words` 語。
+    hand: Vec<u64>,
+    /// 引きの枠の集合。需要ごとに `draw_words` 語。
+    draws: Vec<u64>,
+    hand_words: usize,
+    draw_words: usize,
+    size: usize,
+    returned: usize,
+    /// 戻す札が山札に戻る前の引きの枠。`draw_words` 語。
+    early: Vec<u64>,
+    /// 需要 `d` が使える枠のうち、先に置く需要 `p` が埋める枠数の期待値。添え字は `p * 需要の数 + d`。
+    filled: Vec<f64>,
+    /// `filled` の各行を計算済みか。
+    made: Vec<bool>,
+    /// 置けなかった需要の組。新しく使ったものから順に並べる。
+    certificates: Vec<Certificate>,
+}
+
+/// 覚えておく [`Certificate`] の数。
+const CERTIFICATES: usize = 8;
+
+/// 需要の数が近傍（使える手札と引きの枠）の大きさを超える集合。Hallの定理より、この集合を含む需要は全部は満たせない。
+struct Certificate {
+    /// `Table` での需要の番号。
+    needs: Vec<usize>,
+    /// 組のどれかが置ける手札の番号の数。
+    hand: usize,
+    /// 組のどれかが置ける引きの枠の数。
+    draws: usize,
+}
+
+impl<K: Ord + Copy> Table<K> {
+    /// `cards` は手札の番号の数。選択で手札に加える札の番号も含める。
+    pub(super) fn new(needs: &[Need<K>], stock: &Stock<K>, cards: usize) -> Self {
+        let mut keys: Vec<K> = stock
+            .pools
             .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(_, need)| need != FREE)
+            .map(|(key, _)| key)
+            .chain(needs.iter().map(|n| n.key))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let kind_of = |key: K| {
+            keys.binary_search(&key)
+                .expect("the keys include every need")
+        };
+        let mut caller: Vec<usize> = (0..needs.len()).collect();
+        caller.sort_by_key(|&i| (needs[i].draws.len(), needs[i].key));
+        let mut position = alloc::vec![0; needs.len()];
+        for (at, &i) in caller.iter().enumerate() {
+            position[i] = at;
+        }
+
+        let hand_words = needs
+            .iter()
+            .map(|n| width(&n.hand))
+            .chain(core::iter::once(cards.div_ceil(64)))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let windows = stock.pools.iter().flat_map(|(_, pool)| {
+            pool.kept
+                .iter()
+                .chain(pool.leaves.iter().map(|(window, _)| window))
+        });
+        let draw_words = needs
+            .iter()
+            .map(|n| &n.draws)
+            .chain(windows)
+            .chain(core::iter::once(&stock.early))
+            .map(width)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+
+        let pools = keys
+            .iter()
+            .map(|&key| {
+                stock.pools.get(key).map(|pool| BasePool {
+                    counts: pool.counts(),
+                    held: pool.held,
+                    kept: pool.kept.as_ref().map(|s| flat(s, draw_words).collect()),
+                    window: pool
+                        .leaves
+                        .as_ref()
+                        .map(|(s, _)| flat(s, draw_words).collect()),
+                })
+            })
+            .collect::<Vec<Option<BasePool>>>();
+        let reserved = (0..keys.len())
+            .filter(|&kind| {
+                pools[kind]
+                    .as_ref()
+                    .is_some_and(|p| p.held > 0 || p.kept.is_some())
+            })
+            .collect();
+        let mut demanded: Vec<usize> = needs.iter().map(|n| kind_of(n.key)).collect();
+        demanded.extend(
+            (0..keys.len())
+                .filter(|&kind| pools[kind].as_ref().is_some_and(|p| p.window.is_some())),
+        );
+        demanded.sort_unstable();
+        demanded.dedup();
+        Self {
+            pools,
+            reserved,
+            demanded,
+            kinds: caller.iter().map(|&i| kind_of(needs[i].key)).collect(),
+            lens: caller.iter().map(|&i| needs[i].draws.len()).collect(),
+            hand: rows(caller.iter().map(|&i| &needs[i].hand), hand_words),
+            draws: rows(caller.iter().map(|&i| &needs[i].draws), draw_words),
+            hand_words,
+            draw_words,
+            size: stock.size,
+            returned: stock.returned,
+            early: flat(&stock.early, draw_words).collect(),
+            filled: alloc::vec![0.0; needs.len() * needs.len()],
+            made: alloc::vec![false; needs.len()],
+            certificates: Vec::new(),
+            caller,
+            position,
+            keys,
+        }
+    }
+
+    /// `key` の区分の変化が、山札の枚数のほかに見込みを変えうるか。
+    ///
+    /// 偽の区分は需要も出る枠も残す札も無いので、どの区分でも同じ値になる。
+    pub(super) fn concerns(&self, key: K) -> bool {
+        self.keys.binary_search(&key).is_ok_and(|kind| {
+            self.demanded.binary_search(&kind).is_ok() || self.reserved.contains(&kind)
+        })
+    }
+
+    /// 割り当てに失敗した需要の集合 `needs` と、使える手札の枚数と引きの枠数を記録する。
+    fn remember(&mut self, needs: Vec<usize>) {
+        let (hw, dw) = (self.hand_words, self.draw_words);
+        let union = |words: &[u64], w: usize| {
+            (0..w)
+                .map(|at| {
+                    needs
+                        .iter()
+                        .fold(0, |all, &n| all | words[n * w + at])
+                        .count_ones() as usize
+                })
+                .sum()
+        };
+        let certificate = Certificate {
+            hand: union(&self.hand, hw),
+            draws: union(&self.draws, dw),
+            needs,
+        };
+        self.certificates.truncate(CERTIFICATES - 1);
+        self.certificates.insert(0, certificate);
+    }
+
+    /// 記録した集合のうち、`edit` の後も手札と引きの枠が足りないと言い切れるものがあるか。
+    ///
+    /// 枠を狭める変化と手札から出る札は、置ける所を減らすだけなので数えない。
+    fn refuted(&mut self, edit: &Edit<K>, gains: &impl Fn(usize) -> bool) -> bool {
+        let removed = edit.removed.map(|i| self.position[i]);
+        let found = self.certificates.iter().position(|c| {
+            let needs = c.needs.len() - c.needs.iter().filter(|&&n| Some(n) == removed).count();
+            let gained = edit.gained.is_some() && c.needs.iter().any(|&n| gains(self.caller[n]));
+            c.hand + c.draws + usize::from(gained) < needs
+        });
+        if let Some(at) = found {
+            self.certificates[..=at].rotate_right(1);
+        }
+        found.is_some()
+    }
+
+    /// `p` 番の需要が後の需要の枠を埋める見込みを `sum` に足す。`p` より後の需要の分だけ。
+    fn add_filled(&mut self, p: usize, sum: &mut [f64]) {
+        let n = self.lens.len();
+        let row = p * n..(p + 1) * n;
+        if !self.made[p] {
+            self.made[p] = true;
+            let w = self.draw_words;
+            let own = &self.draws[p * w..(p + 1) * w];
+            let len = self.lens[p].max(1) as f64;
+            for (d, out) in self.filled[row.clone()].iter_mut().enumerate().skip(p + 1) {
+                *out = common(own, &self.draws[d * w..(d + 1) * w]) as f64 / len;
+            }
+        }
+        for (sum, &add) in sum[p + 1..].iter_mut().zip(&self.filled[row][p + 1..]) {
+            *sum += add;
+        }
     }
 }
 
-/// マッチングの右側。`hand` の番号は手にある札、`draws` の番号は引きの枠。
-#[derive(Debug, Default)]
-struct Matching {
-    hand: Owners,
-    draws: Owners,
+/// 選択による `Table` からの差分。
+pub(super) struct Edit<K> {
+    /// 除く需要の、呼び出し側の番号。
+    pub removed: Option<usize>,
+    /// 手札に加える札の番号。
+    pub gained: Option<usize>,
+    /// 手札から出る札の番号。
+    pub lost: Option<usize>,
+    pub shift: Option<Shift<K>>,
 }
 
-/// 需要 `need` に右側の札か枠を割り当てる。すでに別の需要に割り当てていれば、その需要をほかの札か枠に移せるか試す。
-fn augment<K>(
-    needs: &[Need<K>],
-    matching: &mut Matching,
-    need: usize,
-    with_draws: bool,
-    seen: &mut (Slots, Slots),
-) -> bool {
-    for card in needs[need].hand.iter() {
-        if seen.0.contains(card) {
-            continue;
-        }
-        seen.0.insert(card);
-        let owner = matching.hand.get(card);
-        if owner.is_none_or(|other| augment(needs, matching, other, with_draws, seen)) {
-            matching.hand.set(card, need);
-            return true;
+impl<K> Default for Edit<K> {
+    fn default() -> Self {
+        Self {
+            removed: None,
+            gained: None,
+            lost: None,
+            shift: None,
         }
     }
-    if !with_draws {
-        return false;
-    }
-    for slot in needs[need].draws.iter() {
-        if seen.1.contains(slot) {
-            continue;
-        }
-        seen.1.insert(slot);
-        let owner = matching.draws.get(slot);
-        if owner.is_none_or(|other| augment(needs, matching, other, with_draws, seen)) {
-            matching.draws.set(slot, need);
-            return true;
-        }
-    }
-    false
 }
 
 /// 見込みの計算に使う作業領域。選択肢の間で使い回す。
-#[derive(Debug)]
-pub(super) struct Workspace<K> {
-    /// 残りの需要。呼び出し側が詰める。[`Self::chance`] が並べ替え、書き換える。
-    pub needs: Vec<Need<K>>,
+#[derive(Debug, Default)]
+pub(super) struct Workspace {
+    /// 変化した区分の番号と値。
+    changed: Option<(usize, Option<Counts>)>,
+    size: usize,
+    /// この選択の需要。区分の番号・枠の数・手札の番号の集合・引きの枠の集合。
+    kinds: Vec<usize>,
+    lens: Vec<usize>,
+    hand: Vec<u64>,
+    draws: Vec<u64>,
+    /// 各需要に対応する `Table` での番号。
+    base: Vec<usize>,
+    hand_words: usize,
+    draw_words: usize,
+    /// 右側の札・枠を割り当てた需要。無ければ [`FREE`]。
+    hand_owners: Vec<usize>,
+    draw_owners: Vec<usize>,
     /// 手札だけで需要を満たすときの割り当て。
-    on_hand: Owners,
-    matching: Matching,
+    on_hand: Vec<usize>,
+    seen_hand: Vec<u64>,
+    seen_draws: Vec<u64>,
+    /// 需要に割り当てた引きの枠。
+    taken: Vec<u64>,
+    /// 付け替えでたどっている需要と札・枠の番号。最後の値は枠かどうか。
+    path: Vec<(usize, usize, bool)>,
+    /// 割り当てでは手札で満たす需要、見積もりでは引きの枠で満たす需要に印を付ける。
+    held: Vec<bool>,
+    /// 山札から引いて満たす需要の数。区分の番号ごと。
+    drawn: Vec<usize>,
     /// 需要の番号を並べる場所。
     order: Vec<usize>,
-    /// 山札から引いて満たす需要の数。[`Pools`] の区分順に並べる。
-    drawn: Vec<usize>,
+    /// 先に置いた需要が埋める枠数の期待値。`Table` の需要の順に並べる。
+    sum: Vec<f64>,
+    /// 区分の番号ごとの、置いた需要の数と、置いた需要の並びの先頭と末尾。
+    placed: Vec<(usize, usize, usize)>,
+    /// 同じ区分で次に置いた需要。
+    next: Vec<usize>,
 }
 
-impl<K> Default for Workspace<K> {
-    fn default() -> Self {
-        Self {
-            needs: Vec::new(),
-            on_hand: Owners::default(),
-            matching: Matching::default(),
-            order: Vec::new(),
-            drawn: Vec::new(),
-        }
-    }
-}
-
-impl<K: Ord + Copy> Workspace<K> {
-    /// 残りの需要を、手にある札と引きの枠に置ける見込み。置けなければ0。
+impl Workspace {
+    /// 残りの需要を、手にある札と引きの枠に置ける見込み。置けなければ `None`。
     ///
     /// 引ける枠の少ない需要から順に手札を割り当てる。残りの需要に引きの枠を割り当て、その需要だけで割合を見積もる。
-    pub(super) fn chance(&mut self, stock: &Stock<K>) -> f64 {
-        for (_, pool) in stock.pools.iter() {
-            if pool.deck + pool.returned < pool.held + usize::from(pool.kept.is_some()) {
-                return 0.0;
+    /// `gains` は呼び出し側の番号の需要が、手札に加える札で満たせるか。
+    pub(super) fn chance<K: Ord + Copy>(
+        &mut self,
+        table: &mut Table<K>,
+        edit: &Edit<K>,
+        gains: impl Fn(usize) -> bool,
+    ) -> Option<f64> {
+        if table.refuted(edit, &gains) {
+            return None;
+        }
+        self.shift(table, edit);
+        let changed = self.changed.map(|(kind, _)| kind);
+        for kind in table.reserved.iter().copied().chain(changed) {
+            if let Some(counts) = self.counts(table, kind) {
+                let (held, kept) = table.pools[kind]
+                    .as_ref()
+                    .map_or((0, false), |p| (p.held, p.kept.is_some()));
+                if counts.deck + counts.returned < held + usize::from(kept) {
+                    return None;
+                }
             }
         }
-        let needs = &mut self.needs;
-        needs.sort_by_key(|n| (n.draws.len(), n.key));
-        self.matching.hand.clear();
-        for i in 0..needs.len() {
-            let mut seen = (Slots::default(), Slots::default());
-            augment(needs, &mut self.matching, i, false, &mut seen);
-        }
-        self.on_hand.copy_from(&self.matching.hand);
-        // 割り当てた札が途中で変わることがあるので、最終的な対応表から手札で満たす需要を求める。
-        let held: Slots = self.on_hand.pairs().map(|(_, need)| need).collect();
+        self.load(table, edit, gains);
+        self.match_hand();
 
         // 山札から引いて満たす需要を区分ごとに数え、枚数の上限を超えないか確かめる。
-        let real = needs.len();
+        let real = self.kinds.len();
         self.drawn.clear();
-        self.drawn.resize(stock.pools.len(), 0);
-        for (i, need) in needs.iter().enumerate() {
-            if !held.contains(i)
-                && let Ok(pool) = stock.pools.find(need.key)
-            {
-                self.drawn[pool] += 1;
+        self.drawn.resize(table.keys.len(), 0);
+        for (i, &kind) in self.kinds.iter().enumerate() {
+            if !self.held[i] {
+                self.drawn[kind] += 1;
             }
         }
-        for ((key, pool), &used) in stock.pools.iter().zip(&self.drawn) {
-            let available = (pool.deck + pool.returned).saturating_sub(pool.held);
-            if used > available {
-                return 0.0;
-            }
-            let Some((window, count)) = &pool.leaves else {
+        // 枠を狭めたり需要を足したりしなければ `Table` の値を使える。
+        let mut plain = true;
+        for &kind in &table.demanded {
+            let used = self.drawn[kind];
+            let Some(counts) = self.counts(table, kind) else {
+                // 区分の無い種類は山札に1枚も無い。
+                if used > 0 {
+                    return None;
+                }
                 continue;
             };
+            let pool = table.pools[kind].as_ref();
+            let held = pool.map_or(0, |p| p.held);
+            let available = (counts.deck + counts.returned).saturating_sub(held);
+            if used > available {
+                return None;
+            }
+            let Some(window) = pool.and_then(|p| p.window.as_ref()) else {
+                continue;
+            };
+            let w = self.draw_words;
             // 区分の全枚数が山札から出るなら、需要を満たす札も引けなかった出来事より前に引く必要がある。
-            if *count >= pool.deck + pool.returned {
-                for (i, need) in needs[..real].iter_mut().enumerate() {
-                    if need.key == key && !held.contains(i) {
-                        need.draws = need.draws.intersection(window);
+            if counts.leaves >= counts.deck + counts.returned {
+                for i in 0..real {
+                    if self.kinds[i] == kind && !self.held[i] {
+                        plain = false;
+                        let draws = &mut self.draws[i * w..(i + 1) * w];
+                        for (word, keep) in draws.iter_mut().zip(window) {
+                            *word &= keep;
+                        }
+                        self.lens[i] = count(draws);
                     }
                 }
             }
             // 既存の需要を満たす札と後で名指しされる札を除き、残りの枚数分だけ需要を追加する。
-            for _ in 0..count.saturating_sub(used + pool.held) {
-                needs.push(Need {
-                    key,
-                    hand: Slots::default(),
-                    draws: window.clone(),
-                });
+            for _ in 0..counts.leaves.saturating_sub(used + held) {
+                plain = false;
+                self.kinds.push(kind);
+                self.lens.push(count(window));
+                self.hand.resize(self.kinds.len() * self.hand_words, 0);
+                self.draws.extend_from_slice(window);
+                self.held.push(false);
+                self.drawn[kind] += 1;
             }
         }
 
-        if !self.place(&held, stock) {
-            return 0.0;
-        }
-        self.order.clear();
-        self.order
-            .extend(self.matching.draws.pairs().map(|(_, need)| need));
-        self.order.sort_unstable();
-        estimate(&self.needs, &mut self.order, stock)
+        let placed = if self.order_free(table) {
+            self.place_free(table)
+        } else {
+            self.place(table)
+        };
+        placed.then(|| self.estimate(table, plain))
     }
 
-    /// 手札だけでは満たせない需要に引きの枠も割り当てる。区分の上限を超えたら該当する枠を外して試し直す。
-    /// 成功したら割り当てを `matching` に残して真を返す。
-    fn place(&mut self, held: &Slots, stock: &Stock<K>) -> bool {
-        self.matching.hand.copy_from(&self.on_hand);
-        self.matching.draws.clear();
-        let needs = &self.needs;
-        self.order.clear();
-        self.order
-            .extend((0..needs.len()).filter(|&i| !held.contains(i)));
-        self.order
-            .sort_by_key(|&i| (needs[i].draws.len(), needs[i].key));
-        for &i in &self.order {
-            let mut seen = (Slots::default(), Slots::default());
-            if !augment(needs, &mut self.matching, i, true, &mut seen) {
+    /// 引きに回る需要の組が割り当ての順によらず、区分の上限も超えないか。
+    ///
+    /// 残ったどの需要にも手札を使えなければ、引きの枠を割り当てても手札の割り当ては変わらない。
+    fn order_free<K>(&self, table: &Table<K>) -> bool {
+        let w = self.hand_words;
+        let swaps = (0..self.kinds.len())
+            .any(|i| !self.held[i] && self.hand[i * w..(i + 1) * w].iter().any(|&word| word != 0));
+        if swaps {
+            return false;
+        }
+        let early = table.early.iter().any(|&word| word != 0);
+        (0..table.pools.len()).all(|kind| {
+            let Some(counts) = self.counts(table, kind) else {
+                return true;
+            };
+            let pool = table.pools[kind].as_ref();
+            let held = pool.map_or(0, |p| p.held);
+            let kept = pool.is_some_and(|p| p.kept.is_some());
+            let drawn = self.drawn[kind];
+            (!early || drawn <= counts.deck)
+                && (!kept || drawn + held < counts.deck + counts.returned)
+        })
+    }
+
+    /// [`Self::order_free`] のときの [`Self::place`]。割り当てた枠でなく、置けるかだけが結果を決める。
+    fn place_free<K: Ord + Copy>(&mut self, table: &mut Table<K>) -> bool {
+        let w = self.draw_words;
+        self.draw_owners.clear();
+        self.draw_owners.resize(w * 64, FREE);
+        self.taken.clear();
+        self.taken.resize(w, 0);
+        for need in 0..self.kinds.len() {
+            if self.held[need] {
+                continue;
+            }
+            // 空いた枠があれば、付け替えを試さずに割り当てる。
+            let open = (0..w).find_map(|word| {
+                let open = self.draws[need * w + word] & !self.taken[word];
+                (open != 0).then(|| (word, open.trailing_zeros() as usize))
+            });
+            if let Some((word, bit)) = open {
+                self.taken[word] |= 1 << bit;
+                self.draw_owners[word * 64 + bit] = need;
+                continue;
+            }
+            self.seen_hand.fill(0);
+            self.seen_draws.fill(0);
+            if !self.augment(need, true) {
+                self.certify(table, need);
                 return false;
             }
         }
-        let Some((window, users)) = over_cap(needs, &self.matching, stock) else {
+        true
+    }
+
+    /// `need` の付け替えが失敗したときの、たどった需要の組を覚える。足した需要が含まれれば覚えない。
+    fn certify<K: Ord + Copy>(&mut self, table: &mut Table<K>, need: usize) {
+        let mut needs = alloc::vec![need];
+        for (seen, owners) in [
+            (&self.seen_hand, &self.hand_owners),
+            (&self.seen_draws, &self.draw_owners),
+        ] {
+            for (word, &bits) in seen.iter().enumerate() {
+                let mut bits = bits;
+                while bits != 0 {
+                    needs.push(owners[word * 64 + bits.trailing_zeros() as usize]);
+                    bits &= bits - 1;
+                }
+            }
+        }
+        // 足した需要は、選択肢ごとに数が変わる。
+        if needs.iter().any(|&n| n >= self.base.len()) {
+            return;
+        }
+        table.remember(needs.iter().map(|&n| self.base[n]).collect());
+    }
+
+    /// 選択で変わる区分と山札の枚数。`Table` に無いキーで見込みに影響するのは山札の枚数だけ。
+    fn shift<K: Ord + Copy>(&mut self, table: &Table<K>, edit: &Edit<K>) {
+        self.changed = None;
+        self.size = table.size;
+        let Some(shift) = &edit.shift else {
+            return;
+        };
+        let kind = table.keys.binary_search(&shift.key).ok();
+        let pool = kind.and_then(|kind| table.pools[kind].as_ref().map(|p| p.counts));
+        let (pool, size) = Counts::shifted(pool, self.size, shift);
+        self.size = size;
+        self.changed = kind.map(|kind| (kind, pool));
+    }
+
+    fn counts<K>(&self, table: &Table<K>, kind: usize) -> Option<Counts> {
+        match self.changed {
+            Some((changed, counts)) if changed == kind => counts,
+            _ => table.pools[kind].as_ref().map(|p| p.counts),
+        }
+    }
+
+    /// この選択の需要を作業領域に写す。
+    fn load<K>(&mut self, table: &Table<K>, edit: &Edit<K>, gains: impl Fn(usize) -> bool) {
+        let (hw, dw) = (table.hand_words, table.draw_words);
+        self.hand_words = hw;
+        self.draw_words = dw;
+        let removed = edit.removed.map(|i| table.position[i]);
+        // 除く需要の前と後。
+        let n = table.lens.len();
+        let (head, tail) = removed.map_or((n, n), |at| (at, at + 1));
+        copy_around(&mut self.kinds, &table.kinds, head, tail);
+        copy_around(&mut self.lens, &table.lens, head, tail);
+        copy_around(&mut self.hand, &table.hand, head * hw, tail * hw);
+        copy_around(&mut self.draws, &table.draws, head * dw, tail * dw);
+        self.base.clear();
+        self.base.extend((0..head).chain(tail..n));
+        if let Some(card) = edit.gained {
+            for (row, &at) in self.hand.chunks_exact_mut(hw).zip(&self.base) {
+                if gains(table.caller[at]) {
+                    row[card / 64] |= 1 << (card % 64);
+                }
+            }
+        }
+        if let Some(card) = edit.lost
+            && card / 64 < hw
+        {
+            for row in self.hand.chunks_exact_mut(hw) {
+                row[card / 64] &= !(1 << (card % 64));
+            }
+        }
+        self.held.clear();
+        self.held.resize(self.kinds.len(), false);
+    }
+    /// 需要を順に処理し、手札だけで満たせる需要の数を最大にする。
+    fn match_hand(&mut self) {
+        self.hand_owners.clear();
+        self.hand_owners.resize(self.hand_words * 64, FREE);
+        self.seen_hand.resize(self.hand_words, 0);
+        self.seen_draws.resize(self.draw_words, 0);
+        let w = self.hand_words;
+        for i in 0..self.kinds.len() {
+            if self.hand[i * w..(i + 1) * w].iter().any(|&word| word != 0) {
+                self.seen_hand.fill(0);
+                self.augment(i, false);
+            }
+        }
+        // 割り当てた札が途中で変わることがあるので、最終的な対応表から手札で満たす需要を求める。
+        for &need in &self.hand_owners {
+            if need != FREE {
+                self.held[need] = true;
+            }
+        }
+        self.on_hand.clone_from(&self.hand_owners);
+    }
+
+    /// 需要 `root` に右側の札か枠を割り当てる。すでに別の需要に割り当てていれば、その需要をほかの札か枠に移せるか試す。
+    /// 未訪問の札、次に未訪問の枠をそれぞれ番号の小さい順に試す。
+    fn augment(&mut self, root: usize, with_draws: bool) -> bool {
+        let (hw, dw) = (self.hand_words, self.draw_words);
+        self.path.clear();
+        let mut need = root;
+        loop {
+            let card = first_open(&self.hand[need * hw..need * hw + hw], &self.seen_hand);
+            let owner = if let Some(card) = card {
+                self.seen_hand[card / 64] |= 1 << (card % 64);
+                self.path.push((need, card, false));
+                self.hand_owners[card]
+            } else if with_draws
+                && let Some(slot) =
+                    first_open(&self.draws[need * dw..need * dw + dw], &self.seen_draws)
+            {
+                self.seen_draws[slot / 64] |= 1 << (slot % 64);
+                self.path.push((need, slot, true));
+                self.draw_owners[slot]
+            } else {
+                // 行き止まり。1つ前の需要の次の札か枠を試す。
+                match self.path.pop() {
+                    Some((previous, _, _)) => {
+                        need = previous;
+                        continue;
+                    }
+                    None => return false,
+                }
+            };
+            if owner == FREE {
+                break;
+            }
+            need = owner;
+        }
+        if let Some(&(_, slot, true)) = self.path.last() {
+            self.taken[slot / 64] |= 1 << (slot % 64);
+        }
+        for &(need, at, is_slot) in &self.path {
+            if is_slot {
+                self.draw_owners[at] = need;
+            } else {
+                self.hand_owners[at] = need;
+            }
+        }
+        true
+    }
+    /// `order` を引ける枠の少ない順、同じなら区分の順に並べる。同じ順位の需要は元の順を保つ。
+    fn sort_order(&mut self) {
+        let (lens, kinds) = (&self.lens, &self.kinds);
+        let rank = |&i: &usize| (lens[i], kinds[i]);
+        if !self.order.is_sorted_by_key(rank) {
+            self.order.sort_by_key(rank);
+        }
+    }
+
+    /// 手札だけでは満たせない需要に引きの枠も割り当てる。区分の上限を超えたら該当する枠を外して試し直す。
+    /// 成功したら割り当てを `draw_owners` に残して真を返す。
+    fn place<K: Ord + Copy>(&mut self, table: &mut Table<K>) -> bool {
+        self.hand_owners.clone_from(&self.on_hand);
+        self.taken.clear();
+        self.taken.resize(self.draw_words, 0);
+        self.draw_owners.clear();
+        self.draw_owners.resize(self.draw_words * 64, FREE);
+        self.order.clear();
+        self.order
+            .extend((0..self.kinds.len()).filter(|&i| !self.held[i]));
+        self.sort_order();
+        for at in 0..self.order.len() {
+            let need = self.order[at];
+            self.seen_hand.fill(0);
+            self.seen_draws.fill(0);
+            if !self.augment(need, true) {
+                self.certify(table, need);
+                return false;
+            }
+        }
+        let Some((window, users)) = self.over_cap(table) else {
             return true;
         };
+        let w = self.draw_words;
         for need in users {
-            let draws = self.needs[need].draws.clone();
-            self.needs[need].draws = draws.difference(&window);
-            let retry = self.place(held, stock);
-            self.needs[need].draws = draws;
+            let before = self.draws[need * w..(need + 1) * w].to_vec();
+            let len = self.lens[need];
+            for (word, keep) in self.draws[need * w..(need + 1) * w].iter_mut().zip(&window) {
+                *word &= !keep;
+            }
+            self.lens[need] = count(&self.draws[need * w..(need + 1) * w]);
+            let retry = self.place(table);
+            self.draws[need * w..(need + 1) * w].copy_from_slice(&before);
+            self.lens[need] = len;
             if retry {
                 return true;
             }
         }
         false
     }
-}
 
-/// 区分ごとの枚数の上限を超えた引きの範囲と、そこに割り当てた需要。需要は枠の番号の順。
-///
-/// 戻す札は引き直しの枠では引けない。後の出来事のために残す札は、その出来事より前には引き切れない。
-fn over_cap<K: Ord + Copy>(
-    needs: &[Need<K>],
-    matching: &Matching,
-    stock: &Stock<K>,
-) -> Option<(Slots, Vec<usize>)> {
-    for (key, pool) in stock.pools.iter() {
-        // 引き直しの枠も残す札も無ければ、枠の範囲ごとに上限を調べる必要は無い。
-        if pool.kept.is_none() && stock.early.is_empty() {
-            continue;
-        }
-        // `window` の中の枠に割り当てた、この区分の需要の数。
-        let used = |window: &Slots| {
-            matching
-                .draws
-                .pairs()
-                .filter(|&(slot, need)| needs[need].key == key && window.contains(slot))
-                .count()
-        };
-        let window = if used(&stock.early) > pool.deck {
-            &stock.early
-        } else {
-            match &pool.kept {
-                Some(kept) if used(kept) + pool.held + 1 > pool.deck + pool.returned => kept,
-                _ => continue,
+    /// 区分ごとの枚数の上限を超えた引きの範囲と、そこに割り当てた需要。需要は枠の番号の順。
+    ///
+    /// 戻す札は引き直しの枠では引けない。後の出来事のために残す札は、その出来事より前には引き切れない。
+    fn over_cap<K>(&self, table: &Table<K>) -> Option<(Vec<u64>, Vec<usize>)> {
+        let early = !table.early.iter().all(|&w| w == 0);
+        for kind in 0..table.pools.len() {
+            let Some(counts) = self.counts(table, kind) else {
+                continue;
+            };
+            let pool = table.pools[kind].as_ref();
+            let kept = pool.and_then(|p| p.kept.as_deref());
+            // 引き直しの枠も残す札も無ければ、枠の範囲ごとに上限を調べる必要は無い。
+            if kept.is_none() && !early {
+                continue;
             }
-        };
-        let users = matching
-            .draws
-            .pairs()
-            .filter(|&(slot, need)| needs[need].key == key && window.contains(slot))
-            .map(|(_, need)| need)
-            .collect();
-        return Some((window.clone(), users));
+            // `window` の中の枠に割り当てた、この区分の需要。
+            let users = |window: &[u64]| {
+                self.draw_owners
+                    .iter()
+                    .enumerate()
+                    .filter(|&(slot, &need)| {
+                        need != FREE && self.kinds[need] == kind && contains(window, slot)
+                    })
+                    .map(|(_, &need)| need)
+                    .collect::<Vec<_>>()
+            };
+            let held = pool.map_or(0, |p| p.held);
+            let redraws = users(&table.early);
+            if redraws.len() > counts.deck {
+                return Some((table.early.clone(), redraws));
+            }
+            if let Some(kept) = kept {
+                let before = users(kept);
+                if before.len() + held + 1 > counts.deck + counts.returned {
+                    return Some((kept.to_vec(), before));
+                }
+            }
+        }
+        None
     }
-    None
-}
 
-/// 引きの枠に割り当てた需要について、実際に引ける割合を見積もる。`order` は需要の番号の並び。
-///
-/// 枠の少ない需要から置き、置くカードと置き先の枠の組の数を、カードの行き先の数で割って掛ける。
-/// 先に置いた需要は、それぞれの候補の枠を等確率で埋めるとみなす。
-/// 同じ種類の需要では、札を入れ替えても条件を満たす分を割り引く。
-fn estimate<K: Ord + Copy>(needs: &[Need<K>], order: &mut [usize], stock: &Stock<K>) -> f64 {
-    order.sort_by_key(|&i| (needs[i].draws.len(), needs[i].key));
-    // 引き直しの枠の数と、戻す札が山札に戻った後の枚数。
-    let early_total = stock.early.len();
-    let after = (stock.size.saturating_sub(early_total) + stock.returned).max(1);
-    let mut total = 1.0;
-    for (placed, &i) in order.iter().enumerate() {
-        let demand = &needs[i];
-        let earlier = || order[..placed].iter().map(|&i| &needs[i]);
-        let (deck, returned) = stock
-            .pools
-            .get(demand.key)
-            .map_or((0, 0), |pool| (pool.deck, pool.returned));
-        let copies = deck + returned;
-        // 同じ区分で先に置いた需要の数。
-        let before = earlier().filter(|p| p.key == demand.key).count();
-        let cards = copies.saturating_sub(before);
-        let filled: f64 = earlier()
-            .map(|p| p.draws.common(&demand.draws) as f64 / p.draws.len().max(1) as f64)
-            .sum();
-        let len = demand.draws.len();
-        // 同じ種類の需要どうしは、枠を入れ替えても同じ置き方になる。入れ替えられる分を割り引く。
-        let free = len.saturating_sub(before).max(1) as f64;
-        let swappable: f64 = earlier()
-            .filter(|p| p.key == demand.key)
-            .map(|p| p.draws.common(&demand.draws).saturating_sub(before) as f64 / free)
-            .sum();
-        let distinct = 1.0 - swappable / (before + 1) as f64;
-        let slots = (len as f64 - filled).max(1.0) * distinct;
-        // 引き直しの枠の1枚あたりの確率を1としたときの、この需要の札の枠ごとの重みの平均。
-        let early = demand.draws.common(&stock.early);
-        let late = len - early;
-        let regular = early as f64
-            + late as f64 * stock.size.saturating_sub(early_total) as f64 / after as f64;
-        let back = late as f64 * stock.size as f64 / after as f64;
-        let share = (deck as f64 * regular + returned as f64 * back)
-            / copies.max(1) as f64
-            / len.max(1) as f64;
-        total *= cards as f64 * slots * share / stock.size.saturating_sub(placed).max(1) as f64;
+    /// 引きの枠に割り当てた需要について、実際に引ける割合を見積もる。
+    ///
+    /// 枠の少ない需要から置き、置くカードと置き先の枠の組の数を、カードの行き先の数で割って掛ける。
+    /// 先に置いた需要は、それぞれの候補の枠を等確率で埋めるとみなす。
+    /// 同じ種類の需要では、札を入れ替えても条件を満たす分を割り引く。
+    ///
+    /// `plain` が真なら需要の枠は `Table` のままで、追加の需要も無い。
+    fn estimate<K: Ord + Copy>(&mut self, table: &mut Table<K>, plain: bool) -> f64 {
+        self.held.fill(false);
+        for (word, &bits) in self.taken.iter().enumerate() {
+            let mut bits = bits;
+            while bits != 0 {
+                self.held[self.draw_owners[word * 64 + bits.trailing_zeros() as usize]] = true;
+                bits &= bits - 1;
+            }
+        }
+        self.order.clear();
+        self.order
+            .extend((0..self.kinds.len()).filter(|&i| self.held[i]));
+        self.sort_order();
+
+        self.placed.clear();
+        self.placed.resize(table.keys.len(), (0, FREE, FREE));
+        self.next.clear();
+        self.next.resize(self.kinds.len(), FREE);
+        self.sum.clear();
+        self.sum.resize(table.lens.len(), 0.0);
+
+        let w = self.draw_words;
+        // 引き直しの枠の数と、戻す札が山札に戻った後の枚数。
+        let size = self.size;
+        let early_total = count(&table.early);
+        let after = (size.saturating_sub(early_total) + table.returned).max(1);
+        let mut total = 1.0;
+        for at in 0..self.order.len() {
+            let i = self.order[at];
+            let kind = self.kinds[i];
+            let demand = i * w..(i + 1) * w;
+            let (deck, returned) = self
+                .counts(table, kind)
+                .map_or((0, 0), |c| (c.deck, c.returned));
+            let copies = deck + returned;
+            // 同じ区分で先に置いた需要の数。
+            let (before, head, tail) = self.placed[kind];
+            let cards = copies.saturating_sub(before);
+            let filled: f64 = if plain {
+                let base = self.base[i];
+                let filled = self.sum[base];
+                table.add_filled(base, &mut self.sum);
+                filled
+            } else {
+                self.order[..at]
+                    .iter()
+                    .map(|&p| {
+                        common(&self.draws[p * w..(p + 1) * w], &self.draws[demand.clone()]) as f64
+                            / self.lens[p].max(1) as f64
+                    })
+                    .sum()
+            };
+            let len = self.lens[i];
+            // 同じ種類の需要どうしは、枠を入れ替えても同じ置き方になる。入れ替えられる分を割り引く。
+            let free = len.saturating_sub(before).max(1) as f64;
+            let mut swappable = 0.0;
+            let mut p = head;
+            while p != FREE {
+                let shared = common(&self.draws[p * w..(p + 1) * w], &self.draws[demand.clone()]);
+                swappable += shared.saturating_sub(before) as f64 / free;
+                p = self.next[p];
+            }
+            let distinct = 1.0 - swappable / (before + 1) as f64;
+            let slots = (len as f64 - filled).max(1.0) * distinct;
+            // 引き直しの枠の1枚あたりの確率を1としたときの、この需要の札の枠ごとの重みの平均。
+            let early = common(&self.draws[demand], &table.early);
+            let late = len - early;
+            let regular =
+                early as f64 + late as f64 * size.saturating_sub(early_total) as f64 / after as f64;
+            let back = late as f64 * size as f64 / after as f64;
+            let share = (deck as f64 * regular + returned as f64 * back)
+                / copies.max(1) as f64
+                / len.max(1) as f64;
+            total *= cards as f64 * slots * share / size.saturating_sub(at).max(1) as f64;
+
+            if tail == FREE {
+                self.placed[kind] = (before + 1, i, i);
+            } else {
+                self.next[tail] = i;
+                self.placed[kind] = (before + 1, head, i);
+            }
+        }
+        total
     }
-    total
 }
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
@@ -574,11 +1191,10 @@ mod tests {
     }
 
     fn chance(needs: &[Need<u8>], stock: &Stock<u8>) -> f64 {
-        let mut work = Workspace {
-            needs: needs.to_vec(),
-            ..Default::default()
-        };
-        work.chance(stock)
+        let mut table = Table::new(needs, stock, 0);
+        Workspace::default()
+            .chance(&mut table, &Edit::default(), |_| false)
+            .unwrap_or(0.0)
     }
 
     fn close(p: f64, want: f64) {
@@ -644,9 +1260,7 @@ mod tests {
         assert_eq!(a.len(), 3);
         assert!(a.contains(64) && a.contains(130));
         assert!(!a.contains(65) && !a.contains(500));
-        assert_eq!(a.common(&b), 2);
         assert_eq!(list(&a.intersection(&b)), [3, 130]);
-        assert_eq!(list(&a.difference(&b)), [64]);
         let mut c = a.clone();
         c.remove(130);
         c.remove(3);
@@ -655,6 +1269,20 @@ mod tests {
         assert!(!c.is_empty());
         c.remove(64);
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_range_keeps_the_numbers_from_the_start_up_to_the_end() {
+        let list = |s: &Slots| s.iter().collect::<Vec<_>>();
+        let all = slots(&[0, 3, 63, 64, 127, 128, 200]);
+        assert_eq!(list(&all.range(0, usize::MAX)), list(&all));
+        assert_eq!(list(&all.range(3, 128)), [3, 63, 64, 127]);
+        assert_eq!(list(&all.range(64, 129)), [64, 127, 128]);
+        assert_eq!(list(&all.range(4, 63)), Vec::<usize>::new());
+        assert_eq!(list(&all.range(129, 200)), Vec::<usize>::new());
+        for end in [0, 1, 63, 64, 65, 128, 129, 300] {
+            assert_eq!(list(&Slots::below(end)), (0..end).collect::<Vec<_>>());
+        }
     }
 
     #[test]
@@ -680,6 +1308,49 @@ mod tests {
         // 今Bを引くと、今の枠でしか合わないAは置けない。
         let without = [need(1, &[], &[1]), need(1, &[], &[])];
         close(chance(&without, &stock(&[(1, pool(2))], 2)), 0.0);
+    }
+
+    #[test]
+    fn a_kind_the_deck_does_not_have_cannot_be_drawn() {
+        let mut table = Table::new(&[need(5, &[], &[0])], &stock(&[(1, pool(2))], 2), 0);
+        let found = Workspace::default().chance(&mut table, &Edit::default(), |_| false);
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn which_demand_takes_the_card_on_hand_changes_the_chance() {
+        // 山札4枚のうち1が1枚、手札にも1が1枚。引ける枠が0だけの需要と、0と1の需要がある。
+        // 手札の札を前者だけが使えるなら、後者は山札の1を枠0か1で引く。確率は1/2。
+        let pools = stock(&[(1, pool(1)), (2, pool(3))], 4);
+        let needs = [need(1, &[0], &[0]), need(1, &[], &[0, 1])];
+        close(chance(&needs, &pools), 0.5);
+        // 後者だけが使えるなら、前者は枠0で引く。確率は1/4。
+        let needs = [need(1, &[], &[0]), need(1, &[0], &[0, 1])];
+        close(chance(&needs, &pools), 0.25);
+        // どちらも使えるときは、後の需要が手札の札を取り、前の需要は枠に移る。
+        let needs = [need(1, &[0], &[0]), need(1, &[0], &[0, 1])];
+        close(chance(&needs, &pools), 0.25);
+    }
+
+    #[test]
+    fn demands_with_the_same_number_of_slots_are_told_apart_by_the_slots() {
+        // 5枚の山札に1と2が1枚ずつ。別々の2枠に来るのは2×2÷(5×4)、同じ2枠に2枚とも来るのは10通りのうち1通り。
+        let apart = [need(1, &[], &[0, 1]), need(2, &[], &[2, 3])];
+        close(chance(&apart, &one_each(&[1, 2], 5)), 0.2);
+        let shared = [need(1, &[], &[0, 1]), need(2, &[], &[0, 1])];
+        close(chance(&shared, &one_each(&[1, 2], 5)), 0.1);
+    }
+
+    #[test]
+    fn a_kept_card_is_drawn_in_a_slot_after_the_one_it_must_stay_for() {
+        // 1は1枚で、枠0より後まで山札に残す。需要は最初に枠0へ置くが、枠を外して置き直すと枠1に置ける。
+        let kept = |slots_kept: &[usize]| Pool {
+            kept: Some(slots(slots_kept)),
+            ..pool(1)
+        };
+        let needs = [need(1, &[], &[0, 1])];
+        assert!(chance(&needs, &stock(&[(1, kept(&[0]))], 3)) > 0.0);
+        close(chance(&needs, &stock(&[(1, kept(&[0, 1]))], 3)), 0.0);
     }
 
     #[test]

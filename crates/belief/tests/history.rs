@@ -11,12 +11,12 @@ use cardsim_core::{
 
 mod common;
 use common::{
-    ADD_TOKEN_SPELL, ADDED_TOKEN, BANISH_CHEAP_DECK_SPELL, BLANK_SPELL, BOOST_SPELL, BOUNCE_SPELL,
-    CHEAP, COPY_DECK_SPELL, COPY_HAND_SPELL, COST_VALUE_DRAW_SPELL, COSTLY, CRYSTAL_AMULET,
-    DISCOUNT_FOLLOWER, DRAW_SPELL, DYNAMIC_TRANSFORM_SPELL, FREE_DRAW_SPELL, HEAVY,
-    KIND_TRANSFORM_SPELL, RANDOM_PICK_SPELL, STUDIED_TOKEN, STUDY_SPELL, TAKE_SPELL,
-    TWO_COPIES_SPELL, TWO_HAND_TO_DECK_SPELL, choose_hand, db, end_turn, give, hand_index,
-    next_draw_is, play, walked, world,
+    ADD_TOKEN_SPELL, ADDED_TOKEN, BANISH_CHEAP_DECK_SPELL, BLANK_SPELL, BOOST_SPELL,
+    BOUNCE_ENEMY_SPELL, BOUNCE_SPELL, CHEAP, COPY_DECK_SPELL, COPY_HAND_SPELL,
+    COST_VALUE_DRAW_SPELL, COSTLY, CRYSTAL_AMULET, CRYSTAL_FOLLOWER, DISCOUNT_FOLLOWER, DRAW_SPELL,
+    DYNAMIC_TRANSFORM_SPELL, FREE_DRAW_SPELL, HEAVY, KIND_TRANSFORM_SPELL, RANDOM_PICK_SPELL,
+    STUDIED_TOKEN, STUDY_SPELL, TAKE_SPELL, TWO_COPIES_SPELL, TWO_HAND_TO_DECK_SPELL, choose_hand,
+    db, end_turn, give, hand_index, next_draw_is, play, walked, world,
 };
 
 /// 先攻が指し、後攻が見る盤面。
@@ -216,6 +216,77 @@ fn a_hidden_copy_of_the_observers_board_card_is_not_required_of_the_deck() {
     game.step(&db, Action::Choose(Pick::Enemy(0)))
         .expect("choose the board card");
     play(&mut game, &db, Seat::Second, HEAVY);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    walked(&db, &knowledge, &KnownList::new(truth.opponent_deck));
+}
+
+/// 後攻が先攻（観測者）の場の結晶をコピーしてプレイする。
+fn take_the_crystal_and_play_it(game: &mut Game, db: &CardDb) {
+    play(game, db, Seat::Second, TAKE_SPELL);
+    game.step(db, Action::Choose(Pick::Enemy(0)))
+        .expect("choose the crystal");
+    // 手札に同名のカードがあっても、最後に加わった方をプレイする。
+    let hand = game
+        .player(Seat::Second)
+        .hand
+        .iter()
+        .rposition(|c| c.card() == CardId::new(CRYSTAL_AMULET))
+        .expect("the taken crystal");
+    game.step(db, Action::Play { hand }).expect("play");
+}
+
+/// 観測者の場の結晶を相手がコピーしてプレイしても、結晶のカードを相手の初期デッキに数えない [rule:crystal.board-card]。
+#[test]
+fn a_hidden_copy_of_the_observers_crystal_is_not_required_of_the_deck() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[CRYSTAL_FOLLOWER],
+        &[1; 5],
+        &[TAKE_SPELL, 1],
+        &[2, 3, 4],
+        1,
+    );
+    game.players[Seat::First.index()].pp = 1;
+    play(&mut game, &db, Seat::First, CRYSTAL_FOLLOWER);
+    end_turn(&mut game, &db);
+    take_the_crystal_and_play_it(&mut game, &db);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    walked(&db, &knowledge, &KnownList::new(truth.opponent_deck));
+}
+
+/// 観測者が相手の手札の結晶をコピーして場に出すと、相手はその結晶をコピーできる [rule:crystal.board-card]。
+#[test]
+fn a_crystal_the_observer_copied_may_be_copied_back() {
+    let db = db();
+    let mut game = world(
+        &db,
+        &[BOUNCE_ENEMY_SPELL, COPY_HAND_SPELL],
+        &[1; 5],
+        &[CRYSTAL_FOLLOWER, TAKE_SPELL],
+        &[2, 3, 4],
+        1,
+    );
+    end_turn(&mut game, &db);
+    game.players[Seat::Second.index()].pp = 1;
+    play(&mut game, &db, Seat::Second, CRYSTAL_FOLLOWER);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::First, BOUNCE_ENEMY_SPELL);
+    game.step(&db, Action::Choose(Pick::Enemy(0)))
+        .expect("choose the crystal");
+    let position = hand_index(&game, Seat::Second, CRYSTAL_AMULET) as u8;
+    game.give_values(vec![RandomValue::HandCard {
+        seat: Seat::Second,
+        position,
+        card: CardId::new(CRYSTAL_AMULET),
+    }]);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    play(&mut game, &db, Seat::First, CRYSTAL_AMULET);
+    next_draw_is(&mut game, Seat::Second, 2);
+    end_turn(&mut game, &db);
+    take_the_crystal_and_play_it(&mut game, &db);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     walked(&db, &knowledge, &KnownList::new(truth.opponent_deck));
