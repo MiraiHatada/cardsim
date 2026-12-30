@@ -9,8 +9,8 @@ use cardsim_core::{
 };
 use cardsim_encode::{ENCODING_VERSION, Encoder};
 use cardsim_eumenides::{
-    AZ_NET_FORMAT_VERSION, AZ_NET_MAGIC, Agent, AzAgent, AzConfig, AzNet, AzSearch, DeckPair,
-    PolicyValueNet, SelfPlayRun, TempSchedule, eval_az_matchup, play_game, selfplay_az,
+    AZ_NET_FORMAT_VERSION, AZ_NET_MAGIC, Agent, AzAgent, AzConfig, AzNet, AzSearch, DeckBelief,
+    DeckPair, PolicyValueNet, SelfPlayRun, TempSchedule, eval_az_matchup, play_game, selfplay_az,
 };
 
 // 知識のテストと同じ小さなカードと盤面。
@@ -334,6 +334,9 @@ fn test_az_agent_mulligan_lethal_and_determinism() {
         board_loss: cardsim_core::BoardLoss::None,
         tribes: cardsim_core::Tribes::NONE,
     });
+    // 盤面を直接書いたので、今を初期状態にする。経歴の合わない盤面は候補を作れない。
+    lethal_game.detach_with_seed(1);
+    lethal_game.seal_setup(&db).unwrap();
 
     let lethal = Action::Attack {
         attacker: 0,
@@ -424,7 +427,7 @@ fn test_selfplay_az_determinism_and_invariants() {
     }
 
     // `eval_az_matchup` も最後まで走ることを確かめる。
-    let (w_new, w_prev, draws) = eval_az_matchup(
+    let result = eval_az_matchup(
         &db,
         decks,
         &az_net,
@@ -439,7 +442,7 @@ fn test_selfplay_az_determinism_and_invariants() {
             sims: 4,
         },
     );
-    assert_eq!(w_new + w_prev + draws, 4);
+    assert_eq!(result.wins_new + result.wins_prev + result.draws, 4);
     let _ = (TempSchedule::selfplay(), play_game);
 }
 
@@ -499,6 +502,63 @@ fn test_az_choice_does_not_depend_on_the_opponent_hidden_state() {
             assert_eq!(pi_a, pi_b, "noise {noise} seed {seed}: pi differs");
         }
     }
+}
+
+/// どの種でも候補が作れない事前分布。
+struct NoPrior;
+
+impl cardsim_belief::DeckPrior for NoPrior {
+    fn sample(
+        &self,
+        _: &cardsim_belief::CardCounts,
+        _: &mut cardsim_core::Rng,
+    ) -> Option<Vec<CardId>> {
+        None
+    }
+}
+
+// 候補が作れなければ合法手から一様に選び、方策分布は返さない。合法手が1つしかない場合とマリガンは `blind_moves` に数えない。
+#[test]
+fn test_az_without_candidates_returns_no_distribution() {
+    let db = common::db();
+    let mut cfg = AzConfig::new(make_test_az_net(&db));
+    cfg.candidates = 3;
+    cfg.sims = 6;
+    cfg.deck_belief = DeckBelief::Prior(Arc::new(NoPrior));
+
+    let game = common::world(
+        &db,
+        &[1, 2, 3],
+        &[1; 6],
+        &[common::FAT, common::HEAVY],
+        &[1, 1, 1, 1],
+        1,
+    );
+    let legal = game.legal_actions(&db);
+    assert!(legal.len() > 2);
+    let mut agent = AzAgent::new(1, cfg.clone());
+    let (action, pi) = agent.search_and_act(&db, &game);
+    assert!(legal.contains(&action));
+    assert_eq!(pi, None);
+    assert_eq!(agent.blind_moves(), 1);
+    agent.reset_game();
+    assert_eq!(agent.blind_moves(), 0);
+
+    // 4コストだけのデッキでは、先攻の1ターン目はターン終了しかできない。
+    let deck = vec![CardId::new(common::HEAVY); 20];
+    let mut game = Game::new(&db, [deck.clone(), deck], 1).expect("valid decks");
+    let (mulligan, pi) = agent.search_and_act(&db, &game);
+    assert!(matches!(mulligan, Action::Mulligan { .. }));
+    assert!(pi.is_some());
+    for _ in 0..2 {
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("legal action");
+    }
+    assert_eq!(game.legal_actions(&db), [Action::EndTurn]);
+    let (action, pi) = agent.search_and_act(&db, &game);
+    assert_eq!(action, Action::EndTurn);
+    assert!(pi.is_some());
+    assert_eq!(agent.blind_moves(), 0);
 }
 
 // `AzAgent` どうしが小さな反復で終局まで打てる（候補のルートの評価でパニックしない）。

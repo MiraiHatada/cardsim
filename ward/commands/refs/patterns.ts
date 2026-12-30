@@ -269,7 +269,7 @@ export class Patterns {
     if (this.docPathPattern.test(line)) {
       return true;
     }
-    if (this.docNames.size === 0) {
+    if (this.docNames.size === 0 || !/\.md/iu.test(line)) {
       return false;
     }
     for (const found of line.matchAll(/\.md/giu)) {
@@ -327,6 +327,9 @@ export class Patterns {
 
   /** 行の中の `[rule:…]`・`[fact:…]`・`[kamo:…]` の名前。 */
   anchorRefs(line: string): readonly (readonly [string, string])[] {
+    if (!line.includes("[")) {
+      return [];
+    }
     const out: [string, string][] = [];
     for (const found of line.matchAll(this.anchorRef)) {
       const kind = found[1];
@@ -356,6 +359,9 @@ export class Patterns {
 
   /** 行の中の `(card:id)` の、`(card:` の位置と id。 */
   cardPairs(line: string): readonly (readonly [number, string])[] {
+    if (!line.includes("(card:")) {
+      return [];
+    }
     const out: [number, string][] = [];
     for (const found of line.matchAll(this.cardPair)) {
       const id = found[1];

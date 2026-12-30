@@ -18,6 +18,9 @@
 //! | [`Settings`]      | 画面の設定（[`Theme`]・[`Locale`]・記録の一覧の列の幅）とデータのルートの読み書き |
 //! | [`NewGame`]       | 対局の始め方（次の対局に引き継ぐ設定）       |
 //! | [`DeckView`]      | デッキを画面に出す形と、対局に使えるかの判定 |
+//! | [`DeckDraft`]     | 編集中のデッキ（増減・元に戻す・判定・保存） |
+//! | [`DeckCardFilter`] | 編集のページのカードを探す条件              |
+//! | [`DeckSummary`]   | デッキ一覧の1行と絞り込み                    |
 //! | [`MulliganView`]  | 公開範囲に応じたマリガンの表示内容           |
 //! | [`DataDirs`]      | 利用者のデータディレクトリ（`fetched/`・`cache/`・`user/`） |
 //! | [`UserStore`]     | 利用者のDB（`cardsim-store` の型を出し直す。デッキと記録の表） |
@@ -35,7 +38,12 @@ mod cards;
 mod counts;
 mod cue;
 mod deck;
+mod deck_draft;
+mod deck_edit;
+mod deck_list;
+mod deck_search;
 mod deck_view;
+mod evolved;
 mod eye_config;
 mod grants;
 mod interaction;
@@ -70,9 +78,9 @@ pub use archetype::{
     rename_archetype_variant, set_archetype_attributes, set_archetype_name, set_deck_archetype,
 };
 pub use board::{
-    BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestKey, CrestView, ExtraPp,
-    FaceView, FaithView, HandCardView, HandStats, HandView, ListedCardView, PhaseView,
-    PlayedCardView, PlayingCard, SeatView, Visibility,
+    AltForm, AltFormInfo, BoardCardView, BoardStats, BoardView, CardInfo, ChoiceView, CrestKey,
+    CrestView, ExtraPp, FaceView, FaithView, HandCardView, HandStats, HandView, ListedCardView,
+    PhaseView, PlayedCardView, PlayingCard, SeatView, Visibility,
 };
 pub use cards::{Cards, CardsError, CatalogOpening, OpenedRecord, RecordDataError};
 pub use cardsim_describe::{describe_action, describe_candidate, describe_step};
@@ -82,10 +90,18 @@ pub use deck::{
     deck_created_card_set, deck_created_environment, deck_player, export_deck, import_deck,
     save_deck,
 };
+pub use deck_draft::{AddRefusal, DeckDraft, DeckSaveError};
+pub use deck_edit::{
+    add_deck_tag, duplicate_deck, remove_deck_tag, rename_deck, restore_decks, set_deck_memo,
+    trash_decks,
+};
+pub use deck_list::{DeckFilter, DeckSummary, DeckTagCount, deck_summaries, deck_tag_choices};
+pub use deck_search::{CostStep, DeckCardFilter, FoundCard};
 pub use deck_view::{
     COST_BUCKETS, DECK_FACES, DeckJudgment, DeckLastUse, DeckReason, DeckUsed, DeckView,
     DeckViewRow, deck_last_uses, deck_used,
 };
+pub use evolved::{EvolvedLine, evolved_lines};
 pub use eye_config::eye_config;
 pub use grants::{GrantEffect, GrantSource, GrantView, unit_grants};
 pub use interaction::{
@@ -203,6 +219,8 @@ pub use cardsim_solve::{Branch, Goal, Next, Node, NodeId, Plan, STACK_BYTES, Sol
 
 // 画面が使う最新の形式だけを出し直す。ほかの版の問いは `cardsim-cards` を直に読む。
 pub use cardsim_cards::newest_format;
+// 編集中のデッキが返す、組んだときからの差。
+pub use cardsim_cards::ChangedCard;
 
 // デッキのファイルの型と、その書き手・読み手。記録の区画と同じ型を使う。
 pub use cardsim_kamo::{

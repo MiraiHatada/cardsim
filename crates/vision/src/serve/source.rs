@@ -218,6 +218,15 @@ impl Capture for SessionSource {
 mod tests {
     use super::*;
 
+    /// 前の実行で作ったディレクトリが残っていれば削除する。削除に失敗したら panic する。
+    fn remove_leftover(dir: &Path) {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove {}: {error}", dir.display()),
+        }
+    }
+
     /// 時刻と保存の順に返し、時刻はファイル名の差、終わりは `End`。
     #[test]
     fn a_saved_session_returns_frames_in_time_order() {
@@ -228,6 +237,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
         ));
+        remove_leftover(&dir);
         std::fs::create_dir_all(&dir).expect("the temporary directory");
         let image = image::RgbaImage::from_pixel(2, 3, image::Rgba([1, 2, 3, 4]));
         // 名前の順と作った順を変えて、並びを確かめる。
@@ -260,6 +270,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
         ));
+        remove_leftover(&dir);
         std::fs::create_dir_all(&dir).expect("the temporary directory");
         // 値をそのまま、返してほしい順の印にする。
         for (name, value) in [

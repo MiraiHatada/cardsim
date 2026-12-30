@@ -14,12 +14,8 @@ fn played(cards: &Cards, agents: [&str; 2], limit: usize) -> Session {
         .deck_setup(3, [(&sword, "sword"), (&dragon, "dragon")], agents)
         .expect("valid decks");
     let mut session = Session::start(cards, setup).expect("a new game");
-    let mut agent = GreedyAgent::new(3);
-    while session.len() < limit {
-        session
-            .step_agent(cards, &mut agent)
-            .expect("the agent acts");
-    }
+    common::play_greedy(cards, &mut session, 3, limit.saturating_sub(1));
+    assert_eq!(session.len(), limit.max(1), "the game lasts long enough");
     session
 }
 

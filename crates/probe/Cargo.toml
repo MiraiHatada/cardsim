@@ -16,6 +16,7 @@ cardsim-cards = { path = "../cards" }
 cardsim-core = { path = "../core" }
 cardsim-data = { path = "../data" }
 cardsim-deckcheck = { path = "../deckcheck" }
+cardsim-encode = { path = "../encode" }
 cardsim-eumenides = { path = "../eumenides" }
 cardsim-files = { path = "../files" }
 cardsim-kamo = { path = "../kamo" }
@@ -23,7 +24,6 @@ cardsim-loadout = { path = "../loadout" }
 
 [dev-dependencies]
 cardsim-describe = { path = "../describe" }
-cardsim-encode = { path = "../encode" }
 cardsim-locale = { path = "../locale" }
 cardsim-record = { path = "../record" }
 cardsim-solve = { path = "../solve" }

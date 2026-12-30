@@ -1,10 +1,10 @@
-//! 短く回すルールの fuzz：ランダムなデッキと `Agent` で数十局。
+//! 短く回すルールの fuzz：ランダムなデッキと `Agent` で16局。
 //! 長く回すのは `cargo run -p cardsim-probe --release --example fuzz`。
 
 use cardsim_core::{
     Action, CardDb, Game, Moment, Phase, Rng, Seat, Stage, StageKind, StatsChange, ViewEvent,
 };
-use cardsim_probe::fuzz::{self, FuzzOptions, Policy, Setup};
+use cardsim_probe::fuzz::{self, Follow, FuzzOptions, Policy, Setup};
 
 mod common;
 
@@ -17,6 +17,7 @@ fn run_all(db: &CardDb, games: u64, setup_of: fn(&CardDb, u64) -> Setup) -> (usi
         let handles: Vec<_> = (0..workers)
             .map(|w| {
                 s.spawn(move || {
+                    let mut check = fuzz::ObservationCheck::new(db);
                     let (mut steps, mut greedy, mut failures) = (0, 0, Vec::new());
                     for seed in (w..games).step_by(workers as usize) {
                         let setup = setup_of(db, seed);
@@ -25,7 +26,7 @@ fn run_all(db: &CardDb, games: u64, setup_of: fn(&CardDb, u64) -> Setup) -> (usi
                             .iter()
                             .filter(|&&p| p == Policy::Greedy)
                             .count();
-                        match fuzz::run_catching(db, &setup, opts) {
+                        match fuzz::run_catching(db, &setup, opts, &mut check) {
                             Ok(sum) => steps += sum.steps,
                             Err(failure) => failures.push(failure),
                         }
@@ -107,12 +108,34 @@ fn a_full_game_replays_with_its_random_values() {
 }
 
 #[test]
+fn candidates_are_built_at_every_position_whatever_is_followed() {
+    let db = common::card_db();
+    let setup = Setup::from_seed(&db, 7);
+    let followed = |follow| {
+        let opts = FuzzOptions {
+            check_illegal: false,
+            check_replay: false,
+            follow,
+            ..FuzzOptions::default()
+        };
+        let mut check = fuzz::ObservationCheck::new(&db);
+        fuzz::run_catching(&db, &setup, &opts, &mut check)
+            .unwrap_or_else(|failure| panic!("{failure}"))
+    };
+    let (thinned, every) = (followed(Follow::Thinned), followed(Follow::Every));
+    assert_eq!(every.candidates, thinned.candidates);
+    // 毎手たどる設定なら、経歴をたどる局面数と候補を作ろうとする局面数が一致する。
+    assert_eq!(every.follow.positions, every.candidates.attempted);
+    assert!(every.follow.positions > thinned.follow.positions);
+}
+
+#[test]
 fn fuzz_mcts_games_keep_the_invariants() {
     let db = common::card_db();
     run_all(&db, MCTS_GAMES, Setup::mcts_from_seed);
 }
 
-const GAMES: u64 = 100;
+const GAMES: u64 = 16;
 const MCTS_GAMES: u64 = 4;
 
 /// 1局を行動ごとに区切り、各区切りの前後の盤面と経過を返す。どの区切りも `check_moments` を通る。

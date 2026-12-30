@@ -18,7 +18,9 @@ use crate::palette::Palette;
 
 mod button;
 mod card;
+mod card_info;
 mod card_row;
+pub mod confirm;
 mod controls;
 mod copies;
 mod cost_curve;
@@ -29,6 +31,7 @@ mod select;
 
 pub use button::*;
 pub use card::*;
+pub use card_info::*;
 pub use card_row::*;
 pub use controls::*;
 pub use copies::*;

@@ -83,6 +83,13 @@ pub enum CardKindName {
     Crest,
 }
 
+/// 【アクセラレート】と【結晶】の形の呼び名。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AltFormName {
+    Accelerate,
+    Crystallize,
+}
+
 /// 対戦の種類の呼び名。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatchKindName {
@@ -876,10 +883,10 @@ impl Locale {
         }
     }
 
-    /// 枚数が足りないデッキの帯。
-    pub fn deck_cards_missing(self, missing: usize) -> String {
+    /// デッキの枚数不足を知らせる帯。枚数は判定の横に表示するので、ここでは繰り返さない。
+    pub fn deck_lacks_cards(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => format!("あと{missing}枚で使用可能になります"),
+            Locale::Ja | Locale::En => "枚数が足りません",
         }
     }
 
@@ -1627,10 +1634,17 @@ impl Locale {
         }
     }
 
-    /// タブを閉じる前の確認の文。
-    pub fn prompt_close_tab(self) -> &'static str {
+    /// タブを閉じる前の問い。`name` はタブの名前。
+    pub fn prompt_close_tab(self, name: &str) -> String {
         match self {
-            Locale::Ja | Locale::En => "保存していない対局があります。タブを閉じますか？",
+            Locale::Ja | Locale::En => format!("「{name}」を保存しますか？"),
+        }
+    }
+
+    /// タブを閉じる前の問いの補足。
+    pub fn prompt_close_tab_unsaved(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "保存せずに閉じると、この対局は失われます。",
         }
     }
 
@@ -1655,14 +1669,21 @@ impl Locale {
         }
     }
 
-    /// ウィンドウを閉じる前の確認の文。`count` は保存していない対局の数。
+    /// ウィンドウを閉じる前の問い。
+    pub fn prompt_quit(self) -> &'static str {
+        match self {
+            Locale::Ja | Locale::En => "保存せずに終了しますか？",
+        }
+    }
+
+    /// ウィンドウを閉じる前の問いの補足。`count` は保存していない対局の数。
     pub fn prompt_quit_unsaved(self, count: usize) -> String {
         match self {
             Locale::Ja | Locale::En if count <= 1 => {
-                "保存していない対局があります。終了しますか？".to_string()
+                "保存していない対局があります。終了すると失われます。".to_string()
             }
             Locale::Ja | Locale::En => {
-                format!("保存していない対局が{count}件あります。終了しますか？")
+                format!("保存していない対局が{count}件あります。終了すると失われます。")
             }
         }
     }
@@ -1828,26 +1849,29 @@ impl Locale {
         }
     }
 
-    /// カード情報の「種類とコスト」の行。
-    pub fn card_kind_cost(self, kind: CardKindName, cost: u8) -> String {
-        match self {
-            Locale::Ja | Locale::En => {
-                format!(
-                    "{}　{}",
-                    self.card_kind(kind),
-                    self.cost_line(i32::from(cost))
-                )
-            }
+    /// カード名の右に表示する文字列。フォロワーはコスト・攻撃力・体力の数値だけを並べ、ほかはコストと種類を表示する。
+    pub fn card_numbers(self, kind: CardKindName, cost: u8, atk: i32, life: i32) -> String {
+        match (self, kind) {
+            (Locale::Ja | Locale::En, CardKindName::Follower) => format!("{cost}/{atk}/{life}"),
+            (Locale::Ja | Locale::En, _) => format!("コスト{cost} {}", self.card_kind(kind)),
         }
     }
 
-    /// カード情報の攻撃力と体力（進化後の値つき）。
-    pub fn stats_evolved(self, atk: i32, life: i32, evolved_atk: i32, evolved_life: i32) -> String {
+    /// 別の形を表示する枠の見出し。
+    pub fn alt_form_heading(self, form: AltFormName, cost: u8) -> String {
+        let (name, kind) = match (self, form) {
+            (Locale::Ja | Locale::En, AltFormName::Accelerate) => {
+                ("アクセラレート", CardKindName::Spell)
+            }
+            (Locale::Ja | Locale::En, AltFormName::Crystallize) => ("結晶", CardKindName::Amulet),
+        };
+        format!("{name}　コスト{cost}・{}", self.card_kind(kind))
+    }
+
+    /// 進化後の文面で本体と共通の行に付ける読み上げ用の補足。
+    pub fn line_also_in_body(self) -> &'static str {
         match self {
-            Locale::Ja | Locale::En => format!(
-                "{atk} / {life}（{} {evolved_atk} / {evolved_life}）",
-                self.evolved_text()
-            ),
+            Locale::Ja | Locale::En => "本体にもある行",
         }
     }
 
@@ -3119,11 +3143,20 @@ impl Locale {
         }
     }
 
-    /// 完全に削除する前に聞く文。
+    /// 完全に削除する前の問い。
     pub fn trash_confirm_delete(self, count: usize) -> String {
         match self {
-            Locale::Ja => format!("{count}件の記録を完全に削除します。元に戻せません。"),
-            Locale::En => format!("Permanently delete {count} records. This cannot be undone."),
+            Locale::Ja => format!("{count}件の記録を完全に削除しますか？"),
+            Locale::En if count == 1 => "Permanently delete 1 record?".to_string(),
+            Locale::En => format!("Permanently delete {count} records?"),
+        }
+    }
+
+    /// 完全に削除する前の問いの補足。
+    pub fn trash_confirm_delete_forever(self) -> &'static str {
+        match self {
+            Locale::Ja => "元に戻せません。",
+            Locale::En => "This cannot be undone.",
         }
     }
 
@@ -3132,6 +3165,27 @@ impl Locale {
         match self {
             Locale::Ja => "完全に削除",
             Locale::En => "Delete permanently",
+        }
+    }
+
+    /// ごみ箱を空にする前の問い。
+    pub fn trash_confirm_empty(self) -> &'static str {
+        match self {
+            Locale::Ja => "ごみ箱を空にしますか？",
+            Locale::En => "Empty the trash?",
+        }
+    }
+
+    /// ごみ箱を空にする前の問いの補足。`count` はごみ箱の件数。
+    pub fn trash_confirm_empty_forever(self, count: usize) -> String {
+        match self {
+            Locale::Ja => format!("{count}件の記録を完全に削除します。元に戻せません。"),
+            Locale::En if count == 1 => {
+                "This permanently deletes 1 record. This cannot be undone.".to_string()
+            }
+            Locale::En => {
+                format!("This permanently deletes {count} records. This cannot be undone.")
+            }
         }
     }
 

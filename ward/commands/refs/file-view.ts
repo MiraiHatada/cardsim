@@ -48,9 +48,14 @@ export class FileView {
   /** UTF-8として読み、読めない部分は置き換える。BOMは行頭の判定をずらすので落とす。 */
   codeText(): Promise<string> {
     if (this.codePromise === undefined) {
-      this.codePromise = this.read().then((bytes) => {
-        const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes);
-        return text.startsWith("\uFEFF") ? text.slice(1) : text;
+      this.codePromise = this.strictText().then((strict) => {
+        if (strict !== undefined) {
+          return strict.startsWith("\uFEFF") ? strict.slice(1) : strict;
+        }
+        return this.read().then((bytes) => {
+          const text = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes);
+          return text.startsWith("\uFEFF") ? text.slice(1) : text;
+        });
       });
     }
     return this.codePromise;
@@ -177,11 +182,15 @@ export class SourceText {
   marked(): SourceText {
     if (this.markedValue === undefined) {
       const marked = this.markedStrings();
-      this.markedValue = new SourceText(
-        this.path,
-        marked.text,
-        filterLexemes(this.lexemes(), marked.stringRanges),
-      );
+      if (marked.stringRanges.length === 0) {
+        this.markedValue = this;
+      } else {
+        this.markedValue = new SourceText(
+          this.path,
+          marked.text,
+          filterLexemes(this.lexemes(), marked.stringRanges),
+        );
+      }
     }
     return this.markedValue;
   }
@@ -190,11 +199,15 @@ export class SourceText {
   tests(): SourceText {
     if (this.testsValue === undefined) {
       const ranges = testItemRanges(this.text, this.lexemes());
-      this.testsValue = new SourceText(
-        this.path,
-        blankRanges(this.text, ranges),
-        filterLexemes(this.lexemes(), ranges),
-      );
+      if (ranges.length === 0) {
+        this.testsValue = this;
+      } else {
+        this.testsValue = new SourceText(
+          this.path,
+          blankRanges(this.text, ranges),
+          filterLexemes(this.lexemes(), ranges),
+        );
+      }
     }
     return this.testsValue;
   }
@@ -204,11 +217,14 @@ export class SourceText {
     if (this.toolValue === undefined) {
       const marked = this.marked();
       const ranges = testItemRanges(marked.text, marked.lexemes());
-      const source = new SourceText(
-        this.path,
-        blankRanges(marked.text, ranges),
-        filterLexemes(marked.lexemes(), ranges),
-      );
+      const source =
+        ranges.length === 0
+          ? marked
+          : new SourceText(
+              this.path,
+              blankRanges(marked.text, ranges),
+              filterLexemes(marked.lexemes(), ranges),
+            );
       this.toolValue = { source, errors: this.markedStrings().errors };
     }
     return this.toolValue;

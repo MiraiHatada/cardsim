@@ -262,6 +262,8 @@ pub struct AzAgent {
     /// この対局で行動を選んだ回数（`Phase::Main` と `Phase::Choosing`）の、席ごとの合計。
     /// `Phase::Mulligan` は数えない。
     decisions: [u32; 2],
+    /// 候補が1つも作れず、一様に選んだ手の数。
+    blind_moves: u32,
 }
 
 impl AzAgent {
@@ -270,17 +272,24 @@ impl AzAgent {
             rng: Rng::new(seed),
             config,
             decisions: [0, 0],
+            blind_moves: 0,
         }
     }
 
     pub fn reset_game(&mut self) {
         self.decisions = [0, 0];
+        self.blind_moves = 0;
     }
 
     /// 候補ごとのPUCT探索で行動を選び、方策分布 `pi` とともに返す。
-    /// 分布の添え字は `Action::index`。ルートの訪問回数を正規化し、訪問が無ければ合法手の一様分布にする。
+    /// 分布の添え字は `Action::index`。ルートの訪問回数を正規化する。
     /// マリガンや合法手が1つの場合は選んだ行動の確率を1にする。
-    pub fn search_and_act(&mut self, db: &CardDb, game: &Game) -> (Action, [f32; ACTION_SPACE]) {
+    /// 候補が1つも作れなければ合法手から一様に選び、分布は `None`。教師データには使えない。
+    pub fn search_and_act(
+        &mut self,
+        db: &CardDb,
+        game: &Game,
+    ) -> (Action, Option<[f32; ACTION_SPACE]>) {
         let me = game.deciding_seat().expect("act called when game is over");
 
         let actions = game.legal_actions(db);
@@ -301,7 +310,7 @@ impl AzAgent {
                     .expect("legal actions in Mulligan phase must contain a Mulligan")
             };
             pi[chosen.index()] = 1.0;
-            return (chosen, pi);
+            return (chosen, Some(pi));
         }
 
         let decision_idx = self.decisions[me.index()];
@@ -311,9 +320,23 @@ impl AzAgent {
         if actions.len() == 1 {
             let only = actions[0];
             pi[only.index()] = 1.0;
-            return (only, pi);
+            return (only, Some(pi));
         }
 
+        // 観測は1手に1回。ルートとルートの評価はここからだけ作り、真の盤面は探索にもネットにも渡さない。
+        let mut roots = Roots::new(db, game, me, &self.config.deck_belief);
+        self.search_on_roots(db, me, &actions, temp, |seed| roots.root(seed))
+    }
+
+    /// `root` が種から作る候補で探索し、手と分布を返す。作れなかった候補は飛ばす。
+    fn search_on_roots(
+        &mut self,
+        db: &CardDb,
+        me: Seat,
+        actions: &[Action],
+        temp: f32,
+        mut root: impl FnMut(u64) -> Option<Game>,
+    ) -> (Action, Option<[f32; ACTION_SPACE]>) {
         // ノイズは1手に1回だけ引き、どのルートにも同じものを使う。
         let noise = (self.config.dirichlet_noise && self.config.dirichlet_eps > 0.0)
             .then(|| sample_dirichlet(&mut self.rng, actions.len(), self.config.dirichlet_alpha));
@@ -325,15 +348,17 @@ impl AzAgent {
 
         let candidates = self.config.candidates.max(1);
         let sims = self.config.sims.max(1);
+        let mut made = 0usize;
 
-        // 観測は1手に1回。ルートとルートの評価はここからだけ作り、真の盤面は探索にもネットにも渡さない。
-        let roots = Roots::new(db, game, me, &self.config.deck_belief);
         for _ in 0..candidates {
             let det_seed = self.rng.next_u64();
-            let root = roots.root(det_seed);
+            let Some(root) = root(det_seed) else {
+                continue;
+            };
+            made += 1;
             debug_assert_eq!(root.legal_actions(db), actions);
             let (root_v, root_logits) = self.config.net.eval(db, &root, me);
-            let mut root_priors = masked_softmax(&root_logits, &actions);
+            let mut root_priors = masked_softmax(&root_logits, actions);
             if let Some(noise) = &noise {
                 let eps = self.config.dirichlet_eps.clamp(0.0, 1.0);
                 for (p, n) in root_priors.iter_mut().zip(noise) {
@@ -441,26 +466,26 @@ impl AzAgent {
             }
         }
 
+        if made == 0 {
+            self.blind_moves += 1;
+            return (actions[self.rng.below(actions.len())], None);
+        }
+
+        // `sims` は1以上なので、候補があれば訪問回数の合計は正になる。
         let sum_visits: u32 = total_visits.iter().sum();
-        if sum_visits > 0 {
-            let inv = 1.0 / (sum_visits as f32);
-            for (i, &act) in actions.iter().enumerate() {
-                pi[act.index()] = (total_visits[i] as f32) * inv;
-            }
-        } else {
-            let unif = 1.0 / (actions.len() as f32);
-            for &act in &actions {
-                pi[act.index()] = unif;
-            }
+        let inv = 1.0 / (sum_visits as f32);
+        let mut pi = [0.0f32; ACTION_SPACE];
+        for (i, &act) in actions.iter().enumerate() {
+            pi[act.index()] = (total_visits[i] as f32) * inv;
         }
 
         let chosen = if temp <= 1e-3 {
-            select_argmax(&actions, &total_visits, &total_value, &mut self.rng)
+            select_argmax(actions, &total_visits, &total_value, &mut self.rng)
         } else {
-            select_proportional(&actions, &total_visits, temp, &mut self.rng)
+            select_proportional(actions, &total_visits, temp, &mut self.rng)
         };
 
-        (chosen, pi)
+        (chosen, Some(pi))
     }
 }
 
@@ -546,5 +571,47 @@ impl Agent for AzAgent {
 
     fn act(&mut self, db: &CardDb, game: &Game) -> Action {
         self.search_and_act(db, game).0
+    }
+
+    fn blind_moves(&self) -> u32 {
+        self.blind_moves
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root::tests::{db, decision};
+
+    fn agent(net: &Arc<AzNet>, candidates: usize) -> AzAgent {
+        let mut config = AzConfig::new(Arc::clone(net));
+        config.candidates = candidates;
+        config.sims = 30;
+        AzAgent::new(5, config)
+    }
+
+    /// 最初の候補だけ作れない場合、乱数を1つ進めて候補数を1つ減らした場合と手も方策分布も一致する。
+    #[test]
+    fn a_candidate_that_cannot_be_made_is_skipped() {
+        let db = db();
+        let (game, me) = decision(&db);
+        let actions = game.legal_actions(&db);
+        let mut roots = Roots::new(&db, &game, me, &DeckBelief::OpenList);
+        let net = Arc::new(AzNet::random(&db, 9));
+
+        let mut skipping = agent(&net, 4);
+        let mut calls = 0;
+        let chosen = skipping.search_on_roots(&db, me, &actions, 0.0, |seed| {
+            calls += 1;
+            (calls > 1).then(|| roots.root(seed)).flatten()
+        });
+        let mut fewer = agent(&net, 3);
+        fewer.rng.next_u64();
+        let expected = fewer.search_on_roots(&db, me, &actions, 0.0, |seed| roots.root(seed));
+
+        assert_eq!(calls, 4, "no seed is added to fill the count");
+        assert_eq!(chosen, expected, "the action and the distribution");
+        assert_eq!(skipping.blind_moves(), 0);
+        assert_eq!(skipping.rng.next_u64(), fewer.rng.next_u64());
     }
 }

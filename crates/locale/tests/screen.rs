@@ -1,8 +1,8 @@
 //! 画面の文言。期待値は実装を呼ばず、手で書いた文字列で確かめる。
 
 use cardsim_locale::{
-    CARD_BACK, CardKindName, ClassName, DiscName, ExtraPpName, KeywordName, Locale, MenuName,
-    ScreenName, SeatName, SideName, SigilName, StatRow,
+    AltFormName, CARD_BACK, CardKindName, ClassName, DiscName, ExtraPpName, KeywordName, Locale,
+    MenuName, ScreenName, SeatName, SideName, SigilName, StatRow,
 };
 
 /// 語の enum のすべての値の文と、カードの裏の文字。札を出さないキーワードは `None`。
@@ -456,13 +456,26 @@ fn the_menu_status_and_panel_texts_read_as_written() {
         "カードをクリックすると詳細表示"
     );
     assert_eq!(
-        Locale::Ja.card_kind_cost(CardKindName::Follower, 3),
-        "フォロワー　コスト 3"
+        Locale::Ja.card_numbers(CardKindName::Follower, 9, 7, 7),
+        "9/7/7"
     );
     assert_eq!(
-        Locale::Ja.stats_evolved(2, 3, 4, 5),
-        "2 / 3（進化後 4 / 5）"
+        Locale::Ja.card_numbers(CardKindName::Spell, 1, 0, 0),
+        "コスト1 スペル"
     );
+    assert_eq!(
+        Locale::Ja.card_numbers(CardKindName::Amulet, 1, 0, 0),
+        "コスト1 アミュレット"
+    );
+    assert_eq!(
+        Locale::Ja.alt_form_heading(AltFormName::Accelerate, 1),
+        "アクセラレート　コスト1・スペル"
+    );
+    assert_eq!(
+        Locale::Ja.alt_form_heading(AltFormName::Crystallize, 2),
+        "結晶　コスト2・アミュレット"
+    );
+    assert_eq!(Locale::Ja.line_also_in_body(), "本体にもある行");
     assert_eq!(Locale::Ja.evolved_text(), "進化後");
     assert_eq!(
         Locale::Ja.no_thought(),
@@ -713,8 +726,8 @@ fn english_falls_back_to_the_japanese_screen_texts() {
     assert_eq!(Locale::En.stat(StatRow::Hand), "手札");
     assert_eq!(Locale::En.effect_heading("カード"), "カードの効果");
     assert_eq!(
-        Locale::En.stats_evolved(2, 3, 4, 5),
-        "2 / 3（進化後 4 / 5）"
+        Locale::En.card_numbers(CardKindName::Spell, 1, 0, 0),
+        "コスト1 スペル"
     );
     assert_eq!(Locale::En.extra_pp(ExtraPpName::Armed), "有効化中");
 }

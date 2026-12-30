@@ -1,20 +1,15 @@
 // データのパスを持つ定数の解析。
 import { isWhiteSpace, trimStartWhitespace } from "../../lib/ja-style-read.ts";
-import type { Lexeme } from "../../lib/rust-lex.ts";
 
 import type { SourceFile, Violation } from "./data-tests.ts";
 import { packageSource } from "./paths.ts";
 import {
   IDENTIFIER_START,
-  asUtf16,
   blockIsModule,
-  codeOnly,
   findIdentifier,
   functions,
-  lexSource,
   lineAt,
-  lineStartsUtf16,
-  measuredSource,
+  type ParsedRust,
 } from "./rust.ts";
 import { type DataScan, scanLexemes, scanRange, splitPath } from "./scan.ts";
 
@@ -62,9 +57,10 @@ export interface DataConstant {
  */
 export function packageConstants(
   sources: readonly SourceFile[],
+  parsed: ReadonlyMap<string, ParsedRust>,
 ): ReadonlyMap<string, readonly DataConstant[]> {
   const byPackage = new Map<string, Map<string, DataScan>>();
-  for (const { path, source } of sources) {
+  for (const { path } of sources) {
     const relative = packageSource(path);
     if (relative === undefined) {
       continue;
@@ -73,14 +69,16 @@ export function packageConstants(
     if (!rest.endsWith(".rs")) {
       continue;
     }
-    const lexemes = asUtf16(lexSource(path, source), source);
-    const measured = measuredSource(source, lexemes);
+    const rust = parsed.get(path);
+    if (rust === undefined) {
+      continue;
+    }
     let constants = byPackage.get(packageName);
     if (constants === undefined) {
       constants = new Map();
       byPackage.set(packageName, constants);
     }
-    for (const constant of dataConstants(lexemes, measured)) {
+    for (const constant of dataConstants(rust)) {
       const scan = constants.get(constant.name);
       if (scan === undefined) {
         constants.set(constant.name, constant.scan);
@@ -159,17 +157,13 @@ export function firstTestSection(source: string): number | undefined {
 
 /** 共通の関数がデータを読むのに、一覧に無ければ違反にする。 */
 export function functionViolations(
-  file: string,
-  source: string,
+  rust: ParsedRust,
   constants: readonly DataConstant[],
 ): readonly Violation[] {
-  const lexemes = asUtf16(lexSource(file, source), source);
-  const measured = measuredSource(source, lexemes);
-  const code = codeOnly(source, lexemes);
-  const starts = lineStartsUtf16(code);
+  const { file, lexemes, measured, code, starts } = rust;
   const violations: Violation[] = [];
   for (const found of functions(code)) {
-    const scan = scanRange(measured, lexemes, found.start, found.end);
+    const scan = scanRange(measured, starts, lexemes, found.start, found.end);
     // モジュールの段の定数にデータのパスがあれば、その名前を使う関数もデータを読む。
     for (const constant of constants) {
       const at = findIdentifier(code, found.start, found.end, constant.name);
@@ -203,10 +197,10 @@ export function functionViolations(
  *
  * その名前を使う関数は、パスを直接書かなくてもデータを読む。
  */
-function dataConstants(lexemes: readonly Lexeme[], measured: string): readonly DataConstant[] {
+function dataConstants(rust: ParsedRust): readonly DataConstant[] {
+  const { lexemes, starts } = rust;
   const constants: DataConstant[] = [];
   const blocks: boolean[] = [];
-  const starts = lineStartsUtf16(measured);
   let index = 0;
   while (index < lexemes.length) {
     const lexeme = lexemes[index];
@@ -268,9 +262,9 @@ function dataConstants(lexemes: readonly Lexeme[], measured: string): readonly D
             }
           }
           const from = lexemes[nameIndex]?.end ?? 0;
-          const to = lexemes[end]?.start ?? measured.length;
+          const to = lexemes[end]?.start ?? rust.source.length;
           const scan = scanLexemes(lexemes, from, to);
-          const split = splitPath(measured, starts, from, to);
+          const split = splitPath(rust.measured, starts, from, to);
           if (split !== undefined) {
             if (split.user) {
               scan.markUser(split.line);

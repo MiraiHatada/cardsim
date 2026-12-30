@@ -17,6 +17,7 @@ use cardsim_app::{
     InstanceId, Keywords, Match, MomentEvent, MomentView, MoveOrigin, PlayerRecord, ReplayMove,
     Seat, SeatClass, Session, Stage, StageKind, Visibility,
 };
+use cardsim_eumenides::{GreedyAgent, GreedyConfig};
 use cardsim_gui_playback::{
     Amount, Director, Gap, Motion, PlayState, Playback, Policy, Speed, Stance, Wake,
 };
@@ -336,14 +337,44 @@ pub(crate) fn after_turns(cards: &Arc<Cards>, n: usize) -> (Match, Director) {
     (m, director)
 }
 
+/// テスト用の対局を指すエージェント。見えない情報の候補を1つに絞る。
+pub(crate) fn greedy_agent(seed: u64) -> GreedyAgent {
+    GreedyAgent::with_config(
+        seed,
+        GreedyConfig {
+            candidates: 1,
+            ..GreedyConfig::default()
+        },
+    )
+}
+
+/// 貪欲法で `session` を終局まで進める。
+pub(crate) fn played_out(cards: &Cards, session: Session, seed: u64) -> Session {
+    let mut session = session;
+    let mut agent = greedy_agent(seed);
+    while !session.is_over() {
+        session
+            .step_agent(cards, &mut agent)
+            .expect("the agent acts");
+    }
+    session
+}
+
+/// CPU同士の対局の開始から終局までの履歴。
+pub(crate) fn finished_session(cards: &Cards, seed: u64) -> Session {
+    let session = session_of(
+        cards,
+        [test_deck(0), test_deck(1)],
+        ["greedy", "greedy"],
+        seed,
+    );
+    played_out(cards, session, seed)
+}
+
 /// 終局まで進めたCPU同士の対局。
 pub(crate) fn finished_game(cards: &Arc<Cards>, seed: u64) -> Match {
-    let mut m = match_of(cards, ["greedy", "greedy"], seed);
-    while let Some(job) = m.start_agent() {
-        assert!(m.receive_agent(job.think()));
-        assert!(m.commit_agent());
-    }
-    m
+    let session = finished_session(cards, seed);
+    Match::from_session(cards.clone(), session, AgentKind::Greedy, seed)
 }
 
 /// `at` ミリ秒後に出ている動きの名前。数字の大きさや対象は `motions()` で見る。

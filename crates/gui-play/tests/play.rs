@@ -31,7 +31,7 @@ use cardsim_app::{
     export_record,
 };
 use cardsim_core::{Phase, Pick, Target, ViewEvent};
-use cardsim_eumenides::{Agent, GreedyAgent};
+use cardsim_eumenides::Agent;
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_parts::art::{ArtSize, Drawn};
 use cardsim_gui_play::{Gap, PlayOptions, PlayView, ids};
@@ -118,10 +118,20 @@ fn open_shell(
 fn unused_db() -> PathBuf {
     static OPENED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let index = OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    Path::new(env!("CARGO_TARGET_TMPDIR"))
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("play")
-        .join(format!("{}-{index}", std::process::id()))
-        .join("cardsim.db")
+        .join(format!("{}-{index}", std::process::id()));
+    remove_leftover(&dir);
+    dir.join("cardsim.db")
+}
+
+/// プロセス番号が再利用されても前の実行のDBを開かないように、`dir` が残っていれば削除する。削除に失敗したら panic する。
+fn remove_leftover(dir: &Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot remove {}: {error}", dir.display()),
+    }
 }
 
 fn with_interaction<R>(
@@ -1401,7 +1411,7 @@ fn recorded_game(cards: &Cards, decks: &[StoredDeck]) -> (PathBuf, usize, cardsi
         ],
     );
     let mut session = Session::start(cards, setup).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(3);
+    let mut greedy = common::greedy_agent(3);
     for _ in 0..60 {
         if session.is_over() || session.step_agent(cards, &mut greedy).is_none() {
             break;
@@ -1415,6 +1425,7 @@ fn recorded_game(cards: &Cards, decks: &[StoredDeck]) -> (PathBuf, usize, cardsi
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/tmp/gui-resume")
         .join(format!("{}-{index}", std::process::id()));
+    remove_leftover(&dir);
     std::fs::create_dir_all(&dir).expect("a place to write");
     let mut store = UserStore::open(&dir.join("user").join("cardsim.db")).expect("the store opens");
     let id = session
@@ -3423,20 +3434,10 @@ fn image_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// 絵のファイルを `dir` に書く。中身は問わない。
-fn write_png(dir: &Path, key: &str) {
-    let buffer = image::RgbaImage::from_pixel(530, 687, image::Rgba([200, 40, 40, 255]));
-    buffer
-        .save(dir.join(format!("{key}.png")))
-        .expect("the PNG is written");
-}
-
 #[gpui_kit::test]
 fn a_loaded_picture_redraws_the_hand(cx: &mut TestAppContext) {
     let dir = image_dir("gui11-cached-art");
-    for key in cardsim_testcards::DECK_ART_KEYS {
-        write_png(&dir, key);
-    }
+    common::write_pngs(&dir, cardsim_testcards::DECK_ART_KEYS.iter().copied());
     let (handle, view) = open_with_images(
         cx,
         Arc::new(common::test_cards()),

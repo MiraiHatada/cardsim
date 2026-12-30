@@ -32,7 +32,7 @@ mod view;
 mod zoom;
 
 pub use drag::{DragCard, DragPreview};
-pub use input::{BoardInput, DragHandler, InfoCard};
+pub use input::{BoardInput, DragHandler};
 pub use mulligan::{MulliganButton, MulliganCard, MulliganFrame, MulliganScene};
 pub use scene::{BoardScene, Marks, ResultView, art_keys};
 pub use view::{Board, Stage};
@@ -49,7 +49,8 @@ mod testing {
     use gpui_kit::prelude::*;
     use gpui_kit::{AnyWindowHandle, Bounds, Render, TestAppContext, WindowBounds, WindowOptions};
 
-    use crate::{BoardInput, DragPreview, InfoCard, ids};
+    use crate::{BoardInput, DragPreview, ids};
+    use cardsim_gui_parts::widgets::InfoCard;
 
     /// 起きたことの記録。
     pub(crate) type Log = Rc<RefCell<Vec<String>>>;

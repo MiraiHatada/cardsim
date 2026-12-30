@@ -47,7 +47,7 @@ publish = false
 
 [workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
-gpui-kit = "=1.1.0"
+gpui-kit = "=1.2.0"
 image = { version = "0.25", default-features = false }
 serde = { version = "1.0", default-features = false }
 serde_json = { version = "1.0", default-features = false }
@@ -69,6 +69,8 @@ cardsim-fetch.opt-level = 2
 cardsim-files.opt-level = 2
 cardsim-vision.opt-level = 2
 cardsim-cv.opt-level = 2
+cardsim-app.opt-level = 2
+cardsim-gui-playback.opt-level = 2
 
 [workspace.lints.rust]
 unsafe_code = "deny"

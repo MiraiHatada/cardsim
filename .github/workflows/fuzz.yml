@@ -1,0 +1,60 @@
+name: fuzz
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  schedule:
+    # 03:17 in Japan
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    concurrency:
+      group: ${{ github.workflow }}-${{ matrix.part }}
+      cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
+    runs-on: windows-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+
+      - name: Install pnpm
+        run: |
+          $engine = (Get-Content package.json -Raw | ConvertFrom-Json).engines.pnpm
+          $version = $engine -replace '^[^0-9]+', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "package.json engines.pnpm must name a version: $engine"
+          }
+          npm install --global "pnpm@$version"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install the dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fuzz
+        timeout-minutes: 340
+        run: pnpm ward fuzz --shard ${{ matrix.part }}/4 --seed ${{ github.run_id }}000000
+
+      - name: Summarize
+        if: always()
+        run: pnpm --silent ward fuzz --report >> $env:GITHUB_STEP_SUMMARY

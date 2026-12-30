@@ -4,6 +4,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { mapLimit } from "../../lib/parallel.ts";
 import { FileView } from "./file-view.ts";
 import type { Corpus } from "./copy.ts";
 
@@ -89,21 +90,4 @@ export async function existingFiles(
     }
   }
   return files;
-}
-
-/** `items` を `limit` 個ずつ `fn` に通す。 */
-export async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const out: R[] = [];
-  for (let start = 0; start < items.length; start += limit) {
-    const chunk = items.slice(start, start + limit);
-    const values = await Promise.all(
-      chunk.map(async (item, offset) => await fn(item, start + offset)),
-    );
-    out.push(...values);
-  }
-  return out;
 }

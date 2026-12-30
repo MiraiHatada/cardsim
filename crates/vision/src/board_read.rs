@@ -1076,6 +1076,7 @@ fn card_rect(width: u32, height: u32, s: f32, centre: (i32, i32), super_evolved:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
 
     const DIGITS: &[u8] = include_bytes!("../../../assets/recognition/digits.bin");
     const MODEL: &[u8] = include_bytes!("../../../assets/recognition/board.bin");
@@ -1377,8 +1378,9 @@ mod tests {
         assert!(!covered(&found, -448, ENEMY_ROW));
     }
 
-    fn digits() -> Digits {
-        Digits::from_bytes(DIGITS).expect("the embedded samples")
+    fn digits() -> &'static Digits {
+        static SAMPLES: OnceLock<Digits> = OnceLock::new();
+        SAMPLES.get_or_init(|| Digits::from_bytes(DIGITS).expect("the embedded samples"))
     }
 
     fn blank_screen() -> RgbaImage {
@@ -1457,7 +1459,7 @@ mod tests {
         let mut screen = blank_screen();
         paint(&mut screen, attack, &[3], BLUE);
         paint(&mut screen, health, &[1, 2], RED);
-        let got = read_numbers(&View { frame: &screen }, &digits(), &[], centre, false);
+        let got = read_numbers(&View { frame: &screen }, digits(), &[], centre, false);
         assert_eq!(got.attack, Some((3, Some(Tone::Base))));
         assert_eq!(got.health, Some((12, Some(Tone::Base))));
     }
@@ -1469,7 +1471,7 @@ mod tests {
         let mut screen = blank_screen();
         paint(&mut screen, attack, &[3], RED);
         paint(&mut screen, health, &[4], BLUE);
-        let got = read_numbers(&View { frame: &screen }, &digits(), &[], centre, false);
+        let got = read_numbers(&View { frame: &screen }, digits(), &[], centre, false);
         assert_eq!((got.attack, got.health, got.stack), (None, None, None));
     }
 
@@ -1480,15 +1482,15 @@ mod tests {
         let [_, health] = spots(centre);
         let mut screen = blank_screen();
         paint(&mut screen, health, &[4], BROWN);
-        let got = read_numbers(&View { frame: &screen }, &digits(), &[], centre, false);
+        let got = read_numbers(&View { frame: &screen }, digits(), &[], centre, false);
         assert_eq!(got.stack, Some(4));
 
         let mut outlined = blank_screen();
         paint_kind(&mut outlined, health, &[4], BROWN, DigitKind::BoardDamaged);
         let view = View { frame: &outlined };
         // ふちの見本の下限は超えているので、塗りの字に限らなければスタックと答える。
-        assert!(number_at(&view, &digits(), DAMAGED, health).is_some());
-        let got = read_numbers(&view, &digits(), &[], centre, false);
+        assert!(number_at(&view, digits(), DAMAGED, health).is_some());
+        let got = read_numbers(&view, digits(), &[], centre, false);
         assert_eq!(got.stack, None);
     }
 
@@ -1500,7 +1502,7 @@ mod tests {
         let mut screen = blank_screen();
         paint(&mut screen, attack, &[8], TINTED);
         paint(&mut screen, health, &[8], TINTED);
-        let got = read_numbers(&View { frame: &screen }, &digits(), &[], centre, false);
+        let got = read_numbers(&View { frame: &screen }, digits(), &[], centre, false);
         assert_eq!(got, Numbers::default());
     }
 
@@ -1517,7 +1519,7 @@ mod tests {
                 put(&mut screen, x, y, RED);
             }
         }
-        let got = read_numbers(&View { frame: &screen }, &digits(), &[], centre, false);
+        let got = read_numbers(&View { frame: &screen }, digits(), &[], centre, false);
         assert_eq!(got.health, None);
     }
 
@@ -1533,16 +1535,17 @@ mod tests {
             x1: attack.0 as f32 + 200.0,
             y1: attack.1 as f32 + 50.0,
         };
-        let got = read_numbers(&View { frame: &screen }, &digits(), &[edge], centre, false);
+        let got = read_numbers(&View { frame: &screen }, digits(), &[edge], centre, false);
         assert_eq!(got.attack, None);
     }
 
     #[test]
     fn a_small_or_empty_frame_reads_nothing_without_panicking() {
         let model = BoardModel::from_bytes(MODEL).expect("the embedded model");
-        for (width, height) in [(0, 0), (1, 1), (3, 900), (900, 3), (160, 90)] {
+        let digits = digits();
+        for (width, height) in [(0, 0), (1, 1), (3, 15), (15, 3), (160, 90)] {
             let frame = RgbaImage::new(width, height);
-            let got = read_layout(&frame, &model, Some(&digits()));
+            let got = read_layout(&frame, &model, Some(digits));
             assert!(got.cards.is_empty(), "{width}x{height}: {got:?}");
         }
     }

@@ -6,8 +6,9 @@ import {
   copyLine,
   deckCopyText,
   isJapaneseCodePoint,
-  withoutSeparatorRunsWithLines,
+  withoutSeparatorRunsWithSegments,
 } from "./copy.ts";
+import { mapLimit } from "../../lib/parallel.ts";
 import type { NameMatcher } from "./check-cards.ts";
 import type { SourceText } from "./file-view.ts";
 import { type Corpora, type Hit, type Loader } from "./load.ts";
@@ -67,12 +68,14 @@ export async function scanPublicFiles(
   results: Results,
 ): Promise<void> {
   const paths = listed.filter((path) => !outsidePublic(path, words));
-  for (const path of paths) {
-    const view = loader.view(path);
-    const source = await view.strictText();
+  const texts = await mapLimit(paths, 32, async (path) => await loader.view(path).strictText());
+  for (let index = 0; index < paths.length; index += 1) {
+    const path = paths[index] ?? "";
+    const source = texts[index];
     if (source === undefined) {
       continue;
     }
+    const view = loader.view(path);
     const area = areaOf(path);
     const base = view.analysisOf(source);
     const markers = base.markerLines(patterns);
@@ -130,18 +133,20 @@ export async function scanPublicFiles(
   }
 }
 
+/** ファイル内の照合用の文字の並びと、各行の先頭の添え字・元の行番号。 */
+interface CopyStream {
+  readonly chars: readonly number[];
+  readonly lineStarts: readonly number[];
+  readonly lineNumbers: readonly number[];
+  readonly japanese: boolean;
+}
+
 /** ファイル内では文字列とタグの処理が同じなら照合用の並びを再利用する。 */
 function streamCache(
   patterns: Patterns,
   markers: ReadonlySet<number>,
-): (
-  text: string,
-  stripTags: boolean,
-) => { readonly chars: readonly number[]; readonly lines: readonly number[] } {
-  const cache = new Map<
-    string,
-    Map<boolean, { readonly chars: readonly number[]; readonly lines: readonly number[] }>
-  >();
+): (text: string, stripTags: boolean) => CopyStream {
+  const cache = new Map<string, Map<boolean, CopyStream>>();
   return (text, stripTags) => {
     let byFlags = cache.get(text);
     if (byFlags === undefined) {
@@ -166,16 +171,28 @@ interface CopyTarget {
   readonly seen: Set<number>;
 }
 
+/** 照合用の並びの `index` 番目の文字が元のファイルに現れる行番号。 */
+function lineOfStream(stream: CopyStream, index: number): number {
+  let low = 0;
+  let high = stream.lineStarts.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((stream.lineStarts[middle] ?? 0) <= index) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return stream.lineNumbers[low - 1] ?? 1;
+}
+
 /** `text` を1本の並びにして、各 `target` の文面と照らし、それぞれに数える。 */
 function scanCopyTargets(
   path: string,
   area: string,
   text: string,
   patterns: Patterns,
-  streams: (
-    text: string,
-    stripTags: boolean,
-  ) => { readonly chars: readonly number[]; readonly lines: readonly number[] },
+  streams: (text: string, stripTags: boolean) => CopyStream,
   targets: readonly CopyTarget[],
 ): void {
   const hasTags = patterns.hasTag(text);
@@ -185,11 +202,10 @@ function scanCopyTargets(
       continue;
     }
     const stream = streams(text, stripTags);
-    const japanese = stream.chars.some(isJapaneseCodePoint);
     const results = Corpus.runsCharsMany(
       targets.map((target) => target.corpus),
       stream.chars,
-      japanese,
+      stream.japanese,
     );
     for (let index = 0; index < targets.length; index += 1) {
       const target = targets[index];
@@ -197,7 +213,7 @@ function scanCopyTargets(
         continue;
       }
       for (const found of results[index] ?? []) {
-        const line = stream.lines[found.start] ?? 1;
+        const line = lineOfStream(stream, found.start);
         if (target.seen.has(line)) {
           continue;
         }
@@ -240,9 +256,11 @@ function copyStream(
   stripTags: boolean,
   patterns: Patterns,
   markers: ReadonlySet<number>,
-): { readonly chars: number[]; readonly lines: number[] } {
+): CopyStream {
   const chars: number[] = [];
-  const lines: number[] = [];
+  const starts: number[] = [];
+  const numbers: number[] = [];
+  let japanese = false;
   const rawLines = text.split("\n");
   for (let index = 0; index < rawLines.length; index += 1) {
     const number = index + 1;
@@ -251,12 +269,25 @@ function copyStream(
     }
     const line = rawLines[index] ?? "";
     const body = line.endsWith("\r") ? line.slice(0, -1) : line;
-    for (const c of copyLine(body, stripTags, patterns)) {
-      chars.push(c.codePointAt(0) ?? 0);
-      lines.push(number);
+    const copied = copyLine(body, stripTags, patterns);
+    if (copied.length === 0) {
+      continue;
+    }
+    starts.push(chars.length);
+    numbers.push(number);
+    for (const c of copied) {
+      const point = c.codePointAt(0) ?? 0;
+      japanese ||= isJapaneseCodePoint(point);
+      chars.push(point);
     }
   }
-  return withoutSeparatorRunsWithLines(chars, lines);
+  const stream = withoutSeparatorRunsWithSegments(chars, starts, numbers);
+  return {
+    chars: stream.chars,
+    lineStarts: stream.lineStarts,
+    lineNumbers: stream.lineNumbers,
+    japanese,
+  };
 }
 
 // --- 公開版で使わない語 -------------------------------------------------------
@@ -268,23 +299,17 @@ export async function scanAvoidedWords(
   words: Words,
   patterns: Patterns,
 ): Promise<readonly string[]> {
-  const failures: string[] = [];
-  for (const path of listed) {
-    if (outsidePublic(path, words)) {
-      continue;
-    }
+  const paths = listed.filter((path) => !outsidePublic(path, words));
+  const failures = await mapLimit(paths, 32, async (path) => {
+    const found: string[] = [];
     if (patterns.hasAvoidedWord(path)) {
-      failures.push(`avoided word: in the file name ${path}`);
+      found.push(`avoided word: in the file name ${path}`);
     }
     const view = loader.view(path);
-    const bytes = await view.read();
-    // NULを含むファイルとUTF-8でないファイルはバイナリとして読まない。
-    if (bytes.includes(0)) {
-      continue;
-    }
     const source = await view.strictText();
-    if (source === undefined) {
-      continue;
+    // NULを含むファイルとUTF-8でないファイルはバイナリとして読まない。
+    if (source === undefined || source.includes("\0")) {
+      return found;
     }
     // テストも公開版に入るので除かない。除くのは、項目に付けた印の範囲だけ。
     let measured = source;
@@ -297,8 +322,9 @@ export async function scanAvoidedWords(
       }
     }
     for (const line of patterns.avoidedWordLines(measured)) {
-      failures.push(`avoided word: ${path}:${line}`);
+      found.push(`avoided word: ${path}:${line}`);
     }
-  }
-  return failures;
+    return found;
+  });
+  return failures.flat();
 }

@@ -249,8 +249,7 @@ fn the_turn_start_of_the_next_seat_follows_its_heading() {
 fn every_moment_of_a_real_game_builds_a_view() {
     let cards = common::test_cards();
     let mut session = started(&cards, 42);
-    let mut greedy = GreedyAgent::new(3);
-    while session.step_agent(&cards, &mut greedy).is_some() {}
+    common::play_greedy(&cards, &mut session, 3, 4_000);
     assert!(session.is_over(), "the game reaches its end");
     let all = Visibility::for_seats([true; 2], false);
     let timeline = TimelineView::build(

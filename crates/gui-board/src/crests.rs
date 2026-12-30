@@ -9,11 +9,11 @@ use gpui_kit::{
 };
 
 use crate::ids;
-use crate::input::{InfoCard, Touch};
+use crate::input::Touch;
 use crate::scene::BoardScene;
 use crate::view::at;
 use cardsim_gui_parts::unit::{unit, zoom};
-use cardsim_gui_parts::widgets::{Ui, labelled, with_tooltip};
+use cardsim_gui_parts::widgets::{InfoCard, Ui, labelled, with_tooltip};
 
 const SLOTS: usize = 5;
 const DISC: f32 = 34.;

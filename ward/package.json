@@ -2,13 +2,18 @@
   "name": "cardsim-ward",
   "private": true,
   "type": "module",
+  "dependencies": {
+    "koffi": "3.4.0"
+  },
   "exports": {
+    "./lib/affinity.ts": "./lib/affinity.ts",
     "./lib/arguments.ts": "./lib/arguments.ts",
     "./lib/devrepo.ts": "./lib/devrepo.ts",
     "./lib/fs.ts": "./lib/fs.ts",
     "./lib/ja-style-read.ts": "./lib/ja-style-read.ts",
     "./lib/json.ts": "./lib/json.ts",
     "./lib/order.ts": "./lib/order.ts",
+    "./lib/processor-limit.ts": "./lib/processor-limit.ts",
     "./lib/rust-lex.ts": "./lib/rust-lex.ts",
     "./lib/table.ts": "./lib/table.ts",
     "./lib/usage.ts": "./lib/usage.ts",

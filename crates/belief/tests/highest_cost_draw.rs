@@ -3,15 +3,16 @@
 use std::collections::BTreeSet;
 
 use cardsim_belief::{
-    ApproxKind, Candidate, CheckKind, CountRanges, DeckPrior, Hypothesis, KnowledgeEvent,
-    KnowledgeSource, KnownList, PlayerKnowledge, UncheckedKind, check, generate,
+    Candidate, CheckKind, CountRanges, DeckPrior, Hypothesis, KnowledgeEvent, KnowledgeSource,
+    KnownList, PlayerKnowledge, UncheckedKind, check,
 };
 use cardsim_core::{CardId, DrawMethod, EnterSource, Event, Game, InstanceId, Latent, Seat};
 
 mod common;
 use common::{
     CHEAP, COST_VALUE_DRAW_SPELL, COST_VALUE_HIGHEST_DRAW_SPELL, COSTLY, DECK_SET_SPELL, ENHANCED,
-    FREE_DRAW_SPELL, HEAVY, HIGHEST_DRAW_SPELL, db, next_draw_is, play, world,
+    FREE_DRAW_SPELL, HEAVY, HIGHEST_DRAW_SPELL, db, next_draw_is, play, walked,
+    walked_within_limit, world,
 };
 
 /// 先攻の最初のターン。先攻の手札を `hand`、デッキを `deck` にし、ターン開始時のドローは行わない。
@@ -29,15 +30,7 @@ fn list(cards: &[u32]) -> KnownList {
 
 /// シードごとに候補を作り、観測者の知識と矛盾しないことを確かめる。
 fn candidates(knowledge: &PlayerKnowledge, prior: &dyn DeckPrior) -> Vec<Candidate> {
-    let db = db();
-    (0..20)
-        .map(|seed| {
-            let candidate = generate(&db, knowledge, prior, seed).expect("candidate");
-            let report = check(&db, knowledge, &candidate.hypothesis);
-            assert!(report.passed(), "seed {seed}: {report:?}");
-            candidate
-        })
-        .collect()
+    walked(&db(), knowledge, prior)
 }
 
 /// 候補の先攻の手札をカードIDの昇順で返す。
@@ -125,7 +118,7 @@ fn no_candidate_keeps_a_card_above_the_one_that_was_drawn_and_then_played() {
         5,
     )
     .expect("a prior");
-    for candidate in candidates(&observed(&game), &prior) {
+    for candidate in walked_within_limit(&db, &observed(&game), &prior) {
         assert!(
             !candidate
                 .hypothesis
@@ -175,16 +168,7 @@ fn a_cheap_card_revealed_later_is_not_left_for_a_highest_cost_draw() {
         COSTLY,
         ENHANCED,
     ]);
-    for candidate in candidates(&observed(&game), &prior) {
-        assert!(
-            !candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-            "{:?}",
-            candidate.approximations
-        );
-    }
+    candidates(&observed(&game), &prior);
 }
 
 /// 引いた個体を `id` に差し替えた仮説。

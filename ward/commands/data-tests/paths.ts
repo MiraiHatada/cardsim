@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { listFiles } from "../../lib/git.ts";
 import { describeError } from "../../lib/json.ts";
+import { mapLimit } from "../../lib/parallel.ts";
 import type { DataScan } from "./scan.ts";
 
 /** テストの対象。 */
@@ -100,14 +101,19 @@ function packageRelative(
 
 /** `crates/` の下の、追跡しているファイルと無視していない未追跡のファイルのうち、実在するもの。 */
 export async function listedSources(root: string): Promise<readonly string[]> {
-  const found: string[] = [];
-  for (const path of await listFiles(root, "all", ["crates"])) {
+  const paths = await listFiles(root, "all", ["crates"]);
+  const exists = await mapLimit(paths, 64, async (path) => {
     try {
-      if ((await stat(join(root, path))).isFile()) {
-        found.push(path);
-      }
+      return (await stat(join(root, path))).isFile();
     } catch {
       // 消してまだステージしていないファイルは読めないので除く。
+      return false;
+    }
+  });
+  const found: string[] = [];
+  for (let index = 0; index < paths.length; index += 1) {
+    if (exists[index] === true) {
+      found.push(paths[index] ?? "");
     }
   }
   return found;

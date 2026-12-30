@@ -33,18 +33,18 @@ export const SERIAL: readonly (readonly [string, string])[] = [["cardsim-mock-si
 /**
  * 重いテストプログラム（パッケージ, ターゲット）。`check` は既定で飛ばし、`fullcheck` が流す。
  * 単独で10秒を超え、確かめる中身を減らせないものを載せる。全コアで対局を回すテストは、ほかのテストと取り合うので、単独で2.5秒を超えれば載せる。
+ * どちらもスレッド数を制限せず、プログラムを単独で実行したときの実時間で判定する。
  * 各行のコメントに、何局回すか・単独で何秒かを書く。
  */
-export const HEAVY: readonly (readonly [string, string])[] = [
-  // 手札を伏せて対局し、再生時の表示を確かめる。単独で約5秒。
-  ["cardsim-gui-play", "replay"],
-  // 大会の全デッキの組を2種類の seed で対局させ、候補の観測を比較する。付与・喪失の300局も回す。単独で約3秒。
+export const HEAVY: HeavyList = [
+  // 大会のデッキで8局、付与・喪失の検査で30局を回す。単独で約2.5秒。
   ["cardsim-probe", "candidate_observation"],
-  // カードIDテーブルのカードで50局を全コアで回す。単独で約3秒。
-  ["cardsim-probe", "card_id_table_cards"],
-  // ランダムなデッキで100局、MCTSで4局を回す。単独で約5秒。
+  // ランダムなデッキで16局、MCTSで4局を回す。単独で約4秒。
   ["cardsim-probe", "fuzz"],
 ];
+
+/** 重いテストプログラムの一覧（パッケージ, ターゲット）。 */
+export type HeavyList = readonly (readonly [string, string])[];
 
 /** 一覧の重いテストプログラムを流す範囲。 */
 export type Heavy =
@@ -105,8 +105,8 @@ function isSerial(binary: TestBinary): boolean {
 }
 
 /** 重い一覧のテストプログラムか。 */
-function isHeavy(binary: TestBinary): boolean {
-  return listedIn(HEAVY, binary);
+function isHeavy(list: HeavyList, binary: TestBinary): boolean {
+  return listedIn(list, binary);
 }
 
 /** 2つの範囲を合わせる。どちらかが全部なら全部、そうでなければパッケージの和。 */
@@ -325,6 +325,7 @@ export function selectBinaries(
   packages: readonly string[] | null,
   programs: readonly Program[],
   heavy: Heavy,
+  list: HeavyList = HEAVY,
 ): Selection {
   let binaries = parseBinaries(messages, graph);
   if (programs.length > 0) {
@@ -341,7 +342,7 @@ export function selectBinaries(
         // 名指したプログラムのパッケージは、そのプログラムと重い一覧のテストだけを残す。
         // 重い一覧のテストは `splitHeavy` に渡し、流すか飛ばすかを任せる。同じワークスペースのほかのパッケージはそのまま残す。
         !programs.some((program) => program.package === binary.package) ||
-        isHeavy(binary) ||
+        isHeavy(list, binary) ||
         programs.some(
           (program) => binary.package === program.package && binary.target === program.target,
         ),
@@ -360,7 +361,7 @@ export function selectBinaries(
         (program) => binary.package === program.package && binary.target === program.target,
       ),
   );
-  const [skipped, running] = splitHeavy(ordinary, selected, heavy);
+  const [skipped, running] = splitHeavy(ordinary, selected, heavy, list);
   running.push(...narrowed);
   return {
     running,
@@ -419,11 +420,12 @@ export function splitHeavy(
   binaries: readonly TestBinary[],
   selected: ReadonlySet<string> | null,
   heavy: Heavy,
+  list: HeavyList,
 ): readonly [readonly TestBinary[], TestBinary[]] {
   const skipped: TestBinary[] = [];
   const running: TestBinary[] = [];
   for (const binary of binaries) {
-    if (isHeavy(binary)) {
+    if (isHeavy(list, binary)) {
       if (includesHeavy(heavy, binary.package)) {
         running.push(binary);
       } else {

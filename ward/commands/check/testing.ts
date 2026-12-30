@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type TargetKind, type TestBinary } from "./cargo-messages.ts";
 import { Graph, type Program } from "./changed.ts";
 import { type Outcome, type ProgramTime } from "./libtest.ts";
-import { type Heavy, selectBinaries } from "./runner.ts";
+import { type Heavy, type HeavyList, selectBinaries } from "./runner.ts";
 
 /** 見本のチェックアウトのルート。 */
 export const FIXTURE_ROOT = "C:\\w";
@@ -23,6 +23,11 @@ export const BUILD_PROGRAM = await fixture("build-program.jsonl");
 export const BUILD_PACKAGES = await fixture("build-packages.jsonl");
 /** `cargo test --no-run --message-format=json -p cardsim-gui` の記録（`replay` だけ）。 */
 export const BUILD_GUI = await fixture("build-gui.jsonl");
+/** 重いテストの一覧の見本。実際の一覧に依存せずにテストの選び方を確かめる。 */
+export const HEAVY_SAMPLE: HeavyList = [
+  ["cardsim-gui-play", "replay"],
+  ["cardsim-probe", "fuzz"],
+];
 /** 1回目で落ち、2回目で通るテスト1本の出力。 */
 export const FLAKY_FIRST = await fixture("libtest-flaky-first.txt");
 /** 上のテストを `--exact` で回し直した出力。 */
@@ -80,7 +85,7 @@ export async function select(
   programs: readonly Program[],
   heavy: Heavy,
 ): Promise<Awaited<ReturnType<typeof selectBinaries>>> {
-  return selectBinaries(messages, await recordedGraph(), packages, programs, heavy);
+  return selectBinaries(messages, await recordedGraph(), packages, programs, heavy, HEAVY_SAMPLE);
 }
 
 /** テストプログラム1つにかかった時間。 */

@@ -426,6 +426,47 @@ impl PartialEq for AzNet {
     }
 }
 
+#[cfg(test)]
+impl AzNet {
+    /// 盤面に応じて価値と方策が変わるよう、重みを乱数で初期化した小さなネット。
+    pub(crate) fn random(db: &CardDb, seed: u64) -> Self {
+        let encoder = Encoder::new(db);
+        let spec = encoder.spec();
+        let (float_len, card_slots) = (spec.float_len, spec.card_slots);
+        let vocab_len = encoder.vocab().ids().len();
+        let embed_dim = 2;
+        let mut rng = cardsim_core::Rng::new(seed);
+        let mut weights = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| (rng.below(2001) as f32 - 1000.0) / 1000.0)
+                .collect()
+        };
+        let mut layer = |in_dim: usize, out_dim: usize| LinearLayer {
+            in_dim,
+            out_dim,
+            weight_t: weights(in_dim * out_dim),
+            bias: weights(out_dim),
+        };
+        let input_dim = float_len + card_slots * embed_dim;
+        let hidden = 4;
+        let trunk = vec![layer(input_dim, hidden)];
+        let value_head = layer(hidden, 1);
+        let policy_head = layer(hidden, ACTION_SPACE);
+        let net = PolicyValueNet {
+            float_len,
+            card_slots,
+            embed_dim,
+            vocab_len,
+            embedding: weights((vocab_len + 1) * embed_dim),
+            trunk,
+            value_head,
+            policy_head,
+            max_width: input_dim.max(hidden),
+        };
+        Self { net, encoder }
+    }
+}
+
 struct ByteReader<'a> {
     bytes: &'a [u8],
     pos: usize,

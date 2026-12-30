@@ -86,6 +86,8 @@ pub struct StoredDeck {
     pub version_id: DeckVersionId,
     /// 最新の版の番号。1から始まる。
     pub version_number: u32,
+    /// 最新の版を保存したUNIX時刻（秒）。
+    pub saved_at: i64,
     /// タグ。文字列の昇順。
     pub tags: Vec<String>,
     /// メモ。改行を含んでよい。
@@ -167,7 +169,7 @@ impl DeckSave {
 /// デッキと最新の版の欄。`SELECT` の並びと [`read_row`] を揃える。
 const DECK_COLUMNS: &str = "d.id, d.name, d.class, d.memo, \
      v.id, v.number, v.format, v.created_card_set, v.created_revision, v.created_limits, \
-     v.archetype_id, v.variant_id";
+     v.archetype_id, v.variant_id, v.saved_at";
 
 /// デッキの最新の版を引く結合。`decks` に最新の版の列は持たない。
 const LATEST_VERSION: &str = "JOIN deck_versions v ON v.deck_id = d.id \
@@ -222,38 +224,16 @@ impl UserStore {
 
     /// デッキをごみ箱に入れる。完全に消す口は無い。
     pub fn trash_deck(&mut self, id: DeckId) -> Result<(), String> {
-        let db = self.path.display().to_string();
-        // ごみ箱に入れた順番は、今のいちばん大きい値の次にする。秒が同じでも前後が決まる。
-        let changed = self
-            .connection
-            .execute(
-                "UPDATE decks SET deleted_at = ?1, updated_at = ?1, \
-                 trash_order = (SELECT COALESCE(MAX(trash_order), 0) + 1 FROM decks) \
-                 WHERE id = ?2",
-                params![unix_seconds(), id.0],
-            )
-            .map_err(|error| format!("{db}: {error}"))?;
-        if changed == 0 {
-            return Err(format!("{db}: no deck {id}"));
-        }
-        Ok(())
+        let mut write = self.write()?;
+        write.trash_deck(id)?;
+        write.commit()
     }
 
     /// ごみ箱のデッキを戻す。
     pub fn restore_deck(&mut self, id: DeckId) -> Result<(), String> {
-        let db = self.path.display().to_string();
-        let changed = self
-            .connection
-            .execute(
-                "UPDATE decks SET deleted_at = NULL, trash_order = NULL, updated_at = ?1 \
-                 WHERE id = ?2",
-                params![unix_seconds(), id.0],
-            )
-            .map_err(|error| format!("{db}: {error}"))?;
-        if changed == 0 {
-            return Err(format!("{db}: no deck {id}"));
-        }
-        Ok(())
+        let mut write = self.write()?;
+        write.restore_deck(id)?;
+        write.commit()
     }
 }
 
@@ -496,6 +476,7 @@ impl StoreRead<'_> {
             version_id: DeckVersionId(row.version_id),
             version_number: u32::try_from(row.number)
                 .map_err(|_| format!("{db}: deck {} has version number {}", row.id, row.number))?,
+            saved_at: row.saved_at,
             tags,
             memo: row.memo,
             archetype: deck_archetype(
@@ -510,6 +491,30 @@ impl StoreRead<'_> {
 }
 
 impl StoreWrite<'_> {
+    /// デッキのタグを、このトランザクションの中で読む。文字列の昇順。デッキが無ければ空。
+    pub fn deck_tags(&self, id: DeckId) -> Result<Vec<String>, String> {
+        deck_tags(&self.transaction, id.0).map_err(|error| format!("{}: {error}", self.db))
+    }
+
+    /// デッキがごみ箱にあるかを、このトランザクションの中で読む。デッキが無ければエラー。
+    pub fn deck_in_trash(&self, id: DeckId) -> Result<bool, String> {
+        let head =
+            deck_head(&self.transaction, id.0).map_err(|error| format!("{}: {error}", self.db))?;
+        Ok(head.deleted_at.is_some())
+    }
+
+    /// デッキをごみ箱に入れる。完全に削除するAPIは無い。
+    pub fn trash_deck(&mut self, id: DeckId) -> Result<(), String> {
+        let result = self.trash(id);
+        self.finish(result)
+    }
+
+    /// ごみ箱のデッキを戻す。
+    pub fn restore_deck(&mut self, id: DeckId) -> Result<(), String> {
+        let result = self.untrash(id);
+        self.finish(result)
+    }
+
     /// デッキ1件と版1を表に入れる。
     pub fn insert_deck(&mut self, deck: &NewDeck<'_>) -> Result<DeckId, String> {
         let result = self.insert(deck);
@@ -560,6 +565,40 @@ impl StoreWrite<'_> {
     pub fn set_deck_tags(&mut self, id: DeckId, tags: &[String]) -> Result<(), String> {
         let result = self.set_tags(id, tags);
         self.finish(result)
+    }
+
+    fn trash(&mut self, id: DeckId) -> Result<(), String> {
+        let db = &self.db;
+        // ごみ箱に入れた順番は、今のいちばん大きい値の次にする。秒が同じでも前後が決まる。
+        let changed = self
+            .transaction
+            .execute(
+                "UPDATE decks SET deleted_at = ?1, updated_at = ?1, \
+                 trash_order = (SELECT COALESCE(MAX(trash_order), 0) + 1 FROM decks) \
+                 WHERE id = ?2",
+                params![unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        if changed == 0 {
+            return Err(format!("{db}: no deck {id}"));
+        }
+        Ok(())
+    }
+
+    fn untrash(&mut self, id: DeckId) -> Result<(), String> {
+        let db = &self.db;
+        let changed = self
+            .transaction
+            .execute(
+                "UPDATE decks SET deleted_at = NULL, trash_order = NULL, updated_at = ?1 \
+                 WHERE id = ?2",
+                params![unix_seconds(), id.0],
+            )
+            .map_err(|error| format!("{db}: {error}"))?;
+        if changed == 0 {
+            return Err(format!("{db}: no deck {id}"));
+        }
+        Ok(())
     }
 
     fn insert(&mut self, deck: &NewDeck<'_>) -> Result<DeckId, String> {
@@ -778,6 +817,7 @@ struct Row {
     created_limits: Option<i64>,
     archetype_id: Option<i64>,
     variant_id: Option<i64>,
+    saved_at: i64,
 }
 
 /// [`DECK_COLUMNS`] を読む。
@@ -795,6 +835,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         created_limits: row.get(9)?,
         archetype_id: row.get(10)?,
         variant_id: row.get(11)?,
+        saved_at: row.get(12)?,
     })
 }
 

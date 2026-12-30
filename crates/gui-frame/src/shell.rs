@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use cardsim_app::{MenuName, Notice, ScreenName, Theme};
 use cardsim_gui_parts::palette;
+use cardsim_gui_parts::widgets::confirm::{Answer, Confirm, confirm};
 use cardsim_gui_parts::widgets::{Handler, labelled, named_menu_item};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{TitleBar, h_flex};
+use gpui_kit::component::{Icon, IconName, TitleBar, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, FocusHandle,
-    Focusable as _, IntoElement, ParentElement, PromptButton, PromptLevel, Render, Role,
-    Subscription, Task, TestSupportExt as _, Window, WindowBounds, WindowOptions, div, px, size,
+    Focusable as _, IntoElement, ParentElement, Render, Role, Subscription, Task,
+    TestSupportExt as _, Window, WindowBounds, WindowOptions, div, px, size,
 };
 
 use crate::chrome::{MENU_TEXT, MenuInput, StatusBar, menu_bar, nav, status_bar, title_bar};
@@ -55,8 +56,6 @@ pub struct Shell {
     requests_observed: Option<Subscription>,
     /// ウィンドウのアクティブ状態が変わったときにタイトルバーを描き直すための購読。
     _activation: Subscription,
-    /// 閉じてよいかの問いを出している間は真。続けて押しても問いを重ねない。
-    quitting: bool,
     #[cfg(feature = "control")]
     renders: usize,
 }
@@ -85,7 +84,6 @@ impl Shell {
             title: String::new(),
             requests_observed: None,
             _activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
-            quitting: false,
             #[cfg(feature = "control")]
             renders: 0,
         };
@@ -193,7 +191,8 @@ impl Shell {
     ///
     /// ウィンドウの✕・Alt+F4・メニューの「終了」が、どれもここを通る。
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.quitting {
+        // 何かを聞いている間は、答えるまで閉じない。
+        if window.has_active_prompt() {
             return false;
         }
         let unsaved = self.unsaved_count(cx);
@@ -205,21 +204,20 @@ impl Shell {
     }
 
     /// 保存していないものがあるときに、終了してよいかを聞く。
-    /// ボタンは「キャンセル」「保存せずに終了する」の順で、取り消す側を既定にする。
     fn ask_quit(&mut self, unsaved: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.quitting = true;
         let labels = self.shared.labels;
-        let message = labels.prompt_quit_unsaved(unsaved);
-        let answers = [
-            PromptButton::cancel(labels.prompt_cancel()),
-            PromptButton::new(labels.prompt_quit_without_saving()),
-        ];
-        let receiver = window.prompt(PromptLevel::Warning, &message, None, &answers, cx);
+        let question = Confirm {
+            title: labels.prompt_quit().into(),
+            message: labels.prompt_quit_unsaved(unsaved).into(),
+            lose: labels.prompt_quit_without_saving().into(),
+            save: None,
+            cancel: labels.prompt_cancel().into(),
+        };
+        let answer = confirm(question, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = receiver.await.ok();
-            cx.update(|window, cx| {
-                this.update(cx, |shell, cx| shell.quit_answered(answer, window, cx))
-                    .ok();
+            let answer = answer.await;
+            this.update_in(cx, |shell, window, cx| {
+                shell.quit_answered(answer, window, cx);
             })
             .ok();
         })
@@ -227,14 +225,8 @@ impl Shell {
     }
 
     /// 終了の問いへの答え。取り消したら、保存していないものを持つ画面を前に出す。
-    fn quit_answered(
-        &mut self,
-        answer: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.quitting = false;
-        if answer == Some(1) {
+    fn quit_answered(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        if answer == Answer::Lose {
             cx.quit();
             return;
         }
@@ -395,8 +387,13 @@ impl Shell {
                     checked,
                 } => {
                     let id = ids::menu_item(action.as_ref());
-                    let item = named_menu_item(id, label, false, text_size).checked(checked);
-                    menu.item(item.action(action))
+                    let mut item = named_menu_item(id, label, false, text_size).action(action);
+                    // 部品の印（`checked`）を付けると、値を選ぶ欄とみなされ、その項目を選んだ状態で開く。
+                    // メニューバーでは何も選ばずに開くので、同じ絵をアイコンとして置く。
+                    if checked {
+                        item = item.icon(Icon::new(IconName::Check));
+                    }
+                    menu.item(item)
                 }
             })
         });

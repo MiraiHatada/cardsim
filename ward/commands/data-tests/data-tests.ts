@@ -24,18 +24,21 @@
 // 字句（`ward/lib/rust-lex.ts`）はコードポイントの添え字を持つので、読んだ直後の `asUtf16` で直し、行は行の先頭の位置（`lineStartsUtf16`）から二分探索で引く。
 import { isLabCrate } from "../../lib/crates.ts";
 import { describeError } from "../../lib/json.ts";
+import { mapLimit } from "../../lib/parallel.ts";
 
 import { firstTestSection, functionViolations, packageConstants } from "./constants.ts";
 import { isPythonTest, isReadablePythonTest, pythonViolations } from "./python.ts";
 import {
   type Target,
   listedSources,
+  packageSource,
   read,
   srcRelative,
   targets,
   testTarget,
   testsRelative,
 } from "./paths.ts";
+import { parseRust, type ParsedRust } from "./rust.ts";
 import { scanSource } from "./scan.ts";
 
 /** `data/fetched` を読むテストの接頭辞。 */
@@ -104,18 +107,28 @@ export function check(listed: readonly SourceFile[]): readonly Violation[] {
   const paths = sources.map(({ path }) => path);
   const { dirs, flat } = targets(paths);
   const violations: Violation[] = [];
-  const constants = packageConstants(sources);
+  const parsed = new Map<string, ParsedRust>();
+  for (const { path, source } of sources) {
+    if (path.endsWith(".rs") && packageSource(path) !== undefined) {
+      parsed.set(path, parseRust(path, source));
+    }
+  }
+  const constants = packageConstants(sources, parsed);
   const testTargets = new Map<string, Target>();
   for (const { path, source } of sources) {
+    const rust = parsed.get(path);
     const relative = testsRelative(path);
     if (relative !== undefined) {
       const [packageName, rest] = relative;
       const constantsHere = constants.get(packageName) ?? [];
       if (rest.endsWith(".rs")) {
+        if (rust === undefined) {
+          continue;
+        }
         const name = testTarget(packageName, rest, dirs, flat);
         if (name !== undefined) {
           const key = `${packageName}:${name}`;
-          const scan = scanSource(path, source, 0, constantsHere);
+          const scan = scanSource(rust, 0, constantsHere);
           const target = testTargets.get(key);
           if (target === undefined) {
             testTargets.set(key, { name, path, scan });
@@ -123,7 +136,7 @@ export function check(listed: readonly SourceFile[]): readonly Violation[] {
             target.scan.merge(scan);
           }
         } else {
-          violations.push(...functionViolations(path, source, constantsHere));
+          violations.push(...functionViolations(rust, constantsHere));
         }
       } else if (isPythonTest(rest)) {
         violations.push(...pythonViolations(path, rest, source));
@@ -131,14 +144,14 @@ export function check(listed: readonly SourceFile[]): readonly Violation[] {
       continue;
     }
     const sourceRelative = srcRelative(path);
-    if (sourceRelative === undefined || !path.endsWith(".rs")) {
+    if (sourceRelative === undefined || !path.endsWith(".rs") || rust === undefined) {
       continue;
     }
     const testSection = firstTestSection(source);
     if (testSection === undefined) {
       continue;
     }
-    const scan = scanSource(path, source, testSection, constants.get(sourceRelative[0]) ?? []);
+    const scan = scanSource(rust, testSection, constants.get(sourceRelative[0]) ?? []);
     if (scan.user) {
       violations.push({
         path,
@@ -217,11 +230,6 @@ async function readSources(
   root: string,
   listed: readonly string[],
 ): Promise<readonly SourceFile[]> {
-  const sources: SourceFile[] = [];
-  for (const path of listed) {
-    if (path.endsWith(".rs") || isReadablePythonTest(path)) {
-      sources.push({ path, source: await read(root, path) });
-    }
-  }
-  return sources;
+  const paths = listed.filter((path) => path.endsWith(".rs") || isReadablePythonTest(path));
+  return await mapLimit(paths, 32, async (path) => ({ path, source: await read(root, path) }));
 }

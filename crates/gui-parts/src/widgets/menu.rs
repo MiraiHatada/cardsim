@@ -21,13 +21,10 @@ pub fn named_menu_item(
     let label = label.into();
     let text = label.clone();
     PopupMenuItem::element(move |_, _| {
-        // 部品の行は最小幅を指定しないため、ラベルの長さが最小幅になるとメニューからはみ出る。
-        // 1列のグリッドで列の最小幅を0にする。ラベルが収まらなければ、部品の項目と同じく末尾を省略する。
+        // ラベルが収まらなければ、部品の項目と同じく末尾を省略する。
         labelled(id.clone(), Role::Label, text.clone())
             .flex_1()
             .min_w_0()
-            .grid()
-            .grid_cols(1)
             .child(
                 div()
                     .overflow_hidden()

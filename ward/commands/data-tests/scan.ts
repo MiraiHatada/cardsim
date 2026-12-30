@@ -3,16 +3,7 @@ import type { Lexeme } from "../../lib/rust-lex.ts";
 
 import { CAPTURED_FUNCTIONS, FETCHED_FUNCTIONS, type DataConstant } from "./constants.ts";
 import { stringBody } from "./python.ts";
-import {
-  asUtf16,
-  codeOnly,
-  findIdentifier,
-  hasIdentifier,
-  lexSource,
-  lineAt,
-  lineStartsUtf16,
-  measuredSource,
-} from "./rust.ts";
+import { findIdentifier, lineAt, type ParsedRust } from "./rust.ts";
 
 /** `data_dirs()` から引く取得の場所の名前。`data_dirs` 自体は取得と撮影のどちらでもないので、引いた先の名前で分ける。 */
 const FETCHED_PLACES: readonly string[] = [
@@ -99,16 +90,12 @@ export class DataScan {
 
 /** `start` から後ろを走査する。 */
 export function scanSource(
-  file: string,
-  source: string,
+  rust: ParsedRust,
   start: number,
   constants: readonly DataConstant[],
 ): DataScan {
-  const lexemes = asUtf16(lexSource(file, source), source);
-  const measured = measuredSource(source, lexemes);
-  const code = codeOnly(source, lexemes);
-  const starts = lineStartsUtf16(code);
-  const scan = scanRange(measured, lexemes, start, code.length);
+  const { code, starts, measured, lexemes } = rust;
+  const scan = scanRange(measured, starts, lexemes, start, code.length);
   // ほかのファイルの定数を使うテストも、データを読む。
   for (const constant of constants) {
     const at = findIdentifier(code, start, code.length, constant.name);
@@ -122,11 +109,11 @@ export function scanSource(
 /** 字句と、分けて組み立てたパスの両方を走査する。 */
 export function scanRange(
   measured: string,
+  starts: readonly number[],
   lexemes: readonly Lexeme[],
   start: number,
   end: number,
 ): DataScan {
-  const starts = lineStartsUtf16(measured);
   const scan = scanLexemes(lexemes, start, end);
   const split = splitPath(measured, starts, start, end);
   if (split !== undefined) {
@@ -267,20 +254,31 @@ const SPLIT_USER = /(?:Path::new|PathBuf::from|\.join|\.push)\s*\(\s*"user(?:\/|
 /** 字句の範囲を走査する。 */
 export function scanLexemes(lexemes: readonly Lexeme[], start: number, end: number): DataScan {
   const scan = new DataScan();
-  for (const lexeme of lexemes) {
-    if (lexeme.start < start || lexeme.end > end) {
+  let low = 0;
+  let high = lexemes.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    const lexeme = lexemes[middle];
+    if (lexeme !== undefined && lexeme.start < start) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  for (let index = low; index < lexemes.length; index += 1) {
+    const lexeme = lexemes[index];
+    if (lexeme === undefined) {
       continue;
     }
+    if (lexeme.end > end) {
+      break;
+    }
     if (lexeme.kind === "code") {
-      for (const name of FETCHED_FUNCTIONS) {
-        if (hasIdentifier(lexeme.text, name)) {
-          scan.mark(true, lexeme.line);
-        }
+      if (FETCHED_FUNCTIONS.includes(lexeme.text)) {
+        scan.mark(true, lexeme.line);
       }
-      for (const name of CAPTURED_FUNCTIONS) {
-        if (hasIdentifier(lexeme.text, name)) {
-          scan.mark(false, lexeme.line);
-        }
+      if (CAPTURED_FUNCTIONS.includes(lexeme.text)) {
+        scan.mark(false, lexeme.line);
       }
     } else if (lexeme.kind === "string") {
       const body = stringBody(lexeme.text);

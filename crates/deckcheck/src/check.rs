@@ -7,6 +7,8 @@ use cardsim_cards::{CardIdTable, last_serial, legal_cards, newest_format_at};
 use cardsim_core::{CardDb, CardId, CardSet, Class};
 use cardsim_loadout::{DeckList, Environment, Format, FormatWord, LimitId};
 
+use crate::rules::{CardRules, CardStanding, limit_caps};
+
 /// デッキの枚数 [rule:deck.size]。
 pub const DECK_SIZE: usize = 40;
 /// 同じカード定義（初版のカードID）のカードの上限 [rule:deck.size]。再録の印刷と別のイラストも同じカードとして数える。
@@ -56,17 +58,12 @@ pub fn check_deck_in(
 ) -> Result<(), Vec<DeckProblem>> {
     let class = deck.class();
     let legal = legal_cards(format, table);
-    let caps = match format.limits() {
-        Some(serial) => match cardsim_cards::caps(limits, serial) {
-            Some(caps) => Some(caps),
-            None => {
-                return Err(vec![DeckProblem::UnknownLimits {
-                    serial,
-                    newest: cardsim_cards::newest_serial(limits),
-                }]);
-            }
-        },
-        None => None,
+    let caps = limit_caps(format, limits).map_err(|problem| vec![problem])?;
+    let rules = CardRules {
+        db,
+        table,
+        legal: &legal,
+        caps,
     };
     let mut problems = Vec::new();
     let total = deck.total() as usize;
@@ -80,24 +77,22 @@ pub fn check_deck_in(
     let mut wrong_class: Vec<CardId> = Vec::new();
     let mut unavailable: Vec<CardId> = Vec::new();
     for (written, count) in deck.entries() {
-        let id = written.raw();
         let count = count as usize;
-        let Some(card) = table.card_of(id) else {
-            if !unavailable.contains(&written) {
-                unavailable.push(written);
-            }
-            continue;
-        };
-        if !db.contains(card) {
-            if !unavailable.contains(&card) {
+        let standing = rules.standing(written);
+        let CardStanding::Found {
+            card,
+            legal: in_format,
+            limit: cap,
+            ..
+        } = standing
+        else {
+            if let CardStanding::Missing { card } = standing
+                && !unavailable.contains(&card)
+            {
                 unavailable.push(card);
             }
             continue;
-        }
-        let def = db.get(card);
-        let cap = caps
-            .and_then(|caps| caps.iter().find(|&&(cap_card, _)| cap_card == card))
-            .map_or(MAX_COPIES, |&(_, cap)| (cap as usize).min(MAX_COPIES));
+        };
         match by_card
             .iter_mut()
             .find(|(definition, ..)| *definition == card)
@@ -111,10 +106,10 @@ pub fn check_deck_in(
             }
             None => by_card.push((card, vec![written], count, cap)),
         }
-        if def.class != Class::Neutral && def.class != class && !wrong_class.contains(&written) {
+        if !standing.fits_class(class) && !wrong_class.contains(&written) {
             wrong_class.push(written);
         }
-        if !legal.contains(&card) && !unavailable.contains(&card) {
+        if !in_format && !unavailable.contains(&card) {
             unavailable.push(card);
         }
     }

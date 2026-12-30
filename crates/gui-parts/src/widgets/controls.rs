@@ -24,18 +24,6 @@ pub fn muted(palette: &'static Palette, text: impl Into<SharedString>) -> gpui_k
         .child(text.into())
 }
 
-/// カード情報の欄の文面の枠。
-pub fn text_box(palette: &'static Palette, text: String) -> impl IntoElement {
-    div()
-        .p(px(8.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.panel)
-        .text_size(px(12.))
-        .child(text)
-}
-
 /// ツールバーの区切り。
 pub fn separator(palette: &'static Palette) -> impl IntoElement {
     div().w(px(1.)).h(px(26.)).mx(px(6.)).bg(palette.border)

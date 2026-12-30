@@ -54,9 +54,6 @@ import { type Heavy, buildTests, mergeHeavy, runTests } from "./runner.ts";
 /** `--quick` が飛ばす項目。 */
 const QUICK_SKIPS: readonly string[] = ["fmt", "clippy", "clippy-gui"];
 
-/** `-j` の既定にする環境変数の名前。 */
-export const JOBS_ENV = "CARDSIM_WARD_JOBS";
-
 /** `pnpm` を起こせないときのメッセージ。Node はシェル無しで `.cmd` を起こせないので、`pnpm ward check` から起こすよう案内する。 */
 export const PNPM_MISSING: string =
   "cannot run the pnpm the ward items need: start the check with `pnpm ward check` or `pnpm ward fullcheck`, which passes the pnpm that started it";
@@ -71,7 +68,7 @@ export interface CheckArguments {
   readonly skip: readonly string[];
   readonly heavySince: string | undefined;
   readonly buildOnly: boolean;
-  /** `-j`。指定が無ければ `undefined`（既定は `CARDSIM_WARD_JOBS`、それも無ければ `os.availableParallelism()`）。 */
+  /** `-j`。指定が無ければ `undefined`（既定は `os.availableParallelism()`）。 */
   readonly jobs: number | undefined;
 }
 
@@ -166,29 +163,6 @@ export function parseArguments(kind: CheckKind, args: readonly string[]): CheckA
     buildOnly,
     jobs,
   };
-}
-
-/**
- * 同時に回す数。`-j` が勝ち、無ければ `CARDSIM_WARD_JOBS`、それも無ければ `parallelism`。
- * 環境変数の値が正の整数でなければエラーにして、黙って既定へ落とさない。
- */
-export function jobsOf(
-  flag: number | undefined,
-  env: Readonly<Record<string, string | undefined>>,
-  parallelism: number,
-  usageLine?: string,
-): number {
-  if (flag !== undefined) {
-    return flag;
-  }
-  const text = env[JOBS_ENV];
-  if (text === undefined) {
-    return parallelism;
-  }
-  if (!/^[1-9][0-9]*$/u.test(text)) {
-    throw new UsageError(`${JOBS_ENV}: a positive number is expected: ${text}`, usageLine);
-  }
-  return Number(text);
 }
 
 /** 引数から `--changed` と、その値（次の引数が `-` で始まらなければ基点）を取り出す。 */
@@ -462,12 +436,8 @@ export async function run(root: string, args: readonly string[], kind: CheckKind
     const options = parseArguments(kind, args);
     const only = cleanNames(options.only);
     const skip = cleanNames(options.skip);
-    const jobs = jobsOf(
-      options.jobs,
-      process.env,
-      availableParallelism(),
-      `usage: pnpm ward ${kind} [options]`,
-    );
+    // CPU制限を適用した後の並列度を既定値にする。
+    const jobs = options.jobs ?? availableParallelism();
     const changed =
       options.changed === false ? undefined : (options.changed.base ?? (await defaultBase(root)));
     const builtinItems = checkItems();

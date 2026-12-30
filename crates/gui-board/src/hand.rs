@@ -10,11 +10,11 @@ use gpui_kit::{
 use crate::ids;
 use cardsim_gui_parts::unit::unit;
 use cardsim_gui_parts::widgets::{
-    CARD_RADIUS, CardFace, CardFrame, CardNumbers, CardSize, HAND_H, HAND_W, Handler, StatValues,
-    Ui, card as card_part, face_down_card, labelled,
+    CARD_RADIUS, CardFace, CardFrame, CardNumbers, CardSize, HAND_H, HAND_W, Handler, InfoCard,
+    StatValues, Ui, card as card_part, face_down_card, labelled,
 };
 
-use crate::input::{InfoCard, Touch};
+use crate::input::Touch;
 use crate::lift::{GROWN, lift_shadow, lifted, reading_line};
 use crate::overlay::{Spot, large};
 use crate::scene::{BoardScene, Mark};
@@ -310,7 +310,8 @@ mod tests {
                 life: 2,
                 tribes: Vec::new(),
                 text: String::new(),
-                evo_text: None,
+                evolved: None,
+                alt_forms: Vec::new(),
             }),
             counts: Vec::new(),
         })

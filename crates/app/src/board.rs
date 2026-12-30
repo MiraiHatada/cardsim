@@ -24,6 +24,7 @@ use cardsim_core::{
 use cardsim_data::{CardCatalog, CardMeta};
 
 use crate::counts::{CountRow, Counter};
+use crate::evolved::{EvolvedLine, evolved_lines};
 use crate::interaction::Zone;
 use crate::moments::shows_hand_card;
 use crate::session::{Session, Step};
@@ -169,11 +170,62 @@ pub struct CardInfo {
     pub tribes: Vec<String>,
     /// 画面に出す文面（行は改行、段の間は空の行）。
     pub text: String,
-    pub evo_text: Option<String>,
+    /// 進化後の文面を段ごとに分けた行の並び。文面が無いか本体と同じなら `None`（[`evolved_lines`]）。
+    pub evolved: Option<Vec<Vec<EvolvedLine>>>,
+    /// 【アクセラレート】と【結晶】の形をカードの定義順に並べる。
+    pub alt_forms: Vec<AltFormInfo>,
+}
+
+/// 別の形の種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AltForm {
+    /// 【アクセラレート】のスペル。
+    Accelerate,
+    /// 【結晶】のアミュレット。
+    Crystallize,
+}
+
+impl AltForm {
+    /// 別の形がスペルかアミュレットかで決める。
+    ///
+    /// # Panics
+    ///
+    /// フォロワーかクレストを指定した場合。
+    fn of(kind: CardKind) -> Self {
+        match kind {
+            CardKind::Spell => Self::Accelerate,
+            CardKind::Amulet => Self::Crystallize,
+            CardKind::Follower | CardKind::Crest => {
+                unreachable!("an alternate form is a spell or an amulet, not {kind:?}")
+            }
+        }
+    }
+
+    pub fn kind(self) -> CardKind {
+        match self {
+            Self::Accelerate => CardKind::Spell,
+            Self::Crystallize => CardKind::Amulet,
+        }
+    }
+}
+
+/// 別の形。コストは選んだ環境のもの。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AltFormInfo {
+    pub form: AltForm,
+    pub cost: u8,
+    /// 画面に出す文面（行は改行、段の間は空の行）。
+    pub text: String,
 }
 
 impl CardInfo {
-    fn new(def: &CardDef, meta: Option<&CardMeta>, name: String, tribes: Vec<String>) -> Self {
+    fn new(
+        def: &CardDef,
+        meta: Option<&CardMeta>,
+        name: String,
+        tribes: Vec<String>,
+        alt_forms: Vec<AltFormInfo>,
+    ) -> Self {
         Self {
             id: def.id,
             name,
@@ -183,8 +235,12 @@ impl CardInfo {
             life: def.life,
             tribes,
             text: meta.map_or_else(String::new, |meta| meta.text.display()),
-            evo_text: meta
-                .and_then(|meta| meta.evo_text.as_ref().map(cardsim_data::CardText::display)),
+            evolved: meta.and_then(|meta| {
+                meta.evo_text
+                    .as_ref()
+                    .and_then(|evolved| evolved_lines(&meta.text, evolved))
+            }),
+            alt_forms,
         }
     }
 }
@@ -208,7 +264,25 @@ fn card_info(
         meta,
         card_name(db, meta, id),
         tribe_names(def.tribes, catalog),
+        alt_form_infos(db, catalog, def),
     ))
+}
+
+/// `def` の別の形。コストと種類は `db`、文面は目録から引き、目録に無い形の文面は空にする。
+fn alt_form_infos(db: &CardDb, catalog: &CardCatalog, def: &CardDef) -> Vec<AltFormInfo> {
+    def.alt_forms
+        .iter()
+        .map(|&id| {
+            let form = db.get(id);
+            AltFormInfo {
+                form: AltForm::of(form.kind),
+                cost: form.cost,
+                text: catalog
+                    .get(id)
+                    .map_or_else(String::new, |meta| meta.text.display()),
+            }
+        })
+        .collect()
 }
 
 /// `tribes` のビットに対応するタイプ名を目録から引く。目録のどのカードにも無いビットは出さない。

@@ -6,9 +6,9 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-use cardsim_core::{CardId, Class, Rarity};
+use cardsim_core::{CardDb, CardId, Class, Rarity};
 use cardsim_deckcheck::{DECK_SIZE, DeckProblem, check_deck_in};
-use cardsim_loadout::DeckList;
+use cardsim_loadout::{DeckList, Format};
 use cardsim_store::{DeckId, LocalTime, StoredDeck, UserStore};
 
 use crate::cards::Cards;
@@ -37,11 +37,13 @@ pub struct DeckView {
 /// デッキ内の同じカードをまとめた行。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeckViewRow {
+    /// カード定義のID。カードIDテーブルに無いカードは、書かれたID。
+    pub card: CardId,
     pub name: String,
     pub cost: u8,
     pub image_key: Option<String>,
     pub copies: usize,
-    /// 選んだ形式で使えないカードか。
+    /// 選んだ形式で使えないカードか。禁止カードも含む。
     pub unusable: bool,
 }
 
@@ -78,6 +80,23 @@ impl DeckJudgment {
         matches!(self, Self::Usable)
     }
 
+    /// 40枚を超えた分の枚数。超えていなければ0。超えている間は保存できない [rule:deck.size]。
+    pub fn excess(&self) -> usize {
+        let Self::Unusable { reasons, .. } = self else {
+            return 0;
+        };
+        reasons
+            .iter()
+            .find_map(|reason| match reason {
+                DeckReason::Other {
+                    problem: DeckProblem::TooManyCards { cards },
+                    ..
+                } => Some(cards - DECK_SIZE),
+                _ => None,
+            })
+            .unwrap_or(0)
+    }
+
     /// 使えない理由が「選んだ形式で使えないカード」だけか。環境を変えると使えるようになりうる。
     pub fn only_unavailable(&self) -> bool {
         match self {
@@ -95,32 +114,43 @@ impl DeckJudgment {
 impl Cards {
     /// 選んだ形式と環境に合わせて `deck` の表示内容と判定を返す。
     pub fn deck_view(&self, deck: &StoredDeck) -> DeckView {
-        let list = deck.file.deck_list();
-        let problems = check_deck_in(
-            &list,
-            self.db(),
-            self.table(),
-            self.game_format(),
-            cardsim_cards::LIMITS,
-        )
-        .err()
-        .unwrap_or_default();
+        self.deck_view_of(deck.name(), &deck.file.deck_list())
+    }
+
+    /// 名前とデッキの中身から [`Cards::deck_view`] と同じ表示内容と判定を返す。
+    pub fn deck_view_of(&self, name: &str, list: &DeckList) -> DeckView {
+        self.view_in(self.db(), self.game_format(), name, list)
+    }
+
+    /// `db` を使い、`format` で判定した表示内容。`db` は `format` の環境のもの。
+    pub(crate) fn view_in(
+        &self,
+        db: &CardDb,
+        format: Format,
+        name: &str,
+        list: &DeckList,
+    ) -> DeckView {
+        let problems = check_deck_in(list, db, self.table(), format, self.limits())
+            .err()
+            .unwrap_or_default();
+        // 禁止カードは上限0枚の超過として報告されるが、画面では使えないカードに数える。
         let unavailable: Vec<CardId> = problems
             .iter()
-            .find_map(|problem| match problem {
-                DeckProblem::Unavailable { cards } => Some(cards.clone()),
-                _ => None,
+            .flat_map(|problem| match problem {
+                DeckProblem::Unavailable { cards } => cards.clone(),
+                DeckProblem::TooManyCopies { card, limit: 0, .. } => vec![*card],
+                _ => Vec::new(),
             })
-            .unwrap_or_default();
-        let entries = self.deck_entries(&list, &unavailable);
+            .collect();
+        let entries = self.deck_entries(db, list, &unavailable);
         let mut curve = [0; COST_BUCKETS];
         for entry in &entries {
             let bucket = usize::from(entry.row.cost).clamp(1, COST_BUCKETS) - 1;
             curve[bucket] += entry.row.copies;
         }
         DeckView {
-            name: deck.name().to_string(),
-            class: deck.file.class.value,
+            name: name.to_string(),
+            class: list.class(),
             cards: list.total() as usize,
             judgment: self.judge(&problems, &entries),
             curve,
@@ -130,7 +160,7 @@ impl Cards {
     }
 
     /// 刷り直しを原書と同じ行にまとめ、コストの昇順で返す。
-    fn deck_entries(&self, list: &DeckList, unavailable: &[CardId]) -> Vec<DeckEntry> {
+    fn deck_entries(&self, db: &CardDb, list: &DeckList, unavailable: &[CardId]) -> Vec<DeckEntry> {
         let mut grouped: BTreeMap<CardId, (usize, bool)> = BTreeMap::new();
         for (written, count) in list.entries() {
             let card = self.table().card_of(written.raw()).unwrap_or(written);
@@ -142,13 +172,14 @@ impl Cards {
             .into_iter()
             .map(|(card, (copies, unusable))| {
                 let meta = self.catalog().get(card);
-                let def = self.db().contains(card).then(|| self.db().get(card));
+                let def = db.contains(card).then(|| db.get(card));
                 let def = def.or_else(|| meta.map(|meta| &meta.def));
                 DeckEntry {
                     card,
                     class: def.map(|def| def.class),
                     rarity: self.catalog().rarity(card),
                     row: DeckViewRow {
+                        card,
                         name: meta
                             .map_or_else(|| card.raw().to_string(), |meta| meta.def.name.clone()),
                         cost: def.map_or(0, |def| def.cost),
@@ -170,19 +201,19 @@ impl Cards {
         }
         let mut missing = 0;
         let mut reasons = Vec::new();
+        let unusable: usize = entries
+            .iter()
+            .filter(|entry| entry.row.unusable)
+            .map(|entry| entry.row.copies)
+            .sum();
+        if unusable > 0 {
+            reasons.push(DeckReason::Unavailable { copies: unusable });
+        }
         for problem in problems {
             match problem {
                 DeckProblem::Incomplete { cards } => missing = DECK_SIZE - cards,
-                DeckProblem::Unavailable { .. } => reasons.insert(
-                    0,
-                    DeckReason::Unavailable {
-                        copies: entries
-                            .iter()
-                            .filter(|entry| entry.row.unusable)
-                            .map(|entry| entry.row.copies)
-                            .sum(),
-                    },
-                ),
+                // 禁止カードも含めて使えないカードは集計済み。
+                DeckProblem::Unavailable { .. } | DeckProblem::TooManyCopies { limit: 0, .. } => {}
                 other => reasons.push(DeckReason::Other {
                     card_name: match other {
                         DeckProblem::TooManyCopies { card, .. } => {

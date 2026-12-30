@@ -465,7 +465,7 @@ fn named_player(
 }
 
 /// タグの語。先頭の `#` を落とし、前後の空白を落とす。
-fn tag_word(tag: &str) -> Result<String, String> {
+pub(crate) fn tag_word(tag: &str) -> Result<String, String> {
     let tag = tag.trim().trim_start_matches('#').trim();
     if tag.is_empty() {
         return Err("the tag is empty".to_string());

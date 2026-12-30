@@ -68,7 +68,7 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/gui-frame` | 画面（枠） | shell | lib | — | — | cardsim-app, cardsim-gui-parts |
 | `crates/gui-parts` | 画面（部品） | shell | lib | — | `cards` | cardsim-app |
 | `crates/gui-play` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-board, cardsim-gui-frame, cardsim-gui-parts, cardsim-gui-playback, cardsim-core(dev), cardsim-eumenides(dev), cardsim-files(dev), cardsim-kamo(dev), cardsim-record(dev), cardsim-testcards(dev) |
-| `crates/gui-playback` | 画面（再生） | shell | lib | — | — | cardsim-app, cardsim-core(dev), cardsim-testcards(dev) |
+| `crates/gui-playback` | 画面（再生） | shell | lib | — | — | cardsim-app, cardsim-core(dev), cardsim-eumenides(dev), cardsim-testcards(dev) |
 | `crates/gui-records` | 画面（画面） | shell | lib | — | — | cardsim-app, cardsim-gui-frame, cardsim-gui-parts, cardsim-eumenides(dev), cardsim-gui-play(dev), cardsim-kamo(dev), cardsim-testcards(dev) |
 | `crates/kamo` | 素材 | 純粋 | lib | — | `rewrite-decks` | cardsim-core, cardsim-loadout |
 | `crates/loadout` | 値 | 純粋 | lib | — | — | cardsim-core |
@@ -76,7 +76,7 @@ bin を持つのは入口だけ。入口は入力装置ごとに1つの窓口を
 | `crates/mock-site` | 道具 | shell | lib+bin | `cardsim-mock-site` | — | cardsim-data(dev), cardsim-files(dev) |
 | `crates/nerve` | 値 | 純粋 | lib | — | `lines` | cardsim-core |
 | `crates/parser` | 道具 | shell | lib | — | `probe` | cardsim-cards, cardsim-core, cardsim-data, cardsim-files, cardsim-raw |
-| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_fingerprint`, `belief_strength`, `fusion_probe`, `fuzz`, `lethal`, `make_random_az`, `match`, `plan_count`, `prof_az`, `step_bench` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-encode(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-solve(dev), cardsim-testcards(dev) |
+| `crates/probe` | 道具 | shell | lib | — | `belief_bench`, `belief_fingerprint`, `belief_strength`, `fusion_probe`, `fuzz`, `lethal`, `make_random_az`, `match`, `plan_count`, `prof_az`, `step_bench` | cardsim-arena, cardsim-belief, cardsim-cards, cardsim-core, cardsim-data, cardsim-deckcheck, cardsim-encode, cardsim-eumenides, cardsim-files, cardsim-kamo, cardsim-loadout, cardsim-describe(dev), cardsim-locale(dev), cardsim-record(dev), cardsim-solve(dev), cardsim-testcards(dev) |
 | `crates/raw` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-data, cardsim-files(dev) |
 | `crates/record` | 組み合わせ | 純粋 | lib | — | — | cardsim-core, cardsim-kamo(dev+normal), cardsim-loadout, cardsim-eumenides(dev), cardsim-testcards(dev) |
 | `crates/solve` | 素材 | 純粋 | lib | — | — | cardsim-core, cardsim-cards(dev) |
@@ -250,12 +250,12 @@ graph TD
     probe --> core
     probe --> data
     probe --> deckcheck
+    probe --> encode
     probe --> eumenides
     probe --> files
     probe --> kamo
     probe --> loadout
     probe -.-> describe
-    probe -.-> encode
     probe -.-> locale
     probe -.-> record
     probe -.-> solve

@@ -37,8 +37,9 @@ export const ALLOWED_DEPENDENCIES: readonly AllowedDependency[] = [
   },
   {
     name: "koffi",
-    reason: "the Win32 calls the loop needs and the Node standard library does not have",
-    directories: ["zaako"],
+    reason:
+      "the Win32 calls that the Node standard library does not have (the loop, and the processor limit of ward)",
+    directories: ["ward", "zaako"],
   },
   {
     name: "oxlint",

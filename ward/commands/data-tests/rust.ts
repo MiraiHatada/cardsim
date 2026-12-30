@@ -5,23 +5,8 @@ import { type Lexeme, lex, partitionPoint } from "../../lib/rust-lex.ts";
 /** 識別子の文字（Rust の `char::is_alphanumeric` と `_`）。 */
 const IDENTIFIER_CHARS = "\\p{Alphabetic}\\p{N}_";
 
-/** 作った正規表現の置き場。フラグと名前が同じなら使い回す。 */
-const IDENTIFIER_PATTERNS = new Map<string, RegExp>();
-
-/** 識別子として独立した `name` に適合する正規表現。 */
-function identifierPattern(name: string, flags: string): RegExp {
-  const key = `${flags}:${name}`;
-  const cached = IDENTIFIER_PATTERNS.get(key);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const pattern = new RegExp(
-    `(?<![${IDENTIFIER_CHARS}])${RegExp.escape(name)}(?![${IDENTIFIER_CHARS}])`,
-    flags,
-  );
-  IDENTIFIER_PATTERNS.set(key, pattern);
-  return pattern;
-}
+/** 識別子の文字1つ。ASCII以外の判定に使う。 */
+const IDENTIFIER_CHAR = new RegExp(`^[${IDENTIFIER_CHARS}]$`, "u");
 
 /** `fn` と、その直後の名前。 */
 const FN_DECLARATION =
@@ -62,10 +47,44 @@ export function blockIsModule(lexemes: readonly Lexeme[], index: number): boolea
   return false;
 }
 
+/** `index` の位置の文字が識別子の文字か。 */
+function isIdentifierCharAt(text: string, index: number): boolean {
+  if (index < 0 || index >= text.length) {
+    return false;
+  }
+  const code = text.charCodeAt(index);
+  if (code < 0x80) {
+    return (
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      code === 0x5f
+    );
+  }
+  const point = text.codePointAt(index) ?? 0;
+  return IDENTIFIER_CHAR.test(String.fromCodePoint(point));
+}
+
+/** `index` の直前の文字が識別子の文字か。直前がサロゲートペアならUTF-16の符号単位で2つ戻る。 */
+function isIdentifierBefore(text: string, index: number): boolean {
+  if (index <= 0) {
+    return false;
+  }
+  let at = index - 1;
+  const code = text.charCodeAt(at);
+  if (code >= 0xdc00 && code <= 0xdfff && at > 0) {
+    const high = text.charCodeAt(at - 1);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      at -= 1;
+    }
+  }
+  return isIdentifierCharAt(text, at);
+}
+
 /**
  * `text` の `[start, end)` の中で、識別子として独立した `name` の最初の位置。
  *
- * 前後の文字は後読み・先読みで見る。位置は `text` 全体のUTF-16の添え字。
+ * 前後に識別子の文字が続く場合は除く。位置は `text` 全体のUTF-16の添え字。
  */
 export function findIdentifier(
   text: string,
@@ -73,13 +92,17 @@ export function findIdentifier(
   end: number,
   name: string,
 ): number | undefined {
-  const pattern = identifierPattern(name, "gu");
-  pattern.lastIndex = start;
-  const found = pattern.exec(text);
-  if (found === null || found.index + found[0].length > end) {
-    return undefined;
+  let from = start;
+  for (;;) {
+    const found = text.indexOf(name, from);
+    if (found < 0 || found + name.length > end) {
+      return undefined;
+    }
+    if (!isIdentifierBefore(text, found) && !isIdentifierCharAt(text, found + name.length)) {
+      return found;
+    }
+    from = found + 1;
   }
-  return found.index;
 }
 
 /** ファイルの中の `fn` の名前と本体の範囲（UTF-16の添え字）。 */
@@ -136,11 +159,6 @@ function matchingBrace(text: string, open: number): number | undefined {
   }
 }
 
-/** `text` の中に、識別子として独立した `name` があるか。 */
-export function hasIdentifier(text: string, name: string): boolean {
-  return identifierPattern(name, "u").test(text);
-}
-
 /** ソースを字句に分ける。失敗はファイル名つきのエラー。 */
 export function lexSource(file: string, source: string): readonly Lexeme[] {
   try {
@@ -150,8 +168,14 @@ export function lexSource(file: string, source: string): readonly Lexeme[] {
   }
 }
 
-/** コードポイントの添え字をUTF-16の添え字に直す。 */
+/** コードポイントの添え字をUTF-16の添え字に直す。
+ *
+ * サロゲートペアは `u` 付きの `[\uD800-\uDFFF]` に一致しないため、`u` なしで符号単位を見る。
+ */
 export function asUtf16(lexemes: readonly Lexeme[], source: string): readonly Lexeme[] {
+  if (!/[\uD800-\uDFFF]/.test(source)) {
+    return lexemes;
+  }
   const offsets = [0];
   let unit = 0;
   for (const c of source) {
@@ -163,6 +187,40 @@ export function asUtf16(lexemes: readonly Lexeme[], source: string): readonly Le
     start: offsets[lexeme.start] ?? 0,
     end: offsets[lexeme.end] ?? 0,
   }));
+}
+
+/** Rust のソースをファイルごとに一度だけ字句に分け、各検査で結果を共有する。 */
+export class ParsedRust {
+  readonly file: string;
+  readonly source: string;
+  readonly lexemes: readonly Lexeme[];
+  readonly starts: readonly number[];
+  private measuredValue: string | undefined;
+  private codeValue: string | undefined;
+
+  constructor(file: string, source: string) {
+    this.file = file;
+    this.source = source;
+    this.lexemes = asUtf16(lexSource(file, source), source);
+    this.starts = lineStartsUtf16(source);
+  }
+
+  /** コメントと、文字列の接頭辞（`r`・`#`・`b` など）と末尾の `#` を空白にしたソース。 */
+  get measured(): string {
+    this.measuredValue ??= measuredSource(this.source, this.lexemes);
+    return this.measuredValue;
+  }
+
+  /** コメントと文字列を空白にしたコード。波括弧の対応を数えるため。 */
+  get code(): string {
+    this.codeValue ??= codeOnly(this.source, this.lexemes);
+    return this.codeValue;
+  }
+}
+
+/** `source` を字句に分ける。`measured` と `code` は最初の参照時に作る。 */
+export function parseRust(file: string, source: string): ParsedRust {
+  return new ParsedRust(file, source);
 }
 
 /** コメントと文字列を空白にしたコード。波括弧の対応を数えるため。 */

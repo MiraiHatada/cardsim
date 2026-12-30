@@ -112,8 +112,6 @@ pub struct RecordsView {
     pub(super) undo_trash: Option<Vec<RecordId>>,
     /// ごみ箱のダイアログのルートのフォーカス。
     pub(super) trash_focus: FocusHandle,
-    /// 確認の問いを出している間の操作。
-    pub(super) trash_pending: Option<crate::trash::TrashPending>,
     /// 一覧の表。スクロールの位置・列の幅・選んだ行を持つ。
     pub(super) table: Entity<TableState<RecordsTable>>,
     /// 向きごとにスクロールバーを出すか。表の大きさは描いた後に決まるので、次のフレームで合わせる。
@@ -261,7 +259,6 @@ impl RecordsView {
             trash_band: None,
             undo_trash: None,
             trash_focus: cx.focus_handle(),
-            trash_pending: None,
             table,
             scrollbars: (false, false),
             follow: 0,

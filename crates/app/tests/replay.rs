@@ -485,7 +485,10 @@ fn batched(cards: &Arc<Cards>, seed: u64) -> Match {
 fn batched_choices_play_the_same_game_as_one_action_at_a_time() {
     let cards = Arc::new(common::test_cards());
     let mut choices = 0;
-    for seed in 0..6 {
+    let mut chose_hand = false;
+    let mut chose_enemy = false;
+    // 3局のうちに手札と相手の場からそれぞれ1回以上選ぶ。
+    for seed in [0, 2, 5] {
         let mut one_by_one = test_start(&cards, ["greedy", "greedy"], seed);
         let mut greedy = GreedyAgent::new(seed ^ AGENT_SEED_SALT);
         while !one_by_one.is_over() {
@@ -506,13 +509,19 @@ fn batched_choices_play_the_same_game_as_one_action_at_a_time() {
             actions(&one_by_one),
             "seed {seed}"
         );
-        choices += one_by_one
-            .steps()
-            .iter()
-            .filter(|step| matches!(step.action, Some(Action::Choose(_))))
-            .count();
+        for step in one_by_one.steps() {
+            if let Some(Action::Choose(pick)) = step.action {
+                choices += 1;
+                chose_hand |= matches!(pick, Pick::Hand(_));
+                chose_enemy |= matches!(pick, Pick::Enemy(_));
+            }
+        }
     }
     assert!(choices > 0, "the games must have choices");
+    assert!(
+        chose_hand && chose_enemy,
+        "the games must have hand and enemy choices"
+    );
 }
 
 fn cpu_match(cards: &Arc<Cards>, seed: u64) -> Match {

@@ -16,9 +16,10 @@ use gpui_kit::{
     Size, Subscription, Window,
 };
 
-use cardsim_gui_board::{Board, InfoCard, Stage};
+use cardsim_gui_board::{Board, Stage};
 use cardsim_gui_frame::{Front, RecordNames, RecordRename, SettingsStore, Shared};
 use cardsim_gui_parts::art::{ArtSize, ArtStore};
+use cardsim_gui_parts::widgets::InfoCard;
 use cardsim_gui_playback::{Director, Gap};
 
 use super::clock::Clock;

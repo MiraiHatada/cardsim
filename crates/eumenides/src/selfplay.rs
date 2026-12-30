@@ -12,6 +12,9 @@ use crate::{
 
 const MAX_STEPS_PER_GAME: usize = 20_000;
 
+/// MCTSで自己対局するときに対局の種から `MctsAgent` の種を作るための定数。
+const MCTS_SEED_MIX: u64 = 0x5A5A_A5A5_0F0F_F0F0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelfPlayPhases {
     Main,
@@ -61,6 +64,8 @@ pub struct SelfPlayData {
     pub samples: usize,
     pub float_len: usize,
     pub card_slots: usize,
+    /// `MctsAgent` が候補なしで指したために標本の候補から除いた決定点の数。
+    pub blind_dropped: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,6 +78,8 @@ pub struct SelfPlayAzData {
     pub samples: usize,
     pub float_len: usize,
     pub card_slots: usize,
+    /// `AzAgent` が候補なしで指したために教師データから除いた決定点の数。
+    pub blind_dropped: usize,
 }
 
 /// 対戦するデッキの組。
@@ -153,6 +160,7 @@ pub fn selfplay_values_with_options(
             samples: 0,
             float_len,
             card_slots,
+            blind_dropped: 0,
         };
     }
 
@@ -181,6 +189,7 @@ pub fn selfplay_values_with_options(
     });
 
     let total_samples: usize = chunks.iter().map(|c| c.samples).sum();
+    let blind_dropped: usize = chunks.iter().map(|c| c.blind_dropped).sum();
     let mut floats = Vec::with_capacity(total_samples * float_len);
     let mut cards = Vec::with_capacity(total_samples * card_slots);
     let mut values = Vec::with_capacity(total_samples);
@@ -198,6 +207,7 @@ pub fn selfplay_values_with_options(
         samples: total_samples,
         float_len,
         card_slots,
+        blind_dropped,
     }
 }
 
@@ -220,6 +230,7 @@ fn run_game_range(
     let mut cards = Vec::with_capacity(cap * card_slots);
     let mut values = Vec::with_capacity(cap);
     let mut samples = 0usize;
+    let mut blind_dropped = 0usize;
 
     let weights = Weights::default();
     let mut candidate_states: Vec<(Game, Seat)> = Vec::with_capacity(64);
@@ -238,25 +249,22 @@ fn run_game_range(
         let mut rng = Rng::new(game_seed ^ 0xA5A5_5A5A_F0F0_0F0F);
         let mut mcts_agent = match &options.policy {
             SelfPlayPolicy::Greedy => None,
-            SelfPlayPolicy::Mcts(cfg) => Some(MctsAgent::new(
-                game_seed ^ 0x5A5A_A5A5_0F0F_F0F0,
-                cfg.clone(),
-            )),
+            SelfPlayPolicy::Mcts(cfg) => {
+                Some(MctsAgent::new(game_seed ^ MCTS_SEED_MIX, cfg.clone()))
+            }
         };
         candidate_states.clear();
+        let mut dropped_in_game = 0usize;
 
         for _ in 0..MAX_STEPS_PER_GAME {
-            match game.phase {
+            let candidate = match game.phase {
                 Phase::Over(_) => break,
-                Phase::Main(seat) => {
-                    candidate_states.push((game.clone(), seat));
-                }
-                Phase::Choosing(seat) => {
-                    if options.phases == SelfPlayPhases::All {
-                        candidate_states.push((game.clone(), seat));
-                    }
-                }
-                Phase::Mulligan(_) => {}
+                Phase::Main(seat) => Some(seat),
+                Phase::Choosing(seat) => (options.phases == SelfPlayPhases::All).then_some(seat),
+                Phase::Mulligan(_) => None,
+            };
+            if let Some(seat) = candidate {
+                candidate_states.push((game.clone(), seat));
             }
 
             let use_random = if options.epsilon <= 0.0 {
@@ -273,7 +281,16 @@ fn run_game_range(
                 legal[rng.below(legal.len())]
             } else {
                 match &mut mcts_agent {
-                    Some(agent) => agent.act(db, &game),
+                    Some(agent) => {
+                        let blind_before = agent.blind_moves();
+                        let action = agent.act(db, &game);
+                        // 候補なしで指した決定点は、標本の候補に入れない。対局はそのまま続ける。
+                        if agent.blind_moves() > blind_before && candidate.is_some() {
+                            candidate_states.pop();
+                            dropped_in_game += 1;
+                        }
+                        action
+                    }
                     None => greedy_act(db, &game, &weights, &mut rng),
                 }
             };
@@ -284,6 +301,7 @@ fn run_game_range(
         let Phase::Over(outcome) = game.phase else {
             continue;
         };
+        blind_dropped += dropped_in_game;
 
         let k = options.samples_per_game.min(candidate_states.len());
         if k == 0 {
@@ -343,6 +361,7 @@ fn run_game_range(
         samples,
         float_len,
         card_slots,
+        blind_dropped,
     }
 }
 
@@ -353,6 +372,93 @@ struct SingleGameAz {
     pis: Vec<f32>,
     values: Vec<f32>,
     samples: usize,
+    blind_dropped: usize,
+}
+
+/// 対局の結果が出るまで決定点ごとのデータを保持する。
+struct AzRows {
+    floats: Vec<f32>,
+    cards: Vec<i32>,
+    masks: Vec<bool>,
+    pis: Vec<f32>,
+    movers: Vec<Seat>,
+    blind_dropped: usize,
+}
+
+impl AzRows {
+    fn with_capacity(steps: usize, float_len: usize, card_slots: usize) -> Self {
+        Self {
+            floats: Vec::with_capacity(steps * float_len),
+            cards: Vec::with_capacity(steps * card_slots),
+            masks: Vec::with_capacity(steps * ACTION_SPACE),
+            pis: Vec::with_capacity(steps * ACTION_SPACE),
+            movers: Vec::with_capacity(steps),
+            blind_dropped: 0,
+        }
+    }
+
+    /// `mover` が指す前の盤面 `game` と方策分布 `pi` から教師データを1行作る。
+    /// 候補がなく方策分布を得られなかった場合は観測・マスク・分布・値のどれも残さず、除いた決定点の数だけ増やす。
+    fn push(
+        &mut self,
+        db: &CardDb,
+        encoder: &Encoder,
+        game: &Game,
+        mover: Seat,
+        pi: Option<&[f32; ACTION_SPACE]>,
+    ) {
+        let Some(pi) = pi else {
+            self.blind_dropped += 1;
+            return;
+        };
+        let spec = encoder.spec();
+        let f_start = self.floats.len();
+        self.floats.resize(f_start + spec.float_len, 0.0);
+        let c_start = self.cards.len();
+        self.cards.resize(c_start + spec.card_slots, 0);
+        encoder.encode_into(
+            db,
+            game,
+            mover,
+            &mut self.floats[f_start..],
+            &mut self.cards[c_start..],
+        );
+
+        let m_start = self.masks.len();
+        self.masks.resize(m_start + ACTION_SPACE, false);
+        for a in game.legal_actions(db) {
+            self.masks[m_start + a.index()] = true;
+        }
+        self.pis.extend_from_slice(pi);
+        self.movers.push(mover);
+    }
+
+    /// 対局の結果を各決定点の手番の側から見た値に変換する。
+    fn finish(self, outcome: Outcome) -> SingleGameAz {
+        let values: Vec<f32> = self
+            .movers
+            .iter()
+            .map(|&mover| match outcome {
+                Outcome::Win(winner) => {
+                    if winner == mover {
+                        1.0
+                    } else {
+                        -1.0
+                    }
+                }
+                Outcome::Draw => 0.0,
+            })
+            .collect();
+        SingleGameAz {
+            floats: self.floats,
+            cards: self.cards,
+            masks: self.masks,
+            pis: self.pis,
+            samples: values.len(),
+            values,
+            blind_dropped: self.blind_dropped,
+        }
+    }
 }
 
 fn run_single_az_game(
@@ -364,9 +470,6 @@ fn run_single_az_game(
     search: AzSearch,
 ) -> Option<SingleGameAz> {
     let spec = net.encoder.spec();
-    let float_len = spec.float_len;
-    let card_slots = spec.card_slots;
-
     let game_seed = seed.wrapping_add(game_idx as u64);
     let a_first = game_idx.is_multiple_of(2);
     let decks = if a_first {
@@ -379,12 +482,7 @@ fn run_single_az_game(
     let config = AzConfig::selfplay(Arc::clone(net), search.candidates, search.sims);
     let mut agent = AzAgent::new(game_seed ^ 0x5A5A_A5A5_0F0F_F0F0, config);
 
-    let est_steps = 48usize;
-    let mut floats = Vec::with_capacity(est_steps * float_len);
-    let mut cards = Vec::with_capacity(est_steps * card_slots);
-    let mut masks = Vec::with_capacity(est_steps * ACTION_SPACE);
-    let mut pis = Vec::with_capacity(est_steps * ACTION_SPACE);
-    let mut movers = Vec::with_capacity(est_steps);
+    let mut rows = AzRows::with_capacity(48, spec.float_len, spec.card_slots);
 
     for _ in 0..MAX_STEPS_PER_GAME {
         match game.phase {
@@ -395,29 +493,8 @@ fn run_single_az_game(
                     .expect("legal action in selfplay_az must succeed");
             }
             Phase::Main(mover) | Phase::Choosing(mover) => {
-                let f_start = floats.len();
-                floats.resize(f_start + float_len, 0.0);
-                let c_start = cards.len();
-                cards.resize(c_start + card_slots, 0);
-                net.encoder.encode_into(
-                    db,
-                    &game,
-                    mover,
-                    &mut floats[f_start..f_start + float_len],
-                    &mut cards[c_start..c_start + card_slots],
-                );
-
-                let m_start = masks.len();
-                masks.resize(m_start + ACTION_SPACE, false);
-                let mask_row = &mut masks[m_start..m_start + ACTION_SPACE];
-                for a in game.legal_actions(db) {
-                    mask_row[a.index()] = true;
-                }
-
                 let (action, pi) = agent.search_and_act(db, &game);
-                pis.extend_from_slice(&pi);
-                movers.push(mover);
-
+                rows.push(db, &net.encoder, &game, mover, pi.as_ref());
                 game.step(db, action)
                     .expect("legal action in selfplay_az must succeed");
             }
@@ -427,37 +504,14 @@ fn run_single_az_game(
     let Phase::Over(outcome) = game.phase else {
         return None;
     };
-
-    let samples = movers.len();
-    let mut values = Vec::with_capacity(samples);
-    for mover in movers {
-        let z = match outcome {
-            Outcome::Win(winner) => {
-                if winner == mover {
-                    1.0
-                } else {
-                    -1.0
-                }
-            }
-            Outcome::Draw => 0.0,
-        };
-        values.push(z);
-    }
-
-    Some(SingleGameAz {
-        floats,
-        cards,
-        masks,
-        pis,
-        values,
-        samples,
-    })
+    Some(rows.finish(outcome))
 }
 
 /// `AzAgent` どうしの自己対局を `games` 局行う。
 /// ルートには Dirichlet のノイズを振り、各プレイヤーの最初の10回の決定は温度 `T = 1`、その後は argmax で選ぶ。
 ///
 /// 行動を選ぶ決定（`Phase::Main` と `Phase::Choosing`。`Phase::Mulligan` は除く）ごとに、手番の側の観測・合法手のマスク・ルートの訪問回数を正規化した分布 `pi`・その側から見た最終結果 `z` を残す。
+/// 候補が作れず合法手から一様に選んだ決定点は除き、その数を `blind_dropped` に記録する。
 ///
 /// `(seed, games, candidates, sims)` が同じなら、出力は `threads` によらず同じになる。
 pub fn selfplay_az(
@@ -481,6 +535,7 @@ pub fn selfplay_az(
             samples: 0,
             float_len,
             card_slots,
+            blind_dropped: 0,
         };
     }
 
@@ -524,6 +579,7 @@ pub fn selfplay_az(
     all_games.sort_unstable_by_key(|(idx, _)| *idx);
 
     let total_samples: usize = all_games.iter().map(|(_, g)| g.samples).sum();
+    let blind_dropped: usize = all_games.iter().map(|(_, g)| g.blind_dropped).sum();
     let mut floats = Vec::with_capacity(total_samples * float_len);
     let mut cards = Vec::with_capacity(total_samples * card_slots);
     let mut masks = Vec::with_capacity(total_samples * ACTION_SPACE);
@@ -547,12 +603,35 @@ pub fn selfplay_az(
         samples: total_samples,
         float_len,
         card_slots,
+        blind_dropped,
+    }
+}
+
+/// [`eval_az_matchup`] の結果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AzMatchup {
+    pub wins_new: u64,
+    pub wins_prev: u64,
+    /// 引き分けの対局数。手数の上限までに終わらなかった対局も含む。
+    pub draws: u64,
+    /// `net_new` の側が候補なしで指した手の数。
+    pub blind_moves_new: u64,
+    /// `net_prev` の側が候補なしで指した手の数。
+    pub blind_moves_prev: u64,
+}
+
+impl AzMatchup {
+    fn merge(&mut self, other: &AzMatchup) {
+        self.wins_new += other.wins_new;
+        self.wins_prev += other.wins_prev;
+        self.draws += other.draws;
+        self.blind_moves_new += other.blind_moves_new;
+        self.blind_moves_prev += other.blind_moves_prev;
     }
 }
 
 /// `net_new` と `net_prev` を `games` 局戦わせる（ルートのノイズも温度も無し）。
 /// デッキの割り当て（`decks.a` と `decks.b`）と手番（`First` と `Second`）の両方を均す。
-/// `(wins_new, wins_prev, draws)` を返す。
 pub fn eval_az_matchup(
     db: &CardDb,
     decks: DeckPair<'_>,
@@ -560,9 +639,9 @@ pub fn eval_az_matchup(
     net_prev: &Arc<AzNet>,
     run: SelfPlayRun,
     search: AzSearch,
-) -> (u64, u64, u64) {
+) -> AzMatchup {
     if run.games == 0 {
-        return (0, 0, 0);
+        return AzMatchup::default();
     }
 
     let n_threads = if run.threads == 0 {
@@ -587,14 +666,12 @@ pub fn eval_az_matchup(
     let next_game = AtomicUsize::new(0);
     let next_game_ref = &next_game;
 
-    let mut totals = (0u64, 0u64, 0u64);
+    let mut totals = AzMatchup::default();
     std::thread::scope(|s| {
         let mut handles = Vec::with_capacity(n_threads);
         for _ in 0..n_threads {
             handles.push(s.spawn(move || {
-                let mut wins_new = 0u64;
-                let mut wins_prev = 0u64;
-                let mut draws = 0u64;
+                let mut local = AzMatchup::default();
 
                 loop {
                     let game_idx = next_game_ref.fetch_add(1, Ordering::Relaxed);
@@ -639,26 +716,117 @@ pub fn eval_az_matchup(
                         Some((Outcome::Win(winner), _, _)) => {
                             let new_won = (winner == Seat::First) == new_is_first;
                             if new_won {
-                                wins_new += 1;
+                                local.wins_new += 1;
                             } else {
-                                wins_prev += 1;
+                                local.wins_prev += 1;
                             }
                         }
                         Some((Outcome::Draw, _, _)) | None => {
-                            draws += 1;
+                            local.draws += 1;
                         }
                     }
+                    local.blind_moves_new += u64::from(agent_new.blind_moves());
+                    local.blind_moves_prev += u64::from(agent_prev.blind_moves());
                 }
-                (wins_new, wins_prev, draws)
+                local
             }));
         }
         for h in handles {
-            let (wn, wp, d) = h.join().expect("eval_az_matchup worker panicked");
-            totals.0 += wn;
-            totals.1 += wp;
-            totals.2 += d;
+            totals.merge(&h.join().expect("eval_az_matchup worker panicked"));
         }
     });
 
     totals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root::tests::{db, decision, deck, no_candidates};
+
+    /// 方策分布が無い決定点では観測・マスク・分布・値のどれも残さない。
+    #[test]
+    fn a_decision_without_a_distribution_leaves_no_row() {
+        let db = db();
+        let (game, me) = decision(&db);
+        let encoder = Encoder::new(&db);
+        let spec = encoder.spec();
+        let legal = game.legal_actions(&db);
+        let mut pi = [0.0f32; ACTION_SPACE];
+        pi[legal[0].index()] = 1.0;
+
+        let mut rows = AzRows::with_capacity(3, spec.float_len, spec.card_slots);
+        rows.push(&db, &encoder, &game, me, Some(&pi));
+        rows.push(&db, &encoder, &game, me, None);
+        rows.push(&db, &encoder, &game, me, Some(&pi));
+        let single = rows.finish(Outcome::Win(me));
+
+        assert_eq!(single.blind_dropped, 1);
+        assert_eq!(single.samples, 2);
+        assert_eq!(single.floats.len(), 2 * spec.float_len);
+        assert_eq!(single.cards.len(), 2 * spec.card_slots);
+        assert_eq!(single.masks.len(), 2 * ACTION_SPACE);
+        assert_eq!(single.pis.len(), 2 * ACTION_SPACE);
+        assert_eq!(single.values, [1.0, 1.0]);
+        assert_eq!(
+            single.masks[..ACTION_SPACE].iter().filter(|&&m| m).count(),
+            legal.len()
+        );
+        assert_eq!(single.pis[..ACTION_SPACE], pi);
+    }
+
+    /// 候補なしで指した決定点は値の標本から除いて `blind_dropped` に数える。合法手が1つしかない決定点は残す。
+    #[test]
+    fn blind_decisions_are_left_out_of_the_value_samples() {
+        const GAMES: u64 = 2;
+        const SEED: u64 = 3;
+        let db = db();
+        let deck = deck();
+        let encoder = Encoder::new(&db);
+        let config = MctsConfig {
+            candidates: 2,
+            iterations: 8,
+            deck_belief: no_candidates(),
+            ..MctsConfig::default()
+        };
+        let options = SelfPlayOptions {
+            games: GAMES as usize,
+            seed: SEED,
+            epsilon: 0.0,
+            samples_per_game: 500,
+            threads: 1,
+            both_views: false,
+            phases: SelfPlayPhases::All,
+            policy: SelfPlayPolicy::Mcts(config.clone()),
+        };
+        let data = selfplay_values_with_options(&db, &encoder, &deck, &deck, &options);
+
+        // 同じ種で対局を再現し、合法手が1つしかない決定点と複数ある決定点を別々に数える。
+        let (mut forced, mut blind) = (0usize, 0usize);
+        for game_idx in 0..GAMES {
+            let game_seed = SEED + game_idx;
+            let mut game =
+                Game::new(&db, [deck.clone(), deck.clone()], game_seed).expect("valid decks");
+            let mut agent = MctsAgent::new(game_seed ^ MCTS_SEED_MIX, config.clone());
+            while !game.is_over() {
+                if matches!(game.phase, Phase::Main(_) | Phase::Choosing(_)) {
+                    if game.legal_actions(&db).len() == 1 {
+                        forced += 1;
+                    } else {
+                        blind += 1;
+                    }
+                }
+                let action = agent.act(&db, &game);
+                game.step(&db, action).expect("legal action");
+            }
+        }
+
+        assert!(forced > 0, "the games have forced moves");
+        assert!(blind > 0, "the games have decisions with choices");
+        assert_eq!(data.samples, forced);
+        assert_eq!(data.blind_dropped, blind);
+        assert_eq!(data.values.len(), data.samples);
+        assert_eq!(data.floats.len(), data.samples * data.float_len);
+        assert_eq!(data.cards.len(), data.samples * data.card_slots);
+    }
 }

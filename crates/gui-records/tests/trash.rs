@@ -9,6 +9,7 @@ use cardsim_app::{
 };
 use cardsim_gui_frame::ids as frame_ids;
 use cardsim_gui_frame::{MenuItem, Screen as _};
+use cardsim_gui_parts::widgets::confirm::{CONFIRM, CONFIRM_CANCEL, CONFIRM_LOSE};
 use cardsim_gui_records::{OpenRecord, OpenTrash, UndoTrash, ids};
 use cardsim_kamo::write_record;
 use gpui_kit::test::TestWindowExt as _;
@@ -344,14 +345,14 @@ fn the_trash_dialog_restores_or_deletes_one_record(cx: &mut TestAppContext) {
     // 完全に削除する前に確認する。キャンセルなら何も変わらない。
     opened.click(cx, ids::trash_row(0));
     opened.click(cx, ids::RECORDS_TRASH_DELETE);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("キャンセル");
+    assert!(opened.exists(cx, CONFIRM));
+    opened.click(cx, CONFIRM_CANCEL);
     cx.run_until_parked();
     assert_eq!(trashed(&root), [ids[1]]);
 
     opened.click(cx, ids::RECORDS_TRASH_DELETE);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("完全に削除");
+    assert!(opened.exists(cx, CONFIRM));
+    opened.click(cx, CONFIRM_LOSE);
     cx.run_until_parked();
     assert!(trashed(&root).is_empty(), "the record is gone");
     assert!(
@@ -402,12 +403,12 @@ fn the_trash_dialog_blocks_the_list_and_can_be_emptied(cx: &mut TestAppContext) 
     opened.press(cx, "delete");
     cx.dispatch_action(opened.handle, OpenTrash);
     opened.click(cx, ids::RECORDS_TRASH_EMPTY);
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("キャンセル");
+    assert!(opened.exists(cx, CONFIRM));
+    opened.click(cx, CONFIRM_CANCEL);
     cx.run_until_parked();
     assert_eq!(trashed(&root).len(), 2, "cancel keeps the trash");
     opened.click(cx, ids::RECORDS_TRASH_EMPTY);
-    cx.simulate_prompt_answer("空にする");
+    opened.click(cx, CONFIRM_LOSE);
     cx.run_until_parked();
     assert!(trashed(&root).is_empty(), "the trash is emptied");
     assert_eq!(listed(&opened, cx).len(), 2, "the list is unchanged");
@@ -755,5 +756,64 @@ fn a_narrow_window_fits_the_trash_dialog_and_scrolls_the_table_sideways(cx: &mut
         head_before.origin.x.as_f32(),
         head_after.origin.x.as_f32()
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// ごみ箱のダイアログを開いている間のTabは、ダイアログの中のボタンだけを回る。
+/// 上に確認のダイアログを重ねて取り消すと、フォーカスはごみ箱のダイアログへ戻る。
+#[gpui_kit::test]
+fn tab_stays_in_the_trash_dialog_and_comes_back_after_a_question(cx: &mut TestAppContext) {
+    let (opened, root, _ids) = opened(cx, "dialog-tab", 3);
+    opened.click(cx, ids::row(0));
+    opened.press(cx, "delete");
+    cx.dispatch_action(opened.handle, OpenTrash);
+    opened.click(cx, ids::trash_row(0));
+
+    let focused = |cx: &mut TestAppContext| -> Vec<&'static str> {
+        opened.render(cx);
+        cx.update_window(opened.handle, |_, window, _| {
+            [
+                ids::RECORDS_TRASH_RESTORE,
+                ids::RECORDS_TRASH_DELETE,
+                ids::RECORDS_TRASH_EMPTY,
+                ids::RECORDS_TRASH_DONE,
+            ]
+            .into_iter()
+            .filter(|id| window.find(*id).focused() == Some(true))
+            .collect()
+        })
+        .expect("the window is open")
+    };
+    let mut visited = Vec::new();
+    for _ in 0..8 {
+        opened.press(cx, "tab");
+        visited.extend(focused(cx));
+    }
+    let round = [
+        ids::RECORDS_TRASH_RESTORE,
+        ids::RECORDS_TRASH_DELETE,
+        ids::RECORDS_TRASH_EMPTY,
+        ids::RECORDS_TRASH_DONE,
+    ];
+    assert_eq!(
+        visited,
+        [round, round].concat(),
+        "tab goes round the dialog"
+    );
+
+    opened.press(cx, "shift-tab");
+    opened.press(cx, "shift-tab");
+    assert_eq!(focused(cx), [ids::RECORDS_TRASH_DELETE]);
+    opened.press(cx, "enter");
+    assert!(opened.exists(cx, CONFIRM));
+    opened.press(cx, "escape");
+    cx.run_until_parked();
+    assert!(!opened.exists(cx, CONFIRM));
+    assert!(
+        opened.exists(cx, ids::RECORDS_TRASH_DIALOG),
+        "escape closes only the question"
+    );
+    assert_eq!(focused(cx), [ids::RECORDS_TRASH_DELETE]);
+    assert_eq!(trashed(&root).len(), 1, "nothing is deleted");
     let _ = std::fs::remove_dir_all(root);
 }

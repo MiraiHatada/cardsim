@@ -227,6 +227,9 @@ fn test_mcts_chooses_lethal_attack() {
         board_loss: cardsim_core::BoardLoss::None,
         tribes: cardsim_core::Tribes::NONE,
     });
+    // 盤面を直接書いたので、今を初期状態にする。経歴の合わない盤面は候補を作れない。
+    game.detach_with_seed(1);
+    game.seal_setup(&db).unwrap();
 
     let lethal = Action::Attack {
         attacker: 0,

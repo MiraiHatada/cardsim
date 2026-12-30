@@ -22,6 +22,7 @@ use cardsim_app::{
     TurnOrder, load_deck,
 };
 use cardsim_core::{Action, Phase, Rng};
+use cardsim_eumenides::{GreedyAgent, GreedyConfig};
 use cardsim_gui_frame::{RecordNames, ScreenEntry, SettingsStore, Shared, Shell};
 use cardsim_gui_play::{Gap, PlayOptions, PlayTabs, PlayView, ids};
 use cardsim_testcards::TestDeck;
@@ -273,6 +274,44 @@ pub(crate) fn click_position(
     window.dispatch_event(up.to_platform_input(), cx);
 }
 
+/// テスト用の対局を指すエージェント。見えない情報の候補を1つに絞る。
+pub(crate) fn greedy_agent(seed: u64) -> GreedyAgent {
+    GreedyAgent::with_config(
+        seed,
+        GreedyConfig {
+            candidates: 1,
+            ..GreedyConfig::default()
+        },
+    )
+}
+
+/// `setup` で対局を始め、終局するか初期盤面を含む履歴の長さが `limit` に達するまで貪欲法で指す。
+pub(crate) fn played_greedy(cards: &Cards, setup: GameSetup, seed: u64, limit: usize) -> Session {
+    let mut session = Session::start(cards, setup).expect("a new game");
+    let mut agent = greedy_agent(seed);
+    while !session.is_over() && session.len() < limit {
+        session
+            .step_agent(cards, &mut agent)
+            .expect("the agent acts");
+    }
+    session
+}
+
+/// 絵の内容や大きさを問わないテスト用。小さなPNGを1回だけ作り、`keys` の各キーをファイル名にして `dir` に書き込む。
+pub(crate) fn write_pngs<'a>(dir: &Path, keys: impl IntoIterator<Item = &'a str>) {
+    let buffer = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 40, 40, 255]));
+    let mut encoded = Vec::new();
+    image::DynamicImage::ImageRgba8(buffer)
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .expect("the PNG is encoded");
+    for key in keys {
+        std::fs::write(dir.join(format!("{key}.png")), &encoded).expect("the PNG is written");
+    }
+}
+
 /// 対局を記録に変換して再生用に開き直す。
 pub(crate) fn reopened(cards: &Cards, session: &Session) -> Session {
     let record = session.to_record(cards).expect("a record");
@@ -443,6 +482,7 @@ pub(crate) fn stored(decks: impl IntoIterator<Item = DeckFile>) -> Vec<StoredDec
                 file,
                 version_id: DeckVersionId::new(index),
                 version_number: 1,
+                saved_at: 0,
                 tags: Vec::new(),
                 memo: String::new(),
                 archetype: None,

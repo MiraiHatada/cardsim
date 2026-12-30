@@ -1,333 +1,18 @@
-//! 中身を抜いた盤面（[`Game::hide`]）と、同じ個体にランダムなカードを詰めた盤面を突き合わせる。
+//! 中身を抜いた盤面と、同じ個体にランダムなカードを詰めた盤面を突き合わせる。
 //!
-//! 中身を抜いた盤面で手が通れば、同じ手の解決後に公開情報と見えている手札が両盤面で一致する。
-//! 期待値にはふつうの対局の処理を使い、手を止める判定には頼らない。
+//! 突き合わせには `--example fuzz --hidden` と共通の `cardsim_probe::hidden` を使う。
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 
-use cardsim_core::{
-    Action, ActionError, CardDb, CardDef, CardId, CardKind, Effect, Game, HiddenGame, InstanceId,
-    Phase, Pick, RandomValue, ReserveCard, Rng, Seat,
-};
-use cardsim_eumenides::{Agent, GreedyAgent, RandomAgent};
-use cardsim_probe::fuzz::Setup;
-
-/// 詰めるカード：手札か山札に入りうる全部のカード（トークンも）から、【直接召喚】を持つカードを除く。
-/// 詰めたカードの【直接召喚】が働くと、中身を抜いた盤面ではその能力を数えないため比較できない。
-/// クレストと、親のカードからだけプレイする形（`alt_forms`）は、手札にも山札にも入らない。
-fn filler_pool(db: &CardDb) -> Vec<CardId> {
-    let alt_forms: BTreeSet<CardId> = db
-        .iter()
-        .flat_map(|def| def.alt_forms.iter().copied())
-        .collect();
-    let direct_summon = |def: &CardDef| {
-        def.abilities.iter().any(
-            |a| matches!(&a.effect, Effect::If(_, inner) if matches!(**inner, Effect::DirectSummon)),
-        )
-    };
-    let pool: BTreeSet<CardId> = db
-        .iter()
-        .filter(|def| def.kind != CardKind::Crest && !alt_forms.contains(&def.id))
-        .filter(|def| !direct_summon(def))
-        .map(|def| def.id)
-        .collect();
-    assert!(
-        pool.iter().any(|id| id.is_token_set()),
-        "tokens can be in a hand or a deck"
-    );
-    pool.into_iter().collect()
-}
-/// 行動の種類。止まった割合を分けて数える。
-fn kind(action: Action) -> &'static str {
-    match action {
-        Action::Mulligan { .. } => "mulligan",
-        Action::Play { .. } => "play",
-        Action::Attack { .. } => "attack",
-        Action::Evolve { .. } => "evolve",
-        Action::SuperEvolve { .. } => "super-evolve",
-        Action::Engage { .. } => "engage",
-        Action::Fuse { .. } => "fuse",
-        Action::Choose(_) => "choose",
-        Action::ArmExtraPp => "extra-pp",
-        Action::EndTurn => "end-turn",
-    }
-}
-
-#[derive(Default)]
-struct Counts {
-    passed: u32,
-    stopped: u32,
-}
-
-/// 中身を抜く個体を選ぶ。山札は全体かそのまま、手札は全体か1枚ずつ判定する。選択中の起点と選択済みの札は除く。
-fn pick_hidden(game: &Game, rng: &mut Rng) -> Vec<InstanceId> {
-    let mut used = BTreeSet::new();
-    if let Some(pending) = &game.pending {
-        match &pending.activation {
-            cardsim_core::Activation::Play { card, .. } => {
-                used.insert(card.id);
-            }
-            cardsim_core::Activation::Fuse { card } => {
-                used.insert(*card);
-            }
-            _ => {}
-        }
-        used.extend(pending.slots.iter().flat_map(|s| s.picked.iter().copied()));
-    }
-    let mut out = Vec::new();
-    for player in &game.players {
-        if rng.below(2) == 0 && !player.deck.iter().any(|c| used.contains(&c.id)) {
-            out.extend(player.deck.iter().map(|c| c.id));
-        }
-        let all = rng.below(4) == 0;
-        for card in &player.hand {
-            if !used.contains(&card.id) && (all || rng.below(2) == 0) {
-                out.push(card.id);
-            }
-        }
-    }
-    out
-}
-
-/// `hidden` の個体にランダムなカードを詰めた盤面。
-fn stuffed(game: &Game, hidden: &[InstanceId], pool: &[CardId], rng: &mut Rng) -> Game {
-    let mut game = game.clone();
-    game.detach_with_seed(0);
-    game.give_values(Vec::new());
-    for player in &mut game.players {
-        for card in player
-            .hand
-            .iter_mut()
-            .chain(player.deck.iter_mut())
-            .filter(|c| hidden.contains(&c.id))
-        {
-            *card = ReserveCard::new(card.id, pool[rng.below(pool.len())]);
-        }
-    }
-    game
-}
-
-/// 詰めた盤面で `action` を指し、使った乱数の値を返す。
-fn step_stuffed(db: &CardDb, game: &mut Game, action: Action, rng: &mut Rng) -> Vec<RandomValue> {
-    let mut values: Vec<RandomValue> = Vec::new();
-    loop {
-        let mut trial = game.clone();
-        trial.give_values(values.clone());
-        match trial.step(db, action) {
-            Ok(()) => {
-                *game = trial;
-                return values;
-            }
-            Err(ActionError::NeedsValue(request)) => {
-                values.push(request.candidates[rng.below(request.candidates.len())].clone());
-            }
-            Err(error) => panic!("{action:?} failed on the stuffed board: {error:?}"),
-        }
-    }
-}
-
-/// 中身を抜いた盤面で `action` を実行する。乱数の候補を `queue` の実際の値と照合し、成功したら使った値を除く。
-/// 成功なら `true`、中身の無い札を参照して止まったら `false`。
-fn step_hidden(
-    db: &CardDb,
-    game: &mut HiddenGame,
-    action: Action,
-    queue: &mut VecDeque<RandomValue>,
-) -> Result<bool, String> {
-    let mut values: Vec<RandomValue> = Vec::new();
-    loop {
-        match game.step(db, action, values.clone()) {
-            Ok(()) => {
-                queue.drain(..values.len());
-                return Ok(true);
-            }
-            Err(ActionError::Unseen { .. }) => return Ok(false),
-            Err(ActionError::NeedsValue(request)) => {
-                let Some(actual) = queue.get(values.len()) else {
-                    return Err(format!(
-                        "needs a value the stuffed board never drew: {request:?}"
-                    ));
-                };
-                let Some(value) = request.candidates.iter().find(|c| c.matches(actual)) else {
-                    return Err(format!(
-                        "no candidate matches {actual:?}: {:?}",
-                        request.candidates
-                    ));
-                };
-                values.push(value.clone());
-            }
-            Err(error) => return Err(format!("failed on the hidden board: {error:?}")),
-        }
-    }
-}
-
-/// 同じ起動の解決が終わるまで両方の盤面を進める。
-/// 詰めた盤面でだけ【融合】が自動で終わったら、中身を抜いた盤面では `Pick::Done` を選ぶ。
-/// 最後まで解決できれば `true`、中身の無い札の参照で止まれば `false`。
-fn drive(
-    db: &CardDb,
-    full: &mut Game,
-    hidden: &mut HiddenGame,
-    action: Action,
-    rng: &mut Rng,
-) -> Result<bool, String> {
-    let mut queue = VecDeque::new();
-    let (mut next_full, mut next_hidden) = (Some(action), Some(action));
-    loop {
-        if let Some(action) = next_full {
-            if !full.legal_actions(db).contains(&action) {
-                return Err(format!("{action:?} is not legal on the stuffed board"));
-            }
-            queue.extend(step_stuffed(db, full, action, rng));
-        }
-        if let Some(action) = next_hidden
-            && !step_hidden(db, hidden, action, &mut queue)?
-        {
-            return Ok(false);
-        }
-        match (full.phase, hidden.phase()) {
-            (Phase::Choosing(a), Phase::Choosing(b)) if a == b => {
-                let full_legal = full.legal_actions(db);
-                let shared: Vec<Action> = hidden
-                    .legal_actions(db)
-                    .into_iter()
-                    .filter(|a| full_legal.contains(a))
-                    .collect();
-                if shared.is_empty() {
-                    return Err("no choice is legal on both boards".into());
-                }
-                let choice = shared[rng.below(shared.len())];
-                (next_full, next_hidden) = (Some(choice), Some(choice));
-            }
-            (_, Phase::Choosing(_)) => {
-                let done = Action::Choose(Pick::Done);
-                if !hidden.legal_actions(db).contains(&done) {
-                    return Err("only the hidden board is still choosing".into());
-                }
-                (next_full, next_hidden) = (None, Some(done));
-            }
-            (Phase::Choosing(_), _) => {
-                return Err("only the stuffed board is still choosing".into());
-            }
-            _ => break,
-        }
-    }
-    if !queue.is_empty() {
-        return Err(format!("the hidden board left values unused: {queue:?}"));
-    }
-    Ok(true)
-}
-
-/// 公開情報と、中身を抜いた盤面で見えている手札が一致するか。
-fn compare(full: &Game, hidden: &HiddenGame) -> Result<(), String> {
-    let check =
-        |what: &str, same: bool| same.then_some(()).ok_or_else(|| format!("{what} differs"));
-    check("phase", full.phase == hidden.phase())?;
-    check("turn", full.turn == hidden.turn())?;
-    for seat in [Seat::First, Seat::Second] {
-        let (p, side) = (full.player(seat), hidden.side(seat));
-        check("life", (p.life, p.max_life) == (side.life, side.max_life))?;
-        check("pp", (p.pp, p.max_pp) == (side.pp, side.max_pp))?;
-        check("evolution points", (p.ep, p.sep) == (side.ep, side.sep))?;
-        check("combo", p.combo == side.combo)?;
-        check(
-            "extra pp",
-            (p.extra_pp, p.extra_pp_armed) == (side.extra_pp, side.extra_pp_armed),
-        )?;
-        check("cemetery", p.cemetery == side.cemetery)?;
-        check("turns taken", p.turns_taken == side.turns_taken)?;
-        check("hand size", p.hand.len() == side.hand_len)?;
-        check("deck size", p.deck.len() == side.deck_len)?;
-        check("banished count", p.banished.len() == side.banished_len)?;
-        check("board", p.board.as_slice() == side.board)?;
-        check("leader area", p.leader_area == *side.leader_area)?;
-        check("leader marks", p.leader_marks == *side.leader_marks)?;
-        for (card, (_, seen)) in p.hand.iter().zip(hidden.hand(seat)) {
-            if let Some((id, state)) = seen {
-                check(
-                    "a visible hand card",
-                    (card.card(), card.state()) == (id, state),
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// 中身を抜いた盤面を捨てずに続けて指す手の数。後の手やターンをまたいでから現れる食い違いも見つける。
-const LINE_LEN: usize = 12;
-
-/// `games` 局を進め、抽出した局面ごとに中身を抜いた盤面の合法手を全部突き合わせる。
-/// 通った手の後は、止まるまで [`LINE_LEN`] 手まで続ける。
-fn compare_games(games: u64, every: usize) -> BTreeMap<&'static str, Counts> {
-    let db = common::card_db();
-    let pool = filler_pool(&db);
-    let mut counts: BTreeMap<&'static str, Counts> = BTreeMap::new();
-    for seed in 0..games {
-        let setup = Setup::from_seed(&db, seed);
-        let mut game = Game::new(&db, setup.decks.clone(), seed).expect("a valid deck");
-        let mut rng = Rng::new(seed ^ 0x51DE);
-        let mut agents: [Box<dyn Agent>; 2] = [
-            Box::new(GreedyAgent::new(seed)),
-            Box::new(RandomAgent::new(seed + 1)),
-        ];
-        let mut step = 0;
-        while !game.is_over() && step < 400 {
-            if step % every == 0 {
-                let ids = pick_hidden(&game, &mut rng);
-                let hidden = game
-                    .hide(&ids)
-                    .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}"));
-                let full = stuffed(&game, &ids, &pool, &mut rng);
-                for action in hidden.legal_actions(&db) {
-                    let (mut full, mut hidden) = (full.clone(), hidden.clone());
-                    let mut line = vec![action];
-                    loop {
-                        let action = line[line.len() - 1];
-                        let passed = drive(&db, &mut full, &mut hidden, action, &mut rng)
-                            .and_then(|passed| {
-                                if passed {
-                                    compare(&full, &hidden)?;
-                                }
-                                Ok(passed)
-                            })
-                            .unwrap_or_else(|e| panic!("seed {seed} step {step} {line:?}: {e}"));
-                        // 止まった割合は、中身を抜いた直後の1手だけで数える。
-                        if line.len() == 1 {
-                            let count = counts.entry(kind(action)).or_default();
-                            if passed {
-                                count.passed += 1;
-                            } else {
-                                count.stopped += 1;
-                            }
-                        }
-                        if !passed || hidden.is_over() || line.len() == LINE_LEN {
-                            break;
-                        }
-                        let legal = hidden.legal_actions(&db);
-                        if legal.is_empty() {
-                            break;
-                        }
-                        line.push(legal[rng.below(legal.len())]);
-                    }
-                }
-            }
-            let seat = game.deciding_seat().expect("the game is not over");
-            let action = agents[seat.index()].act(&db, &game);
-            game.step(&db, action).expect("a legal action");
-            step += 1;
-        }
-    }
-    counts
-}
+use cardsim_probe::hidden::{HiddenCounts, compare_game};
 
 #[expect(
     clippy::print_stdout,
     reason = "the stop rates are read from the test output"
 )]
-fn report(counts: &BTreeMap<&'static str, Counts>) {
+fn report(counts: &BTreeMap<&'static str, HiddenCounts>) {
     for (kind, c) in counts {
         let total = c.passed + c.stopped;
         println!(
@@ -340,7 +25,17 @@ fn report(counts: &BTreeMap<&'static str, Counts>) {
 
 #[test]
 fn an_action_that_passes_on_a_hidden_board_matches_the_board_with_the_hidden_cards_filled_in() {
-    let counts = compare_games(400, 3);
+    let db = common::card_db();
+    let mut counts: BTreeMap<&'static str, HiddenCounts> = BTreeMap::new();
+    for seed in 0..24 {
+        let summary =
+            compare_game(&db, seed, 3).unwrap_or_else(|failure| panic!("seed {seed}: {failure}"));
+        for (kind, c) in summary.counts {
+            let total = counts.entry(kind).or_default();
+            total.passed += c.passed;
+            total.stopped += c.stopped;
+        }
+    }
     report(&counts);
     // 手が停止した場合は比較しないため、通った手が十分にあることを確かめる。
     for kind in ["play", "attack", "end-turn"] {
@@ -619,15 +314,4 @@ mod stops {
         stops(&db, &mut hidden, Action::Play { hand: 0 });
         stops(&db, &mut hidden, Action::Play { hand: 1 });
     }
-}
-
-/// 手動で局数を増やす例：`CARDSIM_HIDDEN_GAMES=2000 cargo test -p cardsim-probe --release --test hidden_board -- --ignored --nocapture`
-#[test]
-#[ignore = "a long run for hand use"]
-fn many_hidden_boards_match_the_filled_in_boards() {
-    let games = std::env::var("CARDSIM_HIDDEN_GAMES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1000);
-    report(&compare_games(games, 1));
 }

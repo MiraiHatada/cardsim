@@ -59,22 +59,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::test_support;
-use gpui_kit::component::h_flex;
 use gpui_kit::component::input::AnyInputState;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestInput, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, ElementId, ElementInputHandler, Entity, EventEmitter,
-    FocusHandle, Focusable, InputEvent as _, MouseButton, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, PromptButton, PromptLevel, PromptResponse, Role, Size,
-    TestSupportExt as _, Window, div, point, px, size,
+    AnyWindowHandle, App, AsyncApp, ElementId, ElementInputHandler, Entity, InputEvent as _,
+    MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Size, Window, point,
+    px, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-
-use cardsim_gui_parts::id as element_id;
-use cardsim_gui_parts::palette;
-use cardsim_gui_parts::widgets::labelled;
 
 use crate::{Shell, ids};
 
@@ -1421,128 +1415,6 @@ fn ime_text<V: gpui_kit::EntityInputHandler>(
             Ok(json!({ "op": "unmark" }))
         }
         other => Err(format!("unknown ime op: {other}")),
-    }
-}
-
-/// 確認のダイアログを、ウィンドウの中に描く形に替える。
-///
-/// OSのダイアログは、見えないウィンドウから出すとユーザーのほかのアプリを止める。
-/// ボタンには `shell-prompt-0` からのIDを付け、`gui-ctl click` で押せるようにする。
-pub fn use_window_prompts(cx: &mut App) {
-    cx.set_prompt_builder(|level, message, detail, answers, handle, window, cx| {
-        let view = cx.new(|cx| PromptView {
-            level,
-            message: message.to_string(),
-            detail: detail.map(ToString::to_string),
-            answers: answers.to_vec(),
-            focus: cx.focus_handle(),
-        });
-        handle.with_view(view, window, cx)
-    });
-}
-
-/// ウィンドウの中に描く確認のダイアログ。
-struct PromptView {
-    level: PromptLevel,
-    message: String,
-    detail: Option<String>,
-    answers: Vec<PromptButton>,
-    focus: FocusHandle,
-}
-
-impl EventEmitter<PromptResponse> for PromptView {}
-
-impl Focusable for PromptView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for PromptView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = palette::current(cx);
-        // gpui がOSのダイアログに付ける題名と同じ語にする。
-        let heading = match self.level {
-            PromptLevel::Info => "Info",
-            PromptLevel::Warning => "Warning",
-            PromptLevel::Critical => "Critical",
-        };
-        let message = self.message.clone();
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .w(px(440.))
-            .p(px(16.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(palette.border)
-            .bg(palette.panel)
-            .text_color(palette.text)
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(palette.muted)
-                    .child(heading),
-            )
-            .child(
-                labelled(ids::SHELL_PROMPT_MESSAGE, Role::Label, message.clone())
-                    .child(message)
-                    .test_support(),
-            );
-        if let Some(detail) = &self.detail {
-            panel = panel.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(palette.muted)
-                    .child(detail.clone()),
-            );
-        }
-        let answers = self.answers.clone();
-        let buttons = answers.into_iter().enumerate().map(|(index, answer)| {
-            let label = answer.label().to_string();
-            let primary = index == 0;
-            labelled(ids::prompt(index), Role::Button, label.clone())
-                .h(px(26.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if primary {
-                    palette.accent
-                } else {
-                    palette.border
-                })
-                .bg(if primary {
-                    palette.panel_active
-                } else {
-                    palette.panel
-                })
-                .text_size(px(13.))
-                .text_color(if primary {
-                    palette.accent
-                } else {
-                    palette.text
-                })
-                .hover(|style| style.bg(palette.hover))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PromptResponse(index));
-                    cx.stop_propagation();
-                }))
-                .child(label)
-                .test_support()
-        });
-        div()
-            .id(element_id("shell-prompt"))
-            .track_focus(&self.focus)
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(palette.overlay)
-            .occlude()
-            .child(panel.child(h_flex().justify_end().gap(px(6.)).children(buttons)))
     }
 }
 

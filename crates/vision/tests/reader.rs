@@ -16,6 +16,11 @@ fn data_root(name: &str) -> std::path::PathBuf {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     ));
+    match std::fs::remove_dir_all(&root) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot remove {}: {error}", root.display()),
+    }
     std::fs::create_dir_all(&root).expect("the temporary data root");
     root
 }

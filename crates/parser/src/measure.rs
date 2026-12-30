@@ -491,12 +491,17 @@ mod tests {
         meta
     }
 
-    /// 作り物のカタログを書いたディレクトリ。実行ごとに別のディレクトリを使う。
+    /// テスト用のカタログを書き込む前に、同名のディレクトリが残っていれば削除する。
     fn catalog_file(tag: &str) -> (PathBuf, String) {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
             .join("probe-measure-unscripted")
             .join(format!("{tag}-{}", std::process::id()));
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove {}: {error}", dir.display()),
+        }
         std::fs::create_dir_all(&dir).expect("target/tmp");
         let catalog = dir.join("cards.json");
         std::fs::write(&catalog, catalog_json()).expect("write the test catalog");

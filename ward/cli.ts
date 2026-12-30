@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 
 import { applyCargoEnv, loadCargoEnv } from "./lib/cargo-env.ts";
 import { describeError } from "./lib/json.ts";
+import { ALL_CORES_USAGE, applyProcessorLimit, takeAllCores } from "./lib/processor-limit.ts";
 import { run as runCheck } from "./commands/check/check.ts";
 import { run as runCrateDeps } from "./commands/crate-deps.ts";
 import { run as runCrateGraph } from "./commands/crate-graph.ts";
@@ -19,7 +20,7 @@ import { run as runScripts } from "./commands/scripts.ts";
 import { run as runWarm } from "./commands/warm.ts";
 
 /** サブコマンド。 */
-interface Command {
+export interface Command {
   readonly name: string;
   readonly summary: string;
   /** コマンド自身が引数を読むか。読まないコマンドに引数が付いたら2。 */
@@ -130,6 +131,7 @@ function usage(): string {
   for (const command of COMMANDS) {
     lines.push(`  ${command.name.padEnd(12)}${command.summary}`);
   }
+  lines.push(...ALL_CORES_USAGE);
   return lines.join("\n");
 }
 
@@ -138,12 +140,25 @@ function isHelpArgument(argument: string): boolean {
   return argument === "--help" || argument === "-h";
 }
 
+/** 実行先のリポジトリとコマンドの一覧。テストでは両方を差し替える。 */
+export interface Checkout {
+  readonly root: string;
+  readonly commands: readonly Command[];
+}
+
+/** `ward/` の親ディレクトリがリポジトリのルート。 */
+const CHECKOUT: Checkout = { root: resolve(import.meta.dirname, ".."), commands: COMMANDS };
+
 /**
  * サブコマンドを選んで回し、終了コードを返す。知らないコマンドは2。
  * 一覧を求めたときは標準出力に出して0（0でないと pnpm が失敗の行を足す）。
  * コマンドが無いのは呼び手の誤りなので2（組み立て損ねた呼び出しを通過にしない）。
  */
-export async function run(args: readonly string[]): Promise<number> {
+export async function run(
+  given: readonly string[],
+  checkout: Checkout = CHECKOUT,
+): Promise<number> {
+  const { args, allCores } = takeAllCores(given);
   const [name] = args;
   if (name === undefined) {
     console.error(usage());
@@ -153,7 +168,7 @@ export async function run(args: readonly string[]): Promise<number> {
     console.log(usage());
     return 0;
   }
-  const command = COMMANDS.find((candidate) => candidate.name === name);
+  const command = checkout.commands.find((candidate) => candidate.name === name);
   if (command === undefined) {
     console.error(`unknown command: ${name}`);
     console.error(usage());
@@ -171,10 +186,13 @@ export async function run(args: readonly string[]): Promise<number> {
     console.error(usage());
     return 2;
   }
-  // `ward/` はリポジトリのルートの下にある。
-  const root = resolve(import.meta.dirname, "..");
-  // cargo が子に渡す既定値を、ここから起こす子にも同じように渡す。
+  const { root } = checkout;
   try {
+    // コマンドが子プロセスを起動したり並列度を決めたりする前に制限を適用する。使い方の表示だけなら省く。
+    if (!allCores && !args.slice(1).some(isHelpArgument)) {
+      await applyProcessorLimit(root);
+    }
+    // cargo が子に渡す既定値を、ここから起こす子にも同じように渡す。
     applyCargoEnv(process.env, await loadCargoEnv(root));
   } catch (error) {
     console.error(describeError(error));

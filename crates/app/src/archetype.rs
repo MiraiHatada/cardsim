@@ -379,6 +379,19 @@ pub(crate) fn resolve_seat_archetype(
     }
 }
 
+/// デッキの版に付けたアーキタイプの表示情報。
+pub(crate) fn deck_archetype_view(
+    DeckArchetype { archetype, variant }: DeckArchetype,
+    infos: &BTreeMap<ArchetypeId, ArchetypeInfo>,
+) -> Result<(ArchetypeTag, Option<ArchetypeVariant>), String> {
+    Ok((
+        tag(archetype, infos)?,
+        variant
+            .map(|variant| variant_of(archetype, variant, infos))
+            .transpose()?,
+    ))
+}
+
 fn tag(
     id: ArchetypeId,
     infos: &BTreeMap<ArchetypeId, ArchetypeInfo>,

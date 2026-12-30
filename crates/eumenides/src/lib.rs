@@ -22,7 +22,7 @@ pub use plan::{
 };
 pub use root::DeckBelief;
 pub use selfplay::{
-    AzSearch, DeckPair, SelfPlayAzData, SelfPlayData, SelfPlayOptions, SelfPlayPhases,
+    AzMatchup, AzSearch, DeckPair, SelfPlayAzData, SelfPlayData, SelfPlayOptions, SelfPlayPhases,
     SelfPlayPolicy, SelfPlayRun, eval_az_matchup, selfplay_az, selfplay_values,
     selfplay_values_with_options,
 };
@@ -36,6 +36,10 @@ pub trait Agent {
     /// 探索結果を提供しない `Agent` は既定の `None` を返す。
     fn last_thought(&self) -> Option<Thought> {
         None
+    }
+    /// 候補が1つも作れず、合法手から一様に選んだ手の数。合法手が1つしかない場合とマリガンは数えない。
+    fn blind_moves(&self) -> u32 {
+        0
     }
 }
 
@@ -391,11 +395,13 @@ impl Default for GreedyConfig {
 }
 
 /// 候補の盤面ごとにすべての合法手の点を付け、手ごとの平均で選ぶ貪欲法。
+/// 作れなかった候補は飛ばし、1つも作れなければ合法手から一様に選ぶ。
 #[derive(Clone, Debug)]
 pub struct GreedyAgent {
     rng: Rng,
     pub config: GreedyConfig,
     last_thought: Option<Thought>,
+    blind_moves: u32,
 }
 
 impl GreedyAgent {
@@ -408,7 +414,57 @@ impl GreedyAgent {
             rng: Rng::new(seed),
             config,
             last_thought: None,
+            blind_moves: 0,
         }
+    }
+
+    /// `root` が種から作った候補ごとに各手を評価し、平均点で手を選ぶ。
+    fn act_on_roots(
+        &mut self,
+        db: &CardDb,
+        me: Seat,
+        actions: &[Action],
+        mut root: impl FnMut(u64) -> Option<Game>,
+    ) -> Action {
+        let mut total = vec![0.0f32; actions.len()];
+        let mut made = 0usize;
+        for _ in 0..self.config.candidates.max(1) {
+            let seed = self.rng.next_u64();
+            let Some(root) = root(seed) else {
+                continue;
+            };
+            made += 1;
+            debug_assert_eq!(root.legal_actions(db), actions);
+            for (sum, score) in
+                total
+                    .iter_mut()
+                    .zip(score_actions(db, &root, me, &self.config.weights, actions))
+            {
+                *sum += score;
+            }
+        }
+        if made == 0 {
+            let chosen = actions[self.rng.below(actions.len())];
+            self.blind_moves += 1;
+            self.last_thought = Some(uncompared_thought(chosen));
+            return chosen;
+        }
+
+        let mean: Vec<f32> = total.iter().map(|sum| sum / made as f32).collect();
+        let chosen = choose_scored(actions, &mean, &mut self.rng);
+        self.last_thought = Some(Thought {
+            candidates: actions
+                .iter()
+                .zip(&mean)
+                .map(|(&action, &value)| ThoughtCandidate {
+                    action,
+                    visits: None,
+                    value: Some(value),
+                })
+                .collect(),
+            summary: None,
+        });
+        chosen
     }
 }
 
@@ -427,41 +483,16 @@ impl Agent for GreedyAgent {
         }
 
         // 観測は1手に1回。ルートはここからだけ作り、真の盤面は点を付ける側に渡さない。
-        let roots = Roots::new(db, game, me, &self.config.deck_belief);
-        let candidates = self.config.candidates.max(1);
-        let mut total = vec![0.0f32; actions.len()];
-        for _ in 0..candidates {
-            let seed = self.rng.next_u64();
-            let root = roots.root(seed);
-            debug_assert_eq!(root.legal_actions(db), actions);
-            for (sum, score) in
-                total
-                    .iter_mut()
-                    .zip(score_actions(db, &root, me, &self.config.weights, &actions))
-            {
-                *sum += score;
-            }
-        }
-
-        let mean: Vec<f32> = total.iter().map(|sum| sum / candidates as f32).collect();
-        let chosen = choose_scored(&actions, &mean, &mut self.rng);
-        self.last_thought = Some(Thought {
-            candidates: actions
-                .iter()
-                .zip(&mean)
-                .map(|(&action, &value)| ThoughtCandidate {
-                    action,
-                    visits: None,
-                    value: Some(value),
-                })
-                .collect(),
-            summary: None,
-        });
-        chosen
+        let mut roots = Roots::new(db, game, me, &self.config.deck_belief);
+        self.act_on_roots(db, me, &actions, |seed| roots.root(seed))
     }
 
     fn last_thought(&self) -> Option<Thought> {
         self.last_thought.clone()
+    }
+
+    fn blind_moves(&self) -> u32 {
+        self.blind_moves
     }
 }
 
@@ -485,5 +516,101 @@ pub fn play_game(
         Some((outcome, max_steps, game.turn))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cardsim_belief::{Generator, KnownList, PlayerKnowledge, open_decklist};
+
+    use super::*;
+    use crate::root::tests::{db, decision};
+
+    fn agent(candidates: usize) -> GreedyAgent {
+        GreedyAgent::with_config(
+            5,
+            GreedyConfig {
+                candidates,
+                ..GreedyConfig::default()
+            },
+        )
+    }
+
+    /// 最初の候補だけ作れない場合、乱数を1つ進めて候補数を1つ減らした場合と選んだ手も各手の平均点も一致する。
+    #[test]
+    fn a_candidate_that_cannot_be_made_is_skipped() {
+        let db = db();
+        let (game, me) = decision(&db);
+        let actions = game.legal_actions(&db);
+        let mut roots = Roots::new(&db, &game, me, &DeckBelief::OpenList);
+
+        let mut skipping = agent(4);
+        let mut calls = 0;
+        let chosen = skipping.act_on_roots(&db, me, &actions, |seed| {
+            calls += 1;
+            (calls > 1).then(|| roots.root(seed)).flatten()
+        });
+        let mut fewer = agent(3);
+        fewer.rng.next_u64();
+        let expected = fewer.act_on_roots(&db, me, &actions, |seed| roots.root(seed));
+
+        assert_eq!(calls, 4, "no seed is added to fill the count");
+        assert_eq!(chosen, expected);
+        assert_eq!(skipping.last_thought(), fewer.last_thought());
+        assert_eq!(skipping.blind_moves(), 0);
+        assert_eq!(skipping.rng.next_u64(), fewer.rng.next_u64());
+    }
+
+    #[test]
+    fn candidates_made_before_the_attempts_run_out_are_averaged() {
+        let db = db();
+        let (game, me) = decision(&db);
+        let actions = game.legal_actions(&db);
+
+        // この盤面の候補は1回で作れるので、残り2回では2つ作れる。
+        let mut roots = Roots::new(&db, &game, me, &DeckBelief::OpenList);
+        roots.attempts = 2;
+        let mut limited = agent(4);
+        let mut made = 0;
+        limited.act_on_roots(&db, me, &actions, |seed| {
+            let root = roots.root(seed);
+            made += usize::from(root.is_some());
+            root
+        });
+        let mut roots = Roots::new(&db, &game, me, &DeckBelief::OpenList);
+        let mut two = agent(2);
+        two.act_on_roots(&db, me, &actions, |seed| roots.root(seed));
+
+        assert_eq!(made, 2);
+        assert_eq!(
+            limited.last_thought(),
+            two.last_thought(),
+            "the mean values"
+        );
+        assert_eq!(limited.blind_moves(), 0);
+    }
+
+    #[test]
+    fn a_shared_attempt_limit_that_does_not_run_out_does_not_change_the_move() {
+        let db = db();
+        let (game, me) = decision(&db);
+        let actions = game.legal_actions(&db);
+
+        // 候補ごとに上限の全部を使える作り方と比べる。
+        let knowledge = PlayerKnowledge::observe(&game, me).expect("knowledge");
+        let prior = KnownList::new(open_decklist(&game, me).expect("sealed"));
+        let generator = Generator::new(&db, &knowledge);
+        let mut separate = agent(4);
+        let expected = separate.act_on_roots(&db, me, &actions, |seed| {
+            let candidate = generator.generate(&prior, seed);
+            candidate.ok().map(|c| c.game)
+        });
+
+        let mut roots = Roots::new(&db, &game, me, &DeckBelief::OpenList);
+        let mut shared = agent(4);
+        let chosen = shared.act_on_roots(&db, me, &actions, |seed| roots.root(seed));
+
+        assert_eq!(chosen, expected);
+        assert_eq!(shared.last_thought(), separate.last_thought());
     }
 }

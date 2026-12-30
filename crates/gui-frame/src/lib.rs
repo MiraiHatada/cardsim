@@ -83,6 +83,7 @@ pub struct ChooseTheme(pub Theme);
 /// gpui-kit と、どの画面でも効くキーを用意する。ウィンドウを開く前に1回呼ぶ。
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    cardsim_gui_parts::widgets::confirm::init(cx);
     palette::set_theme(Theme::default(), cx);
     cx.bind_keys([KeyBinding::new("alt-f4", Quit, Some(SHELL_KEY_CONTEXT))]);
     // 部品は←→をサブメニューの操作に使う。同じ深さで後から登録した割り当てが優先される。

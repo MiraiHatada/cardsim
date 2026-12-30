@@ -12,8 +12,8 @@ use cardsim_app::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, WeakEntity};
 
-use cardsim_gui_board::{BoardInput, DragCard, DragPreview, InfoCard};
-use cardsim_gui_parts::widgets::Handler;
+use cardsim_gui_board::{BoardInput, DragCard, DragPreview};
+use cardsim_gui_parts::widgets::{Handler, InfoCard};
 
 use super::dock::DockInput;
 use super::setup::{Picker, SetupInput};

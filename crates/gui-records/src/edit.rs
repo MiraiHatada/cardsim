@@ -539,11 +539,20 @@ impl RecordsView {
         saved
     }
 
-    /// 席のデッキを選ぶ。選ぶと最新の版になる。
+    /// 別のデッキを選ぶと、その席に最新版を割り当てる。同じデッキの別の版を選ぶには版の欄を使う。
+    ///
+    /// 欄を開いた直後に Enter を押すと今のデッキが選ばれるため、同じデッキなら版を更新しない。
     pub fn select_deck(&mut self, seat: Seat, deck: DeckId, cx: &mut Context<Self>) {
         let Some(record) = self.one_selected() else {
             return;
         };
+        let bound = self
+            .screen(cx)
+            .detail
+            .and_then(|detail| detail.seats[seat.index()].deck_id);
+        if bound == Some(deck) {
+            return;
+        }
         let latest = self
             .choices
             .as_ref()

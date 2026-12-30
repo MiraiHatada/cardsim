@@ -163,6 +163,9 @@ struct GameResult {
     finished: bool,
     subject_millis: Vec<f32>,
     opponent_millis: Vec<f32>,
+    /// 候補を作れず、合法手から一様に選んだ手の数。
+    subject_blind: u64,
+    opponent_blind: u64,
 }
 
 fn play(setup: &Setup, spec: &Spec, index: u64, decks: &[Vec<CardId>]) -> GameResult {
@@ -217,6 +220,8 @@ fn play(setup: &Setup, spec: &Spec, index: u64, decks: &[Vec<CardId>]) -> GameRe
         subject_seat: cell.subject_seat,
         score,
         finished,
+        subject_blind: u64::from(subject_agent.inner.blind_moves()),
+        opponent_blind: u64::from(opponent_agent.inner.blind_moves()),
         subject_millis: subject_agent.millis,
         opponent_millis: opponent_agent.millis,
     }
@@ -295,6 +300,12 @@ fn run_spec(setup: &Setup, spec: &Spec, decks: &[Vec<CardId>], threads: usize) -
     }
     println!("  subject: {}", time_line(subject_millis));
     println!("  opponent: {}", time_line(opponent_millis));
+    // 候補なしで指した手も勝率に影響するため、両者それぞれの手数を示す。
+    println!(
+        "  blind moves (no candidate): subject {} opponent {}",
+        results.iter().map(|(_, r)| r.subject_blind).sum::<u64>(),
+        results.iter().map(|(_, r)| r.opponent_blind).sum::<u64>()
+    );
 
     let mut by_seat: BTreeMap<&str, (f64, usize)> = BTreeMap::new();
     let mut by_own: BTreeMap<usize, (f64, usize)> = BTreeMap::new();

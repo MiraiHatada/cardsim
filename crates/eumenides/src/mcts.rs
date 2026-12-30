@@ -87,6 +87,7 @@ pub struct MctsAgent {
     rng: Rng,
     pub config: MctsConfig,
     last_thought: Option<Thought>,
+    blind_moves: u32,
 }
 
 impl MctsAgent {
@@ -95,6 +96,7 @@ impl MctsAgent {
             rng: Rng::new(seed),
             config,
             last_thought: None,
+            blind_moves: 0,
         }
     }
 
@@ -151,6 +153,10 @@ impl Agent for MctsAgent {
     fn last_thought(&self) -> Option<Thought> {
         self.last_thought.clone()
     }
+
+    fn blind_moves(&self) -> u32 {
+        self.blind_moves
+    }
 }
 
 impl MctsAgent {
@@ -178,22 +184,37 @@ impl MctsAgent {
             return (chosen, uncompared_thought(chosen));
         }
 
+        // 観測は1手に1回。ルートはここからだけ作り、真の盤面は探索に渡さない。
+        let mut roots = Roots::new(db, game, me, &self.config.deck_belief);
+        self.search_on_roots(db, me, &actions, |seed| roots.root(seed))
+    }
+
+    /// `root` が種から作る候補で探索し、手を選ぶ。作れなかった候補は飛ばし、1つも作れなければ合法手から一様に選ぶ。
+    fn search_on_roots(
+        &mut self,
+        db: &CardDb,
+        me: Seat,
+        actions: &[Action],
+        mut root: impl FnMut(u64) -> Option<Game>,
+    ) -> (Action, Thought) {
         let mut total_visits = vec![0u32; actions.len()];
         let mut total_value = vec![0.0f32; actions.len()];
         let mut nodes: Vec<Node> = Vec::with_capacity(self.config.iterations + 1);
         let mut path: Vec<usize> = Vec::with_capacity(32);
+        let mut made = 0usize;
 
-        // 観測は1手に1回。ルートはここからだけ作り、真の盤面は探索に渡さない。
-        let roots = Roots::new(db, game, me, &self.config.deck_belief);
-        for _ in 0..self.config.candidates {
+        for _ in 0..self.config.candidates.max(1) {
             let det_seed = self.rng.next_u64();
-            let root = roots.root(det_seed);
+            let Some(root) = root(det_seed) else {
+                continue;
+            };
+            made += 1;
             debug_assert_eq!(root.legal_actions(db), actions);
 
             nodes.clear();
             nodes.push(Node {
                 actor: Some(me),
-                untried: actions.clone(),
+                untried: actions.to_vec(),
                 children: Vec::with_capacity(actions.len()),
                 visits: 0,
                 value_sum: 0.0,
@@ -280,6 +301,13 @@ impl MctsAgent {
             }
         }
 
+        // 候補の有無は訪問回数では判定できない。反復回数が0なら候補があっても訪問回数は0になる。
+        if made == 0 {
+            let chosen = actions[self.rng.below(actions.len())];
+            self.blind_moves += 1;
+            return (chosen, uncompared_thought(chosen));
+        }
+
         let max_visits = total_visits.iter().copied().max().unwrap_or(0);
         let mut best_actions = Vec::new();
         let mut best_mean = f32::NEG_INFINITY;
@@ -326,5 +354,46 @@ impl MctsAgent {
             summary: None,
         };
         (chosen, thought)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root::tests::{db, decision};
+
+    fn agent(candidates: usize) -> MctsAgent {
+        MctsAgent::new(
+            5,
+            MctsConfig {
+                candidates,
+                iterations: 30,
+                ..MctsConfig::default()
+            },
+        )
+    }
+
+    /// 最初の候補だけ作れない場合、乱数を1つ進めて候補数を1つ減らした場合と選んだ手もルートの統計も一致する。
+    #[test]
+    fn a_candidate_that_cannot_be_made_is_skipped() {
+        let db = db();
+        let (game, me) = decision(&db);
+        let actions = game.legal_actions(&db);
+        let mut roots = Roots::new(&db, &game, me, &DeckBelief::OpenList);
+
+        let mut skipping = agent(4);
+        let mut calls = 0;
+        let chosen = skipping.search_on_roots(&db, me, &actions, |seed| {
+            calls += 1;
+            (calls > 1).then(|| roots.root(seed)).flatten()
+        });
+        let mut fewer = agent(3);
+        fewer.rng.next_u64();
+        let expected = fewer.search_on_roots(&db, me, &actions, |seed| roots.root(seed));
+
+        assert_eq!(calls, 4, "no seed is added to fill the count");
+        assert_eq!(chosen, expected, "the action and the root statistics");
+        assert_eq!(skipping.blind_moves(), 0);
+        assert_eq!(skipping.rng.next_u64(), fewer.rng.next_u64());
     }
 }

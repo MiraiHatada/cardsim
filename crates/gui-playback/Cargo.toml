@@ -9,6 +9,7 @@ cardsim-app = { path = "../app" }
 
 [dev-dependencies]
 cardsim-core = { path = "../core" }
+cardsim-eumenides = { path = "../eumenides" }
 cardsim-testcards = { path = "../testcards" }
 
 [lints]

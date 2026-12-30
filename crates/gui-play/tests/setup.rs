@@ -32,10 +32,37 @@ const LONG_SEED: &str = "123456789";
 fn unused_db() -> PathBuf {
     static OPENED: AtomicUsize = AtomicUsize::new(0);
     let index = OPENED.fetch_add(1, Ordering::Relaxed);
-    std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+    emptied_db(&format!("{}-{index}", std::process::id()))
+}
+
+/// プロセス番号が再利用されても前の実行のDBを開かないように、`name` のディレクトリを削除してからDBのパスを返す。
+/// ディレクトリが存在するのに削除できなければ panic する。
+fn emptied_db(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("setup")
-        .join(format!("{}-{index}", std::process::id()))
-        .join("cardsim.db")
+        .join(name);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot remove {}: {error}", dir.display()),
+    }
+    dir.join("cardsim.db")
+}
+
+#[test]
+fn a_database_left_at_the_same_place_is_gone_before_the_place_is_used() {
+    let name = format!("{}-leftover", std::process::id());
+    let db = emptied_db(&name);
+    add_deck(&db, &common::test_cards());
+    let decks = |db: &Path| {
+        UserStore::open(db)
+            .and_then(|store| store.list_decks())
+            .expect("the decks")
+            .len()
+    };
+    assert_eq!(decks(&db), 1);
+    assert_eq!(emptied_db(&name), db);
+    assert_eq!(decks(&db), 0, "the deck of the earlier run is still there");
 }
 
 /// 3つのデッキ（番号0がロイヤル、1がドラゴン、2が予備のロイヤル）で、左に0、右に1を選んだ画面。

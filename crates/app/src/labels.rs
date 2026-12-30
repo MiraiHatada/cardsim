@@ -6,13 +6,13 @@
 //! カードの名前・文面・タイプ名はカードのデータから来るので、ここには置かない。
 
 use cardsim_core::{CardFilter, CardKind, Class, Keywords, LeaderMarks, Outcome, Seat, SigilKind};
-pub use cardsim_locale::{CARD_BACK, DiscName, MenuName, ScreenName, StatRow};
 use cardsim_locale::{
-    CardKindName, ClassName, CountName, ExtraPpName, KeywordName, Locale, MatchKindName, SeatName,
-    SideName, SigilName,
+    AltFormName, CardKindName, ClassName, CountName, ExtraPpName, KeywordName, Locale,
+    MatchKindName, SeatName, SideName, SigilName,
 };
+pub use cardsim_locale::{CARD_BACK, DiscName, MenuName, ScreenName, StatRow};
 
-use crate::board::{BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
+use crate::board::{AltForm, BoardCardView, CardInfo, ExtraPp, HandView, PhaseView, SeatView};
 use crate::counts::{CountKind, CountRow, XForm};
 use crate::interaction::{Button, CardAction, ModePrompt};
 use crate::moments::EndReason;
@@ -370,7 +370,7 @@ impl Labels {
     pub fn deck_trouble(self, judgment: &DeckJudgment, format: FormatWord) -> Vec<String> {
         match judgment {
             DeckJudgment::Usable => Vec::new(),
-            DeckJudgment::Short { missing } => vec![self.lang.deck_cards_missing(*missing)],
+            DeckJudgment::Short { .. } => vec![self.lang.deck_lacks_cards().to_string()],
             DeckJudgment::Unusable { reasons, .. } => reasons
                 .iter()
                 .map(|reason| match reason {
@@ -522,13 +522,23 @@ impl Labels {
         let stats = (info.kind == CardKind::Follower).then_some((info.atk, info.life));
         let tribes = (!info.tribes.is_empty()).then(|| self.tribes(&info.tribes));
         let text = (!info.text.is_empty()).then_some(info.text.as_str());
+        let evolved = info.evolved.as_ref().map(|sections| {
+            let sections: Vec<String> = sections
+                .iter()
+                .map(|lines| {
+                    let lines: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+                    lines.join("\n")
+                })
+                .collect();
+            sections.join("\n\n")
+        });
         self.lang.card_tooltip(
             &info.name,
             info.cost,
             stats,
             tribes.as_deref(),
             text,
-            info.evo_text.as_deref(),
+            evolved.as_deref(),
         )
     }
 
@@ -860,9 +870,24 @@ impl Labels {
         self.lang.trash_confirm_delete(count)
     }
 
+    /// 完全に削除する前の問いの補足。
+    pub fn trash_confirm_delete_forever(self) -> &'static str {
+        self.lang.trash_confirm_delete_forever()
+    }
+
     /// 確認ダイアログの「完全に削除」ボタン。
     pub fn trash_confirm_delete_button(self) -> &'static str {
         self.lang.trash_confirm_delete_button()
+    }
+
+    /// ごみ箱を空にする前の問い。
+    pub fn trash_confirm_empty(self) -> &'static str {
+        self.lang.trash_confirm_empty()
+    }
+
+    /// ごみ箱を空にする前の問いの補足。`count` はごみ箱の件数。
+    pub fn trash_confirm_empty_forever(self, count: usize) -> String {
+        self.lang.trash_confirm_empty_forever(count)
     }
 
     /// 確認ダイアログの「空にする」ボタン。
@@ -1626,9 +1651,14 @@ impl Labels {
         self.lang.deck_versus(&name(first), &name(second))
     }
 
-    /// タブを閉じる前の確認の文。
-    pub fn prompt_close_tab(self) -> &'static str {
-        self.lang.prompt_close_tab()
+    /// タブを閉じる前の問い。`name` はタブの名前。
+    pub fn prompt_close_tab(self, name: &str) -> String {
+        self.lang.prompt_close_tab(name)
+    }
+
+    /// タブを閉じる前の問いの補足。
+    pub fn prompt_close_tab_unsaved(self) -> &'static str {
+        self.lang.prompt_close_tab_unsaved()
     }
 
     /// タブを閉じる前の確認の、保存して閉じるボタン。
@@ -1646,7 +1676,12 @@ impl Labels {
         self.lang.prompt_cancel()
     }
 
-    /// ウィンドウを閉じる前の確認の文。`count` は保存していない対局の数。
+    /// ウィンドウを閉じる前の問い。
+    pub fn prompt_quit(self) -> &'static str {
+        self.lang.prompt_quit()
+    }
+
+    /// ウィンドウを閉じる前の問いの補足。`count` は保存していない対局の数。
     pub fn prompt_quit_unsaved(self, count: usize) -> String {
         self.lang.prompt_quit_unsaved(count)
     }
@@ -1791,14 +1826,28 @@ impl Labels {
         self.lang.countdown()
     }
 
-    /// カード情報の「種類とコスト」の行。
-    pub fn card_kind_cost(self, kind: CardKind, cost: u8) -> String {
-        self.lang.card_kind_cost(self.card_kind_name(kind), cost)
+    /// カード名の右に表示する文字列。
+    pub fn card_numbers(self, info: &CardInfo) -> String {
+        self.lang.card_numbers(
+            self.card_kind_name(info.kind),
+            info.cost,
+            info.atk,
+            info.life,
+        )
     }
 
-    /// カード情報の攻撃力と体力（進化後の値つき）。
-    pub fn stats_evolved(self, atk: i32, life: i32) -> String {
-        self.lang.stats_evolved(atk, life, atk + 2, life + 2)
+    /// 別の形を表示する枠の見出し。
+    pub fn alt_form_heading(self, form: AltForm, cost: u8) -> String {
+        let form = match form {
+            AltForm::Accelerate => AltFormName::Accelerate,
+            AltForm::Crystallize => AltFormName::Crystallize,
+        };
+        self.lang.alt_form_heading(form, cost)
+    }
+
+    /// 進化後の文面で本体と共通の行に付ける読み上げ用の補足。
+    pub fn line_also_in_body(self) -> &'static str {
+        self.lang.line_also_in_body()
     }
 
     /// 「進化後」。

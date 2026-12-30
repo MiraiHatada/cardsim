@@ -1,10 +1,13 @@
 //! 真の値で `Trace` をたどり直すこと。
 
-use cardsim_belief::{Hypothesis, PlayerKnowledge, ReplayError, event_count, replay_truth};
+use cardsim_belief::{
+    CheckKind, Hypothesis, PlayerKnowledge, ReplayError, event_count, replay_truth,
+};
 use cardsim_core::effect;
 use cardsim_core::{
-    Action, Actor, CardDb, CardDef, CardId, CardKind, Event, Game, InstanceId, Latent,
-    ReserveMutation, ReserveZone, Seat, SeatSet, Selector, SetupError, Trace, Watch, Zone,
+    Action, Actor, CardDb, CardDef, CardId, CardKind, DrawMethod, EnterSource, Event, Game,
+    InstanceId, Latent, LeaveTo, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, SetupError,
+    Trace, Watch, Zone,
 };
 
 mod common;
@@ -235,7 +238,7 @@ fn a_leave_of_a_missing_instance_is_an_error() {
     let mut trace = Trace::new();
     trace.push(Event::Leave {
         seat: Seat::First,
-        to: cardsim_core::LeaveTo::Cemetery,
+        to: LeaveTo::Cemetery,
         from: ReserveZone::Hand,
         played: None,
         cards: Latent::new(vec![InstanceId(99)], SeatSet::ALL),
@@ -256,7 +259,7 @@ fn a_copy_without_a_source_is_an_error() {
         seat: Seat::First,
         zone: ReserveZone::Hand,
         at: 0,
-        source: cardsim_core::EnterSource::CopyOf {
+        source: EnterSource::CopyOf {
             from: Selector::Zone {
                 seat: Seat::First,
                 zone: ReserveZone::Hand,
@@ -278,4 +281,206 @@ fn sealing_twice_is_refused() {
     let db = db();
     let mut game = Game::new(&db, [deck(FOLLOWER, 10), deck(FOLLOWER, 10)], 1).expect("setup");
     assert_eq!(game.seal_setup(&db), Err(SetupError::AlreadySealed));
+}
+
+/// 手で組んだ記録を先頭から順に適用する。
+fn traced(build: impl FnOnce(&mut Records)) -> Result<[cardsim_belief::Reserve; 2], ReplayError> {
+    let mut records = Records(Trace::new());
+    build(&mut records);
+    replay_truth(&db(), &records.0)
+}
+
+struct Records(Trace);
+
+impl Records {
+    fn enter(
+        &mut self,
+        seat: Seat,
+        zone: ReserveZone,
+        at: usize,
+        source: EnterSource,
+        ids: &[u32],
+    ) {
+        let group = self.0.alloc_group();
+        self.0.push(Event::Enter {
+            group,
+            seat,
+            zone,
+            at,
+            source,
+            cards: Latent::new(ids.iter().map(|&id| InstanceId(id)).collect(), SeatSet::ALL),
+        });
+    }
+
+    fn generated(&mut self, seat: Seat, zone: ReserveZone, at: usize, ids: &[u32]) {
+        let source = EnterSource::Generated {
+            card: CardId::new(FOLLOWER),
+        };
+        self.enter(seat, zone, at, source, ids);
+    }
+
+    fn drawn(&mut self, seat: Seat, at: usize, id: u32) {
+        let source = EnterSource::Drawn {
+            method: DrawMethod::Any,
+        };
+        self.enter(seat, ReserveZone::Hand, at, source, &[id]);
+    }
+
+    fn leave(&mut self, seat: Seat, from: ReserveZone, id: u32) {
+        self.0.push(Event::Leave {
+            seat,
+            to: LeaveTo::Cemetery,
+            from,
+            played: None,
+            cards: Latent::new(vec![InstanceId(id)], SeatSet::ALL),
+            kinds: Latent::new(vec![CardId::new(FOLLOWER)], SeatSet::ALL),
+        });
+    }
+}
+
+#[test]
+fn a_leave_from_the_wrong_seat_or_zone_is_an_error() {
+    for (seat, from) in [
+        (Seat::Second, ReserveZone::Hand),
+        (Seat::First, ReserveZone::Deck),
+    ] {
+        let error = traced(|r| {
+            r.generated(Seat::First, ReserveZone::Hand, 0, &[5]);
+            r.leave(seat, from, 5);
+        });
+        assert_eq!(
+            error,
+            Err(ReplayError::LeaveMismatch {
+                id: InstanceId(5),
+                seat,
+                zone: from,
+            })
+        );
+    }
+}
+
+#[test]
+fn an_instance_that_enters_twice_is_an_error() {
+    let again = traced(|r| {
+        r.generated(Seat::First, ReserveZone::Hand, 0, &[5]);
+        r.generated(Seat::Second, ReserveZone::Deck, 0, &[5]);
+    });
+    assert_eq!(again, Err(ReplayError::DuplicateInstance(InstanceId(5))));
+    let within = traced(|r| r.generated(Seat::First, ReserveZone::Deck, 0, &[6, 6]));
+    assert_eq!(within, Err(ReplayError::DuplicateInstance(InstanceId(6))));
+}
+
+#[test]
+fn only_a_draw_enters_an_occupied_hand_position() {
+    let error = traced(|r| {
+        r.generated(Seat::First, ReserveZone::Hand, 0, &[5]);
+        r.generated(Seat::First, ReserveZone::Hand, 0, &[6]);
+    });
+    assert_eq!(
+        error,
+        Err(ReplayError::OccupiedHandPosition {
+            seat: Seat::First,
+            at: 0,
+        })
+    );
+}
+
+/// 手札が1と2、デッキが3と4。
+fn two_in_hand(r: &mut Records, seat: Seat, first: u32) {
+    r.generated(seat, ReserveZone::Hand, 0, &[first, first + 1]);
+    r.generated(seat, ReserveZone::Deck, 0, &[first + 2, first + 3]);
+}
+
+#[test]
+fn a_redraw_does_not_draw_a_card_it_returned() {
+    let error = traced(|r| {
+        two_in_hand(r, Seat::First, 1);
+        r.drawn(Seat::First, 0, 3);
+        r.drawn(Seat::First, 1, 1);
+    });
+    assert_eq!(error, Err(ReplayError::RedrawnReturnedCard(InstanceId(1))));
+}
+
+#[test]
+fn a_returned_card_can_be_drawn_after_the_redraw() {
+    // 両者が引き直した後で、戻した札をふつうに引く。
+    let [first, second] = traced(|r| {
+        two_in_hand(r, Seat::First, 1);
+        two_in_hand(r, Seat::Second, 11);
+        r.drawn(Seat::First, 0, 3);
+        r.drawn(Seat::Second, 0, 13);
+        r.drawn(Seat::First, 2, 1);
+        r.drawn(Seat::Second, 2, 11);
+    })
+    .expect("a valid order");
+    let ids =
+        |hand: &[cardsim_core::ReserveCard]| -> Vec<u32> { hand.iter().map(|c| c.id.0).collect() };
+    assert_eq!(ids(&first.hand), [3, 2, 1]);
+    assert_eq!(ids(&second.hand), [13, 12, 11]);
+}
+
+#[test]
+fn a_kind_transform_of_the_other_seats_card_is_an_error() {
+    let error = traced(|r| {
+        r.generated(Seat::First, ReserveZone::Hand, 0, &[5]);
+        r.0.push(Event::TransformKind {
+            seat: Seat::Second,
+            from: CardId::new(FOLLOWER),
+            into: CardId::new(DRAW_ONE),
+            ids: Latent::new(vec![(InstanceId(5), InstanceId(6))], SeatSet::ALL),
+        });
+    });
+    assert_eq!(
+        error,
+        Err(ReplayError::TransformKindSeat {
+            id: InstanceId(5),
+            seat: Seat::Second,
+        })
+    );
+}
+
+/// 全カードの種類と状態が同じなので、記録をたどって個体を区別しないと違反が分からない。
+#[test]
+fn a_hypothesis_that_redraws_a_returned_card_fails_the_check() {
+    let db = db();
+    let mut game = Game::new(&db, [deck(FOLLOWER, 20), deck(FOLLOWER, 20)], 3).expect("setup");
+    game.step(&db, Action::Mulligan { swap: 0 })
+        .expect("mulligan");
+    game.step(&db, Action::Mulligan { swap: 0b0011 })
+        .expect("mulligan");
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    assert!(cardsim_belief::check(&db, &knowledge, &truth).passed());
+
+    let mut events: Vec<Event> = truth.completed.events().cloned().collect();
+    // 初期の手札の4枚と、引き直した2枚。どれも引きとして記録される。
+    let draws: Vec<usize> = (0..events.len())
+        .filter(|&i| {
+            matches!(
+                &events[i],
+                Event::Enter {
+                    seat: Seat::Second,
+                    source: EnterSource::Drawn { .. },
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(draws.len(), 6);
+    let Event::Enter { cards, .. } = &events[draws[0]] else {
+        unreachable!("an enter event");
+    };
+    let returned = cards.truth.clone();
+    let Event::Enter { cards, .. } = &mut events[draws[5]] else {
+        unreachable!("an enter event");
+    };
+    cards.truth = returned;
+    let mut completed = Trace::new();
+    for event in events {
+        completed.push(event);
+    }
+    let changed = Hypothesis { completed, ..truth };
+    let report = cardsim_belief::check(&db, &knowledge, &changed);
+    let kinds: Vec<CheckKind> = report.failures.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [CheckKind::Replay]);
 }

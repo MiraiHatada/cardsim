@@ -528,7 +528,7 @@ await test("a rule change is told apart from the other places", () => {
     "crates/fetch/src/lib.rs",
     "crates/gui/src/lib.rs",
     "crates/kamo/src/lib.rs",
-    "crates/probe/tests/card_id_table_cards.rs",
+    "crates/probe/tests/fuzz.rs",
     "ward/commands/check/changed.ts",
     "private/notes.md",
   ]) {

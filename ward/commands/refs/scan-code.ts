@@ -1,6 +1,7 @@
 // 道具のコードを走査し、内部への参照・カード名・印の誤りを数える。
 // TypeScript は字句に分けず、行をそのまま照らす。
 
+import { mapLimit } from "../../lib/parallel.ts";
 import { isWhiteSpace, trimStartWhitespace } from "../../lib/ja-style-read.ts";
 import { type Lexeme } from "../../lib/rust-lex.ts";
 import { checkContinuation, checkMarker, type NameMatcher } from "./check-cards.ts";
@@ -8,7 +9,7 @@ import { copyIsCounted } from "./copy.ts";
 import { type Cards, type Stats, textLines } from "./data.ts";
 import type { SourceText } from "./file-view.ts";
 import { type MarkError } from "./item-marks.ts";
-import { type Corpora, type Loader, mapLimit } from "./load.ts";
+import { type Corpora, type Loader } from "./load.ts";
 import { areaOf, extOf, isToolCode, type Patterns } from "./patterns.ts";
 import type { Shape } from "./refs.ts";
 import type { Results } from "./report.ts";

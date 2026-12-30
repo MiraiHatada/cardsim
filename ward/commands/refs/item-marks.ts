@@ -42,6 +42,9 @@ export interface Marks {
 
 /** 印と、それぞれが効く項目の範囲。 */
 export function markedItems(source: string, lexemes: readonly Lexeme[]): Marks {
+  if (!source.includes(WARD_IGNORE)) {
+    return { items: [], errors: [] };
+  }
   const chars = Array.from(source);
   const starts = lineStarts(chars);
   const items: MarkedItem[] = [];

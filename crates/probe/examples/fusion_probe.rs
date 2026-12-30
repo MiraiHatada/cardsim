@@ -39,7 +39,7 @@ use std::time::Instant;
 
 use clap::Parser;
 
-use cardsim_belief::{KnownList, PlayerKnowledge, generate, open_decklist};
+use cardsim_belief::{ATTEMPT_LIMIT, Generator, KnownList, PlayerKnowledge, open_decklist};
 use cardsim_core::{
     Action, CardDb, CardId, ChoiceFilter, Class, Game, Outcome, Phase, Pick, Rng, Seat, Trigger,
 };
@@ -117,6 +117,8 @@ struct CountingGreedy {
     /// `counts` のうち `Fuse` の候補の下で使った分。
     fuse: Counts,
     seen: HashSet<u64>,
+    /// 候補を1つも作れず、合法手から選んだ決定の数。
+    blind: u64,
 }
 
 impl CountingGreedy {
@@ -130,6 +132,7 @@ impl CountingGreedy {
             counts: Counts::default(),
             fuse: Counts::default(),
             seen: HashSet::new(),
+            blind: 0,
         }
     }
 
@@ -254,22 +257,30 @@ impl CountingGreedy {
         let knowledge =
             PlayerKnowledge::observe(game, me).expect("the agent can observe its decision");
         let prior = KnownList::new(open_decklist(game, me).expect("a sealed game"));
-        let candidates = self.candidates;
+        let generator = Generator::new(db, &knowledge);
+        let mut attempts = ATTEMPT_LIMIT;
         let mut total = vec![0.0f32; actions.len()];
-        for _ in 0..candidates {
+        let mut made = 0usize;
+        for _ in 0..self.candidates {
             let seed = self.rng.next_u64();
-            let root = generate(db, &knowledge, &prior, seed)
-                .expect("the agent can generate a candidate")
-                .game;
-            for (sum, score) in total
-                .iter_mut()
-                .zip(self.score_board(db, &root, me, &actions))
+            let Ok(candidate) = generator.generate_within(&prior, seed, &mut attempts) else {
+                continue;
+            };
+            made += 1;
+            for (sum, score) in
+                total
+                    .iter_mut()
+                    .zip(self.score_board(db, &candidate.game, me, &actions))
             {
                 *sum += score;
             }
         }
+        if made == 0 {
+            self.blind += 1;
+            return actions[self.rng.below(actions.len())];
+        }
 
-        let mean: Vec<f32> = total.iter().map(|sum| sum / candidates as f32).collect();
+        let mean: Vec<f32> = total.iter().map(|sum| sum / made as f32).collect();
         const EPSILON: f32 = 1e-5;
         let mut best_actions = Vec::new();
         let mut best_score = f32::NEG_INFINITY;
@@ -400,6 +411,8 @@ struct GameReport {
     copy_matches: bool,
     /// 写しと `GreedyAgent` が初めて違った決定。
     mismatch_at: Option<usize>,
+    /// 写しが候補を1つも作れず、合法手から選んだ決定の数。
+    blind: u64,
 }
 
 impl GameReport {
@@ -537,6 +550,7 @@ fn probe_game(db: &CardDb, seed: u64, variant: Variant, hashes: bool, check: boo
         wall_secs,
         copy_matches,
         mismatch_at,
+        blind: counted.iter().flatten().map(|agent| agent.blind).sum(),
     }
 }
 
@@ -571,6 +585,7 @@ fn print_game(db: &CardDb, report: &GameReport, top: usize) {
         report.wall_secs,
         report.outcome
     );
+    println!("moves without a candidate: {}", report.blind);
     println!(
         "copy vs GreedyAgent: {}",
         if report.copy_matches {
@@ -934,16 +949,19 @@ fn main() {
         let mut games = 0usize;
         let mut decisions = 0usize;
         let mut mismatches = Vec::new();
+        let mut blind = 0;
         for s in 0..check_seeds as u64 {
             let report = probe_game(&db, s, Variant::Exact, false, true);
             games += 1;
             decisions += report.steps.len();
+            blind += report.blind;
             if !report.copy_matches {
                 mismatches.push((s, report.mismatch_at));
             }
         }
         println!(
-            "{games} games, {decisions} greedy decisions, {} games with a difference, {:.1} s",
+            "{games} games, {decisions} greedy decisions ({blind} without a candidate), {} games with a \
+             difference, {:.1} s",
             mismatches.len(),
             start.elapsed().as_secs_f64()
         );
@@ -968,10 +986,11 @@ fn main() {
         let lookahead: u64 = games.iter().map(|(_, r)| r.total.lookahead).sum();
         let fuse_clones: u64 = games.iter().map(|(_, r)| r.total_fuse.clones).sum();
         let fusion_games = games.iter().filter(|(_, r)| r.fusions > 0).count();
+        let blind: u64 = games.iter().map(|(_, r)| r.blind).sum();
         println!(
             "{sweep} games: {} actions, {clones} clones, {lookahead} lookahead, \
              {fuse_clones} clones under Fuse candidates ({:.2}%), {fusion_games} games played a \
-             fusion, {total_s:.1} s in games ({wall:.1} s wall)",
+             fusion, {blind} moves without a candidate, {total_s:.1} s in games ({wall:.1} s wall)",
             steps,
             100.0 * fuse_clones as f64 / clones.max(1) as f64
         );

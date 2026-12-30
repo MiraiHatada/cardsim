@@ -23,6 +23,7 @@ fn stored(id: i64) -> StoredDeck {
         },
         version_id: DeckVersionId::new(id),
         version_number: 1,
+        saved_at: 0,
         tags: Vec::new(),
         memo: String::new(),
         archetype: None,

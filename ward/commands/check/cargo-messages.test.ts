@@ -41,6 +41,7 @@ await test("a test program gets the values of its own package", () => {
   strictEqual(value("CARGO_PKG_NAME"), "cardsim-sample");
   strictEqual(value("CARGO_PKG_VERSION"), "1.2.3");
   strictEqual(value("OUT_DIR"), "/repo/out/sample");
+  strictEqual(value("RUST_TEST_THREADS"), "4");
   for (const name of ["TEMP", "TMP", "GIT_CEILING_DIRECTORIES"]) {
     strictEqual(value(name), join("/repo", "out", "t"), name);
   }

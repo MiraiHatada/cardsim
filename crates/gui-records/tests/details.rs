@@ -983,3 +983,96 @@ fn pasting_multiple_lines_into_single_line_fields_turns_line_breaks_into_spaces(
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// 先攻に「ランプ」の古い版を割り当てた記録を一覧で選ぶ。先攻で選べるデッキは「ランプ」と「進化」。
+fn opened_with_an_old_version(
+    cx: &mut gpui_kit::TestAppContext,
+    name: &str,
+) -> (
+    common::OpenedRecords,
+    std::path::PathBuf,
+    cardsim_app::RecordId,
+    [(cardsim_app::DeckId, [cardsim_app::DeckVersionId; 2]); 2],
+) {
+    let cards = common::test_cards();
+    let root = common::temp_root(name);
+    let mut store = common::store(&root);
+    let record = common::insert(&mut store, &write_record(&common::record(&cards, 7, 5)));
+    let decks = ["ランプ", "進化"].map(|name| common::add_deck_with_two_versions(&mut store, name));
+    let mut write = store.write().expect("the write starts");
+    write
+        .set_record_deck_version(record, Seat::First, Some(decks[0].1[0]))
+        .expect("the old version is bound");
+    write.commit().expect("the write commits");
+    drop(store);
+    let opened = common::open_records(cx, Arc::new(cards), root.join("user").join("cardsim.db"));
+    opened.click(cx, ids::row(0));
+    (opened, root, record, decks)
+}
+
+/// 先攻のデッキの選択肢を開く。
+fn open_deck_field(cx: &mut gpui_kit::TestAppContext, opened: &common::OpenedRecords) {
+    opened.click(cx, cardsim_gui_parts::id(ids::seat_deck(0)));
+    assert!(
+        opened.exists(cx, cardsim_gui_parts::id("popup-menu")),
+        "the deck field opens its choices"
+    );
+}
+
+/// 先攻のデッキの選択肢を開き、`deck` をクリックする。
+fn click_deck(
+    cx: &mut gpui_kit::TestAppContext,
+    opened: &common::OpenedRecords,
+    deck: cardsim_app::DeckId,
+) {
+    open_deck_field(cx, opened);
+    opened.click(
+        cx,
+        ids::select_item(&ids::seat_deck(0), &deck.raw().to_string()),
+    );
+    assert!(!opened.exists(cx, cardsim_gui_parts::id("popup-menu")));
+}
+
+#[gpui_kit::test]
+fn enter_on_a_just_opened_deck_field_keeps_the_old_version(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, record, decks) = opened_with_an_old_version(cx, "deck-enter");
+    let db = root.join("user").join("cardsim.db");
+
+    open_deck_field(cx, &opened);
+    opened.press(cx, "enter");
+    assert!(
+        !opened.exists(cx, cardsim_gui_parts::id("popup-menu")),
+        "the enter reaches the checked item"
+    );
+    assert_eq!(
+        common::deck_versions(&db, record),
+        [Some(decks[0].1[0]), None]
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui_kit::test]
+fn clicking_the_bound_deck_again_keeps_the_old_version(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, record, decks) = opened_with_an_old_version(cx, "deck-same");
+    let db = root.join("user").join("cardsim.db");
+
+    click_deck(cx, &opened, decks[0].0);
+    assert_eq!(
+        common::deck_versions(&db, record),
+        [Some(decks[0].1[0]), None]
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui_kit::test]
+fn choosing_another_deck_binds_its_latest_version(cx: &mut gpui_kit::TestAppContext) {
+    let (opened, root, record, decks) = opened_with_an_old_version(cx, "deck-other");
+    let db = root.join("user").join("cardsim.db");
+
+    click_deck(cx, &opened, decks[1].0);
+    assert_eq!(
+        common::deck_versions(&db, record),
+        [Some(decks[1].1[1]), None]
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -93,13 +93,20 @@ function isAlphanumeric(point: number): boolean {
   return value;
 }
 
-/** 同じ記号が3文字以上続く区切り線を除く。記号は、日本語でも英数字でもない文字。 */
-export function withoutSeparatorRunsWithLines(
+/** 同じ記号が3文字以上続く区切り線を除く。記号は、日本語でも英数字でもない文字。
+ *
+ * `starts` は各行の先頭の添え字、`lines` は元の行番号。区切り線を除いた後の添え字に直し、文字が残った行だけを返す。
+ */
+export function withoutSeparatorRunsWithSegments(
   points: readonly number[],
+  starts: readonly number[],
   lines: readonly number[],
-): { readonly chars: number[]; readonly lines: number[] } {
+): { readonly chars: number[]; readonly lineStarts: number[]; readonly lineNumbers: number[] } {
   const keptChars: number[] = [];
+  const keptStarts: number[] = [];
   const keptLines: number[] = [];
+  let segment = 0;
+  let currentSegment = -1;
   let start = 0;
   while (start < points.length) {
     const point = points[start] ?? 0;
@@ -113,19 +120,25 @@ export function withoutSeparatorRunsWithLines(
       continue;
     }
     for (let offset = 0; offset < run; offset += 1) {
+      const index = start + offset;
+      while (segment + 1 < starts.length && (starts[segment + 1] ?? 0) <= index) {
+        segment += 1;
+      }
+      if (segment !== currentSegment) {
+        keptStarts.push(keptChars.length);
+        keptLines.push(lines[segment] ?? 1);
+        currentSegment = segment;
+      }
       keptChars.push(point);
-      keptLines.push(lines[start + offset] ?? 1);
     }
     start += run;
   }
-  return { chars: keptChars, lines: keptLines };
+  return { chars: keptChars, lineStarts: keptStarts, lineNumbers: keptLines };
 }
 
 /** 文字列から区切り線を除く。 */
 function withoutSeparatorRuns(text: string): string {
-  const points = charsOf(text);
-  const lines = points.map(() => 1);
-  return codePointsToString(withoutSeparatorRunsWithLines(points, lines).chars);
+  return codePointsToString(withoutSeparatorRunsWithSegments(charsOf(text), [0], [1]).chars);
 }
 
 /**
@@ -179,23 +192,35 @@ export function copyText(text: string, stripTags: boolean, patterns: Patterns): 
 
 /** リポジトリの側の1行を、写しを比べる形にする。印の区画かどうかは、並びを作る側が先に見る。 */
 export function copyLine(line: string, stripTags: boolean, patterns: Patterns): string {
-  let text = stripTags ? line.replace(patterns.tag, "") : line;
+  let text = stripTags && line.includes("<") ? line.replace(patterns.tag, "") : line;
   // 行末の `\`（Rust の文字列の行継続）は、次の行とつなぐために除く。
   text = trimEndWhitespace(text);
   if (text.endsWith("\\")) {
     text = text.slice(0, -1);
   }
-  text = text.replace(patterns.cardPairName, "");
-  text = text.replace(patterns.cardPair, "");
+  if (text.includes("『")) {
+    text = text.replace(patterns.cardPairName, "");
+  }
+  if (text.includes("(card:")) {
+    text = text.replace(patterns.cardPair, "");
+  }
   text = withoutCommentMarker(text);
   return text.replace(patterns.whitespace, "");
 }
+
+/** 窓のハッシュ値を記録するビット数（2の累乗）。 */
+const FILTER_BITS = 1 << 21;
+/** ビット表の `Uint32Array` の長さ。 */
+const FILTER_WORDS = FILTER_BITS >>> 5;
+/** ハッシュ値から `Uint32Array` の添え字を求めるマスク。 */
+const FILTER_WORD_MASK = FILTER_WORDS - 1;
 
 /** 窓の2つのハッシュと、窓の文字列。 */
 interface WindowSets {
   readonly hashesA: Set<number>;
   readonly hashesB: Set<number>;
   readonly windows: Set<string>;
+  readonly filter: Uint32Array;
 }
 
 /** 長さ `length` の窓をすべて `sets` に入れる。`japaneseOnly` なら日本語を含む窓だけを入れる。 */
@@ -220,6 +245,8 @@ function insertWindows(
     sets.hashesA.add(hashA);
     sets.hashesB.add(hashB);
     sets.windows.add(codePointsToString(window));
+    const word = (hashA >>> 5) & FILTER_WORD_MASK;
+    sets.filter[word] = (sets.filter[word] ?? 0) | (1 << (hashA & 31));
   };
   add(0);
   for (let index = 1; index + length <= points.length; index += 1) {
@@ -276,11 +303,13 @@ export class Corpus {
       hashesA: new Set(),
       hashesB: new Set(),
       windows: new Set(),
+      filter: new Uint32Array(FILTER_WORDS),
     };
     const ascii: WindowSets = {
       hashesA: new Set(),
       hashesB: new Set(),
       windows: new Set(),
+      filter: new Uint32Array(FILTER_WORDS),
     };
     const powerA = hashPower(length, BASE_A);
     const powerB = hashPower(length, BASE_B);
@@ -322,6 +351,7 @@ export class Corpus {
     const activeA: Set<number>[] = [];
     const activeB: Set<number>[] = [];
     const activeWindows: Set<string>[] = [];
+    const activeFilters: Uint32Array[] = [];
     for (let index = 0; index < corpora.length; index += 1) {
       const corpus = corpora[index];
       if (corpus === undefined) {
@@ -333,6 +363,7 @@ export class Corpus {
         activeA.push(sets.hashesA);
         activeB.push(sets.hashesB);
         activeWindows.push(sets.windows);
+        activeFilters.push(sets.filter);
       }
     }
     const activeCount = activeIndices.length;
@@ -356,9 +387,12 @@ export class Corpus {
         const hashesA = activeA[active];
         const hashesB = activeB[active];
         const windows = activeWindows[active];
+        const filter = activeFilters[active];
         const corpusIndex = activeIndices[active] ?? 0;
         const end = index + length;
         const matched =
+          filter !== undefined &&
+          ((filter[(hashA >>> 5) & FILTER_WORD_MASK] ?? 0) & (1 << (hashA & 31))) !== 0 &&
           hashesA !== undefined &&
           hashesB !== undefined &&
           hashesA.has(hashA) &&
@@ -420,7 +454,8 @@ export class Corpus {
     let hashB = hashOf(points, 0, this.length, BASE_B);
     const matched: boolean[] = [];
     matched.push(
-      sets.hashesA.has(hashA) &&
+      ((sets.filter[(hashA >>> 5) & FILTER_WORD_MASK] ?? 0) & (1 << (hashA & 31))) !== 0 &&
+        sets.hashesA.has(hashA) &&
         sets.hashesB.has(hashB) &&
         sets.windows.has(codePointsToString(points.slice(0, this.length))),
     );
@@ -430,7 +465,8 @@ export class Corpus {
       hashA = stepHash(hashA, BASE_A, this.powerA, removing, adding);
       hashB = stepHash(hashB, BASE_B, this.powerB, removing, adding);
       matched.push(
-        sets.hashesA.has(hashA) &&
+        ((sets.filter[(hashA >>> 5) & FILTER_WORD_MASK] ?? 0) & (1 << (hashA & 31))) !== 0 &&
+          sets.hashesA.has(hashA) &&
           sets.hashesB.has(hashB) &&
           sets.windows.has(codePointsToString(points.slice(index, index + this.length))),
       );

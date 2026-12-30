@@ -10,9 +10,10 @@ use cardsim_app::{
     FusionMaterial, FusionPrompt, HandCardView, HandStats, HandView, InstanceId, Keywords, Labels,
     ModeOption, ModePrompt, PhaseView, Place, PlayingCard, Seat, SeatView, Theme, Zone,
 };
-use cardsim_gui_board::{Board, BoardInput, BoardScene, DragPreview, InfoCard, Marks, ids};
+use cardsim_gui_board::{Board, BoardInput, BoardScene, DragPreview, Marks, ids};
 use cardsim_gui_parts::art::ArtStore;
 use cardsim_gui_parts::palette;
+use cardsim_gui_parts::widgets::InfoCard;
 use gpui_kit::base::Root;
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -46,7 +47,8 @@ fn info(name: &str) -> CardInfo {
         life: 2,
         tribes: Vec::new(),
         text: String::new(),
-        evo_text: None,
+        evolved: None,
+        alt_forms: Vec::new(),
     }
 }
 

@@ -1,5 +1,7 @@
 //! 公式の絵の見本との照合を、合成した模様の画像で確かめる。
 
+use std::sync::OnceLock;
+
 use cardsim_core::CardId;
 use cardsim_nerve::{BoardKind, Unidentified};
 use cardsim_vision::board::{Rect, identify_card};
@@ -20,25 +22,49 @@ const ORIGIN: (i64, i64) = (700, 400);
 const FIGHTER: u32 = 10_001_110;
 const OTHERS: [u32; 2] = [10_001_120, 10_001_130];
 
+fn pattern_of(seed: u64) -> &'static RgbImage {
+    static PATTERNS: OnceLock<Vec<(u64, RgbImage)>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [1, 2, 3, 9, 11, 12]
+            .into_iter()
+            .map(|seed| (seed, pattern(seed)))
+            .collect()
+    });
+    &patterns
+        .iter()
+        .find(|(known, _)| *known == seed)
+        .expect("a shared pattern seed")
+        .1
+}
+
 fn source(card: u32, seed: u64) -> Source {
     Source {
         card: CardId::new(card),
         look: Look::Normal,
-        image: pattern(seed),
+        image: pattern_of(seed).clone(),
     }
 }
 
-fn gallery() -> Gallery {
-    Gallery::from_sources(&[
-        source(FIGHTER, 1),
-        source(OTHERS[0], 2),
-        source(OTHERS[1], 3),
-    ])
+fn gallery() -> &'static Gallery {
+    static GALLERY: OnceLock<Gallery> = OnceLock::new();
+    GALLERY.get_or_init(|| {
+        Gallery::from_sources(&[
+            source(FIGHTER, 1),
+            source(OTHERS[0], 2),
+            source(OTHERS[1], 3),
+        ])
+    })
 }
 
 /// 模様を縮めて `degrees` だけ回し、`ORIGIN` に貼った画面。回転の中心は貼った模様の中心。
 fn screen(seed: u64, degrees: f32) -> RgbaImage {
-    pasted(&pattern(seed), SCALE, degrees)
+    pasted(pattern_of(seed), SCALE, degrees)
+}
+
+/// 模様1を回転させずに貼った1080pの画面。
+fn upright_frame() -> &'static RgbaImage {
+    static FRAME: OnceLock<RgbaImage> = OnceLock::new();
+    FRAME.get_or_init(|| screen(1, 0.0))
 }
 
 /// 指定した絵を `scale` 倍して回転し、`ORIGIN` に貼った画面。
@@ -93,8 +119,8 @@ fn area() -> [u32; 4] {
 
 /// 内側に `art`、外側に `frame` の模様を使う。枠だけが違う画像を作るため。
 fn framed(art: u64, frame: u64) -> RgbImage {
-    let inner = pattern(art);
-    let mut image = pattern(frame);
+    let inner = pattern_of(art);
+    let mut image = pattern_of(frame).clone();
     let (width, height) = OFFICIAL;
     for y in height * 21 / 100..height * 76 / 100 {
         for x in width * 14 / 100..width * 86 / 100 {
@@ -230,7 +256,7 @@ mod build {
 #[test]
 fn a_shrunk_piece_of_a_gallery_image_is_found_with_its_placement() {
     let matched = gallery()
-        .identify(&screen(1, 0.0), area())
+        .identify(upright_frame(), area())
         .expect("the pattern is in the gallery");
     assert_eq!((matched.card, matched.sample), (CardId::new(FIGHTER), 0));
     assert!(matched.inliers >= ANSWER_INLIERS, "{matched:?}");
@@ -250,7 +276,7 @@ fn a_shrunk_piece_of_a_gallery_image_is_found_with_its_placement() {
 /// 点の中央を明るく周囲を暗くして、縮小すると明暗がほぼ打ち消し合うようにする。
 /// 点の応答は模様の角より強いので、応答の強さだけで投票用の特徴を選ぶと点に偏る。
 fn speckled(seed: u64) -> RgbImage {
-    let mut image = pattern(seed);
+    let mut image = pattern_of(seed).clone();
     for value in image.iter_mut() {
         *value = (128 + (i16::from(*value) - 128) / 4) as u8;
     }
@@ -310,30 +336,32 @@ fn an_image_that_is_not_in_the_gallery_is_not_matched() {
 #[test]
 fn a_card_is_answered_only_when_its_art_is_upright() {
     let table = cardsim_cards::card_id_table();
-    let identify = |degrees| {
+    let gallery = gallery();
+    let identify = |frame: &RgbaImage| {
         identify_card(
-            &screen(1, degrees),
+            frame,
             &card_rect(),
             Some(BoardKind::Follower),
             false,
-            &gallery(),
+            gallery,
             &table,
         )
     };
-    let upright = identify(0.0);
+    let upright = identify(upright_frame());
     assert_eq!(
         upright.card.map(|answered| answered.id),
         Ok(CardId::new(FIGHTER)),
         "{upright:?}"
     );
-    let turned = identify(12.0);
+    let turned_frame = screen(1, 12.0);
+    let turned = identify(&turned_frame);
     assert!(turned.inliers >= ANSWER_INLIERS, "{turned:?}");
     assert_eq!(turned.card, Err(Unidentified::Unclear), "{turned:?}");
 }
 
 #[test]
 fn a_small_or_empty_area_is_not_matched() {
-    let frame = screen(1, 0.0);
+    let frame = upright_frame();
     let gallery = gallery();
     for area in [
         [700, 400, 703, 403],
@@ -341,7 +369,7 @@ fn a_small_or_empty_area_is_not_matched() {
         [1919, 1079, 1920, 1080],
         [3000, 3000, 3100, 3100],
     ] {
-        assert_eq!(gallery.identify(&frame, area), None, "{area:?}");
+        assert_eq!(gallery.identify(frame, area), None, "{area:?}");
     }
 }
 
@@ -353,14 +381,23 @@ fn a_saved_gallery_reads_back_the_same() {
             .map(|i| (i % 251) as u8)
             .collect(),
     };
-    let made = gallery().with_crests(vec![crest.clone()]);
+    // 読み戻した見本どうしを比べても読み込みの誤りは出ないので、先に作ったままの見本と比べる。
+    let original = gallery();
+    let base = Gallery::from_bytes(&original.to_bytes()).expect("the gallery bytes are a gallery");
+    let frame = upright_frame();
+    assert_eq!(base.to_bytes(), original.to_bytes());
+    assert_eq!(
+        base.identify(frame, area()),
+        original.identify(frame, area())
+    );
+
+    let made = base.with_crests(vec![crest.clone()]);
     let bytes = made.to_bytes();
     let read = Gallery::from_bytes(&bytes).expect("the bytes are a gallery");
     assert_eq!(read.len(), 3);
     assert_eq!(read.crests(), [crest]);
     assert_eq!(read.to_bytes(), bytes);
-    let frame = screen(1, 0.0);
-    assert_eq!(read.identify(&frame, area()), made.identify(&frame, area()));
+    assert_eq!(read.identify(frame, area()), made.identify(frame, area()));
 }
 
 #[test]

@@ -10,7 +10,6 @@ use cardsim_core::{
     SeatSet, StatsChange, Value, ViewEvent, Watch, Zone,
 };
 use cardsim_data::{CardCatalog, CardText};
-use cardsim_eumenides::GreedyAgent;
 
 mod common;
 
@@ -309,8 +308,8 @@ fn every_turn_of_a_game_has_one_heading() {
         ],
     );
     let mut session = Session::start(&cards, setup).expect("the decks are valid");
-    let mut agent = GreedyAgent::new(5);
-    while session.step_agent(&cards, &mut agent).is_some() {}
+    common::play_greedy(&cards, &mut session, 5, 4_000);
+    assert!(session.is_over(), "the game reaches its end");
     let log = cards.timeline(&session, everything(), Seat::First, Labels::JA);
     let headings: Vec<(u32, Seat)> = log
         .entries

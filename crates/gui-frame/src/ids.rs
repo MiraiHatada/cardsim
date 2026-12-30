@@ -30,13 +30,6 @@ pub const SHELL_UNAVAILABLE: &str = "shell-unavailable";
 pub const SHELL_NOTICE: &str = "shell-notice";
 /// ステータスバーの右のカードデータの環境。
 pub const SHELL_ENVIRONMENT: &str = "shell-environment";
-/// ウィンドウの中に描く確認のダイアログの、問いの文。
-pub const SHELL_PROMPT_MESSAGE: &str = "shell-prompt-message";
-
-/// ウィンドウの中に描く確認のダイアログのボタン。`index` は `window.prompt` に渡した答えの順。
-pub fn prompt(index: usize) -> ElementId {
-    id(format!("shell-prompt-{index}"))
-}
 
 /// メニューバーの見出し。
 pub fn menu(menu: MenuName) -> ElementId {

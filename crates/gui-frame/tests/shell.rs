@@ -14,9 +14,10 @@ use cardsim_app::{
     Session, Settings, Theme,
 };
 use cardsim_gui_frame::{
-    About, ChooseTheme, MenuItem, OpenMenu, Request, Screen, ScreenEntry, ScreenMenus,
+    About, ChooseTheme, MenuItem, OpenMenu, Quit, Request, Screen, ScreenEntry, ScreenMenus,
     SettingsStore, Shared, Shell, ShowScreen, WINDOW_MIN_SIZE, ids,
 };
+use cardsim_gui_parts::widgets::confirm::{Answer, CONFIRM_CANCEL, CONFIRM_LOSE, Confirm, confirm};
 use cardsim_gui_parts::{id, palette};
 use gpui_kit::prelude::*;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
@@ -491,6 +492,23 @@ fn the_screen_menu_moves_between_the_screens(cx: &mut TestAppContext) {
     cx.dispatch_action(opened.handle, OpenMenu(MenuName::Screen));
     opened.choose(cx, 1);
     assert_eq!(opened.front(cx), ScreenName::Play);
+}
+
+/// 「画面」メニューは今の画面に印を付けるが、その項目を選んだ状態では開かない。
+#[gpui_kit::test]
+fn a_menu_opens_with_no_item_chosen_even_when_one_is_marked(cx: &mut TestAppContext) {
+    let opened = open(cx, SettingsStore::default());
+    cx.dispatch_action(opened.handle, OpenMenu(MenuName::Screen));
+    opened.press(cx, "enter");
+    assert_eq!(
+        opened.menu(cx),
+        Some(MenuName::Screen),
+        "Enter has nothing to choose"
+    );
+    opened.press(cx, "down");
+    opened.press(cx, "enter");
+    assert_eq!(opened.menu(cx), None);
+    assert_eq!(opened.front(cx), ScreenName::Home, "the first item");
 }
 
 #[gpui_kit::test]
@@ -976,6 +994,52 @@ fn open_unsaved(cx: &mut TestAppContext, count: usize) -> RequestOpened {
     opened
 }
 
+/// 確認のダイアログが出ているか。
+fn asking(visual: &mut VisualTestContext) -> bool {
+    visual.update(|window, _| window.has_active_prompt())
+}
+
+/// 画面が何かを聞いている間は、保存していないものが無くてもウィンドウを閉じない。
+#[gpui_kit::test]
+fn the_window_stays_open_while_another_question_waits(cx: &mut TestAppContext) {
+    let opened = open_unsaved(cx, 0);
+    let mut visual = VisualTestContext::from_window(opened.handle, cx);
+    let answer = visual.update(|window, cx| {
+        let question = Confirm {
+            title: "title".into(),
+            message: "message".into(),
+            lose: "lose".into(),
+            save: None,
+            cancel: "cancel".into(),
+        };
+        confirm(question, window, cx)
+    });
+    assert!(
+        !visual.simulate_close(),
+        "the question must be answered first"
+    );
+    opened.click(&mut visual.cx, CONFIRM_LOSE.into());
+    assert_eq!(
+        visual.cx.foreground_executor().block_test(answer),
+        Answer::Lose
+    );
+    assert!(visual.simulate_close(), "nothing waits any more");
+}
+
+/// メニューから出した問いも、メニューが閉じた後にフォーカスを持つ。
+#[gpui_kit::test]
+fn a_question_asked_from_a_menu_keeps_the_focus(cx: &mut TestAppContext) {
+    let opened = open_unsaved(cx, 1);
+    opened.click(cx, ids::menu(MenuName::File));
+    opened.click(cx, ids::menu_item(&Quit));
+    cx.run_until_parked();
+    opened.render(cx);
+    let focused = cx.update_window(opened.handle, |_, window, _| {
+        window.find(CONFIRM_CANCEL).focused()
+    });
+    assert_eq!(focused.expect("the window is open"), Some(true));
+}
+
 /// 保存していないものが無ければ聞かずに閉じ、あれば聞いて、キャンセルならその画面を前に出す。
 #[gpui_kit::test]
 fn closing_the_window_asks_when_a_screen_has_unsaved_things(cx: &mut TestAppContext) {
@@ -983,20 +1047,20 @@ fn closing_the_window_asks_when_a_screen_has_unsaved_things(cx: &mut TestAppCont
     let opened = open_unsaved(cx, 0);
     let mut visual = VisualTestContext::from_window(opened.handle, cx);
     assert!(visual.simulate_close(), "the window closes without asking");
-    assert!(!visual.has_pending_prompt(), "no question is asked");
+    assert!(!asking(&mut visual), "no question is asked");
 
     // 1以上なら聞く。
     let opened = open_unsaved(cx, 1);
     let mut visual = VisualTestContext::from_window(opened.handle, cx);
     assert!(!visual.simulate_close(), "the window stays open");
-    assert!(visual.has_pending_prompt(), "the question comes first");
+    assert!(asking(&mut visual), "the question comes first");
     // 答える前にもう一度閉じようとしても、問いは増えない。
     assert!(!visual.simulate_close(), "the window still waits");
 
     // キャンセルすると、保存していないものを持つ画面が前に出る。
-    visual.simulate_prompt_answer("キャンセル");
+    opened.click(&mut visual.cx, CONFIRM_CANCEL.into());
     visual.run_until_parked();
-    assert!(!visual.has_pending_prompt(), "only one question was asked");
+    assert!(!asking(&mut visual), "only one question was asked");
     let front = visual.cx.update(|cx| opened.shell.read(cx).front());
     assert_eq!(front, ScreenName::Play, "the unsaved screen comes first");
 }

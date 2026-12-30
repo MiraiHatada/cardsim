@@ -223,7 +223,7 @@ pub fn serve(
     shared.stop.store(true, Ordering::Release);
     shared.halt.store(true, Ordering::Release);
     commands.wake();
-    shared.frames_ready.notify_all();
+    shared.wake_frame_waiters();
     clock.wake();
     let _ = capture_thread.join();
     let _ = reader_thread.join();
@@ -417,6 +417,15 @@ impl Shared {
 
     fn error(&self, message: String) {
         self.post(Event::Error(cardsim_nerve::ErrorMessage { message }));
+    }
+
+    /// `stop` または `source_ended` を更新した後に呼ぶ。
+    ///
+    /// `frames` のロックを一度取ってから `frames_ready` に通知する。
+    /// ロックを取らないと、待つ側が条件を確認してから待ちに入るまでの間に通知を取りこぼし、待ち続けることがある。
+    fn wake_frame_waiters(&self) {
+        drop(self.frames.lock().expect("the frame lock is not poisoned"));
+        self.frames_ready.notify_all();
     }
 
     fn mark_processed(&self, time_ms: u64) {
@@ -857,7 +866,7 @@ fn capture_loop(
                 // 元が尽きたら、選ばれて待っている最後の1枚を読み切ってから終わる。
                 // 後の `quit` や入力の終わりで捨てるのは、まだ読んでいないフレームだけ。
                 shared.source_ended.store(true, Ordering::Release);
-                shared.frames_ready.notify_all();
+                shared.wake_frame_waiters();
                 shared.log("the frame source ended");
                 shared.wait_source_drained();
                 running = false;
@@ -1055,5 +1064,50 @@ mod tests {
         assert_eq!(read_time(&last), Some(500));
         advance_time(&last, 700);
         assert_eq!(read_time(&last), Some(700));
+    }
+
+    /// 待つ側が条件を確認してから待ちに入るまで `frames` のロックを保持し、その間は通知処理が完了しないことを確かめる。
+    #[test]
+    fn waking_the_frame_waiters_waits_for_the_frame_lock() {
+        let shared = Arc::new(Shared {
+            outbox: Arc::new(Outbox::default()),
+            log: Arc::new(Log {
+                sink: Mutex::new(Box::new(std::io::sink())),
+            }),
+            stop: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            halt: Arc::new(AtomicBool::new(false)),
+            source_ended: AtomicBool::new(false),
+            last_processed: AtomicU64::new(NO_TIME),
+            last_captured: AtomicU64::new(NO_TIME),
+            frames: Mutex::new(Frames::default()),
+            frames_ready: Condvar::new(),
+        });
+        let held = shared.frames.lock().expect("the frame lock");
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                ready_tx.send(()).expect("the ready signal");
+                shared.wake_frame_waiters();
+                done_tx.send(()).expect("the signal");
+            })
+        };
+        // 通知側が動き出す前に計り終えると、ロックを取らない誤りを見逃す。
+        ready_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the waking thread runs");
+        // ロックを解放するまでは完了の合図が届かないはずなので、待ち時間が短くても誤って失敗することはない。
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the waiters were woken while the frame lock was held"
+        );
+        drop(held);
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(60)).is_ok(),
+            "the waiters are woken after the frame lock is released"
+        );
+        waker.join().expect("the waking thread");
     }
 }

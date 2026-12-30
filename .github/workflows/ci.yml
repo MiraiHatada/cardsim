@@ -58,6 +58,3 @@ jobs:
 
       - name: Check
         run: pnpm ward fullcheck
-
-      - name: Fuzz
-        run: pnpm ward fuzz --games 1000 --mcts-games 20

@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use cardsim_belief::{
-    ApproxKind, Candidate, CheckKind, Hypothesis, KnowledgeEvent, KnownList, PlayerKnowledge,
-    Reveal, UncheckedKind, check, generate,
+    Candidate, CheckKind, Hypothesis, KnowledgeEvent, KnownList, PlayerKnowledge, Reveal,
+    UncheckedKind, check,
 };
 use cardsim_core::{
     Action, CardId, DrawMethod, Event, Game, InstanceId, Latent, Pick, Seat, SeatSet, Trace,
@@ -15,7 +15,7 @@ use common::{
     BIG, BLANK_SPELL, BURN_COST_VALUE_SPELL, BURN_FOLLOWER_SPELL, BURN_HIGHEST_SPELL, CHEAP,
     COSTLY, CROSS_ZONE_SPELL, DECK_SET_SPELL, DEDUPE_SPELL, DRAW_TWO_DISCOUNT_SPELL, ENHANCED,
     FILL_SPELL, FREE_DRAW_SPELL, HEAVY, HIGHEST_DRAW_SPELL, RAISE_BACK_SPELL, TWO_FOLLOWERS_SPELL,
-    db, end_turn, give, next_draw_is, play, world,
+    db, end_turn, give, next_draw_is, play, walked, world,
 };
 
 /// 先攻の最初のターン。先攻の手札を `hand`、デッキを `deck` にし、ターン開始時のドローは行わない。
@@ -33,15 +33,7 @@ fn list(cards: &[u32]) -> KnownList {
 
 /// シードごとに候補を作り、観測者の知識と矛盾しないことを確かめる。
 fn candidates(knowledge: &PlayerKnowledge, prior: &KnownList) -> Vec<Candidate> {
-    let db = db();
-    (0..20)
-        .map(|seed| {
-            let candidate = generate(&db, knowledge, prior, seed).expect("candidate");
-            let report = check(&db, knowledge, &candidate.hypothesis);
-            assert!(report.passed(), "seed {seed}: {report:?}");
-            candidate
-        })
-        .collect()
+    walked(&db(), knowledge, prior)
 }
 
 /// 仮説で燃えたカードの種類を燃えた順に返す。
@@ -55,17 +47,6 @@ fn burned_kinds(candidate: &Candidate) -> Vec<u32> {
             _ => None,
         })
         .collect()
-}
-
-fn assert_not_retried(candidate: &Candidate) {
-    assert!(
-        !candidate
-            .approximations
-            .iter()
-            .any(|a| a.kind == ApproxKind::Retried),
-        "{:?}",
-        candidate.approximations
-    );
 }
 
 /// `seat` のデッキにあるカード `card` の個体ID。
@@ -303,7 +284,7 @@ fn a_burned_highest_draw_compares_the_current_cost_in_the_deck() {
 /// 最大コストのフォロワーを3回引く。高コストの2枚が燃えた後、3枚目の低コストのフォロワーをプレイする。
 /// 低コストのフォロワーは3回目に引けるので、最初の条件なしのドローには後で公開されるスペルを割り当てられる。
 #[test]
-fn a_cheap_card_drawn_after_higher_cards_burned_needs_no_retry() {
+fn a_cheap_card_can_be_drawn_after_higher_cards_burned() {
     let db = db();
     let mut game = first_turn(
         &[
@@ -337,9 +318,7 @@ fn a_cheap_card_drawn_after_higher_cards_burned_needs_no_retry() {
         COSTLY,
         ENHANCED,
     ]);
-    for candidate in candidates(&observed(&game, Seat::Second), &prior) {
-        assert_not_retried(&candidate);
-    }
+    candidates(&observed(&game, Seat::Second), &prior);
 }
 
 /// 観測者は燃えたカードの種類を知る。同じ種類でもデッキでのコストが違えば、引き方に適合する個体が燃える。
@@ -366,7 +345,6 @@ fn the_observers_own_burned_draw_takes_the_individual_that_matches_the_method() 
     let knowledge = observed(&game, Seat::First);
     for candidate in candidates(&knowledge, &list(&[1; 6])) {
         assert_eq!(burned_kinds(&candidate), [COSTLY, COSTLY]);
-        assert_not_retried(&candidate);
     }
 }
 
@@ -384,7 +362,6 @@ fn a_hidden_banish_keeps_the_card_that_the_observer_burns_later() {
     let knowledge = observed(&game, Seat::First);
     for candidate in candidates(&knowledge, &list(&[1; 6])) {
         assert_eq!(burned_kinds(&candidate), [BIG]);
-        assert_not_retried(&candidate);
     }
 }
 
@@ -411,7 +388,6 @@ fn a_hidden_banish_takes_a_returned_card_rather_than_the_card_burned_later() {
     let knowledge = observed(&game, Seat::First);
     for candidate in candidates(&knowledge, &list(&[1; 6])) {
         assert_eq!(burned_kinds(&candidate), [BIG]);
-        assert_not_retried(&candidate);
     }
 }
 

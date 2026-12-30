@@ -25,12 +25,33 @@ export function lex(source: string): readonly Lexeme[] {
   const chars = Array.from(source);
   const n = chars.length;
   const newlines: number[] = [];
-  for (let index = 0; index < n; index += 1) {
-    if (chars[index] === "\n") {
-      newlines.push(index);
+  const direct = source.length === n;
+  const offsets = direct ? undefined : new Uint32Array(n + 1);
+  if (offsets !== undefined) {
+    let unit = 0;
+    for (let index = 0; index < n; index += 1) {
+      offsets[index] = unit;
+      const char = chars[index] ?? "";
+      if (char === "\n") {
+        newlines.push(index);
+      }
+      unit += char.length;
+    }
+    offsets[n] = unit;
+  } else {
+    for (let index = 0; index < n; index += 1) {
+      if (chars[index] === "\n") {
+        newlines.push(index);
+      }
     }
   }
-  const lineOf = (index: number): number => partitionPoint(newlines, (line) => line < index) + 1;
+  let lineCursor = 0;
+  const lineOf = (index: number): number => {
+    while (lineCursor < newlines.length && (newlines[lineCursor] ?? 0) < index) {
+      lineCursor += 1;
+    }
+    return lineCursor + 1;
+  };
   const out: Lexeme[] = [];
   let i = 0;
   while (i < n) {
@@ -40,34 +61,34 @@ export function lex(source: string): readonly Lexeme[] {
       i += 1;
       continue;
     }
-    if (startsWith(chars, i, ["/", "/"])) {
+    if (c === "/" && chars[i + 1] === "/") {
       i = findFrom(chars, i, "\n") ?? n;
-      out.push(lexeme("comment", chars, start, i, lineOf(start)));
+      out.push(lexeme("comment", source, offsets, start, i, lineOf(start)));
       continue;
     }
-    if (startsWith(chars, i, ["/", "*"])) {
+    if (c === "/" && chars[i + 1] === "*") {
       let depth = 1;
       i += 2;
       while (depth > 0) {
         if (i >= n) {
           throw new Error("unterminated block comment");
         }
-        if (startsWith(chars, i, ["/", "*"])) {
+        if (chars[i] === "/" && chars[i + 1] === "*") {
           depth += 1;
           i += 2;
-        } else if (startsWith(chars, i, ["*", "/"])) {
+        } else if (chars[i] === "*" && chars[i + 1] === "/") {
           depth -= 1;
           i += 2;
         } else {
           i += 1;
         }
       }
-      out.push(lexeme("comment", chars, start, i, lineOf(start)));
+      out.push(lexeme("comment", source, offsets, start, i, lineOf(start)));
       continue;
     }
     const rawEnd = rawStringEnd(chars, i);
     if (rawEnd !== undefined) {
-      out.push(lexeme("string", chars, start, rawEnd, lineOf(start)));
+      out.push(lexeme("string", source, offsets, start, rawEnd, lineOf(start)));
       i = rawEnd;
       continue;
     }
@@ -85,7 +106,7 @@ export function lex(source: string): readonly Lexeme[] {
           j += 1;
         }
       }
-      out.push(lexeme("string", chars, start, j + 1, lineOf(start)));
+      out.push(lexeme("string", source, offsets, start, j + 1, lineOf(start)));
       i = j + 1;
       continue;
     }
@@ -117,7 +138,7 @@ export function lex(source: string): readonly Lexeme[] {
       }
       end = j;
     }
-    out.push(lexeme("code", chars, start, end, lineOf(start)));
+    out.push(lexeme("code", source, offsets, start, end, lineOf(start)));
     i = end;
   }
   return out;
@@ -242,12 +263,17 @@ export function partitionPoint(
 
 function lexeme(
   kind: Kind,
-  chars: readonly string[],
+  source: string,
+  offsets: Uint32Array | undefined,
   start: number,
   end: number,
   line: number,
 ): Lexeme {
-  return { kind, text: chars.slice(start, end).join(""), line, start, end };
+  const text =
+    offsets === undefined
+      ? source.slice(start, end)
+      : source.slice(offsets[start] ?? 0, offsets[end] ?? 0);
+  return { kind, text, line, start, end };
 }
 
 function blankRange(chars: string[], start: number, end: number): void {
@@ -285,13 +311,6 @@ function rawStringEnd(chars: readonly string[], i: number): number | undefined {
   return position + terminator.length;
 }
 
-function startsWith(chars: readonly string[], i: number, pattern: readonly string[]): boolean {
-  if (chars.length < i + pattern.length) {
-    return false;
-  }
-  return pattern.every((char, offset) => chars[i + offset] === char);
-}
-
 function findFrom(chars: readonly string[], from: number, needle: string): number | undefined {
   for (let index = from; index < chars.length; index += 1) {
     if (chars[index] === needle) {
@@ -318,13 +337,29 @@ function findPattern(
 }
 
 function isWhitespace(char: string): boolean {
+  const code = char.charCodeAt(0);
+  if (code < 0x80) {
+    return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  }
   return /^\s$/u.test(char);
 }
 
 function isAlphanumeric(char: string): boolean {
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 0x80) {
+    return (
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a)
+    );
+  }
   return ALPHANUMERIC.test(char);
 }
 
 function isNumeric(char: string): boolean {
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 0x80) {
+    return code >= 0x30 && code <= 0x39;
+  }
   return NUMERIC.test(char);
 }

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use cardsim_belief::{KnownList, PlayerKnowledge, generate, open_decklist};
+use cardsim_belief::{GenerateError, KnownList, PlayerKnowledge, generate, open_decklist};
 use cardsim_core::{CardDb, CardId, Game, Phase, Seat};
 use cardsim_data::CardCatalog;
 use cardsim_eumenides::{Agent, GreedyAgent};
@@ -128,18 +128,17 @@ fn play_and_collect(
 }
 
 /// 開始盤面の手番のプレイヤーの知識だけから作った候補。相手のデッキのリストは公開として読む。
-pub fn candidate_board(db: &CardDb, candidate: &Candidate, index: usize) -> Game {
+/// 上限に届いて作れなければ `None`。
+pub fn candidate_board(db: &CardDb, candidate: &Candidate, index: usize) -> Option<Game> {
     let knowledge =
         PlayerKnowledge::observe(&candidate.game, candidate.seat).expect("a decision point");
     let list = open_decklist(&candidate.game, candidate.seat).expect("a sealed game");
-    generate(
-        db,
-        &knowledge,
-        &KnownList::new(list),
-        0x9E37_79B9_7F4A_7C15 ^ index as u64,
-    )
-    .expect("a candidate")
-    .game
+    let seed = 0x9E37_79B9_7F4A_7C15 ^ index as u64;
+    match generate(db, &knowledge, &KnownList::new(list), seed) {
+        Ok(candidate) => Some(candidate.game),
+        Err(GenerateError::LimitReached) => None,
+        Err(e) => panic!("a candidate: {e}"),
+    }
 }
 
 /// 盤面をターンの番号に散らして残す。

@@ -207,8 +207,18 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |duration| duration.as_nanos())
         ));
+        remove_leftover(&dir);
         std::fs::create_dir_all(&dir).expect("the temporary directory");
         dir
+    }
+
+    /// 前の実行で作ったディレクトリが残っていれば削除する。削除に失敗したら panic する。
+    fn remove_leftover(dir: &Path) {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove {}: {error}", dir.display()),
+        }
     }
 
     /// 同じミリ秒でも名前を分け、上書きしない。

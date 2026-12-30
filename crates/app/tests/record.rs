@@ -1,7 +1,6 @@
 //! 対局のセッションを `.kamo` の記録に書く。書き手の不変条件と、デッキの並び・注釈を確かめる。
 
 use cardsim_app::{Cards, Environment, GameSetup, Notice, PlayerRecord, RecordProblem, Session};
-use cardsim_eumenides::GreedyAgent;
 use cardsim_kamo::{Annotations, CardValue, Row, parse_record, write_record};
 
 mod common;
@@ -27,12 +26,8 @@ fn played(cards: &Cards) -> (GameSetup, cardsim_kamo::Record) {
         [player(&sword, "greedy"), player(&dragon, "human")],
     );
     let mut session = Session::start(cards, setup.clone()).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(9);
-    for _ in 0..40 {
-        if session.is_over() || session.step_agent(cards, &mut greedy).is_none() {
-            break;
-        }
-    }
+    common::play_greedy(cards, &mut session, 0, 40);
+    common::assert_both_choices(&session);
     let record = session.to_record(cards).expect("the record writes");
     (setup, record)
 }
@@ -88,12 +83,7 @@ fn a_game_started_from_a_damo_writes_its_class_into_the_seat() {
         )
         .expect("the test decks are valid");
     let mut session = Session::start(&cards, setup).expect("the test decks are valid");
-    let mut greedy = GreedyAgent::new(9);
-    for _ in 0..10 {
-        if session.is_over() || session.step_agent(&cards, &mut greedy).is_none() {
-            break;
-        }
-    }
+    common::play_greedy(&cards, &mut session, 9, 10);
     let record = session.to_record(&cards).expect("the record writes");
     assert_eq!(
         record.seats[0].value.class,
@@ -123,7 +113,7 @@ fn a_seat_without_a_visible_class_cannot_be_saved() {
         [hidden(), hidden()],
     );
     let mut session = Session::start(&cards, setup).expect("the test decks are valid");
-    let mut greedy = GreedyAgent::new(9);
+    let mut greedy = common::greedy_agent(9);
     session.step_agent(&cards, &mut greedy).expect("a move");
     assert_eq!(
         session.to_record(&cards),
@@ -250,12 +240,7 @@ fn the_setup_sorts_the_decks_before_the_game_starts() {
         );
     }
     let mut session = Session::start(&cards, setup.clone()).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(3);
-    for _ in 0..10 {
-        if session.is_over() || session.step_agent(&cards, &mut greedy).is_none() {
-            break;
-        }
-    }
+    common::play_greedy(&cards, &mut session, 3, 10);
     let record = session.to_record(&cards).expect("the record writes");
     assert_eq!(record_deck(&record, 0).expand(), setup.decks[0]);
     assert_eq!(record_deck(&record, 1).expand(), setup.decks[1]);

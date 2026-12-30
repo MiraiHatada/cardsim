@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use clap::Parser;
 
-use cardsim_core::{Action, CardDb, Phase, Seat};
+use cardsim_core::{Action, CardDb, Game, Phase, Seat};
 use cardsim_data::CardCatalog;
 use cardsim_describe::describe_action;
 use cardsim_eumenides::{
@@ -199,7 +199,18 @@ fn main() {
     println!("cards: {}, seed {}", cards_json.display(), opts.seed);
     let candidates = collect_boards(&db, opts.seed);
     println!("boards collected: {}", candidates.len());
-    let picked = sample(&candidates, opts.per_turn, opts.boards);
+    let sampled = sample(&candidates, opts.per_turn, opts.boards);
+    // 候補を作れない盤面は標本から外す。
+    let total = sampled.len();
+    let (picked, dets): (Vec<Candidate>, Vec<Game>) = sampled
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, cand)| candidate_board(&db, &cand, i).map(|det| (cand, det)))
+        .unzip();
+    println!(
+        "boards left out without a candidate: {}",
+        total - picked.len()
+    );
     let turns: BTreeMap<u32, usize> = {
         let mut m = BTreeMap::new();
         for c in &picked {
@@ -233,25 +244,24 @@ fn main() {
     let mut rows = Vec::with_capacity(picked.len());
     let mut tsv = String::from(TSV_HEADER);
     tsv.push('\n');
-    for (i, cand) in picked.iter().enumerate() {
-        let det = candidate_board(&db, cand, i);
+    for (i, (cand, det)) in picked.iter().zip(&dets).enumerate() {
         let b = Stats::of(&enumerate_plans(
             &db,
-            &det,
+            det,
             cand.seat,
             PlanKey::BoardKey,
             &search,
         ));
         let a = Stats::of(&enumerate_plans(
             &db,
-            &det,
+            det,
             cand.seat,
             PlanKey::StateHash,
             &search,
         ));
         let raw = Stats::of(&enumerate_plans(
             &db,
-            &det,
+            det,
             cand.seat,
             PlanKey::None,
             &raw_config,
@@ -284,14 +294,14 @@ fn main() {
 
     print_distributions(&rows);
     print_tables(&rows);
-    print_top(&db, &catalog, &picked, &rows, &search);
-    print_probes(&db, &picked, &rows, opts.probe_boards);
+    print_top(&db, &catalog, &picked, &dets, &rows, &search);
+    print_probes(&db, &dets, &rows, opts.probe_boards);
     print_true_boards(&db, &picked, &rows, &search, opts.true_boards);
-    print_deep(&db, &picked, &rows, &opts);
+    print_deep(&db, &dets, &rows, &opts);
 }
 
 /// 重い盤面を、数がどこまで伸びるか分かるほど広い上限で測り直す。
-fn print_deep(db: &CardDb, picked: &[Candidate], rows: &[Row], opts: &Options) {
+fn print_deep(db: &CardDb, dets: &[Game], rows: &[Row], opts: &Options) {
     if opts.deep == 0 {
         return;
     }
@@ -306,9 +316,8 @@ fn print_deep(db: &CardDb, picked: &[Candidate], rows: &[Row], opts: &Options) {
     order.sort_by_key(|&i| std::cmp::Reverse(rows[i].b.plans));
     for &i in order.iter().take(opts.deep) {
         let row = &rows[i];
-        let cand = &picked[i];
-        let det = candidate_board(db, cand, i);
-        let report = enumerate_plans(db, &det, cand.seat, PlanKey::BoardKey, &config);
+        let det = &dets[i];
+        let report = enumerate_plans(db, det, row.seat, PlanKey::BoardKey, &config);
         println!(
             "#{i} turn {} {} {} (hand {}, my board {}, opponent board {}, PP {})",
             row.turn, row.deck, row.class, row.hand, row.my_board, row.opp_board, row.pp
@@ -475,6 +484,7 @@ fn print_top(
     db: &CardDb,
     catalog: &CardCatalog,
     picked: &[Candidate],
+    dets: &[Game],
     rows: &[Row],
     search: &PlanConfig,
 ) {
@@ -490,7 +500,7 @@ fn print_top(
     for &i in order.iter().take(10) {
         let row = &rows[i];
         let cand = &picked[i];
-        let det = candidate_board(db, cand, i);
+        let det = &dets[i];
         let seat = match row.seat {
             Seat::First => "first",
             Seat::Second => "second",
@@ -509,10 +519,10 @@ fn print_top(
             row.a.plans,
             row.raw.plans,
         );
-        println!("  me: {}", card_names(catalog, &det, cand.seat));
+        println!("  me: {}", card_names(catalog, det, cand.seat));
         println!(
             "  opponent: {}",
-            card_names(catalog, &det, cand.seat.other())
+            card_names(catalog, det, cand.seat.other())
         );
         let mut first: Vec<(Action, PlanReport)> = Vec::new();
         for action in det.legal_actions(db) {
@@ -533,7 +543,7 @@ fn print_top(
         for (action, report) in first.iter().take(6) {
             println!(
                 "    {} -> leaves {}{}",
-                describe_action(&det, catalog, *action, Locale::Ja),
+                describe_action(det, catalog, *action, Locale::Ja),
                 report.plans,
                 if report.truncated { "+" } else { "" }
             );
@@ -547,7 +557,7 @@ fn print_top(
 /// 集合の違いを、マージで失われうる盤面の手がかりにする。
 ///
 /// マージ数が多い盤面から指定件数を調べる。
-fn print_probes(db: &CardDb, picked: &[Candidate], rows: &[Row], probe_boards: usize) {
+fn print_probes(db: &CardDb, dets: &[Game], rows: &[Row], probe_boards: usize) {
     println!("\n== checking the merges (board key, one ply ahead) ==");
     let config = PlanConfig {
         max_nodes: 50_000,
@@ -565,14 +575,13 @@ fn print_probes(db: &CardDb, picked: &[Candidate], rows: &[Row], probe_boards: u
     let mut failed = 0usize;
     let mut boards = 0usize;
     for &i in order.iter().take(probe_boards) {
-        let cand = &picked[i];
-        let det = candidate_board(db, cand, i);
-        let report = enumerate_plans(db, &det, cand.seat, PlanKey::BoardKey, &config);
+        let det = &dets[i];
+        let report = enumerate_plans(db, det, rows[i].seat, PlanKey::BoardKey, &config);
         boards += 1;
         for probe in &report.probes {
             let (Ok(first), Ok(second)) = (
-                replay(db, &det, &probe.first),
-                replay(db, &det, &probe.second),
+                replay(db, det, &probe.first),
+                replay(db, det, &probe.second),
             ) else {
                 failed += 1;
                 continue;

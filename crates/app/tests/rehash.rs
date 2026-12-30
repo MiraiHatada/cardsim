@@ -6,7 +6,6 @@ use cardsim_app::{
     CardId, Cards, GameSetup, PlayerRecord, RehashError, RehashStop, Session, rehash_record,
     rehash_record_file, write_file,
 };
-use cardsim_eumenides::GreedyAgent;
 use cardsim_kamo::{
     CardValue, Hash, Position, Record, ResultValue, Row, ValueRow, row_text, write_record,
 };
@@ -27,12 +26,8 @@ fn played(cards: &Cards) -> Record {
         [player(&sword, "greedy"), player(&dragon, "human")],
     );
     let mut session = Session::start(cards, setup).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(9);
-    for _ in 0..40 {
-        if session.is_over() || session.step_agent(cards, &mut greedy).is_none() {
-            break;
-        }
-    }
+    common::play_greedy(cards, &mut session, 0, 40);
+    common::assert_both_choices(&session);
     session.to_record(cards).expect("the record writes")
 }
 

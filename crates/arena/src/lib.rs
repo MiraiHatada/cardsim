@@ -73,6 +73,10 @@ pub struct Stats {
     pub games_a_second: u64,
     pub steps: usize,
     pub turns: u64,
+    /// A側が候補を作れず、合法手から一様に選んだ手の数（`Agent::blind_moves`）。
+    pub blind_moves_a: u64,
+    /// B側が候補を作れず、合法手から一様に選んだ手の数。
+    pub blind_moves_b: u64,
 }
 
 impl Stats {
@@ -87,6 +91,8 @@ impl Stats {
         self.games_a_second += other.games_a_second;
         self.steps += other.steps;
         self.turns += other.turns;
+        self.blind_moves_a += other.blind_moves_a;
+        self.blind_moves_b += other.blind_moves_b;
     }
 }
 
@@ -166,6 +172,8 @@ pub fn play_games(
                         }
                         None => play_game(db, decks, seed, &mut agents, max_steps),
                     };
+                    local.blind_moves_a += u64::from(agent_a.blind_moves());
+                    local.blind_moves_b += u64::from(agent_b.blind_moves());
                     match played {
                         Some((outcome, steps, turns)) => {
                             local.steps += steps;

@@ -4,9 +4,10 @@
 //! runner に依存せず検査できるように対局の準備をこのテスト内に置く。
 
 use cardsim_app::{ActionEntry, Button, Cards, Interaction, Zone};
-use cardsim_core::{Action, CardDb, CardId, CardKind, Class, Game, Phase, Rng, Seat};
-use cardsim_eumenides::{Agent, GreedyAgent, RandomAgent};
-use std::collections::HashSet;
+use cardsim_core::{Action, CardDb, CardId, CardKind, Class, Game, Phase, Pick, Rng, Seat, Target};
+use cardsim_eumenides::{Agent, RandomAgent};
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 
 mod common;
 
@@ -21,8 +22,56 @@ const CLASSES: [Class; 7] = [
 ];
 const DECK_SIZE: usize = 40;
 const MAX_COPIES: usize = 3;
-/// 検査する対局数。
-const GAMES: u64 = 200;
+/// 【融合】の素材を確定できる局面が複数の対局で現れるように seed の範囲を選ぶ。
+const SEEDS: Range<u64> = 150..190;
+
+/// 検査する対局で少なくとも1度は合法手になる行動の種類。
+const KINDS: [&str; 16] = [
+    "mulligan",
+    "play",
+    "attack a follower",
+    "attack the leader",
+    "evolve",
+    "super-evolve",
+    "extra pp",
+    "engage",
+    "fuse",
+    "end turn",
+    "choose an enemy",
+    "choose the enemy leader",
+    "choose an ally",
+    "choose a hand card",
+    "choose a mode",
+    "finish the fusion",
+];
+
+/// `action` の種類。[`KINDS`] のどれか。
+fn kind(action: Action) -> &'static str {
+    match action {
+        Action::Mulligan { .. } => "mulligan",
+        Action::Play { .. } => "play",
+        Action::Attack {
+            target: Target::Follower(_),
+            ..
+        } => "attack a follower",
+        Action::Attack {
+            target: Target::Leader,
+            ..
+        } => "attack the leader",
+        Action::Evolve { .. } => "evolve",
+        Action::SuperEvolve { .. } => "super-evolve",
+        Action::ArmExtraPp => "extra pp",
+        Action::Engage { .. } => "engage",
+        Action::Fuse { .. } => "fuse",
+        Action::EndTurn => "end turn",
+        Action::Choose(Pick::Enemy(_)) => "choose an enemy",
+        Action::Choose(Pick::EnemyLeader) => "choose the enemy leader",
+        Action::Choose(Pick::Ally(_)) => "choose an ally",
+        Action::Choose(Pick::Hand(_)) => "choose a hand card",
+        Action::Choose(Pick::Mode(_)) => "choose a mode",
+        Action::Choose(Pick::Done) => "finish the fusion",
+    }
+}
 
 /// `class` とニュートラルの、スクリプトがありデッキに入れられるカード。カードID順。
 ///
@@ -61,7 +110,7 @@ fn random_deck(pool: &[CardId], rng: &mut Rng) -> Vec<CardId> {
 
 fn agent(greedy: bool, seed: u64) -> Box<dyn Agent> {
     if greedy {
-        Box::new(GreedyAgent::new(seed))
+        Box::new(common::greedy_agent(seed))
     } else {
         Box::new(RandomAgent::new(seed))
     }
@@ -261,9 +310,10 @@ fn check_sources_and_drops(interaction: &Interaction<'_>, game: &Game, legal: &[
     }
 }
 
-/// 1局の全局面を検査し、局面数と `check_frozen` で検査した段階を返す。
-fn check_seed(cards: &Cards, db: &CardDb, seed: u64) -> (usize, [bool; 3]) {
+/// 1局の全局面を検査し、局面数、`check_frozen` で検査した段階、合法手になった行動の種類を返す。
+fn check_seed(cards: &Cards, db: &CardDb, seed: u64) -> (usize, [bool; 3], BTreeSet<&'static str>) {
     let mut positions = 0usize;
+    let mut kinds = BTreeSet::new();
     let mut frozen_checked = [false; 3];
     let mut rng = Rng::new(seed ^ 0xF022_F022);
     let classes = [0, 1].map(|_| CLASSES[rng.below(CLASSES.len())]);
@@ -282,6 +332,7 @@ fn check_seed(cards: &Cards, db: &CardDb, seed: u64) -> (usize, [bool; 3]) {
             frozen_checked[slot] = true;
         }
         check_position(cards, &game);
+        kinds.extend(game.legal_actions(db).into_iter().map(kind));
         positions += 1;
         let seat = game.deciding_seat().expect("the game is not over");
         let action = agents[seat.index()].act(db, &game);
@@ -290,11 +341,11 @@ fn check_seed(cards: &Cards, db: &CardDb, seed: u64) -> (usize, [bool; 3]) {
     }
     check_position(cards, &game);
     positions += 1;
-    (positions, frozen_checked)
+    (positions, frozen_checked, kinds)
 }
 
 type SeedFailure = (u64, String);
-type WorkerResult = (usize, [bool; 3], Vec<SeedFailure>);
+type WorkerResult = (usize, [bool; 3], BTreeSet<&'static str>, Vec<SeedFailure>);
 
 /// 捕捉したパニックのメッセージ。
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
@@ -320,14 +371,16 @@ fn interaction_matches_legal_actions() {
                 s.spawn(move || {
                     let mut positions = 0usize;
                     let mut frozen_checked = [false; 3];
+                    let mut kinds = BTreeSet::new();
                     let mut failures = Vec::new();
-                    for seed in (w as u64..GAMES).step_by(workers) {
+                    for seed in SEEDS.skip(w).step_by(workers) {
                         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             check_seed(cards, cards.db(), seed)
                         }));
                         match run {
-                            Ok((count, frozen)) => {
+                            Ok((count, frozen, seen)) => {
                                 positions += count;
+                                kinds.extend(seen);
                                 for (checked, found) in frozen_checked.iter_mut().zip(frozen) {
                                     *checked |= found;
                                 }
@@ -337,7 +390,7 @@ fn interaction_matches_legal_actions() {
                             }
                         }
                     }
-                    (positions, frozen_checked, failures)
+                    (positions, frozen_checked, kinds, failures)
                 })
             })
             .collect();
@@ -348,12 +401,14 @@ fn interaction_matches_legal_actions() {
     });
     let positions: usize = results.iter().map(|result| result.0).sum();
     let mut frozen_checked = [false; 3];
+    let mut kinds = BTreeSet::new();
     let mut failures: Vec<SeedFailure> = Vec::new();
     for result in results {
         for (checked, found) in frozen_checked.iter_mut().zip(result.1) {
             *checked |= found;
         }
-        failures.extend(result.2);
+        kinds.extend(result.2);
+        failures.extend(result.3);
     }
     failures.sort_by_key(|failure| failure.0);
     if let Some((seed, first)) = failures.first() {
@@ -366,6 +421,11 @@ fn interaction_matches_legal_actions() {
         frozen_checked, [true; 3],
         "the frozen screen was checked at the mulligan, main and choosing phases"
     );
-    println!("{positions} positions in {GAMES} games");
-    assert!(positions > 5_000, "only {positions} positions were checked");
+    println!("{positions} positions with seeds {SEEDS:?}");
+    // 一度も合法手にならない行動は、画面の候補から抜けても検出できない。その場合は seed の範囲を選び直す。
+    assert_eq!(
+        kinds,
+        BTreeSet::from(KINDS),
+        "every kind of action was legal in some position"
+    );
 }

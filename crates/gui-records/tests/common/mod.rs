@@ -11,8 +11,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use cardsim_app::{
-    AgentKind, Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, GameSetup,
-    Match, PlayerRecord, RecordId, ScreenName, Session, Settings, UserStore,
+    AgentKind, Annotated, Annotations, CardEntry, CardId, Cards, Class, DeckBody, DeckFile, DeckId,
+    DeckList, DeckSave, DeckVersionId, Environment, Format, GameSetup, Match, NewDeck,
+    PlayerRecord, RecordId, ScreenName, Session, Settings, UserStore,
 };
 use cardsim_gui_frame::{Requests, ScreenEntry, SettingsStore, Shared, Shell};
 use cardsim_gui_play::{Gap, PlayOptions, PlayTabs, PlayView};
@@ -430,6 +431,54 @@ pub(crate) fn insert(store: &mut UserStore, text: &str) -> RecordId {
     let id = write.insert_record(text).expect("the record is inserted");
     write.commit().expect("the write commits");
     id
+}
+
+/// ロイヤルのデッキを2版分DBに保存し、デッキIDと古い順に並べた版IDを返す。
+pub(crate) fn add_deck_with_two_versions(
+    store: &mut UserStore,
+    name: &str,
+) -> (DeckId, [DeckVersionId; 2]) {
+    let cards: [CardEntry; 0] = [];
+    let format = Format::rotation(Environment::new(10, 0));
+    let mut write = store.write().expect("the write starts");
+    let deck = write
+        .insert_deck(&NewDeck {
+            name,
+            class: Class::Sword,
+            format,
+            cards: &cards,
+        })
+        .expect("the deck is inserted");
+    write.commit().expect("the write commits");
+    let first = store
+        .deck(deck)
+        .expect("the deck reads")
+        .expect("the deck is stored")
+        .version_id;
+    let mut write = store.write().expect("the write starts");
+    let saved = write
+        .save_deck(
+            deck,
+            &DeckList::from_entries(Class::Sword, [(CardId::new(1), 1)]),
+            format,
+        )
+        .expect("the second version saves");
+    write.commit().expect("the write commits");
+    match saved {
+        DeckSave::Saved(second) => (deck, [first, second]),
+        DeckSave::Unchanged(_) => panic!("other cards make a new version"),
+    }
+}
+
+/// 記録に保存したデッキの版IDを先攻、後攻の順にDBから読み出す。
+pub(crate) fn deck_versions(db: &Path, id: RecordId) -> [Option<DeckVersionId>; 2] {
+    UserStore::open(db)
+        .expect("the store opens")
+        .record(id)
+        .expect("the record reads")
+        .expect("the record is stored")
+        .entry
+        .deck_version_ids
 }
 
 /// 名前付きの記録をDBに3件登録し、記録の画面を前面に出す。

@@ -2,9 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use cardsim_belief::{
-    ApproxKind, Candidate, Hypothesis, KnownList, PlayerKnowledge, Replay, check, generate,
-};
+use cardsim_belief::{Candidate, Hypothesis, KnownList, PlayerKnowledge, Replay, check};
 use cardsim_core::{
     Action, CardDb, CardId, EnterSource, Event, Game, Pick, RandomValue, ReserveZone, Seat,
 };
@@ -14,7 +12,7 @@ use common::{
     ADD_DESTROYED_TO_DECK_SPELL, ADD_TO_DECK_SPELL, ADD_TOKEN_SPELL, ADDED_TOKEN, BLANK_SPELL,
     BOOST_SPELL, BOUNCE_SPELL, COPY_HAND_SPELL, COSTLY, DESTROY_SPELL, DISCOUNT_FOLLOWER,
     DOUBLE_FUSE_SPELL, FREE_DRAW_SPELL, HAND_TO_DECK_SPELL, PUT_HAND_SPELL, REPLACE_DECK_SPELL,
-    choose_hand, db, end_turn, give, hand_index, next_draw_is, play, world,
+    choose_hand, db, end_turn, give, hand_index, next_draw_is, play, walked, world,
 };
 
 /// 真の仮説が検査を通り、シードごとの候補も観測者の知識と矛盾しないことを確かめる。
@@ -30,29 +28,11 @@ fn candidates_agree_for(game: &Game, observer: Seat, prior: &[u32]) -> Vec<Candi
     let report = check(&db, &knowledge, &truth);
     assert!(report.passed(), "truth: {report:?}");
     let prior = KnownList::new(prior.iter().map(|&card| CardId::new(card)).collect());
-    (0..40)
-        .map(|seed| {
-            let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-            let report = check(&db, &knowledge, &candidate.hypothesis);
-            assert!(report.passed(), "seed {seed}: {report:?}");
-            assert_leaves_from_their_zone(&db, &candidate.hypothesis, seed);
-            candidate
-        })
-        .collect()
-}
-
-/// どの候補も作り直していないことを確かめる。個体を取り違えても作り直すと検査を通るので、検査だけでは見分けられない。
-fn assert_not_retried(candidates: &[Candidate]) {
-    for candidate in candidates {
-        assert!(
-            !candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-            "{:?}",
-            candidate.approximations
-        );
+    let candidates = walked(&db, &knowledge, &prior);
+    for (candidate, seed) in candidates.iter().zip(0..) {
+        assert_leaves_from_their_zone(&db, &candidate.hypothesis, seed);
     }
+    candidates
 }
 
 /// 手札とデッキから出る個体は、出る時点でその領域にある。検査は終わりの枚数を比べるだけで、途中の食い違いが打ち消し合うと見逃す。
@@ -273,7 +253,35 @@ fn a_hidden_put_from_the_hand_keeps_the_card_that_is_played_later() {
     let position = hand_index(&game, Seat::First, 2);
     choose_hand(&mut game, &db, position);
     play(&mut game, &db, Seat::First, 2);
-    assert_not_retried(&candidates_agree_for(&game, Seat::Second, &hand));
+    candidates_agree_for(&game, Seat::Second, &hand);
+}
+
+/// 手札から場に出たカードの種類しか見えなくても、引いていなければ初期手札の個体だと分かる。
+/// デッキに同じ種類の個体が残っていても、手札に一度もプレイしない札があっても候補を作れる。
+#[test]
+fn a_hidden_put_without_a_draw_takes_a_card_of_the_initial_hand() {
+    let db = db();
+    let board = |spare: &[u32], deck: &[u32]| {
+        let mut hand = vec![2, 2, BOUNCE_SPELL, BOUNCE_SPELL, PUT_HAND_SPELL];
+        hand.extend(spare);
+        let mut game = world(&db, &hand, deck, &[], &[1; 8], 1);
+        play(&mut game, &db, Seat::First, 2);
+        play(&mut game, &db, Seat::First, 2);
+        for _ in 0..2 {
+            play(&mut game, &db, Seat::First, BOUNCE_SPELL);
+            game.step(&db, Action::Choose(Pick::Ally(0)))
+                .expect("choose the follower to return");
+        }
+        play(&mut game, &db, Seat::First, PUT_HAND_SPELL);
+        let position = hand_index(&game, Seat::First, 2);
+        choose_hand(&mut game, &db, position);
+        play(&mut game, &db, Seat::First, 2);
+        let prior = [&hand[..], deck].concat();
+        candidates_agree_for(&game, Seat::Second, &prior);
+    };
+    board(&[], &[2; 3]);
+    board(&[], &[BLANK_SPELL; 3]);
+    board(&[BLANK_SPELL], &[]);
 }
 
 /// 融合の素材が見えないときは、手札に加わって後でプレイされるカードよりも、種類を推測した個体を優先して選ぶ。
@@ -416,7 +424,7 @@ fn a_card_added_to_the_deck_is_drawn_before_its_discount() {
     play(&mut game, &db, Seat::Second, DISCOUNT_FOLLOWER);
     let mut prior = hand.to_vec();
     prior.extend([BLANK_SPELL; 6]);
-    assert_not_retried(&candidates_agree_for(&game, Seat::First, &prior));
+    candidates_agree_for(&game, Seat::First, &prior);
 }
 
 /// 置き換えたデッキのカードを後で手札からプレイするなら、それまでに引いている。

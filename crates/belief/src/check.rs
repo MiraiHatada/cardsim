@@ -831,7 +831,7 @@ fn any_option_choice(
 }
 
 /// プレイした個体 `card` が、公開されたプレイの値と合うか。
-fn check_play(
+pub(crate) fn check_play(
     db: &CardDb,
     card: &cardsim_core::ReserveCard,
     played: &cardsim_core::PublicPlay,

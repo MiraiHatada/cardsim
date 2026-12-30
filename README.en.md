@@ -1,6 +1,7 @@
 # cardsim
 
 [![CI](https://img.shields.io/github/actions/workflow/status/MiraiHatada/cardsim/ci.yml?branch=main&label=CI)](https://github.com/MiraiHatada/cardsim/actions/workflows/ci.yml)
+[![Fuzz](https://img.shields.io/github/actions/workflow/status/MiraiHatada/cardsim/fuzz.yml?branch=main&label=fuzz)](https://github.com/MiraiHatada/cardsim/actions/workflows/fuzz.yml)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-lightgrey)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6)](#)
 
@@ -16,7 +17,7 @@ An unofficial Shadowverse: Worlds Beyond simulator for Windows.
 
 ## Contact
 
-Use [Issues](https://github.com/MiraiHatada/cardsim/issues) or email num4ta@gmail.com.
+Use [Issues](https://github.com/MiraiHatada/cardsim/issues) or see my [GitHub profile](https://github.com/MiraiHatada).
 
 ## License
 

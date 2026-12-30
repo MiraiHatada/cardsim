@@ -8,8 +8,8 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement, RenderOnce, Rgba, Role,
-    SharedString, TestSupportExt as _, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, IntoElement, ParentElement, RenderOnce,
+    Rgba, Role, SharedString, TestSupportExt as _, Window, div, px,
 };
 
 use crate::palette::Palette;
@@ -137,6 +137,8 @@ pub struct RoleButton {
     ready: bool,
     /// つなげた並びの中にあるか。
     joined: bool,
+    /// 呼び出し側が指定したフォーカスハンドル。
+    focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
 }
 
@@ -157,6 +159,7 @@ impl RoleButton {
             compact: false,
             ready: false,
             joined: false,
+            focus: None,
             on_click: None,
         }
     }
@@ -229,6 +232,13 @@ impl RoleButton {
         self
     }
 
+    /// フォーカスハンドルを指定すると、マウス操作の後もEnterで押せるボタンを枠線で示す。
+    #[must_use]
+    pub fn focus(mut self, focus: Option<FocusHandle>) -> Self {
+        self.focus = focus;
+        self
+    }
+
     #[must_use]
     pub fn on_click(
         mut self,
@@ -275,13 +285,14 @@ impl RenderOnce for RoleButton {
             (Some(icon), None) => icon.into(),
             (None, label) => label.clone().unwrap_or_default(),
         };
-        let focus = window
+        let own = window
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        // 最後の入力がキーボードのときだけフォーカスの線を描く。
-        let focus_line =
-            self.enabled && focus.is_focused(window) && window.last_input_was_keyboard();
+        // ハンドルの指定がなければ、最後の入力がキーボードのときだけフォーカスの線を描く。
+        let shown = self.focus.is_some() || window.last_input_was_keyboard();
+        let focus = self.focus.unwrap_or(own);
+        let focus_line = self.enabled && focus.is_focused(window) && shown;
         let selected = match self.role {
             ButtonRole::Choice { selected } => Some(selected),
             _ => None,

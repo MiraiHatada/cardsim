@@ -2,20 +2,13 @@
 
 use std::rc::Rc;
 
-use cardsim_app::{Action, CardInfo, CrestKey, DiscName, Seat, Zone};
+use cardsim_app::{Action, CrestKey, DiscName, Seat, Zone};
 use cardsim_gui_parts::palette::Palette;
-use cardsim_gui_parts::widgets::Handler;
+use cardsim_gui_parts::widgets::{Handler, InfoCard};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Div, Entity, Stateful, Window};
 
 use crate::drag::{DragCard, DragPreview};
-
-/// 詳細を出すカード。
-#[derive(Clone, Debug)]
-pub struct InfoCard {
-    pub image_key: Option<String>,
-    pub info: CardInfo,
-}
 
 /// 盤面での操作を画面に知らせるコールバック。
 /// 操作を受けない盤面（[`BoardScene::operable`](crate::BoardScene::operable) が偽）は、`inspect`・`inspect_crest`・`cancel`・`latest` だけを返す。

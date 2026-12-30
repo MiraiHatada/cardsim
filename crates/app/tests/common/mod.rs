@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use cardsim_app::{
-    Annotated, Annotations, CardEntry, Cards, Class, DeckBody, DeckFile, Environment, load_deck,
+    Annotated, Annotations, CardEntry, CardId, Cards, Class, DeckBody, DeckFile, Environment,
+    Session, load_deck,
 };
-use cardsim_core::{Action, Game, Phase, Rng, Seat};
+use cardsim_cards::{CardIdTable, TableCard, TablePrinting};
+use cardsim_core::{Action, Game, Phase, Pick, Rng, Seat};
+use cardsim_eumenides::{GreedyAgent, GreedyConfig};
 use cardsim_testcards::TestDeck;
 
 /// 自作のカードの `Cards`。スクリプトは組み込まない。
@@ -23,6 +26,48 @@ pub(crate) fn test_cards() -> Cards {
     let catalog = cardsim_testcards::catalog_of(&db);
     let table = cardsim_testcards::table_of(&db);
     Cards::from_parts(db, catalog, table)
+}
+
+/// 古い弾でしか印刷されず、最新のローテーションでは使えないカード。
+pub(crate) const OLD_CARD: CardId = CardId::new(304);
+/// `FIRST_SWORD` の別の印刷。
+pub(crate) const FIRST_SWORD_PRINTING: CardId = CardId::new(9101);
+/// 自作のロイヤルの1枚目。
+pub(crate) const FIRST_SWORD: CardId = CardId::new(101);
+
+/// [`test_cards`] の [`OLD_CARD`] を第1弾の印刷にし、[`FIRST_SWORD_PRINTING`] を足した `Cards`。
+pub(crate) fn cards_with_an_old_card() -> Cards {
+    let db = cardsim_testcards::db();
+    let catalog = cardsim_testcards::catalog_of(&db);
+    let original = cardsim_testcards::table_of(&db);
+    let cards: Vec<TableCard> = original.iter().cloned().collect();
+    let printings: Vec<TablePrinting> = original
+        .printings()
+        .copied()
+        .map(|printing| TablePrinting {
+            card_set_id: if printing.card == OLD_CARD {
+                10001
+            } else {
+                printing.card_set_id
+            },
+            ..printing
+        })
+        .chain([TablePrinting {
+            id: FIRST_SWORD_PRINTING.raw(),
+            card: FIRST_SWORD,
+            card_set_id: 10010,
+        }])
+        .collect();
+    let table = CardIdTable::from_parts(cards, printings).expect("the test table is valid");
+    Cards::from_parts(db, catalog, table)
+}
+
+/// テスト用に `name` ごとに一時ディレクトリを作り、作成前の利用者のDBのパスを返す。
+pub(crate) fn temp_db(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("cardsim-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("a temporary root");
+    root.join("user.db")
 }
 
 /// カードIDテーブルとスクリプトから作った `Cards`。名前は `card-<id>`、文面は空。
@@ -68,6 +113,44 @@ pub(crate) fn test_sword() -> DeckFile {
 /// 自作のカードのドラゴンのデッキ。
 pub(crate) fn test_dragon() -> DeckFile {
     deck_file(&cardsim_testcards::decks()[1])
+}
+
+/// テスト用の対局を指すエージェント。見えない情報の候補を1つに絞る。
+pub(crate) fn greedy_agent(seed: u64) -> GreedyAgent {
+    GreedyAgent::with_config(
+        seed,
+        GreedyConfig {
+            candidates: 1,
+            ..GreedyConfig::default()
+        },
+    )
+}
+
+/// 貪欲法で `session` を最大 `limit` 手進める。
+/// 終局せずに `limit` 手を指し終えたら `true`。
+pub(crate) fn play_greedy(cards: &Cards, session: &mut Session, seed: u64, limit: usize) -> bool {
+    let mut agent = greedy_agent(seed);
+    for _ in 0..limit {
+        if session.is_over() || session.step_agent(cards, &mut agent).is_none() {
+            return false;
+        }
+    }
+    !session.is_over()
+}
+
+/// 記録に両方の選択を書いて読み戻せるよう、手札と相手の場からそれぞれ1回以上選んだことを確かめる。
+pub(crate) fn assert_both_choices(session: &Session) {
+    let chose = |want: fn(&Pick) -> bool| {
+        session
+            .steps()
+            .iter()
+            .any(|step| matches!(&step.action, Some(Action::Choose(pick)) if want(pick)))
+    };
+    assert!(chose(|pick| matches!(pick, Pick::Hand(_))), "a hand choice");
+    assert!(
+        chose(|pick| matches!(pick, Pick::Enemy(_))),
+        "a choice on the enemy field"
+    );
 }
 
 /// `ArmExtraPp` を除くランダムな合法手で、`stop` を満たす盤面まで進める。

@@ -1,0 +1,607 @@
+//! 対局の出来事を順にたどって候補を作る。
+//!
+//! 隠れた引き・選択・変身は、その時点の手札とデッキから選ぶ。知識と食い違えば最初からやり直す。
+//! 返すのは [`check`] を通った候補だけで、上限まで作れなければエラーにする。
+
+mod assign;
+mod cards;
+mod choose;
+mod demand;
+mod follow;
+mod origin;
+mod range;
+mod select;
+mod walk;
+
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+
+use cardsim_core::{CardDb, CardId, Rng, Trace};
+
+pub use self::choose::ChoiceKind;
+use self::choose::Sampling;
+use self::demand::Analysis;
+pub use self::follow::{Followed, ShutOut};
+use self::origin::HandTransforms;
+use self::select::{Memory, Trail};
+use self::walk::{Walk, Walked};
+use crate::assemble::{OpponentZones, assemble_game};
+use crate::knowledge::PlayerKnowledge;
+use crate::prior::{DeckPrior, count_cards};
+use crate::{Candidate, Hypothesis, check};
+
+/// [`Generator::generate`] が経歴を最初からたどる回数の上限。
+/// 複数の呼び出しで分け合う場合は、この値を [`Generator::generate_within`] に渡す残り回数の初期値にする。
+pub const ATTEMPT_LIMIT: usize = 200;
+/// 同じデッキでこの回数進め直して作れなければ、覚えた食い違いを捨て、デッキを引き直す。
+///
+/// 引き直すのは、観測が起きないデッキを捨てるため。毎回引き直すと、作りやすいデッキが多く出る。
+/// 覚えた重みには下限が無いので、積み続けると本当の選び方がほとんど出なくなる。
+const RESTARTS_PER_DECK: usize = 25;
+/// 同じデッキでこの回数続けて食い違うまでは、食い違いを覚えない。
+///
+/// 覚えると早く作れるが、当たり外れのある隠れた選択では、出る経歴の割合が偏る。
+const RESTARTS_BEFORE_LEARNING: usize = 10;
+/// 手に入らないカードがあるデッキを、続けて引き直す回数の上限。
+const DECKS: usize = 8;
+
+/// 進め直しで候補を作れなかった理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenerateError {
+    /// 事前分布が、見えたカードを含むデッキを返せない。
+    PriorExhausted,
+    /// このデッキの経歴は無い。枚数を数えて言えるときだけ。
+    NoHistory,
+    /// 経歴をたどる回数か、最初のデッキを引き直す回数が上限に達した。経歴が無いとは限らない。
+    LimitReached,
+}
+
+impl core::fmt::Display for GenerateError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            GenerateError::PriorExhausted => "the prior has no deck that contains the seen cards",
+            GenerateError::NoHistory => "no history exists for the sampled deck",
+            GenerateError::LimitReached => "no history was found within the limit",
+        })
+    }
+}
+
+impl core::error::Error for GenerateError {}
+
+/// 同じ知識から候補を繰り返し作る。使い回すのは乱数シードに依存しない計算結果だけ。
+pub struct Generator<'a> {
+    db: &'a CardDb,
+    knowledge: Cow<'a, PlayerKnowledge>,
+    analysis: Analysis,
+    transforms: HandTransforms,
+}
+
+/// 知識・事前分布・乱数シードから候補を1つ作る。候補ごとに準備が必要。
+pub fn generate(
+    db: &CardDb,
+    knowledge: &PlayerKnowledge,
+    prior: &dyn DeckPrior,
+    seed: u64,
+) -> Result<Candidate, GenerateError> {
+    Generator::new(db, knowledge).generate(prior, seed)
+}
+
+impl<'a> Generator<'a> {
+    /// 観測者の知識を借りて候補を作る準備をする。
+    pub fn new(db: &'a CardDb, knowledge: &'a PlayerKnowledge) -> Self {
+        Self::build(db, Cow::Borrowed(knowledge))
+    }
+
+    /// 観測者の知識を受け取り、持ったまま候補を作る。
+    pub fn new_owned(db: &'a CardDb, knowledge: PlayerKnowledge) -> Self {
+        Self::build(db, Cow::Owned(knowledge))
+    }
+
+    fn build(db: &'a CardDb, knowledge: Cow<'a, PlayerKnowledge>) -> Self {
+        let analysis = Analysis::new(db, &knowledge);
+        let transforms = HandTransforms::new(db, &knowledge, &analysis);
+        Self {
+            db,
+            knowledge,
+            analysis,
+            transforms,
+        }
+    }
+
+    /// 同じ `prior` と `seed` からは同じ候補を作る。
+    pub fn generate(&self, prior: &dyn DeckPrior, seed: u64) -> Result<Candidate, GenerateError> {
+        let mut attempts = ATTEMPT_LIMIT;
+        self.generate_within(prior, seed, &mut attempts)
+    }
+
+    /// 経歴を頭からたどる回数を残り `attempts` までにして候補を作り、使った回数を引く。
+    /// デッキの抽選は数えない。最初のデッキを引けなければ残り回数は減らない。残りが0なら抽選もしない。
+    /// 残りが足りる限り、[`Self::generate`] と同じ候補を作る。
+    pub fn generate_within(
+        &self,
+        prior: &dyn DeckPrior,
+        seed: u64,
+        attempts: &mut usize,
+    ) -> Result<Candidate, GenerateError> {
+        if *attempts == 0 {
+            return Err(GenerateError::LimitReached);
+        }
+        let mut rng = Rng::new(seed);
+        let mut deck = self.sample_deck(prior, &mut rng)?;
+        let mut counts = count_cards(deck.iter().copied());
+        // 覚えた食い違いはこの呼び出しの中だけで使う。
+        let mut memory = Memory::default();
+        for restarts in 0..*attempts {
+            // 引き直しに失敗しても、今のデッキに経歴が無いとは言えないので続ける。
+            if restarts > 0 && restarts % RESTARTS_PER_DECK == 0 {
+                memory = Memory::default();
+                if let Ok(next) = self.sample_deck(prior, &mut rng)
+                    && next != deck
+                {
+                    deck = next;
+                    counts = count_cards(deck.iter().copied());
+                }
+            }
+            let mut trail = Trail::default();
+            let mut sampling = Sampling(&mut rng);
+            let plan = origin::choose(
+                &self.analysis,
+                &self.transforms,
+                &counts,
+                &memory,
+                &mut sampling,
+                &mut trail,
+            );
+            let walked = Walk::new(
+                self.db,
+                &self.knowledge,
+                &self.analysis,
+                &deck,
+                plan,
+                &memory,
+                &mut sampling,
+                &mut trail,
+            )
+            .and_then(Walk::run);
+            match walked {
+                Ok(walked) => {
+                    if let Some(candidate) =
+                        self.candidate(walked, deck.clone(), seed, restarts, &mut rng)
+                        && check(self.db, &self.knowledge, &candidate.hypothesis).passed()
+                    {
+                        *attempts -= restarts + 1;
+                        return Ok(candidate);
+                    }
+                }
+                Err(dead) if restarts % RESTARTS_PER_DECK >= RESTARTS_BEFORE_LEARNING => {
+                    memory.learn(&dead, &trail);
+                }
+                Err(_) => {}
+            }
+        }
+        *attempts = 0;
+        Err(GenerateError::LimitReached)
+    }
+
+    /// 需要の種類が手に入りうるデッキを引く。
+    fn sample_deck(
+        &self,
+        prior: &dyn DeckPrior,
+        rng: &mut Rng,
+    ) -> Result<Vec<CardId>, GenerateError> {
+        let analysis = &self.analysis;
+        let size = analysis.hidden_initial_hand.len()
+            + analysis.hidden_initial_deck
+            + analysis.known_initial.len();
+        // 公開で生まれた個体がある種類は、名前の無い需要も満たしうる。
+        let born: Vec<CardId> = analysis
+            .births
+            .keys()
+            .filter_map(|id| analysis.kinds.get(id).copied())
+            .collect();
+        let mut first: Option<Vec<CardId>> = None;
+        let mut varied = false;
+        for _ in 0..DECKS {
+            let deck = prior
+                .sample(&analysis.seen, rng)
+                .ok_or(GenerateError::PriorExhausted)?;
+            let counts = count_cards(deck.iter().copied());
+            if deck.len() == size
+                && analysis.demands.iter().all(|d| {
+                    analysis.is_born(d)
+                        || born.contains(&d.kind)
+                        || analysis.obtainable(d.kind, &counts)
+                })
+            {
+                return Ok(deck);
+            }
+            match &first {
+                Some(first) => varied |= *first != deck,
+                None => first = Some(deck),
+            }
+        }
+        // 引いたデッキがすべて同じなら、そのデッキについて経歴が無いと返す。
+        Err(if varied {
+            GenerateError::LimitReached
+        } else {
+            GenerateError::NoHistory
+        })
+    }
+
+    fn candidate(
+        &self,
+        walked: Walked,
+        mut deck: Vec<CardId>,
+        seed: u64,
+        restarts: usize,
+        rng: &mut Rng,
+    ) -> Option<Candidate> {
+        let Walked {
+            completed,
+            hand,
+            deck: cards,
+            banished,
+            unit_private,
+            next_synth,
+            mut approximations,
+        } = walked;
+        let game = assemble_game(
+            self.db,
+            &self.knowledge,
+            OpponentZones {
+                hand,
+                deck: cards,
+                banished: &banished,
+                unit_private: &unit_private,
+                next_synth,
+                next_hidden: self.analysis.next_hidden,
+                deck_kinds: &deck,
+            },
+            seed,
+            rng,
+            &mut approximations,
+        )?;
+        let mut trace = Trace::new();
+        for event in completed {
+            trace.push(event);
+        }
+        deck.sort_unstable();
+        Some(Candidate {
+            game,
+            hypothesis: Hypothesis {
+                opponent_deck: deck,
+                completed: trace,
+            },
+            approximations,
+            restarts,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    use cardsim_core::effect::Target;
+    use cardsim_core::{
+        Ability, Action, CardDef, CardKind, DrawMethod, Effect, Game, InstanceId, Phase,
+        RandomValue, ReserveCard, ReserveZone, Seat, Trigger, Value,
+    };
+
+    use super::assign::Slots;
+    use super::demand::{Creation, CreationSource, Demand, DrawSlot, SlotKind};
+    use super::origin::{self, Plan};
+    use super::select::Dead;
+    use super::*;
+
+    const FIRST: CardId = CardId::new(1);
+    const SECOND: CardId = CardId::new(2);
+
+    /// 後攻の手札が `FIRST` 1枚、山札が `SECOND` 3枚の盤面を、先攻が見る。
+    fn opening() -> (CardDb, PlayerKnowledge) {
+        let mut db = CardDb::new();
+        for id in [FIRST, SECOND] {
+            db.insert(CardDef {
+                id,
+                kind: CardKind::Follower,
+                cost: 1,
+                atk: 1,
+                life: 1,
+                ..Default::default()
+            });
+        }
+        let mut game = Game::new(&db, [vec![FIRST; 10], vec![FIRST; 10]], 1).expect("setup");
+        game.phase = Phase::Main(Seat::First);
+        game.turn = 1;
+        game.detach_with_seed(1);
+        let card = |n: u32, id: CardId| ReserveCard::new(InstanceId(1000 + n), id);
+        game.players[0].hand = vec![card(1, FIRST)];
+        game.players[0].deck = vec![card(2, FIRST)].into();
+        game.players[1].hand = vec![card(3, FIRST)];
+        game.players[1].deck = vec![card(4, SECOND), card(5, SECOND), card(6, SECOND)].into();
+        game.seal_setup(&db).expect("seal");
+        let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+        (db, knowledge)
+    }
+
+    #[test]
+    fn a_mismatch_of_the_initial_hand_is_remembered_in_the_next_deal() {
+        let (db, knowledge) = opening();
+        let analysis = Analysis::new(&db, &knowledge);
+        let arrival = analysis.hidden_initial_hand[0];
+        // 0番の出来事だと、覚えた時期の番号が違っていても同じ鍵になる。
+        assert!(arrival > 0);
+        let deck = [FIRST, FIRST, FIRST, SECOND];
+        let first_dealt = |memory: &Memory| {
+            (0..200)
+                .filter(|&seed| {
+                    let mut rng = Rng::new(seed);
+                    let mut trail = Trail::default();
+                    let mut sampling = Sampling(&mut rng);
+                    let walk = Walk::new(
+                        &db,
+                        &knowledge,
+                        &analysis,
+                        &deck,
+                        Plan::default(),
+                        memory,
+                        &mut sampling,
+                        &mut trail,
+                    )
+                    .expect("the hand is dealt");
+                    walk.initial_hand.last() == Some(&FIRST)
+                })
+                .count()
+        };
+        let mut memory = Memory::default();
+        assert!(first_dealt(&memory) > 100);
+        let dead = Dead::Mismatch {
+            cards: vec![(FIRST, arrival)],
+        };
+        for _ in 0..1000 {
+            memory.learn(&dead, &Trail::default());
+        }
+        assert!(first_dealt(&memory) < 10);
+    }
+
+    /// `one_kind` の出来事が2枚を作り、2つの需要の種類が違うとき、作るカードに当てる種類。
+    fn created_kinds(one_kind: bool) -> Vec<Vec<CardId>> {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        analysis.demands = [FIRST, SECOND]
+            .map(|kind| Demand {
+                kind,
+                deadline: 100,
+                present_by: 100,
+                presence: false,
+                name: None,
+                fit: None,
+            })
+            .into();
+        analysis.creations = vec![Creation {
+            at: 0,
+            capacity: 2,
+            kind: None,
+            one_kind,
+            zone: ReserveZone::Hand,
+            source: CreationSource::None,
+            of_observer: false,
+        }];
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        (0..32)
+            .map(|seed| {
+                let plan = origin::choose(
+                    &analysis,
+                    &transforms,
+                    &crate::prior::CardCounts::new(),
+                    &Memory::default(),
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                );
+                plan.created.get(&0).cloned().unwrap_or_default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_hidden_creation_event_is_given_one_kind() {
+        assert!(created_kinds(true).iter().all(|kinds| kinds.len() == 1));
+        // コピーは1枚ごとに種類が違ってよい。
+        assert!(created_kinds(false).iter().all(|kinds| kinds.len() == 2));
+    }
+
+    /// 先攻の手札が `hand`、山札が `deck`、後攻の手札が `second` の盤面。
+    fn table(db: &CardDb, hand: &[CardId], deck: &[CardId], second: &[CardId]) -> Game {
+        let list = vec![FIRST; 10];
+        let mut game = Game::new(db, [list.clone(), list], 1).expect("setup");
+        game.phase = Phase::Main(Seat::First);
+        game.turn = 1;
+        game.players[0].max_pp = 10;
+        game.players[0].pp = 10;
+        game.players[1].max_pp = 9;
+        game.detach_with_seed(1);
+        let mut next = 1000;
+        let mut make = |cards: &[CardId]| -> Vec<ReserveCard> {
+            cards
+                .iter()
+                .map(|&id| {
+                    next += 1;
+                    ReserveCard::new(InstanceId(next), id)
+                })
+                .collect()
+        };
+        game.players[0].hand = make(hand);
+        game.players[0].deck = make(deck).into();
+        game.players[1].hand = make(second);
+        game.players[1].deck = make(&[FIRST, FIRST, FIRST]).into();
+        game.seal_setup(db).expect("seal");
+        game
+    }
+
+    const COPY: CardId = CardId::new(3);
+    const DRAW: CardId = CardId::new(4);
+    const BOOST: CardId = CardId::new(5);
+    /// スペルブーストでコストが下がる3コストのフォロワー。
+    const DISCOUNTED: CardId = CardId::new(6);
+
+    fn spells() -> CardDb {
+        let (mut db, _) = opening();
+        let spell = |id: CardId, effect: Effect| CardDef {
+            id,
+            kind: CardKind::Spell,
+            cost: 0,
+            abilities: vec![Ability::new(Trigger::Spell, effect)],
+            ..Default::default()
+        };
+        db.insert(spell(COPY, Effect::CopyEnemyHand(1)));
+        db.insert(spell(DRAW, Effect::Draw(Value::Const(1))));
+        db.insert(spell(
+            BOOST,
+            Effect::Spellboost(Target::AllyHandCards, Value::Const(1)),
+        ));
+        db.insert(CardDef {
+            id: DISCOUNTED,
+            kind: CardKind::Follower,
+            cost: 3,
+            atk: 1,
+            life: 1,
+            has_spellboost: true,
+            abilities: vec![Ability::new(
+                Trigger::spellboosted(),
+                Effect::ModifyCost(Target::This, -1),
+            )],
+            ..Default::default()
+        });
+        db
+    }
+
+    fn play(game: &mut Game, db: &CardDb, card: CardId) {
+        let seat = game.deciding_seat().expect("a seat to move");
+        let hand = game
+            .player(seat)
+            .hand
+            .iter()
+            .position(|c| c.card() == card)
+            .expect("the card is in the hand");
+        game.step(db, Action::Play { hand }).expect("play");
+    }
+
+    fn draws(game: &mut Game, seat: Seat, card: CardId) {
+        game.give_values(vec![RandomValue::DeckCard {
+            seat,
+            card,
+            state: None,
+        }]);
+    }
+
+    #[test]
+    fn a_card_copied_from_the_hand_and_played_later_is_one_demand() {
+        let db = spells();
+        // 先攻が、後攻の手札のカードをコピーする。後攻は、その後そのカードをプレイする。
+        let mut game = table(&db, &[COPY], &[FIRST], &[SECOND]);
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 0,
+            card: SECOND,
+        }]);
+        play(&mut game, &db, COPY);
+        draws(&mut game, Seat::Second, FIRST);
+        game.step(&db, Action::EndTurn).expect("end the turn");
+        play(&mut game, &db, SECOND);
+        let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+        let analysis = Analysis::new(&db, &knowledge);
+        let demands: Vec<&Demand> = analysis
+            .demands
+            .iter()
+            .filter(|d| d.kind == SECOND)
+            .collect();
+        assert_eq!(demands.len(), 1, "{demands:?}");
+        assert!(demands[0].present_by < demands[0].deadline, "{demands:?}");
+    }
+
+    #[test]
+    fn a_burned_draw_serves_a_missed_draw_but_not_a_later_use() {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        let at = analysis.hidden_initial_hand[0] + 1;
+        analysis.slots = [SlotKind::Draw, SlotKind::Burned, SlotKind::Draw]
+            .map(|kind| DrawSlot {
+                at,
+                method: DrawMethod::Any,
+                kind,
+            })
+            .into();
+        // 0番は初期の手札の枠。
+        let def = db.get(FIRST);
+        let slots = |found: Slots| found.iter().collect::<Vec<_>>();
+        assert_eq!(
+            slots(analysis.use_window(&db, def, 0, 1, usize::MAX)),
+            vec![1, 3]
+        );
+        assert_eq!(
+            slots(analysis.miss_window(&db, def, 1, usize::MAX)),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_kind_the_observer_cannot_hold_is_hardly_copied_from_the_observer() {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        analysis.demands = vec![Demand::new(SECOND, 100, None)];
+        analysis.creations = vec![Creation {
+            at: 0,
+            capacity: 1,
+            kind: None,
+            one_kind: false,
+            zone: ReserveZone::Hand,
+            source: CreationSource::None,
+            of_observer: true,
+        }];
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        let deck = crate::prior::CardCounts::from([(SECOND, 1)]);
+        let copied = (0..200)
+            .filter(|&seed| {
+                let plan = origin::choose(
+                    &analysis,
+                    &transforms,
+                    &deck,
+                    &Memory::default(),
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                );
+                !plan.created.is_empty()
+            })
+            .count();
+        // 観測者の札は `FIRST` だけ。
+        assert!(copied < 5, "{copied} of 200");
+    }
+
+    #[test]
+    fn a_slot_outside_the_range_is_still_possible() {
+        let db = spells();
+        // 安くなるカードは1回目の引きで来て、2コストで使われる。2回目の引きで来たら3コストになる。
+        let mut game = table(&db, &[DRAW, BOOST, DRAW], &[DISCOUNTED, SECOND], &[]);
+        draws(&mut game, Seat::First, DISCOUNTED);
+        play(&mut game, &db, DRAW);
+        play(&mut game, &db, BOOST);
+        draws(&mut game, Seat::First, SECOND);
+        play(&mut game, &db, DRAW);
+        play(&mut game, &db, DISCOUNTED);
+        let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+        let mut generator = Generator::new(&db, &knowledge);
+        let second_draw = generator.analysis.hidden_initial_hand.len() + 1;
+        for demand in &mut generator.analysis.demands {
+            if demand.kind == DISCOUNTED {
+                demand.fit = Some([second_draw].into_iter().collect());
+            }
+        }
+        let prior = crate::prior::KnownList::new(vec![DRAW, BOOST, DRAW, DISCOUNTED, SECOND]);
+        // 範囲の外の枠は下限の重みなので、上限に届く種もある。重みが0なら、どの種でも作れない。
+        let made = (0..16)
+            .filter(|&seed| generator.generate(&prior, seed).is_ok())
+            .count();
+        assert!(made > 0);
+    }
+}

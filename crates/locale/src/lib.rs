@@ -19,7 +19,7 @@ use alloc::string::String;
 mod screen;
 
 pub use screen::{
-    CARD_BACK, CardKindName, ClassName, CountName, DiscName, ExtraPpName, KeywordName,
+    AltFormName, CARD_BACK, CardKindName, ClassName, CountName, DiscName, ExtraPpName, KeywordName,
     MatchKindName, MenuName, ScreenName, SideName, SigilName, StatRow,
 };
 

@@ -28,13 +28,9 @@ fn sample_game() -> Match {
         sample_deck("env10/r1/dragon_ramp"),
     ];
     let session = session_of(&cards, decks, ["greedy", "greedy"], 11);
-    let mut m = Match::from_session(cards, session, AgentKind::Greedy, 11);
-    while let Some(job) = m.start_agent() {
-        assert!(m.receive_agent(job.think()));
-        assert!(m.commit_agent());
-    }
-    assert!(m.session().is_over());
-    m
+    let session = common::played_out(&cards, session, 11);
+    assert!(session.is_over());
+    Match::from_session(cards, session, AgentKind::Greedy, 11)
 }
 
 /// 16ミリ秒ずつ再生を進めて得た手の終わりの盤面。
@@ -97,6 +93,8 @@ fn every_move_of_a_sample_game_ends_on_the_board_of_the_match() {
 #[test]
 fn watching_the_whole_game_ends_on_the_latest_board() {
     let mut m = sample_game();
+    let moves = MoveList::of(m.session(), OPEN).moves().len();
+    assert!(moves > 40, "a whole game: {moves} moves");
     let latest = m
         .cards()
         .board_at(m.session(), m.session().len() - 1, OPEN)

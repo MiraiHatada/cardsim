@@ -1,10 +1,10 @@
 //! 画面の文言の言語。英語の欄はまだ無く、`Locale::En` でも日本語を返す。
 
 use cardsim_app::{
-    Action, BoardCardView, BoardStats, Button, Cards, DeckFile, DeckProblem, DeckRejection,
-    DeckTitle, GameSetup, HandView, Labels, Locale, MenuName, Notice, PhaseView, PlayerRecord,
-    ScreenName, Seat, SeatName, Session, ThoughtView, TimelineEntry, TimelineView, Visibility,
-    describe_action,
+    Action, BoardCardView, BoardStats, Button, Cards, DeckFile, DeckJudgment, DeckProblem,
+    DeckRejection, DeckTitle, FormatWord, GameSetup, HandView, Labels, Locale, MenuName, Notice,
+    PhaseView, PlayerRecord, ScreenName, Seat, SeatName, Session, ThoughtView, TimelineEntry,
+    TimelineView, Visibility, describe_action,
 };
 use cardsim_core::{
     CardId, CardKind, Class, Evolution, InstanceId, Keywords, Phase, Pick, SigilKind, Target,
@@ -391,6 +391,17 @@ fn the_sigil_label_names_the_kind_of_sigil() {
         labels.board_card(&clue).last().map(String::as_str),
         Some("証拠 2")
     );
+}
+
+/// 枚数は判定の横に出るので、帯の文は不足枚数に依らない。
+#[test]
+fn a_short_deck_is_told_it_lacks_cards_without_the_number() {
+    for missing in [1, 30] {
+        assert_eq!(
+            Labels::JA.deck_trouble(&DeckJudgment::Short { missing }, FormatWord::Rotation),
+            ["枚数が足りません"]
+        );
+    }
 }
 
 /// デッキの検査の文は、目録から引いた名前を受け取り、決まった形の文にする。

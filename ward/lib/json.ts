@@ -5,8 +5,13 @@ export function parseJson(text: string, where: string): unknown {
     const value: unknown = JSON.parse(text);
     return value;
   } catch (error) {
-    throw new Error(`${where}: invalid JSON: ${describeError(error)}`, { cause: error });
+    throw new Error(`${where}: invalid JSON: ${syntaxError(error)}`, { cause: error });
   }
+}
+
+/** `JSON.parse` は読めなかった入力をエラーに引用するので、改行を空白にして1行で出す。 */
+function syntaxError(error: unknown): string {
+  return describeError(error).replaceAll(/\s*\n\s*/gu, " ");
 }
 
 /** `unknown` のエラーを1行で表す。 */

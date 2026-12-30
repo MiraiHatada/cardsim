@@ -4,6 +4,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { mapLimit } from "../../lib/parallel.ts";
 import { trimStartWhitespace } from "../../lib/ja-style-read.ts";
 import type { NameMatcher } from "./check-cards.ts";
 import { textLines } from "./data.ts";
@@ -28,21 +29,28 @@ export async function scanCanonical(
   results: Results,
 ): Promise<Map<string, string>> {
   const defined = new Map<string, string>();
-  for (const document of canonical) {
+  const loaded = await mapLimit(canonical, 32, async (document) => {
     try {
       const found = await stat(join(root, document));
       if (!found.isFile()) {
-        results.failures.push(`canonical document missing: ${document}`);
-        continue;
+        return undefined;
       }
     } catch {
+      return undefined;
+    }
+    return await loader.view(document).codeAnalysis();
+  });
+  for (let index = 0; index < canonical.length; index += 1) {
+    const document = canonical[index] ?? "";
+    const source = loaded[index];
+    if (source === undefined) {
       results.failures.push(`canonical document missing: ${document}`);
       continue;
     }
-    const lines = (await loader.view(document).codeAnalysis()).lines();
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      const at = `${document}:${index + 1}`;
+    const lines = source.lines();
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+      const line = lines[lineIndex] ?? "";
+      const at = `${document}:${lineIndex + 1}`;
       let skip = 0;
       const definition = patterns.definition(line);
       if (definition !== undefined) {

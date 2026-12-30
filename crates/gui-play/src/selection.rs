@@ -6,7 +6,7 @@ use cardsim_app::{
     Action, Button as GameButton, Cards, ChoiceView, CrestKey, FusionPrompt, InstanceId, Match,
     PhaseView, Place, Session, Zone,
 };
-use cardsim_gui_board::InfoCard;
+use cardsim_gui_parts::widgets::InfoCard;
 use gpui_kit::Context;
 
 use super::view::PlayView;

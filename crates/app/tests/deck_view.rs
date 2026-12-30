@@ -51,6 +51,7 @@ fn deck(entries: &[(u32, u32)]) -> StoredDeck {
         },
         version_id: DeckVersionId::new(1),
         version_number: 1,
+        saved_at: 0,
         tags: Vec::new(),
         memo: String::new(),
         archetype: None,

@@ -1,5 +1,7 @@
 //! 手札のカードの同定を、合成した模様の画像で確かめる。
 
+use std::sync::OnceLock;
+
 use cardsim_core::CardId;
 use cardsim_nerve::{HandLayout, Unidentified};
 use cardsim_vision::gallery::{Gallery, Look, Source};
@@ -10,7 +12,7 @@ use cardsim_vision::hand::{
 use cardsim_vision::hand_layout::{Arrangement, Position};
 use cardsim_vision::hand_memory::HandMemory;
 use cardsim_vision::identify::ANSWER_INLIERS;
-use image::{DynamicImage, Rgba, RgbaImage};
+use image::{DynamicImage, RgbImage, Rgba, RgbaImage};
 
 #[path = "common/art.rs"]
 mod art;
@@ -27,17 +29,27 @@ const BADGE: CostBadge = CostBadge {
     d: 48.0,
 };
 
-fn gallery() -> Gallery {
-    let source = |card, seed| Source {
-        card: CardId::new(card),
-        look: Look::Normal,
-        image: pattern(seed),
-    };
-    Gallery::from_sources(&[
-        source(FIGHTER, 1),
-        source(OTHERS[0], 2),
-        source(OTHERS[1], 3),
-    ])
+fn gallery() -> &'static Gallery {
+    static GALLERY: OnceLock<Gallery> = OnceLock::new();
+    GALLERY.get_or_init(|| {
+        let source = |card, seed| Source {
+            card: CardId::new(card),
+            look: Look::Normal,
+            image: pattern_of(seed).clone(),
+        };
+        Gallery::from_sources(&[
+            source(FIGHTER, 1),
+            source(OTHERS[0], 2),
+            source(OTHERS[1], 3),
+        ])
+    })
+}
+
+/// `seed` の模様を1回だけ作り、テストどうしで共有する。
+fn pattern_of(seed: u64) -> &'static RgbImage {
+    static PATTERNS: OnceLock<[RgbImage; 4]> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| std::array::from_fn(|i| pattern(i as u64 + 1)));
+    &patterns[(seed - 1) as usize]
 }
 
 /// `seed` で決まる模様を `scale` 倍に縮め、バッジの中心 `(63.5, 109)` が `badge` に重なるように貼った1080pの画面。
@@ -48,7 +60,7 @@ fn screen(seed: u64, badge: (f32, f32), scale: f32) -> RgbaImage {
 /// [`screen`] と同じ貼り方で、`size` の画面を作る。
 fn frame_of(size: (u32, u32), seed: u64, badge: (f32, f32), scale: f32) -> RgbaImage {
     let small = image::imageops::resize(
-        &pattern(seed),
+        pattern_of(seed),
         (OFFICIAL.0 as f32 * scale).round() as u32,
         (OFFICIAL.1 as f32 * scale).round() as u32,
         image::imageops::FilterType::Triangle,
@@ -63,6 +75,18 @@ fn frame_of(size: (u32, u32), seed: u64, badge: (f32, f32), scale: f32) -> RgbaI
     frame
 }
 
+/// 模様1のカードのコストバッジを `BADGE` の位置に合わせた1080pの画面。
+fn fighter_frame() -> &'static RgbaImage {
+    static FRAME: OnceLock<RgbaImage> = OnceLock::new();
+    FRAME.get_or_init(|| screen(1, (BADGE.cx, BADGE.cy), 0.5))
+}
+
+/// 模様1のカードを `fighter_frame` の位置からカード幅の約30%だけ左にずらした1080pの画面。
+fn neighbour_frame() -> &'static RgbaImage {
+    static FRAME: OnceLock<RgbaImage> = OnceLock::new();
+    FRAME.get_or_init(|| screen(1, (BADGE.cx - 80.0, BADGE.cy), 0.5))
+}
+
 fn raised(positions: &[(CostBadge, bool)]) -> Arrangement {
     Arrangement {
         layout: HandLayout::Raised,
@@ -75,8 +99,8 @@ fn raised(positions: &[(CostBadge, bool)]) -> Arrangement {
 
 #[test]
 fn a_card_whose_official_badge_lands_on_the_seen_badge_is_answered() {
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
-    let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, &gallery());
+    let frame = fighter_frame();
+    let (identity, matched) = identify_position(frame, &raised(&[(BADGE, true)]), 0, gallery());
     assert_eq!(identity.card, Ok(CardId::new(FIGHTER)), "{matched:?}");
     assert!(identity.inliers >= ANSWER_INLIERS, "{identity:?}");
 }
@@ -84,8 +108,8 @@ fn a_card_whose_official_badge_lands_on_the_seen_badge_is_answered() {
 /// バッジがカードの幅の約30%だけ左にずれていれば、点が足りても隣のカードの絵とみなす。
 #[test]
 fn the_art_of_a_neighbouring_card_is_not_answered() {
-    let frame = screen(1, (BADGE.cx - 80.0, BADGE.cy), 0.5);
-    let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, &gallery());
+    let frame = neighbour_frame();
+    let (identity, matched) = identify_position(frame, &raised(&[(BADGE, true)]), 0, gallery());
     assert!(identity.inliers >= ANSWER_INLIERS, "{identity:?}");
     assert_eq!(identity.card, Err(Unidentified::Unclear), "{matched:?}");
 }
@@ -94,7 +118,7 @@ fn the_art_of_a_neighbouring_card_is_not_answered() {
 #[test]
 fn a_card_held_at_a_larger_scale_is_not_answered() {
     let frame = screen(1, (BADGE.cx, BADGE.cy), 0.61);
-    let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, &gallery());
+    let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, gallery());
     assert!(identity.inliers >= ANSWER_INLIERS, "{identity:?}");
     assert_eq!(identity.card, Err(Unidentified::Unclear), "{matched:?}");
 }
@@ -123,7 +147,7 @@ fn a_card_on_a_larger_screen_of_any_shape_is_answered_only_where_its_badge_lands
         ] {
             let frame = frame_of(size, 1, (cx + shift, cy), 0.5 * scale);
             let (identity, matched) =
-                identify_position(&frame, &raised(&[(badge, true)]), 0, &gallery);
+                identify_position(&frame, &raised(&[(badge, true)]), 0, gallery);
             assert!(identity.inliers >= ANSWER_INLIERS, "{size:?} {identity:?}");
             assert_eq!(identity.card, expected, "{size:?} {matched:?}");
         }
@@ -137,27 +161,27 @@ fn a_card_that_matches_the_evolved_art_is_answered_by_its_id() {
         Source {
             card: CardId::new(FIGHTER),
             look: Look::Evolved,
-            image: pattern(1),
+            image: pattern_of(1).clone(),
         },
         Source {
             card: CardId::new(OTHERS[0]),
             look: Look::Normal,
-            image: pattern(2),
+            image: pattern_of(2).clone(),
         },
     ]);
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
-    let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, &gallery);
+    let frame = fighter_frame();
+    let (identity, matched) = identify_position(frame, &raised(&[(BADGE, true)]), 0, &gallery);
     assert_eq!(matched.map(|m| m.look), Some(Look::Evolved), "{matched:?}");
     assert_eq!(identity.card, Ok(CardId::new(FIGHTER)), "{identity:?}");
 }
 
 #[test]
 fn only_a_seen_position_with_a_gallery_is_identified() {
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let frame = fighter_frame();
     let hidden = CostBadge { cx: 960.0, ..BADGE };
     let arrangement = raised(&[(BADGE, true), (hidden, false)]);
 
-    let hand = read_arrangement(&frame, &arrangement, Some(&gallery()));
+    let hand = read_arrangement(frame, &arrangement, Some(gallery()));
     assert_eq!(hand.layout, HandLayout::Raised);
     assert_eq!(hand.cards.len(), 2);
     assert!(hand.cards[0].identity.is_some(), "{hand:?}");
@@ -165,7 +189,7 @@ fn only_a_seen_position_with_a_gallery_is_identified() {
     assert_eq!((hand.cards[1].index, hand.cards[1].seen), (1, false));
     assert!((hand.cards[1].cost_badge_x - 0.5).abs() < 1e-6, "{hand:?}");
 
-    let without = read_arrangement(&frame, &arrangement, None);
+    let without = read_arrangement(frame, &arrangement, None);
     assert!(
         without.cards.iter().all(|card| card.identity.is_none()),
         "{without:?}"
@@ -177,8 +201,8 @@ fn small_frames_are_read_without_a_match() {
     let gallery = gallery();
     for (width, height) in [(1, 1), (16, 9), (320, 40), (40, 320)] {
         let frame = RgbaImage::from_pixel(width, height, Rgba([100, 200, 40, 255]));
-        assert_eq!(read(&frame, Some(&gallery), None), None, "{width}x{height}");
-        let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, &gallery);
+        assert_eq!(read(&frame, Some(gallery), None), None, "{width}x{height}");
+        let (identity, matched) = identify_position(&frame, &raised(&[(BADGE, true)]), 0, gallery);
         assert_eq!(
             identity.card,
             Err(Unidentified::NoMatch),
@@ -229,11 +253,11 @@ const NEXT: CostBadge = CostBadge {
 fn an_unchanged_art_is_not_identified_again_and_keeps_its_points() {
     let gallery = gallery();
     let mut memory = HandMemory::default();
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let frame = fighter_frame();
 
-    let (first, recalled) = remembering(&frame, &one_card(), &gallery, &mut memory);
+    let (first, recalled) = remembering(frame, &one_card(), gallery, &mut memory);
     assert_eq!((first.card, recalled), (Ok(CardId::new(FIGHTER)), 0));
-    let (second, recalled) = remembering(&frame, &one_card(), &gallery, &mut memory);
+    let (second, recalled) = remembering(frame, &one_card(), gallery, &mut memory);
     assert_eq!((second, recalled), (first, 1));
 }
 
@@ -241,13 +265,13 @@ fn an_unchanged_art_is_not_identified_again_and_keeps_its_points() {
 fn a_changed_art_is_identified_again_and_answered_anew() {
     let gallery = gallery();
     let mut memory = HandMemory::default();
-    let fighter = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let fighter = fighter_frame();
     let other = screen(2, (BADGE.cx, BADGE.cy), 0.5);
 
-    remembering(&fighter, &one_card(), &gallery, &mut memory);
-    let (changed, recalled) = remembering(&other, &one_card(), &gallery, &mut memory);
+    remembering(fighter, &one_card(), gallery, &mut memory);
+    let (changed, recalled) = remembering(&other, &one_card(), gallery, &mut memory);
     assert_eq!((changed.card, recalled), (Ok(CardId::new(OTHERS[0])), 0));
-    let (again, recalled) = remembering(&other, &one_card(), &gallery, &mut memory);
+    let (again, recalled) = remembering(&other, &one_card(), gallery, &mut memory);
     assert_eq!((again, recalled), (changed, 1));
 }
 
@@ -257,12 +281,12 @@ fn a_changed_art_is_identified_again_and_answered_anew() {
 fn a_slowly_changing_art_is_compared_with_the_art_it_was_identified_from() {
     let gallery = gallery();
     let mut memory = HandMemory::default();
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let frame = fighter_frame();
 
     let recalled: Vec<usize> = (0..8)
         .map(|step| {
-            let frame = painted(&frame, 24, 100 + 10 * step);
-            remembering(&frame, &one_card(), &gallery, &mut memory).1
+            let frame = painted(frame, 24, 100 + 10 * step);
+            remembering(&frame, &one_card(), gallery, &mut memory).1
         })
         .collect();
     assert_eq!(recalled, [0, 1, 1, 0, 1, 1, 0, 1]);
@@ -273,11 +297,11 @@ fn a_slowly_changing_art_is_compared_with_the_art_it_was_identified_from() {
 fn a_change_of_a_small_part_of_the_art_identifies_again() {
     let gallery = gallery();
     let mut memory = HandMemory::default();
-    let frame = painted(&screen(1, (BADGE.cx, BADGE.cy), 0.5), 16, 20);
+    let frame = painted(fighter_frame(), 16, 20);
 
-    remembering(&frame, &one_card(), &gallery, &mut memory);
+    remembering(&frame, &one_card(), gallery, &mut memory);
     let changed = painted(&frame, 16, 220);
-    let (_, recalled) = remembering(&changed, &one_card(), &gallery, &mut memory);
+    let (_, recalled) = remembering(&changed, &one_card(), gallery, &mut memory);
     assert_eq!(recalled, 0);
 }
 
@@ -285,16 +309,15 @@ fn a_change_of_a_small_part_of_the_art_identifies_again() {
 fn a_position_without_a_card_id_is_identified_every_time() {
     let gallery = gallery();
     // 見本に無い模様と、隣のカードの位置に出た絵。
+    let missing = screen(4, (BADGE.cx, BADGE.cy), 0.5);
+    let neighbour = neighbour_frame();
     for (frame, reason) in [
-        (screen(4, (BADGE.cx, BADGE.cy), 0.5), Unidentified::NoMatch),
-        (
-            screen(1, (BADGE.cx - 80.0, BADGE.cy), 0.5),
-            Unidentified::Unclear,
-        ),
+        (&missing, Unidentified::NoMatch),
+        (neighbour, Unidentified::Unclear),
     ] {
         let mut memory = HandMemory::default();
         for _ in 0..2 {
-            let (identity, recalled) = remembering(&frame, &one_card(), &gallery, &mut memory);
+            let (identity, recalled) = remembering(frame, &one_card(), gallery, &mut memory);
             assert_eq!((identity.card, recalled), (Err(reason), 0));
         }
     }
@@ -304,20 +327,20 @@ fn a_position_without_a_card_id_is_identified_every_time() {
 #[test]
 fn another_count_index_or_layout_is_identified_again() {
     let gallery = gallery();
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let frame = fighter_frame();
     let hidden = CostBadge { cx: 500.0, ..BADGE };
     let base = raised(&[(BADGE, true), (NEXT, false)]);
     let mut lowered = base.clone();
     lowered.layout = HandLayout::Lowered;
+    let mut memory = HandMemory::default();
+    remembering(frame, &base, gallery, &mut memory);
     for (name, other) in [
         ("count", raised(&[(BADGE, true)])),
         ("index", raised(&[(hidden, false), (BADGE, true)])),
         ("layout", lowered),
     ] {
-        let mut memory = HandMemory::default();
-        remembering(&frame, &base, &gallery, &mut memory);
         assert_eq!(
-            remembering(&frame, &other, &gallery, &mut memory).1,
+            remembering(frame, &other, gallery, &mut memory).1,
             0,
             "{name}"
         );
@@ -329,7 +352,7 @@ fn another_count_index_or_layout_is_identified_again() {
 #[test]
 fn a_moved_badge_or_another_screen_size_is_identified_again() {
     let gallery = gallery();
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let frame = fighter_frame();
     let shifted = |dx: f32| {
         raised(&[(
             CostBadge {
@@ -340,33 +363,27 @@ fn a_moved_badge_or_another_screen_size_is_identified_again() {
         )])
     };
     let mut wider = RgbaImage::from_pixel(1921, 1080, Rgba([40, 40, 40, 255]));
-    image::imageops::overlay(&mut wider, &frame, 0, 0);
+    image::imageops::overlay(&mut wider, frame, 0, 0);
 
     let mut memory = HandMemory::default();
-    remembering(&frame, &one_card(), &gallery, &mut memory);
-    assert_eq!(
-        remembering(&frame, &shifted(1.0), &gallery, &mut memory).1,
-        1
-    );
-    assert_eq!(
-        remembering(&frame, &shifted(3.0), &gallery, &mut memory).1,
-        0
-    );
-    remembering(&frame, &one_card(), &gallery, &mut memory);
-    assert_eq!(remembering(&wider, &one_card(), &gallery, &mut memory).1, 0);
+    remembering(frame, &one_card(), gallery, &mut memory);
+    assert_eq!(remembering(frame, &shifted(1.0), gallery, &mut memory).1, 1);
+    assert_eq!(remembering(frame, &shifted(3.0), gallery, &mut memory).1, 0);
+    remembering(frame, &one_card(), gallery, &mut memory);
+    assert_eq!(remembering(&wider, &one_card(), gallery, &mut memory).1, 0);
 }
 
 #[test]
 fn an_unseen_hand_keeps_the_memory() {
     let gallery = gallery();
     let mut memory = HandMemory::default();
-    let frame = screen(1, (BADGE.cx, BADGE.cy), 0.5);
+    let frame = fighter_frame();
     let blank = RgbaImage::from_pixel(1920, 1080, Rgba([40, 40, 40, 255]));
 
-    remembering(&frame, &one_card(), &gallery, &mut memory);
+    remembering(frame, &one_card(), gallery, &mut memory);
     assert_eq!(
-        read_remembering(&blank, Some(&gallery), &mut memory, None),
+        read_remembering(&blank, Some(gallery), &mut memory, None),
         None
     );
-    assert_eq!(remembering(&frame, &one_card(), &gallery, &mut memory).1, 1);
+    assert_eq!(remembering(frame, &one_card(), gallery, &mut memory).1, 1);
 }

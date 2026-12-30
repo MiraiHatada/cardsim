@@ -15,20 +15,30 @@
 //! - ターンの数：通しの `Game::turn` が両者の `turns_taken` の和で、先攻と後攻が交互（`check_turn_counts`）。
 //! - 手札かデッキの、フォロワーでないカードにステータス変更が無いこと。スペル・アミュレットは攻撃力も体力も持たない（`check_reserve_stats`）。
 //! - 隠れた領域の記録：封をした対局では、真の値で `Trace` をたどり直した手札・デッキが実際と一致する。
-//! - 探索のルート：手番のプレイヤーの決定点で観測者の知識がいつも作れ、真のリストから作った候補の合法手が真の盤面の合法手と順まで一致する。
-//!   MCTSどうしの全局が、panic せず不変条件を保って終局する。
+//! - 探索のルート：手番のプレイヤーの決定点で観測者の知識を必ず作れる。毎手、両席で真のデッキリストから候補を作る。
+//!   公開の盤面と観測者の手札・デッキが知識と一致し、カードの枚数と個体IDの不変条件を満たすことを確かめる。
+//!   行動を選ぶプレイヤーの合法手は真の盤面の合法手と順まで一致する。
+//!   上限に達して候補を作れなかった局面は数えるだけで失敗にしない。
+//!   MCTSどうしの全局がパニックせずに不変条件を保って終局する。
+//! - 本当の経歴：候補を作る手順で本当の経歴をたどり、各選択で本当の値を選べるか確かめる（[`Follow`] で局面を選ぶ）。
 //! - 経過：能力の始まりと終わりが対になり、出来事の中身だけで手の前の値から手の後の値が作り直せる（`check_moments`・`check_sections`・`check_rebuild`）。
 //! - ゲームが `max_steps` 以内に終わる。
 //! - 同じ seed をもう一度プレイすると、同じ行動と同じ最終状態になる。
+//!   2回目も手数の上限は守るが、各手の検査は繰り返さない。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use cardsim_belief::{
+    ApproxKind, ChoiceKind, GenerateError, Generator, Hypothesis, KnownList, PlayerKnowledge,
+};
 use cardsim_core::state::{LeaderArea, MAX_BOARD, MAX_HAND, MAX_PP, Unit};
 use cardsim_core::{
     ACTION_SPACE, AbilityHome, Action, Activation, CardDb, CardId, CardKind, Class, Game,
     InstanceId, KeywordChange, Keywords, LeaderMarkChange, LeaderMarks, Moment, Pending, Phase,
     Rng, Seat, SigilKind, StatsChange, Timed,
 };
+use cardsim_encode::Encoder;
 use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, RandomAgent};
 
 pub const DECK_SIZE: usize = 40;
@@ -58,8 +68,59 @@ pub struct FuzzOptions {
     pub max_steps: usize,
     /// 各手の後に合法手の一覧に無い行動IDすべてで `step` を試す。
     pub check_illegal: bool,
-    /// 各ゲームを2回プレイして比べる。
+    /// 各ゲームを2回プレイして行動と最終状態を比べる。2回目は手を選んで盤面を進めるだけ。
     pub check_replay: bool,
+    /// 本当の経歴をたどらせる局面。
+    pub follow: Follow,
+}
+
+/// 本当の経歴をたどらせる局面。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follow {
+    Never,
+    /// 乱数シードと手数の和が8の倍数になる手だけ。
+    Thinned,
+    /// 毎手。
+    Every,
+}
+
+/// 本当の経歴をたどった結果の集計。
+#[derive(Clone, Debug, Default)]
+pub struct FollowStats {
+    /// たどらせた局面。観測者の席ごとに数える。
+    pub positions: usize,
+    /// 推測が本当の値と違った所。
+    pub approximated: BTreeMap<ApproxKind, usize>,
+    /// 本当の選択の見込みが下限まで上げられた所。
+    pub floored: BTreeMap<ChoiceKind, usize>,
+}
+
+impl FollowStats {
+    pub fn add(&mut self, other: &Self) {
+        self.positions += other.positions;
+        for (&kind, &n) in &other.approximated {
+            *self.approximated.entry(kind).or_default() += n;
+        }
+        for (&kind, &n) in &other.floored {
+            *self.floored.entry(kind).or_default() += n;
+        }
+    }
+}
+
+/// 知識からの候補生成の集計。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CandidateStats {
+    /// 作ろうとした数。観測者の席ごとに数える。
+    pub attempted: usize,
+    /// そのうち、上限に届いて作れなかった数。
+    pub limits: usize,
+}
+
+impl CandidateStats {
+    pub fn add(&mut self, other: &Self) {
+        self.attempted += other.attempted;
+        self.limits += other.limits;
+    }
 }
 
 impl Default for FuzzOptions {
@@ -68,6 +129,7 @@ impl Default for FuzzOptions {
             max_steps: 5000,
             check_illegal: true,
             check_replay: true,
+            follow: Follow::Thinned,
         }
     }
 }
@@ -241,6 +303,9 @@ pub struct Summary {
     pub replay_checks: usize,
     /// 記録に積まれた出来事の数（最後の盤面）。
     pub events: usize,
+    /// 本当の経歴をたどらせた数。
+    pub follow: FollowStats,
+    pub candidates: CandidateStats,
 }
 
 fn agent(policy: Policy, seed: u64) -> Box<dyn Agent> {
@@ -268,10 +333,70 @@ impl Setup {
     }
 }
 
+/// 対局の番号 `0..games` を `workers` 本のスレッドに配り、スレッドごとの集計を返す。
+///
+/// 空いたスレッドが次の番号を1つずつ取る。1局が長引いてもほかのスレッドで残りの対局を進められる。
+/// 番号の割り当ては実行ごとに変わりうるので、`play` の集計結果をどの順に足しても同じ値になるようにする。
+pub fn deal_games<T: Default + Send>(
+    games: u64,
+    workers: u64,
+    play: impl Fn(&mut T, u64) + Sync,
+) -> Vec<T> {
+    let next = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut totals = T::default();
+                    loop {
+                        let game = next.fetch_add(1, Ordering::Relaxed);
+                        if game >= games {
+                            return totals;
+                        }
+                        play(&mut totals, game);
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("worker"))
+            .collect()
+    })
+}
+
+/// 候補の数値化を真の盤面の数値化と比べる道具。`Encoder` と出力先の `Vec` を使い回す。
+pub struct ObservationCheck {
+    encoder: Encoder,
+    truth_floats: Vec<f32>,
+    truth_cards: Vec<i32>,
+    candidate_floats: Vec<f32>,
+    candidate_cards: Vec<i32>,
+}
+
+impl ObservationCheck {
+    pub fn new(db: &CardDb) -> Self {
+        let encoder = Encoder::new(db);
+        let spec = encoder.spec();
+        Self {
+            truth_floats: vec![0.0; spec.float_len],
+            truth_cards: vec![0; spec.card_slots],
+            candidate_floats: vec![0.0; spec.float_len],
+            candidate_cards: vec![0; spec.card_slots],
+            encoder,
+        }
+    }
+}
+
 /// [`run`]。エンジン内の panic や `Agent` の失敗も失敗として返す。
-pub fn run_catching(db: &CardDb, setup: &Setup, opts: &FuzzOptions) -> Result<Summary, Failure> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(db, setup, opts))).unwrap_or_else(
-        |e| {
+pub fn run_catching(
+    db: &CardDb,
+    setup: &Setup,
+    opts: &FuzzOptions,
+    check: &mut ObservationCheck,
+) -> Result<Summary, Failure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(db, setup, opts, check)))
+        .unwrap_or_else(|e| {
             let message = e
                 .downcast_ref::<String>()
                 .cloned()
@@ -286,20 +411,31 @@ pub fn run_catching(db: &CardDb, setup: &Setup, opts: &FuzzOptions) -> Result<Su
                 message: format!("panic: {message}"),
                 recent: Vec::new(),
             })
-        },
-    )
+        })
 }
 
 /// 1ゲームをプレイし、各手の後に不変条件を確かめる。
-pub fn run(db: &CardDb, setup: &Setup, opts: &FuzzOptions) -> Result<Summary, Failure> {
-    let (game, actions, checked) = play_checked(db, setup, opts)?;
+pub fn run(
+    db: &CardDb,
+    setup: &Setup,
+    opts: &FuzzOptions,
+    check: &mut ObservationCheck,
+) -> Result<Summary, Failure> {
+    run_with(db, setup, opts, &|policy, seed| agent(policy, seed), check)
+}
+
+fn run_with(
+    db: &CardDb,
+    setup: &Setup,
+    opts: &FuzzOptions,
+    make_agent: &impl Fn(Policy, u64) -> Box<dyn Agent>,
+    check: &mut ObservationCheck,
+) -> Result<Summary, Failure> {
+    let mut candidates = CandidateStats::default();
+    let (game, actions, checked, follow) =
+        play_checked(db, setup, opts, &mut candidates, make_agent, check)?;
     if opts.check_replay {
-        let quiet = FuzzOptions {
-            check_illegal: false,
-            check_replay: false,
-            ..opts.clone()
-        };
-        let (again, actions_again, _) = play_checked(db, setup, &quiet)?;
+        let (again, actions_again) = play_again(db, setup, opts.max_steps, make_agent)?;
         if actions != actions_again || game != again {
             let step = actions
                 .iter()
@@ -319,24 +455,63 @@ pub fn run(db: &CardDb, setup: &Setup, opts: &FuzzOptions) -> Result<Summary, Fa
         turns: game.turn,
         replay_checks: checked,
         events: game.trace().map_or(0, cardsim_core::Trace::len),
+        follow,
+        candidates,
     })
+}
+
+fn new_game(db: &CardDb, setup: &Setup) -> Result<Game, Failure> {
+    Game::new(db, setup.decks.clone(), setup.seed).map_err(|e| Failure {
+        seed: setup.seed,
+        step: 0,
+        message: format!("setup: {e:?}"),
+        recent: Vec::new(),
+    })
+}
+
+/// 1回目と比べるため、エージェントにもう一度手を選ばせ、手の並びと最終状態を返す。
+/// 合法手の形・盤面の不変条件・経過の検査や、経過のたどり直しと盤面の組み立ては省く。
+fn play_again(
+    db: &CardDb,
+    setup: &Setup,
+    max_steps: usize,
+    make_agent: &impl Fn(Policy, u64) -> Box<dyn Agent>,
+) -> Result<(Game, Vec<Action>), Failure> {
+    let mut game = new_game(db, setup)?;
+    let mut agents = [0u64, 1].map(|i| make_agent(setup.policies[i as usize], setup.seed * 2 + i));
+    let mut actions: Vec<Action> = Vec::new();
+    let fail = |actions: &[Action], message: String| Failure {
+        seed: setup.seed,
+        step: actions.len(),
+        message,
+        recent: actions[actions.len().saturating_sub(10)..].to_vec(),
+    };
+    while !game.is_over() {
+        if actions.len() >= max_steps {
+            return Err(fail(&actions, "game does not end".into()));
+        }
+        let seat = game.deciding_seat().expect("the game is not over");
+        let a = agents[seat.index()].act(db, &game);
+        game.step(db, a)
+            .map_err(|e| fail(&actions, format!("{a:?} rejected: {e:?}")))?;
+        actions.push(a);
+    }
+    Ok((game, actions))
 }
 
 fn play_checked(
     db: &CardDb,
     setup: &Setup,
     opts: &FuzzOptions,
-) -> Result<(Game, Vec<Action>, usize), Failure> {
-    let mut game = Game::new(db, setup.decks.clone(), setup.seed).map_err(|e| Failure {
-        seed: setup.seed,
-        step: 0,
-        message: format!("setup: {e:?}"),
-        recent: Vec::new(),
-    })?;
+    candidates: &mut CandidateStats,
+    make_agent: &impl Fn(Policy, u64) -> Box<dyn Agent>,
+    check: &mut ObservationCheck,
+) -> Result<(Game, Vec<Action>, usize, FollowStats), Failure> {
+    let mut game = new_game(db, setup)?;
     // 記録の当て先が真の当て先と一致するかを、毎手（release でも）確かめる。
     game.set_trace_verification(true);
     let deck_sizes = setup.decks.each_ref().map(Vec::len);
-    let mut agents = [0u64, 1].map(|i| agent(setup.policies[i as usize], setup.seed * 2 + i));
+    let mut agents = [0u64, 1].map(|i| make_agent(setup.policies[i as usize], setup.seed * 2 + i));
     let mut actions: Vec<Action> = Vec::new();
     let fail = |actions: &[Action], message: String| Failure {
         seed: setup.seed,
@@ -346,7 +521,23 @@ fn play_checked(
     };
     check_state(db, &game, deck_sizes).map_err(|m| fail(&actions, m))?;
     let mut checked = 0;
-    check_trace(db, &game, deck_sizes, setup.seed).map_err(|m| fail(&actions, m))?;
+    let mut follow = FollowStats::default();
+    let followed = |salt: u64| match opts.follow {
+        Follow::Never => false,
+        Follow::Thinned => salt.is_multiple_of(8),
+        Follow::Every => true,
+    };
+    let salt = setup.seed;
+    check_trace(
+        db,
+        &game,
+        deck_sizes,
+        salt,
+        followed(salt).then_some(&mut follow),
+        candidates,
+        check,
+    )
+    .map_err(|m| fail(&actions, m))?;
     checked += 1;
     // 経過は1手ごとではなく、選択が確定する区切りで前後を比べる。
     let mut boundary = MomentBoundary::new();
@@ -381,12 +572,21 @@ fn play_checked(
             choosing_before = None;
         }
         check_state(db, &game, deck_sizes).map_err(|m| fail(&actions, m))?;
-        check_trace(db, &game, deck_sizes, setup.seed + actions.len() as u64)
-            .map_err(|m| fail(&actions, m))?;
+        let salt = setup.seed + actions.len() as u64;
+        check_trace(
+            db,
+            &game,
+            deck_sizes,
+            salt,
+            followed(salt).then_some(&mut follow),
+            candidates,
+            check,
+        )
+        .map_err(|m| fail(&actions, m))?;
         checked += 1;
     }
     boundary.finish(db, &game).map_err(|m| fail(&actions, m))?;
-    Ok((game, actions, checked))
+    Ok((game, actions, checked, follow))
 }
 
 /// 相手に見える値が選択中も宣言直前の値と一致するかを確かめる。
@@ -483,7 +683,15 @@ fn check_choosing_opponent_view(before: &Game, now: &Game) -> Result<(), String>
 
 /// 隠れた領域の記録の不変条件。
 /// 真の値で Trace をたどり直した各プレイヤーの手札（並び・ID・CardId・ReserveState）とデッキ（IDの集まりと各カードの CardId・ReserveState）が、実際の盤面と一致する。
-fn check_trace(db: &CardDb, game: &Game, deck_sizes: [usize; 2], salt: u64) -> Result<(), String> {
+fn check_trace(
+    db: &CardDb,
+    game: &Game,
+    deck_sizes: [usize; 2],
+    salt: u64,
+    follow: Option<&mut FollowStats>,
+    candidates: &mut CandidateStats,
+    check: &mut ObservationCheck,
+) -> Result<(), String> {
     let Some(trace) = game.trace() else {
         return Ok(());
     };
@@ -515,7 +723,7 @@ fn check_trace(db: &CardDb, game: &Game, deck_sizes: [usize; 2], salt: u64) -> R
             ));
         }
     }
-    check_assembly(db, game, deck_sizes, salt)
+    check_assembly(db, game, deck_sizes, salt, follow, candidates, check)
 }
 
 /// 組み立ての往復：観測者に見える盤面と、観測者と相手の真の隠れた値から組み立てた `Game` が、真の `Game` と等しい（乱数の状態を除く）。
@@ -526,8 +734,11 @@ fn check_assembly(
     game: &Game,
     deck_sizes: [usize; 2],
     salt: u64,
+    mut follow: Option<&mut FollowStats>,
+    candidates: &mut CandidateStats,
+    check: &mut ObservationCheck,
 ) -> Result<(), String> {
-    use cardsim_belief::{KnowledgeError, OpponentHidden, PlayerKnowledge};
+    use cardsim_belief::{KnowledgeError, OpponentHidden};
     for seat in [Seat::First, Seat::Second] {
         for unit in &game.player(seat).board {
             if usize::from(unit.hand_granted) > unit.granted.len() {
@@ -553,7 +764,7 @@ fn check_assembly(
             Err(e) => return Err(format!("{seat:?}: observe: {e}")),
         };
         // 真の仮説は、検査で1つも落ちない。落ちたら検査器の誤り。
-        let truth = cardsim_belief::Hypothesis::from_truth(game, seat).expect("a sealed game");
+        let truth = Hypothesis::from_truth(game, seat).expect("a sealed game");
         let report = cardsim_belief::check(db, &knowledge, &truth);
         if let Some(failure) = report.failures.first() {
             return Err(format!(
@@ -562,36 +773,26 @@ fn check_assembly(
             ));
         }
         // 知識だけから作った候補は、公開の盤面と観測者本人の手札・デッキが知識と一致し、相手の手札とデッキの枚数も合う。
-        let prior = cardsim_belief::KnownList::new(truth.opponent_deck.clone());
-        match cardsim_belief::generate(db, &knowledge, &prior, u64::from(game.turn)) {
+        let generator = Generator::new(db, &knowledge);
+        if let Some(stats) = follow.as_deref_mut() {
+            follow_truth(&generator, &truth, stats).map_err(|m| format!("{seat:?}: {m}"))?;
+        }
+        let prior = KnownList::new(truth.opponent_deck.clone());
+        candidates.attempted += 1;
+        match generator.generate(&prior, u64::from(game.turn)) {
             Ok(candidate) => {
-                let (board, own) = cardsim_belief::PublicBoard::from_game(&candidate.game, seat);
-                if &board != knowledge.board() || &own != knowledge.own() {
-                    return Err(format!(
-                        "{seat:?}: the candidate differs from the knowledge in the public board"
-                    ));
-                }
-                // 手番のプレイヤーの決定点では、候補の合法手が真の盤面の合法手と順まで一致する。
-                if actor == Some(seat) {
-                    let (truth_legal, candidate_legal) =
-                        (game.legal_actions(db), candidate.game.legal_actions(db));
-                    if truth_legal != candidate_legal {
-                        return Err(format!(
-                            "{seat:?}: the candidate's legal actions differ from the true \
-                             board's: true {truth_legal:?}, candidate {candidate_legal:?}"
-                        ));
-                    }
-                }
-                // 候補の枚数の勘定は、ルールの fuzz と同じ。
-                check_state(db, &candidate.game, deck_sizes)
-                    .map_err(|m| format!("{seat:?}: the candidate breaks an invariant: {m}"))?;
-                // 候補を動かす検査：局と手数を8手に1回に間引き、候補から合法手をランダムに選んで終局か60手まで進める。
-                // 毎手、ルールの fuzz の不変条件を確かめる。
-                if salt.is_multiple_of(8) {
-                    play_candidate(db, candidate.game, deck_sizes, salt)
-                        .map_err(|m| format!("{seat:?}: playing a candidate: {m}"))?;
-                }
+                check_candidate(
+                    db,
+                    game,
+                    &knowledge,
+                    candidate.game,
+                    deck_sizes,
+                    salt,
+                    check,
+                )
+                .map_err(|m| format!("{seat:?}: {m}"))?;
             }
+            Err(GenerateError::LimitReached) => candidates.limits += 1,
             // 真のリストを事前分布にしたとき、事前分布は見えたカードを含められる。
             Err(e) => return Err(format!("{seat:?}: generate: {e}")),
         }
@@ -618,6 +819,95 @@ fn check_assembly(
         if assembled.state_hash() != truth.state_hash() {
             return Err(format!("{seat:?}: the assembled state hash differs"));
         }
+    }
+    Ok(())
+}
+
+/// 知識から作った候補の盤面を、観測者の知識と真の盤面に照らす。
+fn check_candidate(
+    db: &CardDb,
+    game: &Game,
+    knowledge: &PlayerKnowledge,
+    candidate: Game,
+    deck_sizes: [usize; 2],
+    salt: u64,
+    check: &mut ObservationCheck,
+) -> Result<(), String> {
+    let seat = knowledge.seat();
+    let (board, own) = cardsim_belief::PublicBoard::from_game(&candidate, seat);
+    if &board != knowledge.board() || &own != knowledge.own() {
+        return Err("the candidate differs from the knowledge in the public board".into());
+    }
+    // 候補の数値化は、真の盤面の数値化と全欄で等しい。
+    let ObservationCheck {
+        encoder,
+        truth_floats,
+        truth_cards,
+        candidate_floats,
+        candidate_cards,
+    } = check;
+    encoder.encode_into(db, game, seat, truth_floats, truth_cards);
+    encoder.encode_into(db, &candidate, seat, candidate_floats, candidate_cards);
+    if truth_cards != candidate_cards {
+        let index = truth_cards
+            .iter()
+            .zip(candidate_cards.iter())
+            .position(|(truth, candidate)| truth != candidate)
+            .expect("the card slots differ");
+        return Err(format!(
+            "the candidate's card slot {index} is {} but the true board's is {}",
+            candidate_cards[index], truth_cards[index]
+        ));
+    }
+    if truth_floats != candidate_floats {
+        let index = truth_floats
+            .iter()
+            .zip(candidate_floats.iter())
+            .position(|(truth, candidate)| truth != candidate)
+            .expect("the observations differ");
+        return Err(format!(
+            "the candidate's observation feature {index} is {} but the true board's is {}",
+            candidate_floats[index], truth_floats[index]
+        ));
+    }
+    // 手番のプレイヤーの決定点では、候補の合法手が真の盤面の合法手と順まで一致する。
+    if game.deciding_seat() == Some(seat) {
+        let (truth_legal, candidate_legal) = (game.legal_actions(db), candidate.legal_actions(db));
+        if truth_legal != candidate_legal {
+            return Err(format!(
+                "the candidate's legal actions differ from the true board's: \
+                 true {truth_legal:?}, candidate {candidate_legal:?}"
+            ));
+        }
+    }
+    // 候補の枚数の勘定は、ルールの fuzz と同じ。
+    check_state(db, &candidate, deck_sizes)
+        .map_err(|m| format!("the candidate breaks an invariant: {m}"))?;
+    // 候補を動かす検査：局と手数を8手に1回に間引き、候補から合法手をランダムに選んで終局か60手まで進める。
+    // 毎手、ルールの fuzz の不変条件を確かめる。
+    if salt.is_multiple_of(8) {
+        play_candidate(db, candidate, deck_sizes, salt)
+            .map_err(|m| format!("playing a candidate: {m}"))?;
+    }
+    Ok(())
+}
+
+/// 候補を作る手順で本当の経歴をたどれるか確かめる。
+fn follow_truth(
+    generator: &Generator<'_>,
+    truth: &Hypothesis,
+    stats: &mut FollowStats,
+) -> Result<(), String> {
+    let followed = generator.follow(truth);
+    stats.positions += 1;
+    if let Some(shut_out) = followed.shut_out {
+        return Err(format!("the true history is shut out at {shut_out}"));
+    }
+    for approximation in followed.approximated {
+        *stats.approximated.entry(approximation.kind).or_default() += 1;
+    }
+    for (choice, _) in followed.floored {
+        *stats.floored.entry(choice).or_default() += 1;
     }
     Ok(())
 }
@@ -691,7 +981,6 @@ fn describe_difference(
 ///   場を離れる経過は、必ず `Leave` の段に入る。
 pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<(), String> {
     use cardsim_core::{Evolution, ViewEvent};
-    use std::collections::HashSet;
 
     check_stages(moments)?;
 
@@ -703,7 +992,8 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
         previous = &moment.game;
     }
 
-    let board_ids = |game: &Game| -> HashSet<InstanceId> {
+    // 複数のユニットに違反があっても毎回同じユニットを報告するため、IDの昇順にたどる。
+    let board_ids = |game: &Game| -> BTreeSet<InstanceId> {
         game.players
             .iter()
             .flat_map(|p| p.board.iter().map(|u| u.id))
@@ -1738,4 +2028,69 @@ pub fn check_reserve_stats(db: &CardDb, game: &Game) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// 2回目のプレイで使う。複数の合法手から選べる最初の機会に別の手を選ぶ。
+    struct ChangedMoveAgent {
+        inner: Box<dyn Agent>,
+        changed: bool,
+    }
+
+    impl Agent for ChangedMoveAgent {
+        fn name(&self) -> &'static str {
+            "changed-move"
+        }
+
+        fn act(&mut self, db: &CardDb, game: &Game) -> Action {
+            let action = self.inner.act(db, game);
+            if !self.changed {
+                let legal = game.legal_actions(db);
+                if let Some(index) = legal.iter().position(|&a| a == action)
+                    && legal.len() > 1
+                {
+                    self.changed = true;
+                    return legal[(index + 1) % legal.len()];
+                }
+            }
+            action
+        }
+    }
+
+    /// 同じ種でも2回目だけ手が変われば、再現性の検査が失敗する。
+    #[test]
+    fn a_second_play_that_changes_a_move_is_reported() {
+        let table = cardsim_cards::card_id_table();
+        let db = table.to_card_db();
+        let setup = Setup::from_seed(&db, 7);
+        let created = AtomicUsize::new(0);
+        let make_agent = |policy: Policy, seed: u64| -> Box<dyn Agent> {
+            if created.fetch_add(1, Ordering::Relaxed) < 2 {
+                agent(policy, seed)
+            } else {
+                Box::new(ChangedMoveAgent {
+                    inner: agent(policy, seed),
+                    changed: false,
+                })
+            }
+        };
+        let failure = run_with(
+            &db,
+            &setup,
+            &FuzzOptions::default(),
+            &make_agent,
+            &mut ObservationCheck::new(&db),
+        )
+        .expect_err("the replay differs");
+        assert!(
+            failure
+                .message
+                .contains("replay with the same seeds differs"),
+            "{failure}"
+        );
+    }
 }

@@ -34,7 +34,7 @@ pub use bin::{
 };
 pub use import::{ImportedCard, ImportedCatalog, ImportedStyle};
 pub use lang::DataLang;
-pub use search::CardQuery;
+pub use search::{CardQuery, contains_ignoring_ascii_case};
 pub use text::{CardText, TextLine, TextScope, TextSection};
 
 /// 印刷のID（取り込む `ImportedCard::id`）。

@@ -27,6 +27,9 @@ export function markedStrings(
   lexemes: readonly Lexeme[],
   marks: Marks = markedItems(source, lexemes),
 ): MarkedStrings {
+  if (marks.items.length === 0) {
+    return { text: source, errors: [...marks.errors], items: marks.items, stringRanges: [] };
+  }
   const chars = Array.from(source);
   const errors: MarkError[] = [...marks.errors];
   const stringRanges: Range[] = [];

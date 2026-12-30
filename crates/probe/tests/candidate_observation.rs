@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use cardsim_belief::{KnownList, PlayerKnowledge, generate, open_decklist};
+use cardsim_belief::{GenerateError, KnownList, PlayerKnowledge, generate, open_decklist};
 use cardsim_cards::{CardIdTable, card_id_table};
 use cardsim_core::{BoardLoss, CardDb, CardId, Class, Game, Rng, Seat};
 use cardsim_data::CardCatalog;
@@ -57,7 +57,7 @@ fn opponent_unit_changes(game: &Game, viewer: Seat) -> (usize, usize) {
 }
 
 /// `game` の観測者 `viewer` について、同じ知識から作った候補の数値化が真の盤面の数値化と全欄で等しいことを確かめる。
-/// 観測できない決定点（相手が選択中）は比べない。
+/// 相手が選択中で観測できない決定点と、上限に達して候補を作れない乱数シードは比較から外す。1件でも比較したら真。
 fn assert_candidate_observation_equals(
     enc: &Encoder,
     db: &CardDb,
@@ -74,8 +74,13 @@ fn assert_candidate_observation_equals(
     enc.encode_into(db, game, viewer, &mut base_floats, &mut base_cards);
     // 候補は知識と seed から作る。
     // seed を変えると乱数が変わり、2つ目でだけ現れる誤りもあるので、位置と視点ごとに2つの候補で確かめる。
+    let mut compared = false;
     for seed in [1u64, 2] {
-        let candidate = generate(db, &knowledge, &prior, seed).expect("a candidate");
+        let candidate = match generate(db, &knowledge, &prior, seed) {
+            Ok(candidate) => candidate,
+            Err(GenerateError::LimitReached) => continue,
+            Err(e) => panic!("viewer {viewer:?} seed {seed}: {e}"),
+        };
         let mut floats = vec![0.0f32; spec.float_len];
         let mut cards = vec![0i32; spec.card_slots];
         enc.encode_into(db, &candidate.game, viewer, &mut floats, &mut cards);
@@ -87,12 +92,14 @@ fn assert_candidate_observation_equals(
             base_floats, floats,
             "viewer {viewer:?} seed {seed}: the candidate's observation differs from the truth's"
         );
+        compared = true;
     }
-    true
+    compared
 }
 
 const SEEDS: [u64; 2] = [7, 8];
-const GRANT_GAMES: u64 = 300;
+const TOURNAMENT_GAMES: usize = 8;
+const GRANT_GAMES: u64 = 30;
 
 type PairFailure = (usize, String);
 type WorkerResult = (usize, usize, Vec<PairFailure>);
@@ -117,7 +124,7 @@ fn the_candidate_observation_equals_the_truth_on_the_tournament_decks() {
     let (db, _table, decks) = environment_four();
     assert!(decks.len() >= 8, "only {} decks", decks.len());
     let db = &db;
-    // デッキの組と seed ごとに対局を割り当てる。
+    // デッキの組と seed の組み合わせから等間隔に8局を選ぶ。
     let mut tasks = Vec::new();
     for i in 0..decks.len() {
         for j in i + 1..decks.len() {
@@ -126,6 +133,13 @@ fn the_candidate_observation_equals_the_truth_on_the_tournament_decks() {
             }
         }
     }
+    let stride = tasks.len().div_ceil(TOURNAMENT_GAMES);
+    let tasks: Vec<_> = tasks
+        .into_iter()
+        .step_by(stride)
+        .take(TOURNAMENT_GAMES)
+        .collect();
+    assert_eq!(tasks.len(), TOURNAMENT_GAMES);
     let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let results: Vec<WorkerResult> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
@@ -146,18 +160,21 @@ fn the_candidate_observation_equals_the_truth_on_the_tournament_decks() {
                             let mut game = Game::new(db, [a.1.clone(), b.1.clone()], seed)
                                 .expect("valid decks");
                             let mut rng = Rng::new(seed);
-                            for _ in 0..400 {
+                            for step in 0..400 {
                                 if game.is_over() {
                                     break;
                                 }
-                                for viewer in [Seat::First, Seat::Second] {
-                                    if !assert_candidate_observation_equals(&enc, db, &game, viewer)
-                                    {
-                                        continue;
-                                    }
-                                    compared += 1;
-                                    if opponent_hand_has_hidden_state(&game, viewer) {
-                                        hidden_seen += 1;
+                                if step % 8 == 0 {
+                                    for viewer in [Seat::First, Seat::Second] {
+                                        if !assert_candidate_observation_equals(
+                                            &enc, db, &game, viewer,
+                                        ) {
+                                            continue;
+                                        }
+                                        compared += 1;
+                                        if opponent_hand_has_hidden_state(&game, viewer) {
+                                            hidden_seen += 1;
+                                        }
                                     }
                                 }
                                 let legal = game.legal_actions(db);

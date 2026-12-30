@@ -12,11 +12,12 @@ use cardsim_app::{Labels, MenuName, Notice, StoredDeck};
 use cardsim_gui_frame::{MenuItem, NAV_W, Request, ScreenMenus, Shared};
 use cardsim_gui_parts::palette;
 use cardsim_gui_parts::tabs::{TabBarInput, TabClick, TabId, TabItem, TabSet, tab_bar};
+use cardsim_gui_parts::widgets::confirm::{Answer, Confirm, confirm};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PromptButton,
-    PromptLevel, Render, ScrollHandle, Subscription, Window, div,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Render, ScrollHandle,
+    Subscription, Window, div,
 };
 
 use crate::ids;
@@ -55,8 +56,6 @@ pub struct PlayTabs {
     tab_scroll: ScrollHandle,
     /// 前に出したタブを横スクロールで見える所まで動かす残りのフレーム数。
     follow: u8,
-    /// 閉じてよいかを聞いているタブ。答えを待つ間は、ほかの問いを出さない。
-    asking: Option<TabId>,
     /// タブの `cx.notify()` を中継する見張り。
     observed: Vec<(TabId, Subscription)>,
     /// 名前を編集しているタブ。同時に1つだけ。
@@ -86,7 +85,6 @@ impl PlayTabs {
             labels,
             tab_scroll: ScrollHandle::new(),
             follow: 0,
-            asking: None,
             observed: Vec::new(),
             editing: None,
             last_click: None,
@@ -292,9 +290,6 @@ impl PlayTabs {
             return;
         };
         if view.read(cx).has_unsaved_changes() {
-            if self.asking.is_some() {
-                return;
-            }
             // 何を閉じるのかが見えるよう、聞く前にそのタブを前に出す。
             self.activate(id, window, cx);
             self.ask_close(id, window, cx);
@@ -305,29 +300,23 @@ impl PlayTabs {
         }
     }
 
-    /// 閉じてよいかを聞く。ボタンは「保存して閉じる」「保存せずに閉じる」「キャンセル」の順。
+    /// 閉じてよいかを聞く。
     fn ask_close(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.asking = Some(id);
         let labels = self.labels;
         let front = self.tabs.front_id();
-        let detail = self.tab_name(front, self.tabs.front().read(cx), cx);
-        let answers = [
-            PromptButton::new(labels.prompt_save_and_close()),
-            PromptButton::new(labels.prompt_close_without_saving()),
-            PromptButton::cancel(labels.prompt_cancel()),
-        ];
-        let receiver = window.prompt(
-            PromptLevel::Warning,
-            labels.prompt_close_tab(),
-            Some(&detail),
-            &answers,
-            cx,
-        );
+        let name = self.tab_name(front, self.tabs.front().read(cx), cx);
+        let question = Confirm {
+            title: labels.prompt_close_tab(&name).into(),
+            message: labels.prompt_close_tab_unsaved().into(),
+            lose: labels.prompt_close_without_saving().into(),
+            save: Some(labels.prompt_save_and_close().into()),
+            cancel: labels.prompt_cancel().into(),
+        };
+        let answer = confirm(question, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = receiver.await.ok();
-            cx.update(|window, cx| {
-                this.update(cx, |tabs, cx| tabs.close_answered(id, answer, window, cx))
-                    .ok();
+            let answer = answer.await;
+            this.update_in(cx, |tabs, window, cx| {
+                tabs.close_answered(id, answer, window, cx);
             })
             .ok();
         })
@@ -338,17 +327,16 @@ impl PlayTabs {
     fn close_answered(
         &mut self,
         id: TabId,
-        answer: Option<usize>,
+        answer: Answer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.asking = None;
         // 答えを待つ間に並びが変わってもよいように、閉じるタブは番号で覚えている。
         let Some(view) = self.tabs.get(id).cloned() else {
             return;
         };
         match answer {
-            Some(0) => {
+            Answer::Save => {
                 view.update(cx, PlayView::save);
                 if view.read(cx).has_unsaved_changes() {
                     // 保存に失敗した。閉じず、理由は保存の失敗と同じ所に出す。
@@ -357,8 +345,8 @@ impl PlayTabs {
                 }
                 self.remove(id, cx);
             }
-            Some(1) => self.remove(id, cx),
-            _ => return,
+            Answer::Lose => self.remove(id, cx),
+            Answer::Cancel => return,
         }
         self.focus_front(window, cx);
     }

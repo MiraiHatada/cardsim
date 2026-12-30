@@ -217,6 +217,8 @@ fn finish(
         games_a_second,
         steps,
         turns,
+        blind_moves_a,
+        blind_moves_b,
     } = stats;
     let pct_a = 100.0 * wins_a as f64 / games.max(1) as f64;
     let pct_b = 100.0 * wins_b as f64 / games.max(1) as f64;
@@ -235,7 +237,7 @@ fn finish(
     let games_per_sec = games as f64 / secs;
     let decisions_per_sec = steps as f64 / secs;
 
-    let lines = vec![
+    let mut lines = vec![
         format!(
             "{name_a}({}) vs {name_b}({}): {games} games",
             request.agent_a.name(),
@@ -251,6 +253,12 @@ fn finish(
             "  avg actions/game {avg_actions:.1}, avg turns/game {avg_turns:.1}, {games_per_sec:.1} games/s, {decisions_per_sec:.0} decisions/s"
         ),
     ];
+    // 候補なしで指した手があれば、勝率への影響を判断できるように手数も示す。
+    if blind_moves_a > 0 || blind_moves_b > 0 {
+        lines.push(format!(
+            "  blind moves (no candidate): {name_a} {blind_moves_a}  {name_b} {blind_moves_b}"
+        ));
+    }
     Ok(Report { lines })
 }
 

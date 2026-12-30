@@ -158,7 +158,7 @@ fn the_first_line_is_the_handshake() {
         clock,
         ServeConfig::default(),
     );
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     assert!(!lines.is_empty());
     assert_eq!(lines[0].envelope.seq, 0);
@@ -230,7 +230,7 @@ fn quit_and_the_end_of_the_input_write_the_waiting_reading() {
         drop(tx);
         // 書き出しを許す。待っていた読みが終わりに書かれる。
         open_gate(&gate);
-        served.join().expect("serve returns without a panic");
+        join_served(served);
         let lines = output.lines();
         let readings = readings(&lines);
         assert_eq!(
@@ -320,7 +320,7 @@ fn a_closed_output_does_not_start_a_waiting_reading() {
     open_gate(&reader_gate);
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let started = signals_seen(&signals, |signal| matches!(signal, Signal::ReadStarted(_)));
     assert_eq!(started, 1, "no reading starts after the output closed");
 }
@@ -421,7 +421,7 @@ fn the_processed_time_waits_for_the_reader() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let values: Vec<u64> = heartbeat_values(&lines).into_iter().flatten().collect();
     assert!(!values.is_empty());
@@ -534,7 +534,7 @@ fn the_captured_time_advances_while_the_reader_is_stopped() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let values: Vec<u64> = captured_values(&lines).into_iter().flatten().collect();
     assert!(
@@ -643,7 +643,7 @@ fn stop_drops_the_waiting_frames_and_catches_the_processed_time_up() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let started = signals_seen(&signals, |signal| matches!(signal, Signal::ReadStarted(_)));
     let finished = signals_seen(&signals, |signal| matches!(signal, Signal::ReadFinished(_)));
     assert_eq!(started, 1, "stop does not start the waiting frames");
@@ -683,7 +683,7 @@ fn a_closed_output_ends_serve_with_the_input_open() {
         done_rx.recv_timeout(GUARD).is_ok(),
         "serve returns after the output closed while the input stays open"
     );
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     assert!(output.bytes().is_empty());
     let text = log.text();
     assert!(text.contains("the output closed"), "{text}");
@@ -763,7 +763,7 @@ fn only_the_latest_reading_is_written() {
     drop(steps);
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let readings = readings(&lines);
     assert_eq!(readings.len(), 1, "only the latest reading is written");
@@ -880,7 +880,7 @@ fn the_heartbeat_advances_on_frames_without_changes() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let beats = heartbeat_values(&lines);
     assert_eq!(beats, [Some(290), Some(290)], "{beats:?}");
@@ -979,7 +979,7 @@ fn skipped_frames_emit_reading_aborted_once() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let aborted = statuses(&lines)
         .iter()
@@ -1033,7 +1033,7 @@ fn missing_artifacts_are_reported_once_after_the_handshake_and_reading_continues
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     assert!(matches!(&lines[0].event, Event::Handshake(_)));
     let missing = statuses(&lines)
@@ -1090,7 +1090,7 @@ fn a_panicking_artifact_list_becomes_an_error_line() {
     drop(steps);
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let messages: Vec<&str> = lines
         .iter()
@@ -1163,7 +1163,7 @@ fn a_panicking_reader_becomes_an_error_line_and_the_next_frame_is_read() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     assert!(
         readings(&lines)
@@ -1223,7 +1223,7 @@ fn a_panicking_capture_stops_capturing_and_keeps_the_eye_alive() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     assert_eq!(
         calls.load(Ordering::Acquire),
         1,
@@ -1254,7 +1254,7 @@ fn unknown_commands_are_skipped_and_counted() {
     tx.send(b"0 0\n".to_vec()).expect("a broken command line");
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let log = log.text();
     assert!(log.contains("future_command"), "{log}");
     assert!(log.contains("skipped a command line"), "{log}");
@@ -1301,7 +1301,7 @@ fn set_interval_and_select_window_reach_the_capture_unchanged() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     assert_eq!(
         *intervals.lock().expect("the interval lock"),
         [250, 400],
@@ -1381,7 +1381,7 @@ fn the_screen_copied_status_is_reported_once_per_change() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let reported = statuses(&lines)
         .iter()
@@ -1425,7 +1425,7 @@ fn a_capture_error_is_reported_once_and_the_next_capture_tries_again() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let minimized = statuses(&lines)
         .iter()
@@ -1543,7 +1543,7 @@ fn a_scene_line_is_not_dropped_while_the_reader_is_stopped() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
 }
 
 /// 指定した判定の順に100ミリ秒ごとのフレームを流し、読み手が読んだフレームの時刻を返す。
@@ -1588,7 +1588,7 @@ fn read_times(steps: Vec<StageObservation>) -> Vec<u64> {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(frames);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     signals
         .seen_snapshot()
         .iter()
@@ -1698,7 +1698,7 @@ fn the_changes_session_keeps_the_frames_that_emit_a_scene_line() {
         .expect("the stop_session command");
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let (dir, pngs, index) = session_files(&sessions);
     assert_eq!(pngs, 3, "the scene frames are saved: {dir:?}");
     assert_eq!(index, 3, "the index rows");
@@ -1757,7 +1757,7 @@ fn a_tiny_frame_is_unseen_without_panicking() {
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
 }
 
 /// `serve` の出力から、場面の行だけを取り出す。
@@ -1776,6 +1776,11 @@ fn temporary_dir(name: &str) -> PathBuf {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos())
     ));
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot remove {}: {error}", dir.display()),
+    }
     std::fs::create_dir_all(&dir).expect("the temporary directory");
     dir
 }
@@ -1905,7 +1910,7 @@ fn the_session_modes_save_the_expected_frames() {
             .expect("the stop_session command");
         tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
         drop(tx);
-        served.join().expect("serve returns without a panic");
+        join_served(served);
         let (dir, pngs, index) = session_files(&sessions);
         assert_eq!(pngs, want, "{mode}: {dir:?}");
         assert_eq!(index, want, "{mode}: the index rows");
@@ -1989,7 +1994,7 @@ fn a_full_session_stops_saving_and_reports_it() {
         .expect("the stop_session command");
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let full = statuses(&lines)
         .iter()
@@ -2063,7 +2068,7 @@ fn a_saved_session_is_read_one_frame_at_a_time() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     assert!(
         readings(&lines)
@@ -2170,6 +2175,16 @@ impl Capture for IntervalCapture {
     }
 }
 
+/// 撮影のスレッドと印のスレッドが両方とも `ManualClock::wait_until` に入るまで待つ。
+///
+/// `notify` が起こすのはすでに待っているスレッドだけ。撮影側が待ちに入る前に命令を送ると通知を取りこぼし、時計を進めるまで命令を処理できない。
+fn wait_until_the_capture_waits(clock: &ManualClock) {
+    assert!(
+        clock.wait_for_waiters(2, GUARD),
+        "the capture waits on the clock"
+    );
+}
+
 /// 撮る間隔が長くても、`quit` は撮影の待ちを起こしてすぐ返る。
 #[test]
 fn quit_wakes_a_long_capture_interval() {
@@ -2245,7 +2260,7 @@ fn quit_wakes_a_long_capture_interval() {
     assert!(clock.wait_for_waiters(2, GUARD), "the third wait starts");
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     assert_eq!(clock.now_ms(), 3_000, "quit did not wait for the interval");
 }
 
@@ -2274,7 +2289,7 @@ fn nothing_is_captured_before_start() {
     clock.advance(10_000);
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     assert_eq!(
         signals_seen(&signals, |signal| matches!(signal, Signal::Captured(_))),
         0,
@@ -2334,6 +2349,7 @@ fn stop_during_the_interval_wait_captures_nothing() {
         }),
         "the second wait starts"
     );
+    wait_until_the_capture_waits(&clock);
     tx.send(b"0 0 stop\n".to_vec()).expect("the stop command");
     // 命令を処理したことを、セッションのディレクトリが無いというエラーで見る。
     tx.send(b"0 0 start_session mode=all\n".to_vec())
@@ -2361,7 +2377,7 @@ fn stop_during_the_interval_wait_captures_nothing() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     assert_eq!(
         signals_seen(&signals, |signal| matches!(signal, Signal::Captured(_))),
         1,
@@ -2411,7 +2427,13 @@ fn set_interval_during_the_wait_starts_the_new_interval() {
         "the second wait starts"
     );
     // 古い間隔の途中で縮める。新しい間隔は最後の撮影から500ミリ秒なので、今の1000ミリ秒で撮れる。
+    wait_until_the_capture_waits(&clock);
+    let entries = clock.wait_entries();
     clock.advance(1_000);
+    assert!(
+        clock.wait_for_entries(entries + 1, GUARD),
+        "the capture waits again after the clock advances"
+    );
     tx.send(b"0 0 set_interval ms=500\n".to_vec())
         .expect("the set_interval command");
     assert!(
@@ -2431,7 +2453,7 @@ fn set_interval_during_the_wait_starts_the_new_interval() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
 }
 
 /// `stop_session` は待っている保存を書き切ってから止める。止めた後のフレームは保存しない。
@@ -2476,6 +2498,7 @@ fn stop_session_writes_the_waiting_rows_before_it_stops() {
         }),
         "the second wait starts"
     );
+    wait_until_the_capture_waits(&clock);
     tx.send(b"0 0 stop_session\n".to_vec())
         .expect("the stop_session command");
     assert!(
@@ -2507,7 +2530,7 @@ fn stop_session_writes_the_waiting_rows_before_it_stops() {
     );
     tx.send(b"0 0 quit\n".to_vec()).expect("the quit command");
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let (dir, pngs, index) = session_files(&sessions);
     assert_eq!((pngs, index), (1, 1), "{dir:?}");
     std::fs::remove_dir_all(&sessions).expect("the temporary directory is removed");
@@ -2585,7 +2608,7 @@ fn the_last_frame_is_read_after_the_source_ends() {
     );
     drop(steps);
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
     let lines = output.lines();
     let readings = readings(&lines);
     assert!(
@@ -2692,7 +2715,7 @@ fn a_frame_time_is_measured_from_the_serve_start() {
         "the frame time is measured from the serve start"
     );
     drop(tx);
-    served.join().expect("serve returns without a panic");
+    join_served(served);
 }
 
 /// 合図の記録から、条件に合うものを数える。

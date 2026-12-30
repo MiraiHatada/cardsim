@@ -13,7 +13,8 @@ use cardsim_app::{
 };
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_frame::Request;
-use cardsim_gui_play::{Gap, PlayOptions, PlayView, ids};
+use cardsim_gui_parts::widgets::confirm::{CONFIRM_CANCEL, CONFIRM_LOSE, CONFIRM_SAVE};
+use cardsim_gui_play::{CloseTab, Gap, PlayOptions, PlayView, ids};
 use cardsim_kamo::parse_record;
 use gpui_kit::test::{TestInput, TestWindowExt as _};
 use gpui_kit::{
@@ -121,6 +122,12 @@ fn last_record(db: &Path) -> RecordId {
         .first()
         .expect("a record is saved")
         .id
+}
+
+/// 確認のダイアログが出ているか。
+fn asking(opened: &common::OpenedPlay, cx: &mut TestAppContext) -> bool {
+    cx.update_window(opened.handle, |_, window, _| window.has_active_prompt())
+        .expect("the window is open")
 }
 
 /// 前のタブ。
@@ -503,8 +510,8 @@ fn closing_an_unsaved_tab_asks_and_cancel_keeps_it(cx: &mut TestAppContext) {
     assert!(cx.update(|cx| opened.view.read(cx).has_unsaved_changes()));
 
     click(&opened, cx, ids::play_doc_tab_close(0));
-    assert!(cx.has_pending_prompt(), "the question comes first");
-    cx.simulate_prompt_answer("キャンセル");
+    assert!(asking(&opened, cx), "the question comes first");
+    click(&opened, cx, CONFIRM_CANCEL.into());
     cx.run_until_parked();
     assert_eq!(tab_count(&opened, cx), 1, "the tab stays");
     assert!(
@@ -528,8 +535,13 @@ fn a_tab_closed_while_asking_is_remembered_by_its_number(cx: &mut TestAppContext
         config(Humans::Both),
         PathBuf::new(),
     );
-    // 1つ目は見るだけの記録、2つ目は対局。
-    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
+    // 左から、見るだけの記録、対局、見るだけの記録。
+    put(
+        &opened,
+        cx,
+        opened_record(cards.clone(), 7),
+        Some(RecordId::new(7)),
+    );
     frame(cx, opened.handle);
     click(&opened, cx, ids::PLAY_NEW.into());
     start(&opened, cx);
@@ -537,21 +549,38 @@ fn a_tab_closed_while_asking_is_remembered_by_its_number(cx: &mut TestAppContext
         window.click(ids::play_button(cardsim_app::Button::Mulligan), cx);
     })
     .expect("the window is open");
-    assert_eq!(tab_count(&opened, cx), 2);
+    put(
+        &opened,
+        cx,
+        opened_record(cards.clone(), 8),
+        Some(RecordId::new(8)),
+    );
+    frame(cx, opened.handle);
+    assert_eq!(tab_count(&opened, cx), 3);
 
     // 対局のタブを閉じようとすると聞く。
     click(&opened, cx, ids::play_doc_tab_close(1));
-    assert!(cx.has_pending_prompt());
-    // 待つ間に、見るだけの記録のタブを閉じる。対局のタブの位置が変わる。
-    click(&opened, cx, ids::play_doc_tab_close(0));
-    assert_eq!(tab_count(&opened, cx), 1);
+    assert!(asking(&opened, cx));
+    // 待つ間に、左の記録のタブが前に出て閉じる。対局のタブの位置が変わる。
+    // 画面は問いに覆われて押せないので、操作を記録のタブへ直に送る。
+    put(&opened, cx, opened_record(cards, 7), Some(RecordId::new(7)));
+    frame(cx, opened.handle);
+    let record = front(&opened, cx);
+    cx.update_window(opened.handle, |_, window, cx| {
+        let focus = record.focus_handle(cx);
+        focus.dispatch_action(&CloseTab, window, cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(tab_count(&opened, cx), 2);
+    assert!(asking(&opened, cx), "the question still waits");
 
     // 答えは、最初に閉じようとした対局のタブに効く。
-    cx.simulate_prompt_answer("保存せずに閉じる");
+    click(&opened, cx, CONFIRM_LOSE.into());
     cx.run_until_parked();
     assert_eq!(tab_count(&opened, cx), 1);
     assert!(
-        cx.update(|cx| front(&opened, cx).read(cx).is_setup()),
+        cx.update(|cx| front(&opened, cx).read(cx).is_read_only()),
         "the game is the tab that closed"
     );
 }
@@ -571,7 +600,7 @@ fn closing_without_saving_removes_the_game_and_adds_no_record(cx: &mut TestAppCo
     assert!(cx.update(|cx| opened.view.read(cx).has_unsaved_changes()));
 
     click(&opened, cx, ids::play_doc_tab_close(0));
-    cx.simulate_prompt_answer("保存せずに閉じる");
+    click(&opened, cx, CONFIRM_LOSE.into());
     cx.run_until_parked();
     assert_eq!(tab_count(&opened, cx), 1);
     assert!(
@@ -596,7 +625,7 @@ fn closing_after_saving_adds_a_record_and_closes_the_tab(cx: &mut TestAppContext
     assert!(cx.update(|cx| opened.view.read(cx).has_unsaved_changes()));
 
     click(&opened, cx, ids::play_doc_tab_close(0));
-    cx.simulate_prompt_answer("保存して閉じる");
+    click(&opened, cx, CONFIRM_SAVE.into());
     cx.run_until_parked();
     assert_eq!(record_count(&db), 1, "the game is saved once");
     assert_eq!(tab_count(&opened, cx), 1);
@@ -631,7 +660,7 @@ fn closing_a_tab_whose_save_fails_keeps_it(cx: &mut TestAppContext) {
     .expect("the window is open");
 
     click(&opened, cx, ids::play_doc_tab_close(0));
-    cx.simulate_prompt_answer("保存して閉じる");
+    click(&opened, cx, CONFIRM_SAVE.into());
     cx.run_until_parked();
     assert_eq!(tab_count(&opened, cx), 1);
     assert!(
@@ -655,7 +684,7 @@ fn a_record_for_reading_and_the_setup_screen_close_without_asking(cx: &mut TestA
     );
     // 始める前の画面を閉じる。
     click(&opened, cx, ids::play_doc_tab_close(0));
-    assert!(!cx.has_pending_prompt(), "the setup screen does not ask");
+    assert!(!asking(&opened, cx), "the setup screen does not ask");
     assert_eq!(tab_count(&opened, cx), 1);
 
     // 見るだけの記録を閉じる。
@@ -663,7 +692,7 @@ fn a_record_for_reading_and_the_setup_screen_close_without_asking(cx: &mut TestA
     frame(cx, opened.handle);
     assert!(cx.update(|cx| front(&opened, cx).read(cx).is_read_only()));
     click(&opened, cx, ids::play_doc_tab_close(0));
-    assert!(!cx.has_pending_prompt(), "a read-only record does not ask");
+    assert!(!asking(&opened, cx), "a read-only record does not ask");
     assert!(cx.update(|cx| front(&opened, cx).read(cx).is_setup()));
 }
 
@@ -700,10 +729,7 @@ fn closing_a_tab_behind_keeps_the_tab_in_front(cx: &mut TestAppContext) {
 
     // 前にあるタブより左の記録を閉じる。問いは出ない。
     click(&opened, cx, ids::play_doc_tab_close(0));
-    assert!(
-        !cx.has_pending_prompt(),
-        "a record for reading does not ask"
-    );
+    assert!(!asking(&opened, cx), "a record for reading does not ask");
     assert_eq!(tab_count(&opened, cx), 2);
     assert_eq!(
         cx.update(|cx| front(&opened, cx)),
@@ -926,8 +952,8 @@ fn a_closed_game_gives_the_next_setup_screen_the_next_number(cx: &mut TestAppCon
     mulligan(&opened, cx);
     assert_eq!(cx.update(|cx| front(&opened, cx).read(cx).number()), 1);
     click(&opened, cx, ids::play_doc_tab_close(0));
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("保存せずに閉じる");
+    assert!(asking(&opened, cx));
+    click(&opened, cx, CONFIRM_LOSE.into());
     cx.run_until_parked();
     frame(cx, opened.handle);
     assert!(cx.update(|cx| front(&opened, cx).read(cx).is_setup()));

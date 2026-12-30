@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cardsim_app::{Cards, DeckFile, GameSetup, HandView, Match, PlayerRecord, Seat, Session};
-use cardsim_eumenides::GreedyAgent;
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_parts::art::{ArtSize, ArtState, Drawn};
 use cardsim_gui_play::{PlayOptions, PlayView};
@@ -32,13 +31,7 @@ fn record_session(cards: &Cards, seed: u64) -> Session {
         [sword.deck_list().expand(), dragon.deck_list().expand()],
         [player(&sword), player(&dragon)],
     );
-    let mut session = Session::start(cards, setup).expect("a new game");
-    let mut agent = GreedyAgent::new(seed);
-    while !session.is_over() && session.len() < 400 {
-        session
-            .step_agent(cards, &mut agent)
-            .expect("the agent acts");
-    }
+    let session = common::played_greedy(cards, setup, seed, 400);
     let record = session.to_record(cards).expect("a record");
     let mut opened = Session::default();
     opened
@@ -61,14 +54,6 @@ fn image_dir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temporary directory");
     dir
-}
-
-/// カードの絵（530×687）を `dir` に書く。絵の中身は問わない。
-fn write_png(dir: &Path, key: &str) {
-    let buffer = image::RgbaImage::from_pixel(530, 687, image::Rgba([200, 40, 40, 255]));
-    buffer
-        .save(dir.join(format!("{key}.png")))
-        .expect("the PNG is written");
 }
 
 fn open(
@@ -98,6 +83,26 @@ fn open(
     (opened.handle, opened.view)
 }
 
+/// どちらのデッキにも無いカードが初めて場に出る手と、そのカードの絵のキー。検索後は初期盤面に戻す。
+fn first_outside_card(
+    cards: &Cards,
+    session: &mut Session,
+    decks: &BTreeSet<String>,
+) -> (usize, String) {
+    let found = (0..session.len()).find_map(|step| {
+        session.goto(step);
+        let board = cards.board(session, session.visibility(false));
+        [Seat::First, Seat::Second]
+            .into_iter()
+            .flat_map(|seat| &board.seat(seat).board)
+            .filter_map(|card| card.image_key.clone())
+            .find(|key| !decks.contains(key))
+            .map(|key| (step, key))
+    });
+    session.goto(0);
+    found.expect("a card outside the decks appears on the board")
+}
+
 /// 画面の場と手札のカードのキー。伏せた手札は含まない。
 fn screen_keys(view: &PlayView) -> Vec<(String, ArtSize)> {
     view.screen().expect("a game").art_keys(None)
@@ -112,9 +117,7 @@ fn opening_a_record_starts_the_pictures_of_both_decks_before_the_first_frame(
     let keys: Vec<String> = deck_keys().into_iter().collect();
     assert!(!keys.is_empty(), "the decks have pictures");
     let dir = image_dir("both-decks");
-    for key in &keys {
-        write_png(&dir, key);
-    }
+    common::write_pngs(&dir, keys.iter().map(String::as_str));
     let (_handle, view) = open(cx, Arc::new(cards), session, false, Some(dir));
 
     // まだ1フレームも描いていないが、両デッキの絵の読み込みが始まっている。
@@ -153,26 +156,28 @@ fn opening_a_record_starts_the_pictures_of_both_decks_before_the_first_frame(
 #[gpui_kit::test]
 fn a_frame_after_loading_does_not_draw_a_picture_that_is_still_loading(cx: &mut TestAppContext) {
     let cards = common::test_cards();
-    let session = record_session(&cards, 3);
+    let mut session = record_session(&cards, 3);
     let keys = deck_keys();
+    // デッキ内のカードの絵は記録を開いた後に読み込みを待つので、描画時に読み込み中の可能性があるのはデッキ外のカードの絵だけ。
+    let (step, outside) = first_outside_card(&cards, &mut session, &keys);
     let dir = image_dir("drawn-after-loading");
-    // 最後の盤面にはデッキの外のトークンも出る。
-    for key in keys
-        .iter()
-        .map(String::as_str)
-        .chain(["test-art-902", "test-evo-art-902"])
-    {
-        write_png(&dir, key);
-    }
+    common::write_pngs(
+        &dir,
+        keys.iter()
+            .map(String::as_str)
+            .chain(std::iter::once(outside.as_str())),
+    );
     let cards = Arc::new(cards);
     let (handle, view) = open(cx, cards.clone(), session, false, Some(dir));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
-        let last = view.read(cx).session().expect("a game").len() - 1;
-        assert!(view.update(cx, |view, cx| view.go_to(last, cx)));
+        assert!(view.update(cx, |view, cx| view.go_to(step, cx)));
         window.render_frame(cx);
         let screen = screen_keys(view.read(cx));
-        assert!(!screen.is_empty(), "the last board has cards on it");
+        assert!(
+            screen.iter().any(|(key, _)| *key == outside),
+            "the board shows {outside}: {screen:?}"
+        );
     })
     .unwrap();
     cx.run_until_parked();
@@ -256,30 +261,15 @@ fn a_card_of_no_deck_is_read_only_when_the_screen_needs_it(cx: &mut TestAppConte
     let cards = common::test_cards();
     let mut session = record_session(&cards, 3);
     let decks = deck_keys();
-    // 両デッキの外のカード（効果で出たトークンなど）が場に出る最初の手。
-    let mut target = None;
-    for step in 0..session.len() {
-        session.goto(step);
-        let board = cards.board(&session, session.visibility(false));
-        for seat in [Seat::First, Seat::Second] {
-            for card in &board.seat(seat).board {
-                if let Some(key) = &card.image_key
-                    && !decks.contains(key)
-                {
-                    target = Some((step, key.clone()));
-                }
-            }
-        }
-        if target.is_some() {
-            break;
-        }
-    }
-    let (step, key) = target.expect("a card outside the decks appears on the board");
-    session.goto(0);
+    let (step, key) = first_outside_card(&cards, &mut session, &decks);
     let dir = image_dir("outside-the-decks");
-    for hash in decks.iter().chain([&key]) {
-        write_png(&dir, hash);
-    }
+    common::write_pngs(
+        &dir,
+        decks
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(key.as_str())),
+    );
     let cards = Arc::new(cards);
     let (handle, view) = open(cx, cards.clone(), session, false, Some(dir));
     cx.run_until_parked();
@@ -329,9 +319,7 @@ fn the_card_info_stays_blank_until_the_detail_is_loaded(cx: &mut TestAppContext)
     let session = record_session(&cards, 3);
     let keys = deck_keys();
     let dir = image_dir("detail-until-loaded");
-    for key in &keys {
-        write_png(&dir, key);
-    }
+    common::write_pngs(&dir, keys.iter().map(String::as_str));
     let cards = Arc::new(cards);
     // 相手の手札をクリックして詳細を出せるように、両方の手札を表にする。
     let (handle, view) = open(cx, cards.clone(), session, true, Some(dir));

@@ -5,10 +5,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Role, TestSupportExt as _, div, px};
 
 use crate::ids;
-use cardsim_gui_board::InfoCard;
-use cardsim_gui_parts::art::ArtSize;
 use cardsim_gui_parts::widgets::{
-    ArtBox, Handler, Ui, art, labelled, muted, pane_heading, text_box,
+    CardInfoPanel, Handler, InfoCard, Ui, card_info_panel, labelled, muted,
 };
 
 use super::screen::PlayScreen;
@@ -18,8 +16,8 @@ pub(super) const LEFT_W: f32 = 404.;
 /// カード情報の欄の高さ。窓が低ければ縮み、中でスクロールする。
 const INFO_H: f32 = 480.;
 
-/// カード情報の欄のカードの絵の幅。
-const INFO_ART_W: f32 = 260.;
+/// カード情報の欄で、絵の下の名前や文面に残す高さ。
+const INFO_TEXT_H: f32 = 200.;
 
 /// 左の列の部品が呼び側へ返す入力。`PlayView::side_input` が作る。
 #[derive(Clone)]
@@ -152,7 +150,7 @@ pub(super) fn left_panel(
         .border_r_1()
         .border_color(palette.border)
         .bg(palette.side)
-        .child(card_info_panel(ui, info_card))
+        .child(card_info(ui, info_card))
         .child(
             v_flex()
                 .flex_1()
@@ -166,58 +164,26 @@ pub(super) fn left_panel(
 }
 
 /// 最後にクリックしたカードの情報。
-fn card_info_panel(ui: Ui, info_card: Option<&InfoCard>) -> AnyElement {
+fn card_info(ui: Ui, info_card: Option<&InfoCard>) -> AnyElement {
     let palette = ui.palette;
-    let labels = ui.labels;
-    let panel = v_flex()
-        .id(ids::PLAY_INFO)
-        .w_full()
-        .h(px(INFO_H))
-        .min_h_0()
-        .p(px(10.))
-        .gap(px(6.))
-        .border_b_1()
-        .border_color(palette.border)
-        .overflow_y_scroll()
-        .child(pane_heading(palette, labels.card_info_heading()));
-    let Some(card) = info_card else {
-        return panel
-            .child(muted(palette, labels.card_info_empty()))
-            .into_any_element();
-    };
-    let info = &card.info;
-    let follower = info.kind == cardsim_app::CardKind::Follower;
-    let picture = art(
-        palette,
-        ui.art,
-        card.image_key.as_deref(),
-        ArtSize::Detail,
-        ArtBox {
-            width: INFO_ART_W,
-            height: INFO_ART_W * cardsim_gui_parts::widgets::ART_ASPECT,
-            radius: 4.,
+    let rows = info_card
+        .map(|card| &card.info.tribes)
+        .filter(|tribes| !tribes.is_empty())
+        .map(|tribes| muted(palette, ui.labels.tribes(tribes)).into_any_element());
+    card_info_panel(
+        ui,
+        ids::PLAY_INFO,
+        CardInfoPanel {
+            card: info_card,
+            width: LEFT_W,
+            height: INFO_H,
+            reserved: INFO_TEXT_H,
+            rows,
         },
-    );
-    panel
-        // 絵が無ければ余白を取らず、最上部に名前を出す。
-        .when_some(picture, |panel, picture| {
-            panel.child(div().flex().justify_center().child(picture))
-        })
-        .child(div().text_size(px(15.)).child(info.name.clone()))
-        .child(muted(palette, labels.card_kind_cost(info.kind, info.cost)))
-        .when(follower, |panel| {
-            panel.child(muted(palette, labels.stats_evolved(info.atk, info.life)))
-        })
-        .when(!info.tribes.is_empty(), |panel| {
-            panel.child(muted(palette, labels.tribes(&info.tribes)))
-        })
-        .when(!info.text.is_empty(), |panel| {
-            panel.child(text_box(palette, info.text.clone()))
-        })
-        .when_some(info.evo_text.clone(), |panel, evo| {
-            panel
-                .child(muted(palette, labels.evolved_text()))
-                .child(text_box(palette, evo))
-        })
-        .into_any_element()
+    )
+    .w_full()
+    .border_b_1()
+    .border_color(palette.border)
+    .test_support()
+    .into_any_element()
 }

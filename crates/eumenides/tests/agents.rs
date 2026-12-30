@@ -289,6 +289,10 @@ fn test_greedy_picks_ramp_spell_over_end_turn() {
     p.pp = 2;
     p.hand = vec![ReserveCard::new(test_id(100), CardId::new(5))];
 
+    // 盤面を直接書いたので、今を初期状態にする。経歴の合わない盤面は候補を作れない。
+    game.detach_with_seed(1);
+    game.seal_setup(&db).unwrap();
+
     let actions = game.legal_actions(&db);
     assert_eq!(actions, vec![Action::Play { hand: 0 }, Action::EndTurn]);
 
@@ -339,6 +343,9 @@ fn test_greedy_plays_targeted_removal_spell_over_end_turn() {
         board_loss: cardsim_core::BoardLoss::None,
         tribes: cardsim_core::Tribes::NONE,
     });
+    // 盤面を直接書いたので、今を初期状態にする。経歴の合わない盤面は候補を作れない。
+    game.detach_with_seed(1);
+    game.seal_setup(&db).unwrap();
 
     let actions = game.legal_actions(&db);
     assert_eq!(actions, vec![Action::Play { hand: 0 }, Action::EndTurn]);

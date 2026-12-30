@@ -556,7 +556,7 @@ impl Gallery {
 }
 
 /// 表の全行の丸の見本。`listed` が偽の付与元は除き、画像が手元に無い行は数えて飛ばす。
-fn crest_samples(
+pub fn crest_samples(
     catalog: &cardsim_data::CardCatalog,
     table: &CrestIdTable,
     listed: &impl Fn(CardId) -> bool,

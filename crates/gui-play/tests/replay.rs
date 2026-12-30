@@ -27,7 +27,6 @@ use cardsim_app::{
     Cards, DeckFile, DiscName, GameSetup, Labels, PlayerRecord, Seat, Session, TimelineEntry, Zone,
 };
 use cardsim_core::{Action, Phase, Pick, ViewEvent};
-use cardsim_eumenides::GreedyAgent;
 use cardsim_gui_board::ids as board_ids;
 use cardsim_gui_play::{PlayView, ids};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, test::TestWindowExt as _};
@@ -44,19 +43,14 @@ fn played(cards: &Cards, seed: u64, agents: [&str; 2], limit: usize) -> Session 
         [sword.deck_list().expand(), dragon.deck_list().expand()],
         [player(&sword, agents[0]), player(&dragon, agents[1])],
     );
-    let mut session = Session::start(cards, setup).expect("a new game");
-    let mut agent = GreedyAgent::new(seed);
-    while !session.is_over() && session.len() < limit {
-        session
-            .step_agent(cards, &mut agent)
-            .expect("the agent acts");
-    }
-    session
+    common::played_greedy(cards, setup, seed, limit)
 }
 
 /// greedy 同士の対局を最後まで指した記録。両方の手札を伏せる。
 fn greedy_game(cards: &Cards, seed: u64) -> Session {
-    reopened(cards, &played(cards, seed, ["greedy", "greedy"], 400))
+    let session = played(cards, seed, ["greedy", "greedy"], 400);
+    assert!(session.is_over(), "the game goes to the end");
+    reopened(cards, &session)
 }
 
 /// 後攻のエクストラPP有効化で履歴が終わる対局。
@@ -78,7 +72,8 @@ fn display_step(timeline: &cardsim_app::TimelineView, raw: usize) -> usize {
 #[gpui_kit::test]
 fn buttons_keys_and_the_log_move_through_the_game(cx: &mut TestAppContext) {
     let cards = common::test_cards();
-    let mut session = played(&cards, 3, ["human", "greedy"], 400);
+    // 選択途中の盤面と隠した手がどちらも含まれるよう、初期盤面から30件分の履歴を作る。
+    let mut session = played(&cards, 3, ["human", "greedy"], 30);
     session.goto(0);
     let last = session.len() - 1;
     // 手札から選ぶ途中の盤面。‹・› はここで止まらない。

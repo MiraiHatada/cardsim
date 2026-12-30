@@ -102,6 +102,36 @@
   },
   "overrides": [
     {
+      "files": ["./lib/affinity.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:fs",
+                "message": "read files through node:fs/promises"
+              },
+              {
+                "name": "node:child_process",
+                "message": "spawn processes only through ward/lib/process.ts"
+              },
+              {
+                "name": "node:module",
+                "message": "createRequire loads packages outside the import rules"
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["*", "!node:*", "!node:*/*", "!./**", "!../**", "!koffi"],
+                "message": "this file may import koffi; other files import only node: modules and relative paths"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["./lib/process.ts"],
       "rules": {
         "no-restricted-imports": [

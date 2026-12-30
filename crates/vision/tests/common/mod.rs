@@ -583,6 +583,19 @@ fn wait_gate(gate: &Arc<(Mutex<bool>, Condvar)>) {
     );
 }
 
+/// `serve` のスレッドの終了を `GUARD` まで待つ。時間内に終了しなければテストを失敗させる。
+pub(crate) fn join_served(served: std::thread::JoinHandle<()>) {
+    let deadline = std::time::Instant::now() + GUARD;
+    while !served.is_finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "serve did not return within {GUARD:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    served.join().expect("serve returns without a panic");
+}
+
 /// 書き出しの先。ゲート・失敗・容量を切り替えられる。
 pub(crate) struct Sink {
     pub buffer: Arc<Buffer>,

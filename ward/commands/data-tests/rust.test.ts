@@ -64,6 +64,36 @@ await test("a surrogate pair before a source test does not hide the data read", 
   );
 });
 
+/** 共通関数の直前のコメントにサロゲートペアがあっても、関数内でデータを読む箇所を検出する。 */
+await test("a surrogate pair in a common function comment does not hide the data read", () => {
+  const emoji = "🙂".repeat(20);
+  const violations = found([
+    [
+      "crates/a/tests/common/mod.rs",
+      `// ${emoji}\npub fn load() {\n    let _ = "data/fetched/cards.json";\n}\n`,
+    ],
+  ]);
+  ok(
+    violations.some((line) => line.includes("`load` reads the data")),
+    violations.join("\n"),
+  );
+});
+
+/** サロゲートペアより前の違反も正しい行番号で報告する。 */
+await test("a violation before a surrogate pair is still found", () => {
+  const emoji = "🙂".repeat(20);
+  const violations = found([
+    [
+      "crates/b/src/lib.rs",
+      `#[cfg(test)]\nmod tests {\n    #[test]\n    fn a_test() {\n        let _ = "data/fetched/cards.json";\n        let _ = "${emoji}";\n    }\n}\n`,
+    ],
+  ]);
+  ok(
+    violations.some((line) => line.includes("lib.rs:5") && line.includes("move it")),
+    violations.join("\n"),
+  );
+});
+
 /** データを読む関数の名前は識別子の単位で一致する。 */
 await test("a function name matches a whole identifier only", () => {
   deepStrictEqual(

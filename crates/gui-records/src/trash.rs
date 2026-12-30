@@ -3,14 +3,15 @@
 //! 入れるのは一覧の操作（Delete・ツールバー・まとめて直す欄・メニュー）で、取引1つ。
 //! 戻すのは「編集(E)」の「元に戻す」で、直前にごみ箱へ入れたひとまとまりだけ。
 //! ダイアログの「元に戻す」「完全に削除…」「ごみ箱を空にする…」の操作もここで行う。
-//! 「完全に削除…」と「ごみ箱を空にする…」は、OSのダイアログで聞いてから行う。
+//! 「完全に削除…」と「ごみ箱を空にする…」は、確認のダイアログで聞いてから行う。
 
 use std::collections::BTreeSet;
 
 use cardsim_app::{
     BulkEdit, RecordId, RecordLibrary, delete_record, edit_records, empty_trash, restore_records,
 };
-use gpui_kit::{App, Context, PromptButton, PromptLevel, Window};
+use cardsim_gui_parts::widgets::confirm::{Answer, Confirm, confirm};
+use gpui_kit::{App, Context, SharedString, Window};
 
 use crate::view::{Band, BandLine, RecordsView};
 
@@ -31,7 +32,6 @@ impl RecordsView {
         self.trash_open = true;
         self.trash_selected = None;
         self.trash_band = None;
-        self.trash_pending = None;
         let focus = self.trash_focus.clone();
         window.focus(&focus, cx);
         self.changed_screen(cx);
@@ -50,7 +50,6 @@ impl RecordsView {
         self.trash_open = false;
         self.trash_selected = None;
         self.trash_band = None;
-        self.trash_pending = None;
     }
 
     /// ダイアログの行を1件選ぶ。
@@ -173,9 +172,12 @@ impl RecordsView {
         let Some(id) = self.trash_selected_id() else {
             return;
         };
-        let message = self.labels.trash_confirm_delete(1);
-        let ok = self.labels.trash_confirm_delete_button();
-        self.ask(TrashPending::Delete(id), &message, ok, window, cx);
+        let question = self.trash_question(
+            self.labels.trash_confirm_delete(1),
+            self.labels.trash_confirm_delete_forever(),
+            self.labels.trash_confirm_delete_button(),
+        );
+        self.ask(TrashPending::Delete(id), question, window, cx);
     }
 
     /// ごみ箱を空にしてよいかを、ごみ箱の件数を添えて聞く。
@@ -184,48 +186,50 @@ impl RecordsView {
         if count == 0 {
             return;
         }
-        let message = self.labels.trash_confirm_delete(count);
-        let ok = self.labels.trash_confirm_empty_button();
-        self.ask(TrashPending::Empty, &message, ok, window, cx);
+        let question = self.trash_question(
+            self.labels.trash_confirm_empty(),
+            self.labels.trash_confirm_empty_forever(count),
+            self.labels.trash_confirm_empty_button(),
+        );
+        self.ask(TrashPending::Empty, question, window, cx);
     }
 
-    /// 確認の問いを出し、答えを待つ。問いを重ねない。
+    /// 記録を完全に消す前の問い。
+    fn trash_question(
+        &self,
+        title: impl Into<SharedString>,
+        message: impl Into<SharedString>,
+        lose: &'static str,
+    ) -> Confirm {
+        Confirm {
+            title: title.into(),
+            message: message.into(),
+            lose: lose.into(),
+            save: None,
+            cancel: self.labels.prompt_cancel().into(),
+        }
+    }
+
+    /// 確認の問いを出し、答えを待つ。
     fn ask(
         &mut self,
         pending: TrashPending,
-        message: &str,
-        ok: &str,
+        question: Confirm,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.trash_pending.is_some() {
-            return;
-        }
-        self.trash_pending = Some(pending);
-        let answers = [
-            PromptButton::cancel(self.labels.prompt_cancel()),
-            PromptButton::new(ok),
-        ];
-        let receiver = window.prompt(PromptLevel::Warning, message, None, &answers, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = receiver.await.ok();
-            cx.update(|_, cx| {
-                this.update(cx, |view, cx| view.trash_answered(answer, cx))
-                    .ok();
-            })
-            .ok();
+        let answer = confirm(question, window, cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |view, cx| view.trash_answered(pending, answer, cx))
+                .ok();
         })
         .detach();
-        self.changed_screen(cx);
     }
 
     /// 確認の問いへの答え。取り消されたら何も変えない。
-    fn trash_answered(&mut self, answer: Option<usize>, cx: &mut Context<Self>) {
-        let Some(pending) = self.trash_pending.take() else {
-            return;
-        };
-        if answer != Some(1) {
-            self.changed_screen(cx);
+    fn trash_answered(&mut self, pending: TrashPending, answer: Answer, cx: &mut Context<Self>) {
+        if answer != Answer::Lose {
             return;
         }
         let result = match pending {

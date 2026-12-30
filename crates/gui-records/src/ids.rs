@@ -18,11 +18,11 @@ pub const RECORDS_IMPORT: &str = "records-import";
 pub const RECORDS_EXPORT: &str = "records-export";
 /// ツールバーの「ごみ箱へ」。
 pub const RECORDS_TRASH: &str = "records-trash";
-/// ごみ箱のダイアログ。`widgets::modal` が暗い覆いをこのIDで作る。
+/// ごみ箱のダイアログ。`widgets::Modal` が暗い覆いをこのIDで作る。
 pub const RECORDS_TRASH_DIALOG: &str = "records-trash-dialog";
-/// ごみ箱のダイアログの箱。`widgets::modal` がダイアログのIDに `-box` を付けて作る。
+/// ごみ箱のダイアログの箱。`widgets::Modal` がダイアログのIDに `-box` を付けて作る。
 pub const RECORDS_TRASH_BOX: &str = "records-trash-dialog-box";
-/// ごみ箱のダイアログの✕。`widgets::modal` がダイアログのIDに `-close` を付けて作る。
+/// ごみ箱のダイアログの✕。`widgets::Modal` がダイアログのIDに `-close` を付けて作る。
 pub const RECORDS_TRASH_CLOSE: &str = "records-trash-dialog-close";
 /// ごみ箱のダイアログの「元に戻す」。
 pub const RECORDS_TRASH_RESTORE: &str = "records-trash-restore";

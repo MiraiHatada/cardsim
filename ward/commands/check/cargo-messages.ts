@@ -39,6 +39,9 @@ const LIBRARY_KINDS: readonly string[] = [
   "proc-macro",
 ];
 
+/** テストプログラム間でのCPUの取り合いを減らすため、各プログラムで libtest が同時に実行するテスト数を制限する。 */
+const TEST_THREADS = 4;
+
 /** ターゲットの種類の並びから、テストプログラムの種類を決める。知らない種類は、打てるコマンドが無いのでエラーにする。 */
 export function targetKind(kinds: readonly string[]): TargetKind {
   if (kinds.includes("test")) {
@@ -257,6 +260,7 @@ export function testCommandParts(binary: TestBinary, linked: readonly string[]):
   for (const [name, value] of binary.env) {
     env[name] = value;
   }
+  env["RUST_TEST_THREADS"] = TEST_THREADS.toString();
   env["TEMP"] = temp;
   env["TMP"] = temp;
   // 一時のフォルダーから親のチェックアウトの `.git` を見つけないようにする。

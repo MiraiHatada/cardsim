@@ -54,6 +54,11 @@ impl RecordsView {
         self.screen(cx).bulk.and_then(|bulk| bulk.kind)
     }
 
+    /// まとめて直す欄に表示する「自分」のデッキ。
+    fn shown_deck(&self, cx: &App) -> Option<DeckId> {
+        self.screen(cx).bulk.and_then(|bulk| bulk.deck)
+    }
+
     /// まとめて直す欄が出している、自分のデッキの版。
     fn shown_version(&self, cx: &App) -> Option<DeckVersionId> {
         self.screen(cx).bulk.and_then(|bulk| bulk.version)
@@ -67,8 +72,12 @@ impl RecordsView {
         self.apply_bulk(&BulkEdit::MatchKind(kind), cx);
     }
 
-    /// 選んだ記録の「自分」の席のデッキを変える。選ぶと最新の版になる。今と同じ版なら書かない。
+    /// 選んだ記録の「自分」の席に、選択したデッキの最新版を割り当てる。
+    /// 表示中のデッキを選び直しても、記録ごとの版は変えない。版を揃えるには版の欄を使う。
     pub fn select_bulk_deck(&mut self, deck: DeckId, cx: &mut Context<Self>) {
+        if self.shown_deck(cx) == Some(deck) {
+            return;
+        }
         let latest = self
             .choices
             .as_ref()
@@ -77,9 +86,6 @@ impl RecordsView {
         let Some(version) = latest else {
             return;
         };
-        if self.shown_version(cx) == Some(version) {
-            return;
-        }
         self.apply_bulk(&BulkEdit::SelfDeckVersion(Some(version)), cx);
     }
 

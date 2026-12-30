@@ -8,12 +8,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use cardsim_cards::{
-    CardIdTable, DbError, TextFingerprints, card_db_at, check_environment, last_serial,
+    CardIdTable, DbError, Limit, TextFingerprints, card_db_at, check_environment, last_serial,
     legal_cards, newest_environment, newest_format,
 };
 use cardsim_core::{Action, CardDb, CardId, CardSet, InstanceId, Pick, Seat};
 use cardsim_data::{CardCatalog, CardQuery};
-use cardsim_deckcheck::{DeckProblem, card_definition_ids, check_deck_in};
+use cardsim_deckcheck::{CardRules, DeckProblem, card_definition_ids, check_deck_in, limit_caps};
 use cardsim_drift::{DataDrift, data_drift};
 use cardsim_kamo::{DeckFile, Record};
 use cardsim_loadout::{Environment, Format, FormatWord, LimitId};
@@ -48,6 +48,8 @@ pub struct Cards {
     format: Format,
     /// このデータでデッキに入れられるカード。`format` から求める。
     legal: BTreeSet<CardId>,
+    /// 禁止・制限の一覧 [rule:deck.unlimited]。製品ではビルドに含まれる一覧を使う。
+    limits: &'static [Limit],
 }
 
 impl Default for Cards {
@@ -60,6 +62,7 @@ impl Default for Cards {
             texts: TextFingerprints::default(),
             format: Format::rotation(Environment::new(0, 0)),
             legal: BTreeSet::new(),
+            limits: &[],
         }
     }
 }
@@ -240,6 +243,7 @@ impl Cards {
             texts,
             format,
             legal,
+            limits: cardsim_cards::LIMITS,
         })
     }
 
@@ -248,7 +252,7 @@ impl Cards {
     /// 環境が今のデータと同じなら `CardDb` を作り直さず、形式と合法の集合だけを替える。
     /// 違えば [`cardsim_cards::undo`] のパッチを戻して作り直す。
     /// カタログは読み直さない。
-    /// カードIDテーブルに無い環境、`PATCHES` に無いリビジョン、`LIMITS` の最新より新しい一覧の連番、戻すのに要る古いスクリプトが無いときはエラーにする。
+    /// カードIDテーブルに無い環境、`PATCHES` に無いリビジョン、`LIMITS` に無い一覧の連番、戻すのに要る古いスクリプトが無いときはエラーにする。
     /// 近い版に丸めない。
     pub fn for_format(self, format: Format) -> Result<Self, CardsError> {
         let (db, legal) = self
@@ -271,17 +275,19 @@ impl Cards {
 
     /// `format` の版の `CardDb` と合法カード。
     /// 環境が今のデータと同じなら `CardDb` は作らない。
-    fn data_for(&self, format: Format) -> Result<(Option<CardDb>, BTreeSet<CardId>), DbError> {
+    pub(crate) fn data_for(
+        &self,
+        format: Format,
+    ) -> Result<(Option<CardDb>, BTreeSet<CardId>), DbError> {
         let environment = format.environment;
         check_environment(environment, &self.table).map_err(DbError::NoSuchEnvironment)?;
-        if let Some(limits) = format.limits() {
-            let newest = cardsim_cards::newest_serial(cardsim_cards::LIMITS);
-            if limits > newest {
-                return Err(DbError::UnknownLimits {
-                    serial: limits,
-                    newest,
-                });
-            }
+        if let Some(serial) = format.limits()
+            && cardsim_cards::caps(self.limits, serial).is_none()
+        {
+            return Err(DbError::UnknownLimits {
+                serial,
+                newest: cardsim_cards::newest_serial(self.limits),
+            });
         }
         let legal = legal_cards(format, &self.table);
         if self.data_environment() == environment {
@@ -399,8 +405,39 @@ impl Cards {
             texts: cardsim_cards::text_fingerprints(),
             format,
             legal,
+            limits: cardsim_cards::LIMITS,
         }
     }
+
+    /// 禁止・制限の一覧を差し替える。アンリミテッドの形式を選ぶときは、差し替えた一覧の連番を指定する。
+    ///
+    /// 今の形式の連番が `limits` に無ければパニックする。
+    #[must_use]
+    pub fn with_limits(mut self, limits: &'static [Limit]) -> Self {
+        assert!(
+            limit_caps(self.format, limits).is_ok(),
+            "the limits list must hold the serial of the chosen format"
+        );
+        self.limits = limits;
+        self
+    }
+
+    /// このデータの禁止・制限の一覧。
+    pub fn limits(&self) -> &'static [Limit] {
+        self.limits
+    }
+
+    /// この形式でカードを使えるか、何枚まで入れられるかの判定に使うデータ [rule:deck.size] [rule:deck.unlimited]。
+    pub(crate) fn card_rules(&self) -> CardRules<'_> {
+        CardRules {
+            db: &self.db,
+            table: &self.table,
+            legal: &self.legal,
+            caps: limit_caps(self.format, self.limits)
+                .expect("the limits list holds the serial of the chosen format"),
+        }
+    }
+
     pub fn db(&self) -> &CardDb {
         &self.db
     }
@@ -496,8 +533,7 @@ impl Cards {
         let format = self.game_format();
         for (file, name) in decks {
             let deck = file.deck_list();
-            let Err(found) =
-                check_deck_in(&deck, &self.db, &self.table, format, cardsim_cards::LIMITS)
+            let Err(found) = check_deck_in(&deck, &self.db, &self.table, format, self.limits)
             else {
                 continue;
             };

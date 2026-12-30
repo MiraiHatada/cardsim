@@ -1,7 +1,7 @@
 // `pnpm ward fuzz`：長いルールの fuzz を release で回し、結果を `out/fuzz/<時刻>/` に残す。
 //
-// 既定はランダムと貪欲法の10万局と、測定で15分に収まるMCTSの局数。
-// `crates/probe` の `--example fuzz` をビルドし、既定の方策と `--mcts` の2回回す。
+// 既定ではランダムと貪欲法で10万局、MCTSで4000局、中身を抜いた盤面の突き合わせで2万局を回す。
+// `crates/probe` の `--example fuzz` をビルドし、既定の方策、`--mcts`、`--hidden` の3回回す。
 // `--seed` が無ければ、時刻から作った seed で始める（`timeSeed`）。
 //
 // 子の標準出力と標準エラーは、ログと画面の両方へ行の単位で流す。
@@ -9,14 +9,17 @@
 // 止められても、それまでの経過と落ちた局の行はログに残る。
 //
 // `summary.txt` は始めに `result: running` と `pid` を書いて作る。
-// 回（build・default・mcts）が終わるごとに、その回の行と `--example fuzz` の `totals:` の行を足して書き直す。
-// 全部が終わると `result: passed` か `result: failed`、経った時間、落ちた回と落ちた seed（先頭20件）を書く。
+// ビルドと各回（`default`・`mcts`・`hidden`）の終了時に結果を追記する。各回の結果には `totals:` の行も含める。
+// 最後に合否と経過時間を書く。失敗した回があれば回の名前と失敗した局の seed（先頭20件）を記し、ログから読めた手数と理由を添える。
 // 途中で止められると `result: running` のまま残るので、`pid` のプロセスが生きているかで止まったかを読む。
 // 書き直しは一時ファイルから置き換えるので、途中で切れた `summary.txt` は残らない。
 //
-// 終了コードは、2回とも終了コード0なら0、どちらかが失敗すれば1、引数が誤っていれば2。出力の形では判定しない。
+// 終了コードは、どの回も終了コード0なら0、1つでも失敗すれば1、引数が誤っていれば2。出力の形では判定しない。
 // 失敗したときは、落ちた seed を1局だけ再実行するコマンドを出す。
-import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
+//
+// `--shard <番号>/<台数>` は各回の局数を台数で割り、台ごとに重ならない範囲の seed を割り当てる。
+// `--report` は fuzz を回さずに直近の要約を出す。
+import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -34,6 +37,8 @@ import { fileStamp, nowUtc } from "../lib/time.ts";
 const DEFAULT_GAMES = 100_000n;
 /** 既定の局数（MCTS）。測定で15分に収まる数。 */
 const DEFAULT_MCTS_GAMES = 4_000n;
+/** 既定の局数（中身を抜いた盤面の突き合わせ）。既定の10万局の1割以内の時間に収まる数。 */
+const DEFAULT_HIDDEN_GAMES = 20_000n;
 /** u64 の最大値。 */
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -47,18 +52,30 @@ const USAGE = [
   "",
   "  --games <N>        games with the random and greedy policies (default: 100000)",
   "  --mcts-games <N>   games with MCTS (default: 4000)",
+  "  --hidden-games <N> games comparing hidden boards (default: 20000)",
   "  --seed <N>         first seed (default: made from the clock)",
+  "  --shard <I>/<N>    run shard I of N (I from 0)",
+  "  --report           print the latest summary under out/fuzz without running fuzz",
   "  -j <N>             run N worker threads (default: the available parallelism)",
   "  --help             show this help",
 ].join("\n");
+
+/** `--shard` の番号と台数。番号は0から。 */
+export interface Shard {
+  readonly index: bigint;
+  readonly count: bigint;
+}
 
 /** コマンドの引数。 */
 export interface FuzzOptions {
   readonly games: bigint;
   readonly mctsGames: bigint;
+  readonly hiddenGames: bigint;
   /** 指定が無ければ時刻から作る。 */
   readonly seed: bigint | undefined;
   readonly jobs: number;
+  readonly shard: Shard | undefined;
+  readonly report: boolean;
 }
 
 /** 引数を読む。誤りは `UsageError` を投げる。 */
@@ -66,15 +83,21 @@ export function parseArguments(args: readonly string[]): FuzzOptions {
   const usageLine = "usage: pnpm ward fuzz [options]";
   let gamesText: string | undefined;
   let mctsText: string | undefined;
+  let hiddenText: string | undefined;
   let seedText: string | undefined;
+  let shardText: string | undefined;
   let jobsText: string | undefined;
+  let report = false;
   try {
     const values = parseArgs({
       args,
       options: {
         games: { type: "string" },
         "mcts-games": { type: "string" },
+        "hidden-games": { type: "string" },
         seed: { type: "string" },
+        shard: { type: "string" },
+        report: { type: "boolean" },
         j: { type: "string", short: "j" },
       },
       allowPositionals: false,
@@ -82,8 +105,11 @@ export function parseArguments(args: readonly string[]): FuzzOptions {
     });
     gamesText = values.values.games;
     mctsText = values.values["mcts-games"];
+    hiddenText = values.values["hidden-games"];
     seedText = values.values.seed;
+    shardText = values.values.shard;
     jobsText = values.values.j;
+    report = values.values.report === true;
   } catch (error) {
     throw new UsageError(describeError(error), usageLine);
   }
@@ -106,6 +132,17 @@ export function parseArguments(args: readonly string[]): FuzzOptions {
     }
     mctsGames = parsed;
   }
+  let hiddenGames = DEFAULT_HIDDEN_GAMES;
+  if (hiddenText !== undefined) {
+    const parsed = parseUnsigned(hiddenText, 1n);
+    if (parsed === undefined) {
+      throw new UsageError(
+        `--hidden-games: a number of at least 1 is expected: ${hiddenText}`,
+        usageLine,
+      );
+    }
+    hiddenGames = parsed;
+  }
   let seed: bigint | undefined;
   if (seedText !== undefined) {
     seed = parseUnsigned(seedText, 0n);
@@ -116,6 +153,19 @@ export function parseArguments(args: readonly string[]): FuzzOptions {
       );
     }
   }
+  let shard: Shard | undefined;
+  if (shardText !== undefined) {
+    const match = /^([0-9]+)\/([0-9]+)$/u.exec(shardText);
+    const index = match === null ? undefined : parseUnsigned(match[1] ?? "", 0n);
+    const count = match === null ? undefined : parseUnsigned(match[2] ?? "", 1n);
+    if (index === undefined || count === undefined || index >= count) {
+      throw new UsageError(
+        `--shard: <index>/<count> with 0 <= index < count is expected: ${shardText}`,
+        usageLine,
+      );
+    }
+    shard = { index, count };
+  }
   let jobs = availableParallelism();
   if (jobsText !== undefined) {
     const parsed = Number(jobsText);
@@ -124,7 +174,21 @@ export function parseArguments(args: readonly string[]): FuzzOptions {
     }
     jobs = parsed;
   }
-  return { games, mctsGames, seed, jobs };
+  if (shard !== undefined) {
+    for (const [flag, count] of [
+      ["--games", games],
+      ["--mcts-games", mctsGames],
+      ["--hidden-games", hiddenGames],
+    ] as const) {
+      if (count % shard.count !== 0n) {
+        throw new UsageError(
+          `--shard: ${flag} ${count.toString()} is not divisible by ${shard.count.toString()}`,
+          usageLine,
+        );
+      }
+    }
+  }
+  return { games, mctsGames, hiddenGames, seed, jobs, shard, report };
 }
 
 /** 10進の数を読む。数でないか、`minimum` 未満か、u64 を超えるなら `undefined`。 */
@@ -163,9 +227,31 @@ function timeSeed(): bigint {
   return BigInt(Date.now()) * 1000n + ((process.hrtime.bigint() / 1000n) % 1000n);
 }
 
+/** 1台に割り当てる局数と最初の seed。 */
+export interface ShardRun {
+  readonly games: bigint;
+  readonly seed: bigint;
+}
+
+/** 各回の局数を台数で割る。割った後の最大局数を間隔として、台ごとに最初の seed をずらす。 */
+export function shardRuns(
+  runGames: readonly bigint[],
+  seed: bigint,
+  shard: Shard | undefined,
+): readonly ShardRun[] {
+  if (shard === undefined) {
+    return runGames.map((games) => ({ games, seed }));
+  }
+  const perShard = runGames.map((games) => games / shard.count);
+  const most = perShard.reduce((largest, games) => (games > largest ? games : largest), 0n);
+  const start = seed + shard.index * most;
+  return perShard.map((games) => ({ games, seed: start }));
+}
+
 /** `fuzz` の引数の名前。`--j` は `-j` と同じもの。 */
 export const ARGUMENT_NAMES: ArgumentNames = {
-  values: ["--games", "--mcts-games", "--seed", "-j", "--j"],
+  values: ["--games", "--mcts-games", "--hidden-games", "--seed", "--shard", "-j", "--j"],
+  flags: ["--report"],
 };
 
 /** fuzz を回して終了コードを返す。 */
@@ -178,20 +264,38 @@ export async function run(root: string, args: readonly string[]): Promise<number
   }
   try {
     const options = parseArguments(args);
-    const seed = options.seed ?? timeSeed();
-    const most = options.games > options.mctsGames ? options.games : options.mctsGames;
+    if (options.report) {
+      process.stdout.write(await reportForLatest(root));
+      return 0;
+    }
+    const baseSeed = options.seed ?? timeSeed();
+    const ranges = shardRuns(
+      [options.games, options.mctsGames, options.hiddenGames],
+      baseSeed,
+      options.shard,
+    );
+    const defaultRange = ranges[0] ?? { games: options.games, seed: baseSeed };
+    const mctsRange = ranges[1] ?? { games: options.mctsGames, seed: baseSeed };
+    const hiddenRange = ranges[2] ?? { games: options.hiddenGames, seed: baseSeed };
+    const most = [defaultRange, mctsRange, hiddenRange].reduce(
+      (largest, range) => (range.games > largest ? range.games : largest),
+      0n,
+    );
+    const seed = defaultRange.seed;
     if (!seedRangeFits(seed, most)) {
       const max = maxSeed(most);
-      if (max === undefined) {
+      const offset = seed - baseSeed;
+      const baseMax = max === undefined ? undefined : max - offset;
+      if (baseMax === undefined || baseMax < 0n) {
         console.error(`${most.toString()} games overflow the agents' seeds with any seed`);
       } else {
         console.error(
-          `seed ${seed.toString()} with ${most.toString()} games overflows the agents' seeds: use a seed at most ${max.toString()}`,
+          `seed ${baseSeed.toString()} with ${most.toString()} games per run overflows the agents' seeds: use a seed at most ${baseMax.toString()}`,
         );
       }
       return 2;
     }
-    return await runFuzz(root, options, seed);
+    return await runFuzz(root, options, seed, defaultRange, mctsRange, hiddenRange);
   } catch (error) {
     if (error instanceof UsageError) {
       console.error(error.message);
@@ -205,19 +309,28 @@ export async function run(root: string, args: readonly string[]): Promise<number
   }
 }
 
+/** 1回の fuzz の種類。 */
+export type FuzzMode = "default" | "mcts" | "hidden";
+
 /** 1回の fuzz。 */
 interface Run {
   readonly name: string;
   readonly games: bigint;
-  /** `--mcts` を付けた回か。再実行のコマンドに使う。 */
-  readonly mcts: boolean;
+  readonly mode: FuzzMode;
   readonly command: readonly string[];
 }
 
-/** 失敗した回と、ログから読んだ落ちた seed。 */
+/** 失敗した局のログから読み取った情報。 */
+export interface LoggedFailure {
+  readonly seed: bigint;
+  /** `step <K>: <理由>`。行から理由を読めなければ `undefined`。 */
+  readonly detail: string | undefined;
+}
+
+/** 失敗した回の名前と、その回で失敗した局の情報。 */
 export interface FailedRun {
   readonly name: string;
-  readonly seeds: readonly bigint[];
+  readonly failures: readonly LoggedFailure[];
 }
 
 /** 要約に書く、回ごとの値。build は局数を持たない。 */
@@ -246,13 +359,17 @@ export class Summary {
     started: string,
     pid: number,
     commands: readonly (readonly string[])[],
+    shard?: Shard,
   ): Summary {
     const body = [
       `commit ${commit}`,
       `working tree dirty: ${dirty ? "yes" : "no"}`,
       `seed ${seed.toString()}`,
-      `started ${started}`,
     ];
+    if (shard !== undefined) {
+      body.push(`shard ${shard.index.toString()}/${shard.count.toString()}`);
+    }
+    body.push(`started ${started}`);
     for (const command of commands) {
       body.push(`command: ${command.join(" ")}`);
     }
@@ -269,7 +386,7 @@ export class Summary {
     }
   }
 
-  /** 全部が終わったときの行。落ちた回と、ログから読んだ落ちた seed（先頭20件）を足す。 */
+  /** 全体の経過時間と、失敗した回の名前と局の情報（全体で先頭20件）を要約に加える。 */
   finish(seconds: number, failed: readonly FailedRun[]): void {
     this.body.push(`elapsed ${seconds.toFixed(1)} s`);
     if (failed.length === 0) {
@@ -280,8 +397,9 @@ export class Summary {
     for (const failedRun of failed) {
       this.body.push(`failed: ${failedRun.name}`);
     }
-    for (const seed of failed.flatMap((failedRun) => failedRun.seeds).slice(0, 20)) {
-      this.body.push(`failed seed ${seed.toString()}`);
+    for (const { seed, detail } of failed.flatMap((failedRun) => failedRun.failures).slice(0, 20)) {
+      const why = detail === undefined ? "" : `: ${detail}`;
+      this.body.push(`failed seed ${seed.toString()}${why}`);
     }
   }
 
@@ -295,7 +413,7 @@ export class Summary {
 export function fuzzCommand(
   games: bigint,
   seed: bigint,
-  mcts: boolean,
+  mode: FuzzMode,
   jobs: number | undefined,
 ): readonly string[] {
   const command = [
@@ -315,8 +433,10 @@ export function fuzzCommand(
   if (jobs !== undefined) {
     command.push("--jobs", jobs.toString());
   }
-  if (mcts) {
+  if (mode === "mcts") {
     command.push("--mcts");
+  } else if (mode === "hidden") {
+    command.push("--hidden");
   }
   return command;
 }
@@ -324,7 +444,7 @@ export function fuzzCommand(
 /** 再実行の案内。作業ツリーが汚れていれば、落ちたコードはコミットに無いので切り替えない。 */
 export function rerunLines(
   seeds: readonly bigint[],
-  mcts: boolean,
+  mode: FuzzMode,
   commit: string,
   dirty: boolean,
 ): readonly string[] {
@@ -339,30 +459,33 @@ export function rerunLines(
         `  git switch --detach ${commit}`,
       ];
   for (const seed of seeds.slice(0, 20)) {
-    lines.push(`  ${fuzzCommand(1n, seed, mcts, undefined).join(" ")}`);
+    lines.push(`  ${fuzzCommand(1n, seed, mode, undefined).join(" ")}`);
   }
   return lines;
 }
 
-/** ログから `seed <N> step ...` のNを重複せずに読む。合否には使わず、再実行の案内だけに使う。 */
-export function failedSeeds(text: string): readonly bigint[] {
-  const seeds: bigint[] = [];
+/** 行頭の `seed <N>` を落ちた局として読み、同じ seed は最初の行だけを残す。
+ * `step <K>: <理由>` が続けば手数と理由も読み取る。末尾の `(last actions: …)` は除く。
+ * 合否には使わず、要約と再実行の案内だけに使う。 */
+export function loggedFailures(text: string): readonly LoggedFailure[] {
+  const failures: LoggedFailure[] = [];
   for (const line of text.split("\n")) {
-    const rest = line.split("seed ").at(1);
-    if (rest === undefined) {
-      continue;
-    }
-    const match = /^[0-9]+/u.exec(rest);
+    const match = /^\s*seed ([0-9]+)(?: (step [0-9]+): (.*))?/u.exec(line);
     if (match === null) {
       continue;
     }
-    const seed = BigInt(match[0]);
-    if (seed > U64_MAX || seeds.includes(seed)) {
+    const [, number = "", step, rest = ""] = match;
+    const seed = BigInt(number);
+    if (seed > U64_MAX || failures.some((failure) => failure.seed === seed)) {
       continue;
     }
-    seeds.push(seed);
+    // 理由にも丸括弧があるので、最後の ` (last actions: ` 以降だけを除く。
+    const actions = rest.lastIndexOf(" (last actions: ");
+    const reason = (actions < 0 ? rest : rest.slice(0, actions)).trim();
+    const detail = step === undefined || reason === "" ? undefined : `${step}: ${reason}`;
+    failures.push({ seed, detail });
   }
-  return seeds;
+  return failures;
 }
 
 /** ログの最後の `totals:` の行。無ければ `undefined`。合否には使わず、要約に写すだけ。 */
@@ -378,7 +501,14 @@ export function totalsOf(text: string): string | undefined {
 }
 
 /** fuzz の段取り。 */
-async function runFuzz(root: string, options: FuzzOptions, seed: bigint): Promise<number> {
+async function runFuzz(
+  root: string,
+  options: FuzzOptions,
+  seed: bigint,
+  defaultRange: ShardRun,
+  mctsRange: ShardRun,
+  hiddenRange: ShardRun,
+): Promise<number> {
   const dir = await runDirectory(root);
   // `-j` はビルドにも渡す。`-j 2` でビルドだけが全部のプロセッサを使わないように。
   const build = [
@@ -394,22 +524,36 @@ async function runFuzz(root: string, options: FuzzOptions, seed: bigint): Promis
   ];
   const defaultRun: Run = {
     name: "default",
-    games: options.games,
-    mcts: false,
-    command: fuzzCommand(options.games, seed, false, options.jobs),
+    games: defaultRange.games,
+    mode: "default",
+    command: fuzzCommand(defaultRange.games, defaultRange.seed, "default", options.jobs),
   };
   const mctsRun: Run = {
     name: "mcts",
-    games: options.mctsGames,
-    mcts: true,
-    command: fuzzCommand(options.mctsGames, seed, true, options.jobs),
+    games: mctsRange.games,
+    mode: "mcts",
+    command: fuzzCommand(mctsRange.games, mctsRange.seed, "mcts", options.jobs),
   };
-  const runs: readonly [Run, Run] = [defaultRun, mctsRun];
+  const hiddenRun: Run = {
+    name: "hidden",
+    games: hiddenRange.games,
+    mode: "hidden",
+    command: fuzzCommand(hiddenRange.games, hiddenRange.seed, "hidden", options.jobs),
+  };
+  const runs: readonly Run[] = [defaultRun, mctsRun, hiddenRun];
   const commit = (await gitFirstLine(root, ["rev-parse", "HEAD"])) ?? "unknown";
   const dirty = await gitDirty(root);
   const started = performance.now();
-  const commands = [build, defaultRun.command, mctsRun.command];
-  const summary = Summary.start(commit, dirty, seed, nowUtc(), process.pid, commands);
+  const commands = [build, defaultRun.command, mctsRun.command, hiddenRun.command];
+  const summary = Summary.start(
+    commit,
+    dirty,
+    seed,
+    nowUtc(),
+    process.pid,
+    commands,
+    options.shard,
+  );
   await writeSummary(dir, summary.lines());
 
   console.log(`fuzz: commit ${commit}, seed ${seed.toString()}`);
@@ -420,7 +564,7 @@ async function runFuzz(root: string, options: FuzzOptions, seed: bigint): Promis
   summary.pushStep({ name: "build", games: undefined, code, log: buildLog }, undefined);
   await keepSummary(dir, summary.lines());
   if (code !== 0) {
-    summary.finish((performance.now() - started) / 1000, [{ name: "build", seeds: [] }]);
+    summary.finish((performance.now() - started) / 1000, [{ name: "build", failures: [] }]);
     await keepSummary(dir, summary.lines());
     console.log(`fuzz: the build failed; the output is in ${buildLog}`);
     return 1;
@@ -439,12 +583,12 @@ async function runFuzz(root: string, options: FuzzOptions, seed: bigint): Promis
     }
   }
   const seconds = (performance.now() - started) / 1000;
-  const failedSeedsByRun: FailedRun[] = [];
+  const failedRuns: FailedRun[] = [];
   for (const round of failed) {
     const log = join(dir, `${round.name}.log`);
-    failedSeedsByRun.push({ name: round.name, seeds: failedSeeds(await readLogText(log)) });
+    failedRuns.push({ name: round.name, failures: loggedFailures(await readLogText(log)) });
   }
-  summary.finish(seconds, failedSeedsByRun);
+  summary.finish(seconds, failedRuns);
   await keepSummary(dir, summary.lines());
   console.log(
     `fuzz: ${failed.length === 0 ? "passed" : "FAILED"} in ${seconds.toFixed(1)} s; output ${dir}`,
@@ -485,7 +629,7 @@ async function printReruns(
   dirty: boolean,
 ): Promise<void> {
   const log = join(dir, `${round.name}.log`);
-  const seeds = failedSeeds(await readLogText(log));
+  const seeds = loggedFailures(await readLogText(log)).map((failure) => failure.seed);
   console.log();
   console.log(`fuzz: ${round.name} failed; the output is in ${log}`);
   if (seeds.length === 0) {
@@ -494,7 +638,7 @@ async function printReruns(
     );
     return;
   }
-  for (const line of rerunLines(seeds, round.mcts, commit, dirty)) {
+  for (const line of rerunLines(seeds, round.mode, commit, dirty)) {
     console.log(line);
   }
 }
@@ -535,6 +679,87 @@ export async function writeSummary(dir: string, lines: readonly string[]): Promi
   } catch (error) {
     throw new Error(`cannot replace ${path}: ${describeError(error)}`, { cause: error });
   }
+}
+
+/** `--report` の1行。要約が無ければこれを出す。 */
+export const NO_SUMMARY_LINE = "No summary.txt was written.";
+
+/** 要約が `result: running` なら、ログの最後の `progress:` 行と落ちた局の行（同じ行は1つだけ）を続ける。 */
+export function reportOutput(summaryText: string, logs: readonly string[]): string {
+  const lines = summaryText.replaceAll("\r\n", "\n").split("\n");
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
+  const body = [...lines];
+  if (lines.includes("result: running")) {
+    let progress: string | undefined;
+    for (const log of logs) {
+      for (const line of log.split("\n")) {
+        if (line.startsWith("progress:")) {
+          progress = line.trimEnd();
+        }
+      }
+    }
+    if (progress !== undefined) {
+      body.push(progress);
+    }
+    const seen = new Set<string>();
+    for (const log of logs) {
+      for (const failure of loggedFailures(log)) {
+        const detail = failure.detail === undefined ? "" : ` ${failure.detail}`;
+        // どの回も同じ seed から始まるので、seed が同じでも理由が違えば別の失敗。
+        seen.add(`  seed ${failure.seed.toString()}${detail}`);
+      }
+    }
+    body.push(...seen);
+  }
+  return `${["```", ...body, "```"].join("\n")}\n`;
+}
+
+/** `out/fuzz/` で `summary.txt` があるディレクトリのうち、名前の日時が最も新しいものから要約を読む。 */
+export async function reportForLatest(root: string): Promise<string> {
+  const base = join(root, "out", "fuzz");
+  let entries: string[];
+  try {
+    entries = await readdir(base);
+  } catch {
+    return `${NO_SUMMARY_LINE}\n`;
+  }
+  const sorted = entries.toSorted().toReversed();
+  for (const entry of sorted) {
+    const dir = join(base, entry);
+    let summary: string;
+    try {
+      summary = await readFile(join(dir, "summary.txt"), "utf8");
+    } catch {
+      continue;
+    }
+    let names: string[];
+    try {
+      names = (await readdir(dir)).filter((name) => name.endsWith(".log"));
+    } catch {
+      names = [];
+    }
+    const dated = await Promise.all(
+      names.map(async (name) => {
+        try {
+          const info = await stat(join(dir, name));
+          return { name, mtime: info.mtimeMs };
+        } catch {
+          return { name, mtime: 0 };
+        }
+      }),
+    );
+    const ordered = dated.toSorted((a, b) => {
+      if (a.mtime !== b.mtime) {
+        return a.mtime - b.mtime;
+      }
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+    const logs = await Promise.all(ordered.map(({ name }) => readLogText(join(dir, name))));
+    return reportOutput(summary, logs);
+  }
+  return `${NO_SUMMARY_LINE}\n`;
 }
 
 /** コマンド1つを走らせ、標準出力と標準エラーをログと画面の両方へ流す。終了コードを返す。 */

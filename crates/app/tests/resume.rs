@@ -10,7 +10,6 @@ use cardsim_app::{
     Resume, Session, Visibility,
 };
 use cardsim_core::{Action, CardId, Phase, Seat};
-use cardsim_eumenides::GreedyAgent;
 use cardsim_kamo::{CardValue, Hash, Position, Record, Row, parse_record, write_record};
 use cardsim_record::{action_count, move_number, replay};
 
@@ -42,12 +41,8 @@ fn played(cards: &Cards) -> (Record, usize) {
     let (sword, dragon) = (common::test_sword(), common::test_dragon());
     let mut session =
         Session::start(cards, setup(&sword, &dragon, 42)).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(7);
-    for _ in 0..80 {
-        if session.is_over() || session.step_agent(cards, &mut greedy).is_none() {
-            break;
-        }
-    }
+    common::play_greedy(cards, &mut session, 0, 80);
+    common::assert_both_choices(&session);
     let record = session.to_record(cards).expect("the record writes");
     let replayed = replay(cards.db(), &record).expect("the record replays");
     // 先攻・後攻のどちらの手番でもよい。両者の手札が残っているメインフェーズを選ぶ。
@@ -67,15 +62,7 @@ fn finished(cards: &Cards) -> Record {
     let (sword, dragon) = (common::test_sword(), common::test_dragon());
     let mut session =
         Session::start(cards, setup(&sword, &dragon, 42)).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(11);
-    for _ in 0..4_000 {
-        if session.is_over() {
-            break;
-        }
-        session
-            .step_agent(cards, &mut greedy)
-            .expect("the game is not over");
-    }
+    common::play_greedy(cards, &mut session, 11, 4_000);
     assert!(session.is_over(), "the game goes to the end");
     session.to_record(cards).expect("the record writes")
 }
@@ -807,15 +794,7 @@ fn unfinished(cards: &Cards) -> Record {
     for seed in 0..40 {
         let mut session =
             Session::start(cards, setup(&sword, &dragon, seed)).expect("the decks are valid");
-        let mut greedy = GreedyAgent::new(seed);
-        let mut stopped = true;
-        for _ in 0..30 {
-            if session.is_over() || session.step_agent(cards, &mut greedy).is_none() {
-                stopped = false;
-                break;
-            }
-        }
-        if stopped && !session.is_over() {
+        if common::play_greedy(cards, &mut session, seed, 30) {
             return session.to_record(cards).expect("the record writes");
         }
     }
@@ -896,12 +875,7 @@ fn going_back_in_a_played_game_starts_a_new_random_stream() {
     let (sword, dragon) = (common::test_sword(), common::test_dragon());
     let mut session =
         Session::start(&cards, setup(&sword, &dragon, 42)).expect("the decks are valid");
-    let mut greedy = GreedyAgent::new(3);
-    for _ in 0..30 {
-        if session.is_over() || session.step_agent(&cards, &mut greedy).is_none() {
-            break;
-        }
-    }
+    common::play_greedy(&cards, &mut session, 3, 30);
     let last = session.len() - 1;
     assert!(session.goto(last / 2));
     let before = session.len();

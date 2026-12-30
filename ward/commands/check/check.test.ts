@@ -1,6 +1,6 @@
 // `check` と `fullcheck` の項目の並び・引数・表・見出し・失敗した項目の出し方。
 // 外部のプロセスは起こさず、項目の組み立てと純粋な関数だけを確かめる。
-import { deepStrictEqual, ok, strictEqual, throws } from "node:assert";
+import { deepStrictEqual, ok, strictEqual } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,8 +23,6 @@ import {
   flakyNote,
   heavyNote,
   heavyScope,
-  JOBS_ENV,
-  jobsOf,
   parseArguments,
   PNPM_MISSING,
   pnpmCommand,
@@ -120,11 +118,6 @@ async function messageOf(operation: () => Promise<unknown>): Promise<string> {
     return error instanceof Error ? error.message : String(error);
   }
   throw new Error("the operation did not fail");
-}
-
-/** `CARDSIM_WARD_JOBS` だけを持つ環境の写し。`undefined` なら変数が無い。 */
-function jobsEnv(value?: string): Readonly<Record<string, string | undefined>> {
-  return value === undefined ? {} : { [JOBS_ENV]: value };
 }
 
 /** 飛ばす理由は、飛ばした指定を名指す。 */
@@ -700,16 +693,6 @@ await test("the long job flag is known", () => {
   strictEqual(unknownArgument(["--j", "2"], ARGUMENT_NAMES), undefined);
   strictEqual(helpRequested(["--j", "2"], ARGUMENT_NAMES), false);
   strictEqual(helpRequested(["-j", "2", "--help"], ARGUMENT_NAMES), true);
-});
-
-/** `-j` が無ければ `CARDSIM_WARD_JOBS`、それも無ければ並列度。`-j` が勝ち、不正な値はエラー。 */
-await test("the job default comes from the environment or the parallelism", () => {
-  strictEqual(jobsOf(undefined, jobsEnv(), 12), 12);
-  strictEqual(jobsOf(undefined, jobsEnv("3"), 12), 3);
-  strictEqual(jobsOf(4, jobsEnv("3"), 12), 4);
-  for (const bad of ["", "0", "-1", "x", "1.5", " 3"]) {
-    throws(() => jobsOf(undefined, jobsEnv(bad), 12), UsageError, bad);
-  }
 });
 
 /** 知らない引数と、`fullcheck` が取らない引数は誤り。 */

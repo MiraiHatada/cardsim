@@ -4,8 +4,8 @@
 //! 公開する手札と場の数値は `CardDb`、名前・文面は目録から取る。
 
 use cardsim_app::{
-    AgentRecord, BoardView, Cards, DeckFile, ExtraPp, FaceView, GameSetup, HandView, PlayerRecord,
-    Session, Visibility,
+    AgentRecord, BoardView, Cards, DeckFile, EvolvedLine, ExtraPp, FaceView, GameSetup, HandView,
+    PlayerRecord, Session, Visibility,
 };
 use cardsim_core::Timed;
 use cardsim_core::effect::{Rewrite, Target as EffectTarget, Until};
@@ -248,10 +248,14 @@ fn a_face_up_hand_and_the_field_carry_what_the_viewer_draws() {
             assert_eq!(info.name, meta.def.name);
             assert_eq!(info.cost, meta.def.cost);
             assert_eq!(info.text, meta.text.display());
-            assert_eq!(
-                info.evo_text,
-                meta.evo_text.as_ref().map(cardsim_data::CardText::display)
-            );
+            // テスト用のフォロワーは進化後の文面が本体と違う。
+            let evolved = (meta.def.kind == CardKind::Follower).then(|| {
+                vec![vec![EvolvedLine {
+                    text: format!("試験の進化後の文面{}", meta.def.id.raw()),
+                    in_body: false,
+                }]]
+            });
+            assert_eq!(info.evolved, evolved);
             assert_eq!(info.tribes, meta.tribes);
         }
 

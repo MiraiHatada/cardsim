@@ -6,16 +6,21 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+mod assemble;
+mod candidate;
 mod check;
-mod generate;
 mod hand;
+mod history;
 mod knowledge;
 mod prior;
 mod public;
 
+pub use candidate::{ApproxKind, Approximation, Candidate};
 pub use check::{CheckKind, CheckReport, Finding, Hypothesis, UncheckedKind, check};
-pub use generate::{ApproxKind, Approximation, Candidate, GenerateError, Generator, generate};
 pub use hand::{HandStep, hand_effect_is_replayable, option_effect_is_replayable};
+pub use history::{
+    ATTEMPT_LIMIT, ChoiceKind, Followed, GenerateError, Generator, ShutOut, generate,
+};
 pub use knowledge::{
     KnowledgeError, KnowledgeEvent, KnowledgeSource, PlayerKnowledge, Reveal, project,
 };
@@ -123,6 +128,20 @@ pub enum ReplayError {
     },
     /// コピー元の領域が、たどり直した盤面と一致しない。
     CopyZoneMismatch { from: ReserveZone, at: ReserveZone },
+    /// 出る個体が、記録された席と領域に存在しない。
+    LeaveMismatch {
+        id: InstanceId,
+        seat: Seat,
+        zone: ReserveZone,
+    },
+    /// 新しい個体のIDが手札かデッキにすでにあるか、同じ出来事の中で重複している。
+    DuplicateInstance(InstanceId),
+    /// 引く以外の方法で、手札の埋まった位置にカードを加えようとした。
+    OccupiedHandPosition { seat: Seat, at: usize },
+    /// マリガンで戻した札を同じ引き直しで引いた [rule:deck.mulligan-redraw]。
+    RedrawnReturnedCard(InstanceId),
+    /// 一括変身の対象が記録された席に存在しない。
+    TransformKindSeat { id: InstanceId, seat: Seat },
     /// まだ扱えない出来事。
     Unsupported(&'static str),
     /// 記録の当て先を評価した集合が、真の当て先と違う（検証を有効にした対局だけ）。
@@ -150,6 +169,23 @@ impl core::fmt::Display for ReplayError {
             ),
             ReplayError::CopyZoneMismatch { from, at } => {
                 write!(f, "copy source is in {at:?}, the trace says {from:?}")
+            }
+            ReplayError::LeaveMismatch { id, seat, zone } => {
+                write!(f, "instance {id:?} is not in the {zone:?} of {seat:?}")
+            }
+            ReplayError::DuplicateInstance(id) => {
+                write!(f, "instance {id:?} enters the reserve twice")
+            }
+            ReplayError::OccupiedHandPosition { seat, at } => write!(
+                f,
+                "only a draw can enter the occupied hand position {at} of {seat:?}"
+            ),
+            ReplayError::RedrawnReturnedCard(id) => write!(
+                f,
+                "instance {id:?} is redrawn by the redraw that returned it"
+            ),
+            ReplayError::TransformKindSeat { id, seat } => {
+                write!(f, "instance {id:?} is not held by {seat:?}")
             }
             ReplayError::Unsupported(what) => write!(f, "unsupported: {what}"),
             ReplayError::SelectorMismatch {
@@ -187,6 +223,8 @@ pub struct Replay<'a> {
     last_boosted: Vec<InstanceId>,
     /// 積んだ起点グループ（まとまり → 持ち主・起点・個体・積んだ時点の公開の値）。
     hand_groups: UnordMap<GroupRef, QueuedHandGroup>,
+    /// マリガンで引き直している席と、その引き直しで戻した個体。
+    redraw: Option<(Seat, Vec<InstanceId>)>,
 }
 
 /// たどり直しが覚えている、積んだ起点グループ。
@@ -213,17 +251,13 @@ impl<'a> Replay<'a> {
             last_played: [None, None],
             last_boosted: Vec::new(),
             hand_groups: UnordMap::new(),
+            redraw: None,
         }
     }
 
     /// 今の手札とデッキ。
     pub fn reserves(&self) -> &[Reserve; 2] {
         &self.reserves
-    }
-
-    /// 今の手札とデッキを書き換える（候補の生成が、公開された個体を手札に呼び込むときに使う）。
-    pub fn reserves_mut(&mut self) -> &mut [Reserve; 2] {
-        &mut self.reserves
     }
 
     /// 今のまとまり。
@@ -294,6 +328,10 @@ impl<'a> Replay<'a> {
         let db = self.db;
         let index = self.index;
         self.index += 1;
+        // 引き直しの記録では `Enter` が連続する。ほかの出来事が来たら、戻した札の記録を消す。
+        if !matches!(event, Event::Enter { .. }) {
+            self.redraw = None;
+        }
         let reserves = &mut self.reserves;
         let groups = &mut self.groups;
         let expected = self.expected.as_slice();
@@ -307,10 +345,29 @@ impl<'a> Replay<'a> {
                 cards,
             } => {
                 groups.insert(*group, cards.truth.clone());
+                let drawn = matches!(source, EnterSource::Drawn { .. });
+                let occupied =
+                    *zone == ReserveZone::Hand && *at < reserves[seat.index()].hand.len();
+                if occupied && !drawn {
+                    return Err(ReplayError::OccupiedHandPosition {
+                        seat: *seat,
+                        at: *at,
+                    });
+                }
+                // 手札の埋まっている位置に引くのは、マリガンの引き直し。
+                let mut returned = match self.redraw.take() {
+                    Some((redrawing, returned)) if occupied && redrawing == *seat => returned,
+                    _ => Vec::new(),
+                };
+                if let Some(&id) = cards.truth.iter().find(|id| returned.contains(id)) {
+                    return Err(ReplayError::RedrawnReturnedCard(id));
+                }
                 let entering = entering_cards(db, reserves, *seat, *zone, source, &cards.truth)?;
-                // 手札の埋まっている位置に入れるとき（マリガン）は、そこにあったカードをデッキへ戻す。
-                if *zone == ReserveZone::Hand && *at < reserves[seat.index()].hand.len() {
+                // 引き直しは、そこにあったカードをデッキへ戻す。
+                if occupied {
                     let old = reserves[seat.index()].hand.remove(*at);
+                    returned.push(old.id);
+                    self.redraw = Some((*seat, returned));
                     reserves[seat.index()].deck.push(old);
                 }
                 for (i, card) in entering.into_iter().enumerate() {
@@ -321,22 +378,26 @@ impl<'a> Replay<'a> {
                 }
             }
             Event::Leave {
-                seat, to, cards, ..
+                seat,
+                to,
+                from,
+                cards,
+                ..
             } => {
                 for &id in &cards.truth {
-                    reserves[Seat::First.index()]
-                        .position(id)
-                        .map(|_| Seat::First)
-                        .or_else(|| {
-                            reserves[Seat::Second.index()]
-                                .position(id)
-                                .map(|_| Seat::Second)
-                        })
-                        .ok_or(ReplayError::MissingInstance(id))?;
-                    for reserve in reserves.iter_mut() {
-                        if reserve.position(id).is_some() {
-                            reserve.remove(id)?;
-                            break;
+                    match reserves[seat.index()].position(id) {
+                        Some((zone, _)) if zone == *from => {
+                            reserves[seat.index()].remove(id)?;
+                        }
+                        None if reserves[seat.other().index()].position(id).is_none() => {
+                            return Err(ReplayError::MissingInstance(id));
+                        }
+                        _ => {
+                            return Err(ReplayError::LeaveMismatch {
+                                id,
+                                seat: *seat,
+                                zone: *from,
+                            });
                         }
                     }
                 }
@@ -394,14 +455,23 @@ impl<'a> Replay<'a> {
                 }
             }
             Event::TransformKind {
-                from, into, ids, ..
+                seat,
+                from,
+                into,
+                ids,
             } => {
                 for &(old, new) in &ids.truth {
-                    let Some(reserve) = reserves.iter_mut().find(|r| r.position(old).is_some())
-                    else {
-                        return Err(ReplayError::MissingInstance(old));
-                    };
-                    let Reserve { hand, deck } = reserve;
+                    if reserves[seat.index()].position(old).is_none() {
+                        return Err(if reserves[seat.other().index()].position(old).is_some() {
+                            ReplayError::TransformKindSeat {
+                                id: old,
+                                seat: *seat,
+                            }
+                        } else {
+                            ReplayError::MissingInstance(old)
+                        });
+                    }
+                    let Reserve { hand, deck } = &mut reserves[seat.index()];
                     let card = hand
                         .iter_mut()
                         .chain(deck.iter_mut())
@@ -628,6 +698,16 @@ fn entering_cards(
     ids: &[InstanceId],
 ) -> Result<Vec<ReserveCard>, ReplayError> {
     use cardsim_core::EnterSource;
+    if !matches!(
+        source,
+        EnterSource::Drawn { .. } | EnterSource::Moved { .. }
+    ) {
+        for (i, &id) in ids.iter().enumerate() {
+            if ids[..i].contains(&id) || reserves.iter().any(|r| r.position(id).is_some()) {
+                return Err(ReplayError::DuplicateInstance(id));
+            }
+        }
+    }
     match source {
         EnterSource::Initial { card } => Ok(ids
             .iter()

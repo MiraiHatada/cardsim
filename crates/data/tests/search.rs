@@ -355,6 +355,35 @@ fn the_text_matches_the_body_and_the_evolution() {
     assert_eq!(search(&other), vec![BETA]);
 }
 
+/// `name_or_text` は名前か文面の片方に検索語があればよい。`name` と `text` に同じ語を指定すると両方に必要になる。
+#[test]
+fn a_name_or_text_word_needs_only_one_of_the_two() {
+    for (word, found) in [
+        ("剣士", ALPHA),
+        ("別姿", ALPHA),
+        ("進化後", ALPHA),
+        ("1枚引く", BETA),
+    ] {
+        let query = CardQuery {
+            name_or_text: Some(word.to_string()),
+            ..Default::default()
+        };
+        assert_eq!(search(&query), vec![found], "{word}");
+    }
+    let both_fields = CardQuery {
+        name: Some("剣士".to_string()),
+        text: Some("剣士".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(search(&both_fields), Vec::<u32>::new());
+    let with_a_class = CardQuery {
+        name_or_text: Some("剣士".to_string()),
+        classes: vec![Class::Rune],
+        ..Default::default()
+    };
+    assert_eq!(search(&with_a_class), Vec::<u32>::new());
+}
+
 /// 行をまたぐ語は当たらない。
 #[test]
 fn the_text_does_not_match_across_a_line_break() {

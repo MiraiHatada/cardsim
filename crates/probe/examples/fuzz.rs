@@ -1,6 +1,10 @@
 //! 長く回すルールの fuzz。
-//! リポジトリのルートで `cargo run -p cardsim-probe --release --example fuzz -- [games] [--seed N] [--jobs N] [--no-illegal] [--no-replay] [--mcts]`。
+//! リポジトリのルートで `cargo run -p cardsim-probe --release --example fuzz -- [games] [--seed N] [--jobs N] [--no-illegal] [--no-replay] [--follow-every] [--mcts] [--hidden]`。
+//! `--follow-every` を指定すると毎手、本当の経歴をたどる（既定は8手に1回）。
+//! 1回目は指定の有無にかかわらず毎手、両席で検査用の候補を作り、上限に達した回数を出す。
+//! 2回目はエージェントにもう一度手を選ばせ、手の並びと最終状態が1回目と一致するか確かめる。
 //! `--mcts` は両者を小さい反復のMCTSにする（既定はランダムと貪欲法）。
+//! `--hidden` は中身を抜いた盤面と詰めた盤面を毎手突き合わせる。
 //! `--jobs` はワーカーの数（既定は利用できる並列数。局数を超えない）。
 //! `--decks <dir>` はランダムなデッキの代わりに、そのディレクトリのデッキの組を順に回す。
 //! `--rotation-only` はデッキの元をローテーションのカードだけに絞る。
@@ -18,6 +22,7 @@
     reason = "the example prints its measurements"
 )]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -27,9 +32,14 @@ use clap::Parser;
 
 use cardsim_core::{CardId, CardSet, Class, Rng};
 use cardsim_files::list_decks;
-use cardsim_probe::fuzz::{self, Failure, FuzzOptions, Policy, Setup};
+use cardsim_probe::fuzz::{
+    self, CandidateStats, Failure, Follow, FollowStats, FuzzOptions, ObservationCheck, Policy,
+    Setup,
+};
+use cardsim_probe::hidden::{self, HiddenCounts};
 
-/// ワーカーごとの集計。
+/// ワーカーごとの集計。合計値は加算の順序に依存しない。`failures` は全ワーカーの分をまとめて seed の昇順に並べる。
+#[derive(Default)]
 struct Totals {
     steps: usize,
     turns: u64,
@@ -38,6 +48,18 @@ struct Totals {
     replay_checks: usize,
     events: usize,
     favored_cards: usize,
+    follow: FollowStats,
+    candidates: CandidateStats,
+    check: Option<ObservationCheck>,
+}
+
+/// `--hidden` の集計。
+#[derive(Default)]
+struct HiddenTotals {
+    steps: usize,
+    turns: u64,
+    failures: Vec<Failure>,
+    counts: BTreeMap<&'static str, HiddenCounts>,
 }
 
 /// 経過を出す間隔。
@@ -138,9 +160,20 @@ struct Cli {
     no_replay: bool,
     #[arg(
         long,
+        help = "Follow the true history at every position (default: one in eight)"
+    )]
+    follow_every: bool,
+    #[arg(
+        long,
         help = "Play with MCTS of few iterations on both sides (default: random and greedy)"
     )]
     mcts: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["no_illegal", "no_replay", "follow_every", "mcts", "rotation_only", "set", "decks"],
+        help = "Compare hidden boards with the boards with the hidden cards filled in"
+    )]
+    hidden: bool,
     #[arg(
         long,
         conflicts_with = "decks",
@@ -169,7 +202,9 @@ fn main() {
         jobs,
         no_illegal,
         no_replay,
+        follow_every,
         mcts,
+        hidden,
         rotation_only,
         set,
         decks: decks_dir,
@@ -177,11 +212,88 @@ fn main() {
     let opts = FuzzOptions {
         check_illegal: !no_illegal,
         check_replay: !no_replay,
+        follow: if follow_every {
+            Follow::Every
+        } else {
+            Follow::Thinned
+        },
         ..FuzzOptions::default()
     };
     // `Cards` を持たない入口なので、ここで一度だけ読む。
     let table = cardsim_cards::card_id_table();
     let db = table.to_card_db();
+    let available = std::thread::available_parallelism()
+        .map(std::num::NonZero::get)
+        .unwrap_or(1) as u64;
+    let workers = jobs.unwrap_or(available).min(games.max(1));
+    if hidden {
+        // 既定のフックを黙らせる。panic は seed つきの失敗として報告する。
+        std::panic::set_hook(Box::new(|_| {}));
+        let start = Instant::now();
+        let progress = Progress::new(games);
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let db = &db;
+        let results: Vec<HiddenTotals> = std::thread::scope(|s| {
+            let progress = &progress;
+            s.spawn(move || report_progress(progress, stop_rx, start));
+            let results = fuzz::deal_games(games, workers, |totals: &mut HiddenTotals, g| {
+                match hidden::compare_game_catching(db, seed + g, 1) {
+                    Ok(sum) => {
+                        totals.steps += sum.steps;
+                        totals.turns += u64::from(sum.turns);
+                        for (kind, counts) in sum.counts {
+                            let total = totals.counts.entry(kind).or_default();
+                            total.passed += counts.passed;
+                            total.stopped += counts.stopped;
+                        }
+                    }
+                    Err(f) => {
+                        eprintln!("  {f}");
+                        progress.failing.fetch_add(1, Ordering::Relaxed);
+                        totals.failures.push(f);
+                    }
+                }
+                progress.done.fetch_add(1, Ordering::Relaxed);
+            });
+            let _ = stop_tx.send(());
+            results
+        });
+        let _ = std::panic::take_hook();
+        let steps: usize = results.iter().map(|r| r.steps).sum();
+        let turns: u64 = results.iter().map(|r| r.turns).sum();
+        let mut counts: BTreeMap<&'static str, HiddenCounts> = BTreeMap::new();
+        for result in &results {
+            for (&kind, c) in &result.counts {
+                let total = counts.entry(kind).or_default();
+                total.passed += c.passed;
+                total.stopped += c.stopped;
+            }
+        }
+        let mut failures: Vec<Failure> = results.into_iter().flat_map(|r| r.failures).collect();
+        failures.sort_by_key(|f| f.seed);
+        let secs = start.elapsed().as_secs_f64();
+        println!(
+            "{games} hidden games (seeds {seed}..{}), {steps} actions, {turns} turns, {secs:.1} s",
+            seed + games
+        );
+        for (kind, c) in &counts {
+            let total = c.passed + c.stopped;
+            println!(
+                "{kind}: {} of {total} stopped ({:.1}%)",
+                c.stopped,
+                f64::from(c.stopped) * 100.0 / f64::from(total)
+            );
+        }
+        println!("{} failing games", failures.len());
+        for f in failures.iter().take(20) {
+            println!("  {f}");
+        }
+        println!("{}", totals_line(games, steps, turns, failures.len(), secs));
+        if !failures.is_empty() {
+            std::process::exit(1);
+        }
+        return;
+    }
     let decks: Vec<Vec<CardId>> = decks_dir
         .iter()
         .flat_map(|dir| {
@@ -211,11 +323,7 @@ fn main() {
         .collect();
     let pools = &pools;
     let favored = &favored;
-    let available = std::thread::available_parallelism()
-        .map(std::num::NonZero::get)
-        .unwrap_or(1) as u64;
-    let workers = jobs.unwrap_or(available).min(games.max(1));
-    // 既定のフックを黙らせる。panic は seed つきの失敗として報告する。
+    // デッキの読み込みで panic したときに理由を表示するため、読み込み後にフックを無効にする。
     std::panic::set_hook(Box::new(|_| {}));
     let start = Instant::now();
     let progress = Progress::new(games);
@@ -224,89 +332,71 @@ fn main() {
     let results: Vec<Totals> = std::thread::scope(|s| {
         let progress = &progress;
         s.spawn(move || report_progress(progress, stop_rx, start));
-        let handles: Vec<_> = (0..workers)
-            .map(|w| {
-                s.spawn(move || {
-                    let (mut steps, mut turns, mut greedy, mut failures) = (0, 0, 0, Vec::new());
-                    let mut replay_checks = 0usize;
-                    let mut events = 0usize;
-                    let mut favored_cards = 0usize;
-                    for g in (w..games).step_by(workers as usize) {
-                        let mut setup = if mcts {
-                            Setup::mcts_from_seed(db, seed + g)
-                        } else {
-                            Setup::from_seed(db, seed + g)
-                        };
-                        // 候補を絞るか重みを付けたときは、その候補でデッキを組み直す。
-                        if rotation_only || favored.is_some() {
-                            let mut rng = Rng::new((seed + g) ^ 0xD3C0_0D3C);
-                            setup.decks = setup.classes.map(|class| {
-                                let index = fuzz::CLASSES
-                                    .iter()
-                                    .position(|&c| c == class)
-                                    .expect("a class of the pool");
-                                fuzz::random_deck(db, &pools[index], &mut rng)
-                            });
-                        }
-                        if let Some(card_set) = favored {
-                            favored_cards += setup
-                                .decks
-                                .iter()
-                                .flatten()
-                                .copied()
-                                .filter(|id| card_set.contains(id))
-                                .count();
-                        }
-                        // デッキの組を対局の番号で順に回す。
-                        if !decks.is_empty() {
-                            let n = decks.len() as u64;
-                            let (a, b) = ((g % n) as usize, ((g / n) % n) as usize);
-                            setup.decks = [decks[a].clone(), decks[b].clone()];
-                            setup.classes = [a, b].map(|i| {
-                                decks[i]
-                                    .iter()
-                                    .map(|&c| db.get(c).class)
-                                    .find(|&c| c != Class::Neutral)
-                                    .unwrap_or(Class::Neutral)
-                            });
-                        }
-                        greedy += setup
-                            .policies
-                            .iter()
-                            .filter(|&&p| p == Policy::Greedy)
-                            .count();
-                        match fuzz::run_catching(db, &setup, opts) {
-                            Ok(sum) => {
-                                steps += sum.steps;
-                                turns += u64::from(sum.turns);
-                                replay_checks += sum.replay_checks;
-                                events += sum.events;
-                            }
-                            Err(f) => {
-                                // 止められても落ちた seed がログに残るよう、見つけた時点で出す。
-                                eprintln!("  {f}");
-                                progress.failing.fetch_add(1, Ordering::Relaxed);
-                                failures.push(f);
-                            }
-                        }
-                        progress.done.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Totals {
-                        steps,
-                        turns,
-                        greedy,
-                        failures,
-                        replay_checks,
-                        events,
-                        favored_cards,
-                    }
-                })
-            })
-            .collect();
-        let results = handles
-            .into_iter()
-            .map(|h| h.join().expect("worker"))
-            .collect();
+        let results = fuzz::deal_games(games, workers, |totals: &mut Totals, g| {
+            let mut setup = if mcts {
+                Setup::mcts_from_seed(db, seed + g)
+            } else {
+                Setup::from_seed(db, seed + g)
+            };
+            // 候補を絞るか重みを付けたときは、その候補でデッキを組み直す。
+            if rotation_only || favored.is_some() {
+                let mut rng = Rng::new((seed + g) ^ 0xD3C0_0D3C);
+                setup.decks = setup.classes.map(|class| {
+                    let index = fuzz::CLASSES
+                        .iter()
+                        .position(|&c| c == class)
+                        .expect("a class of the pool");
+                    fuzz::random_deck(db, &pools[index], &mut rng)
+                });
+            }
+            if let Some(card_set) = favored {
+                totals.favored_cards += setup
+                    .decks
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|id| card_set.contains(id))
+                    .count();
+            }
+            // デッキの組を対局の番号で順に回す。
+            if !decks.is_empty() {
+                let n = decks.len() as u64;
+                let (a, b) = ((g % n) as usize, ((g / n) % n) as usize);
+                setup.decks = [decks[a].clone(), decks[b].clone()];
+                setup.classes = [a, b].map(|i| {
+                    decks[i]
+                        .iter()
+                        .map(|&c| db.get(c).class)
+                        .find(|&c| c != Class::Neutral)
+                        .unwrap_or(Class::Neutral)
+                });
+            }
+            totals.greedy += setup
+                .policies
+                .iter()
+                .filter(|&&p| p == Policy::Greedy)
+                .count();
+            let check = totals
+                .check
+                .get_or_insert_with(|| ObservationCheck::new(db));
+            match fuzz::run_catching(db, &setup, opts, check) {
+                Ok(sum) => {
+                    totals.steps += sum.steps;
+                    totals.turns += u64::from(sum.turns);
+                    totals.replay_checks += sum.replay_checks;
+                    totals.events += sum.events;
+                    totals.follow.add(&sum.follow);
+                    totals.candidates.add(&sum.candidates);
+                }
+                Err(f) => {
+                    // 止められても落ちた seed がログに残るよう、見つけた時点で出す。
+                    eprintln!("  {f}");
+                    progress.failing.fetch_add(1, Ordering::Relaxed);
+                    totals.failures.push(f);
+                }
+            }
+            progress.done.fetch_add(1, Ordering::Relaxed);
+        });
         let _ = stop_tx.send(());
         results
     });
@@ -318,6 +408,12 @@ fn main() {
     let replay_checks: usize = results.iter().map(|r| r.replay_checks).sum();
     let events: usize = results.iter().map(|r| r.events).sum();
     let favored_cards: usize = results.iter().map(|r| r.favored_cards).sum();
+    let mut follow = FollowStats::default();
+    let mut candidates = CandidateStats::default();
+    for result in &results {
+        follow.add(&result.follow);
+        candidates.add(&result.candidates);
+    }
     let mut failures: Vec<Failure> = results.into_iter().flat_map(|r| r.failures).collect();
     failures.sort_by_key(|f| f.seed);
     let secs = start.elapsed().as_secs_f64();
@@ -339,6 +435,14 @@ fn main() {
             favored_cards as f64 / games as f64
         );
     }
+    println!(
+        "followed histories: {} positions, approximated {:?}, floored {:?}",
+        follow.positions, follow.approximated, follow.floored
+    );
+    println!(
+        "candidates: {} of {} hit the limit",
+        candidates.limits, candidates.attempted
+    );
     println!("{} failing games", failures.len());
     for f in failures.iter().take(20) {
         println!("  {f}");

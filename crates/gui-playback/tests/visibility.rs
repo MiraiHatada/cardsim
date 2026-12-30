@@ -110,6 +110,7 @@ fn hiding_a_hand_leaves_nothing_of_the_old_view_in_the_frame() {
     let cards = test_cards();
     let mut m = common::finished_game(&cards, 3);
     let moves = MoveList::of(m.session(), OPEN).moves().len();
+    assert!(moves >= 20, "the game has enough moves to hide in: {moves}");
     for index in 3..moves.min(20) {
         for wait in [0, 100, 500, 900] {
             let ends: Vec<usize> = MoveList::of(m.session(), OPEN)

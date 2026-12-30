@@ -659,11 +659,6 @@ fn main() {
         cardsim_gui_frame::init(cx);
         cardsim_gui_play::register(cx);
         cardsim_gui_records::register(cx);
-        // 見えないウィンドウからOSのダイアログを出すと、ユーザーのほかのアプリを止める。
-        #[cfg(feature = "control")]
-        if control.is_some() {
-            cardsim_gui_frame::control::use_window_prompts(cx);
-        }
         let shared = Shared::new(latest, user_db, Some(images), settings, cx);
         // 作った画面はここに足す。対局検証は、対局の無い状態（開始画面）でも登録する。
         let screens = vec![

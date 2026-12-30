@@ -23,6 +23,7 @@ import {
   workspaceReport,
 } from "./runner.ts";
 import {
+  HEAVY_SAMPLE,
   ALWAYS_FAILS,
   BUILD_GUI,
   BUILD_PACKAGES,
@@ -69,7 +70,7 @@ await test("a temporary directory that cannot be created fails the program", asy
 /** 飛ばした重いテストの一覧は、実行の順（パッケージ、ターゲット）に並べる。 */
 await test("the skipped heavy programs are sorted like the run", () => {
   const binaries = [binaryOf("cardsim-probe", "fuzz"), binaryOf("cardsim-gui-play", "replay")];
-  const [skipped] = splitHeavy(binaries, null, { kind: "skip" });
+  const [skipped] = splitHeavy(binaries, null, { kind: "skip" }, HEAVY_SAMPLE);
   deepStrictEqual(
     skipped.map((binary) => [binary.package, binary.target]),
     [
@@ -81,33 +82,33 @@ await test("the skipped heavy programs are sorted like the run", () => {
 
 /** 一覧の重いテストプログラムを流す範囲に従って振り分ける。 */
 await test("the heavy test programs are split off unless a full check runs them", () => {
-  const [packageName, target] = HEAVY[0] ?? ["", ""];
+  const [packageName, target] = ["cardsim-gui-play", "replay"];
   const binaries = [
     binaryOf("cardsim-core", "cardsim_core"),
     binaryOf("cardsim-app", "cardsim_app"),
     binaryOf(packageName, target),
   ];
-  const [skipped, running] = splitHeavy(binaries, null, { kind: "skip" });
+  const [skipped, running] = splitHeavy(binaries, null, { kind: "skip" }, HEAVY_SAMPLE);
   deepStrictEqual(pairs(skipped), expected([[packageName, target]]));
   strictEqual(running.length, 2);
 
-  const [skippedRun, runningRun] = splitHeavy(binaries, null, { kind: "run" });
+  const [skippedRun, runningRun] = splitHeavy(binaries, null, { kind: "run" }, HEAVY_SAMPLE);
   strictEqual(skippedRun.length, 0);
   strictEqual(runningRun.length, 3);
 
   // 名指したパッケージの重いテストだけを流す。
   const only: Heavy = { kind: "packages", packages: new Set([packageName]) };
-  const [skippedOnly, runningOnly] = splitHeavy(binaries, null, only);
+  const [skippedOnly, runningOnly] = splitHeavy(binaries, null, only, HEAVY_SAMPLE);
   strictEqual(skippedOnly.length, 0);
   strictEqual(runningOnly.length, 3);
   const other: Heavy = { kind: "packages", packages: new Set(["cardsim-probe"]) };
-  const [skippedOther, runningOther] = splitHeavy(binaries, null, other);
+  const [skippedOther, runningOther] = splitHeavy(binaries, null, other, HEAVY_SAMPLE);
   strictEqual(skippedOther.length, 1);
   strictEqual(runningOther.length, 2);
 
   // 重いテストをすべて流すときも、一覧に無いテストは選んだパッケージの分だけ。
   const selected = new Set(["cardsim-core"]);
-  const [skippedFull, runningFull] = splitHeavy(binaries, selected, { kind: "run" });
+  const [skippedFull, runningFull] = splitHeavy(binaries, selected, { kind: "run" }, HEAVY_SAMPLE);
   strictEqual(skippedFull.length, 0);
   deepStrictEqual(
     new Set(runningFull.map((binary) => binary.package)),
@@ -347,11 +348,6 @@ await test("the serial and heavy lists keep their entries", () => {
   deepStrictEqual(SERIAL, [["cardsim-mock-site", "mock_site"]]);
   deepStrictEqual(
     HEAVY.map(([packageName, target]) => `${packageName} ${target}`),
-    [
-      "cardsim-gui-play replay",
-      "cardsim-probe candidate_observation",
-      "cardsim-probe card_id_table_cards",
-      "cardsim-probe fuzz",
-    ],
+    ["cardsim-probe candidate_observation", "cardsim-probe fuzz"],
   );
 });

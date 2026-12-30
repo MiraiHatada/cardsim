@@ -13,7 +13,7 @@ use cardsim_core::{
     Unit, ViewEvent, Watch,
 };
 use cardsim_data::{CardCatalog, CardText};
-use cardsim_eumenides::{Agent, GreedyAgent, RandomAgent};
+use cardsim_eumenides::{Agent, RandomAgent};
 
 mod common;
 
@@ -859,7 +859,7 @@ fn the_lists_add_up_to_the_board_in_real_games() {
         let mut agent: Box<dyn Agent> = if n % 4 == 3 {
             Box::new(RandomAgent::new(seed))
         } else {
-            Box::new(GreedyAgent::new(seed))
+            Box::new(common::greedy_agent(seed))
         };
         while session.step_agent(&cards, agent.as_mut()).is_some() {}
         listed += check(&cards, session.steps(), n, &mut wrong);

@@ -103,16 +103,10 @@ pub fn save_deck(
 /// デッキの中身の検査。`import_deck` と `save_deck` が同じ検査を通る。
 /// 環境がカードIDテーブルの範囲にあるかを確かめ、印刷IDを断り、形式のとおりに検査する。
 /// 40枚に足りないことだけが問題なら通す。
-fn check_contents(deck: &DeckList, format: Format, cards: &Cards) -> Result<(), String> {
+pub(crate) fn check_contents(deck: &DeckList, format: Format, cards: &Cards) -> Result<(), String> {
     check_environment(format.environment, cards.table())?;
     card_definition_ids(deck, cards.table()).map_err(|error| error.to_string())?;
-    if let Err(problems) = check_deck_in(
-        deck,
-        cards.db(),
-        cards.table(),
-        format,
-        cardsim_cards::LIMITS,
-    ) {
+    if let Err(problems) = check_deck_in(deck, cards.db(), cards.table(), format, cards.limits()) {
         if !is_only_incomplete(&problems) {
             let found: Vec<String> = problems
                 .iter()

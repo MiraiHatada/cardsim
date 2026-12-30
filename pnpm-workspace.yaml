@@ -1,3 +1,5 @@
 packages:
   - ward
 onlyBuiltDependencies: []
+allowBuilds:
+  koffi: false

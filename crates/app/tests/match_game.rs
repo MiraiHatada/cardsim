@@ -23,6 +23,7 @@ fn stored(file: DeckFile, id: i64, version: i64) -> StoredDeck {
         file,
         version_id: DeckVersionId::new(version),
         version_number: 1,
+        saved_at: 0,
         tags: Vec::new(),
         memo: String::new(),
         archetype: None,
@@ -199,15 +200,7 @@ fn the_agent_does_not_start_when_it_has_no_move_to_make() {
 
     // 終局の後。
     let mut played = plain_start(&cards, &decks, ["greedy", "greedy"], 6);
-    let mut greedy = GreedyAgent::new(6);
-    for _ in 0..4_000 {
-        if played.is_over() {
-            break;
-        }
-        played
-            .step_agent(&cards, &mut greedy)
-            .expect("the agent acts");
-    }
+    common::play_greedy(&cards, &mut played, 6, 4_000);
     assert!(played.is_over(), "the game goes to the end");
     let mut over = Match::from_session(cards, played, AgentKind::Greedy, 6);
     assert!(over.start_agent().is_none(), "the game is over");

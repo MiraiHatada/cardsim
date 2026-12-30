@@ -1,10 +1,10 @@
-//! ごみ箱のダイアログの見た目。`gui-parts` の `widgets::modal` に、一覧と同じ列の表と操作を入れる。
+//! ごみ箱のダイアログの見た目。`gui-parts` の `widgets::Modal` に、一覧と同じ列の表と操作を入れる。
 //!
 //! 表の行は1件だけ選べる。行を押すと選び、下のボタンで戻す・完全に削除する・空にする。
 
 use cardsim_app::Labels;
 use cardsim_gui_parts::palette::Palette;
-use cardsim_gui_parts::widgets::{Handler, MODAL_FRAME, ModalButton, labelled, modal};
+use cardsim_gui_parts::widgets::{Handler, MODAL_FRAME, Modal, ModalButton, labelled};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -75,17 +75,18 @@ pub(super) fn dialog(
     ];
     let body = table(ui, trash, input);
     let width = table_width() + BODY_PAD * 2. + MODAL_FRAME * 2.;
-    modal(
+    Modal {
         palette,
-        ids::RECORDS_TRASH_DIALOG,
-        trash.title.clone(),
+        id: ids::RECORDS_TRASH_DIALOG,
+        title: trash.title.clone().into(),
         width,
-        focus,
-        labels.trash_close(),
-        on(&input.close, ()),
+        focus: focus.clone(),
+        close_label: labels.trash_close().into(),
+        close: on(&input.close, ()),
         body,
         buttons,
-    )
+    }
+    .into_any_element()
 }
 
 /// 一覧と同じ列を並べた表の幅。ダイアログの箱の幅は、これに中身の左右の余白と枠を足したもの。

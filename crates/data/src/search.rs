@@ -18,6 +18,9 @@ pub struct CardQuery {
     pub name: Option<String>,
     /// 本体の文面と進化後の文面のどちらかに含まれる。行をまたぐ語は当たらない。
     pub text: Option<String>,
+    /// カード名、スタイル名、本体の文面、進化後の文面のいずれかに含まれる語。
+    /// `name` と `text` はそれぞれ別の条件で、与えれば両方を満たすものに絞る。
+    pub name_or_text: Option<String>,
     /// クラス。空なら絞らない。与えたクラスのどれか。
     pub classes: Vec<Class>,
     /// コストの下限。この値を含む。
@@ -64,25 +67,21 @@ impl CardCatalog {
 
     /// `meta` が `query` に適合するか。
     fn matches(&self, db: &CardDb, meta: &CardMeta, query: &CardQuery) -> bool {
-        if let Some(name) = &query.name {
-            let found = contains_ignoring_ascii_case(&meta.def.name, name)
-                || meta
-                    .styles
-                    .iter()
-                    .any(|style| contains_ignoring_ascii_case(&style.name, name));
-            if !found {
-                return false;
-            }
+        if let Some(name) = &query.name
+            && !name_matches(meta, name)
+        {
+            return false;
         }
-        if let Some(text) = &query.text {
-            let found = text_matches(&meta.text, text)
-                || meta
-                    .evo_text
-                    .as_ref()
-                    .is_some_and(|evo| text_matches(evo, text));
-            if !found {
-                return false;
-            }
+        if let Some(text) = &query.text
+            && !body_matches(meta, text)
+        {
+            return false;
+        }
+        if let Some(word) = &query.name_or_text
+            && !name_matches(meta, word)
+            && !body_matches(meta, word)
+        {
+            return false;
         }
         let reads_definition = !query.classes.is_empty()
             || query.min_cost.is_some()
@@ -148,6 +147,24 @@ fn compare_cost(cost: Option<u8>, other: Option<u8>) -> Ordering {
     }
 }
 
+/// カード名かスタイル名に `needle` が含まれるか。
+fn name_matches(meta: &CardMeta, needle: &str) -> bool {
+    contains_ignoring_ascii_case(&meta.def.name, needle)
+        || meta
+            .styles
+            .iter()
+            .any(|style| contains_ignoring_ascii_case(&style.name, needle))
+}
+
+/// 本体か進化後の文面に `needle` が含まれるか。
+fn body_matches(meta: &CardMeta, needle: &str) -> bool {
+    text_matches(&meta.text, needle)
+        || meta
+            .evo_text
+            .as_ref()
+            .is_some_and(|evo| text_matches(evo, needle))
+}
+
 /// `text` の行のどれかに `needle` が含まれるか。行をまたぐ語は当たらない。
 fn text_matches(text: &CardText, needle: &str) -> bool {
     text.lines()
@@ -155,7 +172,7 @@ fn text_matches(text: &CardText, needle: &str) -> bool {
 }
 
 /// `needle` が `haystack` に含まれるか。英字の大文字と小文字だけを同一視する。
-fn contains_ignoring_ascii_case(haystack: &str, needle: &str) -> bool {
+pub fn contains_ignoring_ascii_case(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }

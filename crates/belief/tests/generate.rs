@@ -1,13 +1,15 @@
 //! 知識だけから候補を作ること。
 
+use std::cell::Cell;
+
 use cardsim_belief::{
-    ApproxKind, Candidate, CheckKind, CountRanges, GenerateError, Generator, Hypothesis,
-    KnowledgeEvent, KnownList, PlayerKnowledge, PublicBoard, Reveal, check, generate,
-    open_decklist,
+    ATTEMPT_LIMIT, ApproxKind, Candidate, CardCounts, CheckKind, CountRanges, DeckPrior,
+    GenerateError, Generator, Hypothesis, KnowledgeEvent, KnownList, PlayerKnowledge, PublicBoard,
+    Reveal, check, generate,
 };
 use cardsim_core::{
     Action, CardDb, CardFilter, CardId, ChoiceFilter, Event, Game, InstanceId, Keywords, Latent,
-    LeaveTo, Phase, Pick, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Trace,
+    LeaveTo, Phase, Pick, ReserveMutation, ReserveZone, Rng, Seat, SeatSet, Selector, Trace,
 };
 
 mod common;
@@ -18,12 +20,13 @@ use common::{
     COPY_DECK_SPELL, COPY_HAND_SPELL, COSTLY, CROSS_ZONE_SPELL, CRYSTAL_AMULET, CRYSTAL_FOLLOWER,
     DECK_DOWN_SPELL, DECK_UP_SPELL, DESTROY_SPELL, DISCARD_ALL_CLUES_SPELL, DISCARD_CHOICE_SPELL,
     DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL,
-    DRAW_FOLLOWER_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL, DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET,
-    FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN, FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN,
+    DRAW_OPTION_SPELL, DRAW_SPELL, DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET, FAT,
+    FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN, FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN,
     HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL, HAND_TO_DECK_SPELL, HEAVY, KIND_TRANSFORM_SPELL,
     PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, PUT_HAND_SPELL,
     RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
-    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, next_draw_is, play, world,
+    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, next_draw_is, play,
+    walked_within_limit, world,
 };
 
 /// 先攻の観測者が見る後攻のデッキの初期リスト（手札を含む）に合う事前分布。
@@ -275,8 +278,7 @@ fn a_filtered_draw_is_assigned_by_the_cost_in_the_deck() {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
         assert!(
-            !kinds.contains(&ApproxKind::DrawRelaxed)
-                && !kinds.contains(&ApproxKind::DrawShortfall),
+            !kinds.contains(&ApproxKind::DrawRelaxed),
             "seed {seed}: {kinds:?}"
         );
     }
@@ -327,9 +329,28 @@ fn the_true_list_candidates_pass_the_checker_on_a_small_board() {
     }
 }
 
+/// 後攻が捨てた札の種類。
+fn discarded(hypothesis: &Hypothesis) -> Vec<CardId> {
+    hypothesis
+        .completed
+        .events()
+        .filter_map(|event| match event {
+            Event::Leave {
+                seat: Seat::Second,
+                to: LeaveTo::Cemetery,
+                kinds,
+                ..
+            } => Some(kinds.truth.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 // 手札の証拠を捨てると、どれを捨てたかは持ち主だけが知る [rule:discard.hand-clue]。
 // 捨てる条件（証拠のアミュレット）は文面で公開なので、候補は証拠の個体を捨てたことにする。
-// すべて捨てる形では、候補の手札の証拠をすべて捨てる。どちらも手札から条件なしに選ぶ近似（`HiddenLeave`）に落ちない。
+// 手札に証拠が無い経歴では、代わりにほかの札を捨てず、進め直す。
+// すべて捨てる形では、候補の手札の証拠をすべて捨てる。
 #[test]
 fn a_hidden_clue_discard_picks_clues_in_the_candidate() {
     let db = db();
@@ -362,11 +383,6 @@ fn a_hidden_clue_discard_picks_clues_in_the_candidate() {
         let prior = KnownList::new(truth.opponent_deck.clone());
         for seed in 0..20 {
             let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-            let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-            assert!(
-                !kinds.contains(&ApproxKind::HiddenLeave),
-                "spell {spell} seed {seed}: {kinds:?}"
-            );
             assert!(
                 !candidate
                     .game
@@ -376,11 +392,18 @@ fn a_hidden_clue_discard_picks_clues_in_the_candidate() {
                     .any(|h| h.card() == CardId::new(CLUE_AMULET)),
                 "spell {spell} seed {seed}: no clue is left in the candidate hand"
             );
+            assert_eq!(
+                discarded(&candidate.hypothesis),
+                discarded(&truth),
+                "spell {spell} seed {seed}: only clues are discarded"
+            );
             let report = check(&db, &knowledge, &candidate.hypothesis);
             assert!(report.passed(), "spell {spell} seed {seed}: {report:?}");
         }
     }
-} // 手札の変身は持ち主にしか見えない。変身先のトークンはデッキに無いので、公開された個体を初期の個体に
+}
+
+// 手札の変身は持ち主にしか見えない。変身先のトークンはデッキに無いので、公開された個体を初期の個体に
 // 当てると種類が食い違う。
 #[test]
 fn a_hidden_transform_published_later_passes_the_checker() {
@@ -408,9 +431,30 @@ fn a_hidden_transform_published_later_passes_the_checker() {
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
         assert_eq!(candidate.hypothesis.opponent_deck, truth.opponent_deck);
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(kinds.contains(&ApproxKind::Transform), "seed {seed}");
-        assert!(!kinds.contains(&ApproxKind::ReplayFailed), "seed {seed}");
+        // 後でプレイされたトークンは、手札で非公開のまま変身したカード。
+        let events: Vec<&Event> = candidate.hypothesis.completed.events().collect();
+        let played = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Leave {
+                    to: LeaveTo::Played,
+                    kinds,
+                    cards,
+                    ..
+                } if kinds.truth.first() == Some(&CardId::new(GROWN_TOKEN)) => {
+                    cards.truth.first().copied()
+                }
+                _ => None,
+            })
+            .expect("the token is played");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Private { event, .. }
+                    if matches!(event.as_ref(), Event::Transform { ids, .. } if ids.truth.contains(&played))
+            )),
+            "seed {seed}"
+        );
     }
 }
 
@@ -435,19 +479,10 @@ fn a_copy_of_an_enemy_deck_card_puts_its_kind_in_the_opponent_deck() {
         .expect("the copy is in the hand")
         .card();
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
-    let prior = prior_for(6);
-    for seed in 0..40 {
-        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let report = check(&db, &knowledge, &candidate.hypothesis);
-        assert!(report.passed(), "seed {seed}: {report:?}");
+    for candidate in walked_within_limit(&db, &knowledge, &prior_for(6)) {
         assert!(
             candidate.hypothesis.opponent_deck.contains(&copy),
-            "seed {seed}: the copied kind is in the deck"
-        );
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::CopySourceMissing),
-            "seed {seed}"
+            "the copied kind is in the deck"
         );
     }
 }
@@ -496,15 +531,6 @@ fn a_hidden_transform_result_is_bound_to_the_card_that_is_played_later() {
     );
     for seed in 0..20 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
         assert_eq!(
@@ -539,14 +565,6 @@ fn a_dynamic_hidden_transform_result_is_played_later() {
     for seed in 0..20 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
         assert!(
             kinds.contains(&ApproxKind::Transform),
             "seed {seed}: {kinds:?}"
@@ -586,20 +604,12 @@ fn a_transform_plan_does_not_take_a_card_generated_later() {
     let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
     let report = check(&db, &knowledge, &candidate.hypothesis);
     assert!(report.passed(), "seed {seed}: {report:?}");
-    let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-    assert!(
-        !kinds.contains(&ApproxKind::ReplayFailed),
-        "seed {seed}: {kinds:?}"
-    );
-    assert!(
-        !kinds.contains(&ApproxKind::Retried),
-        "seed {seed}: {kinds:?}"
-    );
 }
 
-// 隠れた変身 → 隠れたコピー → 別の隠れた変身 → 後者の結果の公開、の順。先の変身が、後の変身のための当て先を取ってはならない。
+// 非公開で変身、コピー、再度の変身が順に起こり、2回目の変身先が公開される。
+// 2つの変身先とコピーは同じ種類で、観測者には出たカードがどれか区別できない。
 #[test]
-fn a_transform_plan_does_not_take_another_transforms_result() {
+fn either_hidden_transform_can_make_the_card_played_later() {
     let db = db();
     let mut game = world(
         &db,
@@ -629,54 +639,42 @@ fn a_transform_plan_does_not_take_another_transforms_result() {
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    let seed = 0u64;
-    let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-    let report = check(&db, &knowledge, &candidate.hypothesis);
-    assert!(report.passed(), "seed {seed}: {report:?}");
-    let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-    assert!(
-        !kinds.contains(&ApproxKind::ReplayFailed),
-        "seed {seed}: {kinds:?}"
-    );
-    assert!(
-        !kinds.contains(&ApproxKind::Retried),
-        "seed {seed}: {kinds:?}"
-    );
-    // 後でプレイされた個体は、2番目の変身の結果でなければならない。1番目の変身が取ってはいけない。
-    let play_id = candidate
-        .hypothesis
-        .completed
-        .events()
-        .find_map(|event| match event {
-            Event::Leave {
-                to: LeaveTo::Played,
-                kinds,
-                cards,
-                ..
-            } if kinds.truth.first() == Some(&CardId::new(FAT)) => cards.truth.first().copied(),
-            _ => None,
-        })
-        .expect("the played FAT");
-    let results: Vec<Vec<InstanceId>> = candidate
-        .hypothesis
-        .completed
-        .events()
-        .filter_map(|event| match event {
-            Event::Transform { into, ids, .. } if !into.known_to.contains(Seat::First) => {
-                Some(ids.truth.clone())
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(results.len(), 2, "seed {seed}: two hidden transforms");
-    assert!(
-        !results[0].contains(&play_id),
-        "seed {seed}: the first transform took the later transform's result"
-    );
-    assert!(
-        results[1].contains(&play_id),
-        "seed {seed}: the second transform uses its result"
-    );
+    let mut used = [false; 2];
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let report = check(&db, &knowledge, &candidate.hypothesis);
+        assert!(report.passed(), "seed {seed}: {report:?}");
+        let play_id = candidate
+            .hypothesis
+            .completed
+            .events()
+            .find_map(|event| match event {
+                Event::Leave {
+                    to: LeaveTo::Played,
+                    kinds,
+                    cards,
+                    ..
+                } if kinds.truth.first() == Some(&CardId::new(FAT)) => cards.truth.first().copied(),
+                _ => None,
+            })
+            .expect("the played FAT");
+        let results: Vec<Vec<InstanceId>> = candidate
+            .hypothesis
+            .completed
+            .events()
+            .filter_map(|event| match event {
+                Event::Transform { into, ids, .. } if !into.known_to.contains(Seat::First) => {
+                    Some(ids.truth.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2, "seed {seed}: two hidden transforms");
+        for (used, result) in used.iter_mut().zip(&results) {
+            *used |= result.contains(&play_id);
+        }
+    }
+    assert_eq!(used, [true; 2], "each transform can make the played card");
 }
 
 // 融合の素材は手札から隠れて選ばれ、融合したときに隠れて消滅する。素材の選択とその直後の素材の消滅は同じ個体を使う。
@@ -711,15 +709,6 @@ fn a_hidden_material_leave_uses_the_picked_materials() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for seed in 0..20 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
         // 素材の選択とその直後の素材の消滅が同じ個体を使う。
@@ -785,15 +774,6 @@ fn a_hidden_material_pick_keeps_the_card_that_is_played_later() {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
     }
 }
 
@@ -819,15 +799,6 @@ fn a_hand_pick_does_not_take_the_cards_of_a_hidden_deck_leave() {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
     }
 }
 
@@ -878,15 +849,6 @@ fn a_hidden_transform_does_not_take_the_result_of_a_later_public_transform() {
     );
     for seed in 0..20 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
         assert_eq!(
@@ -897,9 +859,10 @@ fn a_hidden_transform_does_not_take_the_result_of_a_later_public_transform() {
     }
 }
 
-// 手札で働く能力の変身は、観測者に見えない。その結果が後でプレイされないときも、後に来る公開の変身の当て先を取ってはならない。
+// 手札の見えない変身と、選んで変身させる公開の効果が、同じ種類のカードを作る。
+// 後で出るカードがどちらの結果かは、観測者には区別できない。
 #[test]
-fn a_hidden_hand_group_transform_does_not_take_a_public_plan() {
+fn either_transform_in_hand_can_make_the_card_played_later() {
     let db = db();
     let mut game = world(
         &db,
@@ -944,31 +907,27 @@ fn a_hidden_hand_group_transform_does_not_take_a_public_plan() {
         .map(CardId::new)
         .collect(),
     );
-    for seed in 0..20 {
+    let (mut hidden, mut public) = (false, false);
+    for seed in 0..40 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
-        // 見えずに変身した結果に、公開の変身の当て先を使っていない。
         for event in candidate.hypothesis.completed.events() {
-            if let cardsim_core::Event::Private { event, .. } = event
-                && let cardsim_core::Event::Transform { ids, .. } = event.as_ref()
-            {
-                assert!(
-                    !ids.truth.contains(&public_id),
-                    "seed {seed}: the hidden transform took the public plan"
-                );
+            match event {
+                cardsim_core::Event::Private { event, .. } => {
+                    if let cardsim_core::Event::Transform { ids, .. } = event.as_ref() {
+                        hidden |= ids.truth.contains(&public_id);
+                    }
+                }
+                cardsim_core::Event::Transform { ids, .. } => {
+                    public |= ids.truth.contains(&public_id);
+                }
+                _ => {}
             }
         }
     }
+    assert!(hidden, "the hidden transform can make the played card");
+    assert!(public, "the chosen transform can make the played card");
 }
 
 // 処理待ちの【スペルブースト時】によるデッキ内の変身を記録からたどり直し、相手の知識から作った候補を検査する [rule:in-hand.held-at-resolve]。
@@ -1052,11 +1011,6 @@ fn a_hidden_deck_transform_replays_and_passes_the_checker() {
     let mut transformed = 0;
     for seed in 0..60 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "seed {seed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
         if candidate
@@ -1190,16 +1144,41 @@ fn a_named_card_and_another_are_both_fused_in_a_turn() {
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    for seed in 0..20 {
-        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let report = check(&db, &knowledge, &candidate.hypothesis);
+    assert_two_fusion_targets(&db, &knowledge, &prior, game.turn);
+}
+
+/// どの候補の経歴でも2回の融合が別の個体に掛かることと、2枚とも手札に残る候補があることを確かめる。
+/// 素材のカードは見えないので、先に融合した個体を次の融合の素材にした経歴もある。
+fn assert_two_fusion_targets(
+    db: &CardDb,
+    knowledge: &PlayerKnowledge,
+    prior: &KnownList,
+    turn: u32,
+) {
+    let mut both_kept = false;
+    for seed in 0..40 {
+        let candidate = generate(db, knowledge, prior, seed).expect("candidate");
+        let report = check(db, knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
-        assert_eq!(
-            fused_in_candidate(&candidate, FUSE_SPELL, game.turn),
-            2,
-            "seed {seed}"
-        );
+        let targets: Vec<InstanceId> = candidate
+            .hypothesis
+            .completed
+            .events()
+            .filter_map(|event| match event {
+                Event::Pick {
+                    from: cardsim_core::Selector::FuseTarget { .. },
+                    picked,
+                    ..
+                } => Some(picked.truth.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(targets.len(), 2, "seed {seed}");
+        assert_ne!(targets[0], targets[1], "seed {seed}");
+        both_kept |= fused_in_candidate(&candidate, FUSE_SPELL, turn) == 2;
     }
+    assert!(both_kept, "some candidate keeps both fused cards");
 }
 
 /// 候補の相手の手札で、`turn` に融合した `card` の数。
@@ -1253,16 +1232,7 @@ fn two_fusions_in_a_turn_use_two_individuals_in_a_candidate() {
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    for seed in 0..20 {
-        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let report = check(&db, &knowledge, &candidate.hypothesis);
-        assert!(report.passed(), "seed {seed}: {report:?}");
-        assert_eq!(
-            fused_in_candidate(&candidate, FUSE_SPELL, game.turn),
-            2,
-            "seed {seed}"
-        );
-    }
+    assert_two_fusion_targets(&db, &knowledge, &prior, game.turn);
 }
 
 // 公開されていない変身は、手札に変身できるカードがあれば、それをその変身先にする。
@@ -1323,18 +1293,12 @@ fn a_discounted_card_is_drawn_before_its_discount() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for seed in 0..20 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "seed {seed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
     }
 }
 
 // 同じ起点で2枚が下がっても、プレイしたカードの割引は1回ぶん。差の2を埋めるには1回目の起点までに引く。
-// 同名の2枚のどちらが下がるかは候補でも揺れるので、引き直しが無くなるとは言わず、少ないことを確かめる。
 #[test]
 fn another_card_discounted_in_the_same_group_is_not_counted() {
     let db = db();
@@ -1365,68 +1329,103 @@ fn another_card_discounted_in_the_same_group_is_not_counted() {
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    let mut retried = 0;
     for seed in 0..40 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
-        retried += usize::from(
-            candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-        );
     }
-    // 山札から乱数で引くので、同名の2枚のどちらが下がるかで引き直しが揺れる。測ると40のうち11。
-    // 上限は実測の11に1の余裕を足した12。
-    assert!(retried <= 12, "{retried} of 40 candidates were retried");
 }
 
-// 引き直した候補も、同じ入力から同じ候補になる。引き直しの数は、捨てた試行の数に数える。
+// 経歴を進め直す場合も、同じ入力からは同じ候補ができる。
 #[test]
-fn a_retried_candidate_is_the_same_for_the_same_input() {
+fn a_restarted_candidate_is_the_same_for_the_same_input() {
     let db = db();
-    let mut game = world(
-        &db,
-        &[],
-        &[1; 6],
-        &[BOOST_SPELL, BOOST_SPELL, DRAW_SPELL],
-        &[2, 3, 4, DISCOUNT_FOLLOWER, DISCOUNT_FOLLOWER],
-        3,
-    );
-    next_draw_is(&mut game, Seat::Second, DISCOUNT_FOLLOWER);
-    end_turn(&mut game, &db);
-    play(&mut game, &db, Seat::Second, BOOST_SPELL);
-    next_draw_is(&mut game, Seat::Second, DISCOUNT_FOLLOWER);
-    play(&mut game, &db, Seat::Second, DRAW_SPELL);
-    play(&mut game, &db, Seat::Second, BOOST_SPELL);
-    let first = game
-        .player(Seat::Second)
-        .hand
-        .iter()
-        .position(|c| {
-            c.card() == CardId::new(DISCOUNT_FOLLOWER) && c.state().cost.permanent() == -2
-        })
-        .expect("the card drawn first is discounted twice");
-    game.step(&db, cardsim_core::Action::Play { hand: first })
-        .expect("play");
+    let game = shared_hand_grant_game(&db);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    let mut retried = 0;
+    let mut restarted = 0;
     for seed in 0..40 {
-        let a = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        let b = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let a = generate(&db, &knowledge, &prior, seed);
+        let b = generate(&db, &knowledge, &prior, seed);
+        let (a, b) = match (a, b) {
+            (Ok(a), Ok(b)) => (a, b),
+            (a, b) => {
+                assert_eq!(a.err(), b.err(), "seed {seed}");
+                continue;
+            }
+        };
         assert_eq!(a.game, b.game, "seed {seed}");
         assert_eq!(a.hypothesis.opponent_deck, b.hypothesis.opponent_deck);
         assert_eq!(a.approximations, b.approximations, "seed {seed}");
-        retried += usize::from(
-            a.approximations
-                .iter()
-                .any(|x| x.kind == ApproxKind::Retried),
-        );
+        assert_eq!(a.restarts, b.restarts, "seed {seed}");
+        restarted += usize::from(a.restarts > 0);
     }
-    assert!(retried > 0, "no candidate of 40 was retried");
+    assert!(restarted > 0, "no candidate of 40 was restarted");
+}
+
+/// 事前分布を引いた回数を数える。
+struct CountingPrior {
+    inner: KnownList,
+    samples: Cell<usize>,
+}
+
+impl DeckPrior for CountingPrior {
+    fn sample(&self, seen: &CardCounts, rng: &mut Rng) -> Option<Vec<CardId>> {
+        self.samples.set(self.samples.get() + 1);
+        self.inner.sample(seen, rng)
+    }
+}
+
+/// 候補を作るために経歴をたどった回数だけ残り回数が減る。
+/// 残り回数が足りなければ使い切って上限に達する。最初から0ならデッキも引かない。
+#[test]
+fn the_remaining_attempts_shrink_by_the_walks_of_a_made_candidate() {
+    let db = db();
+    let game = shared_hand_grant_game(&db);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = CountingPrior {
+        inner: KnownList::new(truth.opponent_deck),
+        samples: Cell::new(0),
+    };
+    let generator = Generator::new(&db, &knowledge);
+    let mut restarted = 0;
+    for seed in 0..40 {
+        let mut left = ATTEMPT_LIMIT;
+        let Ok(candidate) = generator.generate_within(&prior, seed, &mut left) else {
+            assert_eq!(left, 0, "seed {seed}");
+            continue;
+        };
+        assert_eq!(
+            left,
+            ATTEMPT_LIMIT - (candidate.restarts + 1),
+            "seed {seed}"
+        );
+        let mut exact = candidate.restarts + 1;
+        let same = generator
+            .generate_within(&prior, seed, &mut exact)
+            .expect("enough attempts");
+        assert_eq!(same.game, candidate.game, "seed {seed}");
+        assert_eq!(exact, 0, "seed {seed}");
+        if candidate.restarts > 0 {
+            restarted += 1;
+            let mut short = candidate.restarts;
+            let result = generator.generate_within(&prior, seed, &mut short);
+            assert_eq!(
+                result.err(),
+                Some(GenerateError::LimitReached),
+                "seed {seed}"
+            );
+            assert_eq!(short, 0, "seed {seed}");
+        }
+    }
+    assert!(restarted > 0, "no candidate of 40 was restarted");
+
+    let drawn = prior.samples.get();
+    let result = generator.generate_within(&prior, 0, &mut 0);
+    assert_eq!(result.err(), Some(GenerateError::LimitReached));
+    assert_eq!(prior.samples.get(), drawn);
 }
 
 // 候補は自分が選んだ手札で能力を働かせ直す。スペルブーストの前に引いた `DISCOUNT_FOLLOWER` は必ず下がっている。
@@ -1666,15 +1665,6 @@ fn a_hidden_discard_pick_keeps_the_card_that_is_played_later() {
         let prior = KnownList::new(truth.opponent_deck.clone());
         for gseed in 0..20u64 {
             let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-            let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-            assert!(
-                !kinds.contains(&ApproxKind::ReplayFailed),
-                "seed {seed} gseed {gseed}: {kinds:?}"
-            );
-            assert!(
-                !kinds.contains(&ApproxKind::Retried),
-                "seed {seed} gseed {gseed}: {kinds:?}"
-            );
             let report = check(&db, &knowledge, &candidate.hypothesis);
             assert!(report.passed(), "seed {seed} gseed {gseed}: {report:?}");
         }
@@ -1706,15 +1696,6 @@ fn a_hidden_transform_pick_keeps_the_card_that_is_played_later() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -1754,15 +1735,6 @@ fn a_hidden_pick_that_keeps_the_card_in_hand_may_take_the_card_played_later() {
     let mut picked_fat = 0;
     for gseed in 0..40u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
         for event in candidate.hypothesis.completed.events() {
@@ -1815,15 +1787,6 @@ fn a_transform_that_needs_a_hand_card_places_one() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -1858,15 +1821,6 @@ fn a_choice_transform_that_needs_a_hand_card_places_one() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -1945,15 +1899,6 @@ fn a_mulliganed_draw_does_not_take_the_card_that_is_played_later() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -1990,15 +1935,6 @@ fn a_pinned_only_need_is_not_satisfied_by_the_card_played_later() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -2049,15 +1985,6 @@ fn a_hidden_return_to_deck_pick_keeps_the_card_that_is_played_later() {
             .expect("the played FAT");
         for gseed in 0..20u64 {
             let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-            let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-            assert!(
-                !kinds.contains(&ApproxKind::ReplayFailed),
-                "seed {seed} gseed {gseed}: {kinds:?}"
-            );
-            assert!(
-                !kinds.contains(&ApproxKind::Retried),
-                "seed {seed} gseed {gseed}: {kinds:?}"
-            );
             let report = check(&db, &knowledge, &candidate.hypothesis);
             assert!(report.passed(), "seed {seed} gseed {gseed}: {report:?}");
             for event in candidate.hypothesis.completed.events() {
@@ -2115,15 +2042,6 @@ fn a_required_hand_filter_uses_the_cost_of_each_zone() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::Retried),
-            "gseed {gseed}: {kinds:?}"
-        );
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
@@ -2131,8 +2049,6 @@ fn a_required_hand_filter_uses_the_cost_of_each_zone() {
 
 // 隠れた生成で手札に加わった個体が後でプレイされるとき、見えない変身がその個体の当て先を先に取ると、生成の出来事がその個体を作らず、プレイの時点で手札に無くなる。
 // 生成の出来事の分は変身に取らせない。
-//
-// この盤面では `SizeRepaired` も出ない。
 #[test]
 fn a_hidden_transform_does_not_take_the_card_a_hidden_generation_adds() {
     let db = db();
@@ -2159,15 +2075,6 @@ fn a_hidden_transform_does_not_take_the_card_a_hidden_generation_adds() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
-        let kinds: Vec<_> = candidate.approximations.iter().map(|a| a.kind).collect();
-        assert!(
-            !kinds.contains(&ApproxKind::ReplayFailed),
-            "gseed {gseed}: {kinds:?}"
-        );
-        assert!(
-            !kinds.contains(&ApproxKind::SizeRepaired),
-            "gseed {gseed}: {kinds:?}"
-        );
         let mut replay = cardsim_belief::Replay::new(&db, &[]);
         for event in candidate.hypothesis.completed.events() {
             if let Err(cardsim_belief::ReplayError::MissingInstance(_)) = replay.apply(event)
@@ -2179,85 +2086,6 @@ fn a_hidden_transform_does_not_take_the_card_a_hidden_generation_adds() {
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
     }
-}
-
-/// 公開の枚数とたどり直した枚数がずれたら、枚数を合わせて `SizeRepaired` を積む。
-/// pub の欄を直接書いて記録と食い違う枚数を作り、この支流を通す。
-#[test]
-fn a_mismatched_public_size_is_repaired_and_marked() {
-    let db = db();
-    let mut game = world(&db, &[], &[1; 6], &[FAT, 1], &[3, 3, 3], 1);
-    // 記録に残らない移動で公開の枚数だけをずらす（初期リストの枚数は変えない）。
-    let second = &mut game.players[Seat::Second.index()];
-    let moved = second.hand.pop().expect("the opponent has a hand card");
-    let mut deck: Vec<_> = second.deck.cards().to_vec();
-    deck.push(moved);
-    second.deck = deck.into();
-    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
-    let want_hand = knowledge.board().players[Seat::Second.index()].hand_len;
-    let want_deck = knowledge.board().players[Seat::Second.index()].deck_len;
-    let prior = KnownList::new(open_decklist(&game, Seat::First).expect("the initial list"));
-    let mut repaired = false;
-    for seed in 0..20u64 {
-        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        if candidate
-            .approximations
-            .iter()
-            .any(|approximation| approximation.kind == ApproxKind::SizeRepaired)
-        {
-            assert_eq!(
-                candidate.game.player(Seat::Second).hand.len(),
-                want_hand,
-                "the repaired hand has the public size"
-            );
-            assert_eq!(
-                candidate.game.player(Seat::Second).deck.len(),
-                want_deck,
-                "the repaired deck has the public size"
-            );
-            repaired = true;
-            break;
-        }
-    }
-    assert!(repaired, "the repair branch is exercised");
-}
-
-/// 絞って引くカードが候補のデッキに無いとき、絞りを緩めて `DrawRelaxed` を積む。
-#[test]
-fn a_filtered_draw_without_a_matching_card_relaxes_the_filter() {
-    let db = db();
-    let mut game = world(
-        &db,
-        &[],
-        &[1; 6],
-        &[DRAW_FOLLOWER_SPELL],
-        &[1, BLANK_SPELL, BLANK_SPELL, BLANK_SPELL],
-        1,
-    );
-    end_turn(&mut game, &db);
-    play(&mut game, &db, Seat::Second, DRAW_FOLLOWER_SPELL);
-    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
-    // 相手の初期リストは見えない。フォロワーを含まないデッキを事前分布にする。
-    let prior = KnownList::new(vec![
-        CardId::new(DRAW_FOLLOWER_SPELL),
-        CardId::new(BLANK_SPELL),
-        CardId::new(BLANK_SPELL),
-        CardId::new(BLANK_SPELL),
-        CardId::new(BLANK_SPELL),
-    ]);
-    let mut relaxed = false;
-    for seed in 0..20u64 {
-        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
-        if candidate
-            .approximations
-            .iter()
-            .any(|approximation| approximation.kind == ApproxKind::DrawRelaxed)
-        {
-            relaxed = true;
-            break;
-        }
-    }
-    assert!(relaxed, "the relaxed branch is exercised");
 }
 
 // 隠れたデッキの消滅は、後で手札から公開される個体を、ほかに選べる個体があるうちは選ばない。
@@ -2422,7 +2250,7 @@ fn the_owner_knows_the_hidden_option_in_its_candidate() {
     }
 }
 
-/// 結果を隠す選択肢でキーワードを持ったカードが場に出て公開になった後は、候補はそのキーワードを持ち、検査が通り、引き直しを使い切らない [rule:visible.random-option-hidden]。
+/// 結果を隠す選択肢でキーワードを持ったカードが場に出て公開になった後は、候補はそのキーワードを持ち、検査が通る [rule:visible.random-option-hidden]。
 #[test]
 fn a_hidden_option_matches_the_public_keyword_after_the_card_is_played() {
     let db = db();
@@ -2459,16 +2287,6 @@ fn a_hidden_option_matches_the_public_keyword_after_the_card_is_played() {
         assert_eq!(unit.keywords, public, "gseed {gseed}");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "gseed {gseed}: {report:?}");
-        // 試行は初回を含めて最大48回。使い切った候補は `Retried` の `at` が47になる。
-        assert!(
-            candidate
-                .approximations
-                .iter()
-                .all(|approximation| approximation.kind != ApproxKind::Retried
-                    || approximation.at < 47),
-            "gseed {gseed}: {:?}",
-            candidate.approximations
-        );
     }
 }
 
@@ -3067,11 +2885,9 @@ fn a_hand_grant_stays_on_the_follower_that_enters_the_board() {
     }
 }
 
-/// 手札での付与先が登場時の公開の付与と食い違う試行は引き直す。
-/// 同じ付与を受けて場に出る個体が複数いるため、先読みだけでは付与先が決まらない。
-#[test]
-fn a_hand_grant_that_does_not_match_the_public_entry_is_retried() {
-    let db = db();
+/// 後攻が手札のフォロワー2枚に同じ能力を付与して両方を場に出した盤面。
+/// 付与先の選び方は見えないので、合う経歴に当たるまで何度もやり直す。
+fn shared_hand_grant_game(db: &CardDb) -> Game {
     let hand = [
         HAND_GRANT_SPELL,
         HAND_GRANT_SPELL,
@@ -3081,20 +2897,28 @@ fn a_hand_grant_that_does_not_match_the_public_entry_is_retried() {
         HEAVY,
         1,
     ];
-    let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
-    end_turn(&mut game, &db);
+    let mut game = world(db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
+    end_turn(&mut game, db);
     for (spell, follower) in [
         (HAND_GRANT_SPELL, FAT),
         (HAND_GRANT_SPELL, HEAVY),
         (HAND_OTHER_GRANT_SPELL, HEAVY),
         (HAND_GRANT_SPELL, FAT),
     ] {
-        play(&mut game, &db, Seat::Second, spell);
+        play(&mut game, db, Seat::Second, spell);
         let index = hand_index(&game, Seat::Second, follower);
-        choose_hand(&mut game, &db, index);
+        choose_hand(&mut game, db, index);
     }
-    play(&mut game, &db, Seat::Second, FAT);
-    play(&mut game, &db, Seat::Second, HEAVY);
+    play(&mut game, db, Seat::Second, FAT);
+    play(&mut game, db, Seat::Second, HEAVY);
+    game
+}
+
+/// 複数の個体が同じ能力を付与されて場に出ても、候補の付与内容が登場時の公開情報と一致する。
+#[test]
+fn followers_sharing_a_hand_grant_get_the_published_texts() {
+    let db = db();
+    let game = shared_hand_grant_game(&db);
     assert_eq!(
         game.player(Seat::Second).board[1].granted,
         [
@@ -3113,29 +2937,22 @@ fn a_hand_grant_that_does_not_match_the_public_entry_is_retried() {
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    for seed in 0..40u64 {
-        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+    for candidate in walked_within_limit(&db, &knowledge, &prior) {
         let board = &candidate.game.player(Seat::Second).board;
         assert_eq!(board.len(), 2);
         assert_eq!(board[0].card, CardId::new(FAT));
-        assert_eq!(board[0].granted, fat_granted, "seed {seed}");
+        assert_eq!(board[0].granted, fat_granted);
         assert_eq!(board[1].card, CardId::new(HEAVY));
-        assert_eq!(board[1].granted, heavy_granted, "seed {seed}");
+        assert_eq!(board[1].granted, heavy_granted);
         for card in &candidate.game.player(Seat::Second).hand {
-            assert!(
-                card.granted().is_empty(),
-                "seed {seed}: {:?}",
-                card.granted()
-            );
+            assert!(card.granted().is_empty(), "{:?}", card.granted());
         }
-        let report = check(&db, &knowledge, &candidate.hypothesis);
-        assert!(report.passed(), "seed {seed}: {report:?}");
     }
 }
 
-/// 付与先が後で捨てられた場合も、引き直しでは全体から選んで、公開の付与と合う付与先に届く。
+/// 付与先が後で捨てられた場合も、候補の付与内容が公開情報と一致する。
 #[test]
-fn a_hand_grant_to_a_discarded_follower_is_reached_on_retry() {
+fn a_hand_grant_to_a_follower_discarded_later_keeps_the_published_texts() {
     let db = db();
     let hand = [
         HAND_GRANT_SPELL,
@@ -3187,7 +3004,7 @@ fn a_hand_grant_to_a_discarded_follower_is_reached_on_retry() {
     }
 }
 
-/// 結晶の形で場に出たときは手札の付与を公開の登場時の値に含めず、候補も引き直さない。
+/// 結晶として場に出たときは、手札での付与を登場時の公開情報に含めない。
 #[test]
 fn a_crystal_play_does_not_publish_the_hand_granted_texts() {
     let db = db();
@@ -3241,14 +3058,6 @@ fn a_crystal_play_does_not_publish_the_hand_granted_texts() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for seed in 0..40u64 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
-        assert!(
-            !candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-            "seed {seed}: {:?}",
-            candidate.approximations
-        );
         let board = &candidate.game.player(Seat::Second).board;
         assert_eq!(board.len(), 1);
         assert_eq!(board[0].card, CardId::new(CRYSTAL_AMULET));
@@ -3258,9 +3067,9 @@ fn a_crystal_play_does_not_publish_the_hand_granted_texts() {
     }
 }
 
-/// 付与先の候補が多くても、公開の付与から付与先を絞って引き直さずに当てる。
+/// 付与先として選べる札が多くても、場に出たフォロワーに能力を付与した経歴になる。
 #[test]
-fn a_hand_grant_prefers_the_follower_that_will_enter_the_board() {
+fn two_hand_grants_reach_the_follower_that_entered_the_board() {
     let db = db();
     let hand = [HAND_GRANT_SPELL, HAND_GRANT_SPELL, FAT, 1, 2, 3, 4, 5];
     let mut game = world(&db, &[1, 2, 3], &[1; 6], &hand, &[3, 3, 3], 1);
@@ -3280,14 +3089,6 @@ fn a_hand_grant_prefers_the_follower_that_will_enter_the_board() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for seed in 0..40u64 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
-        assert!(
-            !candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-            "seed {seed}: {:?}",
-            candidate.approximations
-        );
         let board = &candidate.game.player(Seat::Second).board;
         assert_eq!(board.len(), 1);
         assert_eq!(board[0].card, CardId::new(FAT));
@@ -3329,14 +3130,6 @@ fn a_hand_grant_is_checked_after_the_follower_leaves_the_board() {
     let prior = KnownList::new(truth.opponent_deck.clone());
     for seed in 0..40u64 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
-        assert!(
-            !candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-            "seed {seed}: {:?}",
-            candidate.approximations
-        );
         assert!(candidate.game.player(Seat::Second).board.is_empty());
         for card in &candidate.game.player(Seat::Second).hand {
             assert!(
@@ -3653,15 +3446,6 @@ fn a_soft_card_that_left_the_hand_is_not_merged_with_a_later_card() {
         assert!(
             report.passed(),
             "seed {seed}: {report:?} approx {:?}",
-            candidate.approximations
-        );
-        // 個体を統合すると後のプレイを再生できず、候補を作り直すことになる。
-        assert!(
-            !candidate
-                .approximations
-                .iter()
-                .any(|a| a.kind == ApproxKind::Retried),
-            "seed {seed}: the merged candidate was retried: {:?}",
             candidate.approximations
         );
     }

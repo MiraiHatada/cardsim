@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cardsim_app::{
-    CardEntry, CardId, Class, DeckId, DeckList, DeckSave, DeckVersionId, Environment, Format,
-    MatchKind, NewDeck, RecordEdit, RecordId, Seat, SeatPlayer, UserStore, edit_record,
+    DeckId, DeckVersionId, MatchKind, RecordEdit, RecordId, Seat, SeatPlayer, UserStore,
+    edit_record,
 };
 use cardsim_gui_records::{RecordsView, ids};
 use cardsim_kamo::write_record;
@@ -14,34 +14,11 @@ use gpui_kit::{Modifiers, TestAppContext};
 
 mod common;
 
+use common::deck_versions;
+
 /// 自作のカードで数手進めた記録の原文を作る。
 fn record_text(cards: &cardsim_app::Cards) -> String {
     write_record(&common::record(cards, 7, 5))
-}
-
-/// テストのDBにデッキを入れて、そのIDと版1のIDを返す。
-fn add_deck(store: &mut UserStore, name: &str, class: Class) -> (DeckId, DeckVersionId) {
-    let cards: [CardEntry; 0] = [];
-    let format = Format::rotation(Environment::new(10, 0));
-    let id = {
-        let mut write = store.write().expect("the write starts");
-        let id = write
-            .insert_deck(&NewDeck {
-                name,
-                class,
-                format,
-                cards: &cards,
-            })
-            .expect("the deck is inserted");
-        write.commit().expect("the write commits");
-        id
-    };
-    let version = store
-        .deck(id)
-        .expect("the deck reads")
-        .expect("the deck is stored")
-        .version_id;
-    (id, version)
 }
 
 /// 3件の記録を入れたDBで、記録の画面を前に出して開く。
@@ -97,25 +74,10 @@ fn opened_with_count(
             .expect("the first seat is the user");
         }
     }
-    let (deck, first_version) = add_deck(&mut store, "ランプ", Class::Sword);
-    let second_version = {
-        let mut write = store.write().expect("the write starts");
-        let saved = write
-            .save_deck(
-                deck,
-                &DeckList::from_entries(Class::Sword, [(CardId::new(1), 1)]),
-                Format::rotation(Environment::new(10, 0)),
-            )
-            .expect("the second version saves");
-        write.commit().expect("the write commits");
-        match saved {
-            DeckSave::Saved(version) => version,
-            DeckSave::Unchanged(_) => panic!("other cards make a new version"),
-        }
-    };
+    let (deck, versions) = common::add_deck_with_two_versions(&mut store, "ランプ");
     drop(store);
     let opened = common::open_records(cx, Arc::new(cards), db);
-    (opened, root, ids, deck, [first_version, second_version])
+    (opened, root, ids, deck, versions)
 }
 
 /// 画面の表示データ。
@@ -138,17 +100,6 @@ fn ctrl() -> Modifiers {
         control: true,
         ..Default::default()
     }
-}
-
-/// DBの記録の、席ごとのデッキの版。
-fn deck_versions(db: &std::path::Path, id: RecordId) -> [Option<DeckVersionId>; 2] {
-    UserStore::open(db)
-        .expect("the store opens")
-        .record(id)
-        .expect("the record reads")
-        .expect("the record is stored")
-        .entry
-        .deck_version_ids
 }
 
 /// 何も選んでいないところからCtrl＋Aで選んでも、まとめて直す欄の選択肢がそろう。
@@ -583,5 +534,125 @@ fn the_self_deck_row_says_when_no_record_has_a_self_seat(cx: &mut TestAppContext
             .iter()
             .any(|text| text == "自分の席がある記録はありません")
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 一覧の先頭2件で「自分」の席にデッキの版を割り当て、まとめて直す欄を開く。版IDは記録IDの降順に渡す。
+fn show_bulk_with_versions(
+    cx: &mut TestAppContext,
+    opened: &common::OpenedRecords,
+    db: &std::path::Path,
+    ids: &[RecordId],
+    versions: [DeckVersionId; 2],
+) {
+    for (id, version) in [ids[2], ids[1]].into_iter().zip(versions) {
+        edit_record(
+            db,
+            &cardsim_app::builtin_archetypes(),
+            id,
+            &RecordEdit::DeckVersion {
+                seat: Seat::First,
+                version: Some(version),
+            },
+        )
+        .expect("the self seat takes the version");
+    }
+    cx.update(|cx| opened.view.update(cx, RecordsView::refresh));
+    opened.click(cx, ids::row(0));
+    opened.modifier_click(cx, ids::row(1), shift());
+}
+
+/// まとめて直す欄でデッキの選択肢を開く。
+fn open_bulk_deck_field(cx: &mut TestAppContext, opened: &common::OpenedRecords) {
+    opened.click(cx, ids::RECORDS_BULK_DECK);
+    assert!(
+        opened.exists(cx, cardsim_gui_parts::id("popup-menu")),
+        "the deck field opens its choices"
+    );
+}
+
+/// まとめて直す欄でデッキの選択肢を開き、`deck` をクリックする。
+fn click_bulk_deck(cx: &mut TestAppContext, opened: &common::OpenedRecords, deck: DeckId) {
+    open_bulk_deck_field(cx, opened);
+    opened.click(
+        cx,
+        ids::select_item(ids::RECORDS_BULK_DECK, &deck.raw().to_string()),
+    );
+    assert!(!opened.exists(cx, cardsim_gui_parts::id("popup-menu")));
+}
+
+#[gpui_kit::test]
+fn enter_on_a_just_opened_bulk_deck_field_keeps_the_old_versions(cx: &mut TestAppContext) {
+    let (opened, root, ids, _deck, versions) = opened(cx, "bulk-enter", true);
+    let db = root.join("user").join("cardsim.db");
+    show_bulk_with_versions(cx, &opened, &db, &ids, [versions[0], versions[0]]);
+
+    open_bulk_deck_field(cx, &opened);
+    opened.press(cx, "enter");
+    assert!(
+        !opened.exists(cx, cardsim_gui_parts::id("popup-menu")),
+        "the enter reaches the checked item"
+    );
+    for id in [ids[2], ids[1]] {
+        assert_eq!(deck_versions(&db, id), [Some(versions[0]), None]);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[gpui_kit::test]
+fn clicking_the_shared_deck_again_keeps_the_old_versions(cx: &mut TestAppContext) {
+    let (opened, root, ids, deck, versions) = opened(cx, "bulk-same-deck", true);
+    let db = root.join("user").join("cardsim.db");
+    show_bulk_with_versions(cx, &opened, &db, &ids, [versions[0], versions[0]]);
+
+    click_bulk_deck(cx, &opened, deck);
+    for id in [ids[2], ids[1]] {
+        assert_eq!(deck_versions(&db, id), [Some(versions[0]), None]);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 同じデッキを選び直しても、記録ごとに異なる版を維持する。
+#[gpui_kit::test]
+fn clicking_the_shared_deck_keeps_versions_that_differ(cx: &mut TestAppContext) {
+    let (opened, root, ids, deck, versions) = opened(cx, "bulk-mixed-versions", true);
+    let db = root.join("user").join("cardsim.db");
+    show_bulk_with_versions(cx, &opened, &db, &ids, versions);
+
+    click_bulk_deck(cx, &opened, deck);
+    assert_eq!(deck_versions(&db, ids[2]), [Some(versions[0]), None]);
+    assert_eq!(deck_versions(&db, ids[1]), [Some(versions[1]), None]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// 共通のデッキを別のデッキに替える場合も、異なるデッキを揃える場合も、選んだデッキの最新版になる。
+#[gpui_kit::test]
+fn choosing_another_deck_in_the_bulk_pane_writes_its_latest_version(cx: &mut TestAppContext) {
+    let (opened, root, ids, deck, versions) = opened(cx, "bulk-other-deck", true);
+    let db = root.join("user").join("cardsim.db");
+    let (other, other_versions) =
+        common::add_deck_with_two_versions(&mut common::store(&root), "進化");
+    show_bulk_with_versions(cx, &opened, &db, &ids, [versions[0], versions[0]]);
+
+    click_bulk_deck(cx, &opened, other);
+    for id in [ids[2], ids[1]] {
+        assert_eq!(deck_versions(&db, id), [Some(other_versions[1]), None]);
+    }
+
+    edit_record(
+        &db,
+        &cardsim_app::builtin_archetypes(),
+        ids[1],
+        &RecordEdit::DeckVersion {
+            seat: Seat::First,
+            version: Some(versions[0]),
+        },
+    )
+    .expect("the decks differ");
+    cx.update(|cx| opened.view.update(cx, RecordsView::refresh));
+    click_bulk_deck(cx, &opened, deck);
+    for id in [ids[2], ids[1]] {
+        assert_eq!(deck_versions(&db, id), [Some(versions[1]), None]);
+    }
     let _ = std::fs::remove_dir_all(root);
 }

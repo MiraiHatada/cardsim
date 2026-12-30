@@ -3,12 +3,13 @@
 //! 完了した出来事は件数とハッシュ、盤面は内部状態を含む場合と除く場合のハッシュで比べる。
 //!
 //! 書き出し：
-//! `cargo run -p cardsim-probe --release --example belief_fingerprint -- --out <file> [--games N] [--seed S] [--candidates K]`
+//! `cargo run -p cardsim-probe --release --example belief_fingerprint -- --out <file> [--games N] [--seed S] [--candidates K] [--decks <dir>]`
 //! 比較：
 //! `cargo run -p cardsim-probe --release --example belief_fingerprint -- --left <a> --right <b>`
 //!
 //! `belief_bench` の `known` と同じ条件で、指定した範囲の対局から10・30・60手目の標本を取る。
 //! 観測者はその時点で行動を選ぶプレイヤー。事前分布には実際の相手デッキのリストを使う。
+//! `--decks` を指定すると、指定ディレクトリの異なるデッキ2つの組を順に使って対局する。
 //! 各標本では `seed + k`（`k = 0..candidates`）で候補を作る。既定の候補数は `belief_bench` と同じ4。
 #![allow(
     clippy::print_stdout,
@@ -25,10 +26,19 @@ use clap::Parser;
 use cardsim_belief::{Generator, Hypothesis, KnownList, OpponentHidden, PlayerKnowledge};
 use cardsim_core::{CardDb, CardId, Class, Game, Phase, Rng, Seat};
 use cardsim_eumenides::{Agent, GreedyAgent};
-use cardsim_files::load_deck;
+use cardsim_files::{list_decks, load_deck};
 use cardsim_probe::fuzz::{card_pool, random_deck};
+use cardsim_probe::pair_of;
 
 const THRESHOLDS: [usize; 3] = [10, 30, 60];
+
+/// 対局のデッキの取り方。
+enum DeckSource {
+    /// 対局の番号が偶数なら見本のデッキ2つ、奇数ならランダムなデッキ。
+    FixturesAndRandom([Vec<CardId>; 2]),
+    /// 一覧から選んだ異なるデッキ2つの組。
+    Pairs(Vec<Vec<CardId>>),
+}
 
 struct Sample {
     threshold: usize,
@@ -61,6 +71,12 @@ struct Cli {
     left: Option<PathBuf>,
     #[arg(long, value_name = "file", help = "Right side of a comparison")]
     right: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "dir",
+        help = "Play the pairs of decks of this directory in turn"
+    )]
+    decks: Option<PathBuf>,
 }
 
 fn main() {
@@ -70,7 +86,13 @@ fn main() {
             compare(&left, &right);
         }
         (None, None, Some(out)) => {
-            write_summaries(&out, cli.games, cli.seed, cli.candidates);
+            write_summaries(
+                &out,
+                cli.decks.as_deref(),
+                cli.games,
+                cli.seed,
+                cli.candidates,
+            );
         }
         _ => {
             eprintln!("give either --out <file> or both --left <file> and --right <file>");
@@ -79,7 +101,7 @@ fn main() {
     }
 }
 
-fn write_summaries(out: &Path, games: u64, seed: u64, candidates: usize) {
+fn write_summaries(out: &Path, decks: Option<&Path>, games: u64, seed: u64, candidates: usize) {
     let table = cardsim_cards::card_id_table();
     let catalog = cardsim_files::load_catalog(
         &cardsim_files::DataDirs::from_env(None)
@@ -89,17 +111,30 @@ fn write_summaries(out: &Path, games: u64, seed: u64, candidates: usize) {
     .expect("load cards.json");
     let mut db = cardsim_cards::card_db_at(None, &table).expect("build the card database");
     catalog.overlay(&mut db);
-    let fixtures = [
-        load_deck(Path::new(cardsim_probe::SWORD_DECK))
-            .expect("deck")
-            .deck_list()
-            .expand(),
-        load_deck(Path::new(cardsim_probe::DRAGON_DECK))
-            .expect("deck")
-            .deck_list()
-            .expand(),
-    ];
-    let samples = collect(&db, &fixtures, games, seed);
+    let source = match decks {
+        Some(dir) => DeckSource::Pairs(
+            list_decks(dir)
+                .expect("the deck directory")
+                .into_iter()
+                .map(|(_, deck)| deck.deck_list().expand())
+                .collect(),
+        ),
+        None => DeckSource::FixturesAndRandom(
+            [cardsim_probe::SWORD_DECK, cardsim_probe::DRAGON_DECK].map(|path| {
+                load_deck(Path::new(path))
+                    .expect("deck")
+                    .deck_list()
+                    .expand()
+            }),
+        ),
+    };
+    if let DeckSource::Pairs(list) = &source {
+        assert!(
+            list.len() >= 2,
+            "the deck directory needs two decks or more"
+        );
+    }
+    let samples = collect(&db, &source, games, seed);
     let mut text = String::new();
     writeln!(
         text,
@@ -144,6 +179,7 @@ fn write_summaries(out: &Path, games: u64, seed: u64, candidates: usize) {
                         writeln!(text, "hidden_deck={:?}", hidden.zones.deck).unwrap();
                         writeln!(text, "banished={:?}", hidden.zones.banished).unwrap();
                         writeln!(text, "approximations={:?}", candidate.approximations).unwrap();
+                        writeln!(text, "restarts={}", candidate.restarts).unwrap();
                         writeln!(
                             text,
                             "trace_len={trace_len} trace_hash_a={trace_hash_a:016x} trace_hash_b={trace_hash_b:016x}"
@@ -276,7 +312,7 @@ fn trace_summary(trace: &cardsim_core::Trace) -> (usize, u64, u64) {
     (count, a, b)
 }
 
-fn collect(db: &CardDb, fixtures: &[Vec<CardId>; 2], games: u64, seed: u64) -> Vec<Sample> {
+fn collect(db: &CardDb, source: &DeckSource, games: u64, seed: u64) -> Vec<Sample> {
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZero::get)
         .unwrap_or(1);
@@ -286,7 +322,7 @@ fn collect(db: &CardDb, fixtures: &[Vec<CardId>; 2], games: u64, seed: u64) -> V
                 s.spawn(move || {
                     let mut out = Vec::new();
                     for g in (w..games).step_by(workers) {
-                        out.push((g, play(db, fixtures, seed + g, g)));
+                        out.push((g, play(db, source, seed + g, g)));
                     }
                     out
                 })
@@ -301,13 +337,15 @@ fn collect(db: &CardDb, fixtures: &[Vec<CardId>; 2], games: u64, seed: u64) -> V
     out.into_iter().flat_map(|(_, s)| s).collect()
 }
 
-fn play(db: &CardDb, fixtures: &[Vec<CardId>; 2], seed: u64, index: u64) -> Vec<Sample> {
-    let decks = if index.is_multiple_of(2) {
-        fixtures.clone()
-    } else {
-        let mut rng = Rng::new(seed ^ 0xBE11_EF00);
-        let classes = [Class::Sword, Class::Dragon];
-        classes.map(|c| random_deck(db, &card_pool(db, c), &mut rng))
+fn play(db: &CardDb, source: &DeckSource, seed: u64, index: u64) -> Vec<Sample> {
+    let decks = match source {
+        DeckSource::FixturesAndRandom(fixtures) if index.is_multiple_of(2) => fixtures.clone(),
+        DeckSource::FixturesAndRandom(_) => {
+            let mut rng = Rng::new(seed ^ 0xBE11_EF00);
+            let classes = [Class::Sword, Class::Dragon];
+            classes.map(|c| random_deck(db, &card_pool(db, c), &mut rng))
+        }
+        DeckSource::Pairs(list) => pair_of(index, list.len()).map(|i| list[i].clone()),
     };
     let mut game = Game::new(db, decks, seed).expect("valid decks");
     let mut agents = [GreedyAgent::new(seed * 2), GreedyAgent::new(seed * 2 + 1)];

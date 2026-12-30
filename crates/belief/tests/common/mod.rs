@@ -5,6 +5,7 @@
     reason = "the shared test helpers are not used by every test binary"
 )]
 
+use cardsim_belief::{Candidate, DeckPrior, GenerateError, Generator, PlayerKnowledge, check};
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, CostChange,
@@ -82,6 +83,12 @@ pub(crate) const GROWING_SPELL: u32 = 49;
 pub(crate) const GROWN_TOKEN: u32 = 50;
 /// コスト0のスペル：自分の手札をスペルブーストする。
 pub(crate) const BOOST_SPELL: u32 = 51;
+/// 5回スペルブーストすると手札で `STUDIED_TOKEN` に変身する3コストのスペル。
+pub(crate) const STUDY_SPELL: u32 = 110;
+/// `STUDY_SPELL` の変身先のトークン。1コストのスペルでデッキには入らない。
+pub(crate) const STUDIED_TOKEN: u32 = 111;
+/// コスト0のスペル：相手の場のカード1枚を消滅させ、同名のカード1枚を手札に加える。
+pub(crate) const TAKE_SPELL: u32 = 112;
 /// スペルブーストするとコストが1下がる3コストのフォロワー。
 pub(crate) const DISCOUNT_FOLLOWER: u32 = 52;
 /// コスト0のスペル：自分の手札のコスト1以下のカードすべてを `GROWN_TOKEN` に変身させる。
@@ -193,6 +200,18 @@ pub(crate) const ADD_DESTROYED_TO_DECK_SPELL: u32 = 107;
 pub(crate) const BOUNCE_SPELL: u32 = 108;
 /// コスト0のスペル：自分のデッキを、トークン1枚と何もしないスペル5枚に置き換える。
 pub(crate) const REPLACE_DECK_SPELL: u32 = 109;
+/// コスト0のスペル：手札のカードを2枚ランダムにデッキに戻す。
+pub(crate) const TWO_HAND_TO_DECK_SPELL: u32 = 113;
+/// コスト0のスペル：相手の手札のカードをランダムに1枚コピーする能力を2つ持つ。
+pub(crate) const TWO_COPIES_SPELL: u32 = 114;
+/// コスト0のスペル：自分の手札すべてのコストを-1する。
+pub(crate) const HAND_DOWN_SPELL: u32 = 115;
+/// 【ラストワード】を持つ4コストのフォロワー。
+pub(crate) const HEAVY_LAST_WORDS: u32 = 116;
+/// コスト0のスペル：自分の山札の、元のコストが3以下のカードをすべて消滅させる。
+pub(crate) const BANISH_CHEAP_DECK_SPELL: u32 = 117;
+/// コスト0のスペル：自分の手札に `GROWING_SPELL` を1枚加える。
+pub(crate) const ADD_GROWING_SPELL: u32 = 118;
 
 /// 【必殺】か【守護】からランダム1つを、手札に加えたカードに与える [rule:visible.random-option-hidden]。
 fn hidden_keyword(reveal: OptionReveal) -> Effect {
@@ -442,6 +461,19 @@ pub(crate) fn db() -> CardDb {
         ..Default::default()
     });
     db.insert(CardDef {
+        id: CardId::new(HEAVY_LAST_WORDS),
+        name: "belief test heavy last words".to_string(),
+        kind: CardKind::Follower,
+        cost: 4,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Trigger::last_words(),
+            Effect::Draw(Value::Const(1)),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
         id: CardId::new(SELF_COPIER),
         name: "belief test self copier".to_string(),
         kind: CardKind::Follower,
@@ -545,6 +577,38 @@ pub(crate) fn db() -> CardDb {
         )
     });
     db.insert(spell(GROWN_TOKEN, 1, vec![]));
+    db.insert(spell(STUDIED_TOKEN, 1, vec![]));
+    db.insert(spell(
+        TAKE_SPELL,
+        0,
+        vec![
+            Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::Banish(cardsim_core::effect::Target::Chosen(0)),
+                    Effect::AddChosenCardToHand(0),
+                ]),
+            )
+            .choose(ChoiceFilter::EnemyBoardCard, 1),
+        ],
+    ));
+    db.insert(CardDef {
+        has_spellboost: true,
+        ..spell(
+            STUDY_SPELL,
+            3,
+            vec![Ability::new(
+                Trigger::spellboosted(),
+                Effect::Seq(vec![
+                    Effect::RaiseX(1),
+                    Effect::Afterwards(Box::new(Effect::If(
+                        cardsim_core::Cond::XRaisedAtLeast(5),
+                        Box::new(Effect::TransformThis(CardId::new(STUDIED_TOKEN))),
+                    ))),
+                ]),
+            )],
+        )
+    });
     db.insert(CardDef {
         id: CardId::new(DISCOUNT_FOLLOWER),
         name: "belief test discount".to_string(),
@@ -559,6 +623,22 @@ pub(crate) fn db() -> CardDb {
         )],
         ..Default::default()
     });
+    db.insert(spell(
+        BANISH_CHEAP_DECK_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::BanishDeck(DeckBanish::OriginalCostAtMost(3)),
+        )],
+    ));
+    db.insert(spell(
+        HAND_DOWN_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::ModifyCost(EffectTarget::AllyHandCards, -1),
+        )],
+    ));
     db.insert(spell(
         BOOST_SPELL,
         0,
@@ -626,6 +706,10 @@ pub(crate) fn db() -> CardDb {
     for (id, effect) in [
         (COPY_DECK_SPELL, Effect::CopyEnemyDeck(1)),
         (COPY_HAND_SPELL, Effect::CopyEnemyHand(1)),
+        (
+            ADD_GROWING_SPELL,
+            Effect::AddToHand(CardId::new(GROWING_SPELL), Value::Const(1)),
+        ),
         (
             ADD_FUSE_SPELL,
             Effect::AddToHand(CardId::new(FUSE_SPELL), Value::Const(1)),
@@ -1052,6 +1136,13 @@ pub(crate) fn db() -> CardDb {
         db.insert(spell(id, 0, vec![Ability::new(Trigger::Spell, effect)]));
     }
     db.insert(spell(
+        TWO_HAND_TO_DECK_SPELL,
+        0,
+        vec![Ability::new(Trigger::Spell, Effect::RandomHandToDeck(2))],
+    ));
+    let copy_hand = || Ability::new(Trigger::Spell, Effect::CopyEnemyHand(1));
+    db.insert(spell(TWO_COPIES_SPELL, 0, vec![copy_hand(), copy_hand()]));
+    db.insert(spell(
         BOUNCE_SPELL,
         0,
         vec![
@@ -1141,6 +1232,51 @@ pub(crate) fn world(
     game
 }
 
+/// 乱数シード0〜63で作った候補。64件とも作れて検査を通ることを確かめる。
+pub(crate) fn walked(
+    db: &CardDb,
+    knowledge: &PlayerKnowledge,
+    prior: &dyn DeckPrior,
+) -> Vec<Candidate> {
+    let generator = Generator::new(db, knowledge);
+    (0..64)
+        .map(|seed| {
+            let candidate = generator
+                .generate(prior, seed)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            let report = check(db, knowledge, &candidate.hypothesis);
+            assert!(report.passed(), "seed {seed}: {report:?}");
+            candidate
+        })
+        .collect()
+}
+
+/// 乱数シード0〜63のうち上限内で作れた候補。上限以外の失敗が無く、56件以上作れてすべて検査を通ることを確かめる。
+pub(crate) fn walked_within_limit(
+    db: &CardDb,
+    knowledge: &PlayerKnowledge,
+    prior: &dyn DeckPrior,
+) -> Vec<Candidate> {
+    let generator = Generator::new(db, knowledge);
+    let candidates: Vec<Candidate> = (0..64)
+        .filter_map(|seed| match generator.generate(prior, seed) {
+            Ok(candidate) => {
+                let report = check(db, knowledge, &candidate.hypothesis);
+                assert!(report.passed(), "seed {seed}: {report:?}");
+                Some(candidate)
+            }
+            Err(GenerateError::LimitReached) => None,
+            Err(e) => panic!("seed {seed}: {e}"),
+        })
+        .collect();
+    assert!(
+        candidates.len() >= 56,
+        "only {} of 64 candidates were made",
+        candidates.len()
+    );
+    candidates
+}
+
 /// 席の手札のうち、番号 `card` のカードがある位置。
 pub(crate) fn hand_index(game: &Game, seat: Seat, card: u32) -> usize {
     game.player(seat)
@@ -1186,6 +1322,15 @@ pub(crate) fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
         seat,
         card: CardId::new(card),
         state,
+    }]);
+}
+
+/// 次の指し手の乱数に、先攻の手札の `position` 番のカード `card` を与える。
+pub(crate) fn give_hand_card(game: &mut Game, position: u8, card: u32) {
+    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+        seat: Seat::First,
+        position,
+        card: CardId::new(card),
     }]);
 }
 

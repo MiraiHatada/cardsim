@@ -8,7 +8,9 @@ use cardsim_app::{
 };
 use cardsim_gui_parts::art::ArtSize;
 use cardsim_gui_parts::unit::unit;
-use cardsim_gui_parts::widgets::{CardFrame, CardSize, HAND_H, HAND_W, Handler, Ui, labelled};
+use cardsim_gui_parts::widgets::{
+    CardFrame, CardSize, HAND_H, HAND_W, Handler, InfoCard, Ui, labelled,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, BoxShadow, CursorStyle, DispatchPhase, FontWeight, IntoElement, MouseButton,
@@ -18,7 +20,6 @@ use gpui_kit::{
 
 use crate::hand::{STAT_RIGHT, hand_card, info_of};
 use crate::ids;
-use crate::input::InfoCard;
 use crate::view::{Board, at};
 
 /// 払ったとみなす縦の移動距離（盤面の等倍の座標）。
