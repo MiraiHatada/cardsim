@@ -4,6 +4,7 @@
 [![Fuzz](https://img.shields.io/github/actions/workflow/status/MiraiHatada/cardsim/fuzz.yml?branch=main&label=fuzz)](https://github.com/MiraiHatada/cardsim/actions/workflows/fuzz.yml)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-lightgrey)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6)](#)
+[![Discord](https://img.shields.io/badge/Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/XbCaJzk9sk)
 
 日本語 | [English](README.en.md)
 
@@ -17,7 +18,7 @@ Windows 向けの Shadowverse: Worlds Beyond の非公式シミュレーター�
 
 ## 連絡先
 
-[Issues](https://github.com/MiraiHatada/cardsim/issues) か、[GitHubのプロフィール](https://github.com/MiraiHatada)からご連絡ください。
+[Issues](https://github.com/MiraiHatada/cardsim/issues) か [Discord](https://discord.gg/XbCaJzk9sk) または[プロフィール](https://github.com/MiraiHatada)からご連絡ください。
 
 ## ライセンス
 

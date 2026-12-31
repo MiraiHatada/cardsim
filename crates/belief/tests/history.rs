@@ -12,11 +12,13 @@ use cardsim_core::{
 mod common;
 use common::{
     ADD_TOKEN_SPELL, ADDED_TOKEN, BANISH_CHEAP_DECK_SPELL, BLANK_SPELL, BOOST_SPELL,
-    BOUNCE_ENEMY_SPELL, BOUNCE_SPELL, CHEAP, COPY_DECK_SPELL, COPY_HAND_SPELL,
-    COST_VALUE_DRAW_SPELL, COSTLY, CRYSTAL_AMULET, CRYSTAL_FOLLOWER, DISCOUNT_FOLLOWER, DRAW_SPELL,
-    DYNAMIC_TRANSFORM_SPELL, FREE_DRAW_SPELL, HEAVY, KIND_TRANSFORM_SPELL, RANDOM_PICK_SPELL,
-    STUDIED_TOKEN, STUDY_SPELL, TAKE_SPELL, TWO_COPIES_SPELL, TWO_HAND_TO_DECK_SPELL, choose_hand,
-    db, end_turn, give, hand_index, next_draw_is, play, walked, world,
+    BOUNCE_ENEMY_SPELL, BOUNCE_SPELL, CHEAP, CHOOSE_TRANSFORM_FOLLOWER, COPY_DECK_SPELL,
+    COPY_HAND_SPELL, COST_VALUE_DRAW_SPELL, COSTLY, CRYSTAL_AMULET, CRYSTAL_FOLLOWER,
+    DISCOUNT_FOLLOWER, DOUBLE_FUSE_SPELL, DOUBLE_TRANSFORM_SPELL, DRAW_SPELL,
+    DYNAMIC_TRANSFORM_SPELL, FREE_DRAW_SPELL, GROWN_TOKEN, HEAVY, KIND_TRANSFORM_SPELL,
+    RANDOM_PICK_SPELL, STUDIED_TOKEN, STUDY_SPELL, TAKE_SPELL, TWO_COPIES_SPELL,
+    TWO_HAND_TO_DECK_SPELL, choose_hand, db, end_turn, give, hand_index, next_draw_is, play,
+    walked, world,
 };
 
 /// 先攻が指し、後攻が見る盤面。
@@ -535,6 +537,158 @@ fn the_individuals_of_a_candidate_have_ids_of_their_own() {
     play(&mut game, &db, Seat::First, CRYSTAL_AMULET);
     for candidate in walked(&db, &observed(&game), &list(&[CRYSTAL_AMULET; 10])) {
         assert_eq!(candidate.game.check_instance_ids(), Ok(()));
+    }
+}
+
+#[test]
+fn origins_that_leave_a_card_without_a_source_are_not_walked() {
+    let db = db();
+    // 先攻は番号1と2を1枚ずつ引き、後攻の手札の番号2をコピーして、番号1を1回、番号2を2回プレイする。
+    // 番号2のうち1枚はコピーでしか手に入らない。番号1にコピーの枠を使うと、番号2が1枚足りなくなる。
+    let hand = [FREE_DRAW_SPELL, FREE_DRAW_SPELL, COPY_HAND_SPELL];
+    let deck = [1, 2];
+    let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    next_draw_is(&mut game, Seat::First, 2);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    game.give_values(vec![RandomValue::HandCard {
+        seat: Seat::Second,
+        position: 0,
+        card: CardId::new(2),
+    }]);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    for card in [1, 2, 2] {
+        play(&mut game, &db, Seat::First, card);
+    }
+    let prior = list(&[FREE_DRAW_SPELL, FREE_DRAW_SPELL, COPY_HAND_SPELL, 1, 2]);
+    for (seed, candidate) in walked(&db, &observed(&game), &prior).iter().enumerate() {
+        assert_eq!(candidate.restarts, 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_hidden_choice_does_not_transform_a_card_used_later() {
+    let db = db();
+    // 手札のフォロワーは、公開で加えた1枚と引いた1枚。後で公開の札を使うので、変身したのは引いた方。
+    // 選択と変身の間に手札の能力に関する出来事が入る。
+    let hand = [ADD_TOKEN_SPELL, FREE_DRAW_SPELL, CHOOSE_TRANSFORM_FOLLOWER];
+    let mut game = world(&db, &hand, &[1], &[], &[1; 6], 1);
+    play(&mut game, &db, Seat::First, ADD_TOKEN_SPELL);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, CHOOSE_TRANSFORM_FOLLOWER);
+    let drawn = hand_index(&game, Seat::First, 1);
+    choose_hand(&mut game, &db, drawn);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, ADDED_TOKEN);
+    let prior = list(&[
+        ADD_TOKEN_SPELL,
+        FREE_DRAW_SPELL,
+        CHOOSE_TRANSFORM_FOLLOWER,
+        1,
+    ]);
+    for (seed, candidate) in walked(&db, &observed(&game), &prior).iter().enumerate() {
+        assert_eq!(candidate.restarts, 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_card_used_later_is_not_one_of_the_materials_chosen_together() {
+    let db = db();
+    // 素材2枚を続けて選んだ後で両方が消滅する。1枚目に公開の札を選ぶと、後で使えない。
+    let hand = [
+        ADD_TOKEN_SPELL,
+        FREE_DRAW_SPELL,
+        FREE_DRAW_SPELL,
+        DOUBLE_FUSE_SPELL,
+    ];
+    let mut game = world(&db, &hand, &[1, 2, 3], &[], &[1; 6], 1);
+    play(&mut game, &db, Seat::First, ADD_TOKEN_SPELL);
+    for card in [1, 2] {
+        next_draw_is(&mut game, Seat::First, card);
+        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    }
+    let fused = hand_index(&game, Seat::First, DOUBLE_FUSE_SPELL);
+    game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
+    let material = hand_index(&game, Seat::First, 1);
+    choose_hand(&mut game, &db, material);
+    next_draw_is(&mut game, Seat::First, 3);
+    let material = hand_index(&game, Seat::First, 2);
+    choose_hand(&mut game, &db, material);
+    play(&mut game, &db, Seat::First, ADDED_TOKEN);
+    let prior = list(&[
+        ADD_TOKEN_SPELL,
+        FREE_DRAW_SPELL,
+        FREE_DRAW_SPELL,
+        DOUBLE_FUSE_SPELL,
+        1,
+        2,
+        3,
+    ]);
+    for (seed, candidate) in walked(&db, &observed(&game), &prior).iter().enumerate() {
+        assert_eq!(candidate.restarts, 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_second_card_to_transform_is_chosen_knowing_the_first_is_gone() {
+    let db = db();
+    // 手札は `3` が2枚と `4` が1枚。2枚を変身させた後で `3` を使うので、`3` を2枚とも選んではいけない。
+    let mut game = world(
+        &db,
+        &[DOUBLE_TRANSFORM_SPELL, 3, 3, 4],
+        &[],
+        &[],
+        &[1; 6],
+        1,
+    );
+    play(&mut game, &db, Seat::First, DOUBLE_TRANSFORM_SPELL);
+    for card in [3, 4] {
+        let chosen = hand_index(&game, Seat::First, card);
+        choose_hand(&mut game, &db, chosen);
+    }
+    play(&mut game, &db, Seat::First, 3);
+    let prior = list(&[DOUBLE_TRANSFORM_SPELL, 3, 3, 4]);
+    for (seed, candidate) in walked(&db, &observed(&game), &prior).iter().enumerate() {
+        assert_eq!(candidate.restarts, 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_card_used_after_a_fusion_takes_the_rest_of_the_hand_is_drawn_after_it() {
+    let db = db();
+    // 【融合】で手札の残り2枚が非公開のまま消滅し、1枚引く。後で使う `1` が初期手札にあれば、素材になって消滅してしまう。
+    let mut game = world(&db, &[DOUBLE_FUSE_SPELL, 3, 4], &[1, 5], &[], &[1; 6], 1);
+    let fused = hand_index(&game, Seat::First, DOUBLE_FUSE_SPELL);
+    game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
+    let material = hand_index(&game, Seat::First, 3);
+    choose_hand(&mut game, &db, material);
+    next_draw_is(&mut game, Seat::First, 1);
+    let material = hand_index(&game, Seat::First, 4);
+    choose_hand(&mut game, &db, material);
+    play(&mut game, &db, Seat::First, 1);
+    let prior = list(&[DOUBLE_FUSE_SPELL, 1, 3, 4, 5]);
+    for (seed, candidate) in walked(&db, &observed(&game), &prior).iter().enumerate() {
+        assert_eq!(candidate.restarts, 0, "seed {seed}");
+    }
+}
+
+#[test]
+fn a_card_that_burns_later_has_not_left_the_observer_s_deck_before() {
+    let db = db();
+    // 観測者の山札から安い `1` が非公開で消滅し、残った `HEAVY` が次の引きで燃える。先に消滅したのは `1` しかない。
+    let hand = [
+        BANISH_CHEAP_DECK_SPELL,
+        common::FILL_SPELL,
+        common::BURN_FOLLOWER_SPELL,
+    ];
+    let mut game = first_turn(&db, &hand, &[HEAVY, 1], 1);
+    for spell in hand {
+        play(&mut game, &db, Seat::First, spell);
+    }
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    for (seed, candidate) in walked(&db, &knowledge, &list(&[1; 6])).iter().enumerate() {
+        assert_eq!(candidate.restarts, 0, "seed {seed}");
     }
 }
 

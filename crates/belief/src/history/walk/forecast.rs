@@ -31,11 +31,15 @@ struct Want {
     /// `hand` はこの需要を満たせる手札の番号の集合。
     need: Need<Key>,
     kind: CardId,
+    /// この番号以降の出来事で手札に入った札だけが使える。制限が無ければ0。
+    since: usize,
     /// この出来事より前に手札に要る。
     limit: usize,
     fit: Option<Slots>,
     /// 手札にあるだけで満たせる需要か。
     presence: bool,
+    /// 失う札の推測。
+    guess: bool,
 }
 
 impl Want {
@@ -43,6 +47,7 @@ impl Want {
     fn met_by(&self, held: &Held) -> bool {
         matches!(self.need.key, Key::Kind(_))
             && held.kind == self.kind
+            && held.since >= self.since
             && held.since < self.limit
             && held
                 .until
@@ -95,6 +100,19 @@ impl Change {
             shift.back = Some(back);
         }
         self
+    }
+}
+
+/// まだ作っていない札の需要に、1枚だけの区分を足す。
+fn add_unmade(stock: &mut Stock<Key>, wants: &[Want]) {
+    for want in wants {
+        if let Key::Made(_) = want.need.key {
+            let pool = Pool {
+                deck: 1,
+                ..Default::default()
+            };
+            stock.pools.set(want.need.key, Some(pool));
+        }
     }
 }
 
@@ -155,6 +173,11 @@ impl Outlook {
             hand: self.hand.clone(),
             stock,
         }
+    }
+
+    /// 推測を除く需要の数と区分の決まりの数の合計。
+    fn constraints(&self) -> usize {
+        self.wants.iter().filter(|w| !w.guess).count() + Rule::all(&self.stock).len()
     }
 
     /// `key` が個体を指定していて、その個体の需要があれば、その需要の番号。
@@ -248,11 +271,12 @@ impl Forecast {
     ///
     /// どの選択肢でも割り当てに失敗したら、すべての選択肢から同じ需要と区分の決まりを除いて見積もる。
     /// 選択肢ごとに除くと、需要を満たせなくする札が有利になる。
+    /// 戻り値の第2要素は、推測以外の条件も外したか、条件を緩めても割り当てられなかった場合に真。
     fn weights(
         mut self,
         changes: &[Option<Change>],
         shuffle: impl FnMut(&mut [usize]),
-    ) -> Vec<f64> {
+    ) -> (Vec<f64>, bool) {
         // どの選択肢でも満たせない需要があれば、割り当てを試さずに済む。
         let stuck = self.stuck(changes);
         let mut chances = if stuck.contains(&true) {
@@ -260,14 +284,18 @@ impl Forecast {
         } else {
             self.chances(changes)
         };
+        let mut unplaceable = false;
         if chances.iter().all(Option::is_none) && changes.iter().any(Option::is_some) {
             let relaxed = self.relaxed(changes, &stuck, shuffle);
+            let kept = relaxed.constraints();
             chances = Forecast::new(relaxed).chances(changes);
+            unplaceable = kept < self.outlook.constraints() || chances.iter().all(Option::is_none);
         }
-        chances
+        let weights = chances
             .into_iter()
             .map(|chance| chance.unwrap_or(0.0))
-            .collect()
+            .collect();
+        (weights, unplaceable)
     }
 
     fn chances(&mut self, changes: &[Option<Change>]) -> Vec<Option<f64>> {
@@ -300,9 +328,10 @@ impl Forecast {
         self.outlook.wants.iter().map(stuck).collect()
     }
 
-    /// 需要を期限順に足し、次に区分の決まりを足す。どれかの選択肢ですべてを満たせる間は残す。
+    /// 需要を期限順に足し、次に区分の決まり、最後に失う札の推測を足す。どれかの選択肢ですべてを満たせる間は残す。
     /// 同じ期限の需要の順は `shuffle` で決める。
     /// 区分の決まりは `Rule::Held` を先にし、その中とほかの順も `shuffle` で決める。`stuck` の需要は足さない。
+    /// 全部の需要と決まりを置ける選択肢が無いときに呼ぶ。
     fn relaxed(
         &self,
         changes: &[Option<Change>],
@@ -318,10 +347,13 @@ impl Forecast {
         shuffle(&mut order);
         // 確保する枚数は、引けなかった出来事より前に出す札の数も減らす。先に足せば、決まりを足すほど置きにくくなり、二分探索できる。
         order.sort_by_key(|&i| !matches!(rules[i], Rule::Held(_)));
+        let (wants, guesses): (Vec<usize>, Vec<usize>) =
+            wants.into_iter().partition(|&i| !outlook.wants[i].guess);
         let items: Vec<Item> = wants
             .into_iter()
             .map(Item::Want)
             .chain(order.into_iter().map(|i| Item::Rule(rules[i])))
+            .chain(guesses.into_iter().map(Item::Want))
             .collect();
         let placeable = |items: &[Item]| {
             let mut forecast = Forecast::new(outlook.only(items));
@@ -332,10 +364,12 @@ impl Forecast {
         };
         let mut kept: Vec<Item> = Vec::new();
         let mut rest = &items[..];
+        // `stuck` の需要が無ければ、最初に試す組は呼び出し側で既に割り当てに失敗している。
+        let mut known_to_fail = !stuck.contains(&true);
         // 先頭から何項目まで残せるかを二分探索し、次の1項目を除いて繰り返す。
         while !rest.is_empty() {
             let with = |len: usize| [&kept[..], &rest[..len]].concat();
-            if placeable(&with(rest.len())) {
+            if !core::mem::take(&mut known_to_fail) && placeable(&with(rest.len())) {
                 return outlook.only(&with(rest.len()));
             }
             // 何も足さなくても置けなければ、足して確かめることは無い。
@@ -406,18 +440,39 @@ impl<C: Chooser> Walk<'_, '_, C> {
         }
     }
 
-    /// `card` が山札に残っていれば引けたはずの出来事のうち、最初のもの。
+    /// `card` が山札に残っていれば引けたはずの出来事のうち、最初のもの。その前に種類ごと変身すれば、変身先で判定する。
     fn missed(&self, at: usize, card: CardId, cost: u8) -> Option<usize> {
-        let def = self.db.get(card);
         self.analysis
             .misses
             .iter()
-            .find(|(miss, filter)| *miss > at && filter.matches_at(def, cost))
+            .find(|(miss, filter)| {
+                if *miss <= at {
+                    return false;
+                }
+                let (mut kind, mut cost) = (card, cost);
+                for &(changed, from, into) in &self.analysis.kind_changes {
+                    if at < changed && changed < *miss && from == kind {
+                        (kind, cost) = (into, self.db.get(into).cost);
+                    }
+                }
+                filter.matches_at(self.db.get(kind), cost)
+            })
             .map(|&(miss, _)| miss)
     }
 
+    /// `at` と `miss` の間に個体も種類も非公開のまま山札から出る枚数。
+    fn exits_before(&self, at: usize, miss: usize) -> usize {
+        self.analysis
+            .deck_exits
+            .iter()
+            .filter(|&&(exit, _)| at < exit && exit < miss)
+            .map(|&(_, len)| len)
+            .sum()
+    }
+
     /// 山札の枚数と、後の出来事で必要な枚数を数える。`next` 番以降の引きの枠を使う。
-    fn stock(&self, at: usize, next: usize, cards: &[Stored]) -> Stock<Key> {
+    /// `leaving` は、`at` 番の出来事で山札から出る札のうち、まだ選んでいない枚数。
+    fn stock(&self, at: usize, next: usize, leaving: usize, cards: &[Stored]) -> Stock<Key> {
         let mut pools: Pools<Key> = Pools::default();
         let mut earliest: BTreeMap<Key, (usize, CardId, usize)> = BTreeMap::new();
         for card in cards {
@@ -436,9 +491,13 @@ impl<C: Chooser> Walk<'_, '_, C> {
             }
         }
         for (key, (miss, card, count)) in earliest {
-            let window = self
+            let mut window = self
                 .analysis
                 .miss_window(self.db, self.db.get(card), next, miss);
+            // 引かずに出る札には、引きの枠の続きから出る順に番号を振る。この枠で需要は満たせない。
+            let exits = self.exits_before(at, miss) + if at < miss { leaving } else { 0 };
+            let after = self.analysis.slot_count();
+            window = window.iter().chain(after..after + exits).collect();
             if let Some(pool) = pools.get_mut(key) {
                 pool.leaves = Some((window, count));
             }
@@ -473,6 +532,18 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 pool.kept = Some(window);
             }
         };
+        // 今より後に山札に作る札の枚数。必要になる前に作る分は、今の山札に残さなくてよい。
+        let mut spare: Vec<usize> = analysis
+            .creations
+            .iter()
+            .map(|c| {
+                if c.zone == ReserveZone::Deck && c.at >= at {
+                    c.capacity
+                } else {
+                    0
+                }
+            })
+            .collect();
         for hold in analysis.deck_holds.iter().filter(|h| h.at > at) {
             if let Some(&id) = hold.name.and_then(|name| self.names.get(&name)) {
                 if let Some(pool) = pools.get_mut(Key::One(id)) {
@@ -490,6 +561,13 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 continue;
             };
             if unborn {
+                continue;
+            }
+            let made = analysis.creations.iter().zip(&spare).position(|(c, &n)| {
+                n > 0 && c.at < hold.at && c.kind.is_none_or(|kind| kind == hold.kind)
+            });
+            if let Some(made) = made {
+                spare[made] -= 1;
                 continue;
             }
             if !hold.consumes {
@@ -531,29 +609,21 @@ impl<C: Chooser> Walk<'_, '_, C> {
             } else {
                 target.deadline
             };
+            let born = target.name.and_then(|name| analysis.births.get(&name));
             let mut after = None;
-            let key = match target.name {
-                Some(name) => match self.names.get(&name) {
-                    // 名前を結んだ個体は、山札にある場合だけ引く必要がある。
-                    Some(&id) if deck.iter().any(|c| c.id == id) => Key::One(id),
-                    Some(_) => continue,
-                    None => match analysis.births.get(&name) {
-                        // 公開で手札に生まれる個体は、生まれた時に満たされる。
-                        Some(&(_, ReserveZone::Hand)) => continue,
-                        Some(&(born, ReserveZone::Deck)) => {
-                            after = Some(born);
-                            Key::Made(i)
-                        }
-                        None => Key::Kind(target.kind),
-                    },
-                },
-                None => match target.after {
-                    Some(made) if at < made => {
-                        after = Some(made);
-                        Key::Made(i)
-                    }
-                    _ => Key::Kind(target.kind),
-                },
+            let key = match target.name.and_then(|name| self.names.get(&name)) {
+                // 名前を結んだ個体は、山札にある場合だけ引く必要がある。
+                Some(&id) if deck.iter().any(|c| c.id == id) => Key::One(id),
+                Some(_) => continue,
+                // 公開で手札に生まれる個体は、生まれた時に満たされる。
+                None if matches!(born, Some(&(_, ReserveZone::Hand))) => continue,
+                // 山札に作る札は、作るまで専用の区分に置く。作る時点は、公開で生まれた出来事か、出どころが決めた出来事。
+                None => {
+                    after = born
+                        .map(|&(born, _)| born)
+                        .or_else(|| target.after.filter(|&made| at < made));
+                    after.map_or(Key::Kind(target.kind), |_| Key::Made(i))
+                }
             };
             let mut draws = self.use_window(target.kind, after.unwrap_or(0), next, limit);
             if let Some(fit) = &target.fit {
@@ -562,6 +632,16 @@ impl<C: Chooser> Walk<'_, '_, C> {
             if let Some(after) = after {
                 draws = draws.range(analysis.slots_before(after + 1), usize::MAX);
             }
+            // 需要を満たす前に手札が空になるなら、その後で手札に入った札しか使えない。
+            let emptied = analysis
+                .whole_exits
+                .iter()
+                .rev()
+                .find(|&&(exit, kept)| at <= exit && exit < limit && kept != Some(target.kind))
+                .map(|&(exit, _)| exit);
+            if let Some(exit) = emptied {
+                draws = draws.range(analysis.slots_before(exit + 1), usize::MAX);
+            }
             wants.push(Want {
                 need: Need {
                     key,
@@ -569,9 +649,11 @@ impl<C: Chooser> Walk<'_, '_, C> {
                     draws,
                 },
                 kind: target.kind,
+                since: emptied.map_or(0, |exit| exit + 1),
                 limit,
                 fit: target.fit.clone(),
                 presence: target.presence,
+                guess: target.guess,
             });
         }
         wants
@@ -601,7 +683,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
     }
 
     /// 今の手札と山札からの見込みの元。作る前の札は、1枚ずつの区分に置く。
-    fn outlook(&self, at: usize, next: usize) -> Outlook {
+    fn outlook(&self, at: usize, next: usize, leaving: usize) -> Outlook {
         let reserve = &self.replay.reserves()[self.opp.index()];
         let returned = &self.returned[self.opp.index()];
         let stored = |card: &cardsim_core::ReserveCard, returned: bool| Stored {
@@ -622,17 +704,9 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 .filter(|c| self.doomed.contains(&c.id))
                 .map(|c| stored(c, true)),
         );
-        let mut stock = self.stock(at, next, &cards);
+        let mut stock = self.stock(at, next, leaving, &cards);
         let wants = self.wants(at, next);
-        for want in &wants {
-            if let Key::Made(_) = want.need.key {
-                let pool = Pool {
-                    deck: 1,
-                    ..Default::default()
-                };
-                stock.pools.set(want.need.key, Some(pool));
-            }
-        }
+        add_unmade(&mut stock, &wants);
         let mut held: Vec<(Option<InstanceId>, Held)> = reserve
             .hand
             .iter()
@@ -659,7 +733,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
         burned: bool,
     ) -> Estimate {
         let slot = self.analysis.hidden_initial_hand.len() + self.slot;
-        let outlook = self.outlook(at, slot + 1);
+        let outlook = self.outlook(at, slot + 1, 0);
         let mut kinds = Vec::with_capacity(candidates.len());
         let changes: Vec<Option<Change>> = candidates
             .iter()
@@ -669,12 +743,50 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 Some(self.draw_change(&outlook, at, card, slot, burned))
             })
             .collect();
-        let weights = Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
+        let (mut weights, unplaceable) =
+            Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
+        if !burned {
+            for (w, &id) in weights.iter_mut().zip(candidates) {
+                *w *= self.survival(at, id);
+            }
+        }
         let mut odds = floored(weights);
+        odds.unplaceable = unplaceable;
         for (w, kind) in odds.weights.iter_mut().zip(kinds) {
             *w *= self.memory.draw_weight(kind, at);
         }
         odds
+    }
+
+    /// `at` で引く札 `id` が後で名指されるまでに、手札からの一様な選択で手札を離れず変身もしない確率。
+    ///
+    /// 選ぶときに後で名指す札を避ける分、引くときの重みにこの確率を掛ける。
+    fn survival(&self, at: usize, id: InstanceId) -> f64 {
+        let Some(until) = self.named_until(at, id) else {
+            return 1.0;
+        };
+        let kind = self.reserve_card(id).map(cardsim_core::ReserveCard::card);
+        let hand = self.zone_cards(self.opp, ReserveZone::Hand);
+        self.analysis
+            .hand_picks
+            .iter()
+            // 引く札が融合する札と同じ種類なら、その札自身が融合する可能性があるので素材に選ばれる確率は考慮しない。
+            .filter(|pick| {
+                at < pick.at && pick.at < until && (pick.fusing.is_none() || pick.fusing != kind)
+            })
+            .map(|pick| {
+                let named = hand
+                    .iter()
+                    .filter(|c| !self.doomed.contains(&c.id) && self.named_later(pick.at, c.id));
+                let mut kept = named.clone().count();
+                // 融合する札自身は素材の候補に含まれない。
+                if named.clone().any(|c| Some(c.card()) == pick.fusing) {
+                    kept -= 1;
+                }
+                let free = pick.from.saturating_sub(kept);
+                free.saturating_sub(pick.len) as f64 / free.max(1) as f64
+            })
+            .product()
     }
 
     /// `slot` 番の枠で `card` を引いたときの変化。
@@ -718,7 +830,13 @@ impl<C: Chooser> Walk<'_, '_, C> {
         to_deck: bool,
     ) -> Estimate {
         let next = self.analysis.hidden_initial_hand.len() + self.slot;
-        let mut base = self.outlook(at, next);
+        let leaving = self
+            .analysis
+            .deck_exits
+            .iter()
+            .find(|&&(exit, _)| exit == at)
+            .map_or(0, |&(_, len)| len.saturating_sub(chosen.len() + 1));
+        let mut base = self.outlook(at, next, leaving);
         for &id in chosen {
             let change = self.removal(&base, at, id, to_deck);
             base.apply(&change);
@@ -732,8 +850,10 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 (to_deck || !self.named_later(at, id)).then(|| self.removal(&base, at, id, to_deck))
             })
             .collect();
-        let weights = Forecast::new(base).weights(&changes, |items| self.chooser.shuffle(items));
+        let (weights, unplaceable) =
+            Forecast::new(base).weights(&changes, |items| self.chooser.shuffle(items));
         let mut odds = floored(weights);
+        odds.unplaceable = unplaceable;
         for (w, kind) in odds.weights.iter_mut().zip(kinds) {
             *w *= kind.map_or(1.0, |kind| self.memory.pick_weight(kind, used_at));
         }
@@ -787,7 +907,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 .filter(|(i, _)| analysis.doomed.contains(i))
                 .map(|(_, c)| stored(c, true)),
         );
-        let stock = self.stock(at, index + 1, &cards);
+        let mut stock = self.stock(at, index + 1, 0, &cards);
         let mut held: Vec<(Option<InstanceId>, Held)> = dealt
             .iter()
             .enumerate()
@@ -803,7 +923,9 @@ impl<C: Chooser> Walk<'_, '_, C> {
             })
             .collect();
         held.extend(self.coming(at));
-        let outlook = Outlook::new(self.wants(at, index + 1), &held, stock);
+        let wants = self.wants(at, index + 1);
+        add_unmade(&mut stock, &wants);
+        let outlook = Outlook::new(wants, &held, stock);
         let returns = analysis.doomed.contains(&index);
         let changes: Vec<Option<Change>> = rest
             .iter()
@@ -824,8 +946,10 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 Some(change)
             })
             .collect();
-        let weights = Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
+        let (weights, unplaceable) =
+            Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
         let mut odds = floored(weights);
+        odds.unplaceable = unplaceable;
         for (w, &kind) in odds.weights.iter_mut().zip(rest) {
             *w *= self.memory.draw_weight(kind, at);
         }
@@ -851,9 +975,11 @@ mod tests {
                 draws: draws.iter().copied().collect(),
             },
             kind: A,
+            since: 0,
             limit: 100,
             fit: fit.map(|fit| fit.iter().copied().collect()),
             presence: false,
+            guess: false,
         }
     }
 
@@ -956,9 +1082,11 @@ mod tests {
                 draws: draws.iter().copied().collect(),
             },
             kind,
+            since: 0,
             limit,
             fit: None,
             presence: false,
+            guess: false,
         }
     }
 
@@ -982,11 +1110,13 @@ mod tests {
     }
 
     fn weights(outlook: Outlook, changes: &[Option<Change>], reverse: bool) -> Vec<f64> {
-        Forecast::new(outlook).weights(changes, |items| {
-            if reverse {
-                items.reverse();
-            }
-        })
+        Forecast::new(outlook)
+            .weights(changes, |items| {
+                if reverse {
+                    items.reverse();
+                }
+            })
+            .0
     }
 
     #[test]
@@ -1090,6 +1220,19 @@ mod tests {
         assert!(want.met_by(&held));
         want.limit = 21;
         assert!(!want.met_by(&held));
+    }
+
+    #[test]
+    fn dropping_only_a_guess_is_not_reported_as_unplaceable() {
+        // `C` は山札に無く、置けない。推測なら黙って外し、需要なら置けなかったと印を付ける。
+        for guess in [true, false] {
+            let mut missing = need_of(C, 100, &[0]);
+            missing.guess = guess;
+            let wants = vec![missing, need_of(A, 100, &[1])];
+            let (_, unplaceable) =
+                Forecast::new(outlook_of(wants, &[])).weights(&[milled(B), milled(A)], |_| {});
+            assert_eq!(unplaceable, !guess);
+        }
     }
 
     #[test]

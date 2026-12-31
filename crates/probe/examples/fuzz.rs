@@ -522,8 +522,8 @@ fn main() {
         );
     }
     println!(
-        "followed histories: {} positions, approximated {:?}, floored {:?}",
-        follow.positions, follow.approximated, follow.floored
+        "followed histories: {} positions, approximated {:?}, floored {:?}, unplaceable {:?}",
+        follow.positions, follow.approximated, follow.floored, follow.unplaceable
     );
     println!(
         "candidates: {} of {} hit the limit",

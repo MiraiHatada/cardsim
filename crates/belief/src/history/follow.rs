@@ -32,8 +32,11 @@ pub struct Followed {
     pub shut_out: Option<ShutOut>,
     /// 記録に無い条件を芯が推測で埋めた所のうち、本当の値と違った所。
     pub approximated: Vec<Approximation>,
-    /// 本当の選択の見込みが下限まで上げられた所。
+    /// 本当の選択に下限の重みを使った所。出どころについては、試した範囲で経歴に合う組があり、そのすべてに行き先の無い需要がある場合。
     pub floored: Vec<(ChoiceKind, usize)>,
+    /// 本当の経歴をたどる途中で、どの選択肢でも条件を満たせなかった箇所。推測だけを外せば満たせた箇所は含まない。
+    /// 候補作りの条件が本当の経歴と食い違う印で、失敗ではない。
+    pub unplaceable: Vec<(ChoiceKind, usize)>,
 }
 
 /// 本当の値が選べなかった所。
@@ -88,6 +91,8 @@ impl Generator<'_> {
         // 出どころを決める前に、作る種類が経歴と合う選び方を深さ優先で探す。
         let mut script: Vec<usize> = Vec::new();
         let mut tries = 0;
+        // 経歴に合うが、行き先の無い需要を持つ最初の組。
+        let mut stranded = None;
         let (plan, mut chooser) = loop {
             let mut chooser = Truth::new(self.db, &self.analysis, &record, &needed, script);
             let plan = origin::choose(
@@ -99,15 +104,28 @@ impl Generator<'_> {
                 &mut trail,
             );
             tries += 1;
-            if tries >= ORIGINS || (!chooser.violated && covers(&plan, &needed)) {
+            let fits = !chooser.violated && covers(&plan, &needed);
+            if fits && plan.unplaced.is_none() {
                 break (plan, chooser);
             }
-            match chooser.next_script() {
-                Some(next) => script = next,
-                // どの選び方も合わなければ、最後の選び方で進めて、どこで締め出したかを出す。
-                None => break (plan, chooser),
+            let next = (tries < ORIGINS).then(|| chooser.next_script()).flatten();
+            // 経歴に合う組にすべて印が付いていれば、最初に合った組で進める。
+            // どの組も合わなければ、最後の組で進めてどこで締め出したかを調べる。
+            let Some(next) = next else {
+                break stranded.unwrap_or((plan, chooser));
+            };
+            if fits && stranded.is_none() {
+                stranded = Some((plan, chooser));
             }
+            script = next;
         };
+        // 抽選ではこの組も下限の確率でそのまま採用する。
+        if let Some(at) = plan.unplaced
+            && !chooser.violated
+            && covers(&plan, &needed)
+        {
+            chooser.floored.push((ChoiceKind::Origin, at));
+        }
         let walked = Walk::new(
             self.db,
             &self.knowledge,
@@ -487,6 +505,7 @@ struct Truth<'r, 't, 'a> {
     shut_out: Option<ShutOut>,
     approximated: Vec<Approximation>,
     floored: Vec<(ChoiceKind, usize)>,
+    unplaceable: Vec<(ChoiceKind, usize)>,
     /// 推測で差し替えた種類の、次に積む出来事。
     pending: Option<ApproxKind>,
     /// 推測で差し替えた種類の個体。
@@ -522,6 +541,7 @@ impl<'r, 't, 'a> Truth<'r, 't, 'a> {
             shut_out: None,
             approximated: Vec::new(),
             floored: Vec::new(),
+            unplaceable: Vec::new(),
             pending: None,
             substituted: Vec::new(),
             script,
@@ -549,6 +569,7 @@ impl<'r, 't, 'a> Truth<'r, 't, 'a> {
             shut_out,
             approximated: self.approximated,
             floored: self.floored,
+            unplaceable: self.unplaceable,
         }
     }
 
@@ -605,6 +626,9 @@ impl<'r, 't, 'a> Truth<'r, 't, 'a> {
         }
         if odds.raised[index] {
             self.floored.push((choice, self.at));
+        }
+        if odds.unplaceable {
+            self.unplaceable.push((choice, self.at));
         }
         Ok(index)
     }

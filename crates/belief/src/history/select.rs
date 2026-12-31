@@ -132,13 +132,19 @@ pub(super) struct Estimate {
     pub weights: Vec<f64>,
     /// 下限まで上げた選択肢。後から掛ける重みでは見分けられないので、上げた時に付ける。
     pub raised: Vec<bool>,
+    /// 推測だけを外しても、どの選択肢でも需要と区分の決まりを同時に満たせなかった。
+    pub unplaceable: bool,
 }
 
 impl Estimate {
     /// 下限を適用していない重み。
     pub(super) fn plain(weights: Vec<f64>) -> Self {
         let raised = vec![false; weights.len()];
-        Self { weights, raised }
+        Self {
+            weights,
+            raised,
+            unplaceable: false,
+        }
     }
 }
 
@@ -155,5 +161,9 @@ pub(super) fn floored(mut weights: Vec<f64>) -> Estimate {
             *w = w.max(floor);
         }
     }
-    Estimate { weights, raised }
+    Estimate {
+        weights,
+        raised,
+        unplaceable: false,
+    }
 }

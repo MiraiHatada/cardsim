@@ -144,7 +144,7 @@ impl<'a> Generator<'a> {
             }
             let mut trail = Trail::default();
             let mut sampling = Sampling(&mut rng);
-            let plan = origin::choose(
+            let plan = origin::choose_placeable(
                 &self.analysis,
                 &self.transforms,
                 &counts,
@@ -280,13 +280,14 @@ impl<'a> Generator<'a> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::boxed::Box;
     use alloc::vec;
     use alloc::vec::Vec;
 
     use cardsim_core::effect::Target;
     use cardsim_core::{
-        Ability, Action, CardDef, CardKind, DrawMethod, Effect, Game, InstanceId, Phase,
-        RandomValue, ReserveCard, ReserveZone, Seat, Trigger, Value,
+        Ability, Action, CardDef, CardFilter, CardKind, ChoiceFilter, DrawMethod, Effect, Game,
+        InstanceId, Phase, Pick, RandomValue, ReserveCard, ReserveZone, Seat, Trigger, Value,
     };
 
     use super::assign::Slots;
@@ -493,6 +494,483 @@ mod tests {
             card,
             state: None,
         }]);
+    }
+
+    #[test]
+    fn a_set_of_origins_that_strands_a_demand_is_redrawn() {
+        let db = spells();
+        // 先攻は `FIRST` と `SECOND` を1枚ずつ引き、後攻の手札の `SECOND` をコピーする。
+        // その後 `FIRST` を1回、`SECOND` を2回使う。
+        let mut game = table(&db, &[DRAW, DRAW, COPY], &[FIRST, SECOND], &[SECOND]);
+        for card in [FIRST, SECOND] {
+            draws(&mut game, Seat::First, card);
+            play(&mut game, &db, DRAW);
+        }
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 0,
+            card: SECOND,
+        }]);
+        for card in [COPY, FIRST, SECOND, SECOND] {
+            play(&mut game, &db, card);
+        }
+        let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+        let analysis = Analysis::new(&db, &knowledge);
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        let deck = count_cards([DRAW, DRAW, COPY, FIRST, SECOND]);
+        let stranded = |redraw: bool, seeds: u64| {
+            (0..seeds)
+                .filter(|&seed| {
+                    let mut rng = Rng::new(seed);
+                    let mut sampling = Sampling(&mut rng);
+                    let memory = Memory::default();
+                    let mut trail = Trail::default();
+                    let plan = if redraw {
+                        origin::choose_placeable(
+                            &analysis,
+                            &transforms,
+                            &deck,
+                            &memory,
+                            &mut sampling,
+                            &mut trail,
+                        )
+                    } else {
+                        origin::choose(
+                            &analysis,
+                            &transforms,
+                            &deck,
+                            &memory,
+                            &mut sampling,
+                            &mut trail,
+                        )
+                    };
+                    plan.unplaced.is_some()
+                })
+                .count()
+        };
+        // `FIRST` の出どころは山札、コピー、どちらでもない（重みは下限）の3通り。
+        // 約半数の抽選でコピーが選ばれ、`SECOND` の片方に出どころを割り当てられなくなる。
+        let drawn = stranded(false, 200);
+        assert!((70..130).contains(&drawn), "{drawn}");
+        // 出どころの漏れに備えて下限の確率で引き直さずに残すので、行き先の無い組もまれに返る。
+        let walked = stranded(true, 20_000);
+        assert!((1..80).contains(&walked), "{walked}");
+    }
+
+    #[test]
+    fn a_card_that_can_come_by_an_unlisted_route_does_not_strand_the_origins() {
+        let (db, knowledge) = opening();
+        // `SECOND` の出どころの候補は無い。
+        let stranded = |edit: fn(&mut Analysis)| {
+            let mut analysis = Analysis::new(&db, &knowledge);
+            analysis.demands = vec![Demand::new(SECOND, 100, None)];
+            analysis.creations = Vec::new();
+            edit(&mut analysis);
+            let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+            origin::choose(
+                &analysis,
+                &transforms,
+                &crate::prior::CardCounts::new(),
+                &Memory::default(),
+                &mut Sampling(&mut Rng::new(1)),
+                &mut Trail::default(),
+            )
+            .unplaced
+            .is_some()
+        };
+        assert!(stranded(|_| {}));
+        // 公開で生まれた個体。
+        assert!(!stranded(|analysis| {
+            let born = InstanceId(InstanceId::hidden_base(Seat::Second));
+            analysis.births.insert(born, (0, ReserveZone::Hand));
+            analysis.kinds.insert(born, SECOND);
+        }));
+        // 作った札が種類ごとに変身する場合。
+        assert!(!stranded(|analysis| {
+            analysis.creations.push(Creation {
+                at: 0,
+                capacity: usize::MAX,
+                kind: Some(SECOND),
+                one_kind: true,
+                zone: ReserveZone::Hand,
+                source: CreationSource::Kind(FIRST),
+                of_observer: false,
+            });
+        }));
+    }
+
+    /// コピー1枚の枠がある盤面に `edit` で需要を足したとき、`SECOND` の需要の行き先が無くなる抽選の数。
+    fn stranded_with(deck: &[CardId], edit: fn(&mut Analysis)) -> usize {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        analysis.demands = vec![Demand::new(SECOND, 100, None)];
+        analysis.creations = vec![Creation {
+            at: 0,
+            capacity: 1,
+            kind: None,
+            one_kind: false,
+            zone: ReserveZone::Hand,
+            source: CreationSource::None,
+            of_observer: false,
+        }];
+        edit(&mut analysis);
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        let deck = count_cards(deck.iter().copied());
+        (0..64)
+            .filter(|&seed| {
+                origin::choose(
+                    &analysis,
+                    &transforms,
+                    &deck,
+                    &Memory::default(),
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                )
+                .unplaced
+                .is_some()
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_slot_taken_by_a_card_that_may_come_elsewhere_does_not_strand_the_next_one() {
+        // 先の需要が枠を取ると、`SECOND` の行き先が無くなる。
+        let taken = |analysis: &mut Analysis| {
+            analysis.demands.insert(0, Demand::new(FIRST, 50, None));
+        };
+        assert!(stranded_with(&[], taken) > 0);
+        // 公開で生まれた個体でも先の需要を満たせるなら、枠を使ったとは限らない。
+        assert_eq!(
+            stranded_with(&[], |analysis| {
+                analysis.demands.insert(0, Demand::new(FIRST, 50, None));
+                let born = InstanceId(InstanceId::hidden_base(Seat::Second));
+                analysis.births.insert(born, (0, ReserveZone::Hand));
+                analysis.kinds.insert(born, FIRST);
+            }),
+            0
+        );
+        // デッキに無い `unheld` は山札の `SECOND` を使う需要より先に枠を取る。
+        // ほかの需要と同じ札かもしれないので、この枠も使ったとは限らない。
+        assert_eq!(
+            stranded_with(&[SECOND], |analysis| {
+                analysis.demands.push(Demand::new(SECOND, 100, None));
+                analysis.unheld = vec![Demand::new(FIRST, 50, None)];
+            }),
+            0
+        );
+        // コピー元の札は作った札かもしれないので、山札の1枚を使ったと言えない。
+        assert_eq!(
+            stranded_with(&[SECOND], |analysis| {
+                analysis.demands.insert(0, Demand::new(SECOND, 50, None));
+                analysis.creations[0].source = CreationSource::SameKind;
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn a_followed_history_reports_origins_that_leave_a_card_without_a_source() {
+        let db = opening().0;
+        let mut game = Game::new(&db, [vec![FIRST; 10], vec![FIRST; 10]], 1).expect("setup");
+        game.phase = Phase::Main(Seat::First);
+        game.turn = 1;
+        game.detach_with_seed(1);
+        let card = |n: u32, id: CardId| ReserveCard::new(InstanceId(1000 + n), id);
+        game.players[0].hand = vec![card(1, FIRST)];
+        game.players[0].deck = vec![card(2, FIRST)].into();
+        game.players[1].hand = vec![card(3, FIRST)];
+        game.players[1].deck = vec![card(4, SECOND), card(5, SECOND), card(6, SECOND)].into();
+        game.seal_setup(&db).expect("seal");
+        let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+        let truth = Hypothesis::from_truth(&game, Seat::First).expect("traced");
+        let mut generator = Generator::new(&db, &knowledge);
+        let origins = |generator: &Generator<'_>| {
+            let followed = generator.follow(&truth);
+            assert_eq!(followed.shut_out, None);
+            followed
+                .floored
+                .iter()
+                .filter(|(choice, _)| *choice == ChoiceKind::Origin)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(origins(&generator), []);
+        // 山札の `FIRST` は1枚なので、2件目の需要はどの組でも行き先が無い。
+        generator.analysis.demands = [100, 100]
+            .map(|deadline| Demand::new(FIRST, deadline, None))
+            .into();
+        assert_eq!(origins(&generator), [(ChoiceKind::Origin, 100)]);
+    }
+
+    #[test]
+    fn the_last_origins_are_walked_when_every_redraw_strands_a_demand() {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        // `SECOND` は山札にも作る所にも無い。
+        analysis.demands = [FIRST, SECOND]
+            .map(|kind| Demand::new(kind, 100, None))
+            .into();
+        analysis.creations = Vec::new();
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        let deck = crate::prior::CardCounts::from([(FIRST, 1)]);
+        let mut trail = Trail::default();
+        let plan = origin::choose_placeable(
+            &analysis,
+            &transforms,
+            &deck,
+            &Memory::default(),
+            &mut Sampling(&mut Rng::new(1)),
+            &mut trail,
+        );
+        assert_eq!(plan.unplaced, Some(100));
+        assert_eq!(plan.targets.len(), 2);
+        // 引き直した組の分は残らない。
+        assert_eq!(trail.origins.len(), 1);
+    }
+
+    #[test]
+    fn candidates_are_made_when_every_redraw_strands_a_demand() {
+        let (db, knowledge) = opening();
+        let mut generator = Generator::new(&db, &knowledge);
+        // 山札の `FIRST` は1枚なので、2件目の需要はどの組でも行き先が無い。需要は重みにだけ使うので、経歴はある。
+        generator.analysis.demands = [100, 100]
+            .map(|deadline| Demand::new(FIRST, deadline, None))
+            .into();
+        let prior = crate::prior::KnownList::new(vec![FIRST, SECOND, SECOND, SECOND]);
+        assert!(generator.generate(&prior, 1).is_ok());
+    }
+
+    #[test]
+    fn a_card_returned_to_the_deck_unseen_is_not_counted_as_lost() {
+        const TO_DECK: CardId = CardId::new(7);
+        const BANISH: CardId = CardId::new(8);
+        let mut db = spells();
+        for (id, effect) in [
+            (TO_DECK, Effect::RandomHandToDeck(1)),
+            (BANISH, Effect::BanishCheapestHandCard),
+        ] {
+            db.insert(CardDef {
+                id,
+                kind: CardKind::Spell,
+                abilities: vec![Ability::new(Trigger::Spell, effect)],
+                ..Default::default()
+            });
+        }
+        // 後攻が手札の1枚を見せずに山札へ戻すか消滅させる。
+        let losses = |spell: CardId| {
+            let mut game = table(&db, &[], &[FIRST], &[spell, FIRST]);
+            game.step(&db, Action::EndTurn).expect("end the turn");
+            play(&mut game, &db, spell);
+            let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+            Analysis::new(&db, &knowledge).losses.len()
+        };
+        assert_eq!(losses(TO_DECK), 0);
+        assert_eq!(losses(BANISH), 1);
+    }
+
+    const MAKE: CardId = CardId::new(9);
+    const DISCARD: CardId = CardId::new(10);
+    const TURN_FOLLOWERS: CardId = CardId::new(11);
+    const TURN_SPELLS: CardId = CardId::new(12);
+
+    /// 失う札のテストで使うスペル。`MAKE` は `SECOND` を1枚手札に加え、`DISCARD` は手札を1枚ランダムに捨てる。
+    /// `TURN_FOLLOWERS` は手札のフォロワーすべてを、`TURN_SPELLS` は手札のスペルすべてを `SECOND` に変身させる。
+    fn losing() -> CardDb {
+        let mut db = spells();
+        let turn = |kind: CardKind| {
+            let filter = CardFilter {
+                kind: Some(kind),
+                ..CardFilter::ANY
+            };
+            Effect::Transform(Target::AllyHandCardsMatching(filter), SECOND)
+        };
+        for (id, effect) in [
+            (MAKE, Effect::AddToHand(SECOND, Value::Const(1))),
+            (
+                DISCARD,
+                Effect::DiscardRandomHandMatching {
+                    filter: CardFilter::ANY,
+                    then: Box::new(Effect::Seq(Vec::new())),
+                },
+            ),
+            (TURN_FOLLOWERS, turn(CardKind::Follower)),
+            (TURN_SPELLS, turn(CardKind::Spell)),
+        ] {
+            db.insert(CardDef {
+                id,
+                kind: CardKind::Spell,
+                abilities: vec![Ability::new(Trigger::Spell, effect)],
+                ..Default::default()
+            });
+        }
+        db
+    }
+
+    /// 後攻のデッキを `deck` として出どころを `seeds` 回抽選し、失う札の推測を何件足したかを抽選ごとに返す。
+    fn guesses(db: &CardDb, game: &Game, deck: &[CardId], seeds: u64) -> Vec<usize> {
+        let knowledge = PlayerKnowledge::observe(game, Seat::First).expect("knowledge");
+        let analysis = Analysis::new(db, &knowledge);
+        let transforms = HandTransforms::new(db, &knowledge, &analysis);
+        let deck = count_cards(deck.iter().copied());
+        (0..seeds)
+            .map(|seed| {
+                let plan = origin::choose(
+                    &analysis,
+                    &transforms,
+                    &deck,
+                    &Memory::default(),
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                );
+                plan.targets.iter().filter(|t| t.guess).count()
+            })
+            .collect()
+    }
+
+    /// 後攻が引いてから `before` を順に使い、手札の1枚目を捨てる盤面で、推測が置かれる割合。
+    fn guessed_at_a_discard(second: &[CardId], before: &[CardId], discarded: CardId) -> f64 {
+        let db = losing();
+        let mut game = table(&db, &[], &[FIRST], second);
+        draws(&mut game, Seat::Second, FIRST);
+        game.step(&db, Action::EndTurn).expect("end the turn");
+        for &card in before {
+            play(&mut game, &db, card);
+        }
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 0,
+            card: discarded,
+        }]);
+        play(&mut game, &db, DISCARD);
+        let deck: Vec<CardId> = second.iter().copied().chain([FIRST; 3]).collect();
+        let found = guesses(&db, &game, &deck, 1000);
+        found.iter().sum::<usize>() as f64 / found.len() as f64
+    }
+
+    #[test]
+    fn a_discarded_card_may_be_a_made_card() {
+        // 手札は引いた札と作った札の2枚なので、引いた札を失うのは半分。
+        let share = guessed_at_a_discard(&[MAKE, DISCARD], &[MAKE], FIRST);
+        assert!((0.4..0.6).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn a_discarded_card_may_be_a_card_that_a_transform_left() {
+        // 捨てる直前の手札2枚のうち何枚が変身したかは観測者には分からない。変身した場合と引いたままの場合を同じ重みにする。
+        let share =
+            guessed_at_a_discard(&[FIRST, TURN_FOLLOWERS, DISCARD], &[TURN_FOLLOWERS], SECOND);
+        assert!((0.4..0.6).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn a_discarded_card_may_be_the_card_that_was_copied_from_the_hand() {
+        let db = losing();
+        let mut game = table(&db, &[COPY], &[FIRST], &[SECOND, DISCARD]);
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 0,
+            card: SECOND,
+        }]);
+        play(&mut game, &db, COPY);
+        draws(&mut game, Seat::Second, FIRST);
+        game.step(&db, Action::EndTurn).expect("end the turn");
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 0,
+            card: SECOND,
+        }]);
+        play(&mut game, &db, DISCARD);
+        // 手札はコピー元の札と引いた札の2枚。コピー元は既に需要に数えたので、需要を足す確率は半分。
+        let deck = [SECOND, DISCARD, FIRST, FIRST, FIRST];
+        let found = guesses(&db, &game, &deck, 1000);
+        let share = found.iter().sum::<usize>() as f64 / found.len() as f64;
+        assert!((0.4..0.6).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn a_copied_card_that_is_played_later_is_not_the_discarded_card() {
+        let db = losing();
+        let mut game = table(&db, &[COPY], &[FIRST], &[SECOND, BOOST, DISCARD]);
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 0,
+            card: SECOND,
+        }]);
+        play(&mut game, &db, COPY);
+        draws(&mut game, Seat::Second, FIRST);
+        game.step(&db, Action::EndTurn).expect("end the turn");
+        game.give_values(vec![RandomValue::HandCard {
+            seat: Seat::Second,
+            position: 1,
+            card: BOOST,
+        }]);
+        play(&mut game, &db, DISCARD);
+        play(&mut game, &db, SECOND);
+        // コピー元の札は後で使うまで手札に残るので、捨てたのは別の札。
+        let deck = [SECOND, BOOST, DISCARD, FIRST, FIRST, FIRST];
+        let found = guesses(&db, &game, &deck, 1000);
+        let share = found.iter().sum::<usize>() as f64 / found.len() as f64;
+        assert!(share > 0.95, "{share}");
+    }
+
+    #[test]
+    fn a_transform_of_a_whole_hand_loses_as_many_cards_as_are_used_later() {
+        let db = losing();
+        for used in 0..=2 {
+            let mut game = table(&db, &[], &[FIRST], &[TURN_SPELLS, BOOST, DRAW]);
+            game.step(&db, Action::EndTurn).expect("end the turn");
+            play(&mut game, &db, TURN_SPELLS);
+            for _ in 0..used {
+                play(&mut game, &db, SECOND);
+            }
+            let deck = [TURN_SPELLS, BOOST, DRAW, FIRST, FIRST, FIRST];
+            assert_eq!(guesses(&db, &game, &deck, 16), [used; 16], "used {used}");
+        }
+    }
+
+    #[test]
+    fn a_transform_of_chosen_cards_loses_the_cards_that_were_chosen() {
+        const CHOOSE: CardId = CardId::new(13);
+        const COPY_OVER: CardId = CardId::new(14);
+        let mut db = spells();
+        for (id, effect, filter, count) in [
+            (
+                CHOOSE,
+                Effect::Transform(Target::Chosen(0), SECOND),
+                ChoiceFilter::AllyHandSpell,
+                2,
+            ),
+            (
+                COPY_OVER,
+                Effect::TransformChosenToEnemyDeckCopy(0),
+                ChoiceFilter::AllyHandCard,
+                1,
+            ),
+        ] {
+            db.insert(CardDef {
+                id,
+                kind: CardKind::Spell,
+                abilities: vec![Ability::new(Trigger::Spell, effect).choose(filter, count)],
+                ..Default::default()
+            });
+        }
+        // 選択と変身の間にプレイの出来事が入る。
+        for (spell, chosen) in [(CHOOSE, 2), (COPY_OVER, 1)] {
+            let mut game = table(&db, &[], &[FIRST], &[spell, DRAW, BOOST]);
+            game.step(&db, Action::EndTurn).expect("end the turn");
+            play(&mut game, &db, spell);
+            for hand in 0..chosen {
+                game.step(&db, Action::Choose(Pick::Hand(hand)))
+                    .expect("choose a hand card");
+            }
+            let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+            let lost: Vec<usize> = Analysis::new(&db, &knowledge)
+                .losses
+                .iter()
+                .map(|loss| loss.len)
+                .collect();
+            assert_eq!(lost, [chosen], "{spell:?}");
+        }
     }
 
     #[test]

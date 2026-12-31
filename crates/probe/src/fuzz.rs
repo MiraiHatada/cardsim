@@ -93,6 +93,8 @@ pub struct FollowStats {
     pub approximated: BTreeMap<ApproxKind, usize>,
     /// 本当の選択の見込みが下限まで上げられた所。
     pub floored: BTreeMap<ChoiceKind, usize>,
+    /// 本当の経歴をたどる途中で、推測を外してもどの選択肢でも条件を満たせなかった回数。
+    pub unplaceable: BTreeMap<ChoiceKind, usize>,
 }
 
 impl FollowStats {
@@ -103,6 +105,9 @@ impl FollowStats {
         }
         for (&kind, &n) in &other.floored {
             *self.floored.entry(kind).or_default() += n;
+        }
+        for (&kind, &n) in &other.unplaceable {
+            *self.unplaceable.entry(kind).or_default() += n;
         }
     }
 }
@@ -905,6 +910,9 @@ fn follow_truth(
     }
     for approximation in followed.approximated {
         *stats.approximated.entry(approximation.kind).or_default() += 1;
+    }
+    for (choice, _) in followed.unplaceable {
+        *stats.unplaceable.entry(choice).or_default() += 1;
     }
     for (choice, _) in followed.floored {
         *stats.floored.entry(choice).or_default() += 1;

@@ -7,8 +7,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    Activation, CardDb, CardDef, CardId, DrawMethod, HandOrigin, InstanceId, LeaveTo, PublicPlay,
-    ReserveCard, ReserveMutation, ReserveZone, Seat, Selector, Zone, state::deck_card_cost,
+    Activation, CardDb, CardDef, CardFilter, CardId, ChoiceFilter, DrawMethod, FusionFilter,
+    GroupRef, HandOrigin, InstanceId, LeaveTo, PublicPlay, ReserveCard, ReserveMutation,
+    ReserveZone, Seat, Selector, Tribes, Zone, state::deck_card_cost,
 };
 
 use super::assign::Slots;
@@ -54,6 +55,57 @@ pub(super) struct Hold {
     pub name: Option<InstanceId>,
     /// その出来事で山札から出るか、別の種類に変わるか。コピーや選択なら山札にあればよい。
     pub consumes: bool,
+}
+
+/// 相手が捨てた札や、相手の手札で消滅・変身した札のうち、個体も種類も分からないもの。
+#[derive(Clone, Debug)]
+pub(super) struct Loss {
+    /// この出来事より前に、失う札が手札に要る。
+    pub at: usize,
+    /// 失う枚数。変身は枚数が分からないので上限を使う。
+    pub len: usize,
+    /// 失う札の条件に合う種類。条件が無ければ `None`。
+    pub kinds: Option<BTreeSet<CardId>>,
+    /// このときの手札の枚数。
+    pub held: usize,
+    /// 生成・コピーで手札に加えた札と、公開されて手札に戻った札の合計枚数の上限。
+    pub made: usize,
+    /// そのうち、隠れた変身で置き換わったかもしれない札の枚数の上限。
+    pub turned: usize,
+    /// 手札にあるだけで満たせる需要のうち、失う札の条件に合うものの数。需要を足さない場合の重みに使う。
+    pub known: usize,
+    /// 変身先を作る `Analysis::creations` の添え字。この変身を出どころに選んだ需要の数だけ変身元の札が要る。
+    pub creation: Option<usize>,
+}
+
+impl Loss {
+    /// この種類が失う札の候補に含まれるか。
+    pub(super) fn fits(&self, kind: CardId) -> bool {
+        self.kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&kind))
+    }
+}
+
+/// 手札の `from` 枚の中から `len` 枚を一様に選んで抜く出来事。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HandPick {
+    /// 選ぶ出来事の番号。
+    pub at: usize,
+    pub from: usize,
+    pub len: usize,
+    /// 【融合】する札の種類。その札は `from` に入らない。
+    pub fusing: Option<CardId>,
+}
+
+/// 出来事を順にたどりながら数えた相手の手札の枚数。
+#[derive(Default)]
+struct HandCount {
+    held: usize,
+    /// 生成・コピーで手札に加えた札と、公開されて手札に戻った札の合計枚数の上限。
+    made: usize,
+    /// 隠れた変身で置き換わったかもしれない札の枚数の上限。
+    turned: usize,
 }
 
 /// 引きの枠の種類。
@@ -131,8 +183,20 @@ pub(super) struct Analysis {
     /// 相手の山札の札に掛かった公開の変更と、その出来事。絞って引く枠に合うかは、変更後のコストで見る。
     deck_changes: Vec<(usize, cardsim_core::CardFilter, ReserveMutation)>,
     pub creations: Vec<Creation>,
+    /// 相手が手札のどの札を失ったか分からない出来事の並び。
+    pub losses: Vec<Loss>,
     /// 相手がカードを引けなかった出来事のうち、条件だけで判定できるもの。
     pub misses: Vec<(usize, cardsim_core::CardFilter)>,
+    /// 相手の山札から個体も種類も非公開のまま札が出た出来事と枚数。
+    pub deck_exits: Vec<(usize, usize)>,
+    /// 個体が非公開のまま相手の手札がすべて出た出来事。【融合】する札だけが残る場合も含め、その種類を記録する。
+    pub whole_exits: Vec<(usize, Option<CardId>)>,
+    /// 相手の手札から一様に選んだ札が手札を離れるか変身した出来事。
+    pub hand_picks: Vec<HandPick>,
+    /// 相手の手札と山札の札が種類ごと変身した出来事と変身前後の種類。
+    pub kind_changes: Vec<(usize, CardId, CardId)>,
+    /// 観測者が引いて燃えた札の種類だけが分かる場合の出来事、引き方、種類。
+    pub own_burns: Vec<(usize, DrawMethod, CardId)>,
     /// 相手の個体ごとに、その個体を最後に名指した出来事。
     pub last_named: BTreeMap<InstanceId, usize>,
     /// 事前分布に渡す、相手の初期のデッキに必ずあるカード。
@@ -197,6 +261,20 @@ impl Analysis {
             })
             .map(|(_, &birth)| birth)
             .min_by_key(|&(born, zone)| (zone != ReserveZone::Hand, born))
+    }
+
+    /// 抽選の選択肢に無い経路でも `demand` を満たせる可能性があるか。
+    pub(super) fn may_come_unlisted(&self, demand: &Demand) -> bool {
+        // 公開で生まれた個体は、作る所が残っていなければ挙がらない。
+        self.born_source(demand).is_some()
+            // 作った札が手札の能力で変身すると、変身元が山札に要らない。
+            || self.hand_targets.contains(&demand.kind)
+            // 種類ごとに変身する場合も、作った札が変身元なら山札に無くてよい。
+            || self.creations.iter().any(|c| {
+                c.at < demand.deadline
+                    && c.kind == Some(demand.kind)
+                    && matches!(c.source, CreationSource::Kind(_))
+            })
     }
 
     /// 引きの枠の数。番号は、初期の手札の隠れた札の後に、引きを出来事の順に並べる。
@@ -314,7 +392,13 @@ impl Analysis {
             slots: Vec::new(),
             deck_changes: Vec::new(),
             creations: Vec::new(),
+            losses: Vec::new(),
             misses: Vec::new(),
+            deck_exits: Vec::new(),
+            whole_exits: Vec::new(),
+            hand_picks: Vec::new(),
+            kind_changes: Vec::new(),
+            own_burns: Vec::new(),
             last_named: BTreeMap::new(),
             seen: CardCounts::new(),
             known_initial: Vec::new(),
@@ -344,6 +428,7 @@ impl Analysis {
         // 相手の手札の位置ごとに、見えない札を引いた枠の番号を記録する。引き直しは手札から札が出る前に限る。
         let mut opening: Vec<Option<usize>> = Vec::new();
         let mut mulligan = true;
+        let mut hand = HandCount::default();
 
         let mut named = Vec::new();
         for (at, event) in events.iter().enumerate() {
@@ -383,7 +468,31 @@ impl Analysis {
                     }
                     _ => mulligan = false,
                 },
-                KnowledgeEvent::Leave { seat, .. } if *seat == opp => mulligan = false,
+                KnowledgeEvent::Leave {
+                    seat,
+                    from,
+                    cards,
+                    kinds,
+                    len,
+                    ..
+                } if *seat == opp => {
+                    mulligan = false;
+                    if *from == ReserveZone::Deck
+                        && matches!(cards, Reveal::Hidden)
+                        && matches!(kinds, Reveal::Hidden)
+                    {
+                        out.deck_exits.push((at, *len));
+                    }
+                }
+                KnowledgeEvent::TransformKind {
+                    seat, from, into, ..
+                } if *seat == opp => out.kind_changes.push((at, *from, *into)),
+                KnowledgeEvent::Burned {
+                    seat,
+                    method,
+                    card: Reveal::Hidden,
+                    kind: Reveal::Known(kind),
+                } if *seat == observer => out.own_burns.push((at, method.clone(), *kind)),
                 KnowledgeEvent::Mutate {
                     at:
                         Selector::Zone {
@@ -670,6 +779,7 @@ impl Analysis {
                 }
                 _ => {}
             }
+            out.count_hand(db, events, at, opp, redraw, &mut hand);
         }
         out.demands.sort_by_key(|d| (d.deadline, d.name, d.kind));
         let unborn = names
@@ -678,12 +788,169 @@ impl Analysis {
             .copied()
             .collect();
         out.merge_presence(presence, &born);
+        out.count_known_losses();
         out.born = born;
         out.seen = out.forced_initial(&unborn);
         debug_assert!((1..out.slot_count()).all(|slot| out.slot_at(slot - 1) <= out.slot_at(slot)));
         out.add_unheld_of_deck();
         out.set_fits(db, knowledge);
         out
+    }
+
+    /// 相手の手札の枚数を更新し、失った札の種類も個体も分からないときに `Loss` を記録する。
+    /// 種類か個体が分かる札は既に需要に含まれる。`redraw` はマリガンの引き直し。
+    fn count_hand(
+        &mut self,
+        db: &CardDb,
+        events: &[KnowledgeEvent],
+        at: usize,
+        opp: Seat,
+        redraw: bool,
+        hand: &mut HandCount,
+    ) {
+        match &events[at] {
+            KnowledgeEvent::Enter {
+                seat,
+                zone: ReserveZone::Hand,
+                source,
+                len,
+                ..
+            } if *seat == opp && !redraw => {
+                hand.held += len;
+                if !matches!(
+                    source,
+                    KnowledgeSource::Initial { .. }
+                        | KnowledgeSource::Drawn { .. }
+                        | KnowledgeSource::Moved {
+                            from: ReserveZone::Deck
+                        }
+                ) {
+                    hand.made += len;
+                }
+            }
+            KnowledgeEvent::Enter {
+                seat,
+                zone: ReserveZone::Deck,
+                source:
+                    KnowledgeSource::Moved {
+                        from: ReserveZone::Hand,
+                    },
+                len,
+                ..
+            } if *seat == opp => {
+                // 山札へ戻した札は引き直して後の需要を満たせる。失う札にも数えると同じ札を二重に数えうる。
+                hand.held = hand.held.saturating_sub(*len);
+            }
+            KnowledgeEvent::Leave {
+                seat,
+                to,
+                from: ReserveZone::Hand,
+                cards,
+                kinds,
+                len,
+                ..
+            } if *seat == opp => {
+                if cards.known().is_none()
+                    && kinds.known().is_none()
+                    && !matches!(to, LeaveTo::Played | LeaveTo::Board(_))
+                {
+                    self.lose(db, events, at, opp, *len, hand);
+                }
+                if cards.known().is_none() && *len > 0 {
+                    let fusing = fusing_kind(events, at, opp);
+                    if *len + usize::from(fusing.is_some()) >= hand.held {
+                        self.whole_exits.push((at, fusing));
+                    } else if fusing.is_some() && any_material(&events[at - 1]) {
+                        self.hand_picks.push(HandPick {
+                            at,
+                            from: hand.held - 1,
+                            len: *len,
+                            fusing,
+                        });
+                    }
+                }
+                let born = cards.known().map_or(0, |ids| {
+                    ids.iter().filter(|id| self.births.contains_key(id)).count()
+                });
+                hand.made = hand.made.saturating_sub(born);
+                hand.held = hand.held.saturating_sub(*len);
+            }
+            KnowledgeEvent::Transform {
+                at: selector,
+                from: Reveal::Hidden,
+                ids: Reveal::Hidden,
+                ..
+            } => {
+                if let Some((lost_at, len, from)) = turned_from(events, at, opp, selector) {
+                    if len < usize::MAX && from_whole_hand(from) {
+                        self.hand_picks.push(HandPick {
+                            at: lost_at,
+                            from: hand.held,
+                            len,
+                            fusing: None,
+                        });
+                    }
+                    self.losses.push(Loss {
+                        at: lost_at,
+                        len,
+                        kinds: matching_kinds(db, from),
+                        held: hand.held,
+                        made: hand.made,
+                        turned: hand.turned,
+                        known: 0,
+                        // この変身に対応する `Creation` は直前に追加済み。
+                        creation: self.creations.len().checked_sub(1),
+                    });
+                    hand.turned = hand.turned.saturating_add(len.min(hand.held));
+                }
+            }
+            // 手札の種類ごとの変身は、何枚変わったかが分からない。
+            KnowledgeEvent::TransformKind {
+                seat,
+                ids: Reveal::Hidden,
+                ..
+            } if *seat == opp => hand.turned = hand.held,
+            _ => {}
+        }
+        hand.made = hand.made.min(hand.held);
+        hand.turned = hand.turned.min(hand.held);
+    }
+
+    /// 失う札の候補のうち、手札にあるだけで満たせる需要に既に数えた分を求める。
+    fn count_known_losses(&mut self) {
+        for loss in &mut self.losses {
+            loss.known = self
+                .demands
+                .iter()
+                .filter(|d| d.presence && d.deadline < loss.at && loss.fits(d.kind))
+                .count();
+        }
+    }
+
+    /// `at` で捨てたか消滅した手札のうち、個体も種類も分からない `len` 枚を記録する。
+    /// 直前に手札から選んだ場合、選択の時点で条件に合う札が手札に要る。
+    fn lose(
+        &mut self,
+        db: &CardDb,
+        events: &[KnowledgeEvent],
+        at: usize,
+        opp: Seat,
+        len: usize,
+        hand: &HandCount,
+    ) {
+        let picked = at
+            .checked_sub(1)
+            .and_then(|before| hand_pick(events, before, opp).map(|(_, filter)| (before, filter)));
+        self.losses.push(Loss {
+            at: picked.map_or(at, |(before, _)| before),
+            len,
+            kinds: picked.and_then(|(_, filter)| matching_kinds(db, filter)),
+            held: hand.held,
+            made: hand.made,
+            turned: hand.turned,
+            known: 0,
+            creation: None,
+        });
     }
 
     /// 名指される需要に、使った時の値が合う枠を持たせる。合う枠が無ければ、範囲を持たない。
@@ -940,6 +1207,123 @@ fn played_actor_before(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Opti
         } if *owner == seat => ids.first().copied(),
         _ => None,
     })
+}
+
+/// `at` の出来事が `seat` の手札からの見えない選択なら、選んだまとまりと条件。
+fn hand_pick(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<(GroupRef, &Selector)> {
+    match events.get(at)? {
+        KnowledgeEvent::Pick {
+            from,
+            out,
+            picked: Reveal::Hidden,
+            ..
+        } if selector_zone(from) == Some((seat, ReserveZone::Hand)) => Some((*out, from)),
+        _ => None,
+    }
+}
+
+/// 相手の手札で変身元の札が必要になる出来事の番号、枚数の上限、選択条件を返す。
+///
+/// 選択と変身の間に別の出来事が入るので、まとまりのIDで選択をたどる。
+/// 手札からの選択にたどり着けなければ、手札に加えた札か能力を持つ札自身の変身とみなし、引いた札の需要は足さない。
+fn turned_from<'a>(
+    events: &'a [KnowledgeEvent],
+    at: usize,
+    seat: Seat,
+    selector: &'a Selector,
+) -> Option<(usize, usize, &'a Selector)> {
+    match selector {
+        Selector::Group(group) | Selector::Element { group, .. } => {
+            let mut picks = (0..at).filter_map(|i| {
+                hand_pick(events, i, seat)
+                    .filter(|(out, _)| out == group)
+                    .map(|(_, from)| (i, from))
+            });
+            let (first, from) = picks.next()?;
+            let len = match (selector, from) {
+                (Selector::Element { .. }, _) => 1,
+                // 選択フェーズの選択は、1件で1枚。
+                (_, Selector::Choice { .. }) => 1 + picks.count(),
+                // 効果の選択は、何枚選んだかが分からない。
+                _ => usize::MAX,
+            };
+            Some((first, len, from))
+        }
+        _ => (selector_zone(selector) == Some((seat, ReserveZone::Hand))).then_some((
+            at,
+            usize::MAX,
+            selector,
+        )),
+    }
+}
+
+/// 直前の選択が【融合】なら、融合する札の種類。その札自身は素材にできない。
+fn fusing_kind(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<CardId> {
+    events[..at]
+        .iter()
+        .rev()
+        .map_while(|event| match event {
+            KnowledgeEvent::Pick { from, .. } => Some(from),
+            _ => None,
+        })
+        .find_map(|from| match from {
+            Selector::FuseTarget {
+                seat: owner, card, ..
+            } if *owner == seat => Some(*card),
+            _ => None,
+        })
+}
+
+/// 【融合】の素材にできるカードに制限が無いか。
+fn any_material(event: &KnowledgeEvent) -> bool {
+    matches!(
+        event,
+        KnowledgeEvent::Pick {
+            from: Selector::Choice {
+                filter: ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe,
+                }),
+                ..
+            },
+            ..
+        } if *tribe == Tribes::default()
+    )
+}
+
+/// 手札のどの札でも選べるか。
+fn from_whole_hand(from: &Selector) -> bool {
+    match from {
+        Selector::Zone { filter, .. } => **filter == CardFilter::ANY,
+        Selector::Choice {
+            filter: ChoiceFilter::AllyHandCard,
+            exclude,
+            ..
+        } => exclude.is_empty(),
+        _ => false,
+    }
+}
+
+/// 選択条件に合う種類。コストは印刷された値で判定する。条件が無ければ `None`。
+fn matching_kinds(db: &CardDb, from: &Selector) -> Option<BTreeSet<CardId>> {
+    let kinds = |fits: &dyn Fn(&CardDef) -> bool| {
+        db.iter()
+            .filter(|def| fits(def))
+            .map(|def| def.id)
+            .collect()
+    };
+    match from {
+        Selector::Zone { filter, .. } if **filter != CardFilter::ANY => {
+            Some(kinds(&|def| filter.matches_at(def, def.cost)))
+        }
+        Selector::Choice { filter, .. } if *filter != ChoiceFilter::AllyHandCard => {
+            Some(kinds(&|def| {
+                filter.matches_reserve_card(db, &ReserveCard::new(InstanceId(0), def.id))
+            }))
+        }
+        _ => None,
+    }
 }
 
 /// 選択の席と領域（`Selector` が持つとき）。

@@ -1034,30 +1034,31 @@ impl Workspace {
             if kept.is_none() && !early {
                 continue;
             }
-            // `window` の中の枠に割り当てた、この区分の需要。
-            let users = |window: &[u64]| {
-                self.draw_owners
-                    .iter()
-                    .enumerate()
-                    .filter(|&(slot, &need)| {
-                        need != FREE && self.kinds[need] == kind && contains(window, slot)
-                    })
-                    .map(|(_, &need)| need)
-                    .collect::<Vec<_>>()
-            };
             let held = pool.map_or(0, |p| p.held);
-            let redraws = users(&table.early);
-            if redraws.len() > counts.deck {
-                return Some((table.early.clone(), redraws));
+            if early && self.users(kind, &table.early).count() > counts.deck {
+                return Some((
+                    table.early.clone(),
+                    self.users(kind, &table.early).collect(),
+                ));
             }
-            if let Some(kept) = kept {
-                let before = users(kept);
-                if before.len() + held + 1 > counts.deck + counts.returned {
-                    return Some((kept.to_vec(), before));
-                }
+            if let Some(kept) = kept
+                && self.users(kind, kept).count() + held + 1 > counts.deck + counts.returned
+            {
+                return Some((kept.to_vec(), self.users(kind, kept).collect()));
             }
         }
         None
+    }
+
+    /// `window` 内の枠に割り当てた区分 `kind` の需要を枠の番号順に返す。
+    fn users<'a>(&'a self, kind: usize, window: &'a [u64]) -> impl Iterator<Item = usize> + 'a {
+        self.draw_owners
+            .iter()
+            .enumerate()
+            .filter(move |&(slot, &need)| {
+                need != FREE && self.kinds[need] == kind && contains(window, slot)
+            })
+            .map(|(_, &need)| need)
     }
 
     /// 引きの枠に割り当てた需要について、実際に引ける割合を見積もる。

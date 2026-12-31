@@ -26,11 +26,13 @@ use cardsim_core::{
 
 mod common;
 use common::{
-    BANISH_HAND_SPELL, BLANK_SPELL, BOOST_SPELL, CHEAP_DRAW_SPELL, COPY_HAND_SPELL, COSTLY,
-    DISCOUNT_FOLLOWER, FREE_DRAW_SPELL, GROWING_SPELL, GROWN_TOKEN, HAND_DOWN_SPELL, HEAVY,
-    HEAVY_LAST_WORDS, KIND_TRANSFORM_SPELL, PICK_SPELL, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL,
-    TWO_HAND_TO_DECK_SPELL, choose_hand, db, end_turn, give, give_hand_card, next_draw_is, play,
-    walked, world,
+    ADD_FUSE_SPELL, ADD_GROWING_SPELL, ADD_TO_DECK_SPELL, ADDED_TOKEN, BANISH_HAND_SPELL,
+    BLANK_SPELL, BOOST_SPELL, CHEAP_DRAW_SPELL, COPY_HAND_SPELL, COSTLY, DISCOUNT_FOLLOWER,
+    DRAW_ADD_DISCOUNT_SPELL, DRAW_FOLLOWER_SPELL, FREE_DRAW_SPELL, FUSE_SPELL, GROWING_SPELL,
+    GROWN_TOKEN, HAND_DOWN_SPELL, HEAVY, HEAVY_LAST_WORDS, KIND_TRANSFORM_SPELL, PICK_SPELL,
+    PROOF_FOLLOWER, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, SPELL_TRANSFORM_FOLLOWER,
+    SPELLS_TRANSFORM_SPELL, TWO_FOLLOWERS_SPELL, TWO_HAND_TO_DECK_SPELL, choose_hand, db, end_turn,
+    give, give_hand_card, next_draw_is, play, walked, world,
 };
 
 /// 選択肢の番号の並びを辞書順にすべてたどる。
@@ -443,6 +445,25 @@ impl Attempt<'_> {
                 at: selector.clone(),
                 op: op.clone(),
             }),
+            KnowledgeEvent::Transform {
+                at: selector,
+                from: Reveal::Hidden,
+                into: Reveal::Known(into),
+                out,
+                ids: Reveal::Hidden,
+            } => {
+                let old = self.ids(selector);
+                let new = old.iter().map(|_| self.fresh()).collect();
+                let (from, into) = (self.lat(old, false), self.lat(*into, true));
+                let ids = self.lat(new, false);
+                self.apply(Event::Transform {
+                    at: selector.clone(),
+                    from,
+                    into,
+                    out: *out,
+                    ids,
+                })
+            }
             KnowledgeEvent::Rekey { from, to } => {
                 let (id, known) = match from {
                     Reveal::Known(id) => (self.names.get(id).copied().unwrap_or(*id), true),
@@ -455,12 +476,20 @@ impl Attempt<'_> {
                 self.apply(Event::Rekey { from, to: *to })
             }
             KnowledgeEvent::Gathered { group, cards } => {
-                let ids = cards.known().expect("not used by these boards").clone();
-                let ids: Vec<InstanceId> = ids
-                    .iter()
-                    .map(|id| self.names.get(id).copied().unwrap_or(*id))
-                    .collect();
-                let cards = self.lat(ids, true);
+                let (ids, known): (Vec<InstanceId>, bool) = match cards {
+                    Reveal::Known(ids) => (
+                        ids.iter()
+                            .map(|id| self.names.get(id).copied().unwrap_or(*id))
+                            .collect(),
+                        true,
+                    ),
+                    // これらの盤面で見えない「それ」は、直前の段が加えた1枚。
+                    Reveal::Hidden => (
+                        vec![self.zone(self.opp(), ReserveZone::Hand).last()?.0],
+                        false,
+                    ),
+                };
+                let cards = self.lat(ids, known);
                 self.apply(Event::Gathered {
                     group: *group,
                     cards,
@@ -1216,6 +1245,202 @@ fn demands_that_different_choices_cannot_place_are_dropped_from_all_of_them() {
 }
 
 #[test]
+fn a_copy_taken_by_a_card_the_deck_can_bring_leaves_another_card_without_a_source() {
+    let db = db();
+    // 番号2のうち1枚はコピーでしか手に入らない。番号1にコピーの枠を使うと、番号2が1枚足りなくなる。
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, FREE_DRAW_SPELL, COPY_HAND_SPELL],
+        [1, 2, 3, BLANK_SPELL],
+    );
+    let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
+    for card in [1, 2] {
+        next_draw_is(&mut game, Seat::First, card);
+        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    }
+    give_observer_card(&mut game, 2);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    for card in [1, 2, 2] {
+        play(&mut game, &db, Seat::First, card);
+    }
+    let name = "a copy taken by a card of the deck";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn a_card_that_a_made_card_turns_into_does_not_redraw_the_origins() {
+    let db = db();
+    // 手札に加えた札が変身し、山札からも同じ種類を引いて計2枚プレイする。
+    // ほかの札にコピーの枠を使うと、抽選では2枚目の出どころが見つからない。
+    let (hand, deck) = (
+        [
+            ADD_GROWING_SPELL,
+            BOOST_SPELL,
+            FREE_DRAW_SPELL,
+            COPY_HAND_SPELL,
+        ],
+        [GROWN_TOKEN, 2],
+    );
+    let mut game = world(&db, &hand, &deck, &[2, GROWN_TOKEN], &[1; 6], 1);
+    play(&mut game, &db, Seat::First, ADD_GROWING_SPELL);
+    play(&mut game, &db, Seat::First, BOOST_SPELL);
+    next_draw_is(&mut game, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    give_observer_card(&mut game, 2);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    for card in [2, GROWN_TOKEN, GROWN_TOKEN] {
+        play(&mut game, &db, Seat::First, card);
+    }
+    let name = "a card a made card turns into";
+    assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+}
+
+#[test]
+fn a_card_of_the_deck_taken_as_a_transform_source_does_not_strand_the_card_that_held_it() {
+    let db = db();
+    // 山札から引いてプレイした札と同じ種類を手札に加え、変身させてからプレイする。
+    // 抽選では山札の1枚しか変身元の候補にならない。これを変身元に割り当て、別の種類をコピーすると、先にプレイした分が足りない。
+    let (hand, deck) = (
+        [
+            FREE_DRAW_SPELL,
+            COPY_HAND_SPELL,
+            ADD_GROWING_SPELL,
+            BOOST_SPELL,
+        ],
+        [GROWING_SPELL, 2],
+    );
+    let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
+    give_observer_card(&mut game, 2);
+    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    play(&mut game, &db, Seat::First, 2);
+    next_draw_is(&mut game, Seat::First, GROWING_SPELL);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, GROWING_SPELL);
+    play(&mut game, &db, Seat::First, ADD_GROWING_SPELL);
+    play(&mut game, &db, Seat::First, BOOST_SPELL);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    let name = "a transform source taken from the deck";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn a_hidden_discard_from_a_hand_of_needed_cards_takes_a_card_drawn_beside_them() {
+    let db = db();
+    // 1枚ずつしか無い番号1と2を後で使う。2枚引いた時点で両方そろうと、次に使うスペルも含めて手札に捨てられる余分な札が無い。
+    let (hand, deck) = (
+        [TWO_FOLLOWERS_SPELL, RANDOM_DISCARD_SPELL, FREE_DRAW_SPELL],
+        [1, 2, 3, 4],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    game.give_values(
+        [1, 3]
+            .map(|card| cardsim_core::RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(card),
+                state: None,
+            })
+            .into(),
+    );
+    play(&mut game, &db, Seat::First, TWO_FOLLOWERS_SPELL);
+    give_hand_card(&mut game, 2, 3);
+    play(&mut game, &db, Seat::First, RANDOM_DISCARD_SPELL);
+    next_draw_is(&mut game, Seat::First, 2);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, 1);
+    play(&mut game, &db, Seat::First, 2);
+    let name = "a card lost beside the needed ones";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn a_card_made_by_an_unseen_transform_needs_a_spell_in_hand() {
+    let db = db();
+    // 【ファンファーレ】で手札のスペル1枚を変身させる。後で変身先を使うにはスペルを引いておく必要がある。
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, FREE_DRAW_SPELL, PROOF_FOLLOWER],
+        [BLANK_SPELL, BOOST_SPELL, 1, 2, 3],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    for card in [BLANK_SPELL, 1] {
+        next_draw_is(&mut game, Seat::First, card);
+        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    }
+    give_hand_card(&mut game, 0, BLANK_SPELL);
+    play(&mut game, &db, Seat::First, PROOF_FOLLOWER);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, 1);
+    let name = "a spell turned into a card used later";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn a_card_used_later_may_come_from_a_transform_of_a_made_spell() {
+    let db = db();
+    // 手札のスペルは効果で加えた1枚だけ。そのスペルが変身した後で変身先を使う。
+    let (hand, deck) = (
+        [ADD_FUSE_SPELL, FREE_DRAW_SPELL, PROOF_FOLLOWER],
+        [BLANK_SPELL, 1, 2, 3],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    play(&mut game, &db, Seat::First, ADD_FUSE_SPELL);
+    next_draw_is(&mut game, Seat::First, 2);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    give_hand_card(&mut game, 0, FUSE_SPELL);
+    play(&mut game, &db, Seat::First, PROOF_FOLLOWER);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, 2);
+    let name = "a made spell turned into a card used later";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn a_chosen_card_that_is_transformed_needs_a_spell_in_hand() {
+    let db = db();
+    // 選択と変身の間に別の出来事が入る。後で変身先を使うには、選択までにスペルを引いておく必要がある。
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, FREE_DRAW_SPELL, SPELL_TRANSFORM_FOLLOWER],
+        [BLANK_SPELL, 1, 2, 3, 4],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    for card in [BLANK_SPELL, 1] {
+        next_draw_is(&mut game, Seat::First, card);
+        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    }
+    play(&mut game, &db, Seat::First, SPELL_TRANSFORM_FOLLOWER);
+    choose_hand(&mut game, &db, 0);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, 1);
+    let name = "a chosen spell turned into a card used later";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
+fn every_spell_that_a_hand_wide_transform_turned_is_needed() {
+    let db = db();
+    // 変身先を2回使うので、変身の時点で手札にスペルが2枚要る。
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, FREE_DRAW_SPELL, SPELLS_TRANSFORM_SPELL],
+        [BLANK_SPELL, BOOST_SPELL, 1, 2, 3],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    for card in [BLANK_SPELL, BOOST_SPELL] {
+        next_draw_is(&mut game, Seat::First, card);
+        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    }
+    play(&mut game, &db, Seat::First, SPELLS_TRANSFORM_SPELL);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    let name = "two spells turned by one transform";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+#[test]
 fn several_demands_of_the_same_card_are_weighed_after_one_cannot_be_placed() {
     let db = db();
     let (hand, deck) = ([FREE_DRAW_SPELL, COPY_HAND_SPELL], [2, 2, 3, BLANK_SPELL]);
@@ -1229,4 +1454,507 @@ fn several_demands_of_the_same_card_are_weighed_after_one_cannot_be_placed() {
     let name = "several demands of one card";
     let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
     assert_within_double(name, &rows);
+}
+
+#[test]
+fn a_discount_on_an_added_card_leaves_the_card_drawn_just_before_it_alone() {
+    let db = db();
+    // 1枚引いた次の段でトークンを加え、そのコストを下げる。後で元のコストで使う札は、どちらの引きで引いてもよい。
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, DRAW_ADD_DISCOUNT_SPELL],
+        [HEAVY_LAST_WORDS, 1, 2, BLANK_SPELL],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    next_draw_is(&mut game, Seat::First, HEAVY_LAST_WORDS);
+    play(&mut game, &db, Seat::First, DRAW_ADD_DISCOUNT_SPELL);
+    play(&mut game, &db, Seat::First, HEAVY_LAST_WORDS);
+    let name = "an added card discounted after a draw";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+}
+
+/// デッキに1枚ある `ADDED_TOKEN` を非公開でもう1枚山札に加える。加える前に元の1枚を引いても、後の需要を満たせる。
+///
+/// 6枚の内訳は引くスペル2枚、加えるスペル1枚、`ADDED_TOKEN` 1枚、何もしないスペル2枚。
+/// 引くスペル、加えるスペル、引くスペル、`ADDED_TOKEN` の順にプレイできる確率を手で数える。
+/// - 初期手札に必要なスペルが3枚ともある確率は1/20。
+///   最初に `ADDED_TOKEN` を引くか（1/3）、何もしないスペルを引いて（2/3）次に `ADDED_TOKEN` を引く（2/3）。
+///   合計は7/180で、山札に加える前に `ADDED_TOKEN` を持つのはこのうち3/180。
+/// - 初期手札に必要なスペルが2枚あり、最初の引きで残りの1枚を引く場合を考える。
+///   初期手札のもう1枚が `ADDED_TOKEN` なら9/180、何もしないスペルなら12/180。
+///
+/// 山札に加える前に `ADDED_TOKEN` を持つ割合は `(3 + 9) / (7 + 9 + 12) = 3/7`。
+#[test]
+fn a_card_made_into_the_deck_is_not_needed_before_it_exists() {
+    let db = db();
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, ADD_TO_DECK_SPELL, FREE_DRAW_SPELL],
+        [ADDED_TOKEN, BLANK_SPELL, BLANK_SPELL],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, ADD_TO_DECK_SPELL);
+    next_draw_is(&mut game, Seat::First, ADDED_TOKEN);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, ADDED_TOKEN);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+    let prior = KnownList::new(
+        whole(&hand, &deck)
+            .iter()
+            .map(|&c| CardId::new(c))
+            .collect(),
+    );
+    let generator = Generator::new(&db, &knowledge);
+    let token = CardId::new(ADDED_TOKEN);
+    let (seeds, mut early) = (4000, 0);
+    for seed in 0..seeds {
+        let candidate = generator.generate(&prior, seed).expect("candidate");
+        let mut replay = Replay::new(&db, &[]);
+        for event in candidate.hypothesis.completed.events() {
+            if matches!(
+                event,
+                Event::Enter {
+                    seat: Seat::First,
+                    zone: ReserveZone::Deck,
+                    source: EnterSource::Generated { .. },
+                    ..
+                }
+            ) {
+                break;
+            }
+            replay.apply(event).expect("replays");
+        }
+        let held = &replay.reserves()[Seat::First.index()].hand;
+        early += u64::from(held.iter().any(|c| c.card() == token));
+    }
+    let share = early as f64 / seeds as f64;
+    println!("held before it was made: {share:.4}");
+    assert!((share - 3.0 / 7.0).abs() < 0.04, "{share}");
+}
+
+/// 1枚引いた後、山札の残りすべてが非公開のまま消滅し、フォロワーを引けない。
+///
+/// 初期手札3枚と引いた1枚のうち3枚はプレイしたスペル。残る1枚はフォロワー1枚と何もしないスペル2枚のどれでもよい。
+/// どの場合も山札の残り2枚が消滅して空になるので、手札にフォロワーが残る割合は1/3。
+#[test]
+fn a_card_banished_unseen_from_the_deck_need_not_have_been_drawn() {
+    let db = db();
+    let (hand, deck) = (
+        [
+            FREE_DRAW_SPELL,
+            common::BANISH_CHEAP_DECK_SPELL,
+            DRAW_FOLLOWER_SPELL,
+        ],
+        [1, BLANK_SPELL, BLANK_SPELL],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, common::BANISH_CHEAP_DECK_SPELL);
+    play(&mut game, &db, Seat::First, DRAW_FOLLOWER_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+    let prior = KnownList::new(
+        whole(&hand, &deck)
+            .iter()
+            .map(|&c| CardId::new(c))
+            .collect(),
+    );
+    let generator = Generator::new(&db, &knowledge);
+    let (seeds, mut held) = (4000, 0);
+    for seed in 0..seeds {
+        let candidate = generator.generate(&prior, seed).expect("candidate");
+        let mut replay = Replay::new(&db, &[]);
+        for event in candidate.hypothesis.completed.events() {
+            replay.apply(event).expect("replays");
+        }
+        let cards = &replay.reserves()[Seat::First.index()].hand;
+        held += u64::from(cards.iter().any(|c| c.card() == CardId::new(1)));
+    }
+    let share = held as f64 / seeds as f64;
+    println!("holds the follower: {share:.4}");
+    assert!((share - 1.0 / 3.0).abs() < 0.04, "{share}");
+}
+
+/// 1枚引いた後、手札と山札のフォロワーが非公開のままスペルに変身し、フォロワーを引けない。
+///
+/// 初期手札3枚と引いた1枚のうち3枚はプレイしたスペル。残る1枚はフォロワー1枚と何もしないスペル2枚のどれでもよい。
+/// どの場合も変身後の山札にフォロワーは無いので、変身前の手札にフォロワーがある割合は1/3。
+#[test]
+fn a_card_transformed_unseen_in_the_deck_need_not_have_been_drawn() {
+    let db = db();
+    let (hand, deck) = (
+        [
+            FREE_DRAW_SPELL,
+            common::TO_SPELL_TRANSFORM_SPELL,
+            DRAW_FOLLOWER_SPELL,
+        ],
+        [1, BLANK_SPELL, BLANK_SPELL],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(
+        &mut game,
+        &db,
+        Seat::First,
+        common::TO_SPELL_TRANSFORM_SPELL,
+    );
+    play(&mut game, &db, Seat::First, DRAW_FOLLOWER_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+    let prior = KnownList::new(
+        whole(&hand, &deck)
+            .iter()
+            .map(|&c| CardId::new(c))
+            .collect(),
+    );
+    let generator = Generator::new(&db, &knowledge);
+    let (seeds, mut held) = (4000, 0);
+    for seed in 0..seeds {
+        let candidate = generator.generate(&prior, seed).expect("candidate");
+        let mut replay = Replay::new(&db, &[]);
+        for event in candidate.hypothesis.completed.events() {
+            if matches!(event, Event::TransformKind { .. }) {
+                break;
+            }
+            replay.apply(event).expect("replays");
+        }
+        let cards = &replay.reserves()[Seat::First.index()].hand;
+        held += u64::from(cards.iter().any(|c| c.card() == CardId::new(1)));
+    }
+    let share = held as f64 / seeds as f64;
+    println!("drew the follower: {share:.4}");
+    assert!((share - 1.0 / 3.0).abs() < 0.04, "{share}");
+}
+
+/// 引いた1枚を手札の一番左としてコピーし、コピー、元の順に使う。同じ種類は山札に1枚しかない。
+///
+/// 期待値は手で数える。手札2枚のスペル（引くスペルと、コピーして引くスペル）と、山札 `[1, 2, BLANK, BLANK]` の6枚。
+/// 観測に合うのは、コピーの時点の手札が `1` の1枚だけの経歴で、2回目の引きは残りの `[2, BLANK, BLANK]` のどれか。
+/// `2` を引く割合は1/3。コピー元は使うまで手札にあればよいので、本当の経歴の途中に置けない所は無い。
+#[test]
+fn a_copied_card_and_its_original_are_one_card_of_the_deck() {
+    let db = db();
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, common::COPY_LEFT_DRAW_SPELL],
+        [1, 2, BLANK_SPELL, BLANK_SPELL],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
+    play(&mut game, &db, Seat::First, common::COPY_LEFT_DRAW_SPELL);
+    // 手札は元、コピー、引いた札の順。コピーを先に使う。
+    game.step(&db, Action::Play { hand: 1 })
+        .expect("play the copy");
+    play(&mut game, &db, Seat::First, 1);
+    let name = "a copy played before its original";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+    let drew_two = |(history, expected, got): &(String, f64, f64)| {
+        history
+            .split_whitespace()
+            .any(|token| token == "draw:2")
+            .then_some((*expected, *got))
+    };
+    let (expected, got) = rows
+        .iter()
+        .filter_map(drew_two)
+        .fold((0.0, 0.0), |(a, b), (e, g)| (a + e, b + g));
+    assert!((expected - 1.0 / 3.0).abs() < 1e-9, "{expected}");
+    assert!((got - 1.0 / 3.0).abs() < 0.04, "{got}");
+    let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::Second).expect("truth");
+    let followed = Generator::new(&db, &knowledge).follow(&truth);
+    assert_eq!(followed.shut_out, None);
+    assert!(
+        followed.unplaceable.is_empty(),
+        "{:?}",
+        followed.unplaceable
+    );
+    assert!(followed.floored.is_empty(), "{:?}", followed.floored);
+}
+
+/// 相手が最初に引いた札の種類が `card` である候補の割合。
+fn share_of_first_draw(db: &CardDb, game: &Game, deck: &[u32], card: u32, seeds: u64) -> f64 {
+    let knowledge = PlayerKnowledge::observe(game, Seat::Second).expect("knowledge");
+    let prior = KnownList::new(deck.iter().map(|&c| CardId::new(c)).collect());
+    let generator = Generator::new(db, &knowledge);
+    let mut hits = 0;
+    for seed in 0..seeds {
+        let candidate = generator.generate(&prior, seed).expect("candidate");
+        let mut replay = Replay::new(db, &[]);
+        for event in candidate.hypothesis.completed.events() {
+            replay.apply(event).expect("replays");
+            if let Event::Enter {
+                seat: Seat::First,
+                source: EnterSource::Drawn { .. },
+                cards,
+                ..
+            } = event
+            {
+                let drawn = replay.reserves()[Seat::First.index()].get(cards.truth[0]);
+                hits += u64::from(drawn.map(|(_, c)| c.card()) == Some(CardId::new(card)));
+                break;
+            }
+        }
+    }
+    hits as f64 / seeds as f64
+}
+
+/// 手札のフォロワーを1枚選んで変身させた後に1枚引き、最後に `1` を使う。
+///
+/// 初期手札は変身させる札、引くスペル、`[1, 3, 4, 5]` のうち2枚。残り2枚が山札。
+/// 初期手札に `1` があれば（1/2）、もう片方を変身させたとき（1/2）だけ `1` を使える。
+/// 初期手札に `1` が無ければ（1/2）、どちらを変身させてもよく、`1` を引いたとき（1/2）だけ使える。
+/// どちらも確率は1/4なので、`1` を引いた割合は1/2。変身させるときに後で使う札を考慮しないと、この割合が高くなる。
+#[test]
+fn a_transformed_choice_weighs_hands_by_their_chance_to_keep_a_card_for_later() {
+    let db = db();
+    let hand = [common::CHOOSE_TRANSFORM_FOLLOWER, FREE_DRAW_SPELL, 3, 4];
+    let deck = [1, 5];
+    let mut game = first_turn(&db, &hand, &deck);
+    play(
+        &mut game,
+        &db,
+        Seat::First,
+        common::CHOOSE_TRANSFORM_FOLLOWER,
+    );
+    let chosen = common::hand_index(&game, Seat::First, 3);
+    choose_hand(&mut game, &db, chosen);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, GROWN_TOKEN);
+    play(&mut game, &db, Seat::First, 1);
+    let share = share_of_first_draw(&db, &game, &whole(&hand, &deck), 1, 4000);
+    println!("drew the card used later: {share:.4}");
+    assert!((share - 0.5).abs() < 0.04, "{share}");
+}
+
+/// 山札を `ADDED_TOKEN` 1枚と何もしないスペル5枚に置き換えて1枚引く。
+/// 手札の1枚を素材に【融合】して1枚引き、次の自分のターンにも1枚引いて `ADDED_TOKEN` を使う。
+///
+/// 素材の候補は最初に引いた札と `1`。最初に `ADDED_TOKEN` を引いた場合（1/6）、`1` を素材にしたとき（1/2）だけ使える。
+/// 【融合】で引く場合（5/6×1/5）と次の自分のターンに引く場合（5/6×4/5×1/4）はどちらを素材にしてもよい。
+/// 重みは順に1/12、1/6、1/6なので、最初に `ADDED_TOKEN` を引いた割合は1/5。素材にならない確率を掛けないと1/3になる。
+#[test]
+fn a_card_used_later_must_survive_a_later_fusion_taking_part_of_the_hand() {
+    let db = db();
+    let hand = [common::REPLACE_DECK_SPELL, FREE_DRAW_SPELL, FUSE_SPELL, 1];
+    let deck = [1, 1, 1];
+    let game = (0..64)
+        .find_map(|seed| {
+            let mut game = world(&db, &hand, &deck, &[], &[1; 6], seed);
+            play(&mut game, &db, Seat::First, common::REPLACE_DECK_SPELL);
+            play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+            let fused = common::hand_index(&game, Seat::First, FUSE_SPELL);
+            game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
+            let material = common::hand_index(&game, Seat::First, 1);
+            choose_hand(&mut game, &db, material);
+            end_turn(&mut game, &db);
+            end_turn(&mut game, &db);
+            game.player(Seat::First)
+                .hand
+                .iter()
+                .any(|card| card.card().raw() == ADDED_TOKEN)
+                .then(|| {
+                    play(&mut game, &db, Seat::First, ADDED_TOKEN);
+                    game
+                })
+        })
+        .expect("a seed where the token is drawn");
+    let share = share_of_first_draw(&db, &game, &whole(&hand, &deck), ADDED_TOKEN, 4000);
+    println!("drew the card used later first: {share:.4}");
+    assert!((share - 1.0 / 5.0).abs() < 0.04, "got {share}");
+}
+
+/// 山札を `ADDED_TOKEN` 1枚と何もしないスペル5枚に置き換えて1枚引く。
+/// 手札の1枚を非公開で変身させ、次の自分のターンに1枚引いて `ADDED_TOKEN` を使う。
+///
+/// 変身の候補は最初に引いた札と `1`。最初に `ADDED_TOKEN` を引いた場合（1/6）、`1` を変身させたとき（1/2）だけ使える。
+/// 最初に引かなかった場合（5/6）はどちらを変身させてもよく、次に `ADDED_TOKEN` を引いたとき（1/5）だけ使える。
+/// 重みは順に1/12と1/6なので、最初に `ADDED_TOKEN` を引いた割合は1/3。変身しない確率を掛けないと1/2になる。
+#[test]
+fn a_card_used_later_must_survive_a_later_choice_from_the_hand() {
+    let db = db();
+    let hand = [
+        common::REPLACE_DECK_SPELL,
+        FREE_DRAW_SPELL,
+        common::SINGLE_TRANSFORM_SPELL,
+        1,
+    ];
+    let deck = [1, 1, 1];
+    let game = (0..64)
+        .find_map(|seed| {
+            let mut game = world(&db, &hand, &deck, &[], &[1; 6], seed);
+            play(&mut game, &db, Seat::First, common::REPLACE_DECK_SPELL);
+            play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+            play(&mut game, &db, Seat::First, common::SINGLE_TRANSFORM_SPELL);
+            let chosen = common::hand_index(&game, Seat::First, 1);
+            choose_hand(&mut game, &db, chosen);
+            end_turn(&mut game, &db);
+            end_turn(&mut game, &db);
+            let drawn = game.player(Seat::First).hand.iter();
+            let token = drawn.clone().any(|c| c.card() == CardId::new(ADDED_TOKEN));
+            token.then(|| {
+                play(&mut game, &db, Seat::First, ADDED_TOKEN);
+                game
+            })
+        })
+        .expect("a game that draws the token");
+    let share = share_of_first_draw(&db, &game, &whole(&hand, &deck), ADDED_TOKEN, 4000);
+    println!("drew the card used later first: {share:.4}");
+    assert!((share - 1.0 / 3.0).abs() < 0.04, "{share}");
+}
+
+/// 素材2枚の【融合】の後に1枚引き、最後に `1` を使う。素材は観測者に見えない。
+///
+/// 初期手札は融合する札と `[1, 3, 4, 5]` のうち3枚。残り1枚が山札。
+/// `1` が手札にある3通り（各1/4）では、`1` 以外の2枚を素材にしたとき（1/3）だけ `1` を使える。
+/// `1` が山札にあれば（1/4）、どの2枚を素材にしても `1` を引いて使える。
+/// 重みは1/12が3通りと1/4が1通りなので、`1` を引いた割合は1/2。最初の素材の選択にも見込みを使うとこの割合が低くなる。
+#[test]
+fn the_first_of_two_materials_does_not_skew_which_hand_is_likely() {
+    let db = db();
+    let hand = [common::DOUBLE_FUSE_SPELL, 1, 3, 4];
+    let deck = [5];
+    let mut game = first_turn(&db, &hand, &deck);
+    let fused = common::hand_index(&game, Seat::First, common::DOUBLE_FUSE_SPELL);
+    game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
+    let material = common::hand_index(&game, Seat::First, 3);
+    choose_hand(&mut game, &db, material);
+    next_draw_is(&mut game, Seat::First, 5);
+    let material = common::hand_index(&game, Seat::First, 4);
+    choose_hand(&mut game, &db, material);
+    play(&mut game, &db, Seat::First, 1);
+    let share = share_of_first_draw(&db, &game, &whole(&hand, &deck), 1, 4000);
+    println!("drew the card used later: {share:.4}");
+    assert!((share - 0.5).abs() < 0.04, "{share}");
+}
+
+/// 観測者の山札 `[HEAVY, HEAVY, 1]` から1枚が見えずに消滅し、次の引きが燃えて `HEAVY` と分かる。最後に山札に残るのは `HEAVY` 1枚。
+///
+/// 観測者は自分の山札の中身を知るので、消滅したのは `1` しかない。残る `HEAVY` を燃やすと、後の山札と合わない経歴になる。
+#[test]
+fn the_card_left_in_the_observer_s_deck_is_not_the_one_that_burned() {
+    let db = db();
+    let hand = [
+        common::BANISH_CHEAP_DECK_SPELL,
+        common::FILL_SPELL,
+        common::BURN_FOLLOWER_SPELL,
+    ];
+    let mut game = first_turn(&db, &hand, &[HEAVY, HEAVY, 1]);
+    play(&mut game, &db, Seat::First, common::BANISH_CHEAP_DECK_SPELL);
+    play(&mut game, &db, Seat::First, common::FILL_SPELL);
+    next_draw_is(&mut game, Seat::First, HEAVY);
+    play(&mut game, &db, Seat::First, common::BURN_FOLLOWER_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("truth");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    let generator = Generator::new(&db, &knowledge);
+    for seed in 0..200 {
+        let candidate = generator.generate(&prior, seed).expect("candidate");
+        let mut replay = Replay::new(&db, &[]);
+        for event in candidate.hypothesis.completed.events() {
+            replay.apply(event).expect("replays");
+        }
+        let deck = &replay.reserves()[Seat::First.index()].deck;
+        assert_eq!(
+            deck.iter().map(|c| c.card().raw()).collect::<Vec<_>>(),
+            [HEAVY],
+            "seed {seed}"
+        );
+    }
+}
+
+/// 非公開の消滅の後で山札に加わった札が燃えても、本当の経歴をたどるときに条件を満たせる。
+#[test]
+fn a_burned_card_added_after_the_unseen_exit_does_not_rule_the_exit_out() {
+    let db = db();
+    let hand = [
+        common::BANISH_CHEAP_DECK_SPELL,
+        common::ADD_TO_DECK_SPELL,
+        common::FILL_SPELL,
+        common::BURN_FOLLOWER_SPELL,
+    ];
+    let mut game = first_turn(&db, &hand, &[HEAVY, HEAVY, 1]);
+    for spell in [
+        common::BANISH_CHEAP_DECK_SPELL,
+        common::ADD_TO_DECK_SPELL,
+        common::FILL_SPELL,
+    ] {
+        play(&mut game, &db, Seat::First, spell);
+    }
+    next_draw_is(&mut game, Seat::First, common::ADDED_TOKEN);
+    play(&mut game, &db, Seat::First, common::BURN_FOLLOWER_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("truth");
+    let followed = Generator::new(&db, &knowledge).follow(&truth);
+    assert_eq!(followed.shut_out, None);
+    assert!(
+        followed.unplaceable.is_empty(),
+        "{:?}",
+        followed.unplaceable
+    );
+    assert!(followed.floored.is_empty(), "{:?}", followed.floored);
+}
+/// 後で山札から場に出る1枚は、その前に山札に作る札で足りる。元の1枚は先に引いてよい。
+///
+/// 手札は引くスペル・山札に加えるスペル・山札から場に出すスペル、山札は `ADDED_TOKEN` 1枚と何もしないスペル2枚。
+/// `ADDED_TOKEN` を引いてから山札にもう1枚を作り、それが場に出る。
+/// 進め直すときに作った札の種類を推測するので、割合ではなく本当の経歴を外さないことを確かめる。
+#[test]
+fn a_card_made_into_the_deck_can_stand_in_for_one_needed_later() {
+    let db = db();
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, ADD_TO_DECK_SPELL, common::SUMMON_SPELL],
+        [ADDED_TOKEN, BLANK_SPELL, BLANK_SPELL],
+    );
+    let mut game = world(&db, &hand, &deck, &[], &[1; 6], 3);
+    next_draw_is(&mut game, Seat::First, ADDED_TOKEN);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, ADD_TO_DECK_SPELL);
+    next_draw_is(&mut game, Seat::First, ADDED_TOKEN);
+    play(&mut game, &db, Seat::First, common::SUMMON_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::Second).expect("truth");
+    let prior = KnownList::new(
+        whole(&hand, &deck)
+            .iter()
+            .map(|&c| CardId::new(c))
+            .collect(),
+    );
+    let generator = Generator::new(&db, &knowledge);
+    let followed = generator.follow(&truth);
+    assert_eq!(followed.shut_out, None);
+    assert!(followed.floored.is_empty(), "{:?}", followed.floored);
+    let token = CardId::new(ADDED_TOKEN);
+    let held = (0..2000)
+        .filter(|&seed| {
+            let candidate = generator.generate(&prior, seed).expect("candidate");
+            let mut replay = Replay::new(&db, &[]);
+            for event in candidate.hypothesis.completed.events() {
+                if matches!(
+                    event,
+                    Event::Enter {
+                        seat: Seat::First,
+                        zone: ReserveZone::Deck,
+                        source: EnterSource::Generated { .. },
+                        ..
+                    }
+                ) {
+                    break;
+                }
+                replay.apply(event).expect("replays");
+            }
+            let cards = &replay.reserves()[Seat::First.index()].hand;
+            cards.iter().any(|c| c.card() == token)
+        })
+        .count();
+    assert!(
+        held > 0,
+        "no history draws the card before the other is made"
+    );
 }

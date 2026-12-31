@@ -1,9 +1,8 @@
 name: fuzz
+run-name: ${{ github.event_name == 'schedule' && 'Nightly' || '' }}
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
+  push:
     branches: [main]
   schedule:
     # 03:17 in Japan
@@ -15,20 +14,17 @@ permissions:
 
 jobs:
   fuzz:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     strategy:
       fail-fast: false
       matrix:
         part: [0, 1, 2, 3]
     concurrency:
       group: ${{ github.workflow }}-${{ matrix.part }}
-      cancel-in-progress: ${{ github.event_name == 'workflow_run' }}
+      cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: windows-latest
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - uses: actions/setup-node@v7
         with:

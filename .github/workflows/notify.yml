@@ -1,0 +1,39 @@
+name: notify
+
+on:
+  workflow_run:
+    workflows: [ci, fuzz]
+    types: [completed]
+    branches: [main]
+  # Posts a test message.
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  discord:
+    if: github.event_name == 'workflow_dispatch' || contains(fromJSON('["success", "failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          # The contributors role on Discord.
+          ROLE: "1587948930786918541"
+          RESULT: ${{ github.event.workflow_run.conclusion || 'failure' }}
+          NAME: ${{ github.event.workflow_run.name || 'test' }}
+          TITLE: ${{ github.event.workflow_run.display_title || 'not a real failure' }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          URL: ${{ github.event.workflow_run.html_url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::error::The DISCORD_WEBHOOK secret is not set"
+            exit 1
+          fi
+          jq -n '
+            (env.RESULT == "success") as $passed |
+            "**\(env.NAME) \(if $passed then "passed" else "failed" end)**: \(env.TITLE)\n`\(env.SHA[0:7])` <\(env.URL)>" as $text |
+            if $passed then {content: $text, allowed_mentions: {parse: []}}
+            else {content: "<@&\(env.ROLE)> \($text)", allowed_mentions: {roles: [env.ROLE]}} end' |
+            curl -sS --fail --retry 3 -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK"

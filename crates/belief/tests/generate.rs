@@ -640,7 +640,8 @@ fn either_hidden_transform_can_make_the_card_played_later() {
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
     let mut used = [false; 2];
-    for seed in 0..40u64 {
+    // 1回目の変身でできた札を使う経歴はまれなので、シードを多めに試す。
+    for seed in 0..400u64 {
         let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");

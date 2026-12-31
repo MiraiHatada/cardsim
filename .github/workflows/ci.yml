@@ -57,4 +57,5 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Check
+        timeout-minutes: 80
         run: pnpm ward fullcheck

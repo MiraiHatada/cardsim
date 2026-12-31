@@ -21,7 +21,7 @@ use super::assign::Slots;
 use super::choose::{Chooser, Site};
 use super::demand::{Analysis, hand_origin_actor, selector_zone};
 use super::origin::Plan;
-use super::select::{Dead, Estimate, FLOOR, Memory, Trail};
+use super::select::{Dead, Estimate, FLOOR, Memory, Trail, floored};
 use crate::assemble::{gathered_guess, private_of};
 use crate::check::{CheckReport, check_play};
 use crate::hand::option_changes;
@@ -409,12 +409,26 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
     ) -> Vec<InstanceId> {
         let filter = method.filter();
         let deck = self.zone_cards(seat, ReserveZone::Deck);
-        let available: Vec<&ReserveCard> = deck
-            .iter()
-            .filter(|c| !exclude.contains(&c.id) && !self.returned[seat.index()].contains(&c.id))
-            .collect();
-        let mut matching: Vec<(InstanceId, u8)> = available
-            .iter()
+        let matching = self.matching(
+            deck.iter().filter(|c| {
+                !exclude.contains(&c.id) && !self.returned[seat.index()].contains(&c.id)
+            }),
+            method,
+        );
+        if !matching.is_empty() && filter.is_some_and(|f| f.cost.is_some()) {
+            self.note(ApproxKind::DrawRelaxed, at);
+        }
+        matching.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// `cards` のうち引き方の条件を満たす個体と山札でのコスト。最大コストの指定があれば、そのコストの個体だけを返す。
+    fn matching<'c>(
+        &self,
+        cards: impl Iterator<Item = &'c ReserveCard>,
+        method: &DrawMethod,
+    ) -> Vec<(InstanceId, u8)> {
+        let filter = method.filter();
+        let mut matching: Vec<(InstanceId, u8)> = cards
             .filter_map(|card| {
                 let def = self.db.get(card.card());
                 let cost = cardsim_core::state::deck_card_cost(card, def);
@@ -423,16 +437,13 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     .then_some((card.id, cost))
             })
             .collect();
-        if !matching.is_empty() && filter.is_some_and(|f| f.cost.is_some()) {
-            self.note(ApproxKind::DrawRelaxed, at);
-        }
         if let DrawMethod::HighestCost(filter) = method
             && filter.cost.is_none()
             && let Some(highest) = matching.iter().map(|&(_, cost)| cost).max()
         {
             matching.retain(|&(_, cost)| cost == highest);
         }
-        matching.into_iter().map(|(id, _)| id).collect()
+        matching
     }
 
     /// 引き方に合う個体が無いときの食い違い。デッキのリストのうち、条件に合いうる種類が足りない。
@@ -918,6 +929,120 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             .is_some_and(|&last| last > at)
     }
 
+    /// 観測者の山札から非公開で出る札の候補ごとの重み。`gone` は同じ出来事で先に選んだ札。
+    ///
+    /// `moment` より後に燃える種類を山札に残すだけでは、同じ種類が何枚残るかによる確率の差が反映されない。
+    /// 候補を除いた山札からその種類を引く確率を見積もり、重みに掛ける。
+    /// 消滅の条件（元のコストなど）は記録に無いので、条件に合わない札も選ぶ近似になる。
+    /// 後で手札か山札に現れる個体は抽選の対象でも燃えていないので、分母にだけ含める。
+    fn own_deck_weights(
+        &self,
+        used_at: usize,
+        moment: usize,
+        gone: &[InstanceId],
+        candidates: &[InstanceId],
+    ) -> Estimate {
+        let burns = &self.analysis.own_burns;
+        let burns = &burns[burns.partition_point(|&(at, ..)| at <= moment)..];
+        // 後から山札に加わる札が燃えることもあるので、加わった後の燃焼は数えない。
+        let gain = self.own_deck_gain(moment);
+        let burns = &burns[..burns.partition_point(|&(at, ..)| at < gain)];
+        if burns.is_empty() {
+            return self.remembered(used_at, candidates);
+        }
+        let deck = self.zone_cards(self.observer, ReserveZone::Deck);
+        let weights: Vec<f64> = candidates
+            .iter()
+            .map(|&id| {
+                let mut chance = 1.0;
+                for (i, (burn, method, kind)) in burns.iter().enumerate() {
+                    // 先に出た札と、燃えるまでに引いて山札を離れた札は、抽選に入らない。
+                    let left = self.own_left_deck(moment, *burn);
+                    let pool = self.matching(
+                        deck.iter().filter(|c| {
+                            c.id != id && !gone.contains(&c.id) && !left.contains(&c.id)
+                        }),
+                        method,
+                    );
+                    let of_kind = pool
+                        .iter()
+                        .filter(|&&(c, _)| {
+                            self.kind_of(c) == Some(*kind) && !self.still_here(*burn, c)
+                        })
+                        .count();
+                    let taken = burns[..i].iter().filter(|b| b.2 == *kind).count();
+                    chance *= of_kind.saturating_sub(taken) as f64
+                        / pool.len().saturating_sub(i).max(1) as f64;
+                }
+                chance
+                    * self
+                        .kind_of(id)
+                        .map_or(1.0, |kind| self.memory.pick_weight(kind, used_at))
+            })
+            .collect();
+        let unplaceable = weights.iter().all(|&w| w <= 0.0);
+        let mut odds = floored(weights);
+        odds.unplaceable = unplaceable;
+        odds
+    }
+
+    /// `after` と `before` の間に、観測者の山札から見える形で離れた個体。
+    fn own_left_deck(&self, after: usize, before: usize) -> Vec<InstanceId> {
+        let between = &self.knowledge.events()[after + 1..before];
+        between
+            .iter()
+            .filter_map(|event| match event {
+                KnowledgeEvent::Leave {
+                    seat,
+                    from: ReserveZone::Deck,
+                    cards: Reveal::Known(ids),
+                    ..
+                } => (*seat == self.observer).then_some(ids),
+                KnowledgeEvent::Enter {
+                    seat,
+                    source:
+                        KnowledgeSource::Drawn { .. }
+                        | KnowledgeSource::Moved {
+                            from: ReserveZone::Deck,
+                        },
+                    cards: Reveal::Known(ids),
+                    ..
+                } => (*seat == self.observer).then_some(ids),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    /// `after` より後で初めて観測者の山札に札が加わるか山札の札が変身する出来事の番号。無ければ最大値。
+    fn own_deck_gain(&self, after: usize) -> usize {
+        let events = self.knowledge.events();
+        events
+            .iter()
+            .enumerate()
+            .skip(after + 1)
+            .find(|(_, event)| match event {
+                KnowledgeEvent::Enter {
+                    seat,
+                    zone: ReserveZone::Deck,
+                    ..
+                }
+                | KnowledgeEvent::TransformKind { seat, .. }
+                | KnowledgeEvent::Transform {
+                    at:
+                        Selector::Zone {
+                            seat,
+                            zone: ReserveZone::Deck,
+                            ..
+                        },
+                    ..
+                } => *seat == self.observer,
+                _ => false,
+            })
+            .map_or(usize::MAX, |(at, _)| at)
+    }
+
     /// 手札かデッキから非公開で出る `len` 枚を選ぶ。`to` は手札・デッキ間の移動先。ほかの領域へ出るなら `None`。
     fn hidden_leave(
         &mut self,
@@ -960,6 +1085,8 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             let odds = if seat == self.opp {
                 let to_deck = to == Some(ReserveZone::Deck);
                 self.leave_weights(at, at, &ids, &candidates, to_deck)
+            } else if from == ReserveZone::Deck && to.is_none() {
+                self.own_deck_weights(at, at, &ids, &candidates)
             } else {
                 self.remembered(at, &candidates)
             };
@@ -1096,6 +1223,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     .into_iter()
                     .filter(|&id| wanted.is_none_or(|kind| self.kind_of(id) == Some(kind)))
                     .filter(|&id| !self.named_later(at, id))
+                    .filter(|&id| seat == self.opp || !self.still_here(at, id))
                     .collect();
                 if candidates.is_empty() {
                     return Err(match wanted {
@@ -1151,13 +1279,18 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             Reveal::Hidden => {
                 let mut candidates = self.selector_ids(from)?;
                 // 選んだ札が直後に非公開で移動するなら、移動後の状態を見込んで選ぶ。
-                let goes = self.moved_next(at, from);
+                // プレイヤーの選択は1枚ずつ積むので、同じ枠の選択が続けばその後の移動を見る。
+                let last = match by {
+                    Picker::Player(_) => self.selection_end(at, out),
+                    _ => at,
+                };
+                let goes = self.moved_next(last, from);
                 let zone = selector_zone(from);
                 if let Some((_, to)) = goes
                     && to.is_none()
                     && zone.is_some_and(|(seat, _)| seat == self.observer)
                 {
-                    candidates.retain(|&id| !self.still_here(at + 1, id));
+                    candidates.retain(|&id| !self.still_here(last + 1, id));
                 }
                 // 条件に合うものをすべて選ぶ効果は、合う枚数が公開の枚数と違えば経歴が食い違う。
                 if let (Selector::Zone { filter, .. }, Picker::Effect(_)) = (from, by) {
@@ -1191,12 +1324,36 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     // 条件に合うものをすべて選ぶ。
                     (Reveal::Hidden, Picker::Effect(_)) => candidates.len(),
                 };
+                // 同じ枠で先に選んだ札も一緒に出る。
+                let before: Vec<InstanceId> =
+                    self.replay.groups().get(&out).cloned().unwrap_or_default();
                 let mut ids = Vec::new();
                 while ids.len() < n && !candidates.is_empty() {
-                    let odds = match (goes, zone) {
+                    // 選んだ後で変身する札も、手札から出る札と同じ重みで選ぶ。
+                    // 選択と変身の間に手札の能力に関する出来事が入ることがあるので、選択のまとまりを手がかりに変身を探す。
+                    let chosen = [before.as_slice(), &ids].concat();
+                    let turned = self.turned_later(at, out, chosen.len());
+                    // 相手の手札か山札から抜ける選択なら、デッキに戻すかどうか。
+                    let removes = match (goes, zone) {
                         (Some((_, to)), Some((seat, _))) if seat == self.opp => {
-                            let to_deck = to == Some(ReserveZone::Deck);
-                            self.leave_weights(at + 1, at, &ids, &candidates, to_deck)
+                            Some(to == Some(ReserveZone::Deck))
+                        }
+                        (None, Some((seat, ReserveZone::Hand))) if seat == self.opp && turned => {
+                            Some(false)
+                        }
+                        _ => None,
+                    };
+                    let odds = match (removes, goes, zone) {
+                        (Some(to_deck), ..) if last == at => {
+                            self.leave_weights(at + 1, at, &chosen, &candidates, to_deck)
+                        }
+                        // 選択が続く間は、後で使う札の重みを下限まで下げるだけにする。
+                        // 先の引きでは残りの選択が条件を満たす確率を計算していないので、ここで見込みを使うと割合が偏る。
+                        (Some(to_deck), ..) => self.spare(at, &candidates, to_deck),
+                        (None, Some((_, None)), Some((seat, ReserveZone::Deck)))
+                            if seat == self.observer =>
+                        {
+                            self.own_deck_weights(at, last + 1, &chosen, &candidates)
                         }
                         _ => self.remembered(at, &candidates),
                     };
@@ -1235,6 +1392,47 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             picked: self.lat(ids, known),
             required,
         })
+    }
+
+    /// 覚えた食い違いに基づく重み。後で名指す相手の札は、再び名指せるようデッキに戻る場合を除いて重みを下限まで下げる。
+    fn spare(&self, at: usize, ids: &[InstanceId], to_deck: bool) -> Estimate {
+        let weights = ids
+            .iter()
+            .map(|&id| {
+                if !to_deck && self.named_later(at, id) {
+                    return 0.0;
+                }
+                self.kind_of(id)
+                    .map_or(1.0, |kind| self.memory.pick_weight(kind, at))
+            })
+            .collect();
+        floored(weights)
+    }
+
+    /// `at` で選んだまとまり `group` の `index` 番の札が、後で変身するか。
+    fn turned_later(&self, at: usize, group: GroupRef, index: usize) -> bool {
+        self.knowledge.events()[at + 1..]
+            .iter()
+            .any(|event| match event {
+                KnowledgeEvent::Transform { at: selector, .. } => match selector {
+                    Selector::Group(of) => *of == group,
+                    Selector::Element {
+                        group: of,
+                        index: i,
+                    } => *of == group && *i == index,
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    /// `at` から同じまとまり `group` に続けて積んだ選択のうち、最後の出来事の番号。
+    fn selection_end(&self, at: usize, group: GroupRef) -> usize {
+        let next = &self.knowledge.events()[at + 1..];
+        at + next
+            .iter()
+            .take_while(|event| matches!(event, KnowledgeEvent::Pick { out, .. } if *out == group))
+            .count()
     }
 
     /// 乱数で選んだ枚数。すぐ次に同じ領域から隠れて出る移動があれば、その枚数。無ければ1枚。

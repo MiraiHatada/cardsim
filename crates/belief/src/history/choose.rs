@@ -8,7 +8,7 @@ use cardsim_core::{CardId, Event, InstanceId, ReserveMutation, Rng};
 
 use super::demand::Demand;
 use super::origin::Origin;
-use super::select::{Dead, Estimate, weighted};
+use super::select::{Dead, Estimate, FLOOR, weighted};
 use crate::{ApproxKind, Replay};
 
 /// 経歴をたどるときに選ぶ値の種類。
@@ -85,6 +85,11 @@ pub(super) trait Chooser {
     /// 需要の出どころを1つ選ぶ。`options` の組は出どころの番号と中身。
     fn origin(&mut self, demand: &Demand, options: &[(usize, Origin)], weights: &[f64]) -> usize;
 
+    /// 失う札の種類を選ぶ。`None` なら需要を足さない。与えられた経歴をたどるときは常に `None`。
+    fn lost(&mut self, _kinds: &[Option<CardId>], _weights: &[f64]) -> Option<CardId> {
+        None
+    }
+
     /// 出どころを決めても種類が定まらなかった非公開の札の種類を選ぶ。
     fn unplanned_kind(&mut self, approx: ApproxKind, deck_kinds: &[CardId])
     -> Result<CardId, Dead>;
@@ -125,6 +130,11 @@ pub(super) trait Chooser {
 pub(super) struct Sampling<'r>(pub &'r mut Rng);
 
 impl Sampling<'_> {
+    /// [`FLOOR`] の確率で真。
+    pub(super) fn rarely(&mut self) -> bool {
+        weighted(self.0, &[FLOOR, 1.0 - FLOOR]) == 0
+    }
+
     fn draw(&mut self, len: usize, odds: Option<&Estimate>) -> usize {
         match odds {
             Some(odds) => weighted(self.0, &odds.weights),
@@ -162,6 +172,10 @@ impl Chooser for Sampling<'_> {
 
     fn origin(&mut self, _demand: &Demand, _options: &[(usize, Origin)], weights: &[f64]) -> usize {
         weighted(self.0, weights)
+    }
+
+    fn lost(&mut self, kinds: &[Option<CardId>], weights: &[f64]) -> Option<CardId> {
+        kinds[weighted(self.0, weights)]
     }
 
     fn unplanned_kind(

@@ -151,23 +151,38 @@ fn after_board_loss(
     private
 }
 
-/// 直前まで連続して `opp` の手札に入った個体を、同じ段で加えたカードとみなす。
+/// 「それ」の対象を推測する [rule:referent.same-sentence]。
+/// `opp` の手札に直前まで同じ方法で続けて入った個体を、同じ段で加えたカードとみなす。
+/// ただし、1枚目が入る前にキューに積んだ手札の能力のまとまりを2枚目が入る前に解決した場合は、別の能力で加えたとみなす。
 pub(crate) fn gathered_guess(completed: &[cardsim_core::Event], opp: Seat) -> Vec<InstanceId> {
     use cardsim_core::{Event, ReserveZone};
 
     let mut ids: Vec<InstanceId> = Vec::new();
+    let mut way = None;
+    // 逆順にたどって解決済みと分かったまとまりのうち、キューに積んだ出来事がまだ見つからないもの。
+    let mut ended = Vec::new();
     for event in completed.iter().rev() {
         match event {
             Event::Enter {
                 seat,
                 zone: ReserveZone::Hand,
                 cards,
+                source,
                 ..
-            } if *seat == opp => ids.extend(cards.truth.iter().rev().copied()),
+            } if *seat == opp => {
+                let found = core::mem::discriminant(source);
+                if way.is_some_and(|way| way != found) || !ended.is_empty() {
+                    break;
+                }
+                way = Some(found);
+                ids.extend(cards.truth.iter().rev().copied());
+            }
+            Event::HandGroupResolved { group, .. } if way.is_some() => ended.push(*group),
+            // 2枚の間にキューに積んで解決したまとまりは、1枚目への反応とみなす。
+            Event::HandGroupQueued { group, .. } => ended.retain(|g| g != group),
             // 燃えた引きは手札に入らないだけで、「それ」のまとまりを区切らない [rule:referent.same-sentence]。
             Event::Burned { seat, .. } if *seat == opp => {}
-            Event::HandGroupQueued { .. }
-            | Event::HandGroupResolved { .. }
+            Event::HandGroupResolved { .. }
             | Event::Private { .. }
             | Event::Random { .. }
             | Event::Rekey { .. } => {}
@@ -176,4 +191,68 @@ pub(crate) fn gathered_guess(completed: &[cardsim_core::Event], opp: Seat) -> Ve
     }
     ids.reverse();
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cardsim_core::{
+        CardId, EnterSource, Event, GroupRef, HandOrigin, HandPublic, Latent, ReserveZone, SeatSet,
+    };
+
+    fn added(id: u32) -> Event {
+        Event::Enter {
+            group: GroupRef::public(id),
+            seat: Seat::First,
+            zone: ReserveZone::Hand,
+            at: 0,
+            source: EnterSource::Generated {
+                card: CardId::new(1),
+            },
+            cards: Latent::new(alloc::vec![InstanceId(id)], SeatSet::ALL),
+        }
+    }
+
+    const PUBLIC: HandPublic = HandPublic {
+        leader_life: 20,
+        combo: 0,
+        active: None,
+    };
+
+    fn queued() -> Event {
+        Event::HandGroupQueued {
+            group: GroupRef::public(9),
+            controller: Seat::First,
+            origin: HandOrigin::Spellboosted,
+            snapshot: Latent::new(Vec::new(), SeatSet::ALL),
+            subject: None,
+            public: PUBLIC,
+        }
+    }
+
+    fn resolved() -> Event {
+        Event::HandGroupResolved {
+            group: GroupRef::public(9),
+            controller: Seat::First,
+            origin: HandOrigin::Spellboosted,
+            public: PUBLIC,
+        }
+    }
+
+    #[test]
+    fn a_referent_stops_at_the_end_of_a_resolution_started_before_it() {
+        // 1枚目の前にキューに積んだまとまりを2枚の間に解決すれば、「それ」は2枚目だけ。
+        let events = [queued(), added(1), resolved(), added(2)];
+        assert_eq!(gathered_guess(&events, Seat::First), [InstanceId(2)]);
+    }
+
+    #[test]
+    fn a_referent_spans_a_reaction_to_its_first_card() {
+        // 1枚目への反応の解決は、同じ段の区切りではない。
+        let events = [added(1), queued(), resolved(), added(2)];
+        assert_eq!(
+            gathered_guess(&events, Seat::First),
+            [InstanceId(1), InstanceId(2)]
+        );
+    }
 }

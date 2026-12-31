@@ -281,6 +281,45 @@ fn a_hidden_token_kept_in_hand_and_one_played_later_can_both_be_followed() {
 }
 
 #[test]
+fn a_card_born_in_a_replaced_deck_is_not_asked_of_the_old_deck() {
+    let db = db();
+    // 後攻は1枚引いてから山札を置き換え、新しい山札から1枚引く。先攻がその札を後攻の手札からコピーする。
+    // コピー元は置き換えで生まれるので、元の山札から引く札や消滅させる札を選ぶときに残す必要は無い。
+    let token = cardsim_core::CardId::new(ADDED_TOKEN);
+    for seed in 0..8 {
+        let mut game = world(
+            &db,
+            &[COPY_HAND_SPELL],
+            &[1, 1, 1, 1],
+            &[FREE_DRAW_SPELL, REPLACE_DECK_SPELL, FREE_DRAW_SPELL],
+            &[1; 8],
+            seed,
+        );
+        end_turn(&mut game, &db);
+        play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
+        play(&mut game, &db, Seat::Second, REPLACE_DECK_SPELL);
+        next_draw_is(&mut game, Seat::Second, ADDED_TOKEN);
+        play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
+        next_draw_is(&mut game, Seat::First, 1);
+        end_turn(&mut game, &db);
+        let position = hand_index(&game, Seat::Second, ADDED_TOKEN) as u8;
+        game.give_values(vec![cardsim_core::RandomValue::HandCard {
+            seat: Seat::Second,
+            position,
+            card: token,
+        }]);
+        play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+        let followed = selectable(&db, &game, Seat::First);
+        assert!(
+            followed.unplaceable.is_empty(),
+            "seed {seed}: {:?}",
+            followed.unplaceable
+        );
+        generated(&db, &game, Seat::First, seed);
+    }
+}
+
+#[test]
 fn a_publicly_made_card_copied_before_it_is_played_can_be_followed() {
     let db = db();
     // 公開で加わったトークンを先攻がコピーし、後攻はそのトークンを後で使う。

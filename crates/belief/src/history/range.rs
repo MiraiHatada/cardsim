@@ -79,8 +79,10 @@ struct Walk<'a> {
     initial_next: usize,
     /// 直前の引きで手札に加わった仮の札。
     drawn: Vec<InstanceId>,
-    /// 「それ」になりうる、直前まで続いて手札に入った個体。
+    /// 「それ」の候補。直前まで同じ方法で続けて手札に入った個体。
     pending: Vec<InstanceId>,
+    /// `pending` の個体の入り方。
+    pending_way: Option<core::mem::Discriminant<KnowledgeSource>>,
     /// 見えない選択で作ったまとまりと、選んだ領域。
     hidden_picks: BTreeMap<GroupRef, ReserveZone>,
     unknown: BTreeSet<InstanceId>,
@@ -108,6 +110,7 @@ impl<'a> Walk<'a> {
             initial_next: 0,
             drawn: Vec::new(),
             pending: Vec::new(),
+            pending_way: None,
             hidden_picks: BTreeMap::new(),
             unknown: BTreeSet::new(),
             unfit: BTreeSet::new(),
@@ -467,6 +470,12 @@ impl<'a> Walk<'a> {
                 }
             }
             _ => {}
+        }
+        // 引いた札と効果で加えた札は別の段で手札に入ったとみなし、「それ」の対象を分ける [rule:referent.same-sentence]。
+        let way = Some(core::mem::discriminant(source));
+        if self.pending_way != way {
+            self.pending.clear();
+            self.pending_way = way;
         }
         self.pending.extend(ids.iter().copied());
         self.replay.groups.insert(group, ids);

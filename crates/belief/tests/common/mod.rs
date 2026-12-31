@@ -25,6 +25,8 @@ pub(crate) const RANDOM_PICK_SPELL: u32 = 9;
 pub(crate) const FUSE_SPELL: u32 = 10;
 /// 何もしない2コストのスペル。
 pub(crate) const BLANK_SPELL: u32 = 11;
+/// コスト0のスペル：自分の手札とデッキのフォロワー `1` をすべて何もしないスペルに変身させる。
+pub(crate) const TO_SPELL_TRANSFORM_SPELL: u32 = 123;
 /// 1枚引く1コストのスペル。
 pub(crate) const DRAW_SPELL: u32 = 12;
 /// 手札のフォロワーを最大3枚ランダムに選んで、コストを-1する1コストのスペル（選ぶ数が手札の中身で決まる）。
@@ -123,6 +125,10 @@ pub(crate) const FUSED_TOKEN: u32 = 66;
 pub(crate) const DYNAMIC_TRANSFORM_SPELL: u32 = 67;
 /// 手札のカード2枚を素材にできる【融合】のスペル。融合すると1枚引く。
 pub(crate) const DOUBLE_FUSE_SPELL: u32 = 68;
+/// コスト0のスペル：手札のカードを2枚選び、それぞれを相手のデッキのランダムなカードのコピーに変身させる。
+pub(crate) const DOUBLE_TRANSFORM_SPELL: u32 = 126;
+/// コスト0のスペル：手札のカードを1枚選び、相手のデッキのランダムなカードのコピーに変身させる。
+pub(crate) const SINGLE_TRANSFORM_SPELL: u32 = 127;
 /// コスト0のスペル：手札から1枚を乱数で選んで覚え、その後デッキのカードのうち、元のコストが9以下のものを消滅させる。
 pub(crate) const CROSS_ZONE_SPELL: u32 = 69;
 /// コスト0のスペル：手札のカードを1枚ランダムに捨てる。
@@ -166,6 +172,10 @@ pub(crate) const PROOF_CHEAP_FOLLOWER: u32 = 75;
 pub(crate) const BIG: u32 = 76;
 /// コスト0のスペル：手札のカードを1枚選び、捨てる（選んだ個体と種類は両者に見える）。
 pub(crate) const DISCARD_CHOICE_SPELL: u32 = 77;
+/// コスト0のフォロワー。【ファンファーレ】で手札のスペルを1枚選び、`GROWN_TOKEN` に変身させる（選んだ個体は持ち主だけが知る）。
+pub(crate) const SPELL_TRANSFORM_FOLLOWER: u32 = 120;
+/// コスト0のスペル：手札のスペルすべてを `GROWN_TOKEN` に変身させる（何枚変身したかは持ち主だけが知る）。
+pub(crate) const SPELLS_TRANSFORM_SPELL: u32 = 121;
 /// コスト0のスペル：手札のフォロワーを1枚選び、場に出す（選んだ個体は持ち主だけが知る）。
 pub(crate) const PUT_HAND_SPELL: u32 = 93;
 /// コスト0のスペル：デッキからコストが最大のフォロワーを1枚引く。
@@ -206,6 +216,10 @@ pub(crate) const TWO_HAND_TO_DECK_SPELL: u32 = 113;
 pub(crate) const TWO_COPIES_SPELL: u32 = 114;
 /// コスト0のスペル：自分の手札すべてのコストを-1する。
 pub(crate) const HAND_DOWN_SPELL: u32 = 115;
+/// コスト0のスペル：最初の能力で1枚引き、次の能力で `ADDED_TOKEN` を1枚手札に加えてコストを1下げる。
+pub(crate) const DRAW_ADD_DISCOUNT_SPELL: u32 = 122;
+/// コスト0のスペル：手札の左端の札をコピーして手札に加え、1枚引く。
+pub(crate) const COPY_LEFT_DRAW_SPELL: u32 = 124;
 /// 【ラストワード】を持つ4コストのフォロワー。
 pub(crate) const HEAVY_LAST_WORDS: u32 = 116;
 /// コスト0のスペル：自分の山札の、元のコストが3以下のカードをすべて消滅させる。
@@ -444,6 +458,17 @@ pub(crate) fn db() -> CardDb {
         });
     }
     db.insert(spell(BLANK_SPELL, 2, vec![]));
+    db.insert(spell(
+        TO_SPELL_TRANSFORM_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::TransformHandAndDeck {
+                from: CardId::new(1),
+                into: CardId::new(BLANK_SPELL),
+            },
+        )],
+    ));
     db.insert(spell(
         DRAW_SPELL,
         1,
@@ -778,6 +803,22 @@ pub(crate) fn db() -> CardDb {
         ],
     ));
     db.insert(spell(
+        DOUBLE_TRANSFORM_SPELL,
+        0,
+        vec![
+            Ability::new(Trigger::Spell, Effect::TransformChosenToEnemyDeckCopy(0))
+                .choose(ChoiceFilter::AllyHandCard, 2),
+        ],
+    ));
+    db.insert(spell(
+        SINGLE_TRANSFORM_SPELL,
+        0,
+        vec![
+            Ability::new(Trigger::Spell, Effect::TransformChosenToEnemyDeckCopy(0))
+                .choose(ChoiceFilter::AllyHandCard, 1),
+        ],
+    ));
+    db.insert(spell(
         DOUBLE_FUSE_SPELL,
         1,
         vec![
@@ -854,6 +895,36 @@ pub(crate) fn db() -> CardDb {
         )],
         ..Default::default()
     });
+    db.insert(CardDef {
+        id: CardId::new(SPELL_TRANSFORM_FOLLOWER),
+        name: "belief test spell transform follower".to_string(),
+        kind: CardKind::Follower,
+        cost: 0,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            Ability::new(
+                Trigger::Fanfare,
+                Effect::Transform(EffectTarget::Chosen(0), CardId::new(GROWN_TOKEN)),
+            )
+            .choose(ChoiceFilter::AllyHandSpell, 1),
+        ],
+        ..Default::default()
+    });
+    db.insert(spell(
+        SPELLS_TRANSFORM_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::Transform(
+                EffectTarget::AllyHandCardsMatching(CardFilter {
+                    kind: Some(CardKind::Spell),
+                    ..CardFilter::ANY
+                }),
+                CardId::new(GROWN_TOKEN),
+            ),
+        )],
+    ));
     db.insert(spell(
         ADD_TOKEN_SPELL,
         0,
@@ -1010,6 +1081,28 @@ pub(crate) fn db() -> CardDb {
         HAND_TO_DECK_SPELL,
         0,
         vec![Ability::new(Trigger::Spell, Effect::RandomHandToDeck(1))],
+    ));
+    db.insert(spell(
+        COPY_LEFT_DRAW_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::Seq(vec![Effect::CopyHandLeft(1), Effect::Draw(Value::Const(1))]),
+        )],
+    ));
+    db.insert(spell(
+        DRAW_ADD_DISCOUNT_SPELL,
+        0,
+        vec![
+            Ability::new(Trigger::Spell, Effect::Draw(Value::Const(1))),
+            Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::AddToHand(CardId::new(ADDED_TOKEN), Value::Const(1)),
+                    Effect::ModifyCost(EffectTarget::Added, -1),
+                ]),
+            ),
+        ],
     ));
     db.insert(CardDef {
         id: CardId::new(PROOF_CHEAP_FOLLOWER),
