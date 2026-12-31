@@ -11,7 +11,7 @@ use crate::parse::parts::{
 };
 use crate::parse::pronoun::take_target;
 use cardsim_core::effect::Target;
-use cardsim_core::{DeckBanish, Effect};
+use cardsim_core::{CardFilter, Effect};
 
 pub(super) fn rule_dedupe_deck(cur: &mut Cur<'_>, _body: &mut Body, _ctx: &Ctx) -> Option<Effect> {
     take_parts(cur, &[OWN, DECK_OF, DUPLICATE, CARD, WO, ONE_EACH, BANISH]).then_some(())?;
@@ -27,10 +27,13 @@ pub(super) fn rule_banish_deck_costs(
     cur.eat("自分のデッキのコスト").then_some(())?;
     let bits = take_cost_list(cur)?;
     cur.eat("のカードすべてを消滅").then_some(())?;
-    fin(cur).then_some(Effect::BanishDeck(DeckBanish::Costs(bits)))
+    fin(cur).then_some(Effect::BanishDeck(CardFilter {
+        cost_in: Some(bits),
+        ..CardFilter::ANY
+    }))
 }
 
-/// 「自分のデッキの元のコストn以下のカードすべてを消滅。」 → `Effect::BanishDeck(DeckBanish::OriginalCostAtMost)`（(card:11044110)）。
+/// デッキから消滅させるカードの元のコストの上限を `CardFilter::max_original_cost` に書き込む（(card:11044110)）。
 pub(super) fn rule_banish_deck_original_cost(
     cur: &mut Cur<'_>,
     _body: &mut Body,
@@ -39,7 +42,10 @@ pub(super) fn rule_banish_deck_original_cost(
     cur.eat("自分のデッキの元のコスト").then_some(())?;
     let n = cur.take_u8()?;
     cur.eat("以下のカードすべてを消滅").then_some(())?;
-    fin(cur).then_some(Effect::BanishDeck(DeckBanish::OriginalCostAtMost(n)))
+    fin(cur).then_some(Effect::BanishDeck(CardFilter {
+        max_original_cost: Some(n),
+        ..CardFilter::ANY
+    }))
 }
 
 pub(super) fn rule_win_on_deck_out(
@@ -183,7 +189,10 @@ mod tests {
                 &names,
                 spell
             ),
-            Effect::BanishDeck(DeckBanish::Costs(0b10_1010))
+            Effect::BanishDeck(CardFilter {
+                cost_in: Some(0b10_1010),
+                ..CardFilter::ANY
+            })
         );
         unread(
             "自分のデッキのコスト1、のカードすべてを消滅。",

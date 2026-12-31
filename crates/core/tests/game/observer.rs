@@ -260,7 +260,7 @@ fn render_value(value: &Value, numbers: &mut Numbers) -> String {
 
 fn render_card_filter(filter: &CardFilter, numbers: &mut Numbers) -> String {
     format!(
-        "Filter(kind={},class={},tribe={},min_cost={},max_cost={},cost={},card={},kw={},life={},fusion={},min_orig={})",
+        "Filter(kind={},class={},tribe={},min_cost={},max_cost={},cost={},card={},kw={},life={},fusion={},min_orig={},max_orig={},cost_in={:?})",
         kind_opt(filter.kind),
         class_opt(filter.class),
         tribe_name(filter.tribe),
@@ -275,6 +275,8 @@ fn render_card_filter(filter: &CardFilter, numbers: &mut Numbers) -> String {
         cost_opt(filter.life),
         filter.fusion,
         cost_opt(filter.min_original_cost),
+        cost_opt(filter.max_original_cost),
+        filter.cost_in,
     )
 }
 
@@ -370,6 +372,7 @@ fn render_selector(selector: &Selector, numbers: &mut Numbers) -> String {
                 seat_name(*seat)
             )
         }
+        Selector::DeckDuplicates { seat } => format!("DeckDuplicates(seat={})", seat_name(*seat)),
     }
 }
 

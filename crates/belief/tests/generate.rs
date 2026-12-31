@@ -2089,10 +2089,9 @@ fn a_hidden_transform_does_not_take_the_card_a_hidden_generation_adds() {
     }
 }
 
-// 隠れたデッキの消滅は、後で手札から公開される個体を、ほかに選べる個体があるうちは選ばない。
-// その個体は消滅の後に引かれてもよく、知識と矛盾しない（分布を偏らせない）。
+// 消滅の条件に合う札は山札に残らない。後で捨てた札が条件に合うなら、消滅の前から手札にあった。
 #[test]
-fn a_card_that_is_discarded_later_may_be_drawn_after_a_hidden_deck_leave() {
+fn a_card_matching_a_deck_banish_that_is_discarded_later_was_not_drawn_after_it() {
     let db = db();
     let mut game = world(
         &db,
@@ -2126,52 +2125,56 @@ fn a_card_that_is_discarded_later_may_be_drawn_after_a_hidden_deck_leave() {
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
-    let mut found = false;
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
         let events: Vec<_> = candidate.hypothesis.completed.events().collect();
-        let discarded = events.iter().find_map(|event| match event {
-            Event::Leave {
-                to: LeaveTo::Cemetery,
-                kinds,
-                cards,
-                ..
-            } if kinds.truth.first() == Some(&CardId::new(FAT)) => cards.truth.first().copied(),
-            _ => None,
-        });
-        let Some(discarded) = discarded else {
-            continue;
-        };
-        let banish = events.iter().position(|event| {
-            matches!(
-                event,
+        let discarded = events
+            .iter()
+            .find_map(|event| match event {
                 Event::Leave {
-                    to: LeaveTo::Banished,
-                    from: ReserveZone::Deck,
-                    ..
-                }
-            )
-        });
-        let draw = events.iter().position(|event| {
-            matches!(
-                event,
-                Event::Enter {
-                    zone: ReserveZone::Hand,
+                    to: LeaveTo::Cemetery,
+                    kinds,
                     cards,
                     ..
-                } if cards.truth.contains(&discarded)
-            )
-        });
-        if let (Some(banish), Some(draw)) = (banish, draw)
-            && draw > banish
-        {
-            found = true;
-        }
+                } if kinds.truth.first() == Some(&CardId::new(FAT)) => cards.truth.first().copied(),
+                _ => None,
+            })
+            .expect("the discard is public");
+        let banish = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    Event::Leave {
+                        to: LeaveTo::Banished,
+                        from: ReserveZone::Deck,
+                        ..
+                    }
+                )
+            })
+            .expect("the deck banish is public");
+        let entered = events
+            .iter()
+            .rposition(|event| {
+                matches!(
+                    event,
+                    Event::Enter {
+                        zone: ReserveZone::Hand,
+                        cards,
+                        ..
+                    } if cards.truth.contains(&discarded)
+                )
+            })
+            .expect("the discarded card was in the hand");
+        assert!(entered < banish, "gseed {gseed}: drawn after the banish");
+        assert!(
+            events.iter().all(|event| !matches!(
+                event,
+                Event::Leave { to: LeaveTo::Banished, cards, .. } if cards.truth.contains(&discarded)
+            )),
+            "gseed {gseed}: banished and discarded"
+        );
     }
-    assert!(
-        found,
-        "no candidate draws the discarded card after the deck banish"
-    );
 }
 
 /// 結果を隠す選択肢で手札に加えたカードは、公開になる前の候補でも、選ばれたどちらかのキーワードを持つ [rule:visible.random-option-hidden]。

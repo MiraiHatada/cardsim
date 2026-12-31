@@ -128,6 +128,29 @@ impl Attempt<'_> {
         Some(candidates[self.chooser.choose(candidates.len(), true)])
     }
 
+    /// 山札にある同名のカードの組ごとに残す1枚を一様に選び、残りの個体を返す [rule:deck.dedupe]。
+    fn all_but_one_of_each(&mut self, seat: Seat, candidates: &[InstanceId]) -> Vec<InstanceId> {
+        let mut groups: BTreeMap<CardId, Vec<InstanceId>> = BTreeMap::new();
+        for (id, card) in self.zone(seat, ReserveZone::Deck) {
+            if candidates.contains(&id) {
+                groups.entry(card).or_default().push(id);
+            }
+        }
+        let mut out = Vec::new();
+        for mut group in groups.into_values() {
+            group.remove(self.chooser.choose(group.len(), true));
+            out.extend(group);
+        }
+        out
+    }
+
+    /// 効果で山札を離れる個体の順序に意味は無いので、カードID順にそろえる。
+    fn by_kind(&self, seat: Seat, mut ids: Vec<InstanceId>) -> Vec<InstanceId> {
+        let deck = self.zone(seat, ReserveZone::Deck);
+        ids.sort_by_key(|id| deck.iter().find(|c| c.0 == *id).map(|c| c.1));
+        ids
+    }
+
     /// すぐ次の出来事が、`from` の席と領域から隠れて出る移動なら、その枚数。
     fn moved_next(&self, at: usize, from: (Seat, ReserveZone)) -> Option<usize> {
         match self.knowledge.events().get(at + 1)? {
@@ -408,10 +431,19 @@ impl Attempt<'_> {
                         let zone = match from {
                             Selector::Zone { seat, zone, .. }
                             | Selector::Choice { seat, zone, .. } => Some((*seat, *zone)),
+                            Selector::DeckDuplicates { seat } => Some((*seat, ReserveZone::Deck)),
                             _ => None,
                         };
                         let ids = match by {
-                            Picker::Effect(_) => candidates,
+                            Picker::Effect(_) => match (from, zone) {
+                                (Selector::DeckDuplicates { seat }, _) => {
+                                    self.all_but_one_of_each(*seat, &candidates)
+                                }
+                                (_, Some((seat, ReserveZone::Deck))) => {
+                                    self.by_kind(seat, candidates)
+                                }
+                                _ => candidates,
+                            },
                             _ => {
                                 let n = zone
                                     .and_then(|zone| self.moved_next(at, zone))
@@ -1627,6 +1659,83 @@ fn a_card_transformed_unseen_in_the_deck_need_not_have_been_drawn() {
     let share = held as f64 / seeds as f64;
     println!("drew the follower: {share:.4}");
     assert!((share - 1.0 / 3.0).abs() < 0.04, "{share}");
+}
+
+/// 経歴を一様に選ぶ誤りを検出できるように、総当たりで求めた経歴ごとの確率に差があることを確かめる。
+fn assert_ratios_differ(name: &str, rows: &[(String, f64, f64)]) {
+    let expected = rows.iter().map(|row| row.1);
+    let lowest = expected.clone().fold(1.0, f64::min);
+    let highest = expected.fold(0.0, f64::max);
+    assert!(
+        highest > lowest * 1.2,
+        "{name}: {} histories, {lowest}..{highest}",
+        rows.len()
+    );
+}
+
+/// 1枚引き、元のコストが3以下のカードを消滅させ、もう1枚引く。
+///
+/// この初期手札なら、消滅したのが2枚と分かれば最初の引きは `1`（2枚）か `CHEAP`（1枚）に絞られる。山札には `HEAVY` と `COSTLY` が残る。
+#[test]
+fn a_deck_banish_leaves_only_the_cards_outside_its_condition() {
+    let db = db();
+    let (hand, deck) = (
+        [
+            FREE_DRAW_SPELL,
+            common::BANISH_CHEAP_DECK_SPELL,
+            FREE_DRAW_SPELL,
+        ],
+        [1, 1, common::CHEAP, HEAVY, COSTLY],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, common::BANISH_CHEAP_DECK_SPELL);
+    next_draw_is(&mut game, Seat::First, HEAVY);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let name = "a deck banish";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
+    assert_ratios_differ(name, &rows);
+}
+
+/// 1枚引き、同名のカードを1枚ずつ残してほかを消滅させ、もう1枚引く。
+///
+/// この初期手札なら、最初に `HEAVY` を引くと3枚、`1` か `CHEAP` を引くと2枚消滅する。
+#[test]
+fn a_dedupe_leaves_one_card_of_each_kind() {
+    let db = db();
+    let (hand, deck) = (
+        [FREE_DRAW_SPELL, common::DEDUPE_SPELL, FREE_DRAW_SPELL],
+        [1, 1, 1, common::CHEAP, common::CHEAP, HEAVY],
+    );
+    let mut game = first_turn(&db, &hand, &deck);
+    next_draw_is(&mut game, Seat::First, 1);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    play(&mut game, &db, Seat::First, common::DEDUPE_SPELL);
+    next_draw_is(&mut game, Seat::First, HEAVY);
+    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let name = "a dedupe";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &merge_hand_order(&rows));
+    assert_ratios_differ(name, &rows);
+}
+
+/// 進め直しでは初期手札の位置の割り当てに偏りがある。位置を問わない盤面では初期手札の並びだけが違う経歴をまとめて比べる。
+fn merge_hand_order(rows: &[(String, f64, f64)]) -> Vec<(String, f64, f64)> {
+    let mut merged: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for (history, expected, got) in rows {
+        let mut tokens: Vec<&str> = history.split(' ').collect();
+        let hand = tokens
+            .iter()
+            .take_while(|t| t.starts_with("initial"))
+            .count();
+        tokens[..hand].sort_unstable();
+        let entry = merged.entry(tokens.join(" ")).or_default();
+        entry.0 += expected;
+        entry.1 += got;
+    }
+    merged.into_iter().map(|(h, (e, g))| (h, e, g)).collect()
 }
 
 /// 引いた1枚を手札の一番左としてコピーし、コピー、元の順に使う。同じ種類は山札に1枚しかない。

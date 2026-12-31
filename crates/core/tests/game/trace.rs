@@ -3,8 +3,9 @@
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
     Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Deck,
-    Effect, EnterSource, Event, Game, HandOrigin, Keywords, Picker, RandomClass, ReserveMutation,
-    ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value, Watch, Zone,
+    Effect, EnterSource, Event, Game, HandOrigin, InstanceId, Keywords, LeaveTo, Picker,
+    RandomClass, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value,
+    Watch, Zone,
 };
 
 use crate::common::{build_game, deck, player_mut};
@@ -26,6 +27,12 @@ const GRANT_HAND: u32 = 7;
 const TRANSFORM_HAND: u32 = 8;
 /// 自分の手札の左端1枚のコピーを手札に加えるスペル。
 const COPY_HAND_LEFT: u32 = 9;
+/// コスト3のフォロワー。
+const HEAVY: u32 = 10;
+/// 自分のデッキから元のコストが2以下のカードをすべて消滅させるスペル。
+const BANISH_CHEAP: u32 = 11;
+/// 自分のデッキに同名のカードを1枚ずつ残し、残りを消滅させるスペル。
+const DEDUPE: u32 = 12;
 
 fn def(id: u32, kind: CardKind, abilities: Vec<Ability>) -> CardDef {
     CardDef {
@@ -95,10 +102,150 @@ fn trace_db() -> CardDb {
             CardKind::Spell,
             vec![Ability::new(Trigger::Spell, Effect::CopyHandLeft(1))],
         ),
+        CardDef {
+            cost: 3,
+            ..def(HEAVY, CardKind::Follower, Vec::new())
+        },
+        def(
+            BANISH_CHEAP,
+            CardKind::Spell,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::BanishDeck(banish_cheap_filter()),
+            )],
+        ),
+        def(
+            DEDUPE,
+            CardKind::Spell,
+            vec![Ability::new(Trigger::Spell, Effect::DedupeDeck)],
+        ),
     ] {
         db.insert(card);
     }
     db
+}
+
+fn banish_cheap_filter() -> CardFilter {
+    CardFilter {
+        max_original_cost: Some(2),
+        ..CardFilter::ANY
+    }
+}
+
+/// 自分のデッキを `deck` にして `spell` を使う。使用後のゲーム、使用前のデッキの個体ID、選択とデッキからの退出の記録を返す。
+fn deck_banish_events(deck: &[u32], spell: u32) -> (Game, Vec<InstanceId>, Vec<Event>) {
+    let db = trace_db();
+    let mut g = game(&db, &[spell]);
+    player_mut(&mut g, Seat::First).deck = deck
+        .iter()
+        .enumerate()
+        .map(|(i, &card)| crate::common::make_hand_card(800 + i as u32, card))
+        .collect();
+    let ids = g
+        .player(Seat::First)
+        .deck
+        .iter()
+        .map(|card| card.id)
+        .collect();
+    let before = trace_len(&g);
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let recorded = events(&g)[before..]
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Pick { .. }
+                    | Event::Leave {
+                        from: ReserveZone::Deck,
+                        ..
+                    }
+            )
+        })
+        .map(|&event| event.clone())
+        .collect();
+    (g, ids, recorded)
+}
+
+/// `Pick` で `from` から選んだ個体は非公開。1枚以上なら直後の `Leave` に同じ個体の消滅をまとめて記録する。
+fn assert_banished_by_one_pick(recorded: &[Event], from: &Selector, picked: &[InstanceId]) {
+    let [pick, rest @ ..] = recorded else {
+        panic!("no pick: {recorded:?}");
+    };
+    let Event::Pick {
+        from: selector,
+        count,
+        by,
+        picked: chosen,
+        ..
+    } = pick
+    else {
+        panic!("the first event is not a pick: {pick:?}");
+    };
+    assert_eq!(selector, from);
+    assert_eq!(*count, picked.len());
+    assert_eq!(*by, Picker::Effect(Seat::First));
+    assert_eq!(chosen.truth, picked);
+    assert_eq!(chosen.known_to, SeatSet::NONE);
+    if picked.is_empty() {
+        assert_eq!(rest, [], "nothing leaves the deck");
+        return;
+    }
+    let [
+        Event::Leave {
+            to: LeaveTo::Banished,
+            cards,
+            kinds,
+            ..
+        },
+    ] = rest
+    else {
+        panic!("one leave after the pick: {rest:?}");
+    };
+    assert_eq!(cards.truth, picked);
+    assert_eq!(cards.known_to, SeatSet::NONE);
+    assert_eq!(kinds.known_to, SeatSet::NONE);
+}
+
+#[test]
+fn a_deck_banish_is_one_pick_of_every_matching_card_and_one_leave() {
+    let (g, ids, recorded) = deck_banish_events(&[FOLLOWER, HEAVY, FOLLOWER], BANISH_CHEAP);
+    let from = Selector::Zone {
+        seat: Seat::First,
+        zone: ReserveZone::Deck,
+        filter: Box::new(banish_cheap_filter()),
+    };
+    assert_banished_by_one_pick(&recorded, &from, &[ids[0], ids[2]]);
+    assert_eq!(g.player(Seat::First).deck.len(), 1);
+}
+
+#[test]
+fn a_deck_banish_that_matches_nothing_records_an_empty_pick() {
+    let (g, _, recorded) = deck_banish_events(&[HEAVY, HEAVY], BANISH_CHEAP);
+    let from = Selector::Zone {
+        seat: Seat::First,
+        zone: ReserveZone::Deck,
+        filter: Box::new(banish_cheap_filter()),
+    };
+    assert_banished_by_one_pick(&recorded, &from, &[]);
+    assert_eq!(g.player(Seat::First).deck.len(), 2);
+}
+
+#[test]
+fn a_dedupe_is_one_pick_of_the_extra_copies_and_one_leave() {
+    let deck = [FOLLOWER, HEAVY, FOLLOWER, FOLLOWER, HEAVY];
+    let (g, ids, recorded) = deck_banish_events(&deck, DEDUPE);
+    // カードIDと状態が同じなら個体IDが最小の個体を残すので、`FOLLOWER` と `HEAVY` がそれぞれ先頭の1枚だけ残る。
+    let from = Selector::DeckDuplicates { seat: Seat::First };
+    assert_banished_by_one_pick(&recorded, &from, &[ids[2], ids[3], ids[4]]);
+    assert_eq!(g.player(Seat::First).deck.len(), 2);
+}
+
+#[test]
+fn a_dedupe_without_duplicates_records_an_empty_pick() {
+    let (g, _, recorded) = deck_banish_events(&[FOLLOWER, HEAVY], DEDUPE);
+    let from = Selector::DeckDuplicates { seat: Seat::First };
+    assert_banished_by_one_pick(&recorded, &from, &[]);
+    assert_eq!(g.player(Seat::First).deck.len(), 2);
 }
 
 /// 手札を `hand` にして `Phase::Main(Seat::First)` の、封をしたゲーム。
@@ -439,7 +586,10 @@ fn every_selector_points_into_a_group_recorded_before_it() {
         for selector in selectors {
             checked += 1;
             match selector {
-                Selector::Zone { .. } | Selector::Choice { .. } | Selector::FuseTarget { .. } => {}
+                Selector::Zone { .. }
+                | Selector::Choice { .. }
+                | Selector::FuseTarget { .. }
+                | Selector::DeckDuplicates { .. } => {}
                 Selector::Group(group) => assert!(
                     groups.contains(group),
                     "the selector points into a later group: {group:?}"

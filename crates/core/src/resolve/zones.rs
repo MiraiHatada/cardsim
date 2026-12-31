@@ -617,7 +617,12 @@ impl Game {
         let at = self.player(seat).hand.len() - 1;
         let source_known_to = match from {
             Selector::Zone { seat: owner, .. } if *owner == seat => SeatSet::of(seat),
-            _ => SeatSet::NONE,
+            Selector::Zone { .. }
+            | Selector::Choice { .. }
+            | Selector::Group(_)
+            | Selector::Element { .. }
+            | Selector::FuseTarget { .. }
+            | Selector::DeckDuplicates { .. } => SeatSet::NONE,
         };
         self.commit(Occurrence::AddedToHand {
             seat,

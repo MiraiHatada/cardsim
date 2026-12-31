@@ -1,4 +1,5 @@
 name: notify
+run-name: "Notification: ${{ github.event.workflow_run.name || 'test' }} ${{ github.event.workflow_run.conclusion == 'success' && 'passed' || github.event.workflow_run.conclusion == 'failure' && 'failed' || github.event.workflow_run.conclusion }}"
 
 on:
   workflow_run:
@@ -26,6 +27,8 @@ jobs:
           TITLE: ${{ github.event.workflow_run.display_title || 'not a real failure' }}
           SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           URL: ${{ github.event.workflow_run.html_url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
+          START: ${{ github.event.workflow_run.run_started_at }}
+          END: ${{ github.event.workflow_run.updated_at }}
         run: |
           if [ -z "$WEBHOOK" ]; then
             echo "::error::The DISCORD_WEBHOOK secret is not set"
@@ -33,7 +36,16 @@ jobs:
           fi
           jq -n '
             (env.RESULT == "success") as $passed |
-            "**\(env.NAME) \(if $passed then "passed" else "failed" end)**: \(env.TITLE)\n`\(env.SHA[0:7])` <\(env.URL)>" as $text |
-            if $passed then {content: $text, allowed_mentions: {parse: []}}
-            else {content: "<@&\(env.ROLE)> \($text)", allowed_mentions: {roles: [env.ROLE]}} end' |
+            (if env.START == "" then ""
+             else (((env.END | fromdate) - (env.START | fromdate)) / 60 | round) as $min |
+               " · " + (if $min < 60 then "\($min) min" else "\($min / 60 | floor) h \($min % 60) min" end)
+             end) as $time |
+            {embeds: [{
+              title: "\(env.NAME) \(if $passed then "passed" else "failed" end)",
+              url: env.URL,
+              description: "\(env.TITLE)\n\n`\(env.SHA[0:7])`\($time)",
+              color: (if $passed then 6527266 else 14830410 end)
+            }]} +
+            (if $passed then {allowed_mentions: {parse: []}}
+            else {content: "<@&\(env.ROLE)>", allowed_mentions: {roles: [env.ROLE]}} end)' |
             curl -sS --fail --retry 3 -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK"

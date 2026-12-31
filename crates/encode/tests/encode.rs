@@ -3169,7 +3169,10 @@ fn test_set10_hand_matching_and_amulet_fusion_features() {
     db.insert(card(
         BANISH_ORIGINAL,
         Trigger::Spell,
-        Effect::BanishDeck(cardsim_core::effect::DeckBanish::OriginalCostAtMost(4)),
+        Effect::BanishDeck(CardFilter {
+            max_original_cost: Some(4),
+            ..CardFilter::ANY
+        }),
     ));
     // 捨てる段のフィルターの欄も、引く段と同じ特徴に数える。
     const DISCARD_FUSION: u32 = 130;

@@ -108,7 +108,8 @@ pub enum KnowledgeEvent {
         by: Picker,
         out: GroupRef,
         picked: Reveal<Vec<InstanceId>>,
-        /// 選んだ数。候補の数で決まるので、選んだ個体を知る者だけが知る [rule:choose.hand-hidden]。
+        /// 選んだ枚数。`Picker::Effect` なら両者が知る [rule:visible.counts]。
+        /// それ以外は選んだ個体を知るプレイヤーだけが知る [rule:choose.hand-hidden]。
         count: Reveal<usize>,
         required: bool,
     },
@@ -287,7 +288,9 @@ impl HiddenIds {
                     .map(|inner| self.selector(inner, observer))
                     .collect(),
             },
-            Selector::Zone { .. } | Selector::FuseTarget { .. } => selector.clone(),
+            Selector::Zone { .. }
+            | Selector::FuseTarget { .. }
+            | Selector::DeckDuplicates { .. } => selector.clone(),
         }
     }
 
@@ -295,7 +298,7 @@ impl HiddenIds {
         match selector {
             Selector::Zone { seat, .. } | Selector::Choice { seat, .. } => Some(*seat),
             Selector::Group(group) | Selector::Element { group, .. } => group.owner,
-            Selector::FuseTarget { seat, .. } => Some(*seat),
+            Selector::FuseTarget { seat, .. } | Selector::DeckDuplicates { seat } => Some(*seat),
         }
     }
 
@@ -507,7 +510,8 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             by: *by,
             out: hidden.group(*out, seat),
             picked: hidden.reveal(picked, seat),
-            count: if picked.known_to.contains(seat) {
+            // 効果が選んだ枚数は手札やデッキの枚数の変化から両者に分かる。0枚でも同様 [rule:visible.counts]。
+            count: if picked.known_to.contains(seat) || matches!(by, Picker::Effect(_)) {
                 Reveal::Known(*count)
             } else {
                 Reveal::Hidden

@@ -6,9 +6,9 @@ use alloc::vec;
 use cardsim_core::effect::{Event, EvolveKind, Target::*};
 use cardsim_core::{
     Ability, Actor, AllyFilter, AttackTargetKind, CardDb, CardFilter, CardId, CardKind,
-    ChoiceFilter, ChoiceFilter::*, Cond, DeckBanish, Effect, Effect::*, EvolutionKind,
-    EvolutionMethod, FusionFilter, Keywords, OptionReveal, Rewrite, SigilKind, Tribes, Trigger,
-    Trigger::*, TurnSide, Value, Watch, Zone,
+    ChoiceFilter, ChoiceFilter::*, Cond, Effect, Effect::*, EvolutionKind, EvolutionMethod,
+    FusionFilter, Keywords, OptionReveal, Rewrite, SigilKind, Tribes, Trigger, Trigger::*,
+    TurnSide, Value, Watch, Zone,
 };
 
 use crate::Registry;
@@ -2424,7 +2424,10 @@ pub(crate) fn register_environments(r: &mut impl Registry) {
         vec![Ability::new(
             Evolve,
             Seq(vec![
-                BanishDeck(DeckBanish::Card(CardId::new(10974110))),
+                BanishDeck(CardFilter {
+                    card: Some(CardId::new(10974110)),
+                    ..CardFilter::ANY
+                }),
                 Afterwards(Box::new(If(
                     Cond::DeckHighlander,
                     Box::new(GainCrest {

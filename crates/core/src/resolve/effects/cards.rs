@@ -11,12 +11,39 @@ use super::super::{
 };
 use crate::reserve::{try_card_ids, try_filter};
 
-use crate::effect::DeckBanish;
 use crate::moments::StageKind;
 use crate::occurrence::{BoardLeave, EnterSpec, Occurrence};
 use crate::trace::{DrawMethod, Picker, SeatSet, Selector};
 
 impl Game {
+    /// `ids` の順にデッキから消滅させ、退出をまとめて記録する。消滅した個体は両者に非公開。
+    fn banish_from_deck(&mut self, seat: Seat, ids: &[InstanceId]) -> Result<(), Unseen> {
+        let mut removed = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let index = self
+                .player(seat)
+                .deck
+                .iter()
+                .position(|h| h.id == id)
+                .expect("a card that is still in the deck");
+            let card = self.player_mut(seat).deck.remove(index);
+            let (kind, _) = card.seen()?;
+            self.player_mut(seat).banished.push(kind);
+            removed.push((card.id, kind));
+        }
+        if !removed.is_empty() {
+            self.commit(Occurrence::LeaveReserve {
+                seat,
+                to: crate::trace::LeaveTo::Banished,
+                from: ReserveZone::Deck,
+                cards: &removed,
+                known_to: SeatSet::NONE,
+                kinds_known_to: SeatSet::NONE,
+            });
+        }
+        Ok(())
+    }
+
     /// 選択の枠 `slot` で選んだ手札のカードを、手札の左からの順に並べ直す [rule:order.multi-enter]。
     /// 手札に無いカードは落とす。
     fn chosen_in_hand_order(&self, ctx: &Ctx, slot: usize) -> Vec<InstanceId> {
@@ -271,50 +298,33 @@ impl Game {
             Effect::DirectSummon => {
                 unreachable!("a direct summon is read by Game::direct_summon, not resolved")
             }
-            Effect::BanishDeck(banish) => {
+            Effect::BanishDeck(filter) => {
                 let seat = ctx.controller;
-                let mut gone: Vec<ReserveCard> = Vec::new();
-                for c in &self.player(seat).deck {
-                    let (card, state) = c.seen()?;
-                    let banished = match *banish {
-                        DeckBanish::Costs(costs) => {
-                            let cost = state.deck_cost(db.get(card));
-                            cost < 16 && costs & (1 << cost) != 0
-                        }
-                        // 元のコストで判定する（コスト変更は参照しない [rule:cond.original-cost]）。
-                        DeckBanish::OriginalCostAtMost(n) => db.get(card).cost <= n,
-                        DeckBanish::Card(named) => card == named,
-                    };
-                    if banished {
-                        gone.push(c.clone());
-                    }
-                }
+                let mut gone: Vec<ReserveCard> = self
+                    .deck_matches(db, seat, filter, ctx, |_| true)?
+                    .into_iter()
+                    .map(|i| self.player(seat).deck[i].clone())
+                    .collect();
                 ctx.deck_banished += gone.len();
                 // 山札は順の無い集まりなので、消滅させる順は中身で決める。
                 gone.sort_by(ReserveCard::deck_order);
-                for card in gone {
-                    let index = self
-                        .player(seat)
-                        .deck
-                        .iter()
-                        .position(|h| h.id == card.id)
-                        .expect("a card that is still in the deck");
-                    let card = self.player_mut(seat).deck.remove(index);
-                    let (kind, _) = card.seen()?;
-                    self.player_mut(seat).banished.push(kind);
-                    // 山札は順の無い集まりで、どの個体が消えたかも誰も知らない。枚数は公開。
-                    // `DeckBanish::Card` は文面と枚数から種類を推論できるが、候補はこの推論をしない。
-                    // この能力を持つカードが1枚だけなので、記録の区分を分けない。
-                    let removed = [(card.id, kind)];
-                    self.commit(Occurrence::LeaveReserve {
+                let ids: Vec<InstanceId> = gone.iter().map(|c| c.id).collect();
+                // 条件は文面から、消滅した枚数はデッキの枚数の変化から両者に分かる [rule:visible.counts]。
+                // 条件に合う札が無かったことも分かるので、0枚でも選択を記録する。
+                self.trace_pick(
+                    Selector::Zone {
                         seat,
-                        to: crate::trace::LeaveTo::Banished,
-                        from: ReserveZone::Deck,
-                        cards: &removed,
-                        known_to: SeatSet::NONE,
-                        kinds_known_to: SeatSet::NONE,
-                    });
-                }
+                        zone: ReserveZone::Deck,
+                        filter: Box::new(filter.clone()),
+                    },
+                    Picker::Effect(seat),
+                    &ids,
+                    SeatSet::NONE,
+                    None,
+                    &ids,
+                    false,
+                );
+                self.banish_from_deck(seat, &ids)?;
             }
             Effect::SummonDestroyedFollowers { count, distinct } => {
                 let mut pool: Vec<CardId> = self
@@ -429,6 +439,9 @@ impl Game {
                 let mut cards = try_card_ids(&self.player(seat).deck)?;
                 cards.sort_unstable();
                 cards.dedup();
+                // 同名のカードが2枚以上ある個体すべてと、そのうち消滅させる個体。
+                let mut duplicates: Vec<InstanceId> = Vec::new();
+                let mut gone: Vec<InstanceId> = Vec::new();
                 for card in cards {
                     let deck = &self.player(seat).deck;
                     let mut positions =
@@ -459,33 +472,25 @@ impl Game {
                         let position = self.pick_constrained(seat, &candidates);
                         self.player(seat).deck[positions[position]].id
                     };
-                    let gone: Vec<InstanceId> = positions
-                        .iter()
-                        .map(|&i| self.player(seat).deck[i].id)
-                        .filter(|&id| id != keep)
-                        .collect();
-                    for id in gone {
-                        let index = self
-                            .player(seat)
-                            .deck
-                            .iter()
-                            .position(|h| h.id == id)
-                            .expect("a card of the group");
-                        let card = self.player_mut(seat).deck.remove(index);
-                        let (kind, _) = card.seen()?;
-                        self.player_mut(seat).banished.push(kind);
-                        // 山札は順の無い集まりで、どの個体が消えたかも誰も知らない。
-                        let removed = [(card.id, kind)];
-                        self.commit(Occurrence::LeaveReserve {
-                            seat,
-                            to: crate::trace::LeaveTo::Banished,
-                            from: ReserveZone::Deck,
-                            cards: &removed,
-                            known_to: SeatSet::NONE,
-                            kinds_known_to: SeatSet::NONE,
-                        });
+                    for &i in &positions {
+                        let id = self.player(seat).deck[i].id;
+                        duplicates.push(id);
+                        if id != keep {
+                            gone.push(id);
+                        }
                     }
                 }
+                // デッキの枚数が変わらなければ重複が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
+                self.trace_pick(
+                    Selector::DeckDuplicates { seat },
+                    Picker::Effect(seat),
+                    &gone,
+                    SeatSet::NONE,
+                    None,
+                    &duplicates,
+                    false,
+                );
+                self.banish_from_deck(seat, &gone)?;
             }
             Effect::Discard(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();

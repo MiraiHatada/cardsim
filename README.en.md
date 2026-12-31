@@ -18,7 +18,7 @@ An unofficial Shadowverse: Worlds Beyond simulator for Windows.
 
 ## Contact
 
-Use [Issues](https://github.com/MiraiHatada/cardsim/issues) or [Discord](https://discord.gg/XbCaJzk9sk), or see my [GitHub profile](https://github.com/MiraiHatada).
+Use [Issues](https://github.com/MiraiHatada/cardsim/issues) or [Discord](https://discord.gg/XbCaJzk9sk), or see my [GitHub Profile](https://github.com/MiraiHatada).
 
 ## License
 

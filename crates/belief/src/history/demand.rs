@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use cardsim_core::{
     Activation, CardDb, CardDef, CardFilter, CardId, ChoiceFilter, DrawMethod, FusionFilter,
-    GroupRef, HandOrigin, InstanceId, LeaveTo, PublicPlay, ReserveCard, ReserveMutation,
+    GroupRef, HandOrigin, InstanceId, LeaveTo, Picker, PublicPlay, ReserveCard, ReserveMutation,
     ReserveZone, Seat, Selector, Tribes, Zone, state::deck_card_cost,
 };
 
@@ -186,6 +186,7 @@ pub(super) struct Analysis {
     /// 相手が手札のどの札を失ったか分からない出来事の並び。
     pub losses: Vec<Loss>,
     /// 相手がカードを引けなかった出来事のうち、条件だけで判定できるもの。
+    /// 条件に合う札が山札に残らないので、相手が該当する札をすべて消滅させた直後も含める。
     pub misses: Vec<(usize, cardsim_core::CardFilter)>,
     /// 相手の山札から個体も種類も非公開のまま札が出た出来事と枚数。
     pub deck_exits: Vec<(usize, usize)>,
@@ -195,8 +196,6 @@ pub(super) struct Analysis {
     pub hand_picks: Vec<HandPick>,
     /// 相手の手札と山札の札が種類ごと変身した出来事と変身前後の種類。
     pub kind_changes: Vec<(usize, CardId, CardId)>,
-    /// 観測者が引いて燃えた札の種類だけが分かる場合の出来事、引き方、種類。
-    pub own_burns: Vec<(usize, DrawMethod, CardId)>,
     /// 相手の個体ごとに、その個体を最後に名指した出来事。
     pub last_named: BTreeMap<InstanceId, usize>,
     /// 事前分布に渡す、相手の初期のデッキに必ずあるカード。
@@ -398,7 +397,6 @@ impl Analysis {
             whole_exits: Vec::new(),
             hand_picks: Vec::new(),
             kind_changes: Vec::new(),
-            own_burns: Vec::new(),
             last_named: BTreeMap::new(),
             seen: CardCounts::new(),
             known_initial: Vec::new(),
@@ -487,12 +485,6 @@ impl Analysis {
                 KnowledgeEvent::TransformKind {
                     seat, from, into, ..
                 } if *seat == opp => out.kind_changes.push((at, *from, *into)),
-                KnowledgeEvent::Burned {
-                    seat,
-                    method,
-                    card: Reveal::Hidden,
-                    kind: Reveal::Known(kind),
-                } if *seat == observer => out.own_burns.push((at, method.clone(), *kind)),
                 KnowledgeEvent::Mutate {
                     at:
                         Selector::Zone {
@@ -693,6 +685,21 @@ impl Analysis {
                     distinct,
                 } if *seat == opp && !*distinct && filter.cost.is_none() => {
                     out.misses.push((at, filter.clone()));
+                }
+                // 条件に合う札が山札に無いと分かるのは、1枚以上消滅したときは退出の直後、0枚なら選択の直後。
+                KnowledgeEvent::Pick {
+                    from:
+                        Selector::Zone {
+                            seat,
+                            zone: ReserveZone::Deck,
+                            filter,
+                        },
+                    by: Picker::Effect(_),
+                    count: Reveal::Known(count),
+                    ..
+                } if *seat == opp && filter.cost.is_none() => {
+                    out.misses
+                        .push((at + 1 + usize::from(*count > 0), (**filter).clone()));
                 }
                 KnowledgeEvent::Pick { from, picked, .. } => match picked {
                     Reveal::Known(ids) => {
@@ -1249,11 +1256,12 @@ fn turned_from<'a>(
             };
             Some((first, len, from))
         }
-        _ => (selector_zone(selector) == Some((seat, ReserveZone::Hand))).then_some((
-            at,
-            usize::MAX,
-            selector,
-        )),
+        Selector::Zone { .. }
+        | Selector::Choice { .. }
+        | Selector::FuseTarget { .. }
+        | Selector::DeckDuplicates { .. } => (selector_zone(selector)
+            == Some((seat, ReserveZone::Hand)))
+        .then_some((at, usize::MAX, selector)),
     }
 }
 
@@ -1270,7 +1278,12 @@ fn fusing_kind(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<CardI
             Selector::FuseTarget {
                 seat: owner, card, ..
             } if *owner == seat => Some(*card),
-            _ => None,
+            Selector::Zone { .. }
+            | Selector::Choice { .. }
+            | Selector::Group(_)
+            | Selector::Element { .. }
+            | Selector::FuseTarget { .. }
+            | Selector::DeckDuplicates { .. } => None,
         })
 }
 
@@ -1301,7 +1314,11 @@ fn from_whole_hand(from: &Selector) -> bool {
             exclude,
             ..
         } => exclude.is_empty(),
-        _ => false,
+        Selector::Choice { .. }
+        | Selector::Group(_)
+        | Selector::Element { .. }
+        | Selector::FuseTarget { .. }
+        | Selector::DeckDuplicates { .. } => false,
     }
 }
 
@@ -1322,7 +1339,12 @@ fn matching_kinds(db: &CardDb, from: &Selector) -> Option<BTreeSet<CardId>> {
                 filter.matches_reserve_card(db, &ReserveCard::new(InstanceId(0), def.id))
             }))
         }
-        _ => None,
+        Selector::Zone { .. }
+        | Selector::Choice { .. }
+        | Selector::Group(_)
+        | Selector::Element { .. }
+        | Selector::FuseTarget { .. }
+        | Selector::DeckDuplicates { .. } => None,
     }
 }
 
@@ -1332,7 +1354,8 @@ pub(super) fn selector_zone(selector: &Selector) -> Option<(Seat, ReserveZone)> 
         Selector::Zone { seat, zone, .. } | Selector::Choice { seat, zone, .. } => {
             Some((*seat, *zone))
         }
-        _ => None,
+        Selector::DeckDuplicates { seat } => Some((*seat, ReserveZone::Deck)),
+        Selector::Group(_) | Selector::Element { .. } | Selector::FuseTarget { .. } => None,
     }
 }
 

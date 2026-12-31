@@ -1543,19 +1543,7 @@ pub enum RandomDamagePool {
     OtherFollowersAndLeaders,
 }
 
-/// `Effect::BanishDeck` が消滅させるデッキのカード。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DeckBanish {
-    /// 今のコストがビットの集合に入るカード（(card:10543110)）。ビットnがコストn。
-    Costs(u16),
-    /// 元のコストがn以下のカード（(card:11044110)）。
-    /// コスト変更は参照しない [rule:cond.original-cost] [rule:cond.original-cost-deck]。
-    OriginalCostAtMost(u8),
-    /// 特定のカード（(card:10974110) の古い版）。
-    Card(CardId),
-}
-
-/// 条件付きのドロー（「自分のデッキから〜を引く」）が取ってよいデッキのカード。
+/// 手札やデッキのカードを絞り込む条件。
 /// `None` の欄は any。
 /// [`CardFilter::ANY`] から始めてカードの文面にあることだけを書く（`CardFilter { kind: Some(CardKind::Follower), ..CardFilter::ANY }`）。
 /// こうすれば欄を足しても `crates/cards` を直さずに済む。
@@ -1582,6 +1570,11 @@ pub struct CardFilter {
     pub fusion: bool,
     /// 「元のコストn以上の」：印刷されたコスト。コスト変更は参照しない [rule:cond.original-cost]。
     pub min_original_cost: Option<u8>,
+    /// 印刷されたコストの上限（(card:11044110)）。
+    /// コスト変更は参照しない [rule:cond.original-cost] [rule:cond.original-cost-deck]。
+    pub max_original_cost: Option<u8>,
+    /// 現在のコストとして許す値のビット集合（(card:10543110)）。ビットnがコストn。
+    pub cost_in: Option<u16>,
 }
 
 impl CardFilter {
@@ -1598,6 +1591,8 @@ impl CardFilter {
         life: None,
         fusion: false,
         min_original_cost: None,
+        max_original_cost: None,
+        cost_in: None,
     };
 }
 
@@ -2654,7 +2649,7 @@ pub enum Effect {
     /// 「自分のSEPをn回復」（始めのSEPまで） [rule:zones.sep-recover-cap]。
     RecoverSep(u8),
     /// 自分のデッキのカードのうち適合するものすべてを消滅。枚数は `Value::DeckBanishedCount`。
-    BanishDeck(DeckBanish),
+    BanishDeck(CardFilter),
     /// 破壊済みフォロワーの記録からランダムにn枚（`distinct`：n種類）を選び、同じカードを持ち主の場に出す（(card:10903210)）。
     /// プレイではない。
     SummonDestroyedFollowers {
@@ -2906,6 +2901,8 @@ impl CardFilter {
             life: _,
             fusion: _,
             min_original_cost: _,
+            max_original_cost: _,
+            cost_in: _,
         } = self;
         cost.as_deref()
     }

@@ -5,11 +5,12 @@
 // `--seed` が無ければ、時刻から作った seed で始める（`timeSeed`）。
 //
 // 子の標準出力と標準エラーは、ログと画面の両方へ行の単位で流す。
-// `--example fuzz` は30秒ごとの経過と、落ちた局の行を標準エラーに出し、最後に `totals:` の行を標準出力に出す。
+// `--example fuzz` は30秒ごとの経過と落ちた局を標準エラーに、各回の集計を標準出力に出す。
 // 止められても、それまでの経過と落ちた局の行はログに残る。
 //
 // `summary.txt` は始めに `result: running` と `pid` を書いて作る。
-// ビルドと各回（`default`・`mcts`・`hidden`）の終了時に結果を追記する。各回の結果には `totals:` の行も含める。
+// ビルドと各回（`default`・`mcts`・`hidden`）の終了時に結果を追記する。
+// 各回のログから `candidates:`（`hidden` を除く）・`games over 8 s:`・`slowest games:`・`totals:` の行を写す。
 // 最後に合否と経過時間を書く。失敗した回があれば回の名前と失敗した局の seed（先頭20件）を記し、ログから読めた手数と理由を添える。
 // 途中で止められると `result: running` のまま残るので、`pid` のプロセスが生きているかで止まったかを読む。
 // 書き直しは一時ファイルから置き換えるので、途中で切れた `summary.txt` は残らない。
@@ -18,8 +19,9 @@
 // 失敗したときは、落ちた seed を1局だけ再実行するコマンドを出す。
 //
 // `--shard <番号>/<台数>` は各回の局数を台数で割り、台ごとに重ならない範囲の seed を割り当てる。
-// `--report` は fuzz を回さずに直近の要約を出す。
-import { mkdir, open, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+// `--report` は fuzz を回さずに直近の要約とログから Markdown のまとめを出す。
+// 上から順に合否、落ちた局、回ごとの表、遅い局、細目を並べる。
+import { mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -377,12 +379,12 @@ export class Summary {
     return new Summary(body, "result: running");
   }
 
-  /** 回が終わるごとに、その回の行と、あれば `totals:` の行を足す。 */
-  pushStep(step: Step, totals: string | undefined): void {
+  /** ビルドと各回の終了時に結果を追記する。ログに集計があれば続けて写す。 */
+  pushStep(step: Step, log: ParsedLog | undefined): void {
     const games = step.games === undefined ? "" : `${step.games.toString()} games, `;
     this.body.push(`${step.name}: ${games}exit code ${step.code.toString()}, output ${step.log}`);
-    if (totals !== undefined) {
-      this.body.push(totals);
+    if (log !== undefined) {
+      this.body.push(...log.copyLines);
     }
   }
 
@@ -464,40 +466,189 @@ export function rerunLines(
   return lines;
 }
 
+/** `totals:` の行の値。 */
+export interface Totals {
+  readonly games: number;
+  readonly actions: number;
+  readonly turns: number;
+  readonly failing: number;
+  readonly seconds: number;
+}
+
+/** `candidates:` の行の値。 */
+export interface Candidates {
+  readonly givenUp: number;
+  readonly total: number;
+}
+
+/** `games over 8 s:` の行の値。 */
+export interface Over8 {
+  readonly count: number;
+  readonly seconds: number;
+}
+
+/** `slowest games:` の1局。 */
+export interface SlowGame {
+  readonly seed: bigint;
+  readonly seconds: number;
+}
+
+/** ログから読み取った集計値。 */
+export interface LogNumbers {
+  readonly totals: Totals | undefined;
+  readonly candidates: Candidates | undefined;
+  readonly over8: Over8 | undefined;
+  readonly slowest: readonly SlowGame[] | undefined;
+}
+
+/** ログファイルごとの解析結果。 */
+export interface ParsedLog {
+  readonly numbers: LogNumbers;
+  /** `summary.txt` に写す集計行。 */
+  readonly copyLines: readonly string[];
+  readonly failures: readonly LoggedFailure[];
+  readonly progress: string | undefined;
+  readonly lastLines: readonly string[];
+}
+
+const TOTALS_LINE =
+  /^totals: games=([0-9]+) actions=([0-9]+) turns=([0-9]+) failing=([0-9]+) seconds=([0-9]+(?:\.[0-9]+)?)$/u;
+const CANDIDATES_LINE = /^candidates: ([0-9]+) of ([0-9]+) hit the limit$/u;
+const OVER8_LINE = /^games over 8 s: ([0-9]+), ([0-9]+(?:\.[0-9]+)?) s in total$/u;
+const SLOWEST_LINE = /^slowest games: (.*)$/u;
+const SLOWEST_ENTRY = /^seed ([0-9]+) ([0-9]+(?:\.[0-9]+)?) s$/u;
+
+/** 行ごとに分ける。末尾の改行の後に空行を追加しない。 */
+function textLines(text: string): readonly string[] {
+  const lines = text.replaceAll("\r\n", "\n").split("\n");
+  if (lines.at(-1) === "") {
+    lines.pop();
+  }
+  return lines;
+}
+
+/** 落ちた局の seed と詳細を読む。失敗を示す行でなければ `undefined`。 */
+function parseFailureLine(line: string): LoggedFailure | undefined {
+  const match = /^\s*seed ([0-9]+)(?: (step [0-9]+): (.*))?/u.exec(line);
+  if (match === null) {
+    return undefined;
+  }
+  const [, number = "", step, rest = ""] = match;
+  const seed = BigInt(number);
+  if (seed > U64_MAX) {
+    return undefined;
+  }
+  // 理由にも丸括弧があるので、最後の ` (last actions: ` 以降だけを除く。
+  const actions = rest.lastIndexOf(" (last actions: ");
+  const reason = (actions < 0 ? rest : rest.slice(0, actions)).trim();
+  const detail = step === undefined || reason === "" ? undefined : `${step}: ${reason}`;
+  return { seed, detail };
+}
+
+/** `slowest games:` の後ろを読む。読めない項目があれば `undefined`。 */
+function parseSlowest(rest: string): readonly SlowGame[] | undefined {
+  if (rest === "") {
+    return [];
+  }
+  const games: SlowGame[] = [];
+  for (const part of rest.split(", ")) {
+    const match = SLOWEST_ENTRY.exec(part);
+    if (match === null) {
+      return undefined;
+    }
+    const [, seed = "0", seconds = "0"] = match;
+    games.push({ seed: BigInt(seed), seconds: Number(seconds) });
+  }
+  return games;
+}
+
+/** 要約と `--report` に使う情報をログから読み取る。 */
+export function parseLog(text: string): ParsedLog {
+  const lines = textLines(text);
+  let totals: Totals | undefined;
+  let candidates: Candidates | undefined;
+  let over8: Over8 | undefined;
+  let slowest: readonly SlowGame[] | undefined;
+  let totalsLine: string | undefined;
+  let candidatesLine: string | undefined;
+  let over8Line: string | undefined;
+  let slowestLine: string | undefined;
+  let progress: string | undefined;
+  const failures: LoggedFailure[] = [];
+  const seenSeeds = new Set<string>();
+  for (const line of lines) {
+    const trimmed = line.trimEnd();
+    if (trimmed.startsWith("progress:")) {
+      progress = trimmed;
+      continue;
+    }
+    if (trimmed.startsWith("totals:")) {
+      totalsLine = trimmed;
+      const match = TOTALS_LINE.exec(trimmed);
+      if (match !== null) {
+        const [, games = "0", actions = "0", turns = "0", failing = "0", seconds = "0"] = match;
+        totals = {
+          games: Number(games),
+          actions: Number(actions),
+          turns: Number(turns),
+          failing: Number(failing),
+          seconds: Number(seconds),
+        };
+      }
+      continue;
+    }
+    if (trimmed.startsWith("candidates:")) {
+      candidatesLine = trimmed;
+      const match = CANDIDATES_LINE.exec(trimmed);
+      if (match !== null) {
+        const [, givenUp = "0", total = "0"] = match;
+        candidates = { givenUp: Number(givenUp), total: Number(total) };
+      }
+      continue;
+    }
+    if (trimmed.startsWith("games over 8 s:")) {
+      over8Line = trimmed;
+      const match = OVER8_LINE.exec(trimmed);
+      if (match !== null) {
+        const [, count = "0", seconds = "0"] = match;
+        over8 = { count: Number(count), seconds: Number(seconds) };
+      }
+      continue;
+    }
+    if (trimmed.startsWith("slowest games:")) {
+      slowestLine = trimmed;
+      const match = SLOWEST_LINE.exec(trimmed);
+      if (match !== null) {
+        slowest = parseSlowest(match[1] ?? "");
+      }
+      continue;
+    }
+    const failure = parseFailureLine(line);
+    if (failure !== undefined) {
+      const key = failure.seed.toString();
+      if (!seenSeeds.has(key)) {
+        seenSeeds.add(key);
+        failures.push(failure);
+      }
+    }
+  }
+  const copyLines = [candidatesLine, over8Line, slowestLine, totalsLine].filter(
+    (line): line is string => line !== undefined,
+  );
+  return {
+    numbers: { totals, candidates, over8, slowest },
+    copyLines,
+    failures,
+    progress,
+    lastLines: lines.slice(-20),
+  };
+}
+
 /** 行頭の `seed <N>` を落ちた局として読み、同じ seed は最初の行だけを残す。
  * `step <K>: <理由>` が続けば手数と理由も読み取る。末尾の `(last actions: …)` は除く。
  * 合否には使わず、要約と再実行の案内だけに使う。 */
 export function loggedFailures(text: string): readonly LoggedFailure[] {
-  const failures: LoggedFailure[] = [];
-  for (const line of text.split("\n")) {
-    const match = /^\s*seed ([0-9]+)(?: (step [0-9]+): (.*))?/u.exec(line);
-    if (match === null) {
-      continue;
-    }
-    const [, number = "", step, rest = ""] = match;
-    const seed = BigInt(number);
-    if (seed > U64_MAX || failures.some((failure) => failure.seed === seed)) {
-      continue;
-    }
-    // 理由にも丸括弧があるので、最後の ` (last actions: ` 以降だけを除く。
-    const actions = rest.lastIndexOf(" (last actions: ");
-    const reason = (actions < 0 ? rest : rest.slice(0, actions)).trim();
-    const detail = step === undefined || reason === "" ? undefined : `${step}: ${reason}`;
-    failures.push({ seed, detail });
-  }
-  return failures;
-}
-
-/** ログの最後の `totals:` の行。無ければ `undefined`。合否には使わず、要約に写すだけ。 */
-export function totalsOf(text: string): string | undefined {
-  const lines = text.split("\n");
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index] ?? "";
-    if (line.startsWith("totals:")) {
-      return line.trimEnd();
-    }
-  }
-  return undefined;
+  return parseLog(text).failures;
 }
 
 /** fuzz の段取り。 */
@@ -575,8 +726,8 @@ async function runFuzz(
     const log = join(dir, `${round.name}.log`);
     console.log(`fuzz: ${round.command.join(" ")}`);
     code = await execute(root, round.command, log);
-    const totals = totalsOf(await readLogText(log));
-    summary.pushStep({ name: round.name, games: round.games, code, log }, totals);
+    const parsedLog = parseLog(await readLogText(log));
+    summary.pushStep({ name: round.name, games: round.games, code, log }, parsedLog);
     await keepSummary(dir, summary.lines());
     if (code !== 0) {
       failed.push(round);
@@ -684,39 +835,299 @@ export async function writeSummary(dir: string, lines: readonly string[]): Promi
 /** `--report` の1行。要約が無ければこれを出す。 */
 export const NO_SUMMARY_LINE = "No summary.txt was written.";
 
-/** 要約が `result: running` なら、ログの最後の `progress:` 行と落ちた局の行（同じ行は1つだけ）を続ける。 */
-export function reportOutput(summaryText: string, logs: readonly string[]): string {
-  const lines = summaryText.replaceAll("\r\n", "\n").split("\n");
-  if (lines.at(-1) === "") {
-    lines.pop();
-  }
-  const body = [...lines];
-  if (lines.includes("result: running")) {
-    let progress: string | undefined;
-    for (const log of logs) {
-      for (const line of log.split("\n")) {
-        if (line.startsWith("progress:")) {
-          progress = line.trimEnd();
-        }
-      }
-    }
-    if (progress !== undefined) {
-      body.push(progress);
-    }
-    const seen = new Set<string>();
-    for (const log of logs) {
-      for (const failure of loggedFailures(log)) {
-        const detail = failure.detail === undefined ? "" : ` ${failure.detail}`;
-        // どの回も同じ seed から始まるので、seed が同じでも理由が違えば別の失敗。
-        seen.add(`  seed ${failure.seed.toString()}${detail}`);
-      }
-    }
-    body.push(...seen);
-  }
-  return `${["```", ...body, "```"].join("\n")}\n`;
+/** `--report` が読むログ。名前は `default.log` などのファイル名。 */
+export interface ReportLog {
+  readonly name: string;
+  readonly text: string;
 }
 
-/** `out/fuzz/` で `summary.txt` があるディレクトリのうち、名前の日時が最も新しいものから要約を読む。 */
+/** `--report` に出す各回の結果。 */
+export interface RoundReport {
+  readonly name: FuzzMode;
+  readonly finished: boolean;
+  readonly stepGames: number | undefined;
+  readonly numbers: LogNumbers;
+  readonly failures: readonly LoggedFailure[];
+  readonly lastLines: readonly string[];
+}
+
+/** 遅い局の一覧に載せる回の名前、seed、所要時間。 */
+export interface SlowestGame {
+  readonly round: FuzzMode;
+  readonly seed: bigint;
+  readonly seconds: number;
+}
+
+/** 落ちた局とその回の名前。 */
+export interface RoundFailure {
+  readonly round: FuzzMode;
+  readonly failure: LoggedFailure;
+}
+
+/** 失敗したビルドや、落ちた局の seed がログに無い失敗について、名前とログの末尾を残す。 */
+export interface FailedLog {
+  readonly name: string;
+  readonly lastLines: readonly string[];
+}
+
+/** `--report` の出力に必要な情報。Markdown はこの型だけから作る。 */
+export interface FuzzReport {
+  readonly result: "passed" | "failed" | "running" | undefined;
+  readonly elapsedSeconds: number | undefined;
+  readonly rounds: readonly RoundReport[];
+  readonly slowest: readonly SlowestGame[];
+  readonly failures: readonly RoundFailure[];
+  readonly failedLogs: readonly FailedLog[];
+  readonly progress: string | undefined;
+  readonly summaryText: string;
+}
+
+const ROUNDS: readonly FuzzMode[] = ["default", "mcts", "hidden"];
+const LOG_NAMES = ["default.log", "mcts.log", "hidden.log", "build.log"] as const;
+
+interface SummaryReading {
+  readonly result: FuzzReport["result"];
+  readonly elapsedSeconds: number | undefined;
+  readonly steps: ReadonlyMap<
+    string,
+    { readonly games: number | undefined; readonly code: number }
+  >;
+  readonly failedNames: readonly string[];
+}
+
+/** `summary.txt` から終了した回の結果、全体の合否と経過時間を読み取る。 */
+function parseSummary(text: string): SummaryReading {
+  const steps = new Map<string, { readonly games: number | undefined; readonly code: number }>();
+  const failedNames: string[] = [];
+  let result: FuzzReport["result"] = undefined;
+  let elapsedSeconds: number | undefined;
+  for (const line of textLines(text)) {
+    const step = /^([a-z]+): (?:([0-9]+) games, )?exit code ([0-9]+), output (.+)$/u.exec(line);
+    if (step !== null) {
+      const [, name = "", gamesText, codeText = "0"] = step;
+      steps.set(name, {
+        games: gamesText === undefined ? undefined : Number(gamesText),
+        code: Number(codeText),
+      });
+      continue;
+    }
+    if (line.startsWith("failed: ")) {
+      failedNames.push(line.slice("failed: ".length).trim());
+      continue;
+    }
+    if (line.startsWith("result: ")) {
+      const word = line.slice("result: ".length).trim();
+      result = word === "passed" || word === "failed" || word === "running" ? word : undefined;
+      continue;
+    }
+    const elapsed = /^elapsed ([0-9]+(?:\.[0-9]+)?) s$/u.exec(line);
+    if (elapsed !== null) {
+      elapsedSeconds = Number(elapsed[1] ?? "0");
+    }
+  }
+  return { result, elapsedSeconds, steps, failedNames };
+}
+
+/** 要約とログの文字列から、`--report` の値を組み立てる。 */
+export function buildReport(summaryText: string, logs: readonly ReportLog[]): FuzzReport {
+  const summary = parseSummary(summaryText);
+  const logByName = new Map(logs.map((log) => [log.name, log.text]));
+  const parsedByRound = new Map<string, ParsedLog>();
+  const rounds = ROUNDS.map((name) => {
+    const parsed = parseLog(logByName.get(`${name}.log`) ?? "");
+    parsedByRound.set(name, parsed);
+    const step = summary.steps.get(name);
+    return {
+      name,
+      finished: step !== undefined,
+      stepGames: step?.games,
+      numbers: parsed.numbers,
+      failures: parsed.failures,
+      lastLines: parsed.lastLines,
+    };
+  });
+  const slowest = rounds
+    .flatMap((round) =>
+      (round.numbers.slowest ?? []).map((game) => ({
+        round: round.name,
+        seed: game.seed,
+        seconds: game.seconds,
+      })),
+    )
+    .toSorted((a, b) => b.seconds - a.seconds)
+    .slice(0, 5);
+  const failures = rounds.flatMap((round) =>
+    round.failures.map((failure) => ({ round: round.name, failure })),
+  );
+  const failedNames = [...summary.failedNames];
+  for (const [name, step] of summary.steps) {
+    if (step.code !== 0 && !failedNames.includes(name)) {
+      failedNames.push(name);
+    }
+  }
+  const failedLogs: FailedLog[] = [];
+  for (const name of failedNames) {
+    const parsed = parsedByRound.get(name) ?? parseLog(logByName.get(`${name}.log`) ?? "");
+    if (parsed.failures.length === 0) {
+      failedLogs.push({ name, lastLines: parsed.lastLines });
+    }
+  }
+  let progress: string | undefined;
+  for (const round of ROUNDS) {
+    const line = parsedByRound.get(round)?.progress;
+    if (line !== undefined) {
+      progress = line;
+    }
+  }
+  return {
+    result: summary.result,
+    elapsedSeconds: summary.elapsedSeconds,
+    rounds,
+    slowest,
+    failures,
+    failedLogs,
+    progress,
+    summaryText,
+  };
+}
+
+/** 秒に丸めて60秒未満なら秒で表す。それ以外は分に丸め、60分以上なら時間と分で表す。 */
+export function formatDuration(seconds: number): string {
+  const roundedSeconds = Math.round(seconds);
+  if (roundedSeconds < 60) {
+    return `${roundedSeconds} s`;
+  }
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes} min`;
+  }
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** 遅い局の所要時間は秒で表す。 */
+function formatSeconds(seconds: number): string {
+  return `${Math.round(seconds)} s`;
+}
+
+/** 3桁ごとにカンマを入れる。 */
+function formatCount(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/gu, ",");
+}
+
+/** 候補の探索を打ち切った割合。1%未満の差も分かるように小数第2位まで出す。 */
+function formatPercent(candidates: Candidates): string {
+  if (candidates.total === 0) {
+    return "0.00%";
+  }
+  return `${((candidates.givenUp / candidates.total) * 100).toFixed(2)}%`;
+}
+
+/** コードブロックが途中で閉じないように、本文中の最長のバッククォートの並びより長い囲みを使う。 */
+function codeBlock(content: string, language?: string): string {
+  let longest = 0;
+  for (const match of content.matchAll(/`+/gu)) {
+    longest = Math.max(longest, match[0].length);
+  }
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}${language ?? ""}\n${content}\n${fence}`;
+}
+
+/** `FuzzReport` から `--report` の Markdown を作る。 */
+export function renderReport(report: FuzzReport): string {
+  const blocks: string[] = [];
+  const result = report.result ?? "running";
+  if (result === "passed" || result === "failed") {
+    const label = result === "passed" ? "Passed" : "Failed";
+    const time = report.elapsedSeconds === undefined ? "–" : formatDuration(report.elapsedSeconds);
+    blocks.push(`**${label}** in ${time}`);
+  } else {
+    blocks.push("**Not finished**");
+  }
+  if (result === "running" && report.progress !== undefined) {
+    blocks.push(["Last progress:", "", codeBlock(report.progress, "text")].join("\n"));
+  }
+  if (report.failures.length > 0) {
+    const shown = report.failures.slice(0, 20).map(({ round, failure }) => {
+      const detail = failure.detail === undefined ? "" : ` ${failure.detail}`;
+      return `${round} seed ${failure.seed.toString()}${detail}`;
+    });
+    const remaining = report.failures.length - shown.length;
+    if (remaining > 0) {
+      shown.push(`${remaining.toString()} more failures`);
+    }
+    blocks.push(codeBlock(shown.join("\n"), "text"));
+    const first = report.failures[0];
+    if (first !== undefined) {
+      blocks.push(
+        [
+          "Rerun one failed game:",
+          "",
+          codeBlock(fuzzCommand(1n, first.failure.seed, first.round, undefined).join(" ")),
+        ].join("\n"),
+      );
+    }
+  }
+  for (const failed of report.failedLogs) {
+    const content = [`${failed.name} (no failed seed in the log)`, ...failed.lastLines].join("\n");
+    blocks.push(codeBlock(content, "text"));
+  }
+  const table: string[] = [
+    "| Round | Games | Failing | Time | Over 8 s | Guesses given up |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |",
+  ];
+  for (const round of report.rounds) {
+    if (!round.finished) {
+      table.push(`| ${round.name} | – | – | – | – | – |`);
+      continue;
+    }
+    const totals = round.numbers.totals;
+    const games = totals?.games ?? round.stepGames;
+    const failing = totals?.failing;
+    const time = totals?.seconds;
+    const over8 = round.numbers.over8?.count;
+    const candidates = round.numbers.candidates;
+    const guesses =
+      candidates === undefined
+        ? "–"
+        : `${formatCount(candidates.givenUp)} of ${formatCount(candidates.total)} (${formatPercent(candidates)})`;
+    const gameCell = games === undefined ? "–" : formatCount(games);
+    const failingCell = failing === undefined ? "–" : formatCount(failing);
+    const timeCell = time === undefined ? "–" : formatDuration(time);
+    const over8Cell = over8 === undefined ? "–" : formatCount(over8);
+    table.push(
+      `| ${round.name} | ${gameCell} | ${failingCell} | ${timeCell} | ${over8Cell} | ${guesses} |`,
+    );
+  }
+  blocks.push(table.join("\n"));
+  const slowestTable: string[] = [
+    "Slowest games:",
+    "",
+    "| Seed | Round | Time |",
+    "| --- | --- | ---: |",
+  ];
+  for (const game of report.slowest) {
+    slowestTable.push(
+      `| \`${game.seed.toString()}\` | ${game.round} | ${formatSeconds(game.seconds)} |`,
+    );
+  }
+  blocks.push(slowestTable.join("\n"));
+  const details = [
+    "<details><summary>Details</summary>",
+    "",
+    codeBlock(textLines(report.summaryText).join("\n"), "text"),
+    "",
+    "</details>",
+  ].join("\n");
+  blocks.push(details);
+  return `${blocks.join("\n\n")}\n`;
+}
+
+/** 要約とログから `--report` の Markdown を作る。 */
+export function reportOutput(summaryText: string, logs: readonly ReportLog[]): string {
+  return renderReport(buildReport(summaryText, logs));
+}
+
+/** `out/fuzz/` で `summary.txt` があるディレクトリのうち、名前の日時が最も新しいものから要約とログを読む。 */
 export async function reportForLatest(root: string): Promise<string> {
   const base = join(root, "out", "fuzz");
   let entries: string[];
@@ -734,29 +1145,9 @@ export async function reportForLatest(root: string): Promise<string> {
     } catch {
       continue;
     }
-    let names: string[];
-    try {
-      names = (await readdir(dir)).filter((name) => name.endsWith(".log"));
-    } catch {
-      names = [];
-    }
-    const dated = await Promise.all(
-      names.map(async (name) => {
-        try {
-          const info = await stat(join(dir, name));
-          return { name, mtime: info.mtimeMs };
-        } catch {
-          return { name, mtime: 0 };
-        }
-      }),
+    const logs = await Promise.all(
+      LOG_NAMES.map(async (name) => ({ name, text: await readLogText(join(dir, name)) })),
     );
-    const ordered = dated.toSorted((a, b) => {
-      if (a.mtime !== b.mtime) {
-        return a.mtime - b.mtime;
-      }
-      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-    });
-    const logs = await Promise.all(ordered.map(({ name }) => readLogText(join(dir, name))));
     return reportOutput(summary, logs);
   }
   return `${NO_SUMMARY_LINE}\n`;

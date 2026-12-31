@@ -131,6 +131,9 @@ pub enum Selector {
     /// `seat` の手札のうち、カードが `card` で、`turn` にまだ融合していないカードのすべて。
     /// 【融合】できる個体の集合で、`card` は公開、どの個体かは見えない [rule:fusion.revealed]。
     FuseTarget { seat: Seat, card: CardId, turn: u32 },
+    /// `seat` のデッキに同名のカードが2枚以上あれば、そのすべてが候補になる。
+    /// [`Event::Pick`] では同名のカードを1枚ずつ残し、残りを消滅の対象に選ぶ [rule:deck.dedupe]。
+    DeckDuplicates { seat: Seat },
 }
 
 /// デッキからの引き方。引き方は両者に見え、引いたカードは持ち主だけに見える。
@@ -277,7 +280,8 @@ pub enum Picker {
     Player(Seat),
     /// 乱数で選んだ（本人だけ）。誰が知るかは `picked` の `known_to`。
     Random(Seat),
-    /// 効果が、条件に適合するものをすべて選んだ（選択も乱数も無い）。誰が知るかは `picked` の `known_to`。
+    /// 効果が条件に従って選んだ。選んだ枚数は公開で、個体を誰が知るかは `picked` の `known_to` で決まる。
+    /// [`Selector::DeckDuplicates`] では残す個体を乱数で決めることがある [rule:deck.dedupe]。
     Effect(Seat),
 }
 

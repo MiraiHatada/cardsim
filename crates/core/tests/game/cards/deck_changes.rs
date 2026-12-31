@@ -4,8 +4,7 @@ pub(crate) use crate::common::*;
 use cardsim_core::effect::Target;
 use cardsim_core::state::deck_card_cost;
 use cardsim_core::{
-    Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, DeckBanish, Effect, Game,
-    Seat, Trigger,
+    Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Game, Seat, Trigger,
 };
 
 /// スペル。自分の手札1枚をデッキに戻す。
@@ -107,7 +106,10 @@ pub(crate) fn deck_db() -> CardDb {
             BANISH_ORIGINAL,
             vec![Ability::new(
                 Trigger::Spell,
-                Effect::BanishDeck(DeckBanish::OriginalCostAtMost(4)),
+                Effect::BanishDeck(cardsim_core::CardFilter {
+                    max_original_cost: Some(4),
+                    ..cardsim_core::CardFilter::ANY
+                }),
             )],
         ),
         spell(

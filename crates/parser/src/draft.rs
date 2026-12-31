@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use cardsim_core::effect::{Event, FaithDef, FaithGain};
 use cardsim_core::{
     Ability, AbilityHome, Actor, AllyFilter, AtTrigger, AttackTargetKind, CardDef, CardFilter,
-    CardId, CardKind, ChoiceFilter, Class, Cond, DeckBanish, Effect, EvolutionKind,
-    EvolutionMethod, FusionFilter, Gift, Keywords, Rewrite, SubjectKind, Tribes, Trigger, TurnSide,
-    Until, Value, Watch, Zone,
+    CardId, CardKind, ChoiceFilter, Class, Cond, Effect, EvolutionKind, EvolutionMethod,
+    FusionFilter, Gift, Keywords, Rewrite, SubjectKind, Tribes, Trigger, TurnSide, Until, Value,
+    Watch, Zone,
 };
 use cardsim_data::CardMeta;
 
@@ -888,13 +888,7 @@ fn effect_expr(effect: &Effect, level: usize) -> String {
             format!("DamageRandom {{ pool: RandomDamagePool::{pool:?}, amount: {amount} }}")
         }
         RecoverSep(n) => format!("RecoverSep({n})"),
-        BanishDeck(DeckBanish::Costs(costs)) => format!("BanishDeck(DeckBanish::Costs({costs}))"),
-        BanishDeck(DeckBanish::OriginalCostAtMost(n)) => {
-            format!("BanishDeck(DeckBanish::OriginalCostAtMost({n}))")
-        }
-        BanishDeck(DeckBanish::Card(card)) => {
-            format!("BanishDeck(DeckBanish::Card(CardId({card})))")
-        }
+        BanishDeck(filter) => call("BanishDeck", &[card_filter_expr(filter, level + 1)], level),
         SummonDestroyedFollowers { count, distinct } => {
             format!("SummonDestroyedFollowers {{ count: {count}, distinct: {distinct} }}")
         }
@@ -1360,6 +1354,12 @@ fn card_filter_expr(filter: &CardFilter, level: usize) -> String {
     }
     if let Some(cost) = filter.min_original_cost {
         fields.push(("min_original_cost", format!("Some({cost})")));
+    }
+    if let Some(cost) = filter.max_original_cost {
+        fields.push(("max_original_cost", format!("Some({cost})")));
+    }
+    if let Some(bits) = filter.cost_in {
+        fields.push(("cost_in", format!("Some({})", cost_bits(bits))));
     }
     struct_lit_default("CardFilter", &fields, level)
 }

@@ -929,120 +929,6 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             .is_some_and(|&last| last > at)
     }
 
-    /// 観測者の山札から非公開で出る札の候補ごとの重み。`gone` は同じ出来事で先に選んだ札。
-    ///
-    /// `moment` より後に燃える種類を山札に残すだけでは、同じ種類が何枚残るかによる確率の差が反映されない。
-    /// 候補を除いた山札からその種類を引く確率を見積もり、重みに掛ける。
-    /// 消滅の条件（元のコストなど）は記録に無いので、条件に合わない札も選ぶ近似になる。
-    /// 後で手札か山札に現れる個体は抽選の対象でも燃えていないので、分母にだけ含める。
-    fn own_deck_weights(
-        &self,
-        used_at: usize,
-        moment: usize,
-        gone: &[InstanceId],
-        candidates: &[InstanceId],
-    ) -> Estimate {
-        let burns = &self.analysis.own_burns;
-        let burns = &burns[burns.partition_point(|&(at, ..)| at <= moment)..];
-        // 後から山札に加わる札が燃えることもあるので、加わった後の燃焼は数えない。
-        let gain = self.own_deck_gain(moment);
-        let burns = &burns[..burns.partition_point(|&(at, ..)| at < gain)];
-        if burns.is_empty() {
-            return self.remembered(used_at, candidates);
-        }
-        let deck = self.zone_cards(self.observer, ReserveZone::Deck);
-        let weights: Vec<f64> = candidates
-            .iter()
-            .map(|&id| {
-                let mut chance = 1.0;
-                for (i, (burn, method, kind)) in burns.iter().enumerate() {
-                    // 先に出た札と、燃えるまでに引いて山札を離れた札は、抽選に入らない。
-                    let left = self.own_left_deck(moment, *burn);
-                    let pool = self.matching(
-                        deck.iter().filter(|c| {
-                            c.id != id && !gone.contains(&c.id) && !left.contains(&c.id)
-                        }),
-                        method,
-                    );
-                    let of_kind = pool
-                        .iter()
-                        .filter(|&&(c, _)| {
-                            self.kind_of(c) == Some(*kind) && !self.still_here(*burn, c)
-                        })
-                        .count();
-                    let taken = burns[..i].iter().filter(|b| b.2 == *kind).count();
-                    chance *= of_kind.saturating_sub(taken) as f64
-                        / pool.len().saturating_sub(i).max(1) as f64;
-                }
-                chance
-                    * self
-                        .kind_of(id)
-                        .map_or(1.0, |kind| self.memory.pick_weight(kind, used_at))
-            })
-            .collect();
-        let unplaceable = weights.iter().all(|&w| w <= 0.0);
-        let mut odds = floored(weights);
-        odds.unplaceable = unplaceable;
-        odds
-    }
-
-    /// `after` と `before` の間に、観測者の山札から見える形で離れた個体。
-    fn own_left_deck(&self, after: usize, before: usize) -> Vec<InstanceId> {
-        let between = &self.knowledge.events()[after + 1..before];
-        between
-            .iter()
-            .filter_map(|event| match event {
-                KnowledgeEvent::Leave {
-                    seat,
-                    from: ReserveZone::Deck,
-                    cards: Reveal::Known(ids),
-                    ..
-                } => (*seat == self.observer).then_some(ids),
-                KnowledgeEvent::Enter {
-                    seat,
-                    source:
-                        KnowledgeSource::Drawn { .. }
-                        | KnowledgeSource::Moved {
-                            from: ReserveZone::Deck,
-                        },
-                    cards: Reveal::Known(ids),
-                    ..
-                } => (*seat == self.observer).then_some(ids),
-                _ => None,
-            })
-            .flatten()
-            .copied()
-            .collect()
-    }
-
-    /// `after` より後で初めて観測者の山札に札が加わるか山札の札が変身する出来事の番号。無ければ最大値。
-    fn own_deck_gain(&self, after: usize) -> usize {
-        let events = self.knowledge.events();
-        events
-            .iter()
-            .enumerate()
-            .skip(after + 1)
-            .find(|(_, event)| match event {
-                KnowledgeEvent::Enter {
-                    seat,
-                    zone: ReserveZone::Deck,
-                    ..
-                }
-                | KnowledgeEvent::TransformKind { seat, .. }
-                | KnowledgeEvent::Transform {
-                    at:
-                        Selector::Zone {
-                            seat,
-                            zone: ReserveZone::Deck,
-                            ..
-                        },
-                    ..
-                } => *seat == self.observer,
-                _ => false,
-            })
-            .map_or(usize::MAX, |(at, _)| at)
-    }
-
     /// 手札かデッキから非公開で出る `len` 枚を選ぶ。`to` は手札・デッキ間の移動先。ほかの領域へ出るなら `None`。
     fn hidden_leave(
         &mut self,
@@ -1085,8 +971,6 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             let odds = if seat == self.opp {
                 let to_deck = to == Some(ReserveZone::Deck);
                 self.leave_weights(at, at, &ids, &candidates, to_deck)
-            } else if from == ReserveZone::Deck && to.is_none() {
-                self.own_deck_weights(at, at, &ids, &candidates)
             } else {
                 self.remembered(at, &candidates)
             };
@@ -1286,24 +1170,42 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                 };
                 let goes = self.moved_next(last, from);
                 let zone = selector_zone(from);
+                // 重複を消滅させるときは同名のカードを1枚ずつ残す。
+                let mut quota = matches!(from, Selector::DeckDuplicates { .. })
+                    .then(|| self.duplicate_quota(&candidates));
+                let public = match (by, count) {
+                    (Picker::Effect(_), Reveal::Known(n)) => Some(*n),
+                    _ => None,
+                };
+                // 効果が選ぶ枚数と公開の枚数が違えば経歴が食い違う。
+                if let Some(public) = public {
+                    let matching = quota
+                        .as_ref()
+                        .map_or(candidates.len(), |quota| quota.values().sum());
+                    if matching != public {
+                        return Err(match from {
+                            Selector::Zone { filter, .. } if matching < public => Dead::Missing {
+                                kinds: self.listed(filter),
+                            },
+                            Selector::Zone { .. }
+                            | Selector::Choice { .. }
+                            | Selector::Group(_)
+                            | Selector::Element { .. }
+                            | Selector::FuseTarget { .. }
+                            | Selector::DeckDuplicates { .. } => Dead::Other,
+                        });
+                    }
+                }
                 if let Some((_, to)) = goes
                     && to.is_none()
                     && zone.is_some_and(|(seat, _)| seat == self.observer)
                 {
                     candidates.retain(|&id| !self.still_here(last + 1, id));
                 }
-                // 条件に合うものをすべて選ぶ効果は、合う枚数が公開の枚数と違えば経歴が食い違う。
-                if let (Selector::Zone { filter, .. }, Picker::Effect(_)) = (from, by) {
-                    let public = count.known().copied().or(goes.map(|(len, _)| len));
-                    match public {
-                        Some(public) if candidates.len() < public => {
-                            return Err(Dead::Missing {
-                                kinds: self.listed(filter),
-                            });
-                        }
-                        Some(public) if candidates.len() > public => return Err(Dead::Other),
-                        _ => {}
-                    }
+                // 後で手札かデッキにあると分かっている札を除いても、公開の枚数だけ選べる必要がある。
+                if public.is_some_and(|public| self.removable(&candidates, quota.as_ref()) < public)
+                {
+                    return Err(Dead::Other);
                 }
                 // 乱数で選んだ札がすぐ後に出るなら、その枚数だけ条件に合うものがあった。
                 if let (Selector::Zone { filter, .. }, Picker::Random(_), Some((len, _))) =
@@ -1321,9 +1223,12 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     (Reveal::Hidden, Picker::Random(_)) => {
                         self.random_pick_count(at, from, candidates.len())
                     }
-                    // 条件に合うものをすべて選ぶ。
-                    (Reveal::Hidden, Picker::Effect(_)) => candidates.len(),
+                    (Reveal::Hidden, Picker::Effect(_)) => {
+                        unreachable!("the projection keeps the count of an effect pick")
+                    }
                 };
+                let deck_effect = matches!(by, Picker::Effect(_))
+                    && zone.is_some_and(|(_, zone)| zone == ReserveZone::Deck);
                 // 同じ枠で先に選んだ札も一緒に出る。
                 let before: Vec<InstanceId> =
                     self.replay.groups().get(&out).cloned().unwrap_or_default();
@@ -1343,19 +1248,16 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                         }
                         _ => None,
                     };
-                    let odds = match (removes, goes, zone) {
-                        (Some(to_deck), ..) if last == at => {
+                    let odds = match removes {
+                        // デッキから消滅する枚数はカードIDごとに決まるので、後で名指す個体を残すために重みを使う。
+                        _ if deck_effect => self.spare(at, &candidates, false),
+                        Some(to_deck) if last == at => {
                             self.leave_weights(at + 1, at, &chosen, &candidates, to_deck)
                         }
                         // 選択が続く間は、後で使う札の重みを下限まで下げるだけにする。
                         // 先の引きでは残りの選択が条件を満たす確率を計算していないので、ここで見込みを使うと割合が偏る。
-                        (Some(to_deck), ..) => self.spare(at, &candidates, to_deck),
-                        (None, Some((_, None)), Some((seat, ReserveZone::Deck)))
-                            if seat == self.observer =>
-                        {
-                            self.own_deck_weights(at, last + 1, &chosen, &candidates)
-                        }
-                        _ => self.remembered(at, &candidates),
+                        Some(to_deck) => self.spare(at, &candidates, to_deck),
+                        None => self.remembered(at, &candidates),
                     };
                     let i =
                         self.chooser
@@ -1363,13 +1265,29 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     let id = candidates.remove(i);
                     if let Some(kind) = self.kind_of(id) {
                         self.trail.consumed.push((kind, at));
+                        if let Some(left) = quota.as_mut().and_then(|quota| quota.get_mut(&kind)) {
+                            *left -= 1;
+                            if *left == 0 {
+                                candidates.retain(|&other| self.kind_of(other) != Some(kind));
+                            }
+                        }
                     }
                     ids.push(id);
+                }
+                if let Some((seat, ReserveZone::Deck)) = zone
+                    && deck_effect
+                {
+                    // `core` と同じくカードIDと状態の順に消滅を記録する。
+                    ids = self.in_deck_order(seat, &ids);
                 }
                 if required && ids.is_empty() {
                     let wanted = match from {
                         Selector::FuseTarget { card, .. } => Some(*card),
-                        _ => None,
+                        Selector::Zone { .. }
+                        | Selector::Choice { .. }
+                        | Selector::Group(_)
+                        | Selector::Element { .. }
+                        | Selector::DeckDuplicates { .. } => None,
                     };
                     return Err(Self::missing(wanted));
                 }
@@ -1392,6 +1310,52 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             picked: self.lat(ids, known),
             required,
         })
+    }
+
+    /// カードIDごとに消滅させる枚数。`duplicates` はデッキに同名のカードが2枚以上ある個体すべて。
+    fn duplicate_quota(&self, duplicates: &[InstanceId]) -> BTreeMap<CardId, usize> {
+        let mut quota = BTreeMap::new();
+        for kind in duplicates.iter().filter_map(|&id| self.kind_of(id)) {
+            *quota.entry(kind).or_insert(0) += 1;
+        }
+        // 同名のカードを1枚ずつ残す [rule:deck.dedupe]。
+        for left in quota.values_mut() {
+            *left -= 1;
+        }
+        quota
+    }
+
+    /// `candidates` から選べる枚数の上限。`quota` があればカードIDごとに上限を適用する。
+    fn removable(
+        &self,
+        candidates: &[InstanceId],
+        quota: Option<&BTreeMap<CardId, usize>>,
+    ) -> usize {
+        let Some(quota) = quota else {
+            return candidates.len();
+        };
+        quota
+            .iter()
+            .map(|(&kind, &left)| {
+                left.min(
+                    candidates
+                        .iter()
+                        .filter(|&&id| self.kind_of(id) == Some(kind))
+                        .count(),
+                )
+            })
+            .sum()
+    }
+
+    /// `seat` のデッキの個体をカードIDと状態の順（[`ReserveCard::deck_order`]）に並べる。
+    fn in_deck_order(&self, seat: Seat, ids: &[InstanceId]) -> Vec<InstanceId> {
+        let deck = self.zone_cards(seat, ReserveZone::Deck);
+        let mut cards: Vec<&ReserveCard> = ids
+            .iter()
+            .filter_map(|&id| deck.iter().find(|card| card.id == id))
+            .collect();
+        cards.sort_by(|a, b| a.deck_order(b));
+        cards.into_iter().map(|card| card.id).collect()
     }
 
     /// 覚えた食い違いに基づく重み。後で名指す相手の札は、再び名指せるようデッキに戻る場合を除いて重みを下限まで下げる。
@@ -1420,7 +1384,10 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                         group: of,
                         index: i,
                     } => *of == group && *i == index,
-                    _ => false,
+                    Selector::Zone { .. }
+                    | Selector::Choice { .. }
+                    | Selector::FuseTarget { .. }
+                    | Selector::DeckDuplicates { .. } => false,
                 },
                 _ => false,
             })

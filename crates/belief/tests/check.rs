@@ -1,13 +1,14 @@
 //! 仮説の検査器。
 
 use cardsim_belief::{CheckKind, Hypothesis, PlayerKnowledge, UncheckedKind, check};
-use cardsim_core::{Action, CardId, EnterSource, Event, Game, Latent, Pick, Seat};
+use cardsim_core::{Action, CardId, EnterSource, Event, Game, Latent, LeaveTo, Pick, Picker, Seat};
 
 mod common;
 use common::{
-    BOOST_SPELL, DESTROY_SPELL, DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT,
-    HAND_GRANT_SPELL, HEAVY, KIND_TRANSFORM_SPELL, PICK_SPELL, ZONE_TRANSFORM_SPELL, choose_hand,
-    db, end_turn, hand_index, play, world,
+    BANISH_CHEAP_DECK_SPELL, BOOST_SPELL, CHEAP, COSTLY, DEDUPE_SPELL, DESTROY_SPELL,
+    DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT, HAND_GRANT_SPELL, HEAVY,
+    KIND_TRANSFORM_SPELL, PICK_SPELL, ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, hand_index,
+    next_draw_is, play, world,
 };
 
 /// 記録の出来事を書き換えた仮説。
@@ -416,6 +417,179 @@ fn a_kind_transform_that_changes_another_kind_fails_the_check() {
     assert_eq!(kinds(&check(&db, &knowledge, &wrong)), [CheckKind::Replay]);
 }
 
+/// 後攻が山札 `deck` から `drawn` を引いて `spell` を使った盤面と、使用直前の山札の個体。
+fn after_a_deck_banish(
+    spell: u32,
+    deck: &[u32],
+    drawn: u32,
+) -> (Game, Vec<(cardsim_core::InstanceId, CardId)>) {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], &[spell], deck, 1);
+    next_draw_is(&mut game, Seat::Second, drawn);
+    end_turn(&mut game, &db);
+    let before = game
+        .player(Seat::Second)
+        .deck
+        .iter()
+        .map(|card| (card.id, card.card()))
+        .collect();
+    play(&mut game, &db, Seat::Second, spell);
+    (game, before)
+}
+
+fn banished_ids(hypothesis: &Hypothesis) -> Vec<cardsim_core::InstanceId> {
+    hypothesis
+        .completed
+        .events()
+        .find_map(|event| match event {
+            Event::Leave {
+                to: LeaveTo::Banished,
+                cards,
+                ..
+            } => Some(cards.truth.clone()),
+            _ => None,
+        })
+        .expect("the deck banish")
+}
+
+/// 消滅する個体 `old` を `new`（種類 `kind`）にすり替えた仮説。`pick` と `leave` で書き換える出来事を選ぶ。
+fn banish_instead(
+    hypothesis: &Hypothesis,
+    old: cardsim_core::InstanceId,
+    (new, kind): (cardsim_core::InstanceId, CardId),
+    pick: bool,
+    leave: bool,
+) -> Hypothesis {
+    edited(hypothesis, |event| match event {
+        Event::Pick {
+            by: Picker::Effect(_),
+            picked,
+            ..
+        } if pick => {
+            for id in &mut picked.truth {
+                if *id == old {
+                    *id = new;
+                }
+            }
+        }
+        Event::Leave {
+            to: LeaveTo::Banished,
+            cards,
+            kinds,
+            ..
+        } if leave => {
+            for (id, card) in cards.truth.iter_mut().zip(&mut kinds.truth) {
+                if *id == old {
+                    (*id, *card) = (new, kind);
+                }
+            }
+        }
+        _ => {}
+    })
+}
+
+/// 効果による選択も直後の消滅も未検査に数えない。
+fn assert_banish_is_checked(report: &cardsim_belief::CheckReport) {
+    assert!(report.passed(), "{report:?}");
+    assert!(
+        report.unchecked.iter().all(|u| !matches!(
+            u.kind,
+            UncheckedKind::HiddenPick | UncheckedKind::HiddenLeave
+        )),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_deck_banish_that_does_not_follow_its_condition_fails_the_check() {
+    let db = db();
+    let (game, before) = after_a_deck_banish(
+        BANISH_CHEAP_DECK_SPELL,
+        &[CHEAP, CHEAP, COSTLY, COSTLY],
+        COSTLY,
+    );
+    let (knowledge, truth) = setup(&game);
+    assert_banish_is_checked(&check(&db, &knowledge, &truth));
+    let banished = banished_ids(&truth);
+    assert_eq!(banished.len(), 2);
+    let costly = *before
+        .iter()
+        .find(|(id, card)| *card == CardId::new(COSTLY) && !banished.contains(id))
+        .filter(|(id, _)| game.player(Seat::Second).deck.iter().any(|c| c.id == *id))
+        .expect("the card that stays");
+    // 選択と退出の両方または片方で、条件に合う札を合わない札にすり替える。枚数は変えない。
+    for (pick, leave) in [(true, true), (false, true), (true, false)] {
+        let wrong = banish_instead(&truth, banished[0], costly, pick, leave);
+        let report = check(&db, &knowledge, &wrong);
+        assert!(
+            kinds(&report).contains(&CheckKind::EffectPick),
+            "pick {pick}, leave {leave}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dedupe_that_leaves_two_copies_of_a_card_fails_the_check() {
+    let db = db();
+    let (game, before) = after_a_deck_banish(DEDUPE_SPELL, &[CHEAP, CHEAP, COSTLY, HEAVY], HEAVY);
+    let (knowledge, truth) = setup(&game);
+    assert_banish_is_checked(&check(&db, &knowledge, &truth));
+    let banished = banished_ids(&truth);
+    assert_eq!(banished.len(), 1);
+    let costly = *before
+        .iter()
+        .find(|(_, card)| *card == CardId::new(COSTLY))
+        .expect("the only copy");
+    // 重複しない札を消滅させ、同名の2枚を残す。
+    let wrong = banish_instead(&truth, banished[0], costly, true, true);
+    let report = check(&db, &knowledge, &wrong);
+    assert!(
+        kinds(&report).contains(&CheckKind::EffectPick),
+        "{report:?}"
+    );
+}
+
+/// 公開では1枚消滅したのに、仮説の山札には条件に合う札が無い。選んだ個体を空にしても見逃さない。
+#[test]
+fn a_deck_banish_that_picks_fewer_cards_than_it_says_fails_the_check() {
+    let db = db();
+    let (game, _) = after_a_deck_banish(
+        BANISH_CHEAP_DECK_SPELL,
+        &[CHEAP, COSTLY, COSTLY, COSTLY],
+        COSTLY,
+    );
+    let (knowledge, truth) = setup(&game);
+    assert_banish_is_checked(&check(&db, &knowledge, &truth));
+    let banished = banished_ids(&truth);
+    assert_eq!(banished.len(), 1);
+    // 引いた札と消滅した札の種類を入れ替える。初期デッキの枚数は変わらない。
+    let drawn = second_hand_id(&game, COSTLY);
+    let swapped = recast(&recast(&truth, drawn, CHEAP), banished[0], COSTLY);
+    let wrong = edited(&swapped, |event| match event {
+        Event::Pick {
+            by: Picker::Effect(_),
+            picked,
+            ..
+        } => picked.truth.clear(),
+        Event::Leave {
+            to: LeaveTo::Banished,
+            kinds,
+            ..
+        } => kinds.truth = vec![CardId::new(COSTLY)],
+        Event::HandGroupQueued { snapshot, .. } => {
+            for (id, card) in &mut snapshot.truth {
+                if *id == drawn {
+                    *card = CardId::new(CHEAP);
+                }
+            }
+        }
+        _ => {}
+    });
+    assert_eq!(
+        kinds(&check(&db, &knowledge, &wrong)),
+        [CheckKind::EffectPick]
+    );
+}
 /// 公開の枚数と記録の枚数がずれれば、検査器は `HandSize` と `DeckSize` で落とす。
 #[test]
 fn a_public_size_that_the_record_does_not_explain_fails() {

@@ -671,6 +671,14 @@ pub(crate) fn resolve_selector(
                 }
             }
         }
+        Selector::DeckDuplicates { seat } => {
+            let deck = &reserves[seat.index()].deck;
+            for (i, card) in deck.iter().enumerate() {
+                if deck.iter().filter(|c| c.card() == card.card()).count() > 1 {
+                    out.push((*seat, ReserveZone::Deck, i));
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -746,7 +754,11 @@ fn entering_cards(
         EnterSource::CopyOf { from, of } => {
             let from_zone = match from {
                 Selector::Zone { zone, .. } => Some(*zone),
-                _ => None,
+                Selector::DeckDuplicates { .. } => Some(ReserveZone::Deck),
+                Selector::Choice { .. }
+                | Selector::Group(_)
+                | Selector::Element { .. }
+                | Selector::FuseTarget { .. } => None,
             };
             let mut out = Vec::with_capacity(ids.len());
             for (&new_id, &source_id) in ids.iter().zip(of.truth.iter()) {

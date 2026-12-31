@@ -9,8 +9,8 @@ use cardsim_belief::{Candidate, DeckPrior, GenerateError, Generator, PlayerKnowl
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, CostChange,
-    DeckBanish, Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick,
-    ReserveCard, Seat, Tribes, Trigger, TurnSide, Value, Watch,
+    Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick, ReserveCard, Seat,
+    Tribes, Trigger, TurnSide, Value, Watch,
 };
 
 /// 何もしない1コストのフォロワー。番号 `1..=FOLLOWERS`。
@@ -655,7 +655,10 @@ pub(crate) fn db() -> CardDb {
         0,
         vec![Ability::new(
             Trigger::Spell,
-            Effect::BanishDeck(DeckBanish::OriginalCostAtMost(3)),
+            Effect::BanishDeck(CardFilter {
+                max_original_cost: Some(3),
+                ..CardFilter::ANY
+            }),
         )],
     ));
     db.insert(spell(
@@ -842,7 +845,10 @@ pub(crate) fn db() -> CardDb {
                     CardFilter::ANY,
                     1,
                 )),
-                Effect::BanishDeck(DeckBanish::OriginalCostAtMost(9)),
+                Effect::BanishDeck(CardFilter {
+                    max_original_cost: Some(9),
+                    ..CardFilter::ANY
+                }),
             ]),
         )],
     ));

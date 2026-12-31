@@ -2443,12 +2443,9 @@ fn walk_effect(db: &CardDb, effect: &Effect, s: &mut EffectSummary) {
         // デッキから場に出す。
         Effect::DirectSummon => s.summon_count += 0.1,
         // デッキの中身を減らす、置き換える。
-        Effect::BanishDeck(banish) => {
+        Effect::BanishDeck(filter) => {
             s.deck_dedupe += 1.0;
-            if matches!(
-                banish,
-                cardsim_core::effect::DeckBanish::OriginalCostAtMost(_)
-            ) {
+            if filter.max_original_cost.is_some() {
                 s.banish_deck_original_cost += 1.0;
             }
         }

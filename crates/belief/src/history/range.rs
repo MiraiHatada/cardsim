@@ -408,7 +408,8 @@ impl<'a> Walk<'a> {
         match selector {
             Selector::Zone { seat, .. }
             | Selector::Choice { seat, .. }
-            | Selector::FuseTarget { seat, .. } => *seat == self.opp,
+            | Selector::FuseTarget { seat, .. }
+            | Selector::DeckDuplicates { seat } => *seat == self.opp,
             // ここでは観測者のまとまりを再現しない。
             Selector::Group(group) | Selector::Element { group, .. } => {
                 self.replay.groups.contains_key(group) || self.hidden_picks.contains_key(group)
@@ -422,7 +423,10 @@ impl<'a> Walk<'a> {
             Selector::Group(group) | Selector::Element { group, .. } => {
                 self.hidden_picks.get(group).copied()
             }
-            _ => None,
+            Selector::Zone { .. }
+            | Selector::Choice { .. }
+            | Selector::FuseTarget { .. }
+            | Selector::DeckDuplicates { .. } => None,
         }
     }
 

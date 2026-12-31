@@ -1,7 +1,7 @@
 // `pnpm ward fuzz` の引数・要約・ログの読み・再実行のコマンド・子の出力の行分け。
 // 外部のプロセスは起こさず、純粋な関数・一時ディレクトリへの書き込み・メモリ上のストリームで確かめる。
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from "node:assert";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,17 +19,18 @@ import {
   type Step,
   Summary,
   checkedLastSeed,
+  formatDuration,
   fuzzCommand,
   keepSummary,
   loggedFailures,
   maxSeed,
   parseArguments,
+  parseLog,
   reportForLatest,
   reportOutput,
   rerunLines,
   seedRangeFits,
   shardRuns,
-  totalsOf,
   usage,
   writeSummary,
 } from "./fuzz.ts";
@@ -302,8 +303,8 @@ await test("the summary names its shard", () => {
   ok(summary.lines().includes("shard 2/4"));
 });
 
-/** 回の終わりに、局数・終了コード・ログの場所と `totals:` の行が足される。 */
-await test("a step adds its line and the totals", () => {
+/** 各回の終了時に局数・終了コード・ログの場所とログの集計行を要約に追記する。 */
+await test("a step adds its line and the lines copied from its log", () => {
   const summary = Summary.start("abc", false, 7n, "started", 1, []);
   const build: Step = {
     name: "build",
@@ -318,7 +319,15 @@ await test("a step adds its line and the totals", () => {
     code: 0,
     log: "out/fuzz/1/default.log",
   };
-  summary.pushStep(run, "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5");
+  summary.pushStep(
+    run,
+    parseLog(
+      "candidates: 12 of 100 hit the limit\n" +
+        "games over 8 s: 2, 20.5 s in total\n" +
+        "slowest games: seed 9 12.5 s, seed 8 8.0 s\n" +
+        "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5\n",
+    ),
+  );
   strictEqual(
     summary.lines().join("\n"),
     "commit abc\n" +
@@ -328,6 +337,9 @@ await test("a step adds its line and the totals", () => {
       "pid 1\n" +
       "build: exit code 0, output out/fuzz/1/build.log\n" +
       "default: 2000 games, exit code 0, output out/fuzz/1/default.log\n" +
+      "candidates: 12 of 100 hit the limit\n" +
+      "games over 8 s: 2, 20.5 s in total\n" +
+      "slowest games: seed 9 12.5 s, seed 8 8.0 s\n" +
       "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5\n" +
       "result: running",
   );
@@ -373,16 +385,46 @@ await test("a failed run ends failed with the rounds and seeds", () => {
   ok(!lines.includes("failed seed 18"));
 });
 
-/** ログの最後の `totals:` の行を写す。無ければ `undefined`。 */
-await test("the totals line is read from the log", () => {
-  const text =
-    "2000 games (seeds 1..2001), 10 actions\n" +
-    "totals: an older line\n" +
-    "  seed 4 step 1: old\n" +
-    "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5\n";
-  strictEqual(totalsOf(text), "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5");
-  strictEqual(totalsOf("no totals here\n"), undefined);
-  strictEqual(totalsOf(""), undefined);
+/** ログから集計行と数値を読み取る。`hidden` のログには `candidates:` の行が無い。 */
+await test("the log lines are read once into numbers and copied lines", () => {
+  const parsed = parseLog(
+    "candidates: 12 of 100 hit the limit\n" +
+      "totals: an older line\n" +
+      "  seed 4 step 1: old\n" +
+      "games over 8 s: 2, 20.5 s in total\n" +
+      "slowest games: seed 9 12.5 s, seed 8 8.0 s\n" +
+      "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5\n",
+  );
+  deepStrictEqual(parsed.numbers.totals, {
+    games: 2000,
+    actions: 10,
+    turns: 3,
+    failing: 0,
+    seconds: 4.5,
+  });
+  deepStrictEqual(parsed.numbers.candidates, { givenUp: 12, total: 100 });
+  deepStrictEqual(parsed.numbers.over8, { count: 2, seconds: 20.5 });
+  deepStrictEqual(parsed.numbers.slowest, [
+    { seed: 9n, seconds: 12.5 },
+    { seed: 8n, seconds: 8 },
+  ]);
+  deepStrictEqual(parsed.copyLines, [
+    "candidates: 12 of 100 hit the limit",
+    "games over 8 s: 2, 20.5 s in total",
+    "slowest games: seed 9 12.5 s, seed 8 8.0 s",
+    "totals: games=2000 actions=10 turns=3 failing=0 seconds=4.5",
+  ]);
+  const hidden = parseLog(
+    "games over 8 s: 1, 10.4 s in total\n" +
+      "slowest games: seed 7 10.4 s\n" +
+      "totals: games=5 actions=2 turns=1 failing=0 seconds=3.0\n",
+  );
+  strictEqual(hidden.numbers.candidates, undefined);
+  deepStrictEqual(hidden.copyLines, [
+    "games over 8 s: 1, 10.4 s in total",
+    "slowest games: seed 7 10.4 s",
+    "totals: games=5 actions=2 turns=1 failing=0 seconds=3.0",
+  ]);
 });
 
 /** 要約は一時ファイルから置き換わり、前の長い内容を残さない。 */
@@ -430,46 +472,263 @@ await test("the output is split into lines as it arrives", async () => {
   deepStrictEqual(lines, ["hello\n", "world\n", "tail"]);
 });
 
-/** 実行後の要約はそのままコードブロックで囲んで出す。 */
-await test("a passed summary is reported as it is", () => {
-  const summary = "commit abc\nseed 7\nshard 1/4\nresult: passed\n";
-  strictEqual(
-    reportOutput(summary, ["progress: 10/100 games\nseed 9 step 1: old\n"]),
-    "```\ncommit abc\nseed 7\nshard 1/4\nresult: passed\n```\n",
-  );
-});
-
-/** 実行中の要約にはログの最後の `progress:` 行を続け、落ちた局を重複なく並べる。 */
-await test("a running summary adds the last progress and unique failures", () => {
-  const summary = "commit abc\nseed 7\nstarted started\npid 1\nresult: running\n";
+/** 公開版の Nightly のログを使い、成功時の Markdown 全文を確かめる。 */
+await test("a passed run is reported as a readable table", () => {
+  const summary =
+    "commit abc\n" +
+    "working tree dirty: no\n" +
+    "seed 52864154026075277\n" +
+    "started 2026-12-31T00:00:00Z\n" +
+    "command: cargo build --release -p cardsim-probe --example fuzz\n" +
+    "pid 1\n" +
+    "build: exit code 0, output out/fuzz/2026-12-31-000000/build.log\n" +
+    "default: 25000 games, exit code 0, output out/fuzz/2026-12-31-000000/default.log\n" +
+    "candidates: 10930 of 3192124 hit the limit\n" +
+    "games over 8 s: 427, 12023.9 s in total\n" +
+    "slowest games: seed 52864154026075277 339.8 s, seed 52864154026077559 229.7 s, seed 52864154026078404 186.9 s, seed 52864154026099160 167.3 s, seed 52864154026084755 159.2 s\n" +
+    "totals: games=25000 actions=1571062 turns=405808 failing=0 seconds=7709.6\n" +
+    "mcts: 1000 games, exit code 0, output out/fuzz/2026-12-31-000000/mcts.log\n" +
+    "candidates: 395 of 148088 hit the limit\n" +
+    "games over 8 s: 24, 927.2 s in total\n" +
+    "slowest games: seed 52864154026075245 175.3 s, seed 52864154026075112 128.6 s, seed 52864154026075206 100.6 s, seed 52864154026075845 65.6 s, seed 52864154026075121 54.5 s\n" +
+    "totals: games=1000 actions=73044 turns=20041 failing=0 seconds=538.0\n" +
+    "hidden: 5000 games, exit code 0, output out/fuzz/2026-12-31-000000/hidden.log\n" +
+    "games over 8 s: 1, 10.4 s in total\n" +
+    "slowest games: seed 52864154026078211 10.4 s, seed 52864154026077864 3.7 s, seed 52864154026078764 2.9 s, seed 52864154026079135 1.5 s, seed 52864154026075569 1.4 s\n" +
+    "totals: games=5000 actions=222850 turns=63045 failing=0 seconds=207.5\n" +
+    "elapsed 8547.3 s\n" +
+    "result: passed\n";
   const logs = [
-    "progress: 10/100 games, 0 failing\n  seed 12 step 4: the queue still holds work (last actions: [EndTurn])\n",
-    "progress: 20/100 games, 1 failing\n  seed 12 step 4: the queue still holds work (last actions: [EndTurn])\n  seed 11\n",
+    {
+      name: "default.log",
+      text:
+        "candidates: 10930 of 3192124 hit the limit\n" +
+        "games over 8 s: 427, 12023.9 s in total\n" +
+        "slowest games: seed 52864154026075277 339.8 s, seed 52864154026077559 229.7 s, seed 52864154026078404 186.9 s, seed 52864154026099160 167.3 s, seed 52864154026084755 159.2 s\n" +
+        "totals: games=25000 actions=1571062 turns=405808 failing=0 seconds=7709.6\n",
+    },
+    {
+      name: "mcts.log",
+      text:
+        "candidates: 395 of 148088 hit the limit\n" +
+        "games over 8 s: 24, 927.2 s in total\n" +
+        "slowest games: seed 52864154026075245 175.3 s, seed 52864154026075112 128.6 s, seed 52864154026075206 100.6 s, seed 52864154026075845 65.6 s, seed 52864154026075121 54.5 s\n" +
+        "totals: games=1000 actions=73044 turns=20041 failing=0 seconds=538.0\n",
+    },
+    {
+      name: "hidden.log",
+      text:
+        "games over 8 s: 1, 10.4 s in total\n" +
+        "slowest games: seed 52864154026078211 10.4 s, seed 52864154026077864 3.7 s, seed 52864154026078764 2.9 s, seed 52864154026079135 1.5 s, seed 52864154026075569 1.4 s\n" +
+        "totals: games=5000 actions=222850 turns=63045 failing=0 seconds=207.5\n",
+    },
   ];
-  strictEqual(
-    reportOutput(summary, logs),
-    "```\n" +
-      "commit abc\n" +
-      "seed 7\n" +
-      "started started\n" +
-      "pid 1\n" +
-      "result: running\n" +
-      "progress: 20/100 games, 1 failing\n" +
-      "  seed 12 step 4: the queue still holds work\n" +
-      "  seed 11\n" +
-      "```\n",
-  );
+  const expected = [
+    "**Passed** in 2 h 22 min",
+    "",
+    "| Round | Games | Failing | Time | Over 8 s | Guesses given up |",
+    "| --- | ---: | ---: | ---: | ---: | ---: |",
+    "| default | 25,000 | 0 | 2 h 8 min | 427 | 10,930 of 3,192,124 (0.34%) |",
+    "| mcts | 1,000 | 0 | 9 min | 24 | 395 of 148,088 (0.27%) |",
+    "| hidden | 5,000 | 0 | 3 min | 1 | – |",
+    "",
+    "Slowest games:",
+    "",
+    "| Seed | Round | Time |",
+    "| --- | --- | ---: |",
+    "| `52864154026075277` | default | 340 s |",
+    "| `52864154026077559` | default | 230 s |",
+    "| `52864154026078404` | default | 187 s |",
+    "| `52864154026075245` | mcts | 175 s |",
+    "| `52864154026099160` | default | 167 s |",
+    "",
+    "<details><summary>Details</summary>",
+    "",
+    "```text",
+    ...summary.trimEnd().split("\n"),
+    "```",
+    "",
+    "</details>",
+  ].join("\n");
+  strictEqual(reportOutput(summary, logs), `${expected}\n`);
 });
 
-/** 各回は同じ seed から始まるので、回ごとに理由の違う失敗は両方とも残す。 */
-await test("the same seed failing for another reason in another run is kept", () => {
-  strictEqual(
-    reportOutput("result: running\n", ["seed 7 step 4: first\n", "seed 7 step 9: second\n"]),
-    "```\nresult: running\n  seed 7 step 4: first\n  seed 7 step 9: second\n```\n",
-  );
+/** 丸めた結果が60秒なら分で、60分なら時間と分で表す。 */
+await test("the duration rounds at 60 seconds and 60 minutes", () => {
+  strictEqual(formatDuration(59.6), "1 min");
+  strictEqual(formatDuration(3599), "1 h 0 min");
 });
 
-/** ディレクトリ名の日時が最も新しい要約を選び、ログを更新日時の古い順に読む。 */
+/** 失敗時は合否の下に落ちた局、再実行コマンド、回ごとの表、遅い局、細目の順に並べる。 */
+await test("a failed run lists its failures, a rerun and the tables in order", () => {
+  const summary =
+    "commit abc\n" +
+    "seed 7\n" +
+    "started started\n" +
+    "pid 1\n" +
+    "default: 100 games, exit code 1, output out/fuzz/1/default.log\n" +
+    "candidates: 2 of 10 hit the limit\n" +
+    "games over 8 s: 1, 9.0 s in total\n" +
+    "slowest games: seed 42 9.0 s\n" +
+    "totals: games=100 actions=50 turns=10 failing=2 seconds=12.0\n" +
+    "mcts: 20 games, exit code 0, output out/fuzz/1/mcts.log\n" +
+    "candidates: 0 of 5 hit the limit\n" +
+    "games over 8 s: 0, 0.0 s in total\n" +
+    "slowest games: \n" +
+    "totals: games=20 actions=10 turns=2 failing=0 seconds=3.0\n" +
+    "hidden: 30 games, exit code 0, output out/fuzz/1/hidden.log\n" +
+    "games over 8 s: 0, 0.0 s in total\n" +
+    "slowest games: \n" +
+    "totals: games=30 actions=15 turns=3 failing=0 seconds=2.0\n" +
+    "elapsed 18.4 s\n" +
+    "failed: default\n" +
+    "failed seed 42: step 4: bad | reason ``` inside\n" +
+    "failed seed 41\n" +
+    "result: failed\n";
+  const logs = [
+    {
+      name: "default.log",
+      text:
+        "  seed 42 step 4: bad | reason ``` inside (last actions: [EndTurn])\n" +
+        "  seed 41\n" +
+        "  seed 42 step 4: bad | reason ``` inside (last actions: [EndTurn])\n" +
+        "candidates: 2 of 10 hit the limit\n" +
+        "games over 8 s: 1, 9.0 s in total\n" +
+        "slowest games: seed 42 9.0 s\n" +
+        "totals: games=100 actions=50 turns=10 failing=2 seconds=12.0\n",
+    },
+    {
+      name: "mcts.log",
+      text:
+        "candidates: 0 of 5 hit the limit\n" +
+        "games over 8 s: 0, 0.0 s in total\n" +
+        "slowest games: \n" +
+        "totals: games=20 actions=10 turns=2 failing=0 seconds=3.0\n",
+    },
+    {
+      name: "hidden.log",
+      text:
+        "games over 8 s: 0, 0.0 s in total\n" +
+        "slowest games: \n" +
+        "totals: games=30 actions=15 turns=3 failing=0 seconds=2.0\n",
+    },
+  ];
+  const output = reportOutput(summary, logs);
+  ok(output.startsWith("**Failed** in 18 s\n"));
+  ok(
+    output.includes(
+      "````text\ndefault seed 42 step 4: bad | reason ``` inside\ndefault seed 41\n````",
+    ),
+  );
+  ok(
+    output.includes(
+      "```\ncargo run --quiet --release -p cardsim-probe --example fuzz -- 1 --seed 42\n```",
+    ),
+  );
+  ok(output.includes("| default | 100 | 2 | 12 s | 1 | 2 of 10 (20.00%) |"));
+  ok(output.includes("| mcts | 20 | 0 | 3 s | 0 | 0 of 5 (0.00%) |"));
+  ok(output.includes("| hidden | 30 | 0 | 2 s | 0 | – |"));
+  ok(output.includes("| `42` | default | 9 s |"));
+  ok(output.includes("````text\n" + summary.trimEnd() + "\n````"));
+  const failureAt = output.indexOf("default seed 42");
+  const rerunAt = output.indexOf("Rerun one failed game:");
+  const tableAt = output.indexOf("| Round | Games |");
+  const slowestAt = output.indexOf("Slowest games:");
+  const detailsAt = output.indexOf("<details>");
+  ok(failureAt > 0 && failureAt < rerunAt && rerunAt < tableAt);
+  ok(tableAt < slowestAt && slowestAt < detailsAt);
+});
+
+/** ビルドに失敗したら `build` とログの末尾20行を出す。 */
+await test("a failed round without a failed seed shows its log tail", () => {
+  const summary =
+    "commit abc\n" +
+    "seed 7\n" +
+    "build: exit code 1, output out/fuzz/1/build.log\n" +
+    "elapsed 2.0 s\n" +
+    "failed: build\n" +
+    "result: failed\n";
+  const lines = Array.from(
+    { length: 25 },
+    (_, index) => `line ${String(index + 1).padStart(2, "0")}`,
+  );
+  const output = reportOutput(summary, [{ name: "build.log", text: `${lines.join("\n")}\n` }]);
+  ok(output.startsWith("**Failed** in 2 s\n"));
+  ok(!output.includes("Rerun one failed game"));
+  ok(output.includes("build (no failed seed in the log)\nline 06\n"));
+  ok(output.includes("line 25\n"));
+  ok(!output.includes("line 05"));
+  ok(output.indexOf("line 25\n") < output.indexOf("| Round | Games |"));
+  ok(output.includes("| default | – | – | – | – | – |"));
+  ok(output.includes("| mcts | – | – | – | – | – |"));
+  ok(output.includes("| hidden | – | – | – | – | – |"));
+});
+
+/** 途中で止まったら最後の `progress:` と落ちた局を出す。同じ回の同じ seed は1回だけ数え、終了した回の集計値だけを表に出す。 */
+await test("a running summary shows progress, failures and finished rounds", () => {
+  const summary =
+    "commit abc\n" +
+    "seed 7\n" +
+    "default: 100 games, exit code 1, output out/fuzz/1/default.log\n" +
+    "candidates: 1 of 10 hit the limit\n" +
+    "games over 8 s: 0, 0.0 s in total\n" +
+    "slowest games: \n" +
+    "totals: games=100 actions=50 turns=10 failing=1 seconds=9.0\n" +
+    "result: running\n";
+  const logs = [
+    {
+      name: "default.log",
+      text:
+        "progress: 50/100 games, 0 failing, 30 s elapsed, about 30 s left\n" +
+        "progress: 100/100 games, 1 failing, 60 s elapsed, about 0 s left\n" +
+        "  seed 5 step 1: first (last actions: [])\n" +
+        "candidates: 1 of 10 hit the limit\n" +
+        "games over 8 s: 0, 0.0 s in total\n" +
+        "slowest games: \n" +
+        "totals: games=100 actions=50 turns=10 failing=1 seconds=9.0\n",
+    },
+    {
+      name: "mcts.log",
+      text:
+        "progress: 10/20 games, 1 failing, 30 s elapsed, about 30 s left\n" +
+        "  seed 5 step 1: first (last actions: [])\n" +
+        "  seed 5 step 1: first (last actions: [])\n",
+    },
+  ];
+  const output = reportOutput(summary, logs);
+  ok(output.startsWith("**Not finished**\n"));
+  ok(output.includes("progress: 10/20 games, 1 failing, 30 s elapsed, about 30 s left"));
+  strictEqual(output.split("seed 5 step 1: first").length - 1, 2);
+  ok(output.includes("default seed 5 step 1: first\n"));
+  ok(output.includes("mcts seed 5 step 1: first\n"));
+  ok(output.includes("| default | 100 | 1 | 9 s | 0 | 1 of 10 (10.00%) |"));
+  ok(output.includes("| mcts | – | – | – | – | – |"));
+  ok(output.includes("| hidden | – | – | – | – | – |"));
+  const progressAt = output.indexOf("Last progress:");
+  const failuresAt = output.indexOf("default seed 5");
+  const tableAt = output.indexOf("| Round | Games |");
+  ok(progressAt > 0 && progressAt < failuresAt && failuresAt < tableAt);
+});
+
+/** 落ちた局が20件を超えたら、先頭20件と残りの数だけを出す。 */
+await test("failures past twenty are counted", () => {
+  const log = Array.from(
+    { length: 23 },
+    (_, index) => `  seed ${index + 1} step 1: bad (last actions: [])\n`,
+  ).join("");
+  const summary =
+    "default: 23 games, exit code 1, output out/fuzz/1/default.log\n" +
+    "elapsed 1.0 s\n" +
+    "failed: default\n" +
+    "result: failed\n";
+  const output = reportOutput(summary, [{ name: "default.log", text: log }]);
+  ok(output.includes("default seed 1 step 1: bad\n"));
+  ok(output.includes("default seed 20 step 1: bad\n"));
+  ok(!output.includes("default seed 21"));
+  ok(output.includes("3 more failures"));
+});
+
+/** ディレクトリ名の日時が最も新しい要約と同じディレクトリのログを読む。 */
 await test("the latest summary is read with its logs", async () => {
   const root = await mkdtemp(join(tmpdir(), "ward-fuzz-report-"));
   try {
@@ -479,23 +738,17 @@ await test("the latest summary is read with its logs", async () => {
     await mkdir(newer, { recursive: true });
     await writeFile(join(older, "summary.txt"), "commit old\nresult: passed\n");
     await writeFile(join(newer, "summary.txt"), "commit new\nresult: running\n");
-    const first = join(newer, "default.log");
-    const second = join(newer, "mcts.log");
-    await writeFile(first, "progress: 10/100 games\n  seed 5 step 1: old\n");
-    await writeFile(second, "progress: 20/100 games\n  seed 5 step 1: old\n");
-    await utimes(first, new Date(1000), new Date(1000));
-    await utimes(second, new Date(2000), new Date(2000));
-    strictEqual(
-      await reportForLatest(root),
-      "```\n" +
-        "commit new\n" +
-        "result: running\n" +
-        "progress: 20/100 games\n" +
-        "  seed 5 step 1: old\n" +
-        "```\n",
-    );
+    await writeFile(join(newer, "default.log"), "progress: 10/100 games\n  seed 5 step 1: old\n");
+    await writeFile(join(newer, "mcts.log"), "progress: 20/100 games\n  seed 5 step 1: old\n");
+    const newerOutput = await reportForLatest(root);
+    ok(newerOutput.startsWith("**Not finished**\n"));
+    ok(newerOutput.includes("progress: 20/100 games"));
+    ok(newerOutput.includes("default seed 5 step 1: old\n"));
+    ok(newerOutput.includes("mcts seed 5 step 1: old\n"));
     await rm(join(newer, "summary.txt"));
-    strictEqual(await reportForLatest(root), "```\ncommit old\nresult: passed\n```\n");
+    const olderOutput = await reportForLatest(root);
+    ok(olderOutput.startsWith("**Passed** in –\n"));
+    ok(olderOutput.includes("```text\ncommit old\nresult: passed\n```"));
     await rm(older, { recursive: true, force: true });
     strictEqual(await reportForLatest(root), `${NO_SUMMARY_LINE}\n`);
   } finally {

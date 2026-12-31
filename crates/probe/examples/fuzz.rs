@@ -15,7 +15,8 @@
 //!
 //! 回っている間は、30秒ごとの経過を標準エラーに出し、30秒を超えて続いている局の seed と秒数を添える。
 //! 落ちた局は見つけた時点で1行を標準エラーに出すので、途中で止められても落ちた seed がログに残る。
-//! 最後に8秒を超えた局の数と合計の秒数、遅い局の seed と秒数を出し、`totals:` の1行を標準出力に出す。
+//! 最後に8秒を超えた局数と合計時間、遅い局の seed と秒数、`totals:` の行を標準出力に出す。
+//! `pnpm ward fuzz` はこれらの行と `candidates:` の行（`--hidden` では出さない）を `summary.txt` に写す。
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -139,6 +140,7 @@ impl Progress {
     }
 
     /// [`SLOW_GAME`] を超えた局数と合計時間を1行目に、所要時間の長い順に最大 `SLOWEST` 局を2行目に出す。
+    /// `pnpm ward fuzz` はどちらも `summary.txt` に写す。
     fn timing_lines(&self) -> [String; 2] {
         let finished = self.clock().finished.clone();
         let slow = finished.iter().filter(|&&(elapsed, _)| elapsed > SLOW_GAME);
@@ -212,7 +214,7 @@ fn progress_line(done: u64, games: u64, failing: u64, elapsed: Duration) -> Stri
     )
 }
 
-/// 集計の1行。`pnpm ward fuzz` が `summary.txt` に写す。
+/// 各回の集計。`pnpm ward fuzz` が `summary.txt` に写す。
 fn totals_line(games: u64, steps: usize, turns: u64, failing: usize, seconds: f64) -> String {
     format!(
         "totals: games={games} actions={steps} turns={turns} failing={failing} seconds={seconds:.1}"

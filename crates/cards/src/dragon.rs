@@ -6,9 +6,8 @@ use alloc::vec;
 use cardsim_core::effect::{Event, EvolveKind, Target::*};
 use cardsim_core::{
     Ability, Actor, AllyFilter, AttackTargetKind, CardDb, CardFilter, CardId, CardKind,
-    ChoiceFilter::*, Class, Cond, CostChange, DeckBanish, Effect::*, EvolutionKind,
-    EvolutionMethod, Keywords, Rewrite, Tribes, Trigger, Trigger::*, TurnSide, Until, Value, Watch,
-    Zone,
+    ChoiceFilter::*, Class, Cond, CostChange, Effect::*, EvolutionKind, EvolutionMethod, Keywords,
+    Rewrite, Tribes, Trigger, Trigger::*, TurnSide, Until, Value, Watch, Zone,
 };
 
 use crate::Registry;
@@ -54,7 +53,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![Ability::new(
             SuperEvolve,
             Seq(vec![
-                BanishDeck(DeckBanish::Costs(0b10_1010_1010)),
+                BanishDeck(CardFilter {
+                    cost_in: Some(0b10_1010_1010),
+                    ..CardFilter::ANY
+                }),
                 SplitDamage(EnemyFollowers, Value::DeckBanishedCount),
             ]),
         )],
@@ -1842,7 +1844,10 @@ pub(crate) fn register(r: &mut impl Registry) {
         vec![Ability::new(
             Fanfare,
             Seq(vec![
-                BanishDeck(DeckBanish::OriginalCostAtMost(4)),
+                BanishDeck(CardFilter {
+                    max_original_cost: Some(4),
+                    ..CardFilter::ANY
+                }),
                 DiscardHandMatching(CLUE_AMULET),
                 RepeatX(
                     Value::DiscardedCount,

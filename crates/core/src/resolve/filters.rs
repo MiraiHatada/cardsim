@@ -35,6 +35,10 @@ impl CardFilter {
             && self.life.is_none_or(|l| def.life == i32::from(l))
             && (!self.fusion || def.has_fusion())
             && self.min_original_cost.is_none_or(|m| def.cost >= m)
+            && self.max_original_cost.is_none_or(|m| def.cost <= m)
+            && self
+                .cost_in
+                .is_none_or(|set| cost < 16 && set & (1 << cost) != 0)
     }
 }
 
