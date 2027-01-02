@@ -20,7 +20,7 @@ use crate::moments::{KeywordChange, LeaderMarkChange, StatsChange, ViewEvent};
 use crate::occurrence::{BoardLeave, Occurrence};
 use crate::reserve::try_any;
 use crate::state::{Evolution, Faith, LeaderMarks};
-use crate::trace::Narrow;
+use crate::trace::{DrawFilterRef, Narrow};
 
 /// 同じ契機の段の片側。手札 → 信仰 → クレスト → 場のカードの順に積む [rule:resolve.same-trigger-order]。
 struct Side<'a> {
@@ -161,6 +161,14 @@ fn direct_summon_cond(effect: &Effect) -> Option<&Cond> {
 pub(super) fn has_direct_summon(def: &CardDef) -> bool {
     def.card_abilities()
         .any(|(_, ability)| direct_summon_cond(&ability.effect).is_some())
+}
+
+/// 【直接召喚】を持つカードすべて。カードIDの昇順。
+pub(crate) fn cards_with_direct_summon(db: &CardDb) -> alloc::sync::Arc<[CardId]> {
+    db.iter()
+        .filter(|def| has_direct_summon(def))
+        .map(|def| def.id)
+        .collect()
 }
 
 /// `watcher` の側のターン終了の照合。`turn` はターンを終える席。
@@ -1097,8 +1105,8 @@ impl Game {
                 QueueItem::Ability(entry) => self.resolve_queued(db, entry)?,
                 QueueItem::HandGroup(group) => self.expand_hand_group(db, group),
                 QueueItem::DirectSummon(seat, kind) => self.direct_summon(db, seat, kind)?,
-                QueueItem::TurnEndDirectSummon(seat, candidates) => {
-                    self.direct_summon_settled(db, seat, &candidates)?;
+                QueueItem::TurnEndDirectSummon(seat, candidates, due) => {
+                    self.direct_summon_settled(db, seat, &candidates, &due)?;
                 }
                 QueueItem::FaithGain(seat, source) => self.gain_faith(seat, source),
                 QueueItem::CrestCountdown(seat, id, card) => {
@@ -1180,6 +1188,27 @@ impl Game {
         })
     }
 
+    /// デッキにあれば `kind` の時点で【直接召喚】されるカード。真のデッキは読まない。
+    /// 記録にだけ使うので、封をしていなければ空。
+    pub(crate) fn due_direct_summons(
+        &self,
+        db: &CardDb,
+        seat: Seat,
+        kind: DirectSummonKind,
+    ) -> Result<Vec<CardId>, Unseen> {
+        let Some(trace) = self.history.get() else {
+            return Ok(Vec::new());
+        };
+        let ctx = self.eval_ctx(seat, 0, false);
+        let mut due = Vec::new();
+        for &card in trace.direct_summons().iter() {
+            if self.direct_summon_matches(db, card, kind, &ctx)? {
+                due.push(card);
+            }
+        }
+        Ok(due)
+    }
+
     /// ターン終了ボタンを押した時点で【直接召喚】の条件を満たすデッキのカードを集める [rule:turn-end.settled]。
     pub(crate) fn turn_end_direct_summon_candidates(
         &self,
@@ -1206,7 +1235,8 @@ impl Game {
         kind: DirectSummonKind,
     ) -> Result<(), Halt> {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.direct_summon_with(db, seat, kind, &ctx, None)
+        let due = self.due_direct_summons(db, seat, kind)?;
+        self.direct_summon_with(db, seat, kind, &ctx, None, &due)
     }
 
     /// ターン終了ボタンを押した時点の候補だけから【直接召喚】する [rule:turn-end.settled]。
@@ -1216,9 +1246,23 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         candidates: &[(InstanceId, CardId)],
+        due: &[CardId],
     ) -> Result<(), Halt> {
         let ctx = self.eval_ctx(seat, 0, false);
-        self.direct_summon_with(db, seat, DirectSummonKind::TurnEnd, &ctx, Some(candidates))
+        // 宣言の後にデッキへ入った・デッキで変身したカードは、条件を満たしても候補にならない。そのときは、出なくてもデッキに無いとは言えない。
+        let changed = self
+            .history
+            .get()
+            .is_some_and(|trace| trace.deck_changed_since_turn_end(seat));
+        let due = if changed { &[] } else { due };
+        self.direct_summon_with(
+            db,
+            seat,
+            DirectSummonKind::TurnEnd,
+            &ctx,
+            Some(candidates),
+            due,
+        )
     }
 
     fn direct_summon_with(
@@ -1228,6 +1272,7 @@ impl Game {
         kind: DirectSummonKind,
         ctx: &Ctx,
         settled: Option<&[(InstanceId, CardId)]>,
+        due: &[CardId],
     ) -> Result<(), Halt> {
         let mut cards: Vec<CardId> = Vec::new();
         loop {
@@ -1251,6 +1296,19 @@ impl Game {
                 }
             }
             if pool.is_empty() {
+                // 場に空きがあるのに出なかったカードは、デッキに無いと両者に分かる。
+                // 1枚出たカードは、同名がデッキに残っていても続けて出ないので、何も分からない。
+                for &card in due.iter().filter(|card| !cards.contains(card)) {
+                    let filter = CardFilter {
+                        card: Some(card),
+                        ..CardFilter::ANY
+                    };
+                    self.commit(Occurrence::DeckLacks {
+                        seat,
+                        filter: DrawFilterRef::certain(&filter),
+                        distinct: false,
+                    });
+                }
                 return Ok(());
             }
             // 【直接召喚】の候補は山札の集まり。中から乱数で1枚選ぶ [fact:deck.draw-random]。
@@ -1321,9 +1379,12 @@ impl Game {
         }
         // 働いた能力は対象を聞かない。選択の枠は空のまま。
         // 手札・デッキで働く能力の解決中は、`publish` で両者に知らせる出来事を除き、持ち主だけに知らせる [rule:visible.hand-events]。
+        // 捨てられたときの能力も、コストの条件が合わず何も起きなければ持ち主だけに知らせる [rule:discard.idle-hidden]。
+        let discarded = matches!(&ability.trigger, Trigger::On(watch) if watch.event == crate::effect::Event::Discarded);
+        let idle = discarded && q.cost.is_some_and(|cost| ability.effect.idle_at_cost(cost));
         let previous = self
             .listeners
-            .set_private_to(in_hand.then_some(q.controller));
+            .set_private_to((in_hand || idle).then_some(q.controller));
         let public_source = self.on_field(q.source) || q.gone.is_some();
         self.commit(Occurrence::AbilityFired {
             seat: q.controller,
@@ -1884,7 +1945,7 @@ mod tests {
         use crate::action::Action;
         use crate::effect::{Ability, Cond, Effect, Watch};
         use crate::state::ReserveCard;
-        use crate::trace::{Decided, SeatSet};
+        use crate::trace::Decided;
 
         let mut db = CardDb::new();
         db.insert(CardDef {
@@ -2034,7 +2095,7 @@ mod tests {
         game.queue_drawn_triggers(&db, stored(seat, Some(hand_id), CardId::new(1)))
             .expect("a seen card");
         let mut ctx = game.eval_ctx(seat, 0, false);
-        game.discard(&db, &mut ctx, |_| true, SeatSet::ALL, Decided::Whole)
+        game.discard(&db, &mut ctx, |_| true, |_, _| Decided::Whole)
             .expect("a seen card");
         game.queue_amulet_engaged(&db, stored(seat, None, CardId::new(2)));
         game.queue_ally_fused(

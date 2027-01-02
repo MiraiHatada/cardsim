@@ -843,9 +843,10 @@ impl HashUpToIds for QueueItem {
                 seat.hash_up_to_ids(h);
                 kind.hash_up_to_ids(h);
             }
-            QueueItem::TurnEndDirectSummon(seat, candidates) => {
+            QueueItem::TurnEndDirectSummon(seat, candidates, due) => {
                 seat.hash_up_to_ids(h);
                 candidates.hash_up_to_ids(h);
+                due.hash_up_to_ids(h);
             }
             QueueItem::FaithGain(seat, source) => {
                 seat.hash_up_to_ids(h);

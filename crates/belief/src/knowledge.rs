@@ -7,9 +7,9 @@
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    CardFilter, CardId, DrawMethod, EnterSource, Event, Game, GroupRef, HandOrigin, HandPublic,
-    InstanceId, Latent, LeaveTo, Picker, PublicPlay, RandomClass, ReserveMutation, ReserveZone,
-    Seat, Selector, Trace, UnordMap,
+    CardFilter, CardId, DrawFilter, DrawMethod, EnterSource, Event, Game, GroupRef, HandOrigin,
+    HandPublic, InstanceId, Latent, LeaveTo, Picker, PublicPlay, RandomClass, ReserveMutation,
+    ReserveZone, Seat, Selector, Trace, UnordMap,
 };
 
 use crate::public::{OwnZones, PublicBoard};
@@ -94,14 +94,23 @@ pub enum KnowledgeEvent {
         kind: Reveal<CardId>,
     },
     /// 絞って引く効果が、適合するカードが無くて引けなかった。文面と手札が増えないことは見える。
-    DrawMissed {
+    DeckLacks {
         seat: Seat,
-        filter: CardFilter,
+        filter: DrawFilter,
         distinct: bool,
     },
     Gathered {
         group: GroupRef,
         cards: Reveal<Vec<InstanceId>>,
+        /// まとまりの札を加えた `Enter` の番号。札が見えなくても分かる。加えた札でなければ `None`。
+        from: Option<Vec<GroupRef>>,
+    },
+    /// まとまり `group` のうち `filter` に合う札を場に出した。`all` なら、残った札はどれも合わない [rule:draw.summon-drawn]。
+    PutFromGroup {
+        group: GroupRef,
+        filter: CardFilter,
+        units: Vec<InstanceId>,
+        all: bool,
     },
     Pick {
         from: Selector,
@@ -485,18 +494,35 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
         Event::TurnStart { .. } => {
             unreachable!("turn starts are dropped by project")
         }
-        Event::DrawMissed {
+        Event::DeckLacks {
             seat: owner,
             filter,
             distinct,
-        } => KnowledgeEvent::DrawMissed {
+        } => KnowledgeEvent::DeckLacks {
             seat: *owner,
             filter: filter.clone(),
             distinct: *distinct,
         },
-        Event::Gathered { group, cards } => KnowledgeEvent::Gathered {
+        // 効果の文面も、場に出た個体も、場の空きも公開。
+        Event::PutFromGroup {
+            group,
+            filter,
+            units,
+            all,
+        } => KnowledgeEvent::PutFromGroup {
+            group: hidden.group(*group, seat),
+            filter: filter.clone(),
+            units: units.clone(),
+            all: *all,
+        },
+        Event::Gathered { group, cards, from } => KnowledgeEvent::Gathered {
             group: hidden.group(*group, seat),
             cards: hidden.reveal(cards, seat),
+            from: from.as_ref().map(|from| {
+                from.iter()
+                    .map(|&group| hidden.group(group, seat))
+                    .collect()
+            }),
         },
         Event::Pick {
             from,

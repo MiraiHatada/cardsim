@@ -1234,3 +1234,30 @@ fn assert_order(trace: &[String], expected: &[String]) {
         );
     }
 }
+
+/// 【直接召喚】の条件は、両者に見える値だけを読む。
+/// 出なかったことから山札に無いと分かるのは、条件を満たしたことが両者に見えるから。隠れた値を読む条件のカードが増えたら、記録する所を見直す。
+#[test]
+fn direct_summon_conditions_read_only_public_values() {
+    use cardsim_core::{Cond, Effect};
+    let db = card_db();
+    let mut found = Vec::new();
+    for def in db.iter() {
+        for (_, ability) in def.card_abilities() {
+            if let Effect::If(cond, then) = &ability.effect
+                && matches!(**then, Effect::DirectSummon)
+            {
+                assert!(
+                    matches!(
+                        cond,
+                        Cond::BattleEvolvesAtLeast(_) | Cond::PlayedOriginalCostsInclude(..)
+                    ),
+                    "{}: {cond:?}",
+                    def.id.raw()
+                );
+                found.push(def.id.raw());
+            }
+        }
+    }
+    assert_eq!(found, [SANDALPHON, ZERAEL]);
+}

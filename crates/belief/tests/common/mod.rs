@@ -135,6 +135,10 @@ pub(crate) const CROSS_ZONE_SPELL: u32 = 69;
 pub(crate) const RANDOM_DISCARD_SPELL: u32 = 70;
 /// コスト0のフォロワー。【ファンファーレ】で手札のスペルを1枚ランダムに選び、`GROWN_TOKEN` に変身させる。
 pub(crate) const PROOF_FOLLOWER: u32 = 71;
+/// 手札の `FAT` 以外をすべて捨てるスペル。
+pub(crate) const DISCARD_EXCEPT_FAT_SPELL: u32 = 131;
+/// 捨てると能力が働いて、両者に何を捨てたかが分かるスペル。
+pub(crate) const LOUD_SPELL: u32 = 132;
 /// コスト0のスペル：自分の手札に `ADDED_TOKEN` を1枚加える。
 pub(crate) const ADD_TOKEN_SPELL: u32 = 72;
 /// `ADD_TOKEN_SPELL` が加えるコスト0のフォロワー。
@@ -164,6 +168,12 @@ pub(crate) const RETURN_OPTION_SPELL: u32 = 86;
 /// 同じ発動の前の能力が加えたカードに【守護】を与えてから、結果を隠す選択肢で加えたカードにキーワードをさらに与える。
 /// 選択肢のまとまりの後に、別のまとまり（`Target::AddedThisActivation`）の `Gathered` が積まれる。
 pub(crate) const ACTIVATION_OPTION_SPELL: u32 = 87;
+/// コスト0のスペル。1つ目の能力で1枚引き、2つ目の能力でさらに1枚引いて、後の1枚だけのコストを-1する。
+pub(crate) const TWO_DRAWS_SPELL: u32 = 128;
+/// 手札のカード1枚を素材にできる【融合】のスペル。素材のコストが3以上なら `GROWN_TOKEN` に、そうでなければ `FUSED_TOKEN` に変身する。
+pub(crate) const COST_FUSE_SPELL: u32 = 129;
+/// コスト0のスペル。1枚引き、それがフォロワーなら場に出す。
+pub(crate) const DRAW_AND_PUT_SPELL: u32 = 130;
 /// コスト0のスペル：手札のカードを1枚ランダムにデッキに戻す。
 pub(crate) const HAND_TO_DECK_SPELL: u32 = 74;
 /// コスト0のフォロワー。【ファンファーレ】で手札のフォロワーのうちコストが2以下のものを1枚ランダムに選び、`GROWN_TOKEN` に変身させる。
@@ -838,6 +848,28 @@ pub(crate) fn db() -> CardDb {
         ],
     ));
     db.insert(spell(
+        COST_FUSE_SPELL,
+        1,
+        vec![
+            Ability::new(
+                Trigger::Fused,
+                Effect::IfElse(
+                    cardsim_core::Cond::FusedCostAtLeast(3),
+                    Box::new(Effect::TransformThis(CardId::new(GROWN_TOKEN))),
+                    Box::new(Effect::TransformThis(CardId::new(FUSED_TOKEN))),
+                ),
+            )
+            .choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                1,
+            ),
+        ],
+    ));
+    db.insert(spell(
         CROSS_ZONE_SPELL,
         0,
         vec![Ability::new(
@@ -871,6 +903,23 @@ pub(crate) fn db() -> CardDb {
         vec![
             Ability::new(Trigger::Spell, Effect::Discard(0)).choose(ChoiceFilter::AllyHandCard, 1),
         ],
+    ));
+    db.insert(spell(
+        DISCARD_EXCEPT_FAT_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::DiscardHandExcept(CardId::new(FAT)),
+        )],
+    ));
+    db.insert(spell(
+        LOUD_SPELL,
+        3,
+        vec![Ability::new(
+            cardsim_core::Watch::on(cardsim_core::effect::Event::Discarded)
+                .at(cardsim_core::Zone::HAND),
+            Effect::Damage(cardsim_core::effect::Target::EnemyLeader, 1.into()),
+        )],
     ));
     db.insert(CardDef {
         id: CardId::new(BIG),
@@ -1056,6 +1105,37 @@ pub(crate) fn db() -> CardDb {
                 ]),
             ),
         ],
+    ));
+    db.insert(spell(
+        TWO_DRAWS_SPELL,
+        0,
+        vec![
+            Ability::new(Trigger::Spell, Effect::Draw(Value::Const(1))),
+            Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::Draw(Value::Const(1)),
+                    Effect::ModifyCost(EffectTarget::Added, -1),
+                ]),
+            ),
+        ],
+    ));
+    db.insert(spell(
+        DRAW_AND_PUT_SPELL,
+        0,
+        vec![Ability::new(
+            Trigger::Spell,
+            Effect::Seq(vec![
+                Effect::Draw(Value::Const(1)),
+                Effect::PutOnBoard(
+                    EffectTarget::Added,
+                    CardFilter {
+                        kind: Some(CardKind::Follower),
+                        ..CardFilter::ANY
+                    },
+                ),
+            ]),
+        )],
     ));
     db.insert(spell(
         HAND_KEYWORD_SPELL,

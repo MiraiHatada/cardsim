@@ -2681,7 +2681,7 @@ pub enum Effect {
     DiscardHandMatching(CardFilter),
     /// 手札の条件に適合するカードを1枚だけ乱数で捨てる（(card:11042310)・(card:11043110)）。
     /// 捨てたら `then` を働かせる。
-    /// 候補と、その中のどれを選んだか、捨てたカードは持ち主だけが知る [rule:discard.hand-clue]。
+    /// 候補と、その中のどれを選んだか、捨てたカードは持ち主だけが知る [rule:discard.hidden]。
     /// 相手には手札から墓場へ1枚動いたことだけが見える。
     /// 候補が無ければ何もしない（`then` も働かない）。
     DiscardRandomHandMatching {
@@ -3713,6 +3713,56 @@ impl Ability {
             count: count.into(),
         });
         self
+    }
+}
+
+impl Cond {
+    /// 融合した素材だけで決まる条件の答え。ほかの条件は `None`。
+    pub(crate) fn on_materials(&self, cost: i32, kinds: usize) -> Option<bool> {
+        match self {
+            Cond::FusedCostAtLeast(n) => Some(cost >= i32::from(*n)),
+            Cond::FusedKindsAtLeast(n) => Some(kinds >= usize::from(*n)),
+            _ => None,
+        }
+    }
+}
+
+impl Effect {
+    /// 自身のコストの条件がどれも合わず、何も起きないか。ほかの条件や対象の有無は見ない。
+    pub(crate) fn idle_at_cost(&self, cost: u8) -> bool {
+        match self {
+            Effect::Seq(parts) => parts.iter().all(|part| part.idle_at_cost(cost)),
+            Effect::If(Cond::ThisCostIs(n), then) => *n != cost || then.idle_at_cost(cost),
+            _ => false,
+        }
+    }
+    /// 「これに【融合】したとき」の効果が、これを変身させるカード。[`crate::CardDef::transformed_when_fused`] の1つの能力の分。
+    pub(crate) fn transformed_when_fused(&self, cost: i32, kinds: usize) -> Option<Option<CardId>> {
+        match self {
+            Effect::TransformThis(card) => Some(Some(*card)),
+            Effect::Seq(steps) => {
+                let mut result = None;
+                for step in steps {
+                    result = result.or(step.transformed_when_fused(cost, kinds)?);
+                }
+                Some(result)
+            }
+            Effect::If(cond, then) => {
+                if cond.on_materials(cost, kinds)? {
+                    then.transformed_when_fused(cost, kinds)
+                } else {
+                    Some(None)
+                }
+            }
+            Effect::IfElse(cond, then, otherwise) => {
+                if cond.on_materials(cost, kinds)? {
+                    then.transformed_when_fused(cost, kinds)
+                } else {
+                    otherwise.transformed_when_fused(cost, kinds)
+                }
+            }
+            _ => None,
+        }
     }
 }
 

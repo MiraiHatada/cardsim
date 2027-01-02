@@ -934,7 +934,8 @@ impl<'r, 't, 'a> Truth<'r, 't, 'a> {
                     && value.truth == true_value.truth
                     && drew == true_drew
             }
-            (Event::DrawMissed { .. }, Event::DrawMissed { .. }) => core == truth,
+            (Event::DeckLacks { .. }, Event::DeckLacks { .. })
+            | (Event::PutFromGroup { .. }, Event::PutFromGroup { .. }) => core == truth,
             _ => false,
         }
     }
@@ -1245,50 +1246,6 @@ impl Chooser for Truth<'_, '_, '_> {
                 Err(self.fail(Some(ChoiceKind::HiddenOption), detail))
             }
         }
-    }
-
-    fn gathered(&mut self, guess: Vec<InstanceId>) -> Vec<InstanceId> {
-        let Some(Event::Gathered { cards, .. }) = self.truth_event() else {
-            return guess;
-        };
-        let ids: Option<Vec<InstanceId>> = cards
-            .truth
-            .iter()
-            .map(|id| self.to_core.get(id).copied())
-            .collect();
-        // 進め直しに居ない個体は、積むときの突き合わせで締め出しになる。
-        let Some(ids) = ids else { return guess };
-        if ids != guess {
-            self.approximated.push(Approximation {
-                kind: ApproxKind::GatheredGuess,
-                at: self.at,
-            });
-        }
-        ids
-    }
-
-    fn materials(&mut self, guess: Vec<CardId>) -> Vec<CardId> {
-        let Some(Event::Mutate {
-            op: ReserveMutation::Fuse { materials, .. },
-            ..
-        }) = self.truth_event()
-        else {
-            return guess;
-        };
-        // 推測で埋めてよいのは種類だけ。順だけの違いは差し替えず、突き合わせで締め出しにする。
-        let sorted = |kinds: &[CardId]| {
-            let mut kinds = kinds.to_vec();
-            kinds.sort_unstable();
-            kinds
-        };
-        if sorted(materials) == sorted(&guess) {
-            return guess;
-        }
-        self.approximated.push(Approximation {
-            kind: ApproxKind::FuseMaterials,
-            at: self.at,
-        });
-        materials.clone()
     }
 
     fn count(&mut self, guess: usize) -> usize {

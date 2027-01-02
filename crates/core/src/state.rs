@@ -913,7 +913,8 @@ pub(crate) enum QueueItem {
     DirectSummon(Seat, DirectSummonKind),
     /// ターン終了ボタンを押した時点で条件を満たした【直接召喚】の候補（個体IDとカードID）。
     /// 解決時には条件を判定し直さない [rule:turn-end.settled]。
-    TurnEndDirectSummon(Seat, Vec<(InstanceId, CardId)>),
+    /// 最後の欄は、デッキにあれば候補になったカードの一覧。公開の値だけから決まる。
+    TurnEndDirectSummon(Seat, Vec<(InstanceId, CardId)>, Vec<CardId>),
     /// `Seat` と元のカードの `CardId` で指定した【信仰】の信仰値を1増やす。
     /// この信仰が得た能力より先に積む [rule:faith.increase-timing] [rule:faith.step-order] [rule:faith.order]。
     FaithGain(Seat, CardId),
@@ -1547,7 +1548,8 @@ impl Game {
             history: History::default(),
             listeners: Listeners::default(),
         };
-        game.history.seal();
+        game.history
+            .seal(crate::resolve::cards_with_direct_summon(db));
         for seat in [Seat::First, Seat::Second] {
             // 初期リストを、そのままの位置で積む。
             let cards: Vec<(InstanceId, CardId)> = game
@@ -1645,7 +1647,8 @@ impl Game {
                 }
             }
         }
-        self.history.seal();
+        self.history
+            .seal(crate::resolve::cards_with_direct_summon(db));
         for seat in [Seat::First, Seat::Second] {
             let listed =
                 |h: &ReserveCard| (h.id, h.seen().expect("a normal board has no unseen card").0);

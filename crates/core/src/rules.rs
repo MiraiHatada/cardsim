@@ -18,7 +18,7 @@ use crate::state::{
     OPENING_HAND, Outcome, Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat,
     Unit, Unseen,
 };
-use crate::trace::{DrawMethod, EntryView, PublicPlay, SeatSet};
+use crate::trace::{DrawFilterRef, DrawMethod, EntryView, PublicPlay, SeatSet};
 
 /// 進化が解禁される席ごとの自分のターン数 [rule:evolve.unlock]。
 pub const EVOLVE_TURN: [u32; 2] = [5, 4];
@@ -687,8 +687,9 @@ impl Game {
         // デッキで働く自分のターン終了時：場のカードの能力の後、それが破壊したカードのラストワードの前（《カードQ&A:10903210》）。
         // ターン終了ボタンを押した時点で条件を判定し、解決時には判定し直さない [rule:turn-end.settled]。
         let candidates = self.turn_end_direct_summon_candidates(db, seat)?;
+        let due = self.due_direct_summons(db, seat, DirectSummonKind::TurnEnd)?;
         self.queue
-            .push_back(QueueItem::TurnEndDirectSummon(seat, candidates));
+            .push_back(QueueItem::TurnEndDirectSummon(seat, candidates, due));
         // 「相手のターン終了時」の能力は、相手のクレストを付与された順に積み、次に相手の場のカードを古い順に積む [rule:turn-end.enemy-crests]。
         self.queue_opponent_turn_end_stage(db, seat.other(), turn_common)?;
         self.drain_queue(db)?;
@@ -742,7 +743,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         mut card: ReserveCard,
-        method: DrawMethod<&CardFilter>,
+        method: DrawMethod<DrawFilterRef<'_>>,
     ) -> Result<Option<(InstanceId, WatchCommon)>, Halt> {
         if self.player(seat).hand.len() >= MAX_HAND {
             // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。

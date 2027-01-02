@@ -14,8 +14,8 @@ use crate::moments::{AttackTarget, KeywordChange, StatsChange, ViewEvent};
 use crate::random::RandomValue;
 use crate::state::{Evolution, Game, InstanceId, ReserveMutation, ReserveZone, Seat};
 use crate::trace::{
-    Decided, DrawMethod, EnterSource, GroupRef, Latent, LeaveTo, Narrow, PublicPlay, RandomClass,
-    SeatSet, Selector,
+    Decided, DrawFilterRef, DrawMethod, EnterSource, GroupRef, Latent, LeaveTo, Narrow, PublicPlay,
+    RandomClass, SeatSet, Selector,
 };
 
 /// 場に出たカードが手札・デッキを離れたときの記録に使う値。
@@ -35,7 +35,7 @@ pub(crate) enum EnterSpec<'a> {
         card_known_to: SeatSet,
     },
     Drawn {
-        method: DrawMethod<&'a CardFilter>,
+        method: DrawMethod<DrawFilterRef<'a>>,
     },
     Generated {
         card: CardId,
@@ -205,7 +205,7 @@ pub(crate) enum Occurrence<'a> {
         id: InstanceId,
         at: usize,
         drawn: DrawnCard,
-        method: DrawMethod<&'a CardFilter>,
+        method: DrawMethod<DrawFilterRef<'a>>,
     },
     AddedToHand {
         seat: Seat,
@@ -220,7 +220,7 @@ pub(crate) enum Occurrence<'a> {
         card: CardId,
         known_to: SeatSet,
         /// デッキから引いて燃えたカードの個体と引き方。作ったカードやコピーは `None`。
-        from_deck: Option<(InstanceId, DrawMethod<&'a CardFilter>)>,
+        from_deck: Option<(InstanceId, DrawMethod<DrawFilterRef<'a>>)>,
     },
     Discarded {
         seat: Seat,
@@ -351,9 +351,9 @@ pub(crate) enum Occurrence<'a> {
         value: &'a RandomValue,
         drew: bool,
     },
-    DrawMissed {
+    DeckLacks {
         seat: Seat,
-        filter: &'a CardFilter,
+        filter: DrawFilterRef<'a>,
         distinct: bool,
     },
     Mutate {
@@ -1051,13 +1051,13 @@ impl Game {
                 }
                 None
             }
-            Occurrence::DrawMissed {
+            Occurrence::DeckLacks {
                 seat,
                 filter,
                 distinct,
             } => {
                 if self.is_sealed() {
-                    self.trace_draw_missed(seat, filter, distinct);
+                    self.trace_deck_lacks(seat, filter.seen(), distinct);
                 }
                 None
             }

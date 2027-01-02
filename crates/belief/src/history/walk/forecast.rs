@@ -5,13 +5,17 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-use cardsim_core::{CardId, InstanceId, ReserveZone};
+use cardsim_core::{CardDb, CardId, InstanceId, ReserveZone};
 
 use super::super::assign::{Back, Edit, Need, Pool, Pools, Shift, Slots, Stock, Table, Workspace};
 
 use super::super::choose::Chooser;
 use super::super::select::{Estimate, floored};
 use super::{Key, Walk};
+
+/// 見えた枚数から求めた確率の下限。
+/// 枚数は山札に入る札や条件で引く札を数えずに求めるので、ありえないとは言い切らない。
+const COUNTED_FLOOR: f64 = 0.02;
 
 /// 手にある札か、公開で手札に来る札。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -430,6 +434,49 @@ impl Forecast {
         })
     }
 }
+
+/// 後で見えた「条件に合う札が山札に何枚あったか」から決まる、今の引きの重み。
+struct Counted<'a> {
+    filter: &'a cardsim_core::CardFilter,
+    /// 条件に合う札と合わない札の重み。
+    fits: f64,
+    misfits: f64,
+}
+
+impl<'a> Counted<'a> {
+    /// 山札 `len` 枚のうち `matching` 枚が条件に合い、あと `draws` 枚引いた後に `left` 枚が残る。
+    ///
+    /// どの引きも同じ立場なので、今の1枚が合う確率は、合う札を引く枚数を残りの引きで割った値。
+    fn new(
+        filter: &'a cardsim_core::CardFilter,
+        len: usize,
+        matching: usize,
+        left: usize,
+        draws: usize,
+    ) -> Option<Self> {
+        if draws == 0 || matching == 0 || matching == len {
+            return None;
+        }
+        let wanted = matching.saturating_sub(left) as f64 / draws as f64;
+        let wanted = wanted.clamp(COUNTED_FLOOR, 1.0 - COUNTED_FLOOR);
+        let plain = matching as f64 / len as f64;
+        Some(Self {
+            filter,
+            fits: wanted / plain,
+            misfits: (1.0 - wanted) / (1.0 - plain),
+        })
+    }
+
+    fn weight(&self, db: &CardDb, kind: CardId) -> f64 {
+        let def = db.get(kind);
+        if self.filter.matches_at(def, def.cost) {
+            self.fits
+        } else {
+            self.misfits
+        }
+    }
+}
+
 impl<C: Chooser> Walk<'_, '_, C> {
     /// 名前の付いた個体は、1つずつの区分。
     fn key_of(&self, id: InstanceId, kind: CardId) -> Key {
@@ -752,10 +799,41 @@ impl<C: Chooser> Walk<'_, '_, C> {
         }
         let mut odds = floored(weights);
         odds.unplaceable = unplaceable;
+        let deck = self.zone_cards(self.opp, ReserveZone::Deck);
+        let counted = self.counted(at, slot, deck.iter().map(cardsim_core::ReserveCard::card));
         for (w, kind) in odds.weights.iter_mut().zip(kinds) {
-            *w *= self.memory.draw_weight(kind, at);
+            *w *= self.memory.draw_weight(kind, at)
+                * counted.as_ref().map_or(1.0, |c| c.weight(self.db, kind));
         }
         odds
+    }
+
+    /// `slot` 番の枠の後で山札の条件に合う札の枚数が見えるなら、その枚数に合わせて引く重み。`deck` は今の山札の種類。
+    fn counted(
+        &self,
+        at: usize,
+        slot: usize,
+        deck: impl Iterator<Item = CardId>,
+    ) -> Option<Counted<'_>> {
+        let analysis = self.analysis;
+        let (until, filter, left) = analysis
+            .deck_counts
+            .iter()
+            .find(|(until, ..)| *until > at)?;
+        // 山札へ戻る枠は枚数を減らさない。
+        if analysis.doomed.contains(&slot) {
+            return None;
+        }
+        let draws = (slot..analysis.slots_before(*until))
+            .filter(|slot| !analysis.doomed.contains(slot))
+            .count();
+        let (mut len, mut matching) = (0, 0);
+        for kind in deck {
+            let def = self.db.get(kind);
+            len += 1;
+            matching += usize::from(filter.matches_at(def, def.cost));
+        }
+        Counted::new(filter, len, matching, *left, draws)
     }
 
     /// `at` で引く札 `id` が後で名指されるまでに、手札からの一様な選択で手札を離れず変身もしない確率。
@@ -805,7 +883,12 @@ impl<C: Chooser> Walk<'_, '_, C> {
         if self.analysis.doomed.contains(&slot) {
             return change.with_back(Back::Returned);
         }
-        if outlook.individual_want(key).is_some() {
+        // 引いた後で手札がすべて出るなら、その前に引いても需要は満たせない。
+        let met = outlook.individual_want(key).is_some_and(|i| {
+            let want = &outlook.wants[i];
+            want.since <= at && want.fit.as_ref().is_none_or(|fit| fit.contains(slot))
+        });
+        if met && !burned {
             change.met = Some(key);
         } else if !burned {
             change.gained = Some(Held {
@@ -950,8 +1033,10 @@ impl<C: Chooser> Walk<'_, '_, C> {
             Forecast::new(outlook).weights(&changes, |items| self.chooser.shuffle(items));
         let mut odds = floored(weights);
         odds.unplaceable = unplaceable;
+        let counted = self.counted(at, index, cards.iter().map(|card| card.card));
         for (w, &kind) in odds.weights.iter_mut().zip(rest) {
-            *w *= self.memory.draw_weight(kind, at);
+            *w *= self.memory.draw_weight(kind, at)
+                * counted.as_ref().map_or(1.0, |c| c.weight(self.db, kind));
         }
         odds
     }

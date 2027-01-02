@@ -12,9 +12,9 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use cardsim_core::{
-    CardDb, CardFilter, CardId, DrawMethod, EnterSource, Event, GroupRef, HandOrigin, HandPublic,
-    InstanceId, Latent, LeaveTo, Narrow, Picker, PublicPlay, ReserveCard, ReserveMutation,
-    ReserveZone, Seat, SeatSet, Selector,
+    CardDb, CardDef, CardId, DrawFilter, DrawMethod, EnterSource, Event, GroupRef, HandOrigin,
+    HandPublic, InstanceId, Latent, LeaveTo, Narrow, Picker, PublicPlay, ReserveCard,
+    ReserveMutation, ReserveZone, Seat, SeatSet, Selector,
 };
 
 use super::assign::Slots;
@@ -22,7 +22,7 @@ use super::choose::{Chooser, Site};
 use super::demand::{Analysis, hand_origin_actor, selector_zone};
 use super::origin::Plan;
 use super::select::{Dead, Estimate, FLOOR, Memory, Trail, floored};
-use crate::assemble::{gathered_guess, private_of};
+use crate::assemble::private_of;
 use crate::check::{CheckReport, check_play};
 use crate::hand::option_changes;
 use crate::knowledge::{KnowledgeEvent, KnowledgeSource, PlayerKnowledge, Reveal};
@@ -411,11 +411,13 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
         let deck = self.zone_cards(seat, ReserveZone::Deck);
         let matching = self.matching(
             deck.iter().filter(|c| {
-                !exclude.contains(&c.id) && !self.returned[seat.index()].contains(&c.id)
+                !exclude.contains(&c.id)
+                    && !self.returned[seat.index()].contains(&c.id)
+                    && self.analysis.may_arrive(at, self.db.get(c.card()))
             }),
             method,
         );
-        if !matching.is_empty() && filter.is_some_and(|f| f.cost.is_some()) {
+        if !matching.is_empty() && filter.is_some_and(DrawFilter::reads_cost) {
             self.note(ApproxKind::DrawRelaxed, at);
         }
         matching.into_iter().map(|(id, _)| id).collect()
@@ -438,7 +440,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             })
             .collect();
         if let DrawMethod::HighestCost(filter) = method
-            && filter.cost.is_none()
+            && !filter.reads_cost()
             && let Some(highest) = matching.iter().map(|&(_, cost)| cost).max()
         {
             matching.retain(|&(_, cost)| cost == highest);
@@ -449,7 +451,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
     /// 引き方に合う個体が無いときの食い違い。デッキのリストのうち、条件に合いうる種類が足りない。
     fn unmatched_draw(&self, method: &DrawMethod) -> Dead {
         let kinds = match method.filter() {
-            Some(filter) => self.listed(filter),
+            Some(filter) => self.listed(|def, cost| filter.matches_at(def, cost)),
             None => {
                 let mut kinds = self.deck_kinds.clone();
                 kinds.dedup();
@@ -460,14 +462,14 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
     }
 
     /// デッキのリストのうち、条件に合いうる種類。
-    fn listed(&self, filter: &CardFilter) -> Vec<CardId> {
+    fn listed(&self, fits: impl Fn(&CardDef, u8) -> bool) -> Vec<CardId> {
         let mut kinds: Vec<CardId> = self
             .deck_kinds
             .iter()
             .copied()
             .filter(|&kind| {
                 let def = self.db.get(kind);
-                filter.matches_at(def, def.cost)
+                fits(def, def.cost)
             })
             .collect();
         kinds.dedup();
@@ -481,7 +483,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
         site: Site,
         candidates: &[InstanceId],
     ) -> Result<InstanceId, Dead> {
-        let burned = matches!(site, Site::Burned);
+        let burned = matches!(site, Site::Burned) || self.analysis.put_at_once(at);
         let odds = self.draw_weights(at, candidates, burned);
         let pick = self.chooser.individual(site, candidates, Some(&odds))?;
         Ok(candidates[pick])
@@ -533,28 +535,42 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                 card,
                 kind,
             } => self.burned(at, *seat, method, card, kind)?,
-            KnowledgeEvent::DrawMissed {
+            KnowledgeEvent::DeckLacks {
                 seat,
                 filter,
                 distinct,
-            } => Event::DrawMissed {
+            } => Event::DeckLacks {
                 seat: *seat,
                 filter: filter.clone(),
                 distinct: *distinct,
             },
-            KnowledgeEvent::Gathered { group, cards } => {
-                let (ids, known) = match cards {
-                    Reveal::Known(ids) => (ids.iter().map(|&id| self.mapped(id)).collect(), true),
-                    Reveal::Hidden => {
-                        self.note(ApproxKind::GatheredGuess, at);
-                        let guess = gathered_guess(&self.completed, self.opp);
-                        (self.chooser.gathered(guess), false)
+            KnowledgeEvent::PutFromGroup {
+                group,
+                filter,
+                units,
+                all,
+            } => Event::PutFromGroup {
+                group: *group,
+                filter: filter.clone(),
+                units: units.clone(),
+                all: *all,
+            },
+            KnowledgeEvent::Gathered { group, cards, from } => {
+                let (ids, known) = match (cards, from) {
+                    (Reveal::Known(ids), _) => {
+                        (ids.iter().map(|&id| self.mapped(id)).collect(), true)
+                    }
+                    (Reveal::Hidden, Some(from)) => (self.replay.added_by(from), false),
+                    (Reveal::Hidden, None) => {
+                        self.note(ApproxKind::UnnamedGroup, at);
+                        (Vec::new(), false)
                     }
                 };
                 self.gathered.insert(*group, ids.clone());
                 Event::Gathered {
                     group: *group,
                     cards: self.lat(ids, known),
+                    from: from.clone(),
                 }
             }
             KnowledgeEvent::Pick {
@@ -569,11 +585,9 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             KnowledgeEvent::Mutate { at: selector, op } => {
                 let op = match op {
                     ReserveMutation::Fuse { turn, .. } => {
-                        // 直前に消滅した手札が素材とは言い切れないので、当てたときも数える。
-                        self.note(ApproxKind::FuseMaterials, at);
-                        let guess = self.last_hand_banished.clone().unwrap_or_default();
+                        // 素材は、融合の記録の直前に手札から消滅したカード。
                         ReserveMutation::Fuse {
-                            materials: self.chooser.materials(guess),
+                            materials: self.last_hand_banished.take().unwrap_or_default(),
                             turn: *turn,
                         }
                     }
@@ -930,6 +944,30 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             .is_some_and(|&last| last > at)
     }
 
+    /// `at` が手札から隠れて捨てられた出来事なら、`ids` から、捨てると能力が働いて両者に分かるはずの札を除く [rule:discard.hidden]。
+    fn keep_silent(&self, at: usize, ids: &mut Vec<InstanceId>) {
+        if !matches!(
+            self.knowledge.events().get(at),
+            Some(KnowledgeEvent::Leave {
+                to: LeaveTo::Cemetery,
+                from: ReserveZone::Hand,
+                cards: Reveal::Hidden,
+                ..
+            })
+        ) {
+            return;
+        }
+        ids.retain(|&id| {
+            self.replay
+                .reserves()
+                .iter()
+                .find_map(|reserve| reserve.get(id))
+                .is_none_or(|(_, card)| {
+                    !self.db.get(card.card()).works_when_discarded(self.db, card)
+                })
+        });
+    }
+
     /// 手札かデッキから非公開で出る `len` 枚を選ぶ。`to` は手札・デッキ間の移動先。ほかの領域へ出るなら `None`。
     fn hidden_leave(
         &mut self,
@@ -956,16 +994,23 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                 return Ok(self.recorded_order(seat, from, picked));
             }
         }
+        // 「その中の」札を場に出したなら、出たのはまとまりの札。
+        let group = self
+            .analysis
+            .put_from(at)
+            .map(|group| self.gathered.get(&group).cloned().unwrap_or_default());
         let mut ids: Vec<InstanceId> = Vec::with_capacity(len);
         for i in 0..len {
             let wanted = kinds.and_then(|kinds| kinds.get(i)).copied();
-            let candidates: Vec<InstanceId> = self
+            let mut candidates: Vec<InstanceId> = self
                 .zone_ids(seat, from)
                 .into_iter()
                 .filter(|id| !ids.contains(id))
+                .filter(|id| group.as_ref().is_none_or(|group| group.contains(id)))
                 .filter(|&id| wanted.is_none_or(|kind| self.kind_of(id) == Some(kind)))
                 .filter(|&id| seat == self.opp || to.is_some() || !self.still_here(at, id))
                 .collect();
+            self.keep_silent(at, &mut candidates);
             if candidates.is_empty() {
                 return Err(Self::missing(wanted));
             }
@@ -1206,7 +1251,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                                 narrow: Narrow::All,
                                 ..
                             } if matching < public => Dead::Missing {
-                                kinds: self.listed(filter),
+                                kinds: self.listed(|def, cost| filter.matches_at(def, cost)),
                             },
                             Selector::Zone { .. }
                             | Selector::Choice { .. }
@@ -1222,7 +1267,10 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                 {
                     candidates.retain(|&id| !self.still_here(last + 1, id));
                 }
-                // 後で手札かデッキにあると分かっている札を除いても、公開の枚数だけ選べる必要がある。
+                if goes.is_some() {
+                    self.keep_silent(last + 1, &mut candidates);
+                }
+                // 除いた後も、公開の枚数だけ選べる必要がある。
                 if public.is_some_and(|public| self.removable(&candidates, quota.as_ref()) < public)
                 {
                     return Err(Dead::Other);
@@ -1723,7 +1771,8 @@ fn rename_event(event: &mut Event, rename: &impl Fn(&mut InstanceId)) {
         | Event::Mutate { .. }
         | Event::HandGroupResolved { .. }
         | Event::HiddenOptions { .. }
-        | Event::DrawMissed { .. }
+        | Event::DeckLacks { .. }
+        | Event::PutFromGroup { .. }
         | Event::Random { .. } => {}
     }
 }

@@ -194,7 +194,7 @@ fn a_burned_card_is_listed_only_for_its_owner() {
 fn played_spells_destroyed_cards_and_discarded_cards_are_listed() {
     let cards = combo_cards();
     let session = combo_session(&cards);
-    let lists = cards.cemetery(&session, Visibility::hidden());
+    let lists = cards.cemetery(&session, viewer(Seat::First));
     let list = &lists[Seat::First.index()];
 
     // 墓場へカードを送る出来事1つにつき1枚。
@@ -235,6 +235,13 @@ fn played_spells_destroyed_cards_and_discarded_cards_are_listed() {
             "the discarded card {filler} is listed"
         );
     }
+    // 捨てたカードが何かは、相手には見えない [rule:discard.hidden]。
+    let opponent = cards.cemetery(&session, viewer(Seat::Second));
+    assert_eq!(
+        opponent[Seat::First.index()].len(),
+        events - FILLERS.len(),
+        "the opponent's list does not have the discarded cards"
+    );
 }
 
 /// 相手のフォロワーをすべて破壊するスペル。

@@ -1203,6 +1203,7 @@ impl Game {
                 .flat_map(|(_, cards)| cards.iter().copied())
                 .collect();
             let mut ctx = Ctx {
+                unclear_draw: Vec::new(),
                 controller: seat,
                 source,
                 unplaced: None,

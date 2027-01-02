@@ -258,7 +258,7 @@ fn a_miss_while_the_hypothesis_deck_holds_a_match_fails() {
         knowledge
             .events()
             .iter()
-            .any(|e| matches!(e, cardsim_belief::KnowledgeEvent::DrawMissed { .. })),
+            .any(|e| matches!(e, cardsim_belief::KnowledgeEvent::DeckLacks { .. })),
         "the miss is public"
     );
     assert!(check(&db, &knowledge, &truth).passed());

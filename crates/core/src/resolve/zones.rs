@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 
 use super::triggers::has_direct_summon;
 use super::{
-    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, Game, Held, InstanceId, MAX_BOARD,
-    MAX_HAND, PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes, Unit,
-    WatchCommon, WatchEvent,
+    CardDb, CardId, CardKind, Ctx, Evolution, Game, Held, InstanceId, MAX_BOARD, MAX_HAND,
+    PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes, Unit, WatchCommon,
+    WatchEvent,
 };
 use crate::Timed;
 use crate::state::Unseen;
@@ -16,7 +16,7 @@ use crate::effect::{Event, Zone};
 use crate::moments::{FollowerStats, StageKind, ViewEvent};
 use crate::occurrence::{AddedSource, BoardLeave, Occurrence};
 use crate::state::BoardLoss;
-use crate::trace::{Decided, DrawMethod, Latent, LeaveTo, SeatSet, Selector};
+use crate::trace::{Decided, DrawFilterRef, DrawMethod, Latent, LeaveTo, SeatSet, Selector};
 
 /// 場が埋まっていてすぐ消滅するカードの攻撃力と体力を求めるための情報。
 #[derive(Clone, Copy)]
@@ -690,7 +690,7 @@ impl Game {
         db: &CardDb,
         ctx: &mut Ctx,
         card: ReserveCard,
-        method: DrawMethod<&CardFilter>,
+        method: DrawMethod<DrawFilterRef<'_>>,
     ) -> Result<(), Halt> {
         let seat = ctx.controller;
         // 手札が上限に達して燃えるときだけ、デッキでのコストを参照する。
@@ -763,37 +763,54 @@ impl Game {
     }
 
     /// 適合する手札のカードを左から墓場に動かし、その「これが捨てられたとき」を処理待ちに積む [rule:discard.left-order] [rule:resolve.queue-order]。
-    /// `how` は捨てるカードの選び方。`known_to` はどのカードを捨てたかを知る席。捨てた枚数は墓場と手札の枚数の変化から両者に分かる。
+    ///
+    /// どのカードを捨てたかは持ち主だけが知り、相手には枚数だけが見える [rule:discard.hidden]。
+    /// 捨てられたときの能力が働くカードだけは、働いたことで両者に分かるので、退出を先に分けて記録する。
+    /// `how` は残りの隠れた個体を受け取り、その選び方を返す。条件に合う札をすべて捨てる効果は、ここで選択を記録する。
     pub(super) fn discard(
         &mut self,
         db: &CardDb,
         ctx: &mut Ctx,
         pick: impl Fn(&ReserveCard) -> bool,
-        known_to: SeatSet,
-        how: Decided,
+        how: impl FnOnce(&mut Self, &[InstanceId]) -> Decided,
     ) -> Result<(), Halt> {
         let seat = ctx.controller;
         let hand = core::mem::take(&mut self.player_mut(seat).hand);
         let (gone, kept): (Vec<ReserveCard>, Vec<ReserveCard>) =
             hand.into_iter().partition(|h| pick(h));
         self.player_mut(seat).hand = kept;
-        let ids: Vec<(InstanceId, CardId)> = gone
-            .iter()
-            .map(|h| Ok((h.id, h.seen()?.0)))
-            .collect::<Result<_, Unseen>>()?;
-        if !ids.is_empty() {
-            // どの個体かも、どのカードかも `known_to` だけが知る（手札の消滅と同じ扱い）。
-            self.commit(Occurrence::LeaveReserve {
-                seat,
-                to: LeaveTo::Cemetery,
-                from: ReserveZone::Hand,
-                cards: &ids,
-                known_to,
-                kinds_known_to: known_to,
-                how,
-            });
+        let (mut working, mut silent) = (Vec::new(), Vec::new());
+        for h in &gone {
+            let (card, _) = h.seen()?;
+            if db.get(card).works_when_discarded(db, h) {
+                working.push((h.id, card));
+            } else {
+                silent.push((h.id, card));
+            }
         }
+        let leave = |game: &mut Self, ids: &[(InstanceId, CardId)], known_to, how| {
+            if !ids.is_empty() {
+                game.commit(Occurrence::LeaveReserve {
+                    seat,
+                    to: LeaveTo::Cemetery,
+                    from: ReserveZone::Hand,
+                    cards: ids,
+                    known_to,
+                    kinds_known_to: known_to,
+                    how,
+                });
+            }
+        };
+        leave(self, &working, SeatSet::ALL, Decided::Public);
+        let hidden: Vec<InstanceId> = silent.iter().map(|&(id, _)| id).collect();
+        let how = how(self, &hidden);
+        leave(self, &silent, SeatSet::of(seat), how);
         for h in gone {
+            let known_to = if working.iter().any(|&(id, _)| id == h.id) {
+                SeatSet::ALL
+            } else {
+                SeatSet::of(seat)
+            };
             let (card, state) = h.seen()?;
             let def = db.get(card);
             let cost = state.cost(def);

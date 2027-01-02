@@ -265,6 +265,13 @@ impl<'a> Replay<'a> {
         &self.groups
     }
 
+    /// 番号が `from` の `Enter` が加えた個体。加えた順。
+    pub(crate) fn added_by(&self, from: &[GroupRef]) -> Vec<InstanceId> {
+        from.iter()
+            .flat_map(|group| self.groups.get(group).into_iter().flatten().copied())
+            .collect()
+    }
+
     /// 出来事を当てた数。
     pub fn applied(&self) -> usize {
         self.index
@@ -418,7 +425,7 @@ impl<'a> Replay<'a> {
                 }
                 reserve.remove(card.truth)?;
             }
-            Event::Random { .. } | Event::DrawMissed { .. } => {}
+            Event::Random { .. } | Event::DeckLacks { .. } | Event::PutFromGroup { .. } => {}
             Event::TurnStart { .. } => {}
             Event::Private { .. } => unreachable!("unwrapped above"),
             Event::Pick {
@@ -542,7 +549,7 @@ impl<'a> Replay<'a> {
                     },
                 );
             }
-            Event::Gathered { group, cards } => {
+            Event::Gathered { group, cards, .. } => {
                 groups.insert(*group, cards.truth.clone());
             }
             Event::HandGroupResolved { .. } => {}
@@ -643,6 +650,7 @@ pub(crate) fn resolve_selector(
                     debug_assert!(*zone == ReserveZone::Hand, "the deck has no order");
                     out.truncate(usize::from(n));
                 }
+                Narrow::Except(kept) => out.retain(|&(_, _, i)| cards[i].card() != kept),
                 Narrow::Duplicates => {
                     let kinds: Vec<CardId> = out.iter().map(|&(_, _, i)| cards[i].card()).collect();
                     out.retain(|&(_, _, i)| {

@@ -151,7 +151,7 @@ impl Attempt<'_> {
             }
             // 手札の左から数える [rule:copy.hand-left]。
             Narrow::Leftmost(n) => hand.iter().take(usize::from(*n)).map(|c| c.id).collect(),
-            Narrow::All | Narrow::Duplicates => unreachable!("matched above"),
+            Narrow::All | Narrow::Duplicates | Narrow::Except(_) => unreachable!("matched above"),
         }
     }
 
@@ -531,7 +531,7 @@ impl Attempt<'_> {
                 let from = self.lat(id, known);
                 self.apply(Event::Rekey { from, to: *to })
             }
-            KnowledgeEvent::Gathered { group, cards } => {
+            KnowledgeEvent::Gathered { group, cards, from } => {
                 let (ids, known): (Vec<InstanceId>, bool) = match cards {
                     Reveal::Known(ids) => (
                         ids.iter()
@@ -549,6 +549,7 @@ impl Attempt<'_> {
                 self.apply(Event::Gathered {
                     group: *group,
                     cards,
+                    from: from.clone(),
                 })
             }
             KnowledgeEvent::HandGroupQueued {

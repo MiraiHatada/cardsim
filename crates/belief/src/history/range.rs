@@ -79,10 +79,6 @@ struct Walk<'a> {
     initial_next: usize,
     /// 直前の引きで手札に加わった仮の札。
     drawn: Vec<InstanceId>,
-    /// 「それ」の候補。直前まで同じ方法で続けて手札に入った個体。
-    pending: Vec<InstanceId>,
-    /// `pending` の個体の入り方。
-    pending_way: Option<core::mem::Discriminant<KnowledgeSource>>,
     /// 見えない選択で作ったまとまりと、選んだ領域。
     hidden_picks: BTreeMap<GroupRef, ReserveZone>,
     unknown: BTreeSet<InstanceId>,
@@ -109,8 +105,6 @@ impl<'a> Walk<'a> {
             drawn_next: 0,
             initial_next: 0,
             drawn: Vec::new(),
-            pending: Vec::new(),
-            pending_way: None,
             hidden_picks: BTreeMap::new(),
             unknown: BTreeSet::new(),
             unfit: BTreeSet::new(),
@@ -203,22 +197,6 @@ impl<'a> Walk<'a> {
     fn run(mut self, names: &BTreeSet<InstanceId>, out: &mut BTreeMap<InstanceId, Vec<Judged>>) {
         let knowledge = self.knowledge;
         for (at, event) in knowledge.events().iter().enumerate() {
-            let hand_enter = matches!(
-                event,
-                KnowledgeEvent::Enter {
-                    seat,
-                    zone: ReserveZone::Hand,
-                    ..
-                } if *seat == self.opp
-            );
-            let keeps_pending = matches!(
-                event,
-                KnowledgeEvent::Burned { .. }
-                    | KnowledgeEvent::HandGroupQueued { .. }
-                    | KnowledgeEvent::HandGroupResolved { .. }
-                    | KnowledgeEvent::Random { .. }
-                    | KnowledgeEvent::Rekey { .. }
-            );
             if let KnowledgeEvent::Leave {
                 seat,
                 to: LeaveTo::Played,
@@ -235,9 +213,6 @@ impl<'a> Walk<'a> {
                 self.play(kinds);
             }
             self.step(event);
-            if !hand_enter && !keeps_pending {
-                self.pending.clear();
-            }
         }
     }
 
@@ -310,11 +285,15 @@ impl<'a> Walk<'a> {
                 card: Reveal::Hidden,
                 ..
             } if *seat == self.opp => self.drawn_next += 1,
-            KnowledgeEvent::Gathered { group, cards } => {
-                let ids = match cards {
+            KnowledgeEvent::Gathered { group, cards, from } => {
+                let ids = match (cards, from) {
                     // どの仮の札も名指された個体でありうる。
-                    Reveal::Known(names) => self.probes_of(names),
-                    Reveal::Hidden => self.pending.clone(),
+                    (Reveal::Known(names), _) => self.probes_of(names),
+                    (Reveal::Hidden, Some(from)) => self.replay.added_by(from),
+                    (Reveal::Hidden, None) => {
+                        self.hidden_picks.insert(*group, ReserveZone::Hand);
+                        return;
+                    }
                 };
                 self.replay.groups.insert(*group, ids);
             }
@@ -471,13 +450,6 @@ impl<'a> Walk<'a> {
             }
             _ => {}
         }
-        // 引いた札と効果で加えた札は別の段で手札に入ったとみなし、「それ」の対象を分ける [rule:referent.same-sentence]。
-        let way = Some(core::mem::discriminant(source));
-        if self.pending_way != way {
-            self.pending.clear();
-            self.pending_way = way;
-        }
-        self.pending.extend(ids.iter().copied());
         self.replay.groups.insert(group, ids);
     }
 

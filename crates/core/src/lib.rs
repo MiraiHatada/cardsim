@@ -62,7 +62,7 @@ pub use state::{
 pub use tally::Tally;
 pub use timed::{Timed, TimedValue};
 pub use trace::{
-    DrawMethod, EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo, Narrow,
-    Picker, PublicPlay, RandomClass, SeatSet, Selector, Trace,
+    DrawFilter, DrawMethod, EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo,
+    Narrow, Picker, PublicPlay, RandomClass, SeatSet, Selector, Trace,
 };
 pub use unordered::{UnordMap, UnordSet};

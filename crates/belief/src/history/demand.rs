@@ -114,7 +114,7 @@ pub(super) enum SlotKind {
     Draw,
     /// マリガンの引き直し。戻す札は引けない。
     Redraw,
-    /// 引いて燃える。山札からは出るが、手札では使えない。
+    /// 引いて燃えるか、引いてすぐ場に出る。山札からは出るが、手札では使えない。
     Burned,
 }
 
@@ -168,6 +168,8 @@ pub(super) struct Analysis {
     pub unheld: Vec<Demand>,
     /// 公開で生まれた相手の個体。出どころは既知。
     pub born: BTreeSet<InstanceId>,
+    /// 引いた札のうち場に出たもの・出なかったもの。
+    puts: Puts,
     /// 対局中に公開で生まれた相手の個体ごとの、誕生時の出来事と領域。初期の個体は含まない。
     pub births: BTreeMap<InstanceId, (usize, ReserveZone)>,
     /// `births` の個体が公開で手札かデッキを離れた出来事。
@@ -188,6 +190,8 @@ pub(super) struct Analysis {
     /// 相手がカードを引けなかった出来事のうち、条件だけで判定できるもの。
     /// 条件に合う札が山札に残らないので、相手が該当する札をすべて消滅させた直後も含める。
     pub misses: Vec<(usize, cardsim_core::CardFilter)>,
+    /// 相手の山札の札のうち条件に合うものの枚数が見えた出来事と、条件と枚数。0枚は `misses` で扱う。
+    pub deck_counts: Vec<(usize, cardsim_core::CardFilter, usize)>,
     /// 相手の山札から個体も種類も非公開のまま札が出た出来事と枚数。
     pub deck_exits: Vec<(usize, usize)>,
     /// 個体が非公開のまま相手の手札がすべて出た出来事。【融合】する札だけが残る場合も含め、その種類を記録する。
@@ -299,11 +303,34 @@ impl Analysis {
             .unwrap_or_else(|| self.slots[slot - self.hidden_initial_hand.len()].at)
     }
 
+    /// `at` 番の出来事で手札に来た札が `def` でありうるか。来た直後に場へ出たか出なかったかで、種類が絞れる。
+    pub(super) fn may_arrive(&self, at: usize, def: &CardDef) -> bool {
+        match self.puts.fates.get(&at) {
+            None => true,
+            Some(Fate::Put(kind)) => def.id == *kind,
+            Some(Fate::Stayed(filters)) => !filters
+                .iter()
+                .any(|filter| filter.matches_at(def, def.cost)),
+        }
+    }
+
+    /// `at` 番の出来事で引いた札が、すぐ場に出たか。
+    pub(super) fn put_at_once(&self, at: usize) -> bool {
+        matches!(self.puts.fates.get(&at), Some(Fate::Put(_)))
+    }
+
+    /// `at` 番の退出が、まとまりの札を場に出したものなら、そのまとまり。
+    pub(super) fn put_from(&self, at: usize) -> Option<GroupRef> {
+        self.puts.from.get(&at).copied()
+    }
     /// この枠の引き方で `def` を引けるか。初期手札には条件が無い。
     ///
     /// コストは、`since` 番の出来事から枠までに山札の札が受けた変更を当てた値。
     /// 印刷されたコストで判定すると、実際に引いた枠の重みが下限まで落ちることがある。
     fn draws(&self, db: &CardDb, slot: usize, def: &CardDef, since: usize) -> bool {
+        if !self.may_arrive(self.slot_at(slot), def) {
+            return false;
+        }
         let Some(filter) = slot
             .checked_sub(self.hidden_initial_hand.len())
             .and_then(|i| self.slots[i].method.filter())
@@ -384,6 +411,7 @@ impl Analysis {
             unheld: Vec::new(),
             born: BTreeSet::new(),
             births: BTreeMap::new(),
+            puts: Puts::read(events),
             departures: BTreeMap::new(),
             own_present: own_present(knowledge),
             doomed: BTreeSet::new(),
@@ -393,6 +421,7 @@ impl Analysis {
             creations: Vec::new(),
             losses: Vec::new(),
             misses: Vec::new(),
+            deck_counts: Vec::new(),
             deck_exits: Vec::new(),
             whole_exits: Vec::new(),
             hand_picks: Vec::new(),
@@ -617,15 +646,23 @@ impl Analysis {
                                     out.returned_at =
                                         out.hidden_initial_hand.len() + out.slots.len() + len;
                                 }
+                                let put = out.put_at_once(at);
                                 out.slots.extend((0..*len).map(|_| DrawSlot {
                                     at,
                                     method: method.clone(),
                                     kind: if redraw {
                                         SlotKind::Redraw
+                                    } else if put {
+                                        SlotKind::Burned
                                     } else {
                                         SlotKind::Draw
                                     },
                                 }));
+                            }
+                            if cards.known().is_none()
+                                && let Some(&Fate::Put(kind)) = out.puts.fates.get(&at)
+                            {
+                                out.require_kind(kind, at, ReserveZone::Deck, true);
                             }
                             for &id in ids {
                                 out.require(&mut names, id, at, ReserveZone::Deck, opp, true);
@@ -660,6 +697,8 @@ impl Analysis {
                             }
                         }
                     }
+                    // 引いてすぐ場に出た札は、手札の需要ではなく、引くまで山札に残す札として数えた。
+                    Reveal::Hidden if out.puts.at_once.contains(&at) => {}
                     Reveal::Hidden => {
                         if let Reveal::Known(kinds) = kinds {
                             for &kind in kinds {
@@ -680,12 +719,15 @@ impl Analysis {
                         kind: SlotKind::Burned,
                     }),
                 },
-                KnowledgeEvent::DrawMissed {
+                KnowledgeEvent::DeckLacks {
                     seat,
                     filter,
                     distinct,
-                } if *seat == opp && !*distinct && filter.cost.is_none() => {
-                    out.misses.push((at, filter.clone()));
+                } if *seat == opp && !*distinct && !filter.reads_cost() => {
+                    // 条件が複数ありうるときは、どれに合う札が無いかを言えない。
+                    if let Some(filter) = filter.certain() {
+                        out.misses.push((at, filter.clone()));
+                    }
                 }
                 // 条件に合う札が山札に無いと分かるのは、1枚以上消滅したときは退出の直後、0枚なら選択の直後。
                 KnowledgeEvent::Pick {
@@ -701,6 +743,9 @@ impl Analysis {
                     leaves,
                     ..
                 } if *seat == opp && filter.cost.is_none() && (*leaves || *count == 0) => {
+                    if *count > 0 {
+                        out.deck_counts.push((at, (**filter).clone(), *count));
+                    }
                     out.misses
                         .push((at + 1 + usize::from(*count > 0), (**filter).clone()));
                 }
@@ -790,6 +835,16 @@ impl Analysis {
                 _ => {}
             }
             out.count_hand(db, events, at, opp, redraw, &mut hand);
+            // あるカードだけを残す捨て方で札が残ったら、そのカードが手札にあった。
+            if let KnowledgeEvent::Pick {
+                count: Reveal::Known(count),
+                ..
+            } = event
+                && *count < hand.held
+                && let Some(kept) = only_kept(events, at + 1, opp)
+            {
+                presence.push((at, kept));
+            }
         }
         out.demands.sort_by_key(|d| (d.deadline, d.name, d.kind));
         let unborn = names
@@ -868,7 +923,9 @@ impl Analysis {
                 }
                 if cards.known().is_none() && *len > 0 {
                     let fusing = fusing_kind(events, at, opp);
-                    if *len + usize::from(fusing.is_some()) >= hand.held {
+                    if let Some(kept) = only_kept(events, at, opp) {
+                        self.whole_exits.push((at, Some(kept)));
+                    } else if *len + usize::from(fusing.is_some()) >= hand.held {
                         self.whole_exits.push((at, fusing));
                     } else if fusing.is_some() && any_material(&events[at - 1]) {
                         self.hand_picks.push(HandPick {
@@ -1234,6 +1291,19 @@ fn hand_pick(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<(GroupR
     }
 }
 
+/// `at` の退出が、あるカードだけを残して手札をすべて出したものなら、残したカード。
+fn only_kept(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<CardId> {
+    let (_, from) = hand_pick(events, at.checked_sub(1)?, seat)?;
+    match from {
+        Selector::Zone {
+            filter,
+            narrow: Narrow::Except(kept),
+            ..
+        } if **filter == CardFilter::ANY => Some(*kept),
+        _ => None,
+    }
+}
+
 /// 選択と直後の退出を結び付けてよいか。プレイヤーの選択は `leaves` によらず候補に含める。
 fn moves_picked(event: &KnowledgeEvent) -> bool {
     match event {
@@ -1421,7 +1491,8 @@ fn named_ids(event: &KnowledgeEvent, out: &mut impl Extend<InstanceId>) {
             out.extend(subject.iter().copied());
         }
         KnowledgeEvent::Mutate { .. }
-        | KnowledgeEvent::DrawMissed { .. }
+        | KnowledgeEvent::DeckLacks { .. }
+        | KnowledgeEvent::PutFromGroup { .. }
         | KnowledgeEvent::HandGroupResolved { .. }
         | KnowledgeEvent::HiddenOptions { .. }
         | KnowledgeEvent::Random { .. } => {}
@@ -1629,6 +1700,99 @@ fn known_kinds(knowledge: &PlayerKnowledge) -> BTreeMap<InstanceId, CardId> {
         }
     }
     kinds
+}
+
+/// 引いた直後の「その中の…すべてを場に出す」から分かる、引いた札のこと。
+#[derive(Clone, Debug, Default)]
+struct Puts {
+    /// 手札に来た出来事ごとの、来た札について分かること。
+    fates: BTreeMap<usize, Fate>,
+    /// 場に出した退出の出来事ごとの、出した札のまとまり。
+    from: BTreeMap<usize, GroupRef>,
+    /// `fates` の `Put` で場に出た退出の出来事。
+    at_once: BTreeSet<usize>,
+}
+
+#[derive(Clone, Debug)]
+enum Fate {
+    /// 1枚だけ来て、場に出た札の種類。
+    Put(CardId),
+    /// どれも場に出なかった札が合わない条件。
+    Stayed(Vec<CardFilter>),
+}
+
+impl Puts {
+    /// 何枚かのうち一部だけが場に出たときは、どの札が残ったか決まらないので `fates` に挙げない（その食い違いは検査が見つける）。
+    fn read(events: &[KnowledgeEvent]) -> Self {
+        let mut entered: BTreeMap<GroupRef, (usize, usize)> = BTreeMap::new();
+        let mut gathered: BTreeMap<GroupRef, &[GroupRef]> = BTreeMap::new();
+        let mut left: BTreeMap<InstanceId, (usize, Option<CardId>)> = BTreeMap::new();
+        let mut out = Self::default();
+        for (at, event) in events.iter().enumerate() {
+            match event {
+                KnowledgeEvent::Enter { group, len, .. } => {
+                    entered.insert(*group, (at, *len));
+                }
+                KnowledgeEvent::Leave {
+                    to: LeaveTo::Board(unit),
+                    kinds,
+                    ..
+                } => {
+                    let kind = kinds.known().and_then(|kinds| kinds.first().copied());
+                    left.insert(*unit, (at, kind));
+                }
+                KnowledgeEvent::Gathered {
+                    group,
+                    from: Some(from),
+                    ..
+                } => {
+                    gathered.insert(*group, from);
+                }
+                KnowledgeEvent::PutFromGroup {
+                    group,
+                    filter,
+                    units,
+                    all,
+                } => {
+                    let leaves: Vec<(usize, Option<CardId>)> = units
+                        .iter()
+                        .filter_map(|unit| left.get(unit))
+                        .copied()
+                        .collect();
+                    out.from
+                        .extend(leaves.iter().map(|&(leave, _)| (leave, *group)));
+                    let arrived: Vec<(usize, usize)> = gathered
+                        .get(group)
+                        .into_iter()
+                        .flat_map(|from| from.iter())
+                        .filter_map(|group| entered.get(group))
+                        .copied()
+                        .collect();
+                    match (arrived.as_slice(), leaves.as_slice()) {
+                        (&[(draw, 1)], &[(leave, Some(kind))]) => {
+                            out.fates.insert(draw, Fate::Put(kind));
+                            out.at_once.insert(leave);
+                        }
+                        // 手札でのコストは後の変更で動くので、コストの条件は種類だけでは決められない。
+                        (arrived, []) if *all && filter.cost.is_none() => {
+                            for &(draw, _) in arrived {
+                                if let Fate::Stayed(filters) = out
+                                    .fates
+                                    .entry(draw)
+                                    .or_insert_with(|| Fate::Stayed(Vec::new()))
+                                {
+                                    filters.push(filter.clone());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]

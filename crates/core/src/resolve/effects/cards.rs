@@ -15,7 +15,9 @@ use crate::reserve::{try_card_ids, try_filter};
 
 use crate::moments::{StageKind, ViewEvent};
 use crate::occurrence::{BoardLeave, EnterSpec, Occurrence};
-use crate::trace::{Decided, DrawMethod, Narrow, Picked, Picker, RandomClass, SeatSet, Selector};
+use crate::trace::{
+    Decided, DrawFilterRef, DrawMethod, Narrow, Picked, Picker, RandomClass, SeatSet, Selector,
+};
 
 /// 枠 `slot` の札をどう決めたか。合法手で選んだ枠には `Pick` がある。
 fn slot_decided(ctx: &Ctx, slot: usize) -> Decided {
@@ -27,6 +29,38 @@ fn slot_decided(ctx: &Ctx, slot: usize) -> Decided {
 }
 
 impl Game {
+    /// 両者に公開の条件（`filter` と `narrow`）に合う手札 `ids` をすべて捨てる。個体は持ち主だけが知る [rule:discard.hidden]。
+    /// 手札が減らなければ合う札が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
+    fn discard_all_matching(
+        &mut self,
+        db: &CardDb,
+        ctx: &mut Ctx,
+        ids: &[InstanceId],
+        filter: CardFilter,
+        narrow: Narrow,
+    ) -> Result<(), Halt> {
+        let seat = ctx.controller;
+        let record = |game: &mut Self, hidden: &[InstanceId]| {
+            Decided::Picked(game.trace_pick(
+                Selector::Zone {
+                    seat,
+                    zone: ReserveZone::Hand,
+                    filter: Box::new(filter),
+                    narrow,
+                },
+                Picker::Effect(seat),
+                hidden,
+                SeatSet::of(seat),
+                SeatSet::ALL,
+                true,
+                None,
+                hidden,
+                false,
+            ))
+        };
+        self.discard(db, ctx, |h| ids.contains(&h.id), record)
+    }
+
     /// `ids` の順にデッキから消滅させ、退出をまとめて記録する。消滅した個体は両者に非公開で、減った枚数だけを知らせる。
     fn banish_from_deck(
         &mut self,
@@ -163,13 +197,18 @@ impl Game {
                 }
             }
             Effect::DrawFiltered(filter, n) => {
+                let unclear = core::mem::take(&mut ctx.unclear_draw);
+                let seen = DrawFilterRef {
+                    filter,
+                    unclear: &unclear,
+                };
                 for _ in 0..*n {
                     let candidates =
                         self.deck_matches(db, ctx.controller, filter, ctx, |_| true)?;
                     if candidates.is_empty() {
-                        self.commit(Occurrence::DrawMissed {
+                        self.commit(Occurrence::DeckLacks {
                             seat: ctx.controller,
-                            filter,
+                            filter: seen,
                             distinct: false,
                         });
                         break;
@@ -178,10 +217,11 @@ impl Game {
                     let card = self
                         .take_deck_card(ctx.controller, &candidates, true)?
                         .expect("a candidate exists");
-                    self.draw_into(db, ctx, card, DrawMethod::Matching(filter))?;
+                    self.draw_into(db, ctx, card, DrawMethod::Matching(seen))?;
                 }
             }
             Effect::DrawHighestCost(filter) => {
+                let seen = DrawFilterRef::certain(filter);
                 let seat = ctx.controller;
                 let candidates = self.deck_matches(db, seat, filter, ctx, |_| true)?;
                 let mut costs = Vec::with_capacity(candidates.len());
@@ -190,9 +230,9 @@ impl Game {
                     costs.push(state.deck_cost(db.get(card)));
                 }
                 let Some(&highest) = costs.iter().max() else {
-                    self.commit(Occurrence::DrawMissed {
+                    self.commit(Occurrence::DeckLacks {
                         seat,
-                        filter,
+                        filter: seen,
                         distinct: false,
                     });
                     return Ok(());
@@ -205,7 +245,7 @@ impl Game {
                 let card = self
                     .take_deck_card(seat, &top, true)?
                     .expect("a candidate exists");
-                self.draw_into(db, ctx, card, DrawMethod::HighestCost(filter))?;
+                self.draw_into(db, ctx, card, DrawMethod::HighestCost(seen))?;
             }
             Effect::TransformThis(new) => {
                 let Some(id) = ctx.source else { return Ok(()) };
@@ -216,9 +256,14 @@ impl Game {
                     .is_some_and(|(seat, _, _)| seat == ctx.controller)
                 {
                     let at = ctx.source_selector.clone();
-                    let into = Latent::new(*new, SeatSet::of(ctx.controller));
-                    self.transform_reserve_cards(db, ctx, at, &[id], into)?;
                     // 【融合】による変身は両者に見える [rule:fusion.revealed]。
+                    let known_to = if ctx.fused_ability {
+                        SeatSet::ALL
+                    } else {
+                        SeatSet::of(ctx.controller)
+                    };
+                    let into = Latent::new(*new, known_to);
+                    self.transform_reserve_cards(db, ctx, at, &[id], into)?;
                     // それ以外の手札での変身は持ち主だけが知るので知らせない [rule:visible.hand-events]。
                     // 封を解いた対局でも判定できるように、記録ではなく解決中の能力で区別する。
                     if ctx.fused_ability {
@@ -545,53 +590,27 @@ impl Game {
             Effect::Discard(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
                 let how = slot_decided(ctx, *slot);
-                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::ALL, how)?;
+                self.discard(db, ctx, |h| ids.contains(&h.id), |_, _| how)?;
             }
             Effect::DiscardHandExcept(keep) => {
                 let ids =
                     self.hand_ids_where(ctx.controller, UnseenTargets::Fail, |c| c != *keep)?;
-                self.discard(
-                    db,
-                    ctx,
-                    |h| ids.contains(&h.id),
-                    SeatSet::ALL,
-                    Decided::Public,
-                )?;
+                // 残すカードは文面で公開なので、手札に残った札が何かは両者に分かる。
+                self.discard_all_matching(db, ctx, &ids, CardFilter::ANY, Narrow::Except(*keep))?;
             }
             Effect::DiscardHand => {
-                self.discard(db, ctx, |_| true, SeatSet::ALL, Decided::Whole)?;
+                self.discard(db, ctx, |_| true, |_, _| Decided::Whole)?;
             }
             Effect::DiscardHandMatching(filter) => {
-                let seat = ctx.controller;
                 let ids: Vec<InstanceId> = self
-                    .hand_matches(db, seat, filter, ctx, |_| true)?
+                    .hand_matches(db, ctx.controller, filter, ctx, |_| true)?
                     .into_iter()
                     .map(|(_, id)| id)
                     .collect();
-                // 何を捨てたかは持ち主だけが知る [rule:discard.hand-clue]。
-                // 捨てる手札の条件は文面で公開なので、条件と選んだ個体を積む（個体は持ち主だけが知る）。
-                // 手札が減らなければ合う札が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
-                let picked = self.trace_pick(
-                    Selector::Zone {
-                        seat,
-                        zone: ReserveZone::Hand,
-                        filter: Box::new(filter.clone()),
-                        narrow: Narrow::All,
-                    },
-                    Picker::Effect(seat),
-                    &ids,
-                    SeatSet::of(seat),
-                    SeatSet::ALL,
-                    true,
-                    None,
-                    &ids,
-                    false,
-                );
-                let how = Decided::Picked(picked);
-                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::of(seat), how)?;
+                self.discard_all_matching(db, ctx, &ids, filter.clone(), Narrow::All)?;
             }
             Effect::DiscardRandomHandMatching { filter, then } => {
-                // 手札の候補から1枚だけ捨てる：候補と選んだ番号も、捨てたカードも持ち主だけが知る [rule:discard.hand-clue]。
+                // 手札の候補から1枚だけ捨てる：候補と選んだ番号も、捨てたカードも持ち主だけが知る [rule:discard.hidden]。
                 // 候補が無ければ捨てず、続きも働かない。
                 let seat = ctx.controller;
                 let matching = self.hand_matches(db, seat, filter, ctx, |_| true)?;
@@ -605,6 +624,17 @@ impl Game {
                     Some(matching[self.pick_private(seat, &candidates)?].1)
                 };
                 let ids: Vec<InstanceId> = matching.iter().map(|&(_, id)| id).collect();
+                // 捨てられたときの能力が働く札なら、どれを選んだかも両者に分かる。
+                let shown = self.player(seat).hand.iter().any(|h| {
+                    Some(h.id) == chosen
+                        && h.seen()
+                            .is_ok_and(|(card, _)| db.get(card).works_when_discarded(db, h))
+                });
+                let known_to = if shown {
+                    SeatSet::ALL
+                } else {
+                    SeatSet::of(seat)
+                };
                 // 候補の条件は文面で公開、選んだ個体は持ち主だけが知る。
                 // 手札が減らなければ合う札が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
                 let picked = self.trace_pick(
@@ -616,7 +646,7 @@ impl Game {
                     },
                     Picker::Random(seat),
                     chosen.as_slice(),
-                    SeatSet::of(seat),
+                    known_to,
                     SeatSet::ALL,
                     true,
                     None,
@@ -625,7 +655,7 @@ impl Game {
                 );
                 if let Some(id) = chosen {
                     let how = Decided::Picked(picked);
-                    self.discard(db, ctx, |h| h.id == id, SeatSet::of(seat), how)?;
+                    self.discard(db, ctx, |h| h.id == id, |_, _| how)?;
                     self.exec(db, then, ctx)?;
                 }
             }
@@ -659,12 +689,18 @@ impl Game {
                     .into_iter()
                     .map(|(_, id)| id)
                     .collect();
+                let at = ctx.reserve_at.clone();
+                let mut units = Vec::new();
                 for id in ids {
                     if self.player(seat).board.len() >= MAX_BOARD {
                         break;
                     }
-                    self.put_hand_card_on_board(db, ctx, id)?;
+                    if self.put_hand_card_on_board(db, ctx, id)? {
+                        units.extend(self.player(seat).board.iter().last().map(|unit| unit.id));
+                    }
                 }
+                let all = self.player(seat).board.len() < MAX_BOARD;
+                self.trace_put_from_group(at.as_ref(), filter, units, all);
             }
             Effect::HandToDeck(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
@@ -811,9 +847,9 @@ impl Game {
                         !(*distinct && cards.contains(&c))
                     })?;
                     if candidates.is_empty() {
-                        self.commit(Occurrence::DrawMissed {
+                        self.commit(Occurrence::DeckLacks {
                             seat,
-                            filter,
+                            filter: DrawFilterRef::certain(filter),
                             distinct: *distinct && !cards.is_empty(),
                         });
                         break;
@@ -1000,9 +1036,9 @@ impl Game {
                     let candidates =
                         self.deck_matches(db, seat, filter, ctx, |c| !cards.contains(&c))?;
                     if candidates.is_empty() {
-                        self.commit(Occurrence::DrawMissed {
+                        self.commit(Occurrence::DeckLacks {
                             seat,
-                            filter,
+                            filter: DrawFilterRef::certain(filter),
                             distinct: !cards.is_empty(),
                         });
                         break;
@@ -1011,7 +1047,12 @@ impl Game {
                         .take_deck_card(seat, &candidates, true)?
                         .expect("a candidate exists");
                     cards.push(card.seen()?.0);
-                    self.draw_into(db, ctx, card, DrawMethod::Matching(filter))?;
+                    self.draw_into(
+                        db,
+                        ctx,
+                        card,
+                        DrawMethod::Matching(DrawFilterRef::certain(filter)),
+                    )?;
                 }
             }
             Effect::CopyChosenToBoard(slot) => {

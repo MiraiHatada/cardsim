@@ -13,8 +13,8 @@ use cardsim_core::state::{
     ReserveZone, Seat, Unit,
 };
 use cardsim_core::trace::{
-    DrawMethod, EnterSource, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker, PublicPlay,
-    RandomClass, SeatSet, Selector, Trace,
+    DrawFilter, DrawMethod, EnterSource, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker,
+    PublicPlay, RandomClass, SeatSet, Selector, Trace,
 };
 use cardsim_core::{EvolutionKind, EvolutionMethod, RandomValue};
 
@@ -428,12 +428,20 @@ fn render_public_play(play: &PublicPlay, _numbers: &mut Numbers) -> String {
     )
 }
 
+fn render_draw_filter(filter: &DrawFilter, numbers: &mut Numbers) -> String {
+    let shown: Vec<String> = filter
+        .alternatives()
+        .map(|f| render_card_filter(f, numbers))
+        .collect();
+    shown.join(" or ")
+}
+
 fn render_draw_method(method: &DrawMethod, numbers: &mut Numbers) -> String {
     match method {
         DrawMethod::Any => "none".to_string(),
-        DrawMethod::Matching(filter) => render_card_filter(filter, numbers),
+        DrawMethod::Matching(filter) => render_draw_filter(filter, numbers),
         DrawMethod::HighestCost(filter) => {
-            format!("highest {}", render_card_filter(filter, numbers))
+            format!("highest {}", render_draw_filter(filter, numbers))
         }
     }
 }
@@ -756,10 +764,28 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
             reveal(kind, view, numbers, |_, kind| kind.to_string())
         ),
         Event::TurnStart { seat } => format!("TurnStart(seat={})", seat_name(*seat)),
-        Event::Gathered { group, cards } => format!(
-            "Gathered(group={},cards=[{}])",
+        Event::PutFromGroup {
+            group,
+            filter,
+            units,
+            all,
+        } => format!(
+            "PutFromGroup(group={},filter={},units={},all={all})",
             numbers.group(*group),
-            reveal_ids(cards, view, numbers)
+            render_card_filter(filter, numbers),
+            units.len()
+        ),
+        Event::Gathered { group, cards, from } => format!(
+            "Gathered(group={},cards=[{}],from={})",
+            numbers.group(*group),
+            reveal_ids(cards, view, numbers),
+            from.as_ref().map_or_else(
+                || "-".to_string(),
+                |from| {
+                    let names: Vec<String> = from.iter().map(|&g| numbers.group(g)).collect();
+                    format!("[{}]", names.join(","))
+                }
+            )
         ),
         Event::Pick {
             from,
@@ -881,14 +907,14 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
             options.len(),
             active.map_or("none", seat_name)
         ),
-        Event::DrawMissed {
+        Event::DeckLacks {
             seat,
             filter,
             distinct,
         } => format!(
-            "DrawMissed(seat={},filter={},distinct={distinct})",
+            "DeckLacks(seat={},filter={},distinct={distinct})",
             seat_name(*seat),
-            render_card_filter(filter, numbers)
+            render_draw_filter(filter, numbers)
         ),
         Event::Random {
             class,

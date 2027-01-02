@@ -545,6 +545,37 @@ impl CardDef {
         marks
     }
 
+    /// これを手札から捨てると、捨てられたときの能力が働くか。`card` は捨てる札。
+    /// コストの条件が合わず何も起きないものは数えない [rule:discard.idle-hidden]。
+    pub fn works_when_discarded(&self, db: &CardDb, card: &crate::ReserveCard) -> bool {
+        let Ok((_, state)) = card.seen() else {
+            return false;
+        };
+        let cost = state.cost(self);
+        // 自身が捨てられたことだけを見るので、席はどちらでもよい。
+        let seat = crate::Seat::First;
+        let event = crate::effect::WatchEvent::from_occurrence(
+            crate::effect::Event::Discarded,
+            &crate::occurrence::Occurrence::Discarded {
+                seat,
+                id: card.id,
+                card: self.id,
+                kind: self.kind,
+                class: self.class,
+                tribes: self.tribes,
+                keywords: self.marks() | state.keywords,
+                known_to: crate::trace::SeatSet::ALL,
+            },
+        );
+        self.card_abilities().any(|(_, ability)| {
+            ability
+                .trigger
+                .fires(db, card.id, seat, ability.home, crate::Zone::HAND, &event)
+                .is_some()
+                && !ability.effect.idle_at_cost(cost)
+        })
+    }
+
     /// カード自身から働く能力と、その番号（`abilities` の添え字）。カードの能力を読む所はすべてここを通す。
     pub fn card_abilities(&self) -> impl Iterator<Item = (usize, &Ability)> {
         self.abilities
@@ -571,6 +602,20 @@ impl CardDef {
                 Trigger::Engage(cost) => Some(cost),
                 _ => None,
             })
+    }
+
+    /// これに【融合】したときに変身するカード。変身しなければ `Some(None)`。
+    /// `cost` は今の融合の素材のコストの合計、`kinds` はこれに融合した種類の数。
+    /// 素材以外の条件や、変身を含みうるほかの効果があって決まらなければ `None`。
+    pub fn transformed_when_fused(&self, cost: i32, kinds: usize) -> Option<Option<CardId>> {
+        let mut result = None;
+        for (_, ability) in self.card_abilities() {
+            if ability.trigger == Trigger::Fused {
+                let into = ability.effect.transformed_when_fused(cost, kinds)?;
+                result = result.or(into);
+            }
+        }
+        Some(result)
     }
 
     /// 場の印を持つアミュレットの印の種類 [rule:sigil.enter]。

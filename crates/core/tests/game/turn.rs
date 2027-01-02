@@ -283,6 +283,52 @@ mod direct_summon {
             "its own direct summoned ability worked"
         );
     }
+
+    /// 先攻のデッキに無いと両者に分かったカード。
+    fn lacks(g: &cardsim_core::Game) -> Vec<CardId> {
+        g.trace()
+            .expect("a sealed game")
+            .events()
+            .filter_map(|event| match event {
+                cardsim_core::Event::DeckLacks {
+                    seat: Seat::First,
+                    filter,
+                    ..
+                } => filter.certain().and_then(|filter| filter.card),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 場に空きがあるのに出なかったカードは、デッキに無いと両者に分かる [rule:zones.board-overflow-direct-summon]。
+    /// 1枚出たときと、場が埋まっていたときは、残りがあるか分からない。
+    #[test]
+    fn a_direct_summon_that_did_not_happen_tells_that_the_deck_lacks_the_card() {
+        let db = order_db(Effect::Seq(vec![]));
+        for (in_deck, on_board, expected) in [
+            (0, 0, vec![CardId::new(DIRECT_SUMMONER)]),
+            (0, 4, vec![CardId::new(DIRECT_SUMMONER)]),
+            (0, 5, vec![]),
+            (1, 0, vec![]),
+            (2, 0, vec![]),
+            (1, 5, vec![]),
+        ] {
+            let mut g = setup(&db);
+            let mut cards = vec![PLAIN; 30];
+            cards[..in_deck].fill(DIRECT_SUMMONER);
+            set_deck(&mut g, Seat::First, &cards);
+            player_mut(&mut g, Seat::First).board =
+                (0..on_board).map(|i| unit(600 + i, PLAIN)).collect();
+            // 準備の間のターン開始で積んだ分は数えない。
+            let before = lacks(&g).len();
+            end_turns(&mut g, &db, 2);
+            assert_eq!(
+                lacks(&g)[before..],
+                expected,
+                "{in_deck} in the deck, {on_board} on the board"
+            );
+        }
+    }
 }
 
 mod turn_start_order {
@@ -400,6 +446,7 @@ mod turn_end_direct_summon {
     const END_HURT_OWN_LEADER: u32 = 481;
     const END_HEAL_OWN_LEADER: u32 = 482;
     const END_DRAW_ONE: u32 = 483;
+    const END_ADD_TO_DECK: u32 = 484;
 
     fn turn_end_db() -> CardDb {
         let mut db = db();
@@ -446,6 +493,14 @@ mod turn_end_direct_summon {
             vec![Ability::new(
                 Watch::on(Event::TurnEnd(TurnSide::Own)),
                 Effect::Draw(1.into()),
+            )],
+        ));
+        db.insert(follower(
+            END_ADD_TO_DECK,
+            "turn end: add the summoner to own deck",
+            vec![Ability::new(
+                Watch::on(Event::TurnEnd(TurnSide::Own)),
+                Effect::AddToDeck(CardId::new(TURN_END_SUMMONER), 1),
             )],
         ));
         db
@@ -509,6 +564,23 @@ mod turn_end_direct_summon {
                 .any(|h| h.card() == CardId::new(TURN_END_SUMMONER))
         );
         assert!(!summoned(&g));
+    }
+
+    /// ターン終了ボタンを押した後にデッキへ入ったカードは出ないので、出なくてもデッキに無いとは言えない [rule:turn-end.settled]。
+    #[test]
+    fn a_missing_turn_end_direct_summon_says_nothing_once_a_card_entered_the_deck() {
+        let db = turn_end_db();
+        for (board_card, told) in [(END_HEAL_OWN_LEADER, true), (END_ADD_TO_DECK, false)] {
+            let mut g = game_with(&db, 19, board_card, &[1; 5]);
+            g.step(&db, Action::EndTurn).unwrap();
+            assert!(!summoned(&g));
+            let recorded = g
+                .trace()
+                .expect("a sealed game")
+                .events()
+                .any(|event| matches!(event, cardsim_core::Event::DeckLacks { .. }));
+            assert_eq!(recorded, told, "{board_card}");
+        }
     }
 }
 

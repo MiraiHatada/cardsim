@@ -13,7 +13,8 @@ permissions: {}
 
 jobs:
   discord:
-    if: github.event_name == 'workflow_dispatch' || contains(fromJSON('["success", "failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    # A nightly run posts only when it fails.
+    if: github.event_name == 'workflow_dispatch' || contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion) || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

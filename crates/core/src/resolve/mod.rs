@@ -40,6 +40,7 @@ use crate::trace::{GroupRef, HandPublic, Latent, Picked, SeatSet, Selector};
 use referent::ReferentGroups;
 
 pub use inspect::OptionProgress;
+pub(crate) use triggers::cards_with_direct_summon;
 
 mod choosing;
 mod damage;
@@ -92,6 +93,8 @@ pub(crate) struct Ctx {
     pub chosen_leader: Vec<bool>,
     /// 解決中の能力で選んだ【モード】の選択肢。
     pub modes: Vec<u8>,
+    /// これから働く選択肢と見分けのつかない【モード】の、引くカードの条件（`Effect::DrawFiltered` が取り出す）。無ければ空。
+    pub unclear_draw: Vec<CardFilter>,
     /// 今の段のまとまりが出したユニットと、加えた・引いた手札のカード（「それ」） [rule:referent.same-sentence]。
     pub referents: ReferentGroups,
     /// 働いた能力を働かせたユニット（`Target::Entering`）。

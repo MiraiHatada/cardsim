@@ -149,8 +149,7 @@ impl Game {
             && ctx.added_group.is_none()
             && !ctx.referents.added().is_empty()
         {
-            ctx.added_group =
-                self.trace_gathered(ctx.referents.added(), SeatSet::of(ctx.controller));
+            ctx.added_group = self.trace_added(ctx.referents.added(), SeatSet::of(ctx.controller));
         }
         // 同じ発動の前の能力が加えたカードのまとまりも、最初に読む段で作る。
         if matches!(t, Target::AddedThisActivation)
@@ -158,7 +157,7 @@ impl Game {
             && !ctx.activation_added.is_empty()
         {
             ctx.activation_added_at =
-                self.trace_gathered(&ctx.activation_added, SeatSet::of(ctx.controller));
+                self.trace_added(&ctx.activation_added, SeatSet::of(ctx.controller));
         }
         let out = self.target_units_inner(db, t, ctx, unseen)?;
         // 封をしていない盤面（探索の複製）は記録を積まないので、当て先を組み立てない。

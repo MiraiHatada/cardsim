@@ -6,6 +6,7 @@
 //! 効果の処理（`resolve/effects/*`）は `Trace` に直接触れない。
 //! `Trace::push` を直接呼ぶのは、`crates/belief` とテストが仮説の記録を組み立てるとき。
 
+use crate::CardDef;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -146,6 +147,8 @@ pub enum Narrow {
     /// 条件に適合する札のうち、同名のカードが2枚以上あるものすべて。
     /// [`Event::Pick`] では同名のカードを1枚ずつ残し、残りを選ぶ [rule:deck.dedupe]。
     Duplicates,
+    /// このカードを除くすべて。
+    Except(CardId),
 }
 
 impl Narrow {
@@ -155,10 +158,75 @@ impl Narrow {
     }
 }
 
-/// デッキからの引き方。引き方は両者に見え、引いたカードは持ち主だけに見える。
-/// 効果の解決中は [`CardFilter`] を借用し、記録では所有する。
+/// 両者に分かる、引くカードの条件。
+///
+/// ふつうは条件が1つ。見分けのつかない【モード】のどれかで引いたときは、ありうる条件を選択肢の順にすべて持ち、
+/// どれで引いたかは持たない [rule:visible.choices]。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawFilter {
+    first: CardFilter,
+    rest: Vec<CardFilter>,
+}
+
+impl DrawFilter {
+    /// ありうる条件。1つ以上ある。
+    pub fn alternatives(&self) -> impl Iterator<Item = &CardFilter> {
+        core::iter::once(&self.first).chain(&self.rest)
+    }
+
+    /// 条件が1つに決まっていれば、その条件。
+    pub fn certain(&self) -> Option<&CardFilter> {
+        self.rest.is_empty().then_some(&self.first)
+    }
+
+    /// 山札でのコストが `cost` の `def` を引けるか。ありうる条件のどれかに合えばよい。
+    pub fn matches_at(&self, def: &CardDef, cost: u8) -> bool {
+        self.alternatives().any(|f| f.matches_at(def, cost))
+    }
+
+    /// 条件が、状況で決まるコストの式を持つか。
+    pub fn reads_cost(&self) -> bool {
+        self.alternatives().any(|f| f.cost.is_some())
+    }
+}
+
+/// 効果の解決中の [`DrawFilter`]。条件を借用する。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DrawMethod<F = CardFilter> {
+pub(crate) struct DrawFilterRef<'a> {
+    /// 実際に引く条件。
+    pub filter: &'a CardFilter,
+    /// 見分けのつかない条件のすべて（`filter` を含む）。見分けがつくなら空。
+    pub unclear: &'a [CardFilter],
+}
+
+impl<'a> DrawFilterRef<'a> {
+    /// 両者に1つに決まって見える条件。
+    pub(crate) fn certain(filter: &'a CardFilter) -> Self {
+        Self {
+            filter,
+            unclear: &[],
+        }
+    }
+
+    /// 両者に分かる分だけを、記録が所有する形にする。
+    pub(crate) fn seen(self) -> DrawFilter {
+        match self.unclear {
+            [first, rest @ ..] => DrawFilter {
+                first: first.clone(),
+                rest: rest.to_vec(),
+            },
+            [] => DrawFilter {
+                first: self.filter.clone(),
+                rest: Vec::new(),
+            },
+        }
+    }
+}
+
+/// デッキからの引き方。引き方は両者に見え、引いたカードは持ち主だけに見える。
+/// 効果の解決中は条件を借用し、記録では所有する。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawMethod<F = DrawFilter> {
     /// 絞りなし。
     Any,
     /// 条件に適合するカードから。
@@ -177,13 +245,13 @@ impl<F> DrawMethod<F> {
     }
 }
 
-impl DrawMethod<&CardFilter> {
-    /// 記録が条件を所有できるように複製する。
+impl DrawMethod<DrawFilterRef<'_>> {
+    /// 記録が条件を所有できるように、両者に分かる分を複製する。
     pub(crate) fn owned(self) -> DrawMethod {
         match self {
             DrawMethod::Any => DrawMethod::Any,
-            DrawMethod::Matching(filter) => DrawMethod::Matching(filter.clone()),
-            DrawMethod::HighestCost(filter) => DrawMethod::HighestCost(filter.clone()),
+            DrawMethod::Matching(filter) => DrawMethod::Matching(filter.seen()),
+            DrawMethod::HighestCost(filter) => DrawMethod::HighestCost(filter.seen()),
         }
     }
 }
@@ -403,9 +471,21 @@ pub enum Event {
     TurnStart { seat: Seat },
     /// 同じ段で加えたカード（`Target::Added` の当て先）をまとめる。
     /// 同じ発動の前の能力が加えたカード（`Target::AddedThisActivation` の当て先）も同じ形でまとめる。`cards` の並びは加えた順。
+    /// `from` は、まとまりの札を加えた `Enter` の番号（加えた順）。どの段が加えた札を指すかは文面で決まるので、札が見えなくても両者が知る。
+    /// 途中で手札から場へ出た札の `Enter` も含む。加えた札でない（変身した後の覚えた札など）まとまりは `None`。
     Gathered {
         group: GroupRef,
         cards: Latent<Vec<InstanceId>>,
+        from: Option<Vec<GroupRef>>,
+    },
+    /// まとまり `group` のうち `filter` に合う札を、手札から場に出し終えた [rule:draw.summon-drawn]。
+    PutFromGroup {
+        group: GroupRef,
+        filter: CardFilter,
+        /// 場に出た個体の、場でのID。
+        units: Vec<InstanceId>,
+        /// 合う札をすべて出したか。場が埋まったときは、手札に残った札が合うかを両者とも言えないので偽。
+        all: bool,
     },
     /// 隠れた領域のカードを選んだ。`picked` が真の値で、`out` のまとまりが後続の出来事の当て先になる。
     Pick {
@@ -480,12 +560,16 @@ pub enum Event {
         /// 選択肢が働いたときの手番の席。期限の席の判定に使う [rule:grant.expiry-seat]。
         active: Option<Seat>,
     },
-    /// デッキから絞って引く・出す効果が、適合するカードが無くて引けなかった。効果の文面と、手札が増えないことは観測者に見えるので公開。
+    /// `filter` に適合するカードが、`seat` のデッキに無いと両者に分かった。起きるのは次の2つ。
+    /// - デッキから絞って引く・出す効果が、適合するカードが無くて引けなかった。文面と、手札が増えないことは見える。
+    /// - 公開の条件を満たし、場に空きもあるのに、そのカードが【直接召喚】されなかった。
+    ///
     /// `distinct` は同名を除く効果で、除くカードIDは先に引いたカードから決まる。
     /// 公開にできるのは、手札で働く能力に絞って引く効果が無いから。足すときは、持ち主だけが知る形にするかを決め直す。
-    DrawMissed {
+    /// 条件が複数ありうるときは、そのどれかに適合するカードが無かった。
+    DeckLacks {
         seat: Seat,
-        filter: CardFilter,
+        filter: DrawFilter,
         distinct: bool,
     },
     /// 乱数を引いた。`n` は候補の数、`value` は選んだ値。知る者は区分のとおり。
@@ -516,6 +600,8 @@ pub struct Trace {
     private_to: Option<Seat>,
     /// 非公開のまとまりに次に振る番号（席ごと）。
     next_private_group: [u32; 2],
+    /// 【直接召喚】を持つカードすべて。出なかったことから山札に無いと分かるカードを、真のデッキを読まずに挙げるために使う。
+    direct_summons: Arc<[CardId]>,
 }
 
 /// 出来事のチャンク。新しいチャンクは古いチャンクを指す。
@@ -528,6 +614,81 @@ struct Chunk {
 impl Trace {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn gather(
+        &mut self,
+        cards: &[InstanceId],
+        known_to: SeatSet,
+        from: Option<Vec<GroupRef>>,
+    ) -> GroupRef {
+        let group = self.alloc_event_group();
+        self.push(Event::Gathered {
+            group,
+            cards: Latent::new(cards.to_vec(), known_to),
+            from,
+        });
+        group
+    }
+
+    /// `cards` を手札に加えた `Enter` の番号。加えた順。
+    fn entered_by(&self, cards: &[InstanceId]) -> Vec<GroupRef> {
+        let mut wanted = cards.to_vec();
+        let mut from = Vec::new();
+        for event in self.events().rev() {
+            if wanted.is_empty() {
+                break;
+            }
+            match event {
+                // 手札から場へ出て、新しいIDになった。
+                Event::Rekey { from, to } => {
+                    for id in &mut wanted {
+                        if id == to {
+                            *id = from.truth;
+                        }
+                    }
+                }
+                Event::Enter {
+                    group,
+                    zone: ReserveZone::Hand,
+                    cards,
+                    ..
+                } => {
+                    let before = wanted.len();
+                    wanted.retain(|id| !cards.truth.contains(id));
+                    if wanted.len() != before {
+                        from.push(*group);
+                    }
+                }
+                _ => {}
+            }
+        }
+        from.reverse();
+        from
+    }
+
+    /// 【直接召喚】を持つカードすべて。カードIDの昇順。
+    pub(crate) fn direct_summons(&self) -> Arc<[CardId]> {
+        Arc::clone(&self.direct_summons)
+    }
+
+    /// `seat` が最後に自分のターンの終了を宣言してから今までに、そのデッキの中身が増えたか変わったか。起きたことは両者に見える。
+    pub(crate) fn deck_changed_since_turn_end(&self, seat: Seat) -> bool {
+        self.events()
+            .rev()
+            .take_while(|event| {
+                !matches!(
+                    event,
+                    Event::HandGroupQueued { controller, origin: HandOrigin::OwnTurnEnd { .. }, .. }
+                        if *controller == seat
+                )
+            })
+            .any(|event| match event {
+                Event::Enter { seat: s, zone, .. } => *s == seat && *zone == ReserveZone::Deck,
+                Event::Transform { .. } => true,
+                Event::TransformKind { seat: s, .. } => *s == seat,
+                _ => false,
+            })
     }
 
     /// 出来事を積む。手札で働く能力や、結果を隠す選択肢の解決中は、枚数として見えない出来事を [`Event::Private`] に包む。
@@ -583,7 +744,7 @@ impl Trace {
     }
 
     /// 積んだ出来事を古い順に。
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
+    pub fn events(&self) -> impl DoubleEndedIterator<Item = &Event> {
         let mut chunks: Vec<&Chunk> = Vec::new();
         let mut current = self.head.as_deref();
         while let Some(chunk) = current {
@@ -688,8 +849,12 @@ impl History {
     }
 
     /// 封をして空の記録を置く。すでに封をしていればそれまでの記録を捨てる。
-    pub fn seal(&mut self) {
-        self.0 = Some(Arc::new(Trace::new()));
+    /// `direct_summons` は【直接召喚】を持つカードすべて。
+    pub(crate) fn seal(&mut self, direct_summons: Arc<[CardId]>) {
+        self.0 = Some(Arc::new(Trace {
+            direct_summons,
+            ..Trace::new()
+        }));
     }
 }
 
@@ -727,7 +892,7 @@ impl Game {
     }
 
     /// 結果を隠す選択肢の一覧を積む。選んだ結果は積まない [rule:visible.random-option-hidden]。
-    /// `group` は選択肢の当て先のまとまり（[`Self::trace_option_added`]）。封をしていなければ無いので、そのときは積まない。
+    /// `group` は選択肢の当て先のまとまり（[`Self::trace_added`]）。封をしていなければ無いので、そのときは積まない。
     pub(crate) fn trace_hidden_options(
         &mut self,
         owner: Seat,
@@ -864,32 +1029,49 @@ impl Game {
         });
     }
 
-    /// 同じ段で加えたカード（同じ発動の前の能力が加えたカードも）のまとまりを積む。封をしていなければ None。
+    /// 加えた札でないまとまりを積む。封をしていなければ None。
     pub(crate) fn trace_gathered(
         &mut self,
         cards: &[InstanceId],
         known_to: SeatSet,
     ) -> Option<GroupRef> {
         let trace = self.history.get_mut()?;
-        let group = trace.alloc_event_group();
-        trace.push(Event::Gathered {
-            group,
-            cards: Latent::new(cards.to_vec(), known_to),
-        });
-        Some(group)
+        Some(trace.gather(cards, known_to, None))
     }
 
-    /// 結果を隠す選択肢の段の当て先（手札に加えた・引いたカード）のまとまりを、選択肢を選ぶ前に積む [rule:referent.same-sentence]。
+    /// 同じ段で加えた・引いたカード（同じ発動の前の能力が加えたカードも）のまとまりを積む [rule:referent.same-sentence]。封をしていなければ None。
+    /// 結果を隠す選択肢の段では、選択肢を選ぶ前に積む。
     /// `Owner` の選択肢はどれも `Target::Added` に届くので、選んだ選択肢によらず同じまとまりになる [rule:visible.random-option-hidden]。
-    /// `known_to` は、そのまとまりの個体を手札に加えたときに知ったプレイヤー（`Ctx` の「それ」のまとまりが持つ）。
-    pub(crate) fn trace_option_added(
+    /// `known_to` は、まとまりの個体を手札に加えたときに知ったプレイヤー。
+    pub(crate) fn trace_added(
         &mut self,
         cards: &[InstanceId],
         known_to: SeatSet,
     ) -> Option<GroupRef> {
-        self.trace_gathered(cards, known_to)
+        let trace = self.history.get_mut()?;
+        let from = trace.entered_by(cards);
+        Some(trace.gather(cards, known_to, Some(from)))
     }
 
+    /// 対象のまとまりから場に出した札を積む。まとまりを名指せなければ積まない。
+    pub(crate) fn trace_put_from_group(
+        &mut self,
+        at: Option<&Selector>,
+        filter: &CardFilter,
+        units: Vec<InstanceId>,
+        all: bool,
+    ) {
+        if let Some(Selector::Group(group)) = at
+            && let Some(trace) = self.history.get_mut()
+        {
+            trace.push(Event::PutFromGroup {
+                group: *group,
+                filter: filter.clone(),
+                units,
+                all,
+            });
+        }
+    }
     /// 隠れた領域のカードを選んだことを積み、札を動かすときに渡す [`Picked`] を返す。
     /// `known_to` は選んだ個体の公開範囲、`count_known_to` は枚数の公開範囲。`leaves` は選んだ札がすべて直後に領域を出るか。
     pub(crate) fn trace_pick(
@@ -1045,13 +1227,13 @@ impl Game {
     }
 
     /// 絞って引く・出す効果が、適合するカードが無くて引けなかったことを積む。
-    pub(crate) fn trace_draw_missed(&mut self, seat: Seat, filter: &CardFilter, distinct: bool) {
+    pub(crate) fn trace_deck_lacks(&mut self, seat: Seat, filter: DrawFilter, distinct: bool) {
         let Some(trace) = self.history.get_mut() else {
             return;
         };
-        trace.push(Event::DrawMissed {
+        trace.push(Event::DeckLacks {
             seat,
-            filter: filter.clone(),
+            filter,
             distinct,
         });
     }

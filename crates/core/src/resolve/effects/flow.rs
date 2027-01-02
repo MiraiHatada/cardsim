@@ -1,5 +1,6 @@
 //! ほかの効果を働かせる、選択肢を選ぶ、対象を覚える効果。
 
+use crate::CardFilter;
 use crate::random::Halt;
 use alloc::vec::Vec;
 
@@ -62,6 +63,7 @@ impl Game {
             Effect::Modes(options) => {
                 for (i, option) in options.iter().enumerate() {
                     if ctx.modes.contains(&(i as u8)) {
+                        ctx.unclear_draw = unclear_draw(options, &ctx.modes, i);
                         // 選択肢ごとに別の能力として働く [rule:mode.options-separate]。
                         self.exec_turn(db, option, ctx)?;
                     }
@@ -139,10 +141,8 @@ impl Game {
                     // 当て先（手札に加えた・引いたカード）のまとまりを、選ぶ前に積む。
                     // どの選択肢を選んでも同じまとまりになるので、まとまりの存在から選んだ結果は読めない [rule:visible.random-option-hidden]。
                     if ctx.added_group.is_none() {
-                        let group = self.trace_option_added(
-                            ctx.referents.added(),
-                            ctx.referents.added_known_to(),
-                        );
+                        let group =
+                            self.trace_added(ctx.referents.added(), ctx.referents.added_known_to());
                         ctx.added_group = group;
                     }
                     // 選んだ結果は隠すが、文面の選択肢は公開。候補を作る側が選び直せるように、記録点を通して積む。
@@ -255,3 +255,21 @@ impl Game {
 
 /// `Effect::ActivateOwnFanfare` が能力の解決の中で働く回数の上限 [rule:enter.activate-again]。
 const MAX_FANFARE_ACTIVATIONS: u8 = 20;
+
+/// 選んだ選択肢 `chosen` と、選ばなかった選択肢のうち、同じ枚数を引いて条件だけが違うものの条件を、選択肢の順に集める。
+/// 相手にはどれで引いたかが分からない [rule:visible.choices]。見分けがつくなら空。
+fn unclear_draw(options: &[Effect], modes: &[u8], chosen: usize) -> Vec<CardFilter> {
+    let Effect::DrawFiltered(_, count) = &options[chosen] else {
+        return Vec::new();
+    };
+    let alike: Vec<CardFilter> = options
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i == chosen || !modes.contains(&(i as u8)))
+        .filter_map(|(_, option)| match option {
+            Effect::DrawFiltered(filter, n) if n == count => Some(filter.clone()),
+            _ => None,
+        })
+        .collect();
+    if alike.len() > 1 { alike } else { Vec::new() }
+}

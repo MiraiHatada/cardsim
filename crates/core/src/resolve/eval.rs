@@ -46,6 +46,7 @@ impl Game {
             chosen_cards: Vec::new(),
             chosen_leader: Vec::new(),
             modes: Vec::new(),
+            unclear_draw: Vec::new(),
             referents: ReferentGroups::default(),
             subject: None,
             discarded: Vec::new(),
@@ -335,8 +336,9 @@ impl Game {
             Cond::OwnFollowerOriginalCostAtLeast(n) => self
                 .living_followers(ctx.controller)
                 .any(|u| db.get(u.card).cost >= *n),
-            Cond::FusedCostAtLeast(n) => ctx.fused_cost >= i32::from(*n),
-            Cond::FusedKindsAtLeast(n) => ctx.fused_kinds >= usize::from(*n),
+            Cond::FusedCostAtLeast(_) | Cond::FusedKindsAtLeast(_) => c
+                .on_materials(ctx.fused_cost, ctx.fused_kinds)
+                .expect("the materials decide it"),
             Cond::ArtifactKindsAtLeast(n) => me.tally.artifacts_entered.len() >= usize::from(*n),
             Cond::DeckHighlander | Cond::DeckHighlanderAtPlay => {
                 let mut cards: Vec<CardId> = me

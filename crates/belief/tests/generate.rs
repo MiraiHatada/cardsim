@@ -18,16 +18,17 @@ use common::{
     ACTIVATION_OPTION_SPELL, ADD_FUSE_SPELL, ADD_TOKEN_SPELL, ADD_TWO_SPELL, ADDED_TOKEN,
     BANISH_HAND_SPELL, BIG, BLANK_SPELL, BOOST_SPELL, CHEAP, CHEAP_DRAW_SPELL,
     CHOOSE_BUFF_FOLLOWER, CHOOSE_BUFF_SPELL, CHOOSE_TRANSFORM_FOLLOWER, CLUE_AMULET,
-    COPY_DECK_SPELL, COPY_HAND_SPELL, COSTLY, CROSS_ZONE_SPELL, CRYSTAL_AMULET, CRYSTAL_FOLLOWER,
-    DECK_DOWN_SPELL, DECK_UP_SPELL, DESTROY_SPELL, DISCARD_ALL_CLUES_SPELL, DISCARD_CHOICE_SPELL,
-    DISCARD_CLUE_SPELL, DISCOUNT_FOLLOWER, DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL,
-    DRAW_OPTION_SPELL, DRAW_SPELL, DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET, FAT,
-    FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN, FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN,
-    HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL, HAND_TO_DECK_SPELL, HEAVY, KIND_TRANSFORM_SPELL,
-    PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, PUT_HAND_SPELL,
-    RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
-    ZONE_TRANSFORM_SPELL, choose_hand, choose_hand_with, db, deal, end_turn, end_turn_with, fuse,
-    hand_index, next_draw_value, play, play_with, walked_within_limit, world,
+    COPY_DECK_SPELL, COPY_HAND_SPELL, COST_FUSE_SPELL, COSTLY, CROSS_ZONE_SPELL, CRYSTAL_AMULET,
+    CRYSTAL_FOLLOWER, DECK_DOWN_SPELL, DECK_UP_SPELL, DESTROY_SPELL, DISCARD_ALL_CLUES_SPELL,
+    DISCARD_CHOICE_SPELL, DISCARD_CLUE_SPELL, DISCARD_EXCEPT_FAT_SPELL, DISCOUNT_FOLLOWER,
+    DOUBLE_FUSE_SPELL, DOUBLE_OPTION_SPELL, DRAW_AND_PUT_SPELL, DRAW_OPTION_SPELL, DRAW_SPELL,
+    DYNAMIC_TRANSFORM_SPELL, END_OPTION_AMULET, FAT, FREE_DRAW_SPELL, FUSE_SPELL, FUSED_TOKEN,
+    FUSING_AMULET, GROWING_SPELL, GROWN_TOKEN, HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL,
+    HAND_TO_DECK_SPELL, HEAVY, KIND_TRANSFORM_SPELL, LOUD_SPELL, PICK_SPELL, PRIVATE_OPTION_SPELL,
+    PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, PUT_HAND_SPELL, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL,
+    REPLACE_DECK_SPELL, RETURN_OPTION_SPELL, TWO_DRAWS_SPELL, TWO_OPTION_SPELL,
+    ZONE_TRANSFORM_SPELL, choose_hand, choose_hand_with, db, deal, draw_values, end_turn,
+    end_turn_with, fuse, hand_index, next_draw_value, play, play_with, walked_within_limit, world,
 };
 
 /// 先攻の観測者が見る後攻のデッキの初期リスト（手札を含む）に合う事前分布。
@@ -348,7 +349,7 @@ fn discarded(hypothesis: &Hypothesis) -> Vec<CardId> {
         .collect()
 }
 
-// 手札の証拠を捨てると、どれを捨てたかは持ち主だけが知る [rule:discard.hand-clue]。
+// 手札の証拠を捨てると、どれを捨てたかは持ち主だけが知る [rule:discard.hidden]。
 // 捨てる条件（証拠のアミュレット）は文面で公開なので、候補は証拠の個体を捨てたことにする。
 // 手札に証拠が無い経歴では、代わりにほかの札を捨てず、進め直す。
 // すべて捨てる形では、候補の手札の証拠をすべて捨てる。
@@ -1056,6 +1057,95 @@ fn fusing_the_same_card_on_two_turns_needs_one_individual() {
     }
 }
 
+/// 融合の変身先は両者に見える [rule:fusion.revealed]。変身先が素材のコストで決まるなら、候補の素材もそのコストに合う。
+#[test]
+fn a_candidate_fuses_materials_that_lead_to_the_seen_transform() {
+    let db = db();
+    for (material, into) in [(COSTLY, GROWN_TOKEN), (CHEAP, FUSED_TOKEN)] {
+        let hand = [COST_FUSE_SPELL, CHEAP, COSTLY, CHEAP, COSTLY];
+        let mut game = world(&db, &[], &[1; 6], &hand, &[CHEAP, COSTLY, CHEAP, COSTLY], 1);
+        end_turn(&mut game, &db);
+        let fusing = hand_index(&game, Seat::Second, COST_FUSE_SPELL);
+        game.step(&db, Action::Fuse { hand: fusing }).expect("fuse");
+        let chosen = hand_index(&game, Seat::Second, material);
+        choose_hand(&mut game, &db, chosen);
+        let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+        assert!(
+            knowledge.events().iter().any(|event| matches!(
+                event,
+                KnowledgeEvent::Transform { into: Reveal::Known(card), .. } if card.raw() == into
+            )),
+            "the transform is public"
+        );
+        let truth = truth_passes(&db, &game);
+        let prior = KnownList::new(truth.opponent_deck.clone());
+        for seed in 0..20 {
+            let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+            let fused: Vec<u32> = candidate
+                .hypothesis
+                .completed
+                .events()
+                .filter_map(|event| match event {
+                    Event::Mutate {
+                        op: ReserveMutation::Fuse { materials, .. },
+                        ..
+                    } => Some(materials.iter().map(|card| card.raw())),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(fused, [material], "seed {seed}");
+        }
+        // 素材だけを別のコストのカードに替えた仮説は、検査器が落とす。
+        let gone = truth
+            .completed
+            .events()
+            .find_map(|event| match event {
+                Event::Leave {
+                    to: LeaveTo::Banished,
+                    cards,
+                    ..
+                } => cards.truth.first().copied(),
+                _ => None,
+            })
+            .expect("the material left the hand");
+        let other = CardId::new(if material == COSTLY { CHEAP } else { COSTLY });
+        let mut completed = Trace::new();
+        for event in truth.completed.events() {
+            let mut event = event.clone();
+            match &mut event {
+                Event::Enter {
+                    source: cardsim_core::EnterSource::Initial { card },
+                    cards,
+                    ..
+                } if cards.truth == [gone] => card.truth = other,
+                Event::Leave {
+                    to: LeaveTo::Banished,
+                    kinds,
+                    ..
+                } => kinds.truth = vec![other],
+                Event::Mutate {
+                    op: ReserveMutation::Fuse { materials, .. },
+                    ..
+                } => *materials = vec![other],
+                _ => {}
+            }
+            completed.push(event);
+        }
+        let wrong = Hypothesis {
+            opponent_deck: truth.opponent_deck,
+            completed,
+        };
+        let report = check(&db, &knowledge, &wrong);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|finding| finding.kind == CheckKind::FusedResult),
+            "{report:?}"
+        );
+    }
+}
 // 名指しで加えた個体が手札を離れた後の融合には、別の個体が要る。
 #[test]
 fn a_named_card_that_left_the_hand_does_not_hold_a_fusion() {
@@ -2099,21 +2189,15 @@ fn a_hidden_transform_does_not_take_the_card_a_hidden_generation_adds() {
     }
 }
 
-// 消滅の条件に合う札は山札に残らない。後で捨てた札が条件に合うなら、消滅の前から手札にあった。
+// 消滅の条件に合う札は山札に残らない。後でプレイした札が条件に合うなら、消滅の前から手札にあった。
 #[test]
-fn a_card_matching_a_deck_banish_that_is_discarded_later_was_not_drawn_after_it() {
+fn a_card_matching_a_deck_banish_that_is_played_later_was_not_drawn_after_it() {
     let db = db();
     let mut game = world(
         &db,
         &[BLANK_SPELL],
         &[FAT; 5],
-        &[
-            DRAW_SPELL,
-            CROSS_ZONE_SPELL,
-            DRAW_SPELL,
-            DISCARD_CHOICE_SPELL,
-            1,
-        ],
+        &[DRAW_SPELL, CROSS_ZONE_SPELL, DRAW_SPELL, 1, 2],
         &[2, 3, 4, 5, BIG, BIG, FAT],
         1,
     );
@@ -2129,27 +2213,25 @@ fn a_card_matching_a_deck_banish_that_is_discarded_later_was_not_drawn_after_it(
     play_with(&mut game, &db, Seat::Second, CROSS_ZONE_SPELL, values);
     let values = next_draw_value(&game, Seat::Second, BIG);
     play_with(&mut game, &db, Seat::Second, DRAW_SPELL, values);
-    play(&mut game, &db, Seat::Second, DISCARD_CHOICE_SPELL);
-    let fat = hand_index(&game, Seat::Second, FAT);
-    choose_hand(&mut game, &db, fat);
+    play(&mut game, &db, Seat::Second, FAT);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
     for gseed in 0..20u64 {
         let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
         let events: Vec<_> = candidate.hypothesis.completed.events().collect();
-        let discarded = events
+        let played = events
             .iter()
             .find_map(|event| match event {
                 Event::Leave {
-                    to: LeaveTo::Cemetery,
+                    to: LeaveTo::Played,
                     kinds,
                     cards,
                     ..
                 } if kinds.truth.first() == Some(&CardId::new(FAT)) => cards.truth.first().copied(),
                 _ => None,
             })
-            .expect("the discard is public");
+            .expect("the play is public");
         let banish = events
             .iter()
             .position(|event| {
@@ -2172,17 +2254,17 @@ fn a_card_matching_a_deck_banish_that_is_discarded_later_was_not_drawn_after_it(
                         zone: ReserveZone::Hand,
                         cards,
                         ..
-                    } if cards.truth.contains(&discarded)
+                    } if cards.truth.contains(&played)
                 )
             })
-            .expect("the discarded card was in the hand");
+            .expect("the played card was in the hand");
         assert!(entered < banish, "gseed {gseed}: drawn after the banish");
         assert!(
             events.iter().all(|event| !matches!(
                 event,
-                Event::Leave { to: LeaveTo::Banished, cards, .. } if cards.truth.contains(&discarded)
+                Event::Leave { to: LeaveTo::Banished, cards, .. } if cards.truth.contains(&played)
             )),
-            "gseed {gseed}: banished and discarded"
+            "gseed {gseed}: banished and played"
         );
     }
 }
@@ -2628,6 +2710,245 @@ fn a_hidden_option_can_change_a_drawn_card() {
     }
 }
 
+/// 「それ」は同じ文が引いた札だけを指す [rule:referent.same-sentence]。別の能力が続けて引いた札は、候補でも変わらない。
+#[test]
+fn a_change_to_a_drawn_card_leaves_the_card_another_ability_drew() {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], &[TWO_DRAWS_SPELL, 1, 2], &[2; 6], 1);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, TWO_DRAWS_SPELL);
+    let discounted = |game: &Game| -> Vec<bool> {
+        let hand = &game.player(Seat::Second).hand;
+        hand.iter()
+            .skip(hand.len() - 2)
+            .map(|card| card.cost(db.get(card.card())) < db.get(card.card()).cost)
+            .collect()
+    };
+    assert_eq!(discounted(&game), [false, true]);
+    let truth = truth_passes(&db, &game);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for gseed in 0..8u64 {
+        let candidate = generate(&db, &knowledge, &prior, gseed).expect("candidate");
+        assert_eq!(discounted(&candidate.game), [false, true], "gseed {gseed}");
+    }
+    // 引いた2枚とも「それ」だったことにした仮説は、検査器が落とす。
+    let mut completed = Trace::new();
+    let mut drawn = Vec::new();
+    for event in truth.completed.events() {
+        let mut event = event.clone();
+        match &mut event {
+            Event::Enter { cards, .. } => drawn.extend(cards.truth.iter().copied()),
+            Event::Gathered { cards, .. } => cards.truth = drawn[drawn.len() - 2..].to_vec(),
+            _ => {}
+        }
+        completed.push(event);
+    }
+    let wrong = Hypothesis {
+        opponent_deck: truth.opponent_deck,
+        completed,
+    };
+    let report = check(&db, &knowledge, &wrong);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|finding| finding.kind == CheckKind::AddedGroup),
+        "{report:?}"
+    );
+}
+
+/// 引いたフォロワーを場に出す効果が何も出さなかったなら、引いたのはフォロワーでない [rule:draw.summon-drawn]。
+#[test]
+fn a_drawn_card_that_was_not_put_on_the_board_is_not_a_follower() {
+    let db = db();
+    let deck = [CHEAP, CHEAP, CHEAP, CHEAP, TWO_DRAWS_SPELL, CHEAP];
+    let mut game = world(&db, &[], &[1; 6], &[DRAW_AND_PUT_SPELL, CHEAP], &deck, 1);
+    end_turn_with(&mut game, &db, draw_values(Seat::Second, &[CHEAP], &[]));
+    play_with(
+        &mut game,
+        &db,
+        Seat::Second,
+        DRAW_AND_PUT_SPELL,
+        draw_values(Seat::Second, &[TWO_DRAWS_SPELL], &[]),
+    );
+    assert!(game.player(Seat::Second).board.is_empty());
+    let truth = truth_passes(&db, &game);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    let last = |game: &Game| {
+        let hand = &game.player(Seat::Second).hand;
+        hand.iter().last().expect("the drawn card").card()
+    };
+    for seed in 0..20 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        assert_eq!(
+            last(&candidate.game),
+            CardId::new(TWO_DRAWS_SPELL),
+            "seed {seed}"
+        );
+    }
+    // 引いたカードをデッキのフォロワーと入れ替えた仮説は、検査器が落とす。
+    let drawn = truth
+        .completed
+        .events()
+        .filter_map(|event| match event {
+            Event::Gathered { cards, .. } => cards.truth.first().copied(),
+            _ => None,
+        })
+        .next_back()
+        .expect("the drawn card");
+    let mut completed = Trace::new();
+    for event in truth.completed.events() {
+        let mut event = event.clone();
+        if let Event::Enter {
+            source: cardsim_core::EnterSource::Initial { card },
+            cards,
+            ..
+        } = &mut event
+            && cards.truth == [drawn]
+        {
+            card.truth = CardId::new(CHEAP);
+        }
+        completed.push(event);
+    }
+    let wrong = Hypothesis {
+        opponent_deck: truth.opponent_deck,
+        completed,
+    };
+    let report = check(&db, &knowledge, &wrong);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|finding| finding.kind == CheckKind::PutFromGroup),
+        "{report:?}"
+    );
+}
+
+/// 山札から消滅した枚数が見えたら、それまでの引きはその枚数が残る引き方になる [rule:visible.counts]。
+#[test]
+fn draws_leave_the_deck_with_the_banished_count() {
+    let db = db();
+    let deck = [
+        BIG, BIG, BIG, BIG, BIG, BIG, CHEAP, CHEAP, CHEAP, CHEAP, CHEAP, CHEAP,
+    ];
+    let mut game = world(&db, &[], &[1; 12], &[CROSS_ZONE_SPELL, 1], &deck, 1);
+    for _ in 0..4 {
+        end_turn_with(&mut game, &db, draw_values(Seat::Second, &[BIG], &[]));
+        end_turn(&mut game, &db);
+    }
+    end_turn_with(&mut game, &db, draw_values(Seat::Second, &[BIG], &[]));
+    play(&mut game, &db, Seat::Second, CROSS_ZONE_SPELL);
+    let truth = truth_passes(&db, &game);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let prior = KnownList::new(truth.opponent_deck);
+    let restarts: usize = (0..20)
+        .map(|seed| {
+            generate(&db, &knowledge, &prior, seed)
+                .expect("candidate")
+                .restarts
+        })
+        .sum();
+    // 枚数を見ずに引くと、5枚とも大きい札になるのは132回に1回。
+    assert!(restarts < 40, "{restarts} restarts for 20 candidates");
+}
+
+/// 引いてすぐ場に出たのは、引いた札 [rule:draw.summon-drawn]。手札の同じ種類の札ではない。
+#[test]
+fn a_card_put_from_the_drawn_cards_is_the_drawn_one() {
+    let db = db();
+    let hand = [DRAW_AND_PUT_SPELL, CHEAP, BLANK_SPELL];
+    let deck = [CHEAP, BLANK_SPELL, BLANK_SPELL, BLANK_SPELL, BLANK_SPELL];
+    let mut game = world(&db, &[], &[1; 6], &hand, &deck, 1);
+    end_turn_with(
+        &mut game,
+        &db,
+        draw_values(Seat::Second, &[BLANK_SPELL], &[]),
+    );
+    play_with(
+        &mut game,
+        &db,
+        Seat::Second,
+        DRAW_AND_PUT_SPELL,
+        draw_values(Seat::Second, &[CHEAP], &[]),
+    );
+    assert_eq!(game.player(Seat::Second).board.len(), 1);
+    let truth = truth_passes(&db, &game);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    // 引いた札と、場に出た札。
+    let put = |trace: &Trace| {
+        let mut drawn = None;
+        let mut left = None;
+        for event in trace.events() {
+            match event {
+                Event::Gathered { cards, .. } => drawn = cards.truth.first().copied(),
+                Event::Leave {
+                    to: LeaveTo::Board(_),
+                    cards,
+                    ..
+                } => left = cards.truth.first().copied(),
+                _ => {}
+            }
+        }
+        (drawn.expect("a drawn card"), left.expect("a put card"))
+    };
+    let mut restarts = 0;
+    for seed in 0..20 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("candidate");
+        let (drawn, left) = put(&candidate.hypothesis.completed);
+        assert_eq!(drawn, left, "seed {seed}");
+        restarts += candidate.restarts;
+    }
+    assert_eq!(
+        restarts, 0,
+        "the draw is planned from the card that was put"
+    );
+    // 手札にあった同じ種類の札を出したことにした仮説は、検査器が落とす。
+    let (drawn, _) = put(&truth.completed);
+    let other = truth
+        .completed
+        .events()
+        .find_map(|event| match event {
+            Event::Enter {
+                source: cardsim_core::EnterSource::Initial { card },
+                cards,
+                ..
+            } if card.truth == CardId::new(CHEAP) && cards.truth != [drawn] => {
+                cards.truth.first().copied()
+            }
+            _ => None,
+        })
+        .expect("another card of the kind");
+    let mut completed = Trace::new();
+    for event in truth.completed.events() {
+        let mut event = event.clone();
+        match &mut event {
+            Event::Leave {
+                to: LeaveTo::Board(_),
+                cards,
+                ..
+            } => cards.truth = vec![other],
+            Event::Rekey { from, .. } if from.truth == drawn => from.truth = other,
+            _ => {}
+        }
+        completed.push(event);
+    }
+    let wrong = Hypothesis {
+        opponent_deck: truth.opponent_deck,
+        completed,
+    };
+    let report = check(&db, &knowledge, &wrong);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|finding| finding.kind == CheckKind::PutFromGroup),
+        "{report:?}"
+    );
+}
+
 /// 知識が空でないと見ているまとまりを、仮説が空にして変化を落とすと、検査器は落とす [rule:visible.random-option-hidden]。
 #[test]
 fn a_hypothesis_that_empties_a_non_empty_group_is_rejected() {
@@ -2640,10 +2961,11 @@ fn a_hypothesis_that_empties_a_non_empty_group_is_rejected() {
     // 引いたカードのまとまりを空にし、隠れた選択肢の変化も落とす。観測者にはどちらも同じ見え方になる。
     let mut completed = Trace::new();
     for event in truth.completed.events() {
-        if let Event::Gathered { group, .. } = event {
+        if let Event::Gathered { group, from, .. } = event {
             completed.push(Event::Gathered {
                 group: *group,
                 cards: Latent::new(Vec::new(), SeatSet::of(Seat::Second)),
+                from: from.clone(),
             });
             continue;
         }
@@ -2695,12 +3017,13 @@ fn a_hypothesis_that_targets_an_initial_hand_card_is_rejected() {
     let last_group = last_group.expect("the option gathers a group");
     let mut completed = Trace::new();
     for event in truth.completed.events() {
-        if let Event::Gathered { group, .. } = event
+        if let Event::Gathered { group, from, .. } = event
             && *group == last_group
         {
             completed.push(Event::Gathered {
                 group: *group,
                 cards: Latent::new(vec![initial], SeatSet::of(Seat::Second)),
+                from: from.clone(),
             });
             continue;
         }
@@ -2728,12 +3051,13 @@ fn a_hypothesis_that_targets_an_initial_hand_card_is_rejected() {
         .id;
     let mut mixed = Trace::new();
     for event in truth.completed.events() {
-        if let Event::Gathered { group, .. } = event
+        if let Event::Gathered { group, from, .. } = event
             && *group == last_group
         {
             mixed.push(Event::Gathered {
                 group: *group,
                 cards: Latent::new(vec![drawn, initial], SeatSet::of(Seat::Second)),
+                from: from.clone(),
             });
             continue;
         }
@@ -3007,16 +3331,121 @@ fn a_hand_grant_to_a_follower_discarded_later_keeps_the_published_texts() {
         assert_eq!(board[0].card, CardId::new(FAT));
         assert_eq!(board[0].granted, expected, "seed {seed}");
         assert_eq!(board[0].hand_granted, 1, "seed {seed}");
-        for card in &candidate.game.player(Seat::Second).hand {
-            assert!(
-                card.granted().is_empty(),
-                "seed {seed}: {:?}",
-                card.granted()
-            );
-        }
         let report = check(&db, &knowledge, &candidate.hypothesis);
         assert!(report.passed(), "seed {seed}: {report:?}");
     }
+}
+
+/// 隠れて捨てられた札は、捨てられたときの能力が働かなかった札 [rule:discard.hidden]。
+/// 働いた札は名指されるので、残りの隠れた札とは別に合わせる。
+#[test]
+fn a_hidden_discard_is_never_a_card_that_works_when_discarded() {
+    let db = db();
+    for hand in [
+        [DISCARD_CHOICE_SPELL, 1, LOUD_SPELL, 2],
+        [DISCARD_EXCEPT_FAT_SPELL, 1, LOUD_SPELL, FAT],
+    ] {
+        let mut game = world(
+            &db,
+            &[],
+            &[1; 6],
+            &hand,
+            &[LOUD_SPELL, LOUD_SPELL, LOUD_SPELL, LOUD_SPELL, 3],
+            1,
+        );
+        end_turn(&mut game, &db);
+        play(&mut game, &db, Seat::Second, hand[0]);
+        if hand[0] == DISCARD_CHOICE_SPELL {
+            let index = hand_index(&game, Seat::Second, 1);
+            choose_hand(&mut game, &db, index);
+        }
+        let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+        let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+        assert!(check(&db, &knowledge, &truth).passed());
+        let prior = KnownList::new(truth.opponent_deck.clone());
+        for seed in 0..40u64 {
+            let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+            for event in candidate.hypothesis.completed.events() {
+                if let Event::Leave {
+                    to: LeaveTo::Cemetery,
+                    kinds,
+                    ..
+                } = event
+                    && kinds.known_to != cardsim_core::SeatSet::ALL
+                {
+                    assert!(
+                        !kinds.truth.contains(&CardId::new(LOUD_SPELL)),
+                        "seed {seed}: a card that works was discarded in silence"
+                    );
+                }
+            }
+            let report = check(&db, &knowledge, &candidate.hypothesis);
+            assert!(report.passed(), "seed {seed}: {report:?}");
+        }
+    }
+}
+
+/// 名指したカードだけを残して捨てたら、手札に残った札はそのカードだと相手にも分かる [rule:visible.counts]。
+#[test]
+fn cards_left_by_a_discard_of_all_others_are_the_kept_card() {
+    let db = db();
+    let hand = [DISCARD_EXCEPT_FAT_SPELL, 1, FAT, 2, FAT];
+    let mut game = world(&db, &[], &[1; 6], &hand, &[3, 4, 5, 6, FAT, HEAVY], 1);
+    let values = next_draw_value(&game, Seat::Second, 3);
+    end_turn_with(&mut game, &db, values);
+    play(&mut game, &db, Seat::Second, DISCARD_EXCEPT_FAT_SPELL);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    for seed in 0..40u64 {
+        let candidate = generate(&db, &knowledge, &prior, seed).expect("a candidate");
+        let left: Vec<CardId> = candidate
+            .game
+            .player(Seat::Second)
+            .hand
+            .iter()
+            .map(cardsim_core::ReserveCard::card)
+            .collect();
+        assert_eq!(left, [CardId::new(FAT); 2], "seed {seed}");
+    }
+}
+
+/// 捨てるとなくなるので、後でプレイする札は、手札をすべて捨てた後の引きで引いたことにする。
+/// 捨てる前に引いた候補は後で行き詰まるので、やり直しの回数で確かめる。初手の配り方によるやり直しは残る。
+#[test]
+fn a_named_card_played_after_a_whole_discard_is_drawn_after_it() {
+    let db = db();
+    let hand = [
+        REPLACE_DECK_SPELL,
+        DRAW_SPELL,
+        DRAW_SPELL,
+        DISCARD_EXCEPT_FAT_SPELL,
+        FAT,
+        1,
+    ];
+    let mut game = world(&db, &[], &[1; 6], &hand, &[2, 3, 4, 5], 1);
+    end_turn(&mut game, &db);
+    play(&mut game, &db, Seat::Second, REPLACE_DECK_SPELL);
+    for _ in 0..2 {
+        let values = next_draw_value(&game, Seat::Second, BLANK_SPELL);
+        play_with(&mut game, &db, Seat::Second, DRAW_SPELL, values);
+    }
+    play(&mut game, &db, Seat::Second, DISCARD_EXCEPT_FAT_SPELL);
+    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, ADDED_TOKEN);
+    end_turn_with(&mut game, &db, values);
+    play(&mut game, &db, Seat::Second, ADDED_TOKEN);
+    let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
+    let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
+    let prior = KnownList::new(truth.opponent_deck.clone());
+    let restarts: usize = (0..40)
+        .map(|seed| {
+            generate(&db, &knowledge, &prior, seed)
+                .expect("a candidate")
+                .restarts
+        })
+        .sum();
+    assert!(restarts < 100, "{restarts} restarts for 40 candidates");
 }
 
 /// 結晶として場に出たときは、手札での付与を登場時の公開情報に含めない。

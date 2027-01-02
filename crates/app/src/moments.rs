@@ -188,7 +188,7 @@ pub enum MomentEvent {
         seat: Seat,
         amount: i32,
     },
-    /// 手札のカードを捨てた。どのカードかが見えないときは `None` [rule:discard.hand-clue]。
+    /// 手札のカードを捨てた。どのカードかが見えないときは `None` [rule:discard.hidden]。
     Discarded {
         seat: Seat,
         card: Option<CardId>,

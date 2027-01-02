@@ -241,7 +241,7 @@ mod referents {
         let gathered: Vec<(cardsim_core::trace::GroupRef, Vec<u32>)> = events
             .iter()
             .filter_map(|event| match event {
-                Event::Gathered { group, cards } => {
+                Event::Gathered { group, cards, .. } => {
                     Some((*group, cards.truth.iter().map(|id| id.0).collect()))
                 }
                 _ => None,

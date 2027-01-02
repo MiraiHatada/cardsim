@@ -102,16 +102,6 @@ pub(super) trait Chooser {
         unaffected: bool,
     ) -> Result<Vec<usize>, Dead>;
 
-    /// 見えない「それ」のまとまり。`guess` は進め直しの推測。
-    fn gathered(&mut self, guess: Vec<InstanceId>) -> Vec<InstanceId> {
-        guess
-    }
-
-    /// 融合の素材の種類。`guess` は進め直しの推測。
-    fn materials(&mut self, guess: Vec<CardId>) -> Vec<CardId> {
-        guess
-    }
-
     /// 順位が同じ項目の順を決めるために、`items` を並べ替える。渡された経歴に従う側は並べ替えない。
     fn shuffle(&mut self, _items: &mut [usize]) {}
 

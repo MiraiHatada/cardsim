@@ -1,4 +1,3 @@
 # 実装とテストより先に正規の文書へ入れた rule: と fact: の項目。1行に1つの名前。
 # 足すのは、実機で確かめた正を先に書くときだけ。rule: はテストから、fact: はコードかテストから引かれたら消す（残すと ward refs が落ちる）。
 fact:screen.mulligan-replay
-rule:visible.choices

@@ -520,7 +520,7 @@ mod discards {
         );
     }
 
-    // 手札の証拠アミュレットをすべて捨てる。枚数はXに数える [rule:discard.graveyard]。
+    // 手札の証拠アミュレットをすべて捨てる。枚数はXに数える [rule:discard.hand-clue] [rule:discard.graveyard]。
     #[test]
     fn discarding_all_clues_leaves_the_other_cards_and_counts_them() {
         let db = discard_db();
@@ -601,29 +601,38 @@ mod discards {
         assert_eq!(discarded.len(), 2, "either clue can be discarded");
     }
 
-    /// 手札の証拠のアミュレットを捨てる2つの効果は、どのカードを捨てたかを持ち主だけに出す [rule:discard.hand-clue]。
-    /// 手札をそのまま捨てる効果は両者に出す。
+    /// どの捨て方でも、どのカードを捨てたかは持ち主だけに出す [rule:discard.hidden]。
     #[test]
-    fn a_discarded_clue_is_known_to_its_owner_only() {
+    fn a_discarded_card_is_known_to_its_owner_only() {
         use cardsim_core::{
             Ability, Action, CardDef, CardId, CardKind, Effect, SeatSet, Trigger, ViewEvent,
         };
 
         const DISCARD_WHOLE_HAND: u32 = 335;
+        const DISCARD_ALL_BUT_PLAIN: u32 = 336;
         let mut db = discard_db();
-        db.insert(CardDef {
-            id: CardId::new(DISCARD_WHOLE_HAND),
-            name: "discard test spell: discard the hand".to_string(),
-            kind: CardKind::Spell,
-            cost: 1,
-            abilities: vec![Ability::new(Trigger::Spell, Effect::DiscardHand)],
-            ..Default::default()
-        });
-        let owner_only = SeatSet::of(Seat::First);
-        for (spell, known_to) in [
-            (DISCARD_ONE_CLUE, owner_only),
-            (DISCARD_ALL_CLUES, owner_only),
-            (DISCARD_WHOLE_HAND, SeatSet::ALL),
+        for (id, effect) in [
+            (DISCARD_WHOLE_HAND, Effect::DiscardHand),
+            (
+                DISCARD_ALL_BUT_PLAIN,
+                Effect::DiscardHandExcept(CardId::new(PLAIN_AMULET)),
+            ),
+        ] {
+            db.insert(CardDef {
+                id: CardId::new(id),
+                name: format!("discard test spell {id}"),
+                kind: CardKind::Spell,
+                cost: 1,
+                abilities: vec![Ability::new(Trigger::Spell, effect)],
+                ..Default::default()
+            });
+        }
+        let known_to = SeatSet::of(Seat::First);
+        for spell in [
+            DISCARD_ONE_CLUE,
+            DISCARD_ALL_CLUES,
+            DISCARD_WHOLE_HAND,
+            DISCARD_ALL_BUT_PLAIN,
         ] {
             let mut g = setup(&db, &[spell, CLUE_AMULET, PLAIN_AMULET]);
             let moments = g
@@ -647,6 +656,90 @@ mod discards {
                 );
             }
         }
+    }
+
+    /// 捨てられたときの能力が働いたカードだけは両者に分かる [rule:discard.hidden]。
+    /// コストの条件が合わず何も起きなければ、捨てたカードも能力も持ち主だけに出す [rule:discard.idle-hidden]。
+    #[test]
+    fn a_card_that_works_when_discarded_is_known_to_both_players() {
+        use cardsim_core::effect::{Cond, Event, Target};
+        use cardsim_core::{
+            Ability, CardDef, CardId, CardKind, Effect, SeatSet, Trigger, Watch, Zone,
+        };
+
+        const DISCARD_WHOLE_HAND: u32 = 335;
+        const WORKING: u32 = 343;
+        const COST_MET: u32 = 344;
+        const COST_UNMET: u32 = 345;
+        let damage = || Effect::Damage(Target::EnemyLeader, 1.into());
+        let when_discarded =
+            |effect| Ability::new(Watch::on(Event::Discarded).at(Zone::HAND), effect);
+        let at_cost = |n| Effect::If(Cond::ThisCostIs(n), Box::new(damage()));
+        let mut db = discard_db();
+        for (id, ability) in [
+            (
+                DISCARD_WHOLE_HAND,
+                Ability::new(Trigger::Spell, Effect::DiscardHand),
+            ),
+            (WORKING, when_discarded(damage())),
+            (COST_MET, when_discarded(at_cost(1))),
+            (COST_UNMET, when_discarded(at_cost(4))),
+        ] {
+            db.insert(CardDef {
+                id: CardId::new(id),
+                name: format!("discard test spell {id}"),
+                kind: CardKind::Spell,
+                cost: 1,
+                abilities: vec![ability],
+                ..Default::default()
+            });
+        }
+        let mut g = setup(
+            &db,
+            &[
+                DISCARD_WHOLE_HAND,
+                PLAIN_AMULET,
+                WORKING,
+                COST_UNMET,
+                COST_MET,
+            ],
+        );
+        let moments = g
+            .step_recording(&db, Action::Play { hand: 0 })
+            .expect("the spell is legal");
+        let discarded: Vec<(u32, SeatSet)> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::Discarded { card, .. } => Some((card.truth.raw(), card.known_to)),
+                _ => None,
+            })
+            .collect();
+        let owner = SeatSet::of(Seat::First);
+        assert_eq!(
+            discarded,
+            [
+                (PLAIN_AMULET, owner),
+                (WORKING, SeatSet::ALL),
+                (COST_UNMET, owner),
+                (COST_MET, SeatSet::ALL),
+            ]
+        );
+        let fired: Vec<(u32, SeatSet)> = moments
+            .iter()
+            .filter_map(|moment| match moment.event {
+                ViewEvent::AbilityFired { card, .. } => Some((card.raw(), moment.known_to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            fired,
+            [
+                (WORKING, SeatSet::ALL),
+                (COST_UNMET, owner),
+                (COST_MET, SeatSet::ALL),
+            ]
+        );
+        assert_eq!(g.player(Seat::Second).life, 18);
     }
 
     // 選択順にかかわらず、手札の左から順に捨てる。捨てられたカードの能力も同じ順に働く [rule:discard.left-order]。

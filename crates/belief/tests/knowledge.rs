@@ -570,6 +570,76 @@ fn the_opponent_sees_the_extra_pp_spent() {
     assert_ne!(before, after);
 }
 
+/// カードを引く【モード】を2つ持つスペル（89番）と、コスト3のスペル（88番）を足した定義。形は(card:10353310)。
+fn two_drawing_modes() -> CardDb {
+    let filtered = |kind| {
+        let filter = CardFilter {
+            kind: Some(kind),
+            ..CardFilter::default()
+        };
+        Effect::DrawFiltered(filter, 1)
+    };
+    let modes = Ability::new(
+        Trigger::Spell,
+        Effect::Modes(vec![
+            filtered(CardKind::Follower),
+            filtered(CardKind::Spell),
+        ]),
+    )
+    .choose(ChoiceFilter::Mode(2), 1);
+    let mut db = db();
+    for (id, cost, abilities) in [(88, 3, Vec::new()), (89, 1, vec![modes])] {
+        db.insert(CardDef {
+            id: CardId::new(id),
+            name: format!("belief test modes {id}"),
+            kind: CardKind::Spell,
+            cost,
+            abilities,
+            ..Default::default()
+        });
+    }
+    db
+}
+
+/// 後攻が、デッキ `deck` から引く【モード】の `mode` 番を選んだ直後。
+fn after_drawing_mode(db: &CardDb, deck: &[u32], mode: usize) -> Game {
+    let mut game = world(db, &[], &[1; 6], &[89], deck, 1);
+    end_turn(&mut game, db);
+    play(&mut game, db, Seat::Second, 89);
+    game.step(db, Action::Choose(Pick::Mode(mode)))
+        .expect("choose a mode");
+    game
+}
+
+/// カードを引く2つの【モード】のどちらを選んでも、相手に分かるのは1枚引いたことだけ [rule:visible.choices]。
+#[test]
+fn which_drawing_mode_was_chosen_is_hidden_from_the_opponent() {
+    let db = two_drawing_modes();
+    // ターンの始めに1枚引いた後も、フォロワーとスペルが両方残る。
+    let [a, b] = [0, 1].map(|mode| after_drawing_mode(&db, &[1, 1, 88, 88], mode));
+    let drawn = |game: &Game| {
+        game.player(Seat::Second)
+            .hand
+            .last()
+            .expect("a card")
+            .card()
+    };
+    assert_eq!((drawn(&a), drawn(&b)), (CardId::new(1), CardId::new(88)));
+    assert_same_for_first_but_not_for_second(&a, &b);
+}
+
+/// 引けなかったときも、どちらの【モード】で引けなかったかは相手に分からない [rule:visible.choices]。
+#[test]
+fn which_drawing_mode_missed_is_hidden_from_the_opponent() {
+    let db = two_drawing_modes();
+    let followers = after_drawing_mode(&db, &[1, 1, 1], 1);
+    let spells = after_drawing_mode(&db, &[88, 88, 88], 0);
+    for game in [&followers, &spells] {
+        assert_eq!(game.player(Seat::Second).hand.len(), 1, "nothing was drawn");
+    }
+    assert_same_for_first_but_not_for_second(&followers, &spells);
+}
+
 #[test]
 fn a_hidden_choice_from_the_opponent_hand_gives_the_same_knowledge() {
     let db = db();
@@ -972,6 +1042,7 @@ fn a_stray_private_is_rejected() {
                 event: Box::new(Event::Gathered {
                     group: GroupRef::public(9999),
                     cards: Latent::new(Vec::new(), SeatSet::ALL),
+                    from: None,
                 }),
             });
             inserted = true;
@@ -1785,7 +1856,7 @@ fn the_owner_sees_the_hand_banish_random() {
 }
 
 /// 手札の証拠アミュレットを1枚乱数で捨てる選択も、候補数と結果は持ち主だけが知る [rule:visible.random-result]。
-/// 捨てたカードも持ち主だけが知り、相手には手札から墓場へ1枚動いたことだけが見える [rule:discard.hand-clue]。
+/// 捨てたカードも持ち主だけが知り、相手には手札から墓場へ1枚動いたことだけが見える [rule:discard.hidden]。
 #[test]
 fn the_owner_sees_the_hand_clue_discard_random_candidates_and_result() {
     let db = db();

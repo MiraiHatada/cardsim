@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    CardDb, CardId, DrawMethod, EnterSource, EntryView, Event, Game, GroupRef, InstanceId, LeaveTo,
-    ReserveMutation, ReserveZone, Seat, Selector, Trace, UnordMap,
+    CardDb, CardId, DrawFilter, DrawMethod, EnterSource, EntryView, Event, Game, GroupRef,
+    InstanceId, LeaveTo, ReserveMutation, ReserveZone, Seat, Selector, Trace, UnordMap,
 };
 
 use crate::hand::option_changes;
@@ -77,6 +77,10 @@ pub enum CheckKind {
     NotHighestCost,
     /// 引けなかったときに、その時点の仮説のデッキに適合するカードが残っている。
     FilteredMiss,
+    /// 「その中の…すべてを場に出す」で出た札がまとまりに無いか、合う札が手札に残っている [rule:draw.summon-drawn]。
+    PutFromGroup,
+    /// 隠れて捨てられた札が、捨てられたときに能力が働いて両者に分かるはずのカード [rule:discard.hidden]。
+    SilentDiscard,
     /// 払ったPPが、仮説の種類とその個体に届いた操作から決まる値と違う。
     Payment,
     /// プレイした形（【エンハンス】・別の形）が、仮説の種類から合法でない。
@@ -104,6 +108,10 @@ pub enum CheckKind {
     /// 手札から選んだ場合は個体の順も手札の並びと照合する。
     /// 重複を消滅させる効果では、選んだ個体を除くと同名のカードが1枚ずつ残るかを確かめる。
     EffectPick,
+    /// 「それ」のまとまりが、名指された出来事で加えた札と違う [rule:referent.same-sentence]。
+    AddedGroup,
+    /// 融合した種類や、融合で変身した・しなかったことが、仮説の素材と違う [rule:fusion.revealed]。
+    FusedResult,
     /// 乱数で選んだ個体に候補外のものか重複があるか、直後に退出した個体と一致しない。
     /// 枚数が記録と違う場合や、候補があるのに1枚も選ばなかった場合も含む。
     RandomPick,
@@ -126,8 +134,6 @@ pub enum UncheckedKind {
     CopySource,
     /// 手札・デッキで変身する個体と変身先。
     Transform,
-    /// 融合の素材の種類。
-    FuseMaterials,
     /// 個体も種類も見えずに手札・デッキから出たカード。
     HiddenLeave,
     /// 非公開で場から手札に戻った個体の対応など、隠れたまま置かれた個体のID。
@@ -221,14 +227,32 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
     let mut added_by_push: Vec<InstanceId> = Vec::new();
     // 直後に領域を出る個体と、退出の記録と食い違ったときに報告する検査の種類。
     let mut leaving: Option<(CheckKind, Vec<InstanceId>)> = None;
+    let mut fusing: Option<Fusing> = None;
+    // 場に出た個体の、手札やデッキでのID。
+    let mut boarded: UnordMap<InstanceId, InstanceId> = UnordMap::new();
     for event in &completed {
         // まとまりは、手札に加えた・引いたカードの当て先 [rule:referent.same-sentence]。
         let unwrapped = match event {
             Event::Private { event, .. } => event.as_ref(),
             event => event,
         };
-        if let Event::Gathered { group, cards } = unwrapped {
+        if let Event::Gathered { group, cards, from } = unwrapped {
             gathered.insert(*group, cards.truth.clone());
+            // まとまりの中身は、名指した `Enter` が加えた札と同じ。手札にもデッキにも無い札は、場に出て別のIDになっていることがある。
+            if let Some(from) = from {
+                let held = |ids: &[InstanceId]| -> Vec<InstanceId> {
+                    ids.iter()
+                        .copied()
+                        .filter(|&id| find(&replay, id).is_some())
+                        .collect()
+                };
+                if held(&cards.truth) != held(&replay.added_by(from)) {
+                    report.failures.push(Finding {
+                        kind: CheckKind::AddedGroup,
+                        at,
+                    });
+                }
+            }
             // 公開の `Gathered` には知識の同じ出来事がある。空のまとまりは値も公開なので、観測者が空と見たかを知れる。
             if !matches!(event, Event::Private { .. }) {
                 let known_empty = matches!(
@@ -415,7 +439,60 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
             };
             leaving = kind.map(|kind| (kind, picked.truth.clone()));
         }
+        match unwrapped {
+            Event::Leave {
+                to: LeaveTo::Board(unit),
+                cards,
+                ..
+            } => {
+                if let Some(&id) = cards.truth.first() {
+                    boarded.insert(*unit, id);
+                }
+            }
+            Event::PutFromGroup {
+                group,
+                filter,
+                units,
+                all,
+            } => {
+                let cards = gathered.get(group).map_or(&[][..], Vec::as_slice);
+                let put = units
+                    .iter()
+                    .all(|unit| boarded.get(unit).is_some_and(|id| cards.contains(id)));
+                // 条件のコストの式は、記録だけでは計算できない。
+                let stayed = *all
+                    && filter.cost.is_none()
+                    && cards
+                        .iter()
+                        .filter_map(|&id| find(&replay, id))
+                        .any(|card| {
+                            let def = db.get(card.card());
+                            filter.matches_at(def, card.cost(def))
+                        });
+                if !put || stayed {
+                    report.failures.push(Finding {
+                        kind: CheckKind::PutFromGroup,
+                        at,
+                    });
+                }
+            }
+            _ => {}
+        }
         check_before(db, &replay, unwrapped, known, at, &mut report);
+        fusing = match fusing.take() {
+            Some(fusion) => match fusion.next(db, &replay, event) {
+                Ok(fusion) => fusion,
+                Err(()) => {
+                    report.failures.push(Finding {
+                        kind: CheckKind::FusedResult,
+                        at,
+                    });
+                    None
+                }
+            },
+            None => None,
+        }
+        .or_else(|| Fusing::begin(db, &replay, event));
         if replay.apply(event).is_err() {
             report.failures.push(Finding {
                 kind: CheckKind::Replay,
@@ -748,6 +825,7 @@ fn check_before(
         (
             Event::Leave {
                 to,
+                from,
                 played,
                 cards,
                 kinds,
@@ -761,6 +839,13 @@ fn check_before(
                 let Some(card) = find(replay, id) else {
                     continue;
                 };
+                // 捨てられたときの能力が働く札なら、両者に見えたはず [rule:discard.hidden]。
+                if matches!(known_kinds, Reveal::Hidden)
+                    && (*from, *to) == (ReserveZone::Hand, LeaveTo::Cemetery)
+                    && db.get(card.card()).works_when_discarded(db, card)
+                {
+                    fail(report, CheckKind::SilentDiscard);
+                }
                 if let (Reveal::Known(published), Some(&kind)) = (known_kinds, kinds.truth.get(i))
                     && (published.get(i) != Some(&card.card()) || kind != card.card())
                 {
@@ -774,7 +859,7 @@ fn check_before(
             }
         }
         (
-            Event::DrawMissed {
+            Event::DeckLacks {
                 seat,
                 filter,
                 distinct,
@@ -782,13 +867,16 @@ fn check_before(
             _,
         ) => {
             // 同名を除く条件や、状況で決まるコストの式は、仮説の記録だけでは計算できない。
-            if *distinct || filter.cost.is_some() {
+            if *distinct || filter.reads_cost() {
                 return;
             }
             let deck = &replay.reserves()[seat.index()].deck;
-            if deck.iter().any(|card| {
-                let def = db.get(card.card());
-                filter.matches_at(def, cardsim_core::state::deck_card_cost(card, def))
+            // 条件が複数ありうるときは、どれか1つに合うカードが無ければ足りる。
+            if filter.alternatives().all(|filter| {
+                deck.iter().any(|card| {
+                    let def = db.get(card.card());
+                    filter.matches_at(def, cardsim_core::state::deck_card_cost(card, def))
+                })
             }) {
                 fail(report, CheckKind::FilteredMiss);
             }
@@ -861,7 +949,7 @@ fn check_draw(
         return;
     }
     // 条件にコストの式がある場合、仮説の記録だけではどのカードが適合するか判定できない。
-    if !matches!(method, DrawMethod::HighestCost(_)) || filter.cost.is_some() {
+    if !matches!(method, DrawMethod::HighestCost(_)) || filter.reads_cost() {
         return;
     }
     let higher = deck.iter().any(|other| {
@@ -980,6 +1068,77 @@ fn any_option_choice(
     walk(changes, picked, 0, 0, &mut Vec::new(), observed)
 }
 
+/// 素材が手札を出てから、融合の結果が決まるまでの【融合】。
+#[derive(Clone, Debug)]
+struct Fusing {
+    /// 素材の種類。手札の並びの順。
+    materials: Vec<CardId>,
+    /// 素材のコストの合計。
+    cost: i32,
+    /// 融合されたカード。素材を記録するまでは `None`。
+    target: Option<InstanceId>,
+}
+
+impl Fusing {
+    /// `event` を当てる前に呼ぶ。素材が手札を出るところなら始める。
+    fn begin(db: &CardDb, replay: &Replay<'_>, event: &Event) -> Option<Self> {
+        let Event::Leave {
+            to: cardsim_core::LeaveTo::Banished,
+            from: ReserveZone::Hand,
+            cards,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let gone = || cards.truth.iter().filter_map(|&id| find(replay, id));
+        Some(Self {
+            materials: gone().map(cardsim_core::ReserveCard::card).collect(),
+            cost: gone()
+                .map(|card| i32::from(card.cost(db.get(card.card()))))
+                .sum(),
+            target: None,
+        })
+    }
+
+    /// `event` を当てる前に呼ぶ。続きを待つなら `Some`、融合した種類か結果が素材と食い違えば `Err`。
+    /// 変身先は両者に見えるので、素材のコストの合計と種類の数が、見えた変身先に合わなければならない [rule:fusion.revealed]。
+    fn next(mut self, db: &CardDb, replay: &Replay<'_>, event: &Event) -> Result<Option<Self>, ()> {
+        let Some(target) = self.target else {
+            let Event::Mutate {
+                at,
+                op: cardsim_core::ReserveMutation::Fuse { materials, .. },
+            } = event
+            else {
+                return Ok(None);
+            };
+            if *materials != self.materials {
+                return Err(());
+            }
+            self.target = resolved_ids(replay, at).and_then(|ids| ids.first().copied());
+            return Ok(self.target.is_some().then_some(self));
+        };
+        // 融合で積まれる手札の能力は、融合されたカード自身の能力より先に記録に出る。
+        if matches!(event, Event::HandGroupQueued { .. }) {
+            return Ok(Some(self));
+        }
+        let Some(card) = find(replay, target) else {
+            return Ok(None);
+        };
+        let Some(expected) = db
+            .get(card.card())
+            .transformed_when_fused(self.cost, card.fused_kinds())
+        else {
+            return Ok(None);
+        };
+        let seen = match event {
+            Event::Transform { from, into, .. } if from.truth == [target] => Some(into.truth),
+            _ => None,
+        };
+        if seen == expected { Ok(None) } else { Err(()) }
+    }
+}
+
 /// プレイした個体 `card` が、公開されたプレイの値と合うか。
 pub(crate) fn check_play(
     db: &CardDb,
@@ -1044,7 +1203,7 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                     }
                     KnowledgeSource::Drawn { method }
                         if matches!(cards, Reveal::Hidden)
-                            && method.filter().is_some_and(|f| f.cost.is_some()) =>
+                            && method.filter().is_some_and(DrawFilter::reads_cost) =>
                     {
                         add(UncheckedKind::DrawContext, at);
                     }
@@ -1089,26 +1248,22 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
             }
             // 持ち主の引きでも、コストの式を評価するための情報は仮説の記録だけでは足りない。
             KnowledgeEvent::Burned { method, kind, .. } => {
-                if method.filter().is_some_and(|f| f.cost.is_some()) {
+                if method.filter().is_some_and(DrawFilter::reads_cost) {
                     add(UncheckedKind::DrawContext, at);
                 }
                 if matches!(kind, Reveal::Hidden) {
                     add(UncheckedKind::HiddenLeave, at);
                 }
             }
-            KnowledgeEvent::DrawMissed {
+            KnowledgeEvent::DeckLacks {
                 filter, distinct, ..
-            } if *distinct || filter.cost.is_some() => add(UncheckedKind::MissContext, at),
+            } if *distinct || filter.reads_cost() => add(UncheckedKind::MissContext, at),
             // 効果や乱数で選んだ個体は検査済み。
             KnowledgeEvent::Pick {
                 picked: Reveal::Hidden,
                 by: cardsim_core::Picker::Player(_),
                 ..
             } => add(UncheckedKind::HiddenPick, at),
-            KnowledgeEvent::Mutate {
-                op: cardsim_core::ReserveMutation::Fuse { .. },
-                ..
-            } => add(UncheckedKind::FuseMaterials, at),
             KnowledgeEvent::Transform {
                 into: Reveal::Hidden,
                 ..

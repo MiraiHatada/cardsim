@@ -278,7 +278,7 @@ pub enum ViewEvent {
         amount: i32,
     },
     /// 手札のカードを捨てた。
-    /// どのカードかを知る席を持つ：ふつうは両者に見え、手札の証拠のアミュレットを捨てる効果では持ち主だけが知る [rule:discard.hand-clue]。
+    /// どのカードかは持ち主だけが知る。捨てられたときの能力が働くカードだけは両者が知る [rule:discard.hidden]。
     Discarded {
         seat: Seat,
         card: Latent<CardId>,

@@ -383,7 +383,7 @@ fn position_of_redraw(hypothesis: &Hypothesis) -> usize {
             } => cards.truth.first().copied(),
             _ => None,
         })
-        .last()
+        .next_back()
         .expect("the card is played");
     hypothesis
         .completed
