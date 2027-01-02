@@ -17,8 +17,8 @@ use common::{
     DISCOUNT_FOLLOWER, DOUBLE_FUSE_SPELL, DOUBLE_TRANSFORM_SPELL, DRAW_SPELL,
     DYNAMIC_TRANSFORM_SPELL, FREE_DRAW_SPELL, GROWN_TOKEN, HEAVY, KIND_TRANSFORM_SPELL,
     RANDOM_PICK_SPELL, STUDIED_TOKEN, STUDY_SPELL, TAKE_SPELL, TWO_COPIES_SPELL,
-    TWO_HAND_TO_DECK_SPELL, choose_hand, db, end_turn, give, hand_index, next_draw_is, play,
-    walked, world,
+    TWO_HAND_TO_DECK_SPELL, choose_hand, choose_hand_with, db, draw_values, end_turn,
+    end_turn_with, hand_index, next_draw_value, play, play_with, walked, world,
 };
 
 /// 先攻が指し、後攻が見る盤面。
@@ -160,8 +160,8 @@ fn a_generator_that_has_served_other_seeds_answers_like_a_fresh_one() {
     // コストが下がったカードは値下げ前に引いていたはずなので、進め直しを繰り返して値が合わない時期を覚える。
     let deck = [DISCOUNT_FOLLOWER, 1, 2, 3, 4, BLANK_SPELL];
     let mut game = first_turn(&db, &[FREE_DRAW_SPELL, BOOST_SPELL], &deck, 1);
-    next_draw_is(&mut game, Seat::First, DISCOUNT_FOLLOWER);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, DISCOUNT_FOLLOWER);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, BOOST_SPELL);
     play(&mut game, &db, Seat::First, DISCOUNT_FOLLOWER);
     let knowledge = observed(&game);
@@ -279,15 +279,15 @@ fn a_crystal_the_observer_copied_may_be_copied_back() {
     game.step(&db, Action::Choose(Pick::Enemy(0)))
         .expect("choose the crystal");
     let position = hand_index(&game, Seat::Second, CRYSTAL_AMULET) as u8;
-    game.give_values(vec![RandomValue::HandCard {
+    let values = vec![RandomValue::HandCard {
         seat: Seat::Second,
         position,
         card: CardId::new(CRYSTAL_AMULET),
-    }]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     play(&mut game, &db, Seat::First, CRYSTAL_AMULET);
-    next_draw_is(&mut game, Seat::Second, 2);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, 2);
+    end_turn_with(&mut game, &db, values);
     take_the_crystal_and_play_it(&mut game, &db);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
@@ -305,8 +305,8 @@ fn two_copy_effects_may_copy_the_same_card_twice() {
         position: 0,
         card: CardId::new(2),
     };
-    game.give_values(vec![second.clone(), second]);
-    play(&mut game, &db, Seat::Second, TWO_COPIES_SPELL);
+    let values = vec![second.clone(), second];
+    play_with(&mut game, &db, Seat::Second, TWO_COPIES_SPELL, values);
     let knowledge = observed(&game);
     let truth = Hypothesis::from_truth(&game, Seat::Second).expect("sealed");
     let originals = |trace: &Trace| -> Vec<Vec<InstanceId>> {
@@ -391,12 +391,12 @@ fn a_returned_card_of_a_kind_outside_the_deck_may_be_copied_from_the_hand() {
         .expect("choose the token");
     end_turn(&mut game, &db);
     let position = hand_index(&game, Seat::Second, ADDED_TOKEN) as u8;
-    game.give_values(vec![RandomValue::HandCard {
+    let values = vec![RandomValue::HandCard {
         seat: Seat::Second,
         position,
         card: CardId::new(ADDED_TOKEN),
-    }]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     walked(&db, &knowledge, &KnownList::new(truth.opponent_deck));
@@ -414,16 +414,16 @@ fn a_kind_copied_from_the_deck_later_is_not_drawn_away_before_the_copy() {
         &[1; 6],
         1,
     );
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give(&mut game, Seat::Second, &[1], &[]);
-    end_turn(&mut game, &db);
-    game.give_values(vec![RandomValue::DeckCard {
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = draw_values(Seat::Second, &[1], &[]);
+    end_turn_with(&mut game, &db, values);
+    let values = vec![RandomValue::DeckCard {
         seat: Seat::First,
         card: CardId::new(1),
         state: None,
-    }]);
-    play(&mut game, &db, Seat::Second, COPY_DECK_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::Second, COPY_DECK_SPELL, values);
     let knowledge = observed(&game);
     let drawn: std::collections::BTreeSet<u32> =
         walked(&db, &knowledge, &list(&[FREE_DRAW_SPELL, 1, 2, 3]))
@@ -548,16 +548,16 @@ fn origins_that_leave_a_card_without_a_source_are_not_walked() {
     let hand = [FREE_DRAW_SPELL, FREE_DRAW_SPELL, COPY_HAND_SPELL];
     let deck = [1, 2];
     let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    game.give_values(vec![RandomValue::HandCard {
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = vec![RandomValue::HandCard {
         seat: Seat::Second,
         position: 0,
         card: CardId::new(2),
-    }]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     for card in [1, 2, 2] {
         play(&mut game, &db, Seat::First, card);
     }
@@ -605,16 +605,16 @@ fn a_card_used_later_is_not_one_of_the_materials_chosen_together() {
     let mut game = world(&db, &hand, &[1, 2, 3], &[], &[1; 6], 1);
     play(&mut game, &db, Seat::First, ADD_TOKEN_SPELL);
     for card in [1, 2] {
-        next_draw_is(&mut game, Seat::First, card);
-        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+        let values = next_draw_value(&game, Seat::First, card);
+        play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     }
     let fused = hand_index(&game, Seat::First, DOUBLE_FUSE_SPELL);
     game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
     let material = hand_index(&game, Seat::First, 1);
     choose_hand(&mut game, &db, material);
-    next_draw_is(&mut game, Seat::First, 3);
     let material = hand_index(&game, Seat::First, 2);
-    choose_hand(&mut game, &db, material);
+    let values = next_draw_value(&game, Seat::First, 3);
+    choose_hand_with(&mut game, &db, material, values);
     play(&mut game, &db, Seat::First, ADDED_TOKEN);
     let prior = list(&[
         ADD_TOKEN_SPELL,
@@ -663,9 +663,9 @@ fn a_card_used_after_a_fusion_takes_the_rest_of_the_hand_is_drawn_after_it() {
     game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
     let material = hand_index(&game, Seat::First, 3);
     choose_hand(&mut game, &db, material);
-    next_draw_is(&mut game, Seat::First, 1);
     let material = hand_index(&game, Seat::First, 4);
-    choose_hand(&mut game, &db, material);
+    let values = next_draw_value(&game, Seat::First, 1);
+    choose_hand_with(&mut game, &db, material, values);
     play(&mut game, &db, Seat::First, 1);
     let prior = list(&[DOUBLE_FUSE_SPELL, 1, 3, 4, 5]);
     for (seed, candidate) in walked(&db, &observed(&game), &prior).iter().enumerate() {
@@ -705,13 +705,13 @@ fn a_card_the_observer_draws_later_has_not_left_the_deck_unseen_before() {
         &[CHEAP, CHEAP, CHEAP, COSTLY],
         1,
     );
-    next_draw_is(&mut game, Seat::Second, CHEAP);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, CHEAP);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, BANISH_CHEAP_DECK_SPELL);
-    next_draw_is(&mut game, Seat::First, 1);
-    end_turn(&mut game, &db);
-    next_draw_is(&mut game, Seat::Second, COSTLY);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::First, 1);
+    end_turn_with(&mut game, &db, values);
+    let values = next_draw_value(&game, Seat::Second, COSTLY);
+    end_turn_with(&mut game, &db, values);
     let drawn = &game.player(Seat::Second).hand;
     assert!(
         drawn.iter().any(|c| c.card() == CardId::new(COSTLY)),

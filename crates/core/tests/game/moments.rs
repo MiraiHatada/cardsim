@@ -1,5 +1,6 @@
 //! 1手の中の経過。
 
+use crate::cards::primitives::{SPELL, spell_db};
 use crate::common::*;
 use cardsim_core::effect;
 use cardsim_core::effect::Target as EffectTarget;
@@ -7,10 +8,10 @@ use cardsim_core::effect::{Gift, RandomDamagePool, Until};
 use cardsim_core::moments::Moment;
 use cardsim_core::state::{DeckBottom, Outcome};
 use cardsim_core::{
-    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Class, Crest, Effect, EnterSource,
-    Event, Evolution, Game, InstanceId, KeywordChange, Keywords, Phase, RandomValue, Rng, Seat,
-    SeatSet, Stage, StageKind, StatsChange, Target, Tribes, Trigger, TurnSide, Value, ViewEvent,
-    Watch, Zone,
+    Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Class,
+    Crest, Effect, EnterSource, Event, Evolution, FollowerStats, FusionFilter, Game, InstanceId,
+    KeywordChange, Keywords, Phase, Pick, RandomValue, Rng, Seat, SeatSet, Stage, StageKind,
+    StatsChange, Target, Tribes, Trigger, TurnSide, Value, Values, ViewEvent, Watch, Zone,
 };
 
 /// 能力を持つカードを足したデータベース。ダメージ・ドロー・破壊・カウントダウンが経過に出る。
@@ -233,7 +234,7 @@ fn a_drawn_kind_has_the_same_knowers_as_the_trace() {
     assert!(!card.known_to.contains(Seat::First));
 }
 
-/// 値で流す指し手でも、乱数で流した同じ指し手と同じ経過を返す。経過の記録は複製で写らないので、試す盤面へ移して戻す必要がある。
+/// 乱数で進めた手をその結果の値で再生すると、経過が一致する。
 #[test]
 fn a_given_value_step_returns_the_same_events_as_the_random_step() {
     let db = moments_db();
@@ -257,11 +258,11 @@ fn a_given_value_step_returns_the_same_events_as_the_random_step() {
         .collect();
     assert!(!values.is_empty(), "the turn start draws a random card");
 
-    let mut given = game.clone();
-    given.give_values(values);
-    let given_moments = given
-        .step_recording(&db, action)
-        .expect("the values replay the action");
+    let (values, result) = game
+        .clone()
+        .step_recording_with(&db, action, Values::new(values));
+    let (given, given_moments) =
+        result.unwrap_or_else(|error| panic!("the values replay the action: {error:?} {values:?}"));
     assert_eq!(given.state_hash(), random.state_hash());
     assert_eq!(
         given_moments.len(),
@@ -2311,4 +2312,422 @@ mod leader_marks {
         );
         assert_eq!(changes(&step(&mut game, &db, Action::Play { hand: 0 })), []);
     }
+}
+
+/// `actions` を順に進め、経過をつなげて返す。
+fn record(db: &CardDb, game: &mut Game, actions: &[Action]) -> Vec<Moment> {
+    actions
+        .iter()
+        .flat_map(|&action| {
+            game.step_recording(db, action)
+                .unwrap_or_else(|e| panic!("step {action:?}: {e:?} {:?}", game.legal_actions(db)))
+        })
+        .collect()
+}
+
+/// `wanted` を満たす出来事とその公開範囲を発生順に返す。
+fn picked(moments: &[Moment], wanted: fn(&ViewEvent) -> bool) -> Vec<(ViewEvent, SeatSet)> {
+    moments
+        .iter()
+        .filter(|moment| wanted(&moment.event))
+        .map(|moment| (moment.event, moment.known_to))
+        .collect()
+}
+
+/// 先攻の手札を `hand` のカードにする。
+fn hold(game: &mut Game, hand: &[u32]) {
+    let cards = hand.iter().map(|&card| deck_card(game, card)).collect();
+    player_mut(game, Seat::First).hand = cards;
+}
+
+/// `Played` は、払ったPP・適用した【エンハンス】の値・プレイした別の形を持つ [rule:accelerate.auto]。
+#[test]
+fn a_played_moment_tells_the_paid_pp_the_enhance_and_the_played_form() {
+    const ENHANCED: u32 = 80;
+    const LARGE: u32 = 81;
+    const FORM: u32 = 82;
+    let mut db = db();
+    for card in [
+        CardDef {
+            id: CardId::new(ENHANCED),
+            name: "spell cost 1, enhance 3".to_string(),
+            kind: CardKind::Spell,
+            cost: 1,
+            enhance: vec![3],
+            ..Default::default()
+        },
+        CardDef {
+            id: CardId::new(LARGE),
+            name: "follower cost 6 with a form of cost 2".to_string(),
+            kind: CardKind::Follower,
+            cost: 6,
+            atk: 6,
+            life: 6,
+            alt_forms: vec![CardId::new(FORM)],
+            ..Default::default()
+        },
+        CardDef {
+            id: CardId::new(FORM),
+            name: "the form of cost 2".to_string(),
+            kind: CardKind::Spell,
+            cost: 2,
+            ..Default::default()
+        },
+    ] {
+        db.insert(card);
+    }
+    let played = |card: u32, pp: u8| {
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        let me = player_mut(&mut game, Seat::First);
+        me.max_pp = pp;
+        me.pp = pp;
+        let moments = play_from_hand(&db, &mut game, card);
+        picked(&moments, |e| matches!(e, ViewEvent::Played { .. }))
+    };
+    let told = |card: u32, paid: u8, enhance: u8, played_as: Option<u32>| {
+        vec![(
+            ViewEvent::Played {
+                seat: Seat::First,
+                card: CardId::new(card),
+                paid,
+                enhance,
+                played_as: played_as.map(CardId::new),
+            },
+            SeatSet::ALL,
+        )]
+    };
+    assert_eq!(played(ENHANCED, 5), told(ENHANCED, 3, 3, None));
+    assert_eq!(played(ENHANCED, 2), told(ENHANCED, 1, 0, None));
+    assert_eq!(played(LARGE, 3), told(LARGE, 2, 0, Some(FORM)));
+}
+
+const FUSER: u32 = 83;
+const TRANSFORMING_FUSER: u32 = 84;
+const TRANSFORMING_IN_HAND: u32 = 85;
+const INTO: u32 = 2;
+
+fn fusion_moment_db() -> CardDb {
+    let mut db = db();
+    let fused = |id: u32, effect: Effect| CardDef {
+        id: CardId::new(id),
+        name: format!("fuser {id}"),
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(Trigger::Fused, effect).choose(
+            ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                kind: None,
+                class: None,
+                tribe: Tribes::NONE,
+            }),
+            9,
+        )],
+        ..Default::default()
+    };
+    db.insert(fused(FUSER, Effect::Seq(Vec::new())));
+    db.insert(fused(
+        TRANSFORMING_FUSER,
+        Effect::TransformThis(CardId::new(INTO)),
+    ));
+    db.insert(CardDef {
+        id: CardId::new(TRANSFORMING_IN_HAND),
+        name: "end of own turn, in hand: transforms".to_string(),
+        kind: CardKind::Follower,
+        cost: 2,
+        atk: 1,
+        life: 1,
+        abilities: vec![Ability::new(
+            Watch::on(effect::Event::TurnEnd(TurnSide::Own)).at(Zone::HAND),
+            Effect::TransformThis(CardId::new(INTO)),
+        )],
+        ..Default::default()
+    });
+    db
+}
+
+/// 【融合】では融合したカードと素材の枚数を両者に知らせる [rule:fusion.revealed]。手札の減少は別に記録しない。
+#[test]
+fn a_fusion_moment_names_the_card_that_fused_and_the_number_of_materials() {
+    let db = fusion_moment_db();
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+    hold(&mut game, &[FUSER, 1, 1]);
+    let moments = record(
+        &db,
+        &mut game,
+        &[
+            Action::Fuse { hand: 0 },
+            Action::Choose(Pick::Hand(1)),
+            Action::Choose(Pick::Hand(2)),
+        ],
+    );
+    assert_eq!(
+        picked(&moments, |e| matches!(
+            e,
+            ViewEvent::Fused { .. } | ViewEvent::HandReduced { .. }
+        )),
+        [(
+            ViewEvent::Fused {
+                seat: Seat::First,
+                card: CardId::new(FUSER),
+                materials: 2
+            },
+            SeatSet::ALL
+        )]
+    );
+}
+
+/// 封をした対局と、封を解いた対局。
+fn sealed_and_unsealed(db: &CardDb) -> [Game; 2] {
+    let sealed = build_game(db, [deck(1, 40), deck(1, 40)], 1);
+    let mut unsealed = sealed.clone();
+    unsealed.detach_with_seed(2);
+    assert!(sealed.trace().is_some() && unsealed.trace().is_none());
+    [sealed, unsealed]
+}
+
+#[test]
+fn a_card_that_transforms_itself_by_its_fusion_ability_tells_the_new_card() {
+    let db = fusion_moment_db();
+    for mut game in sealed_and_unsealed(&db) {
+        hold(&mut game, &[TRANSFORMING_FUSER, 1]);
+        let moments = record(
+            &db,
+            &mut game,
+            &[Action::Fuse { hand: 0 }, Action::Choose(Pick::Hand(1))],
+        );
+        assert_eq!(
+            picked(&moments, |e| matches!(
+                e,
+                ViewEvent::Fused { .. } | ViewEvent::FusedTransformed { .. }
+            )),
+            [
+                (
+                    ViewEvent::Fused {
+                        seat: Seat::First,
+                        card: CardId::new(TRANSFORMING_FUSER),
+                        materials: 1
+                    },
+                    SeatSet::ALL
+                ),
+                (
+                    ViewEvent::FusedTransformed {
+                        seat: Seat::First,
+                        card: CardId::new(INTO)
+                    },
+                    SeatSet::ALL
+                ),
+            ]
+        );
+        let transformed = moments
+            .iter()
+            .find(|m| matches!(m.event, ViewEvent::FusedTransformed { .. }))
+            .expect("the transform is told");
+        assert_eq!(
+            transformed.game.player(Seat::First).hand[0].card(),
+            CardId::new(INTO),
+            "told after the card is replaced"
+        );
+    }
+}
+
+/// 手札のカードが自身の能力で変身しても相手には見えない [rule:visible.hand-events]。
+#[test]
+fn a_transform_by_a_hand_ability_is_not_told() {
+    let db = fusion_moment_db();
+    for mut game in sealed_and_unsealed(&db) {
+        hold(&mut game, &[TRANSFORMING_IN_HAND]);
+        let moments = record(&db, &mut game, &[Action::EndTurn]);
+        assert_eq!(
+            game.player(Seat::First).hand[0].card(),
+            CardId::new(INTO),
+            "the hand ability transformed the card"
+        );
+        assert_eq!(
+            picked(&moments, |e| matches!(
+                e,
+                ViewEvent::FusedTransformed { .. }
+            )),
+            []
+        );
+    }
+}
+
+/// 手札のカードのコピーには場に出た時点でコピーの印が付いている [rule:hand-to-board.copy]。
+#[test]
+fn a_copy_of_a_hand_card_is_already_marked_when_it_enters() {
+    let db = spell_db(
+        Effect::CopyChosenToBoard(0),
+        Some(ChoiceFilter::AllyHandCard),
+    );
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+    hold(&mut game, &[SPELL, 2]);
+    let moments = record(
+        &db,
+        &mut game,
+        &[Action::Play { hand: 0 }, Action::Choose(Pick::Hand(0))],
+    );
+    let entered = moments
+        .iter()
+        .find(|m| matches!(m.event, ViewEvent::Entered { .. }))
+        .expect("the copy enters");
+    assert_eq!(
+        entered.game.player(Seat::First).board[0].copy_source,
+        InstanceId::HAND_COPY
+    );
+}
+
+/// 場が埋まった状態で `effect` を持つスペルをプレイし、解決後の盤面とすぐ消滅したカードの出来事を返す。
+/// 場の5体はすべてカード3。0番はダメージを受けて3/1（最大体力3）、残りの4体は3/10。
+fn cast_on_a_full_board(
+    effect: Effect,
+    choose: Option<ChoiceFilter>,
+    picks: &[Pick],
+) -> (Game, Vec<(ViewEvent, SeatSet)>) {
+    let db = spell_db(effect, choose);
+    let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+    hold(&mut game, &[SPELL, 2]);
+    let board = (0..5)
+        .map(|i| {
+            let life = if i == 0 { 1 } else { 10 };
+            let mut unit = make_unit(900 + i, 3, CardKind::Follower, 3, life, Keywords::NONE, 0);
+            if i == 0 {
+                unit.max_life = 3;
+            }
+            unit
+        })
+        .collect();
+    player_mut(&mut game, Seat::First).board = board;
+    let mut actions = vec![Action::Play { hand: 0 }];
+    actions.extend(picks.iter().map(|&pick| Action::Choose(pick)));
+    let moments = record(&db, &mut game, &actions);
+    for moment in &moments {
+        if let ViewEvent::Vanished { seat, card, .. } = moment.event {
+            let banished = &moment.game.player(seat).banished;
+            assert_eq!(banished.last(), Some(&card), "told after it is banished");
+        }
+    }
+    let vanished = picked(&moments, |e| matches!(e, ViewEvent::Vanished { .. }));
+    (game, vanished)
+}
+
+/// 場が埋まっていてすぐ消滅したカードを両者に知らせる [rule:zones.board-overflow-created]。
+/// フォロワーなら現れたときの攻撃力と体力も知らせる [fact:screen.vanishing-card]。
+#[test]
+fn a_card_that_vanishes_on_a_full_board_is_told_from_every_way_of_arriving() {
+    let vanished = |card: u32, stats: Option<(i32, i32)>| {
+        vec![(
+            ViewEvent::Vanished {
+                seat: Seat::First,
+                card: CardId::new(card),
+                stats: stats.map(|(atk, life)| FollowerStats { atk, life }),
+            },
+            SeatSet::ALL,
+        )]
+    };
+
+    // 名指しのカードを出す。
+    let summon = |card: u32| Effect::Summon(CardId::new(card), 1.into());
+    assert_eq!(
+        cast_on_a_full_board(summon(2), None, &[]).1,
+        vanished(2, Some((2, 2)))
+    );
+    assert_eq!(
+        cast_on_a_full_board(summon(9), None, &[]).1,
+        vanished(9, None)
+    );
+
+    // 手札のカードのコピー。
+    let (game, told) = cast_on_a_full_board(
+        Effect::CopyChosenToBoard(0),
+        Some(ChoiceFilter::AllyHandCard),
+        &[Pick::Hand(0)],
+    );
+    assert_eq!(told, vanished(2, Some((2, 2))));
+    assert_eq!(game.player(Seat::First).hand.len(), 1, "the card stays");
+
+    // 0番のフォロワーを破壊し、空いた枠を埋めてから【リアニメイト】で出し直す。
+    let (_, told) = cast_on_a_full_board(
+        Effect::Seq(vec![
+            Effect::Damage(EffectTarget::AllyFollowers, 1.into()),
+            summon(1),
+            Effect::Reanimate(9),
+        ]),
+        None,
+        &[],
+    );
+    assert_eq!(told, vanished(3, Some((3, 3))));
+
+    // 場のカードのコピー。受けたダメージも入る [rule:copy.inherits]。
+    let (_, told) = cast_on_a_full_board(
+        Effect::CopyToBoard(EffectTarget::Chosen(0), 1.into()),
+        Some(ChoiceFilter::AllyFollower),
+        &[Pick::Ally(0)],
+    );
+    assert_eq!(told, vanished(3, Some((3, 1))));
+}
+
+/// 場が埋まっていて手札やデッキに残るカードは場に現れず、消滅しない [rule:zones.board-overflow-kept]。
+#[test]
+fn a_card_kept_off_a_full_board_is_not_told_as_vanished() {
+    let (game, told) = cast_on_a_full_board(
+        Effect::PutFromHand(0),
+        Some(ChoiceFilter::AllyHandCard),
+        &[Pick::Hand(0)],
+    );
+    assert_eq!(told, []);
+    assert_eq!(game.player(Seat::First).hand.len(), 1);
+
+    let from_deck = Effect::SummonFromDeck {
+        filter: CardFilter::ANY,
+        count: 1,
+        distinct: false,
+    };
+    assert_eq!(cast_on_a_full_board(from_deck, None, &[]).1, []);
+}
+
+/// ほかの出来事を伴わないデッキの枚数の変化は、効果1回ごとに減少分と増加分を分けて両者に知らせる [rule:visible.counts]。
+#[test]
+fn a_deck_count_change_without_another_event_is_told_once_for_each_direction() {
+    let changes = |effect: Effect, cards: &[u32]| {
+        let db = spell_db(effect, None);
+        let mut game = build_game(&db, [deck(1, 40), deck(1, 40)], 1);
+        hold(&mut game, &[SPELL]);
+        set_deck(&mut game, Seat::First, cards);
+        let moments = record(&db, &mut game, &[Action::Play { hand: 0 }]);
+        let mut len = cards.len() as i32;
+        let mut amounts = Vec::new();
+        for moment in &moments {
+            if let ViewEvent::DeckCountChanged { seat, amount } = moment.event {
+                assert_eq!((seat, moment.known_to), (Seat::First, SeatSet::ALL));
+                len += amount;
+                assert_eq!(moment.game.player(seat).deck.len() as i32, len);
+                amounts.push(amount);
+            }
+        }
+        assert_eq!(game.player(Seat::First).deck.len() as i32, len);
+        amounts
+    };
+    assert_eq!(changes(Effect::AddToDeck(CardId::new(1), 2), &[1]), [2]);
+    assert_eq!(
+        changes(
+            Effect::Seq(vec![
+                Effect::Summon(CardId::new(2), 1.into()),
+                Effect::Damage(EffectTarget::AllyFollowers, 5.into()),
+                Effect::AddDestroyedHighestCostToDeck,
+            ]),
+            &[1]
+        ),
+        [1]
+    );
+    assert_eq!(
+        changes(Effect::BanishDeck(CardFilter::ANY), &[1, 1, 1]),
+        [-3]
+    );
+    assert_eq!(changes(Effect::BanishDeck(CardFilter::ANY), &[]), []);
+    assert_eq!(changes(Effect::DedupeDeck, &[1, 1, 1, 2, 2]), [-3]);
+    assert_eq!(changes(Effect::DedupeDeck, &[1, 2]), []);
+    let replace = Effect::ReplaceDeck(vec![CardId::new(1), CardId::new(2)]);
+    assert_eq!(changes(replace.clone(), &[1, 1, 1]), [-3, 2]);
+    assert_eq!(changes(replace, &[]), [2]);
 }

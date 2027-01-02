@@ -298,17 +298,17 @@ fn a_card_born_in_a_replaced_deck_is_not_asked_of_the_old_deck() {
         end_turn(&mut game, &db);
         play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
         play(&mut game, &db, Seat::Second, REPLACE_DECK_SPELL);
-        next_draw_is(&mut game, Seat::Second, ADDED_TOKEN);
-        play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
-        next_draw_is(&mut game, Seat::First, 1);
-        end_turn(&mut game, &db);
+        let values = next_draw_value(&game, Seat::Second, ADDED_TOKEN);
+        play_with(&mut game, &db, Seat::Second, FREE_DRAW_SPELL, values);
+        let values = next_draw_value(&game, Seat::First, 1);
+        end_turn_with(&mut game, &db, values);
         let position = hand_index(&game, Seat::Second, ADDED_TOKEN) as u8;
-        game.give_values(vec![cardsim_core::RandomValue::HandCard {
+        let values = vec![cardsim_core::RandomValue::HandCard {
             seat: Seat::Second,
             position,
             card: token,
-        }]);
-        play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+        }];
+        play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
         let followed = selectable(&db, &game, Seat::First);
         assert!(
             followed.unplaceable.is_empty(),

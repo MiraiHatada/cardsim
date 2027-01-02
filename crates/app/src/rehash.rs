@@ -139,18 +139,16 @@ pub fn rehash_record_file(cards: Cards, path: &Path) -> Result<RehashedRecord, R
 
 /// `record` を `db` で流し直し、`hash` を書き直す。
 fn rehash(record: &Record, db: &CardDb) -> Result<RehashedRecord, RehashError> {
-    let replayed =
-        match replay(db, record) {
-            Ok(replayed) => replayed,
-            // `Game::new_with_values` は、どの初手の値で失敗したかを返さない。
-            // 値の行を順に山札と照らして、最初に合わない行を指す [kamo:values]。
-            Err(ReplayError::Setup(SetupError::RandomValue)) => {
-                return Err(opening_error(record).unwrap_or(RehashError::Replay(
-                    ReplayError::Setup(SetupError::RandomValue),
-                )));
-            }
-            Err(error) => return Err(RehashError::Replay(error)),
-        };
+    let replayed = match replay(db, record) {
+        Ok(replayed) => replayed,
+        // `replay` は、どの初手の値で失敗したかを返さない。
+        // 値の行を順に山札と照らして、最初に合わない行を指す [kamo:values]。
+        Err(ReplayError::Setup(SetupError::Stopped)) => {
+            return Err(opening_error(record)
+                .unwrap_or(RehashError::Replay(ReplayError::Setup(SetupError::Stopped))));
+        }
+        Err(error) => return Err(RehashError::Replay(error)),
+    };
     if let Some((index, stop)) = replayed.stop() {
         let reason = match stop {
             Stop::Value => RehashStop::Value,

@@ -68,6 +68,8 @@ const FAN: u32 = 10143210;
 const FIRE_LIZARD: u32 = 10041110;
 /// (card:10242210)。
 const FLAME_SWORD: u32 = 10242210;
+/// (card:10843310)。
+const FOXFIRE: u32 = 10843310;
 /// (card:90044310)。
 const FROST_BREATH: u32 = 90044310;
 /// (card:10344120)。

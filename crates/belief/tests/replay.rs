@@ -113,6 +113,24 @@ fn check(db: &CardDb, game: &Game) {
     assert_eq!(event_count(trace), trace.len());
 }
 
+/// 手札から消滅させる札の候補（コストが最小の札）を、記録した選択条件と消滅直前の盤面から再現できる。
+#[test]
+fn the_selector_of_a_hand_banish_takes_only_the_cheapest_cards() {
+    let db = common::db();
+    let mut game = common::world(
+        &db,
+        &[],
+        &[FOLLOWER; 6],
+        &[common::BANISH_HAND_SPELL, FOLLOWER, common::HEAVY],
+        &[FOLLOWER; 3],
+        1,
+    );
+    game.set_trace_verification(true);
+    common::end_turn(&mut game, &db);
+    common::play(&mut game, &db, Seat::Second, common::BANISH_HAND_SPELL);
+    check(&db, &game);
+}
+
 /// 操作を適用できないカードも記録の当て先に含まれ、たどり直しと信念の検査が通る。
 #[test]
 fn a_mutation_that_cannot_change_a_chosen_card_still_replays() {
@@ -264,6 +282,7 @@ fn a_copy_without_a_source_is_an_error() {
                 seat: Seat::First,
                 zone: ReserveZone::Hand,
                 filter: Box::new(cardsim_core::CardFilter::ANY),
+                narrow: cardsim_core::Narrow::All,
             },
             of: Latent::new(vec![InstanceId(7)], SeatSet::ALL),
         },

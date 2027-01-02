@@ -4,7 +4,7 @@ mod branching {
     use crate::cards::primitives::*;
 
     use cardsim_core::effect::Target;
-    use cardsim_core::{Action, Effect, Game, Keywords, Phase, RandomValue, Seat};
+    use cardsim_core::{Action, Effect, Event, Game, Keywords, Seat, Values};
 
     /// カードIDの並びを、同じIDごとにまとめて数える（山札の集まり）。
     fn sorted_cards(cards: &[cardsim_core::ReserveCard]) -> Vec<u32> {
@@ -102,22 +102,47 @@ mod branching {
     }
 
     #[test]
-    fn renewing_the_random_clears_the_given_values() {
-        let db = spell_db(Effect::Draw(1.into()), None);
-        let mut game = setup(&db, 1);
-        // 次のドローに「山札が尽きた」値を与える。消えていなければ、このドローがそれを使おうとして指し手が失敗する。
-        game.give_values(vec![RandomValue::DeckOut {
-            seat: Seat::First,
-            bottom: cardsim_core::DeckBottom::Victory,
-        }]);
-        game.renew_random(3);
-        game.step(&db, Action::Play { hand: 0 })
-            .expect("the given value is cleared, so the draw uses the random");
-        assert!(
-            !game.is_over(),
-            "the given deck-out is not drawn after the random is renewed"
-        );
-        assert_eq!(game.phase, Phase::Main(Seat::First));
+    fn a_game_dealt_from_values_draws_like_the_seeded_one_after_renewing_the_random() {
+        let db = spell_db(Effect::Draw(3.into()), None);
+        let decks = [
+            [deck(1, 10), deck(2, 10), deck(3, 10)].concat(),
+            [deck(4, 10), deck(5, 10), deck(6, 10)].concat(),
+        ];
+        let mut seeded = Game::new(&db, decks.clone(), 5).expect("valid decks");
+        let drawn = |game: &Game, start: usize| -> Values {
+            let events = game
+                .trace()
+                .expect("the game is sealed")
+                .events()
+                .skip(start);
+            Values::new(
+                events
+                    .filter_map(|event| match event {
+                        Event::Random { value, .. } => Some(value.truth.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            )
+        };
+        let (_, dealt) = Game::new_with(&db, decks, drawn(&seeded, 0));
+        let mut dealt = dealt.expect("the values draw the opening hands");
+        for action in [Action::Mulligan { swap: 0b11 }; 2] {
+            let start = seeded.trace().expect("the game is sealed").len();
+            seeded.step(&db, action).expect("a legal mulligan");
+            let (_, next) = dealt.step_with(&db, action, drawn(&seeded, start));
+            dealt = next.expect("the values replay the mulligan");
+        }
+
+        for game in [&mut seeded, &mut dealt] {
+            let me = player_mut(game, Seat::First);
+            me.hand = vec![make_hand_card(900, SPELL)];
+            me.pp = 5;
+            game.renew_random(3);
+            game.step(&db, Action::Play { hand: 0 })
+                .expect("the new seed serves the draws");
+        }
+        assert_eq!(dealt.players, seeded.players);
+        assert_eq!(dealt.state_hash(), seeded.state_hash());
     }
 
     #[test]

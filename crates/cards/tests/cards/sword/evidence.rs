@@ -208,6 +208,7 @@ fn no_life_question_summons_the_seller_while_the_old_evidence_still_uses_a_slot(
         vec![
             format!("played First {NO_LIFE_QUESTION}"),
             format!("entered First {CLUE}"),
+            format!("vanished First {NEWSPAPER_SELLER}"),
             format!("put in cemetery First {NO_LIFE_QUESTION}"),
             format!("banished First {CLUE}"),
             format!("sigils changed {CLUE}"),

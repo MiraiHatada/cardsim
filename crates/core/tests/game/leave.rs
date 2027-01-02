@@ -392,7 +392,10 @@ mod simultaneous {
 
 mod banished {
     use crate::cards::watchers::*;
-    use cardsim_core::{Action, CardId, CardKind, InstanceId, Keywords, Pick, Seat};
+    use cardsim_core::{
+        Ability, Action, CardDef, CardId, CardKind, Cond, Effect, Held, InstanceId, Keywords, Pick,
+        Seat, Trigger, Value,
+    };
 
     /// 自分のカードが場で消滅すると、見張るカードが消えた枚数だけ働く。
     /// 消滅させるカード自身が消滅したときは、もう場にいないので働かない [rule:leave.banished-watchers]。
@@ -495,6 +498,73 @@ mod banished {
             InstanceId::NONE,
             "the copy does not keep the hidden source"
         );
+    }
+
+    /// 奪ったコピーに残る融合の種類の数は、場でまだ働く能力が読む細かさまで [rule:copy.steal-reveals] [fact:screen.card-detail]。
+    #[test]
+    fn a_stolen_copy_keeps_only_the_fused_kinds_its_live_abilities_read() {
+        let asks = |n| Effect::If(Cond::FusedKindsAtLeast(n), Box::new(Effect::Draw(1.into())));
+        let counts = || Effect::Draw(Value::FusedKinds);
+        let cases = [
+            ("nothing reads it", vec![], 0),
+            (
+                "only a fanfare reads it",
+                vec![Ability::new(Trigger::Fanfare, counts())],
+                0,
+            ),
+            (
+                "an evolution asks whether it was fused",
+                vec![Ability::new(Trigger::SuperEvolve, asks(1))],
+                1,
+            ),
+            (
+                "an evolution asks for two kinds",
+                vec![Ability::new(Trigger::Evolve, asks(2))],
+                3,
+            ),
+            (
+                "an evolution counts the kinds",
+                vec![Ability::new(Trigger::SuperEvolve, counts())],
+                3,
+            ),
+            (
+                "an evolution works the fanfare again",
+                vec![
+                    Ability::new(Trigger::Fanfare, counts()),
+                    Ability::new(Trigger::SuperEvolve, Effect::ActivateOwnFanfare),
+                ],
+                3,
+            ),
+        ];
+        for (name, abilities, kept) in cases {
+            let mut db = watchers_db();
+            db.insert(CardDef {
+                abilities,
+                ..db.get(CardId::new(11)).clone()
+            });
+            let mut g = start(&db, &[]);
+            add_unit(&mut g, Seat::First, 50, BANISH_COPIER, 1, 3);
+            let mut enemy = make_unit(70, 11, CardKind::Follower, 5, 5, Keywords::NONE, 0);
+            enemy.fused_kinds = 3;
+            // 場に出たときに、印刷の能力の数だけ立つ。
+            enemy.held = Held::of(db.get(CardId::new(11)));
+            player_mut(&mut g, Seat::Second).board = vec![enemy];
+            player_mut(&mut g, Seat::First).hand = vec![make_hand_card(900, BANISH_ENEMY_CARD)];
+
+            g.step(&db, Action::Play { hand: 0 }).unwrap();
+            g.step(&db, Action::Choose(Pick::Enemy(0))).unwrap();
+
+            let board = &g.player(Seat::First).board;
+            let copy = board
+                .iter()
+                .find(|u| u.card == CardId::new(11))
+                .expect("the banished follower comes back as a copy");
+            assert_eq!(
+                (copy.fused_kinds, copy.fused_public),
+                (kept, true),
+                "{name}"
+            );
+        }
     }
 
     /// 場が埋まっているとき、消滅した相手のフォロワーのコピーは出た直後に消滅する [rule:zones.board-overflow-created] [rule:copy.banished]。

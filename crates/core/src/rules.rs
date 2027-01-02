@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::action::{Action, ActionError, Target};
+use crate::action::{Action, ActionError, StepError, Target};
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords};
 use crate::effect::{
     CardFilter, ChoiceFilter, Event, Rewrite, Trigger, TurnSide, WatchCommon, WatchEvent,
@@ -12,6 +12,7 @@ use crate::effect::{
 use crate::enact::{Enactment, Ledger};
 use crate::moments::{AttackTarget, StageKind, ViewEvent};
 use crate::occurrence::{DrawnCard, EnterSpec, Occurrence};
+use crate::random::{Dealer, Halt, RandomValue, Values};
 use crate::state::{
     Activation, DirectSummonKind, Evolution, Game, InstanceId, MAX_BOARD, MAX_HAND, MAX_PP,
     OPENING_HAND, Outcome, Phase, Pick, QueueItem, ReserveCard, ReserveMutation, ReserveZone, Seat,
@@ -24,6 +25,30 @@ pub const EVOLVE_TURN: [u32; 2] = [5, 4];
 /// 超進化が解禁される席ごとの自分のターン数 [rule:evolve.super-unlock]。
 pub const SUPER_EVOLVE_TURN: [u32; 2] = [7, 6];
 const EXTRA_PP_REFRESH_TURN: u32 = 6;
+const _: () = assert!(MAX_BOARD <= u8::BITS as usize);
+
+/// 攻撃対象になり得る相手のフォロワー。ビット `i` は相手の場の `i` 番に対応する。
+#[derive(Clone, Copy, Default)]
+struct Defenders {
+    followers: u8,
+    wards: u8,
+}
+
+/// 各フォロワーが攻撃できる相手。`followers` のビットと場の位置の対応は [`Defenders`] と同じ。
+#[derive(Clone, Copy)]
+struct AttackReach {
+    leader: bool,
+    followers: u8,
+}
+
+impl AttackReach {
+    fn hits(self, target: Target) -> bool {
+        match target {
+            Target::Leader => self.leader,
+            Target::Follower(i) => i < MAX_BOARD && self.followers & (1 << i) != 0,
+        }
+    }
+}
 
 impl Game {
     pub fn legal_actions(&self, db: &CardDb) -> Vec<Action> {
@@ -35,18 +60,10 @@ impl Game {
     pub fn legal_actions_with_dropped(&self, db: &CardDb) -> (Vec<Action>, bool) {
         let actions = match self.phase {
             Phase::Over(_) => Vec::new(),
-            Phase::Mulligan(seat) => {
-                let n = self.player(seat).hand.len();
-                // `swap` のビットで表せるのは `OPENING_HAND` 枚まで。
-                // `action.rs` のコンパイル時の assert が、この枚数と行動の番号の範囲を合わせてある。
-                debug_assert!(
-                    n <= OPENING_HAND,
-                    "the mulligan hand holds {n} cards, more than OPENING_HAND"
-                );
-                (0..1u16 << n)
-                    .map(|m| Action::Mulligan { swap: m as u8 })
-                    .collect()
-            }
+            Phase::Mulligan(seat) => (0..1 << OPENING_HAND)
+                .filter(|&swap| self.can_redraw(seat, swap))
+                .map(|swap| Action::Mulligan { swap })
+                .collect(),
             Phase::Main(seat) => return self.main_actions(db, seat),
             Phase::Choosing(seat) => {
                 let (picks, dropped) = self.current_candidates(db, seat);
@@ -58,6 +75,70 @@ impl Game {
             }
         };
         (actions, false)
+    }
+
+    /// `action` が現在の合法手か。合法手を列挙せずに `legal_actions(db).contains(&action)` と同じ結果を返す。
+    /// どんな値を渡してもよい。対象の選択中だけは現在の枠の候補を列挙して探す。
+    pub fn is_legal(&self, db: &CardDb, action: Action) -> bool {
+        match self.phase {
+            Phase::Over(_) => false,
+            Phase::Mulligan(seat) => matches!(
+                action,
+                Action::Mulligan { swap } if self.can_redraw(seat, swap)
+            ),
+            Phase::Main(seat) => self.is_legal_main(db, seat, action),
+            Phase::Choosing(seat) => match action {
+                Action::Choose(Pick::Done) => self.can_end_materials(),
+                Action::Choose(pick) => self.current_candidates(db, seat).0.contains(&pick),
+                _ => false,
+            },
+        }
+    }
+
+    fn is_legal_main(&self, db: &CardDb, seat: Seat, action: Action) -> bool {
+        let me = self.player(seat);
+        match action {
+            Action::Play { hand } => me
+                .hand
+                .get(hand)
+                .is_some_and(|c| matches!(self.can_play(db, seat, c), Ok(true))),
+            Action::Fuse { hand } => me
+                .hand
+                .get(hand)
+                .is_some_and(|c| matches!(self.can_fuse(db, seat, c), Ok(true))),
+            Action::Attack { attacker, target } => me.board.get(attacker).is_some_and(|unit| {
+                self.attack_reach(seat, unit, self.defenders(seat))
+                    .hits(target)
+            }),
+            Action::Evolve { unit } => me
+                .board
+                .get(unit)
+                .is_some_and(|u| self.can_evolve(seat, u, false)),
+            Action::SuperEvolve { unit } => me
+                .board
+                .get(unit)
+                .is_some_and(|u| self.can_evolve(seat, u, true)),
+            Action::Engage { unit } => me
+                .board
+                .get(unit)
+                .is_some_and(|u| self.can_engage(db, seat, u)),
+            Action::ArmExtraPp => self.can_arm_extra_pp(seat),
+            Action::EndTurn => true,
+            Action::Mulligan { .. } | Action::Choose(_) => false,
+        }
+    }
+
+    /// マリガンで `swap` のビットの位置を引き直せるか。
+    fn can_redraw(&self, seat: Seat, swap: u8) -> bool {
+        let n = self.player(seat).hand.len();
+        // `swap` のビットで表せるのは `OPENING_HAND` 枚まで。
+        // この枚数と行動番号の範囲の対応は `action.rs` でコンパイル時に検査する。
+        debug_assert!(
+            n <= OPENING_HAND,
+            "the mulligan hand holds {n} cards, more than OPENING_HAND"
+        );
+        // 引き直すカードは戻す前に選ぶので、山札の枚数より多くは引き直せない。
+        u16::from(swap) < 1 << n && swap.count_ones() as usize <= self.player(seat).deck.len()
     }
 
     /// 【融合】の素材は1枚以上選べば選び終えてよい。
@@ -138,20 +219,14 @@ impl Game {
             }
         }
 
-        out.extend(self.attack_actions(seat));
+        self.push_attacks(seat, &mut out);
 
-        let s = seat.index();
-        if !me.evolved_this_turn {
-            for (i, unit) in me.board.iter().enumerate() {
-                if !unit.is_follower() || unit.evolution != Evolution::None {
-                    continue;
-                }
-                if me.ep > 0 && me.turns_taken >= EVOLVE_TURN[s] {
-                    out.push(Action::Evolve { unit: i });
-                }
-                if me.sep > 0 && me.turns_taken >= SUPER_EVOLVE_TURN[s] {
-                    out.push(Action::SuperEvolve { unit: i });
-                }
+        for (i, unit) in me.board.iter().enumerate() {
+            if self.can_evolve(seat, unit, false) {
+                out.push(Action::Evolve { unit: i });
+            }
+            if self.can_evolve(seat, unit, true) {
+                out.push(Action::SuperEvolve { unit: i });
             }
         }
 
@@ -161,8 +236,7 @@ impl Game {
             }
         }
 
-        // 解除は「まだ有効化していない」と同じなので、`Agent` の合法手には入れない [rule:extra-pp.disarm]（画面では取り消しとして扱う）。
-        if me.extra_pp && !me.extra_pp_armed {
+        if self.can_arm_extra_pp(seat) {
             out.push(Action::ArmExtraPp);
         }
         out.push(Action::EndTurn);
@@ -255,53 +329,74 @@ impl Game {
             && cost <= self.player(seat).available_pp()
     }
 
-    fn attack_actions(&self, seat: Seat) -> Vec<Action> {
+    /// 進化・超進化は合わせて1ターンに1回まで。それぞれ解禁ターン以降にEP・SEPを使う [rule:evolve.unlock] [rule:evolve.super-unlock]。
+    fn can_evolve(&self, seat: Seat, unit: &Unit, super_evolve: bool) -> bool {
         let me = self.player(seat);
-        let opp = self.player(seat.other());
-        // 潜伏と威圧のフォロワーは攻撃されず、自身の守護も無効 [rule:keyword.ward-priority]。
-        let attackable: Vec<usize> = opp
-            .board
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| {
-                u.is_follower()
-                    && !u.keywords.contains(Keywords::AMBUSH)
-                    && !u.keywords.contains(Keywords::INTIMIDATE)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let wards: Vec<usize> = attackable
-            .iter()
-            .copied()
-            .filter(|&i| opp.board[i].keywords.contains(Keywords::WARD))
-            .collect();
+        let (points, from) = if super_evolve {
+            (me.sep, SUPER_EVOLVE_TURN[seat.index()])
+        } else {
+            (me.ep, EVOLVE_TURN[seat.index()])
+        };
+        !me.evolved_this_turn
+            && unit.is_follower()
+            && unit.evolution == Evolution::None
+            && points > 0
+            && me.turns_taken >= from
+    }
 
-        let mut out = Vec::new();
-        for (a, unit) in me.board.iter().enumerate() {
-            let (vs_follower, vs_leader) = self.attack_rights(unit, me.overflow());
-            if !wards.is_empty() && !unit.keywords.contains(Keywords::IGNORE_WARD) {
-                if vs_follower {
-                    out.extend(wards.iter().map(|&d| Action::Attack {
-                        attacker: a,
-                        target: Target::Follower(d),
-                    }));
-                }
+    /// 解除は「まだ有効化していない」と同じなので、`Agent` の合法手には入れない [rule:extra-pp.disarm]（画面では取り消しとして扱う）。
+    fn can_arm_extra_pp(&self, seat: Seat) -> bool {
+        let me = self.player(seat);
+        me.extra_pp && !me.extra_pp_armed
+    }
+
+    /// `seat` が攻撃対象にできる相手のフォロワーと、そのうち守護を持つフォロワー。
+    fn defenders(&self, seat: Seat) -> Defenders {
+        let mut found = Defenders::default();
+        for (i, unit) in self.player(seat.other()).board.iter().enumerate() {
+            // 潜伏と威圧のフォロワーは攻撃されず、自身の守護も無効 [rule:keyword.ward-priority]。
+            if !unit.is_follower()
+                || unit.keywords.contains(Keywords::AMBUSH)
+                || unit.keywords.contains(Keywords::INTIMIDATE)
+            {
                 continue;
             }
-            if vs_leader {
-                out.push(Action::Attack {
-                    attacker: a,
-                    target: Target::Leader,
-                });
-            }
-            if vs_follower {
-                out.extend(attackable.iter().map(|&d| Action::Attack {
-                    attacker: a,
-                    target: Target::Follower(d),
-                }));
+            found.followers |= 1 << i;
+            if unit.keywords.contains(Keywords::WARD) {
+                found.wards |= 1 << i;
             }
         }
-        out
+        found
+    }
+
+    /// `unit` が今攻撃できる相手。
+    fn attack_reach(&self, seat: Seat, unit: &Unit, defenders: Defenders) -> AttackReach {
+        let (vs_follower, vs_leader) = self.attack_rights(unit, self.player(seat).overflow());
+        let warded = defenders.wards != 0 && !unit.keywords.contains(Keywords::IGNORE_WARD);
+        let followers = if warded {
+            defenders.wards
+        } else {
+            defenders.followers
+        };
+        AttackReach {
+            leader: vs_leader && !warded,
+            followers: if vs_follower { followers } else { 0 },
+        }
+    }
+
+    /// 自分の場の順に攻撃するフォロワーを選び、攻撃対象を相手のリーダー、相手の場の順に列挙する。
+    fn push_attacks(&self, seat: Seat, out: &mut Vec<Action>) {
+        let defenders = self.defenders(seat);
+        let enemies = self.player(seat.other()).board.len();
+        for (attacker, unit) in self.player(seat).board.iter().enumerate() {
+            let reach = self.attack_reach(seat, unit, defenders);
+            out.extend(
+                core::iter::once(Target::Leader)
+                    .chain((0..enemies).map(Target::Follower))
+                    .filter(|&target| reach.hits(target))
+                    .map(|target| Action::Attack { attacker, target }),
+            );
+        }
     }
 
     /// ターンプレイヤーのユニットの状態タプル `(フォロワーを攻撃できる, リーダーを攻撃できる)`。
@@ -328,46 +423,80 @@ impl Game {
         )
     }
 
-    /// 中身の無い札を参照した時点で指し手を止める。
-    /// 値を与えて実行する場合は盤面を変えずに [`ActionError::Unseen`] を返す。ただし先に値の失敗があればそちらを返す。
-    /// 値を与えない対局には中身の無い札が無い。
+    /// 対局の乱数を使って `action` を実行し、盤面をその場で進める。
+    ///
+    /// # Errors
+    ///
+    /// [`ActionError`] を返すときは盤面を変更しない。
+    /// 種を持たない対局（[`Game::new_with`]）では、合法手かどうかを調べる前に [`ActionError::Unseeded`] を返す。
     pub fn step(&mut self, db: &CardDb, action: Action) -> Result<(), ActionError> {
-        if !self.legal_actions(db).contains(&action) {
+        if !self.seeded.0 {
+            return Err(ActionError::Unseeded);
+        }
+        if !self.is_legal(db, action) {
             return Err(ActionError::Illegal);
         }
-        // 与えた値で流すときは、指し手を試してから盤面を差し替える。
-        // 値が尽きた・候補に無い・余ったならその指し手は失敗し、盤面は変えない。
-        if self.given.is_given() {
-            // 経過の記録は複製で写らない。
-            // 試す盤面へ移し、成否によらず戻す（`step_recording` は失敗なら `Err` を返すので、途中の経過は捨てられる）。
-            let moments = core::mem::take(&mut self.moments);
-            let mut trial = self.clone();
-            trial.moments = moments;
-            let result = match trial.apply_action(db, action) {
-                Ok(()) => trial.given.outcome(),
-                // 値が先に尽きたか候補に無ければ、候補の先頭で仮に進めているので先に起きた失敗を返す。
-                Err(Unseen) => Err(match trial.given.failure() {
-                    Some(earlier) => earlier,
-                    None => ActionError::Unseen { turn: trial.turn },
-                }),
-            };
-            let moments = core::mem::take(&mut trial.moments);
-            if let Err(error) = result {
-                self.moments = moments;
-                return Err(error);
-            }
-            *self = trial;
-            self.moments = moments;
-        } else {
-            // 途中まで変わった盤面でエラーを返さない。
-            self.apply_action(db, action)
-                .expect("a normal board has no unseen card");
-        }
+        // 通常の盤面には中身の無い札が無く、進行役もいないので、解決は途中で止まらない。
+        self.apply_action(db, action)
+            .expect("a normal board has no unseen card");
         Ok(())
     }
 
+    /// 運の結果を `dealer` に尋ねながら `action` を実行し、進んだ盤面を返す。失敗したら盤面は返らない。
+    /// 成功しても失敗しても進行役を返す。乱数の種の有無と乱数の状態は変えない。
+    /// [`Dealer::listens`] が真なら、起きたことを起きた順に [`Dealer::notice`] で知らせる。
+    ///
+    /// # Errors
+    ///
+    /// 手が失敗した理由を [`StepError`] で返す。
+    pub fn step_with<D: Dealer>(
+        self,
+        db: &CardDb,
+        action: Action,
+        dealer: D,
+    ) -> (D, Result<Self, StepError>) {
+        self.step_dealt(db, action, dealer, true)
+    }
+
+    /// [`Game::step_with`] の本体。`may_tell` が偽なら、進行役に知らせない。
+    pub(crate) fn step_dealt<D: Dealer>(
+        mut self,
+        db: &CardDb,
+        action: Action,
+        dealer: D,
+        may_tell: bool,
+    ) -> (D, Result<Self, StepError>) {
+        if !self.is_legal(db, action) {
+            return (dealer, Err(StepError::Illegal));
+        }
+        if may_tell && dealer.listens() {
+            self.listeners.add_dealer();
+        }
+        let (dealer, result) = self.with_dealer(dealer, |game| game.apply_action(db, action));
+        self.listeners.remove_dealer();
+        let result = match result {
+            Ok(()) => Ok(self),
+            Err(Halt::Stopped) => Err(StepError::Stopped),
+            Err(Halt::OutOfRange) => Err(StepError::OutOfRange),
+            Err(Halt::Unseen) => Err(StepError::Unseen { turn: self.turn }),
+        };
+        (dealer, result)
+    }
+
+    /// 盤面の複製と `values` を順に答える進行役を [`Game::step_with`] に渡し、`action` が成功したときだけ盤面を置き換える。
+    /// 指定した値が原因で失敗したときは、戻り値の [`Values`] に理由が残る。
+    pub fn step_with_values(
+        &mut self,
+        db: &CardDb,
+        action: Action,
+        values: Vec<RandomValue>,
+    ) -> (Values, Result<(), StepError>) {
+        let (values, next) = self.clone().step_with(db, action, Values::new(values));
+        (values, next.map(|next| *self = next))
+    }
+
     /// 合法と確かめた指し手を実行する。失敗したら残りの処理は実行しない。
-    fn apply_action(&mut self, db: &CardDb, action: Action) -> Result<(), Unseen> {
+    fn apply_action(&mut self, db: &CardDb, action: Action) -> Result<(), Halt> {
         match (self.phase, action) {
             (Phase::Mulligan(seat), Action::Mulligan { swap }) => self.mulligan(db, seat, swap)?,
             (Phase::Main(seat), Action::Play { hand }) => self.play(db, seat, hand)?,
@@ -397,7 +526,7 @@ impl Game {
             }
             (Phase::Choosing(seat), Action::Choose(pick)) => self.choose(db, seat, pick)?,
             (Phase::Main(seat), Action::EndTurn) => self.end_turn(db, seat)?,
-            _ => unreachable!("legal_actions only yields actions matching the phase"),
+            _ => unreachable!("is_legal only accepts actions matching the phase"),
         }
         self.check_leaders();
         // 個体のIDの一意性。テストが手で作った盤面も毎手確かめる。
@@ -407,7 +536,7 @@ impl Game {
         Ok(())
     }
 
-    fn mulligan(&mut self, db: &CardDb, seat: Seat, swap: u8) -> Result<(), Unseen> {
+    fn mulligan(&mut self, db: &CardDb, seat: Seat, swap: u8) -> Result<(), Halt> {
         let mut returned = Vec::new();
         for i in 0..self.player(seat).hand.len() {
             if swap & (1 << i) == 0 {
@@ -415,7 +544,7 @@ impl Game {
             }
             // 引き直すカードは、戻すカードを山札に入れる前に選ぶ（戻したカードは候補に入らない）。
             let card = self
-                .take_deck_card_any(seat)
+                .take_deck_card_any(seat)?
                 .expect("deck has cards after the opening draw");
             let mut fresh = card;
             fresh.apply_if_seen(db, ReserveZone::Deck, &ReserveMutation::EnterHandFromDeck);
@@ -451,7 +580,7 @@ impl Game {
         Ok(())
     }
 
-    fn start_turn(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
+    fn start_turn(&mut self, db: &CardDb, seat: Seat) -> Result<(), Halt> {
         self.turn += 1;
         self.phase = Phase::Main(seat);
         // 【コンボ】はこのターンの間のプレイだけを数える [rule:combo.count]。
@@ -545,7 +674,7 @@ impl Game {
         Ok(())
     }
 
-    fn end_turn(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
+    fn end_turn(&mut self, db: &CardDb, seat: Seat) -> Result<(), Halt> {
         let enactment = self.enact_end_turn(seat);
         let turn_common = self
             .commit_enactment(db, &enactment)
@@ -575,10 +704,10 @@ impl Game {
 
     /// デッキが0枚のときのドローを処理する。死神のカードを引けば負け、勝利のカードを引けば勝ち [rule:zones.deck-out]。
     /// 引く値（死神のカードか勝利のカードか）を1つ出してから決着する。
-    pub(crate) fn deck_out(&mut self, seat: Seat) {
+    pub(crate) fn deck_out(&mut self, seat: Seat) -> Result<(), Halt> {
         let bottom = self.player(seat).deck_bottom;
         let value = crate::random::RandomValue::DeckOut { seat, bottom };
-        let _ = self.random_constrained(seat, &[value]);
+        self.random_constrained(seat, &[value])?;
         let winner = if bottom == crate::state::DeckBottom::Victory {
             seat
         } else {
@@ -586,6 +715,7 @@ impl Game {
         };
         self.phase = Phase::Over(Outcome::Win(winner));
         self.record(|| ViewEvent::DeckOut { seat, bottom });
+        Ok(())
     }
 
     /// 1枚引く。手札に入ればそのカードの同一性IDを返す。
@@ -594,9 +724,9 @@ impl Game {
         &mut self,
         db: &CardDb,
         seat: Seat,
-    ) -> Result<Option<(InstanceId, WatchCommon)>, Unseen> {
-        let Some(card) = self.take_deck_card_any(seat) else {
-            self.deck_out(seat);
+    ) -> Result<Option<(InstanceId, WatchCommon)>, Halt> {
+        let Some(card) = self.take_deck_card_any(seat)? else {
+            self.deck_out(seat)?;
             return Ok(None);
         };
         self.deck_to_hand(db, seat, card, DrawMethod::Any)
@@ -613,7 +743,7 @@ impl Game {
         seat: Seat,
         mut card: ReserveCard,
         method: DrawMethod<&CardFilter>,
-    ) -> Result<Option<(InstanceId, WatchCommon)>, Unseen> {
+    ) -> Result<Option<(InstanceId, WatchCommon)>, Halt> {
         if self.player(seat).hand.len() >= MAX_HAND {
             // あふれたカードは手札に加わらず、墓場を増やす [rule:zones.hand-limit]。
             let (card_id, _) = card.seen()?;
@@ -751,7 +881,7 @@ impl Game {
         })
     }
 
-    fn play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Result<(), Unseen> {
+    fn play(&mut self, db: &CardDb, seat: Seat, hand: usize) -> Result<(), Halt> {
         let hand_card = self.player(seat).hand[hand].clone();
         let enactment = self.enact_play(db, seat, hand)?;
         let Enactment::Play { played, .. } = &enactment else {
@@ -790,7 +920,7 @@ impl Game {
         }
     }
 
-    fn engage(&mut self, db: &CardDb, seat: Seat, unit: usize) -> Result<(), Unseen> {
+    fn engage(&mut self, db: &CardDb, seat: Seat, unit: usize) -> Result<(), Halt> {
         let u = &self.player(seat).board[unit];
         let (id, cost) = (u.id, db.get(u.card).engage_cost().expect("legal engage"));
         let enactment = self.enact_engage(seat, unit, id, cost);
@@ -838,7 +968,7 @@ impl Game {
         seat: Seat,
         unit: usize,
         super_evolve: bool,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let id = self.player(seat).board[unit].id;
         let enactment = self.enact_evolve(seat, id, super_evolve);
         self.begin_activation(
@@ -880,7 +1010,7 @@ impl Game {
         id: InstanceId,
         super_evolve: bool,
         manual: bool,
-    ) -> Result<Option<WatchCommon>, Unseen> {
+    ) -> Result<Option<WatchCommon>, Halt> {
         let Some(seat) = self.evolve_unit(id, super_evolve, manual) else {
             return Ok(None);
         };
@@ -933,7 +1063,7 @@ impl Game {
         seat: Seat,
         attacker: usize,
         target: Target,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let opp = seat.other();
         let att_id = self.player(seat).board[attacker].id;
         let def_id = match target {
@@ -1203,11 +1333,121 @@ mod tests {
         assert!(saw_choosing, "the games never reached a choice");
     }
 
+    mod stopped_by_the_dealer {
+        //! 進行役がやめた手は、そこから先を進めない。
+        //! 捨てる盤面は公開APIからは見えないので、このモジュールの中から確かめる。
+        use super::*;
+        use crate::random::{Dealer, Question};
+        use crate::trace::Event;
+        use alloc::vec;
+
+        /// 能力の無いフォロワー。
+        const PLAIN: u32 = 1;
+        /// 3枚引いてから、相手のリーダーに2ダメージを与えるスペル。
+        const DRAW_THEN_BURN: u32 = 2;
+
+        /// `answers` 回は0番を答え、次の問いでやめる。
+        struct QuitAfter {
+            answers: usize,
+        }
+
+        impl Dealer for QuitAfter {
+            fn deal(&mut self, _: &Question<'_>) -> Option<usize> {
+                self.answers = self.answers.checked_sub(1)?;
+                Some(0)
+            }
+        }
+
+        fn db() -> CardDb {
+            let burn = Effect::Damage(EffectTarget::EnemyLeader, Value::Const(2));
+            let effect = Effect::Seq(vec![Effect::Draw(Value::Const(3)), burn]);
+            let mut db = CardDb::new();
+            db.insert(def(PLAIN, CardKind::Follower, 1, Vec::new()));
+            db.insert(def(
+                DRAW_THEN_BURN,
+                CardKind::Spell,
+                1,
+                vec![Ability::new(Trigger::Spell, effect)],
+            ));
+            db
+        }
+
+        /// ターンプレイヤーの手札がスペル1枚だけの盤面。
+        fn table(db: &CardDb) -> (Game, Seat) {
+            let deck = vec![CardId::new(PLAIN); 30];
+            let mut game = Game::new(db, [deck.clone(), deck], 1).expect("a valid deck");
+            for _ in 0..2 {
+                game.step(db, Action::Mulligan { swap: 0 })
+                    .expect("a mulligan");
+            }
+            let seat = game.active().expect("a turn has started");
+            let spell = ReserveCard::new(game.alloc_id(), CardId::new(DRAW_THEN_BURN));
+            let player = game.player_mut(seat);
+            player.hand = vec![spell];
+            player.max_pp = 10;
+            player.pp = 10;
+            (game, seat)
+        }
+
+        fn random_records(game: &Game) -> usize {
+            game.trace()
+                .expect("the game is sealed")
+                .events()
+                .filter(|event| matches!(event, Event::Random { .. }))
+                .count()
+        }
+
+        /// スペルを使い、捨てるはずの盤面と結果を返す。
+        fn cast(db: &CardDb, game: &Game, answers: usize) -> (Game, Result<(), Halt>) {
+            let mut board = game.clone();
+            let (_, result) = board.with_dealer(QuitAfter { answers }, |board| {
+                board.apply_action(db, Action::Play { hand: 0 })
+            });
+            (board, result)
+        }
+
+        #[test]
+        fn nothing_after_the_quit_draw_runs() {
+            let db = db();
+            let (game, seat) = table(&db);
+            let life = game.player(seat.other()).life;
+            let drawn = random_records(&game);
+
+            let (board, result) = cast(&db, &game, 3);
+            assert_eq!(result, Ok(()));
+            assert_eq!(random_records(&board), drawn + 3);
+            assert_eq!(board.player(seat.other()).life, life - 2);
+
+            let (board, result) = cast(&db, &game, 1);
+            assert_eq!(result, Err(Halt::Stopped));
+            assert_eq!(random_records(&board), drawn + 1);
+            assert_eq!(board.player(seat.other()).life, life);
+        }
+
+        #[test]
+        fn quitting_the_deck_out_draw_does_not_decide_the_game() {
+            let db = db();
+            let (mut game, seat) = table(&db);
+            game.player_mut(seat).deck.clear();
+            let drawn = random_records(&game);
+
+            let (board, result) = cast(&db, &game, 3);
+            assert_eq!(result, Ok(()));
+            assert!(board.is_over(), "the draw from an empty deck loses");
+
+            let (board, result) = cast(&db, &game, 0);
+            assert_eq!(result, Err(Halt::Stopped));
+            assert!(!board.is_over());
+            assert_eq!(random_records(&board), drawn);
+        }
+    }
+
     // 中身の無い札はこのクレートの中でしか作れないので、指し手の入口の振る舞いもここで確かめる。
     mod unseen_cards {
         use super::*;
         use crate::action::Target;
         use crate::effect::{Actor, Cond, Event, FusionFilter, RandomDamagePool, Watch};
+        use crate::random::ValuesFailure;
         use alloc::boxed::Box;
         use alloc::vec;
 
@@ -1313,7 +1553,7 @@ mod tests {
             player.pp = 10;
         }
 
-        /// 値を与える対局を作り、ターンプレイヤーの場と手札を設定する。場のカードは攻撃できる。
+        /// 対局を作り、ターンプレイヤーの場と手札を設定する。場のカードは攻撃できる。
         fn table(db: &CardDb, board: &[u32], hand: &[Option<u32>]) -> (Game, Seat) {
             let deck = vec![CardId::new(PLAIN); 30];
             let mut game = Game::new(db, [deck.clone(), deck], 1).expect("a valid deck");
@@ -1321,12 +1561,10 @@ mod tests {
                 game.step(db, Action::Mulligan { swap: 0 })
                     .expect("a mulligan");
             }
-            game.give_values(Vec::new());
             let seat = game.active().expect("a turn has started");
             for &card in board {
                 set_hand(&mut game, seat, &[Some(card)]);
-                game.step(db, Action::Play { hand: 0 })
-                    .expect("a board card");
+                pass(db, &mut game, Action::Play { hand: 0 });
             }
             for unit in &mut game.player_mut(seat).board {
                 unit.entered_turn = 0;
@@ -1335,22 +1573,32 @@ mod tests {
             (game, seat)
         }
 
-        /// 手札の先頭をプレイする。失敗して盤面が変わらないことを確かめ、エラーを返す。
-        fn failed_play(db: &CardDb, board: &[u32], hand: &[Option<u32>]) -> ActionError {
+        /// 運の値を与えずに `action` を実行し、通ることを確かめる。
+        fn pass(db: &CardDb, game: &mut Game, action: Action) {
+            game.step_with_values(db, action, Vec::new())
+                .1
+                .unwrap_or_else(|error| panic!("{action:?}: {error:?}"));
+        }
+
+        /// 手札の先頭をプレイすると失敗し、盤面が変わらないことを確かめる。エラーと `Values` が記録した理由を返す。
+        fn failed_play(
+            db: &CardDb,
+            board: &[u32],
+            hand: &[Option<u32>],
+        ) -> (StepError, Option<ValuesFailure>) {
             let (mut game, _) = table(db, board, hand);
             let before = game.clone();
-            let error = game
-                .step(db, Action::Play { hand: 0 })
-                .expect_err("the play fails");
+            let (answers, result) = game.step_with_values(db, Action::Play { hand: 0 }, Vec::new());
+            let error = result.expect_err("the play fails");
             assert_eq!(game, before, "a failed action leaves the board as it was");
-            error
+            (error, answers.into_failure())
         }
 
         fn stopped_at_the_unseen_card(db: &CardDb, board: &[u32], hand: &[Option<u32>]) {
             let turn = table(db, board, hand).0.turn;
             assert_eq!(
                 failed_play(db, board, hand),
-                ActionError::Unseen { turn },
+                (StepError::Unseen { turn }, None),
                 "board {board:?}, hand {hand:?}"
             );
         }
@@ -1382,16 +1630,15 @@ mod tests {
                 .collect();
             let unseen: Vec<ReserveCard> = ids.into_iter().map(ReserveCard::unseen).collect();
             game.player_mut(Seat::First).deck = crate::deck::Deck::from(unseen);
-            game.give_values(vec![crate::random::RandomValue::UnseenDeckCard {
-                seat: Seat::First,
-            }]);
+            let values = vec![crate::random::RandomValue::UnseenDeckCard { seat: Seat::First }];
             let before = game.clone();
             let error = game
-                .step(&db, Action::Mulligan { swap: 0 })
+                .step_with_values(&db, Action::Mulligan { swap: 0 }, values)
+                .1
                 .expect_err("the opening draw fails");
             assert_eq!(
                 error,
-                ActionError::Unseen {
+                StepError::Unseen {
                     turn: before.turn + 1
                 }
             );
@@ -1406,9 +1653,8 @@ mod tests {
                 attacker: 0,
                 target: Target::Leader,
             };
-            game.step(&db, attack).expect("an attack asks no contents");
-            game.step(&db, Action::Play { hand: 0 })
-                .expect("a plain follower asks no contents");
+            pass(&db, &mut game, attack);
+            pass(&db, &mut game, Action::Play { hand: 0 });
             assert_eq!(game.player(seat).board.len(), 2);
             assert_eq!(game.player(seat).hand.len(), 1);
         }
@@ -1423,7 +1669,7 @@ mod tests {
                 // 中身の無い札が無ければ後続の乱数まで進み、値を要求する。
                 assert!(matches!(
                     failed_play(&db, board, &[Some(card)]),
-                    ActionError::NeedsValue(_)
+                    (StepError::Stopped, Some(ValuesFailure::Exhausted(_)))
                 ));
                 stopped_at_the_unseen_card(&db, board, &[Some(card), None]);
             }
@@ -1433,7 +1679,13 @@ mod tests {
         fn values_running_out_before_the_failure_asks_for_the_value() {
             let db = db();
             let error = failed_play(&db, &[], &[Some(RANDOM_THEN_READ), None]);
-            assert!(matches!(error, ActionError::NeedsValue(_)), "{error:?}");
+            assert!(
+                matches!(
+                    error,
+                    (StepError::Stopped, Some(ValuesFailure::Exhausted(_)))
+                ),
+                "{error:?}"
+            );
         }
 
         #[test]
@@ -1472,8 +1724,7 @@ mod tests {
             let db = db();
             let hand = [Some(CHOOSE_FOLLOWER), Some(PLAIN), Some(PLAIN)];
             let (mut game, seat) = table(&db, &[], &hand);
-            game.step(&db, Action::Play { hand: 0 })
-                .expect("a choice starts");
+            pass(&db, &mut game, Action::Play { hand: 0 });
             let (picks, dropped) = game.legal_actions_with_dropped(&db);
             assert!(!dropped);
             assert_eq!(picks.len(), 2);
@@ -1484,6 +1735,38 @@ mod tests {
             let (left, dropped) = game.legal_actions_with_dropped(&db);
             assert!(dropped);
             assert_eq!(left, picks[..1]);
+
+            // 候補が中身の無い札だけなら、合法手は1つも無い。選び終えることもできない。
+            let id = game.alloc_id();
+            game.player_mut(seat).hand[0] = ReserveCard::unseen(id);
+            assert_eq!(game.legal_actions_with_dropped(&db), (Vec::new(), true));
+            for pick in [Pick::Hand(0), Pick::Hand(1), Pick::Done] {
+                assert!(!game.is_legal(&db, Action::Choose(pick)), "{pick:?}");
+            }
+        }
+
+        #[test]
+        fn is_legal_refuses_what_is_dropped_for_an_unseen_card() {
+            let db = db();
+            let (game, _) = table(&db, &[], &[Some(CHOOSE_FOLLOWER), None]);
+            for action in [
+                Action::Play { hand: 0 },
+                Action::Play { hand: 1 },
+                Action::Fuse { hand: 1 },
+            ] {
+                assert!(!game.is_legal(&db, action), "{action:?}");
+            }
+            assert!(game.is_legal(&db, Action::EndTurn));
+
+            // 【融合】の素材を1枚選ぶと、残りの素材候補は中身の無い札だけになる。
+            let hand = [Some(FUSER), Some(PLAIN), Some(PLAIN)];
+            let (mut game, seat) = table(&db, &[], &hand);
+            pass(&db, &mut game, Action::Fuse { hand: 0 });
+            pass(&db, &mut game, Action::Choose(Pick::Hand(1)));
+            let unseen = ReserveCard::unseen(game.alloc_id());
+            game.player_mut(seat).hand[2] = unseen;
+            assert!(!game.is_legal(&db, Action::Choose(Pick::Hand(2))));
+            assert!(game.is_legal(&db, Action::Choose(Pick::Done)));
         }
 
         #[test]
@@ -1491,10 +1774,8 @@ mod tests {
             let db = db();
             let hand = [Some(FUSER), Some(PLAIN), Some(PLAIN), Some(PLAIN)];
             let (mut game, seat) = table(&db, &[], &hand);
-            game.step(&db, Action::Fuse { hand: 0 })
-                .expect("a fusion starts");
-            game.step(&db, Action::Choose(Pick::Hand(2)))
-                .expect("a material is chosen");
+            pass(&db, &mut game, Action::Fuse { hand: 0 });
+            pass(&db, &mut game, Action::Choose(Pick::Hand(2)));
 
             // 選んだ素材より前の札は、もう候補にならない。
             let unseen = ReserveCard::unseen(game.alloc_id());

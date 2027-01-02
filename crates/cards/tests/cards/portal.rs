@@ -743,6 +743,8 @@ pub(super) fn all_orders(candidates: &[usize]) -> Vec<Vec<usize>> {
 pub(super) fn settle(db: &CardDb, hand: &[u32], fuser: usize, order: &[usize]) -> Game {
     let mut g = setup(db, &Setup::new(hand, 10));
     g.step(db, Action::Fuse { hand: fuser }).expect("fuse");
+    // 枠に直接書き込むと選択が記録されないので、先に封を解く。
+    g.detach_with_seed(0);
     let ids: Vec<InstanceId> = order
         .iter()
         .map(|&i| g.player(Seat::First).hand[i].id)
@@ -765,6 +767,8 @@ pub(super) fn settle(db: &CardDb, hand: &[u32], fuser: usize, order: &[usize]) -
 pub(super) fn settle_normalized(db: &CardDb, hand: &[u32], fuser: usize, subset: &[usize]) -> Game {
     let mut g = setup(db, &Setup::new(hand, 10));
     g.step(db, Action::Fuse { hand: fuser }).expect("fuse");
+    // 乱数生成器の状態を `settle` とそろえる。
+    g.detach_with_seed(0);
     for &i in subset {
         assert!(
             g.legal_actions(db).contains(&Action::Choose(Pick::Hand(i))),

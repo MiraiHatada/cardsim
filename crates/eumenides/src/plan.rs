@@ -41,7 +41,7 @@ pub enum PlanKey {
     /// マージしない。行動の列をすべて数える（葉は残さない）。
     #[default]
     None,
-    /// [`Game::state_hash_with_internals`]：状態の全部。実体番号と乱数の状態も含む。
+    /// [`Game::state_hash_with_internals`]：盤面に加え、実体番号と乱数の状態も含む。
     StateHash,
     /// [`board_key`]：実体番号を正規化し、乱数状態などを除いた盤面のハッシュ。
     BoardKey,

@@ -313,7 +313,7 @@ fn water_mirror_trust_summons_two_followers_and_buffs() {
 
     give_hand(&mut game, Seat::First, WATER_MIRROR_TRUST);
     // 山札から出す2枚は値で選ぶ（山札は順の無い集まり）。
-    game.give_values(vec![
+    let values = vec![
         cardsim_core::RandomValue::DeckCard {
             seat: Seat::First,
             card: CardId::new(STRAY_BEASTMAN),
@@ -324,8 +324,8 @@ fn water_mirror_trust_summons_two_followers_and_buffs() {
             card: CardId::new(GOBLIN),
             state: None,
         },
-    ]);
-    game.step(&db, Action::Play { hand: 0 }).unwrap();
+    ];
+    common::deal(&mut game, &db, Action::Play { hand: 0 }, values);
 
     let me = game.player(Seat::First);
     // 元のフォロワー（1/2）とデッキから出た(card:10011120) 2/2・(card:90001110) 1/2の計3体が場にいる。

@@ -5,10 +5,11 @@ use cardsim_core::{Action, CardId, EnterSource, Event, Game, Latent, LeaveTo, Pi
 
 mod common;
 use common::{
-    BANISH_CHEAP_DECK_SPELL, BOOST_SPELL, CHEAP, COSTLY, DEDUPE_SPELL, DESTROY_SPELL,
-    DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT, HAND_GRANT_SPELL, HEAVY,
-    KIND_TRANSFORM_SPELL, PICK_SPELL, ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, hand_index,
-    next_draw_is, play, world,
+    BANISH_CHEAP_DECK_SPELL, BANISH_HAND_SPELL, BOOST_SPELL, CHEAP, COPY_LEFT_TWO_SPELL, COSTLY,
+    DEDUPE_SPELL, DESTROY_SPELL, DISCOUNT_FOLLOWER, DRAW_FOLLOWER_SPELL, ENHANCED, FAT,
+    HAND_GRANT_SPELL, HEAVY, KIND_TRANSFORM_SPELL, PICK_SPELL, RANDOM_PICK_SPELL,
+    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, end_turn_with, hand_index, next_draw_value,
+    play, world,
 };
 
 /// 記録の出来事を書き換えた仮説。
@@ -331,7 +332,7 @@ fn a_hypothesis_that_skips_a_hand_choice_with_candidates_fails_the_check() {
         let mut event = event.clone();
         if let Event::Pick { picked, count, .. } = &mut event {
             picked.truth.clear();
-            *count = 0;
+            count.truth = 0;
         }
         completed.push(event);
     }
@@ -417,6 +418,103 @@ fn a_kind_transform_that_changes_another_kind_fails_the_check() {
     assert_eq!(kinds(&check(&db, &knowledge, &wrong)), [CheckKind::Replay]);
 }
 
+/// 後攻がターン開始時に1枚引いて手札 `hand` の左端のスペルを使った盤面と、使用直前の手札の個体ID。
+fn after_a_hand_spell(hand: &[u32]) -> (Game, Vec<cardsim_core::InstanceId>) {
+    let db = db();
+    let mut game = world(&db, &[], &[1; 6], hand, &[3, 3, 3], 1);
+    end_turn(&mut game, &db);
+    let before = game
+        .player(Seat::Second)
+        .hand
+        .iter()
+        .map(|card| card.id)
+        .collect();
+    play(&mut game, &db, Seat::Second, hand[0]);
+    (game, before)
+}
+
+/// 手札から個体 `id`（種類 `kind`）が消滅したことにする。
+fn banishing(hypothesis: &Hypothesis, id: cardsim_core::InstanceId, kind: u32) -> Hypothesis {
+    edited(hypothesis, |event| match event {
+        Event::Pick { picked, .. } => picked.truth = vec![id],
+        Event::Leave {
+            to: LeaveTo::Banished,
+            cards,
+            kinds,
+            ..
+        } => {
+            cards.truth = vec![id];
+            kinds.truth = vec![CardId::new(kind)];
+        }
+        _ => {}
+    })
+}
+
+#[test]
+fn banishing_a_hand_card_that_is_not_the_cheapest_fails() {
+    let db = db();
+    let (game, before) = after_a_hand_spell(&[BANISH_HAND_SPELL, 1, HEAVY]);
+    let (knowledge, truth) = setup(&game);
+    assert!(check(&db, &knowledge, &truth).passed());
+    // 手札で一番コストの高い札を消滅させたことにする。
+    let wrong = banishing(&truth, before[2], HEAVY);
+    assert_eq!(
+        kinds(&check(&db, &knowledge, &wrong)),
+        [CheckKind::RandomPick]
+    );
+    // 選んだ札とは別の札が消滅したことにする。
+    let other = edited(&truth, |event| {
+        if let Event::Leave {
+            to: LeaveTo::Banished,
+            cards,
+            kinds,
+            ..
+        } = event
+        {
+            cards.truth = vec![before[2]];
+            kinds.truth = vec![CardId::new(HEAVY)];
+        }
+    });
+    assert!(kinds(&check(&db, &knowledge, &other)).contains(&CheckKind::RandomPick));
+}
+
+#[test]
+fn copying_a_card_outside_the_left_of_the_hand_fails() {
+    let db = db();
+    let (game, before) = after_a_hand_spell(&[COPY_LEFT_TWO_SPELL, 1, 2, 3]);
+    let (knowledge, truth) = setup(&game);
+    assert!(check(&db, &knowledge, &truth).passed());
+    // 左から2枚目の代わりに、3枚目を写したことにする。
+    let wrong = edited(&truth, |event| match event {
+        Event::Pick { picked, .. } => picked.truth = vec![before[1], before[3]],
+        Event::Enter {
+            source: EnterSource::CopyOf { of, .. },
+            ..
+        } if of.truth == [before[2]] => of.truth = vec![before[3]],
+        _ => {}
+    });
+    assert!(kinds(&check(&db, &knowledge, &wrong)).contains(&CheckKind::EffectPick));
+}
+
+/// 捨てた枚数や消滅した枚数は公開なので、0枚に変えると射影が変わる。ここでは枚数が非公開の選択を使う。
+#[test]
+fn picking_nothing_while_holding_a_match_fails() {
+    let db = db();
+    let (game, _) = after_a_hand_spell(&[RANDOM_PICK_SPELL, 1]);
+    let (knowledge, truth) = setup(&game);
+    assert!(check(&db, &knowledge, &truth).passed());
+    let nothing = edited(&truth, |event| {
+        if let Event::Pick { picked, count, .. } = event {
+            picked.truth.clear();
+            count.truth = 0;
+        }
+    });
+    assert_eq!(
+        kinds(&check(&db, &knowledge, &nothing)),
+        [CheckKind::RandomPick]
+    );
+}
+
 /// 後攻が山札 `deck` から `drawn` を引いて `spell` を使った盤面と、使用直前の山札の個体。
 fn after_a_deck_banish(
     spell: u32,
@@ -425,8 +523,8 @@ fn after_a_deck_banish(
 ) -> (Game, Vec<(cardsim_core::InstanceId, CardId)>) {
     let db = db();
     let mut game = world(&db, &[], &[1; 6], &[spell], deck, 1);
-    next_draw_is(&mut game, Seat::Second, drawn);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, drawn);
+    end_turn_with(&mut game, &db, values);
     let before = game
         .player(Seat::Second)
         .deck

@@ -1,13 +1,15 @@
 //! 対戦ログの見出し、効果の段、行の文。
 
 use cardsim_app::{
-    Labels, LogPart, LogSection, LogView, Session, Step, TimelineEntry, TimelineView, Visibility,
+    GrantView, Labels, LogPart, LogSection, LogView, MomentView, Session, Step, TimelineEntry,
+    TimelineView, Visibility, unit_grants,
 };
 use cardsim_core::effect::{Event, Target as EffectTarget, TurnSide};
 use cardsim_core::{
-    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, Class, Effect, Game, InstanceId,
-    KeywordChange, Keywords, Latent, LeaderMarkChange, LeaderMarks, Moment, ReserveCard, Seat,
-    SeatSet, StatsChange, Value, ViewEvent, Watch, Zone,
+    Ability, Action, Actor, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Class, Effect,
+    FusionFilter, Game, InstanceId, KeywordChange, Keywords, Latent, LeaderMarkChange, LeaderMarks,
+    Moment, Pick, ReserveCard, Seat, SeatSet, StatsChange, Tribes, Trigger, Value, ViewEvent,
+    Watch, Zone,
 };
 use cardsim_data::{CardCatalog, CardText};
 
@@ -673,6 +675,9 @@ fn rows_that_repeat_the_action_row_are_left_out() {
         ViewEvent::Played {
             seat: Seat::First,
             card,
+            paid: 1,
+            enhance: 0,
+            played_as: None,
         },
         ViewEvent::Attacked {
             attacker: unit,
@@ -720,6 +725,9 @@ fn a_section_holds_its_owner_and_nests() {
             ViewEvent::Played {
                 seat: Seat::First,
                 card: CardId::new(OTHER),
+                paid: 1,
+                enhance: 0,
+                played_as: None,
             },
             ViewEvent::Evolved {
                 unit,
@@ -809,4 +817,155 @@ fn an_ability_working_in_a_hidden_hand_leaves_no_trace() {
         "the owner sees the section: {:?}",
         rows(&owner)
     );
+}
+
+/// 画面で期待する経過。非表示の出来事を除き、【融合】を手札の減少に置き換える。
+fn as_before(moments: &[Moment]) -> Vec<Moment> {
+    moments
+        .iter()
+        .filter(|moment| {
+            !matches!(
+                moment.event,
+                ViewEvent::FusedTransformed { .. }
+                    | ViewEvent::Vanished { .. }
+                    | ViewEvent::DeckCountChanged { .. }
+            )
+        })
+        .cloned()
+        .map(|mut moment| {
+            if let ViewEvent::Fused {
+                seat, materials, ..
+            } = moment.event
+            {
+                moment.event = ViewEvent::HandReduced {
+                    seat,
+                    count: materials,
+                };
+            }
+            moment
+        })
+        .collect()
+}
+
+/// 画面に表示するログ、再生用の経過、再生位置ごとの付与の履歴。
+fn on_screen(
+    db: &CardDb,
+    steps: &[Step],
+    unit: InstanceId,
+    viewer: Seat,
+) -> (TimelineView, Vec<Vec<MomentView>>, Vec<Vec<GrantView>>) {
+    let catalog = catalog(db);
+    let visibility = Visibility::for_seats([viewer == Seat::First, viewer == Seat::Second], false);
+    let view = LogView {
+        db,
+        catalog: &catalog,
+        visibility,
+        viewer,
+        labels: Labels::JA,
+    };
+    let shown: Vec<Vec<MomentView>> = steps
+        .iter()
+        .map(|step| {
+            step.moments
+                .iter()
+                .filter_map(|moment| MomentView::build(moment, db, &catalog, visibility))
+                .collect()
+        })
+        .collect();
+    let mut grants = Vec::new();
+    for (index, moments) in shown.iter().enumerate() {
+        for at in (0..moments.len()).map(Some).chain([None]) {
+            grants.push(unit_grants(steps, index, at, unit, view));
+        }
+    }
+    let timeline = TimelineView::of_steps(steps, steps.len() - 1, view);
+    (timeline, shown, grants)
+}
+
+#[test]
+fn the_events_the_screen_does_not_show_leave_the_log_replay_and_grants_unchanged() {
+    const SPELL: u32 = 20;
+    const FUSER: u32 = 21;
+    let mut db = db();
+    db.insert(CardDef {
+        kind: CardKind::Spell,
+        ..card(
+            SPELL,
+            "唱える札",
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::Seq(vec![
+                    Effect::Summon(CardId::new(FILLER), 5.into()),
+                    Effect::AddToDeck(CardId::new(FILLER), 1),
+                    Effect::Buff(EffectTarget::AllyFollowers, 1, 1),
+                ]),
+            )],
+        )
+    });
+    db.insert(card(
+        FUSER,
+        "合わさる札",
+        vec![
+            Ability::new(Trigger::Fused, Effect::TransformThis(CardId::new(OTHER))).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                9,
+            ),
+        ],
+    ));
+
+    let (mut game, unit) = with_unit(&db);
+    let hand = [SPELL, FUSER, FILLER].map(CardId::new);
+    let p = &mut game.players[Seat::First.index()];
+    p.hand = (901..)
+        .zip(hand)
+        .map(|(id, card)| ReserveCard::new(InstanceId(id), card))
+        .collect();
+    let mut steps = vec![step(&game, None, Vec::new())];
+    for action in [
+        Action::Play { hand: 0 },
+        Action::Fuse { hand: 0 },
+        Action::Choose(Pick::Hand(1)),
+    ] {
+        let moments = game
+            .step_recording(&db, action)
+            .expect("the action is legal");
+        steps.push(step(&game, Some(action), moments));
+    }
+
+    let events: Vec<ViewEvent> = steps
+        .iter()
+        .flat_map(|step| step.moments.iter().map(|moment| moment.event))
+        .collect();
+    assert!(
+        events.iter().any(|e| matches!(e, ViewEvent::Fused { .. }))
+            && events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::FusedTransformed { .. }))
+            && events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::Vanished { .. }))
+            && events
+                .iter()
+                .any(|e| matches!(e, ViewEvent::DeckCountChanged { .. })),
+        "{events:?}"
+    );
+    let before: Vec<Step> = steps
+        .iter()
+        .map(|s| step(&s.game, s.action, as_before(&s.moments)))
+        .collect();
+    for viewer in [Seat::First, Seat::Second] {
+        let now = on_screen(&db, &steps, unit, viewer);
+        let then = on_screen(&db, &before, unit, viewer);
+        assert_eq!(now.0.entries, then.0.entries, "{viewer:?}");
+        assert_eq!(now.1, then.1, "{viewer:?}");
+        assert_eq!(now.2, then.2, "{viewer:?}");
+        assert!(
+            now.2.iter().any(|list| !list.is_empty()),
+            "the unit has a change to list"
+        );
+    }
 }

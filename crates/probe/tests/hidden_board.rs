@@ -49,8 +49,8 @@ fn an_action_that_passes_on_a_hidden_board_matches_the_board_with_the_hidden_car
 /// 中身の無い札があっても通る手と、参照して止まる手を実際のカードで確かめる。
 mod stops {
     use cardsim_core::{
-        Action, ActionError, CardId, Crest, Game, HiddenGame, InstanceId, Pick, RandomValue,
-        ReserveCard, Seat, Target,
+        Action, CardId, Crest, Game, HiddenGame, InstanceId, Pick, RandomValue, ReserveCard, Seat,
+        StepError, Target, ValuesFailure,
     };
 
     use cardsim_kamo::{UnseenValue, ValueRow};
@@ -124,14 +124,15 @@ mod stops {
         db: &cardsim_core::CardDb,
         game: &mut HiddenGame,
         action: Action,
-    ) -> Result<(), ActionError> {
+    ) -> Result<(), (StepError, Option<ValuesFailure>)> {
         let mut values: Vec<RandomValue> = Vec::new();
         loop {
-            match game.step(db, action, values.clone()) {
-                Err(ActionError::NeedsValue(request)) => {
+            let (answers, result) = game.step_with_values(db, action, values.clone());
+            match (result, answers.into_failure()) {
+                (Err(StepError::Stopped), Some(ValuesFailure::Exhausted(request))) => {
                     values.push(request.candidates[0].clone());
                 }
-                other => return other,
+                (result, failure) => return result.map_err(|error| (error, failure)),
             }
         }
     }
@@ -144,7 +145,10 @@ mod stops {
         let before = game.state_hash();
         let turn = game.turn();
         let error = step(db, game, action).expect_err("the action stops");
-        assert!(matches!(error, ActionError::Unseen { .. }), "{error:?}");
+        assert!(
+            matches!(error, (StepError::Unseen { .. }, None)),
+            "{error:?}"
+        );
         assert_eq!(
             game.state_hash(),
             before,
@@ -276,20 +280,24 @@ mod stops {
             });
         let mut hidden = hidden_hand_and_deck(&game, Seat::Second, &[], true);
         let value = RandomValue::UnseenDeckCard { seat: Seat::Second };
+        let (answers, asked) = hidden.step_with_values(&db, Action::EndTurn, Vec::new());
         assert!(matches!(
-            hidden.step(&db, Action::EndTurn, Vec::new()),
-            Err(ActionError::NeedsValue(_))
+            (asked, answers.failure()),
+            (Err(StepError::Stopped), Some(ValuesFailure::Exhausted(_)))
         ));
         let turn = hidden.turn();
         let before = hidden.state_hash();
         assert_eq!(
-            hidden.step(&db, Action::EndTurn, vec![value.clone()]),
-            Err(ActionError::Unseen { turn: turn + 1 })
+            hidden
+                .step_with_values(&db, Action::EndTurn, vec![value.clone()])
+                .1,
+            Err(StepError::Unseen { turn: turn + 1 })
         );
         assert_eq!(hidden.state_hash(), before);
         let mut plain = plain;
         plain
-            .step(&db, Action::EndTurn, vec![value])
+            .step_with_values(&db, Action::EndTurn, vec![value])
+            .1
             .expect("no ability asks about the drawn card");
     }
 

@@ -11,7 +11,7 @@ use cardsim_core::{CardId, DrawMethod, EnterSource, Event, Game, InstanceId, Lat
 mod common;
 use common::{
     CHEAP, COST_VALUE_DRAW_SPELL, COST_VALUE_HIGHEST_DRAW_SPELL, COSTLY, DECK_SET_SPELL, ENHANCED,
-    FREE_DRAW_SPELL, HEAVY, HIGHEST_DRAW_SPELL, db, next_draw_is, play, walked,
+    FREE_DRAW_SPELL, HEAVY, HIGHEST_DRAW_SPELL, db, next_draw_value, play, play_with, walked,
     walked_within_limit, world,
 };
 
@@ -155,10 +155,10 @@ fn a_cheap_card_revealed_later_is_not_left_for_a_highest_cost_draw() {
         &[1, CHEAP, COSTLY, ENHANCED],
     );
     // 絞りなしのドローで `CHEAP`、最大コストのドローで `COSTLY` を引く。
-    next_draw_is(&mut game, Seat::First, CHEAP);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, COSTLY);
-    play(&mut game, &db, Seat::First, HIGHEST_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, CHEAP);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, COSTLY);
+    play_with(&mut game, &db, Seat::First, HIGHEST_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, CHEAP);
     let prior = list(&[
         FREE_DRAW_SPELL,

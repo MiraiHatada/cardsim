@@ -11,7 +11,7 @@ pub enum ReplayError {
     ObservedOnly,
     /// 席の見出しのクラスが具体的でない（`?`・`!`）ので、組んだデッキが作れない。
     SeatClass(Seat),
-    /// `Game::new_with_values` が記録の初手の値とデッキを受け付けなかった。
+    /// `Game::new_with` が記録の初手の値とデッキを受け付けなかった。
     Setup(SetupError),
 }
 

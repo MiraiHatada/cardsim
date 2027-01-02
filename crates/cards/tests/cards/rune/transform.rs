@@ -506,8 +506,8 @@ fn homework_returned_to_the_deck_transforms_there() {
         card: CardId::new(QUICKBLADER),
         state: None,
     };
-    g.give_values(vec![filler(), filler(), filler(), filler(), filler()]);
-    step(&mut g, &db, Action::Play { hand: 0 });
+    let values = vec![filler(), filler(), filler(), filler(), filler()];
+    common::deal(&mut g, &db, Action::Play { hand: 0 }, values);
 
     let me = g.player(Seat::First);
     assert_eq!(me.hand.len(), 5);

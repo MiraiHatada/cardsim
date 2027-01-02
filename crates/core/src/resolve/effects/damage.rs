@@ -1,13 +1,18 @@
 //! ダメージを与える・回復する・破壊する・消滅させる効果。
 
+use crate::random::Halt;
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Target};
+use super::super::{
+    CardDb, CardFilter, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveZone, Seat,
+    Target,
+};
 use crate::effect::{Event, RandomDamagePool, WatchEvent};
 use crate::moments::{StageKind, StatsChange};
 use crate::occurrence::Occurrence;
-use crate::state::Unseen;
+use crate::trace::{Decided, LeaveTo, Narrow, Picker, SeatSet, Selector};
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -16,7 +21,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         match effect {
             Effect::Damage(t, v) => {
                 let amount = self.eval_value(db, v, ctx)?;
@@ -65,7 +70,7 @@ impl Game {
                 };
                 let mut candidates = self.unit_values(&units);
                 candidates.extend(leaders.iter().map(|&seat| RandomValue::Leader(seat)));
-                let position = self.pick_public(&candidates);
+                let position = self.pick_public(&candidates)?;
                 self.reveal_stealth(ctx);
                 if position < units.len() {
                     let id = units[position];
@@ -148,7 +153,7 @@ impl Game {
                             }
                         }
                     }
-                    Ok(healed)
+                    Ok::<_, Halt>(healed)
                 })?;
             }
             Effect::HealToFull(t) => {
@@ -170,7 +175,7 @@ impl Game {
                             }
                         }
                     }
-                    Ok(healed)
+                    Ok::<_, Halt>(healed)
                 })?;
             }
             Effect::Destroy(t) => {
@@ -260,33 +265,58 @@ impl Game {
                     let (card, state) = h.seen()?;
                     costs.push((card, state.cost(db.get(card))));
                 }
-                let Some(min) = costs.iter().map(|&(_, cost)| cost).min() else {
-                    return Ok(());
-                };
+                let min = costs.iter().map(|&(_, cost)| cost).min();
                 let matching: Vec<(usize, InstanceId)> = self
                     .player(seat)
                     .hand
                     .iter()
                     .enumerate()
-                    .filter(|&(i, _)| costs[i].1 == min)
+                    .filter(|&(i, _)| Some(costs[i].1) == min)
                     .map(|(i, h)| (i, h.id))
                     .collect();
-                let candidates: Vec<RandomValue> = matching
-                    .iter()
-                    .map(|&(i, _)| self.hand_value(seat, i))
-                    .collect();
-                let id = matching[self.pick_private(seat, &candidates)].1;
-                let Some(i) = self.player(seat).hand.iter().position(|h| h.id == id) else {
+                let chosen = if matching.is_empty() {
+                    None
+                } else {
+                    let candidates: Vec<RandomValue> = matching
+                        .iter()
+                        .map(|&(i, _)| self.hand_value(seat, i))
+                        .collect();
+                    Some(matching[self.pick_private(seat, &candidates)?].1)
+                };
+                let ids: Vec<InstanceId> = matching.iter().map(|&(_, id)| id).collect();
+                let picked = self.trace_pick(
+                    Selector::Zone {
+                        seat,
+                        zone: ReserveZone::Hand,
+                        filter: Box::new(CardFilter::ANY),
+                        narrow: Narrow::LowestCost,
+                    },
+                    Picker::Random(seat),
+                    chosen.as_slice(),
+                    SeatSet::of(seat),
+                    SeatSet::ALL,
+                    true,
+                    None,
+                    &ids,
+                    false,
+                );
+                let Some(i) =
+                    chosen.and_then(|id| self.player(seat).hand.iter().position(|h| h.id == id))
+                else {
                     return Ok(());
                 };
                 let gone = self.player_mut(seat).hand.remove(i);
                 let (card, _) = gone.seen()?;
                 self.player_mut(seat).banished.push(card);
                 // 消えたカードは持ち主だけが知る。相手には消滅したことだけが見える [rule:leave.banish-hand-hidden]。
-                self.commit(Occurrence::BanishedFromHand {
+                self.commit(Occurrence::LeaveReserve {
                     seat,
-                    id: gone.id,
-                    card,
+                    to: LeaveTo::Banished,
+                    from: ReserveZone::Hand,
+                    cards: &[(gone.id, card)],
+                    known_to: SeatSet::of(seat),
+                    kinds_known_to: SeatSet::of(seat),
+                    how: Decided::Picked(picked),
                 });
             }
             Effect::DestroyRandomEnemyFollowers(v) => {
@@ -298,7 +328,7 @@ impl Game {
                 }
                 let opp = ctx.controller.other();
                 let pool: Vec<InstanceId> = self.living_followers(opp).map(|u| u.id).collect();
-                let picked = self.pick_random(pool, n);
+                let picked = self.pick_random(pool, n)?;
                 for &id in &picked {
                     self.destroy_unit(db, id);
                 }

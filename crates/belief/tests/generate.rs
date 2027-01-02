@@ -9,7 +9,8 @@ use cardsim_belief::{
 };
 use cardsim_core::{
     Action, CardDb, CardFilter, CardId, ChoiceFilter, Event, Game, InstanceId, Keywords, Latent,
-    LeaveTo, Phase, Pick, ReserveMutation, ReserveZone, Rng, Seat, SeatSet, Selector, Trace,
+    LeaveTo, Narrow, Phase, Pick, ReserveMutation, ReserveZone, Rng, Seat, SeatSet, Selector,
+    Trace,
 };
 
 mod common;
@@ -25,8 +26,8 @@ use common::{
     HAND_GRANT_SPELL, HAND_OTHER_GRANT_SPELL, HAND_TO_DECK_SPELL, HEAVY, KIND_TRANSFORM_SPELL,
     PICK_SPELL, PRIVATE_OPTION_SPELL, PROOF_CHEAP_FOLLOWER, PROOF_FOLLOWER, PUT_HAND_SPELL,
     RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, RETURN_OPTION_SPELL, TWO_OPTION_SPELL,
-    ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, next_draw_is, play,
-    walked_within_limit, world,
+    ZONE_TRANSFORM_SPELL, choose_hand, choose_hand_with, db, deal, end_turn, end_turn_with, fuse,
+    hand_index, next_draw_value, play, play_with, walked_within_limit, world,
 };
 
 /// 先攻の観測者が見る後攻のデッキの初期リスト（手札を含む）に合う事前分布。
@@ -264,10 +265,10 @@ fn a_filtered_draw_is_assigned_by_the_cost_in_the_deck() {
     for spell in [DECK_DOWN_SPELL, DECK_UP_SPELL] {
         play(&mut game, &db, Seat::First, spell);
     }
-    next_draw_is(&mut game, Seat::First, CHEAP);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, COSTLY);
-    play(&mut game, &db, Seat::First, CHEAP_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, CHEAP);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, COSTLY);
+    play_with(&mut game, &db, Seat::First, CHEAP_DRAW_SPELL, values);
     // 引いたのは `CHEAP`（絞りなし）と `COSTLY`（絞り）。どちらも公開される。
     play(&mut game, &db, Seat::First, CHEAP);
     play(&mut game, &db, Seat::First, COSTLY);
@@ -501,21 +502,21 @@ fn a_hidden_transform_result_is_bound_to_the_card_that_is_played_later() {
         &[1, 2, 3, COPY_HAND_SPELL],
         1,
     );
-    next_draw_is(&mut game, Seat::Second, COPY_HAND_SPELL);
-    end_turn(&mut game, &db);
-    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+    let values = next_draw_value(&game, Seat::Second, COPY_HAND_SPELL);
+    end_turn_with(&mut game, &db, values);
+    let values = vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::First,
         position: 0,
         card: CardId::new(BLANK_SPELL),
-    }]);
-    play(&mut game, &db, Seat::Second, COPY_HAND_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::Second, COPY_HAND_SPELL, values);
     let copy = hand_index(&game, Seat::Second, BLANK_SPELL);
     game.step(&db, Action::Play { hand: copy })
         .expect("the copy is played");
-    next_draw_is(&mut game, Seat::First, 1);
-    end_turn(&mut game, &db);
-    next_draw_is(&mut game, Seat::Second, 2);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::First, 1);
+    end_turn_with(&mut game, &db, values);
+    let values = next_draw_value(&game, Seat::Second, 2);
+    end_turn_with(&mut game, &db, values);
     let amulet = hand_index(&game, Seat::Second, FUSING_AMULET);
     fuse(&mut game, &db, amulet);
     let token = hand_index(&game, Seat::Second, FUSED_TOKEN);
@@ -826,8 +827,8 @@ fn a_hidden_transform_does_not_take_the_result_of_a_later_public_transform() {
         (Seat::First, 3),
         (Seat::Second, 3),
     ] {
-        next_draw_is(&mut game, seat, card);
-        end_turn(&mut game, &db);
+        let values = next_draw_value(&game, seat, card);
+        end_turn_with(&mut game, &db, values);
     }
     let amulet = hand_index(&game, Seat::Second, FUSING_AMULET);
     fuse(&mut game, &db, amulet);
@@ -1281,13 +1282,13 @@ fn a_discounted_card_is_drawn_before_its_discount() {
         &[2, 3, 4, 5, 6, DISCOUNT_FOLLOWER],
         3,
     );
-    next_draw_is(&mut game, Seat::Second, DISCOUNT_FOLLOWER);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, DISCOUNT_FOLLOWER);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, BOOST_SPELL);
-    next_draw_is(&mut game, Seat::First, 1);
-    end_turn(&mut game, &db);
-    next_draw_is(&mut game, Seat::Second, 2);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::First, 1);
+    end_turn_with(&mut game, &db, values);
+    let values = next_draw_value(&game, Seat::Second, 2);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, DISCOUNT_FOLLOWER);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
@@ -1311,11 +1312,11 @@ fn another_card_discounted_in_the_same_group_is_not_counted() {
         &[2, 3, 4, DISCOUNT_FOLLOWER, DISCOUNT_FOLLOWER],
         3,
     );
-    next_draw_is(&mut game, Seat::Second, DISCOUNT_FOLLOWER);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, DISCOUNT_FOLLOWER);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, BOOST_SPELL);
-    next_draw_is(&mut game, Seat::Second, DISCOUNT_FOLLOWER);
-    play(&mut game, &db, Seat::Second, DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::Second, DISCOUNT_FOLLOWER);
+    play_with(&mut game, &db, Seat::Second, DRAW_SPELL, values);
     play(&mut game, &db, Seat::Second, BOOST_SPELL);
     let first = game
         .player(Seat::Second)
@@ -1866,12 +1867,16 @@ fn a_mulliganed_draw_does_not_take_the_card_that_is_played_later() {
             state: None,
         });
     }
-    let mut game = cardsim_core::Game::new_with_values(&db, [deck.clone(), deck], opening)
-        .expect("a valid setup");
-    game.step(&db, Action::Mulligan { swap: 0 })
-        .expect("the first mulligan");
+    let (_, game) = cardsim_core::Game::new_with(
+        &db,
+        [deck.clone(), deck],
+        cardsim_core::Values::new(opening),
+    );
+    let mut game = game.expect("a valid setup");
+    // この対局は乱数の種を持たないので、運の要らない手も空の値の列で指す。
+    deal(&mut game, &db, Action::Mulligan { swap: 0 }, Vec::new());
     // 後攻の引き直しと、その後の先攻のターン開始の引き。
-    game.give_values(vec![
+    let values = vec![
         cardsim_core::RandomValue::DeckCard {
             seat: Seat::Second,
             card: CardId::new(BLANK_SPELL),
@@ -1882,19 +1887,24 @@ fn a_mulliganed_draw_does_not_take_the_card_that_is_played_later() {
             card: CardId::new(BLANK_SPELL),
             state: None,
         },
-    ]);
-    game.step(&db, Action::Mulligan { swap: 0b1000 })
-        .expect("the second mulligan");
-    next_draw_is(&mut game, Seat::Second, BLANK_SPELL);
-    end_turn(&mut game, &db);
+    ];
+    deal(&mut game, &db, Action::Mulligan { swap: 0b1000 }, values);
+    let values = next_draw_value(&game, Seat::Second, BLANK_SPELL);
+    end_turn_with(&mut game, &db, values);
     game.players[Seat::Second.index()].pp = 10;
     game.players[Seat::Second.index()].max_pp = 10;
-    play(&mut game, &db, Seat::Second, ADD_TOKEN_SPELL);
-    play(&mut game, &db, Seat::Second, CHOOSE_TRANSFORM_FOLLOWER);
+    play_with(&mut game, &db, Seat::Second, ADD_TOKEN_SPELL, Vec::new());
+    play_with(
+        &mut game,
+        &db,
+        Seat::Second,
+        CHOOSE_TRANSFORM_FOLLOWER,
+        Vec::new(),
+    );
     let chosen = hand_index(&game, Seat::Second, ADDED_TOKEN);
-    choose_hand(&mut game, &db, chosen);
-    play(&mut game, &db, Seat::Second, GROWN_TOKEN);
-    play(&mut game, &db, Seat::Second, FAT);
+    choose_hand_with(&mut game, &db, chosen, Vec::new());
+    play_with(&mut game, &db, Seat::Second, GROWN_TOKEN, Vec::new());
+    play_with(&mut game, &db, Seat::Second, FAT, Vec::new());
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let prior = KnownList::new(truth.opponent_deck.clone());
@@ -2107,18 +2117,18 @@ fn a_card_matching_a_deck_banish_that_is_discarded_later_was_not_drawn_after_it(
         &[2, 3, 4, 5, BIG, BIG, FAT],
         1,
     );
-    next_draw_is(&mut game, Seat::Second, 2);
-    end_turn(&mut game, &db);
-    next_draw_is(&mut game, Seat::Second, FAT);
-    play(&mut game, &db, Seat::Second, DRAW_SPELL);
-    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+    let values = next_draw_value(&game, Seat::Second, 2);
+    end_turn_with(&mut game, &db, values);
+    let values = next_draw_value(&game, Seat::Second, FAT);
+    play_with(&mut game, &db, Seat::Second, DRAW_SPELL, values);
+    let values = vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::Second,
         position: 0,
         card: CardId::new(DRAW_SPELL),
-    }]);
-    play(&mut game, &db, Seat::Second, CROSS_ZONE_SPELL);
-    next_draw_is(&mut game, Seat::Second, BIG);
-    play(&mut game, &db, Seat::Second, DRAW_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::Second, CROSS_ZONE_SPELL, values);
+    let values = next_draw_value(&game, Seat::Second, BIG);
+    play_with(&mut game, &db, Seat::Second, DRAW_SPELL, values);
     play(&mut game, &db, Seat::Second, DISCARD_CHOICE_SPELL);
     let fat = hand_index(&game, Seat::Second, FAT);
     choose_hand(&mut game, &db, fat);
@@ -2344,6 +2354,7 @@ fn with_one_more_option_change(truth: &Hypothesis, op: &ReserveMutation) -> Hypo
                         seat: Seat::Second,
                         zone: ReserveZone::Hand,
                         filter: Box::new(CardFilter::ANY),
+                        narrow: Narrow::All,
                     },
                     op: op.clone(),
                 }),
@@ -3318,18 +3329,18 @@ fn a_copy_of_a_hand_card_is_the_card_played_later() {
         &[2, 3, 3],
         1,
     );
-    next_draw_is(&mut game, Seat::Second, 2);
-    end_turn(&mut game, &db);
-    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
-    end_turn(&mut game, &db);
-    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+    let values = next_draw_value(&game, Seat::Second, 2);
+    end_turn_with(&mut game, &db, values);
+    let values = next_draw_value(&game, Seat::First, BLANK_SPELL);
+    end_turn_with(&mut game, &db, values);
+    let values = vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::Second,
         position: 0,
         card: CardId::new(2),
-    }]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
-    next_draw_is(&mut game, Seat::Second, 3);
-    end_turn(&mut game, &db);
+    }];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
+    let values = next_draw_value(&game, Seat::Second, 3);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, 2);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
@@ -3358,14 +3369,14 @@ fn a_copied_only_hand_card_played_later_still_gives_a_candidate() {
         &[1, 1, 1, 1, 1],
         1,
     );
-    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+    let values = vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::Second,
         position: 0,
         card: CardId::new(BLANK_SPELL),
-    }]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
-    next_draw_is(&mut game, Seat::Second, 1);
-    end_turn(&mut game, &db);
+    }];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
+    let values = next_draw_value(&game, Seat::Second, 1);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, BLANK_SPELL);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
@@ -3469,12 +3480,12 @@ fn a_copy_before_a_kind_transform_gives_the_transform_its_capacity() {
         1,
     );
     end_turn(&mut game, &db);
-    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+    let values = vec![cardsim_core::RandomValue::DeckCard {
         seat: Seat::First,
         card: CardId::new(2),
         state: None,
-    }]);
-    play(&mut game, &db, Seat::Second, COPY_DECK_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::Second, COPY_DECK_SPELL, values);
     play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
     play(&mut game, &db, Seat::Second, 3);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
@@ -3506,15 +3517,15 @@ fn a_kind_transform_does_not_take_the_later_copied_card() {
         &[2, 1, 1, 1],
         1,
     );
-    next_draw_is(&mut game, Seat::Second, 2);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, 2);
+    end_turn_with(&mut game, &db, values);
     play(&mut game, &db, Seat::Second, KIND_TRANSFORM_SPELL);
-    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+    let values = vec![cardsim_core::RandomValue::DeckCard {
         seat: Seat::First,
         card: CardId::new(1),
         state: None,
-    }]);
-    play(&mut game, &db, Seat::Second, COPY_DECK_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::Second, COPY_DECK_SPELL, values);
     play(&mut game, &db, Seat::Second, 1);
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");

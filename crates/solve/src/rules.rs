@@ -6,8 +6,8 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use cardsim_core::{
-    Action, ActionError, CardDb, HiddenGame, Outcome, Phase, RandomClass, RandomRequest,
-    RandomValue, Seat,
+    Action, CardDb, HiddenGame, Outcome, Phase, RandomClass, RandomValue, Seat, StepError,
+    Unanswered, Values, ValuesFailure,
 };
 
 use crate::Goal;
@@ -18,7 +18,7 @@ pub(crate) enum Stepped {
     Reached(HiddenGame),
     /// 乱数の値が尽きた。`choices` は再実行時に追加する値の候補（重複を除く）か、値を試さずに探索を打ち切る理由。
     Asked {
-        request: Box<RandomRequest>,
+        request: Box<Unanswered>,
         choices: Result<Vec<RandomValue>, Refusal>,
     },
     /// 見えない札の中身が必要になり、行動の実行が止まった。
@@ -106,28 +106,35 @@ impl<'a> Rules<'a> {
         action: Action,
         values: &[RandomValue],
     ) -> Stepped {
-        let mut trial = game.clone();
-        match trial.step(self.db, action, values.to_vec()) {
-            Ok(()) => Stepped::Reached(trial),
-            Err(ActionError::NeedsValue(request)) => {
-                let choices = self.choices(&request);
-                Stepped::Asked { request, choices }
-            }
-            Err(ActionError::Unseen { turn }) => Stepped::Refused(if turn == self.turn {
+        let (answers, next) = game
+            .clone()
+            .step_with(self.db, action, Values::new(values.to_vec()));
+        match next {
+            Ok(next) => Stepped::Reached(next),
+            // 値を足して手をやり直せるのは、与えた値を使い切って次の値を求められたときだけ。
+            Err(StepError::Stopped) => match answers.into_failure() {
+                Some(ValuesFailure::Exhausted(request)) => {
+                    let choices = self.choices(&request);
+                    Stepped::Asked { request, choices }
+                }
+                Some(ValuesFailure::Mismatch | ValuesFailure::Leftover) => {
+                    panic!("the given values do not follow the request of {action:?}")
+                }
+                None => unreachable!("values stop only for a reason"),
+            },
+            Err(StepError::Unseen { turn }) => Stepped::Refused(if turn == self.turn {
                 Refusal::Hidden
             } else {
                 // 相手のターンに入ってから札の中身が必要になった場合は、相手の開始時ドローと同様に `hidden_branches` に数えない。
                 Refusal::AfterTurn
             }),
-            Err(ActionError::Illegal) => panic!("{action:?} was legal but rejected"),
-            Err(ActionError::RandomValue) => {
-                panic!("the given values do not follow the request of {action:?}")
-            }
+            Err(StepError::Illegal) => panic!("{action:?} was legal but rejected"),
+            Err(StepError::OutOfRange) => unreachable!("values answer with a candidate"),
         }
     }
 
     /// 乱数の要求に対して試す値の候補か、探索を打ち切る理由。
-    fn choices(&self, request: &RandomRequest) -> Result<Vec<RandomValue>, Refusal> {
+    fn choices(&self, request: &Unanswered) -> Result<Vec<RandomValue>, Refusal> {
         let opponents_secret = self.is_opponents_secret(request);
         // 相手のターンに入ってから相手だけが知る乱数を要求されたら、値を試さずにその行動を探索から外す。
         // 例えば(card:10564122) は引いたカードのコストで効果が変わる。
@@ -152,7 +159,7 @@ impl<'a> Rules<'a> {
 
     /// 相手プレイヤーだけが結果を知る乱数か。
     /// 山札切れだけは除く（勝つか負けるかは公開の `deck_bottom` で決まる）。
-    fn is_opponents_secret(&self, request: &RandomRequest) -> bool {
+    fn is_opponents_secret(&self, request: &Unanswered) -> bool {
         request.class != RandomClass::Public
             && request.seat != self.seat
             && !request

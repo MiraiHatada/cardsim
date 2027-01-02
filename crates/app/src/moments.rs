@@ -257,7 +257,7 @@ impl MomentEvent {
                 Self::DirectAbilityStarted { seat, source, card }
             }
             ViewEvent::AbilityEnded { seat, card } => Self::AbilityEnded { seat, card },
-            ViewEvent::Played { seat, card } => Self::Played { seat, card },
+            ViewEvent::Played { seat, card, .. } => Self::Played { seat, card },
             ViewEvent::Attacked { attacker, target } => Self::Attacked { attacker, target },
             ViewEvent::UnitDamaged { unit, amount } => Self::UnitDamaged { unit, amount },
             ViewEvent::LeaderDamaged { seat, amount } => Self::LeaderDamaged { seat, amount },
@@ -324,6 +324,18 @@ impl MomentEvent {
             },
             ViewEvent::BanishedFromHand { seat, count } => Self::BanishedFromHand { seat, count },
             ViewEvent::HandReduced { seat, count } => Self::HandReduced { seat, count },
+            // 【融合】は素材の枚数だけ手札が減ったと表示する。
+            ViewEvent::Fused {
+                seat, materials, ..
+            } => Self::HandReduced {
+                seat,
+                count: materials,
+            },
+            ViewEvent::FusedTransformed { .. }
+            | ViewEvent::Vanished { .. }
+            | ViewEvent::DeckCountChanged { .. } => {
+                unreachable!("shows_moment drops {event:?}")
+            }
         }
     }
 }
@@ -369,7 +381,16 @@ pub fn end_reason(last: &Step) -> Option<EndReason> {
 /// この経過を `visibility` の見る側に出してよいか。
 ///
 /// 手札で働く能力を解決している間の経過は、その手札を見せてよいときだけ出す。
+/// 画面に出さない出来事も、ここで落とす。
 pub(crate) fn shows_moment(moment: &Moment, visibility: Visibility) -> bool {
+    if matches!(
+        moment.event,
+        ViewEvent::FusedTransformed { .. }
+            | ViewEvent::Vanished { .. }
+            | ViewEvent::DeckCountChanged { .. }
+    ) {
+        return false;
+    }
     if moment.known_to.contains(Seat::First) && moment.known_to.contains(Seat::Second) {
         return true;
     }

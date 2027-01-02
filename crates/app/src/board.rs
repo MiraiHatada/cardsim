@@ -638,7 +638,7 @@ pub(crate) fn played_cards(
         }
         if hidden.declaration[step_index].is_some() {
             for moment in &after.moments {
-                if let ViewEvent::Played { seat, card } = moment.event {
+                if let ViewEvent::Played { seat, card, .. } = moment.event {
                     let declaration = hidden.declaration[step_index].expect("a declaration");
                     let before_declaration = steps[declaration - 1].game.player(seat).turns_taken;
                     plays[seat.index()].push(PlayedCardView {

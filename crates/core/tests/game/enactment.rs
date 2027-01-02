@@ -404,7 +404,7 @@ fn an_evolution_writes_its_mutation_and_evolved_at_confirmation() {
         else {
             unreachable!("the empty pick is recorded");
         };
-        assert_eq!(*count, 0);
+        assert_eq!(count.truth, 0);
         assert!(picked.truth.is_empty());
         assert!(matches!(from, Selector::Choice { .. }));
         assert!(g.pending.is_none());
@@ -446,9 +446,11 @@ fn a_fusion_writes_target_material_leave_and_mutate_in_order_at_confirmation() {
                 let names: Vec<String> = moments
                     .iter()
                     .map(|moment| match &moment.event {
-                        ViewEvent::HandReduced { seat, count } => {
-                            format!("HandReduced({seat:?}, {count})")
-                        }
+                        ViewEvent::Fused {
+                            seat,
+                            card,
+                            materials,
+                        } => format!("Fused({seat:?}, {card:?}, {materials})"),
                         other => format!("{other:?}"),
                     })
                     .collect();
@@ -456,7 +458,7 @@ fn a_fusion_writes_target_material_leave_and_mutate_in_order_at_confirmation() {
                 assert_eq!(
                     names,
                     vec![
-                        format!("HandReduced(First, {materials})"),
+                        format!("Fused(First, {:?}, {materials})", CardId::new(FUSER)),
                         format!(
                             "DirectAbilityStarted {{ seat: First, source: None, card: {:?} }}",
                             CardId::new(FUSER)
@@ -466,7 +468,7 @@ fn a_fusion_writes_target_material_leave_and_mutate_in_order_at_confirmation() {
                             CardId::new(FUSER)
                         ),
                     ],
-                    "the confirmation writes the hand reduction and the fused section"
+                    "the confirmation writes the fusion and the fused section"
                 );
             }
         }

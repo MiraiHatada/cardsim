@@ -7,6 +7,7 @@
 //! カードデータの組み立て（[`card_db`]）も持つ。[`play_ages`] は手札からプレイしたカードを引いた時期別に数える。
 
 mod card_data;
+mod dealing;
 mod draw_age;
 mod options;
 mod run;

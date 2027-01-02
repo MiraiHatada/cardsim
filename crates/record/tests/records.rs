@@ -257,7 +257,9 @@ fn a_record_without_hashes_round_trips_and_replays_without_disagreement() {
 
 #[test]
 fn a_record_finished_while_choosing_keeps_the_pending_card() {
-    use cardsim_core::{Ability, Action, ChoiceFilter, Effect, Phase, RandomValue, Seat, Trigger};
+    use cardsim_core::{
+        Ability, Action, ChoiceFilter, Effect, Phase, RandomValue, Seat, Trigger, Values,
+    };
     let mut db = db();
     // 手札のカードを1枚選んで山札に戻すスペル。
     db.insert(CardDef {
@@ -291,26 +293,29 @@ fn a_record_finished_while_choosing_keeps_the_pending_card() {
         card: CardId::new(2),
         state: None,
     }));
-    let mut game =
-        Game::new_with_values(&db, decks.clone(), opening).expect("the opening values are valid");
+    let (_, game) = Game::new_with(&db, decks.clone(), Values::new(opening));
+    let mut game = game.expect("the opening values are valid");
     let mut recorder = recorder(&game, decks);
-    let step = |game: &mut Game, recorder: &mut Recorder, action: Action| {
-        let before = game.clone();
-        game.step(&db, action)
-            .unwrap_or_else(|error| panic!("{action:?}: {error:?}"));
-        recorder
-            .record(&before, action, game)
-            .expect("the action is recorded");
-    };
+    let step =
+        |game: &mut Game, recorder: &mut Recorder, action: Action, values: Vec<RandomValue>| {
+            let before = game.clone();
+            let (answers, result) = game.step_with_values(&db, action, values);
+            result.unwrap_or_else(|error| panic!("{action:?}: {error:?} {:?}", answers.failure()));
+            recorder
+                .record(&before, action, game)
+                .expect("the action is recorded");
+        };
     for _ in 0..2 {
-        if game.phase == Phase::Mulligan(Seat::Second) {
-            game.give_values(vec![RandomValue::DeckCard {
+        let draw = if game.phase == Phase::Mulligan(Seat::Second) {
+            vec![RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(1),
                 state: None,
-            }]);
-        }
-        step(&mut game, &mut recorder, Action::Mulligan { swap: 0 });
+            }]
+        } else {
+            Vec::new()
+        };
+        step(&mut game, &mut recorder, Action::Mulligan { swap: 0 }, draw);
     }
     let spell = game
         .player(Seat::First)
@@ -318,7 +323,12 @@ fn a_record_finished_while_choosing_keeps_the_pending_card() {
         .iter()
         .position(|card| card.card() == CardId::new(4))
         .expect("the spell is in the hand");
-    step(&mut game, &mut recorder, Action::Play { hand: spell });
+    step(
+        &mut game,
+        &mut recorder,
+        Action::Play { hand: spell },
+        Vec::new(),
+    );
     assert_eq!(game.phase, Phase::Choosing(Seat::First));
     assert!(game.pending.is_some(), "the played spell is being chosen");
 
@@ -703,7 +713,9 @@ fn a_full_record_without_a_seat_class_cannot_be_replayed() {
 
 #[test]
 fn a_spellboosted_card_that_goes_to_the_deck_is_written_with_its_state() {
-    use cardsim_core::{Ability, Action, ChoiceFilter, Effect, Pick, RandomValue, Seat, Trigger};
+    use cardsim_core::{
+        Ability, Action, ChoiceFilter, Effect, Pick, RandomValue, Seat, Trigger, Values,
+    };
     let mut db = db();
     // 手札のカードを1枚山札に戻すスペルと、1枚引くスペル。どちらもコスト0。
     db.insert(CardDef {
@@ -759,27 +771,30 @@ fn a_spellboosted_card_that_goes_to_the_deck_is_written_with_its_state() {
         card: CardId::new(2),
         state: None,
     }));
-    let mut game =
-        Game::new_with_values(&db, decks.clone(), opening).expect("the opening values are valid");
+    let (_, game) = Game::new_with(&db, decks.clone(), Values::new(opening));
+    let mut game = game.expect("the opening values are valid");
     let mut recorder = recorder(&game, decks);
-    let step = |game: &mut Game, recorder: &mut Recorder, action: Action| {
-        let before = game.clone();
-        game.step(&db, action)
-            .unwrap_or_else(|error| panic!("{action:?}: {error:?}"));
-        recorder
-            .record(&before, action, game)
-            .expect("the action is recorded");
-    };
+    let step =
+        |game: &mut Game, recorder: &mut Recorder, action: Action, values: Vec<RandomValue>| {
+            let before = game.clone();
+            let (answers, result) = game.step_with_values(&db, action, values);
+            result.unwrap_or_else(|error| panic!("{action:?}: {error:?} {:?}", answers.failure()));
+            recorder
+                .record(&before, action, game)
+                .expect("the action is recorded");
+        };
     for _ in 0..2 {
-        if game.phase == cardsim_core::Phase::Mulligan(Seat::Second) {
-            // 2人目のマリガンの後に先攻のターンが始まり、1枚引く。
-            game.give_values(vec![RandomValue::DeckCard {
+        // 2人目のマリガンの後に先攻のターンが始まり、1枚引く。
+        let draw = if game.phase == cardsim_core::Phase::Mulligan(Seat::Second) {
+            vec![RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(1),
                 state: None,
-            }]);
-        }
-        step(&mut game, &mut recorder, Action::Mulligan { swap: 0 });
+            }]
+        } else {
+            Vec::new()
+        };
+        step(&mut game, &mut recorder, Action::Mulligan { swap: 0 }, draw);
     }
     assert!(matches!(game.phase, cardsim_core::Phase::Main(Seat::First)));
     let in_hand = |game: &Game, card: CardId| {
@@ -792,9 +807,19 @@ fn a_spellboosted_card_that_goes_to_the_deck_is_written_with_its_state() {
     // 山札に戻すスペルをプレイし、手札のカードを1枚選ぶ。
     // プレイしたスペルが手札をスペルブーストするので、戻るカードは1回ブーストされている。
     let play = in_hand(&game, CardId::new(6));
-    step(&mut game, &mut recorder, Action::Play { hand: play });
+    step(
+        &mut game,
+        &mut recorder,
+        Action::Play { hand: play },
+        Vec::new(),
+    );
     let chosen = in_hand(&game, CardId::new(1));
-    step(&mut game, &mut recorder, Action::Choose(Pick::Hand(chosen)));
+    step(
+        &mut game,
+        &mut recorder,
+        Action::Choose(Pick::Hand(chosen)),
+        Vec::new(),
+    );
     let returned = game
         .player(Seat::First)
         .deck
@@ -804,12 +829,12 @@ fn a_spellboosted_card_that_goes_to_the_deck_is_written_with_its_state() {
         .clone();
     // そのカードを、状態の値で引く。
     let play = in_hand(&game, CardId::new(7));
-    game.give_values(vec![RandomValue::DeckCard {
+    let draw = vec![RandomValue::DeckCard {
         seat: Seat::First,
         card: returned.card(),
         state: Some(Box::new(returned.into_parts().2)),
-    }]);
-    step(&mut game, &mut recorder, Action::Play { hand: play });
+    }];
+    step(&mut game, &mut recorder, Action::Play { hand: play }, draw);
     let record = recorder.finish(&game);
 
     let text = write_record(&record);

@@ -14,7 +14,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cardsim_core::state::OPENING_HAND;
-use cardsim_core::{Action, CardDb, CardId, Class, Game, Moment, Phase, Pick, Seat, SetupError};
+use cardsim_core::{
+    Action, CardDb, CardId, Class, Game, Moment, Phase, Pick, Seat, SetupError, Values,
+};
 use cardsim_eumenides::Agent;
 use cardsim_kamo::{Hash, Record, SeatClass, row_to_action, write_record};
 use cardsim_record::{
@@ -432,7 +434,7 @@ impl Session {
                 origin.step = origin.step.min(self.current);
             }
         }
-        // 記録から開いた直後は、値を与えて流した盤面のままなので、続きを指す前に乱数を作り直す。
+        // 記録から作った盤面には乱数の種が無いので、続きを指すときに使う種を保存する。
         self.steps[self.current].next_seed = Some(seed);
         self.needs_seed = false;
         self.version += 1;
@@ -523,7 +525,7 @@ impl Session {
             debug_assert!(applied, "a material in the order of the hand is legal");
         }
         let done = Action::Choose(Pick::Done);
-        if self.game().legal_actions(cards.db()).contains(&done) {
+        if self.game().is_legal(cards.db(), done) {
             let applied = self.push_action(cards, done, None);
             debug_assert!(applied, "a legal action applies");
         }
@@ -540,7 +542,7 @@ impl Session {
     fn take_back(&mut self, to: usize) {
         let taken = self.steps.split_off(to + 1);
         // 選んでいる途中から再開した対局では、新しい乱数を途中の盤面が持つ。
-        // 戻した盤面は記録の値を使い切っているので、引き継がないと続けられない。
+        // 記録から作った盤面には乱数の種が無いので、手を戻すときに種を引き継ぐ。
         if let Some(seed) = taken.iter().rev().find_map(|step| step.next_seed) {
             self.steps[to].next_seed = Some(seed);
         }
@@ -866,7 +868,7 @@ impl Session {
         self.current = step;
         self.mulligan_swaps = [false; OPENING_HAND];
         self.read_only = false;
-        // 記録から開いた盤面は値を与えて流したものなので、続きを指す前に新しい乱数が要る。
+        // 記録から作った盤面には乱数の種が無いので、続きを指す前に種が要る。
         self.needs_seed = true;
         self.version += 1;
         self.setup = Some(setup);
@@ -1028,9 +1030,8 @@ impl Session {
                 return Err(RecordError::DisarmWithoutArm { step: index });
             };
             let before = note(&game, action);
-            game.give_values(values);
-            game.step(db, action)
-                .map_err(|_| RecordError::StepMismatch { step: index })?;
+            let (_, next) = game.step_with(db, action, Values::new(values));
+            game = next.map_err(|_| RecordError::StepMismatch { step: index })?;
             recorder.record_with(&before, action, &game)?;
         }
         let mut record = recorder.finish(&game);
@@ -1256,11 +1257,14 @@ fn replay_moments(
             continue;
         };
         let (values, next_index) = move_values(lines, index);
-        game.give_values(values.into_iter().map(|(value, _)| value).collect());
+        let given = Values::new(values.into_iter().map(|(value, _)| value).collect());
         let step = all.len();
-        let moments = game
-            .step_recording(db, action)
-            .map_err(|error| format!("the moment log of step {step}: {error:?}"))?;
+        let (answers, result) = game.step_recording_with(db, action, given);
+        let (next, moments) = result.map_err(|error| {
+            let reason = answers.failure();
+            format!("the moment log of step {step}: {error:?} {reason:?}")
+        })?;
+        game = next;
         if game.state_hash() != expected[step].state_hash() {
             return Err(format!(
                 "the moment log of step {step} drifts from the replay"

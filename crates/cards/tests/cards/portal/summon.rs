@@ -3,6 +3,7 @@
 use super::*;
 use crate::common;
 use crate::common::card_db;
+use cardsim_core::{FollowerStats, ViewEvent};
 
 // (card:10671120)。
 #[test]
@@ -811,6 +812,56 @@ fn rekido_fills_the_last_slot_with_the_leftmost_chosen_card() {
         vec![ANCIENT_ARTIFACT, MYSTIC_ARTIFACT],
         "the originals stay in hand"
     );
+}
+
+/// 《文面:10172320》
+///
+/// 場の空きが1枠のときにコピーを2枚出すと、後のコピーは現れてすぐ消滅する [rule:zones.board-overflow-created]。
+/// その攻撃力と体力は手札で受けた変化を含み、両者に見える [fact:screen.vanishing-card]。
+/// 消滅したカードの詳細は開けず、印も出ないのでキーワードは知らせない [fact:screen.card-detail]。
+#[test]
+fn a_copy_that_does_not_fit_is_told_with_the_stats_it_would_have_had() {
+    let db = card_db();
+    for keywords in [Keywords::NONE, Keywords::WARD] {
+        let mut g = setup(
+            &db,
+            &Setup::evolvable(&[REKIDO, DESTROY_ARTIFACT_ALPHA, DESTROY_ARTIFACT_ALPHA], 5),
+        );
+        let later = &mut common::player_mut(&mut g, Seat::First).hand[2];
+        later.state_mut().life_mod = 2;
+        later.state_mut().keywords = keywords;
+        for i in 0..4 {
+            add_follower(&mut g, Seat::First, 700 + i, common::QUICKBLADER, 1, 1);
+        }
+
+        let mut moments = Vec::new();
+        for action in [
+            Action::Play { hand: 0 },
+            Action::Choose(Pick::Hand(0)),
+            Action::Choose(Pick::Hand(1)),
+        ] {
+            moments.extend(g.step_recording(&db, action).expect("a legal action"));
+        }
+
+        let first = &g.player(Seat::First).board[4];
+        assert_eq!(
+            (first.card, first.atk, first.life),
+            (CardId::new(DESTROY_ARTIFACT_ALPHA), 3, 5)
+        );
+        let vanished: Vec<ViewEvent> = moments
+            .iter()
+            .map(|m| m.event)
+            .filter(|event| matches!(event, ViewEvent::Vanished { .. }))
+            .collect();
+        assert_eq!(
+            vanished,
+            [ViewEvent::Vanished {
+                seat: Seat::First,
+                card: CardId::new(DESTROY_ARTIFACT_ALPHA),
+                stats: Some(FollowerStats { atk: 3, life: 7 }),
+            }]
+        );
+    }
 }
 
 /// 《文面:11072120》

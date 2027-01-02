@@ -1,12 +1,12 @@
 //! カウントダウン・クレスト・信仰・墓場・コンボを変える効果。
 
+use crate::random::Halt;
 use alloc::vec::Vec;
 
 use super::super::{CardDb, CardId, Ctx, Effect, Game, InstanceId, RandomValue, ReserveMutation};
 use crate::effect::{Event, Target, WatchEvent};
 use crate::occurrence::Occurrence;
 use crate::state::Gained;
-use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -15,7 +15,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         match effect {
             Effect::GrantFaith(ability) => {
                 // 紐づく信仰が無ければ、どの信仰にも与えない [rule:faith.linked-absent]。
@@ -101,7 +101,7 @@ impl Game {
                         RandomValue::Faith(1),
                         RandomValue::Faith(2),
                     ];
-                    let part = self.pick_public(&candidates);
+                    let part = self.pick_public(&candidates)?;
                     ctx.faith_split[part] += 1;
                 }
             }

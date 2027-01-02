@@ -1,9 +1,6 @@
 //! プレイヤーの決断。番号は行動をした時点の位置を指す（手札の並び、場の並び＝古さの順）。
 
-use alloc::boxed::Box;
-
 use crate::effect::MAX_MODES;
-use crate::random::RandomRequest;
 use crate::state::{MAX_BOARD, MAX_HAND, OPENING_HAND, Pick};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -155,11 +152,20 @@ impl Action {
 pub enum ActionError {
     /// `Game::legal_actions` に存在しない行動。
     Illegal,
-    /// 与えた値が乱数の候補に無い・種類が違う、または指し手の後に余った。
-    RandomValue,
-    /// 与えた値の列が尽きた所で乱数が引かれようとした。中の [`RandomRequest`] は、その最初の引きと候補。
-    NeedsValue(Box<RandomRequest>),
-    /// 中身の無い札を参照しようとして指し手が止まった。盤面は指し手の前のまま。
+    /// 乱数の種を持たない対局（[`crate::Game::new_with`]）を [`crate::Game::step`] で進めようとした。盤面は変わらない。
+    Unseeded,
+}
+
+/// [`crate::Game::step_with`] の失敗。盤面は返らない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepError {
+    /// `Game::legal_actions` に存在しない行動。
+    Illegal,
+    /// 進行役がやめた。[`crate::Dealer::finish`] が断ったときも含む。
+    Stopped,
+    /// 進行役の答えた番号が候補の外。
+    OutOfRange,
+    /// 中身の無い札を参照しようとして指し手が止まった。
     /// `turn` は停止時点の通しのターン番号。呼び出し側は相手のターンに移った後で止まったかを判別できる。
     Unseen { turn: u32 },
 }

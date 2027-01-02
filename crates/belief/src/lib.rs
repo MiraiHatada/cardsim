@@ -33,7 +33,7 @@ pub use public::{
 
 use cardsim_core::{
     CardDb, CardId, EnterSource, Event, GroupRef, HandOrigin, HandPublic, InstanceId, LeaveTo,
-    Picker, ReserveCard, ReserveMutation, ReserveZone, Seat, Selector, Trace, UnordMap,
+    Narrow, Picker, ReserveCard, ReserveMutation, ReserveZone, Seat, Selector, Trace, UnordMap,
 };
 
 /// 片方のプレイヤーの隠れた領域：手札の並びとデッキの集まり。
@@ -607,7 +607,12 @@ pub(crate) fn resolve_selector(
 ) -> Result<Vec<(Seat, ReserveZone, usize)>, ReplayError> {
     let mut out = Vec::new();
     match at {
-        Selector::Zone { seat, zone, filter } => {
+        Selector::Zone {
+            seat,
+            zone,
+            filter,
+            narrow,
+        } => {
             debug_assert!(
                 filter.cost.is_none(),
                 "the recorded selector's filter has a cost expression"
@@ -616,14 +621,37 @@ pub(crate) fn resolve_selector(
                 ReserveZone::Hand => &reserves[seat.index()].hand,
                 ReserveZone::Deck => &reserves[seat.index()].deck,
             };
-            for (i, card) in cards.iter().enumerate() {
+            let cost = |card: &ReserveCard| {
                 let def = db.get(card.card());
-                let cost = match zone {
+                match zone {
                     ReserveZone::Hand => card.cost(def),
                     ReserveZone::Deck => cardsim_core::state::deck_card_cost(card, def),
-                };
-                if filter.matches_at(def, cost) {
+                }
+            };
+            for (i, card) in cards.iter().enumerate() {
+                if filter.matches_at(db.get(card.card()), cost(card)) {
                     out.push((*seat, *zone, i));
+                }
+            }
+            match *narrow {
+                Narrow::All => {}
+                Narrow::LowestCost => {
+                    let min = out.iter().map(|&(_, _, i)| cost(&cards[i])).min();
+                    out.retain(|&(_, _, i)| Some(cost(&cards[i])) == min);
+                }
+                Narrow::Leftmost(n) => {
+                    debug_assert!(*zone == ReserveZone::Hand, "the deck has no order");
+                    out.truncate(usize::from(n));
+                }
+                Narrow::Duplicates => {
+                    let kinds: Vec<CardId> = out.iter().map(|&(_, _, i)| cards[i].card()).collect();
+                    out.retain(|&(_, _, i)| {
+                        kinds
+                            .iter()
+                            .filter(|&&kind| kind == cards[i].card())
+                            .count()
+                            > 1
+                    });
                 }
             }
         }
@@ -668,14 +696,6 @@ pub(crate) fn resolve_selector(
             for (i, held) in reserves[seat.index()].hand.iter().enumerate() {
                 if held.card() == *card && held.state().fused_turn != *turn {
                     out.push((*seat, ReserveZone::Hand, i));
-                }
-            }
-        }
-        Selector::DeckDuplicates { seat } => {
-            let deck = &reserves[seat.index()].deck;
-            for (i, card) in deck.iter().enumerate() {
-                if deck.iter().filter(|c| c.card() == card.card()).count() > 1 {
-                    out.push((*seat, ReserveZone::Deck, i));
                 }
             }
         }
@@ -754,7 +774,6 @@ fn entering_cards(
         EnterSource::CopyOf { from, of } => {
             let from_zone = match from {
                 Selector::Zone { zone, .. } => Some(*zone),
-                Selector::DeckDuplicates { .. } => Some(ReserveZone::Deck),
                 Selector::Choice { .. }
                 | Selector::Group(_)
                 | Selector::Element { .. }

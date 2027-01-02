@@ -155,6 +155,12 @@ pub(crate) fn player_mut(game: &mut Game, seat: Seat) -> &mut Player {
     &mut game.players[seat.index()]
 }
 
+/// 乱数の代わりに `values` を与えて `action` を指す。
+pub(crate) fn deal(game: &mut Game, db: &CardDb, action: Action, values: Vec<RandomValue>) {
+    let (values, result) = game.step_with_values(db, action, values);
+    result.unwrap_or_else(|error| panic!("{action:?}: {error:?} {values:?}"));
+}
+
 /// テストが手で書くIDの下限。
 const TEST_ID_BASE: u32 = 1 << 31;
 
@@ -313,7 +319,7 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
             ViewEvent::AbilityFired { seat, card, .. } => {
                 format!("fired {seat:?} {}", card.raw())
             }
-            ViewEvent::Played { seat, card } => format!("played {seat:?} {}", card.raw()),
+            ViewEvent::Played { seat, card, .. } => format!("played {seat:?} {}", card.raw()),
             ViewEvent::Attacked { attacker, .. } => {
                 format!("attacked {}", unit_name(&m.game, attacker))
             }
@@ -398,6 +404,22 @@ pub(crate) fn event_trace(moments: &[Moment]) -> Vec<String> {
             }
             ViewEvent::HandReduced { seat, count } => {
                 format!("hand reduced {seat:?} {count}")
+            }
+            ViewEvent::Fused {
+                seat,
+                card,
+                materials,
+            } => {
+                format!("fused {seat:?} {} {materials}", card.raw())
+            }
+            ViewEvent::FusedTransformed { seat, card } => {
+                format!("fused into {seat:?} {}", card.raw())
+            }
+            ViewEvent::Vanished { seat, card, .. } => {
+                format!("vanished {seat:?} {}", card.raw())
+            }
+            ViewEvent::DeckCountChanged { seat, amount } => {
+                format!("deck {seat:?} {amount}")
             }
             ViewEvent::DirectAbilityStarted { .. }
             | ViewEvent::AbilityEnded { .. }

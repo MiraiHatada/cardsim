@@ -2785,6 +2785,15 @@ impl Ability {
         self.effect.collect_reads(&mut out);
         out
     }
+
+    /// 場にいるカードの能力が、これから働きうるか。プレイしたときと融合したときの能力は、もう働かない。
+    pub fn works_on_board(&self) -> bool {
+        match self.trigger {
+            Trigger::Fanfare | Trigger::Spell | Trigger::Fused => false,
+            Trigger::Evolve | Trigger::SuperEvolve | Trigger::Engage(_) => true,
+            Trigger::On(watch) => watch.zone.contains(Zone::FIELD),
+        }
+    }
 }
 
 impl Value {
@@ -4196,7 +4205,9 @@ mod tests {
 
         let fused = Occurrence::FuseMaterials {
             seat: second,
+            card: CardId::new(1),
             cards: &[],
+            how: crate::trace::Decided::Whole,
         };
         assert_eq!(
             WatchEvent::from_occurrence(Event::Fused, &fused),

@@ -1,5 +1,6 @@
 //! `Target` をユニットとリーダーに解決すること。
 
+use crate::random::Halt;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -11,7 +12,7 @@ use super::{
 
 use crate::reserve::try_filter;
 use crate::state::Unseen;
-use crate::trace::{Picker, SeatSet, Selector};
+use crate::trace::{Narrow, Picked, Picker, SeatSet, Selector};
 
 /// 手札を絞り込むときの中身の無い札の扱い。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,7 +122,7 @@ impl Game {
         db: &CardDb,
         t: &Target,
         ctx: &mut Ctx,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Result<Vec<InstanceId>, Halt> {
         self.target_units_with(db, t, ctx, UnseenTargets::Fail)
     }
 
@@ -132,7 +133,7 @@ impl Game {
         db: &CardDb,
         t: &Target,
         ctx: &mut Ctx,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Result<Vec<InstanceId>, Halt> {
         self.target_units_with(db, t, ctx, UnseenTargets::Skip)
     }
 
@@ -142,7 +143,7 @@ impl Game {
         t: &Target,
         ctx: &mut Ctx,
         unseen: UnseenTargets,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Result<Vec<InstanceId>, Halt> {
         // 同じ段で加えたカードのまとまりは、使う時点の加えたカード全部で作る。
         if matches!(t, Target::Added)
             && ctx.added_group.is_none()
@@ -177,6 +178,7 @@ impl Game {
                 seat: controller,
                 zone: ReserveZone::Hand,
                 filter: Box::new(filter),
+                narrow: Narrow::All,
             })
         };
         let opp_hand = |filter| {
@@ -184,6 +186,7 @@ impl Game {
                 seat: controller.other(),
                 zone: ReserveZone::Hand,
                 filter: Box::new(filter),
+                narrow: Narrow::All,
             })
         };
         match t {
@@ -192,6 +195,7 @@ impl Game {
                 .get(*n)
                 .copied()
                 .flatten()
+                .and_then(Picked::group)
                 .map(Selector::Group),
             Target::AllChosen => None,
             Target::Added => ctx.added_group.map(Selector::Group),
@@ -237,7 +241,7 @@ impl Game {
         t: &Target,
         ctx: &mut Ctx,
         unseen: UnseenTargets,
-    ) -> Result<Vec<InstanceId>, Unseen> {
+    ) -> Result<Vec<InstanceId>, Halt> {
         let opp = ctx.controller.other();
         let t = t.clone();
         Ok(match t {
@@ -248,7 +252,7 @@ impl Game {
             Target::EnemyFollowers => self.living_followers(opp).map(|u| u.id).collect(),
             Target::RandomEnemyFollowers(n) => {
                 let pool: Vec<InstanceId> = self.living_followers(opp).map(|u| u.id).collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::RandomEnemyFollowersNotChosen(slot, n) => {
                 let chosen = ctx.chosen.get(slot).cloned().unwrap_or_default();
@@ -257,14 +261,14 @@ impl Game {
                     .map(|u| u.id)
                     .filter(|id| !chosen.contains(id))
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::RandomAllyFollowers(n) => {
                 let pool: Vec<InstanceId> = self
                     .living_followers(ctx.controller)
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::RandomAllySuperEvolved(n) => {
                 let pool: Vec<InstanceId> = self
@@ -272,7 +276,7 @@ impl Game {
                     .filter(|u| u.evolution == Evolution::SuperEvolved)
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::AllyFollowers => self
                 .living_followers(ctx.controller)
@@ -381,7 +385,7 @@ impl Game {
                     .filter(|u| u.atk == max_atk)
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::RandomEnemyMaxAtk(n) => {
                 let Some(max_atk) = self.living_followers(opp).map(|u| u.atk).max() else {
@@ -392,7 +396,7 @@ impl Game {
                     .filter(|u| u.atk == max_atk)
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::EnemyFollowersWithLife(n) => self
                 .living_followers(opp)
@@ -410,7 +414,7 @@ impl Game {
                     .filter(|u| u.keywords.contains(kw))
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::EnemyHandFollowers | Target::AllyHandFollowers => {
                 let seat = if t == Target::EnemyHandFollowers {
@@ -447,7 +451,7 @@ impl Game {
                     .filter(|u| !u.is_dead() && u.card == card)
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::RandomAllyWhere(f, n) => {
                 let pool: Vec<InstanceId> = self
@@ -462,7 +466,7 @@ impl Game {
                     })
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::LeftmostAllyFollowerOfClass(class) => self
                 .living_followers(ctx.controller)
@@ -483,7 +487,7 @@ impl Game {
                     .flat_map(|s| self.living_followers(s).map(|u| u.id))
                     .filter(|&id| Some(id) != ctx.source)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::RandomAllyWithLastWords(n) => {
                 let pool: Vec<InstanceId> = self
@@ -493,7 +497,7 @@ impl Game {
                     .filter(|u| !u.is_dead() && u.has_last_words(db))
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             Target::AllyHandCardsOfClass(class) => {
                 self.hand_ids_where(ctx.controller, unseen, |c| db.get(c).class == class)?
@@ -531,7 +535,7 @@ impl Game {
                     .filter(|u| Some(u.id) != engaged)
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             // 相手の場から、攻撃力がn以下のフォロワーをランダムにX枚（(card:10364112)）：Xは解決する時点の値。
             // 攻撃力は現時点の値で絞る。
@@ -542,7 +546,7 @@ impl Game {
                     .filter(|u| u.atk <= i32::from(atk))
                     .map(|u| u.id)
                     .collect();
-                self.pick_random(pool, n)
+                self.pick_random(pool, n)?
             }
             // 「自分の手札の（タイプ）・フォロワーすべて」（(card:10172130)）：「自分の手札の（タイプ）・スペルすべて」と対で、どちらもタイプと種類で絞る。
             Target::AllyHandFollowersOfTribe(tribe) => {
@@ -596,23 +600,28 @@ impl Game {
                         .iter()
                         .map(|&(i, _)| self.hand_value(seat, i))
                         .collect();
-                    let position = self.pick_private(seat, &values);
+                    let position = self.pick_private(seat, &values)?;
                     out.push(pool.remove(position).1);
                 }
                 // どの個体を選んだかを積む。後の段の「それ」はこのまとまりで指す。
-                ctx.last_pick = self.trace_pick(
+                // 手札の中で起きることなので、枚数も持ち主だけが知る [rule:visible.hand-events]。
+                let picked = self.trace_pick(
                     Selector::Zone {
                         seat: ctx.controller,
                         zone: ReserveZone::Hand,
                         filter: Box::new(filter),
+                        narrow: Narrow::All,
                     },
                     Picker::Random(ctx.controller),
                     &out,
                     SeatSet::of(ctx.controller),
+                    SeatSet::of(ctx.controller),
+                    false,
                     None,
                     &candidates,
                     false,
                 );
+                ctx.last_pick = picked.group();
                 out
             }
             Target::EnemyLeader
@@ -625,14 +634,18 @@ impl Game {
     }
 
     /// `pool` からランダムに引いた、重複なしのn枚のユニット。値は場の位置で表す。
-    pub(super) fn pick_random(&mut self, mut pool: Vec<InstanceId>, n: u8) -> Vec<InstanceId> {
+    pub(super) fn pick_random(
+        &mut self,
+        mut pool: Vec<InstanceId>,
+        n: u8,
+    ) -> Result<Vec<InstanceId>, Halt> {
         let mut out = Vec::new();
         while out.len() < usize::from(n) && !pool.is_empty() {
             let candidates = self.unit_values(&pool);
-            let position = self.pick_public(&candidates);
+            let position = self.pick_public(&candidates)?;
             out.push(pool.remove(position));
         }
-        out
+        Ok(out)
     }
 
     pub(super) fn target_leaders(&self, t: &Target, ctx: &Ctx) -> Vec<Seat> {

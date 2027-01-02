@@ -5,9 +5,9 @@ use crate::card::{CardKind, Keywords};
 use crate::effect::{Gift, GrantReceiver, GrantShape, Until};
 use crate::moments::{KeywordChange, LeaderMarkChange, StatsChange, ViewEvent};
 use crate::occurrence::Occurrence;
+use crate::random::Halt;
 use crate::state::Gained;
 use crate::state::LeaderMarks;
-use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -16,7 +16,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         match effect {
             Effect::Buff(t, atk, life) => {
                 let ids = self.change_targets(db, t, ctx)?;

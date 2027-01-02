@@ -3,9 +3,9 @@
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
     Ability, Action, Actor, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Deck,
-    Effect, EnterSource, Event, Game, HandOrigin, InstanceId, Keywords, LeaveTo, Picker,
-    RandomClass, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, SetupError, Trigger, Value,
-    Watch, Zone,
+    Effect, EnterSource, Event, Game, GroupRef, HandOrigin, InstanceId, Keywords, Latent, LeaveTo,
+    Narrow, Picker, RandomClass, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, SetupError,
+    Trigger, Value, Watch, Zone,
 };
 
 use crate::common::{build_game, deck, player_mut};
@@ -33,6 +33,14 @@ const HEAVY: u32 = 10;
 const BANISH_CHEAP: u32 = 11;
 /// 自分のデッキに同名のカードを1枚ずつ残し、残りを消滅させるスペル。
 const DEDUPE: u32 = 12;
+/// 自分の手札のコストが最小のカードから1枚を乱数で消滅させるスペル。
+const BANISH_CHEAPEST_HAND: u32 = 13;
+/// 自分の手札の左から3枚のコピーを手札に加えるスペル。
+const COPY_HAND_THREE: u32 = 14;
+/// 自分の手札の元のコストが2以下のカードをすべて捨てるスペル。
+const DISCARD_CHEAP: u32 = 15;
+/// 自分の手札の元のコストが2以下のカードから1枚を乱数で捨て、捨てたら1枚引くスペル。
+const DISCARD_RANDOM_CHEAP: u32 = 16;
 
 fn def(id: u32, kind: CardKind, abilities: Vec<Ability>) -> CardDef {
     CardDef {
@@ -119,6 +127,35 @@ fn trace_db() -> CardDb {
             CardKind::Spell,
             vec![Ability::new(Trigger::Spell, Effect::DedupeDeck)],
         ),
+        def(
+            BANISH_CHEAPEST_HAND,
+            CardKind::Spell,
+            vec![Ability::new(Trigger::Spell, Effect::BanishCheapestHandCard)],
+        ),
+        def(
+            COPY_HAND_THREE,
+            CardKind::Spell,
+            vec![Ability::new(Trigger::Spell, Effect::CopyHandLeft(3))],
+        ),
+        def(
+            DISCARD_CHEAP,
+            CardKind::Spell,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::DiscardHandMatching(banish_cheap_filter()),
+            )],
+        ),
+        def(
+            DISCARD_RANDOM_CHEAP,
+            CardKind::Spell,
+            vec![Ability::new(
+                Trigger::Spell,
+                Effect::DiscardRandomHandMatching {
+                    filter: banish_cheap_filter(),
+                    then: Box::new(Effect::Draw(Value::Const(1))),
+                },
+            )],
+        ),
     ] {
         db.insert(card);
     }
@@ -176,13 +213,16 @@ fn assert_banished_by_one_pick(recorded: &[Event], from: &Selector, picked: &[In
         count,
         by,
         picked: chosen,
+        leaves,
         ..
     } = pick
     else {
         panic!("the first event is not a pick: {pick:?}");
     };
     assert_eq!(selector, from);
-    assert_eq!(*count, picked.len());
+    // 消滅した枚数はデッキの枚数の変化から両者に分かる。
+    assert_eq!(*count, Latent::public(picked.len()));
+    assert!(leaves);
     assert_eq!(*by, Picker::Effect(Seat::First));
     assert_eq!(chosen.truth, picked);
     assert_eq!(chosen.known_to, SeatSet::NONE);
@@ -206,14 +246,206 @@ fn assert_banished_by_one_pick(recorded: &[Event], from: &Selector, picked: &[In
     assert_eq!(kinds.known_to, SeatSet::NONE);
 }
 
+/// 自分のデッキからカードを選ぶ条件。
+fn deck_selector(filter: CardFilter, narrow: Narrow) -> Selector {
+    Selector::Zone {
+        seat: Seat::First,
+        zone: ReserveZone::Deck,
+        filter: Box::new(filter),
+        narrow,
+    }
+}
+
+/// 自分の手札からカードを選ぶ条件。
+fn hand_selector(filter: CardFilter, narrow: Narrow) -> Selector {
+    Selector::Zone {
+        seat: Seat::First,
+        zone: ReserveZone::Hand,
+        filter: Box::new(filter),
+        narrow,
+    }
+}
+
+/// 手札を `hand` にして左端のスペルを使う。
+/// 使用後のゲーム、使用前の手札のうちスペルを除く個体ID、選択・手札からの退出・手札へのコピーの記録を返す。
+fn hand_spell_events(hand: &[u32]) -> (Game, Vec<InstanceId>, Vec<Event>) {
+    let db = trace_db();
+    let mut g = game(&db, hand);
+    let ids = g.player(Seat::First).hand[1..]
+        .iter()
+        .map(|card| card.id)
+        .collect();
+    let before = trace_len(&g);
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let recorded = events(&g)[before..]
+        .iter()
+        .filter(|event| match event {
+            Event::Pick { .. } => true,
+            Event::Leave { to, from, .. } => *from == ReserveZone::Hand && *to != LeaveTo::Played,
+            Event::Enter { source, .. } => matches!(source, EnterSource::CopyOf { .. }),
+            _ => false,
+        })
+        .map(|&event| event.clone())
+        .collect();
+    (g, ids, recorded)
+}
+
+/// 手札から選んだ個体は持ち主だけが知り、枚数は両者が知ることを確かめる。選んだ個体とまとまりを返す。
+fn assert_hand_pick(
+    event: &Event,
+    from: &Selector,
+    by: Picker,
+    count: usize,
+    leaves: bool,
+) -> (Vec<InstanceId>, GroupRef) {
+    let Event::Pick {
+        from: selector,
+        count: recorded_count,
+        by: picker,
+        out,
+        picked,
+        leaves: recorded_leaves,
+        ..
+    } = event
+    else {
+        panic!("not a pick: {event:?}");
+    };
+    assert_eq!(selector, from);
+    assert_eq!(*picker, by);
+    assert_eq!(*recorded_count, Latent::public(count));
+    assert_eq!(picked.truth.len(), count);
+    assert_eq!(picked.known_to, SeatSet::of(Seat::First));
+    assert_eq!(*recorded_leaves, leaves);
+    (picked.truth.clone(), *out)
+}
+
+/// 手札から出た個体が `ids` と一致し、個体と種類を知るのが持ち主だけであることを確かめる。
+fn assert_hand_leave(event: &Event, to: LeaveTo, ids: &[InstanceId]) {
+    let Event::Leave {
+        to: destination,
+        from: ReserveZone::Hand,
+        cards,
+        kinds,
+        ..
+    } = event
+    else {
+        panic!("not a leave from the hand: {event:?}");
+    };
+    assert_eq!(*destination, to);
+    assert_eq!(cards.truth, ids);
+    assert_eq!(cards.known_to, SeatSet::of(Seat::First));
+    assert_eq!(kinds.known_to, SeatSet::of(Seat::First));
+}
+
+#[test]
+fn a_banish_of_the_cheapest_hand_card_picks_at_random_among_the_cheapest_and_leaves() {
+    let (g, ids, recorded) = hand_spell_events(&[BANISH_CHEAPEST_HAND, HEAVY, FOLLOWER, FOLLOWER]);
+    let [pick, leave] = &recorded[..] else {
+        panic!("a pick and a leave: {recorded:?}");
+    };
+    let from = hand_selector(CardFilter::ANY, Narrow::LowestCost);
+    let (picked, _) = assert_hand_pick(pick, &from, Picker::Random(Seat::First), 1, true);
+    assert!(ids[1..].contains(&picked[0]), "a card of the lowest cost");
+    assert_hand_leave(leave, LeaveTo::Banished, &picked);
+    assert_eq!(g.player(Seat::First).hand.len(), 2);
+}
+
+#[test]
+fn a_banish_of_the_cheapest_card_of_an_empty_hand_records_an_empty_pick() {
+    let (_, _, recorded) = hand_spell_events(&[BANISH_CHEAPEST_HAND]);
+    let [pick] = &recorded[..] else {
+        panic!("only a pick: {recorded:?}");
+    };
+    let from = hand_selector(CardFilter::ANY, Narrow::LowestCost);
+    assert_hand_pick(pick, &from, Picker::Random(Seat::First), 0, true);
+}
+
+#[test]
+fn a_copy_of_the_leftmost_hand_cards_is_picked_once_before_copying() {
+    // 左から3枚を写すが手札は2枚。コピーが右に加わっても、写すのは元の2枚だけ。
+    let (g, ids, recorded) = hand_spell_events(&[COPY_HAND_THREE, HEAVY, FOLLOWER]);
+    let [pick, first, second] = &recorded[..] else {
+        panic!("a pick and two copies: {recorded:?}");
+    };
+    let from = hand_selector(CardFilter::ANY, Narrow::Leftmost(3));
+    let (picked, group) = assert_hand_pick(pick, &from, Picker::Effect(Seat::First), 2, false);
+    assert_eq!(picked, ids);
+    for (index, copy) in [first, second].into_iter().enumerate() {
+        let Event::Enter {
+            source: EnterSource::CopyOf { from, of },
+            ..
+        } = copy
+        else {
+            panic!("not a copy: {copy:?}");
+        };
+        assert_eq!(*from, Selector::Element { group, index });
+        assert_eq!(of.truth, [ids[index]]);
+        assert_eq!(of.known_to, SeatSet::of(Seat::First));
+    }
+    assert_eq!(g.player(Seat::First).hand.len(), 4);
+}
+
+#[test]
+fn a_copy_of_the_leftmost_cards_of_an_empty_hand_records_an_empty_pick() {
+    let (_, _, recorded) = hand_spell_events(&[COPY_HAND_THREE]);
+    let [pick] = &recorded[..] else {
+        panic!("only a pick: {recorded:?}");
+    };
+    let from = hand_selector(CardFilter::ANY, Narrow::Leftmost(3));
+    assert_hand_pick(pick, &from, Picker::Effect(Seat::First), 0, false);
+}
+
+#[test]
+fn a_discard_of_matching_hand_cards_picks_them_all_and_leaves() {
+    let (_, ids, recorded) = hand_spell_events(&[DISCARD_CHEAP, FOLLOWER, HEAVY, FOLLOWER]);
+    let [pick, leave] = &recorded[..] else {
+        panic!("a pick and a leave: {recorded:?}");
+    };
+    let from = hand_selector(banish_cheap_filter(), Narrow::All);
+    let (picked, _) = assert_hand_pick(pick, &from, Picker::Effect(Seat::First), 2, true);
+    assert_eq!(picked, [ids[0], ids[2]]);
+    assert_hand_leave(leave, LeaveTo::Cemetery, &picked);
+}
+
+#[test]
+fn a_discard_that_matches_nothing_records_an_empty_pick() {
+    let (_, _, recorded) = hand_spell_events(&[DISCARD_CHEAP, HEAVY]);
+    let [pick] = &recorded[..] else {
+        panic!("only a pick: {recorded:?}");
+    };
+    let from = hand_selector(banish_cheap_filter(), Narrow::All);
+    assert_hand_pick(pick, &from, Picker::Effect(Seat::First), 0, true);
+}
+
+#[test]
+fn a_random_discard_of_a_matching_card_picks_one_and_leaves() {
+    let (g, ids, recorded) = hand_spell_events(&[DISCARD_RANDOM_CHEAP, HEAVY, FOLLOWER]);
+    let [pick, leave] = &recorded[..] else {
+        panic!("a pick and a leave: {recorded:?}");
+    };
+    let from = hand_selector(banish_cheap_filter(), Narrow::All);
+    let (picked, _) = assert_hand_pick(pick, &from, Picker::Random(Seat::First), 1, true);
+    assert_eq!(picked, [ids[1]]);
+    assert_hand_leave(leave, LeaveTo::Cemetery, &picked);
+    // 捨てたので1枚引く。
+    assert_eq!(g.player(Seat::First).hand.len(), 2);
+}
+
+#[test]
+fn a_random_discard_that_matches_nothing_records_an_empty_pick_and_draws_nothing() {
+    let (g, _, recorded) = hand_spell_events(&[DISCARD_RANDOM_CHEAP, HEAVY]);
+    let [pick] = &recorded[..] else {
+        panic!("only a pick: {recorded:?}");
+    };
+    let from = hand_selector(banish_cheap_filter(), Narrow::All);
+    assert_hand_pick(pick, &from, Picker::Random(Seat::First), 0, true);
+    assert_eq!(g.player(Seat::First).hand.len(), 1);
+}
+
 #[test]
 fn a_deck_banish_is_one_pick_of_every_matching_card_and_one_leave() {
     let (g, ids, recorded) = deck_banish_events(&[FOLLOWER, HEAVY, FOLLOWER], BANISH_CHEAP);
-    let from = Selector::Zone {
-        seat: Seat::First,
-        zone: ReserveZone::Deck,
-        filter: Box::new(banish_cheap_filter()),
-    };
+    let from = deck_selector(banish_cheap_filter(), Narrow::All);
     assert_banished_by_one_pick(&recorded, &from, &[ids[0], ids[2]]);
     assert_eq!(g.player(Seat::First).deck.len(), 1);
 }
@@ -221,11 +453,7 @@ fn a_deck_banish_is_one_pick_of_every_matching_card_and_one_leave() {
 #[test]
 fn a_deck_banish_that_matches_nothing_records_an_empty_pick() {
     let (g, _, recorded) = deck_banish_events(&[HEAVY, HEAVY], BANISH_CHEAP);
-    let from = Selector::Zone {
-        seat: Seat::First,
-        zone: ReserveZone::Deck,
-        filter: Box::new(banish_cheap_filter()),
-    };
+    let from = deck_selector(banish_cheap_filter(), Narrow::All);
     assert_banished_by_one_pick(&recorded, &from, &[]);
     assert_eq!(g.player(Seat::First).deck.len(), 2);
 }
@@ -235,7 +463,7 @@ fn a_dedupe_is_one_pick_of_the_extra_copies_and_one_leave() {
     let deck = [FOLLOWER, HEAVY, FOLLOWER, FOLLOWER, HEAVY];
     let (g, ids, recorded) = deck_banish_events(&deck, DEDUPE);
     // カードIDと状態が同じなら個体IDが最小の個体を残すので、`FOLLOWER` と `HEAVY` がそれぞれ先頭の1枚だけ残る。
-    let from = Selector::DeckDuplicates { seat: Seat::First };
+    let from = deck_selector(CardFilter::ANY, Narrow::Duplicates);
     assert_banished_by_one_pick(&recorded, &from, &[ids[2], ids[3], ids[4]]);
     assert_eq!(g.player(Seat::First).deck.len(), 2);
 }
@@ -243,9 +471,66 @@ fn a_dedupe_is_one_pick_of_the_extra_copies_and_one_leave() {
 #[test]
 fn a_dedupe_without_duplicates_records_an_empty_pick() {
     let (g, _, recorded) = deck_banish_events(&[FOLLOWER, HEAVY], DEDUPE);
-    let from = Selector::DeckDuplicates { seat: Seat::First };
+    let from = deck_selector(CardFilter::ANY, Narrow::Duplicates);
     assert_banished_by_one_pick(&recorded, &from, &[]);
     assert_eq!(g.player(Seat::First).deck.len(), 2);
+}
+
+/// 合法手で選ばずに枠に直接書き込むと `Pick` が記録されない。封をした対局では札を動かすときに `debug_assert!` で検出する。
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a sealed game moves only recorded picks")]
+fn a_sealed_game_refuses_to_discard_a_slot_without_a_recorded_pick() {
+    const DISCARD_CHOSEN: u32 = 44;
+    let mut db = trace_db();
+    db.insert(def(
+        DISCARD_CHOSEN,
+        CardKind::Spell,
+        vec![
+            Ability::new(Trigger::Spell, Effect::Discard(0)).choose(ChoiceFilter::AllyHandCard, 1),
+            // 2つ目の枠を合法手で埋めて選択を終える。
+            Ability::new(
+                Trigger::Spell,
+                Effect::ModifyCost(EffectTarget::Chosen(0), -1),
+            )
+            .choose(ChoiceFilter::AllyHandCard, 1),
+        ],
+    ));
+    let mut g = game(&db, &[DISCARD_CHOSEN, FOLLOWER, FOLLOWER]);
+    g.step(&db, Action::Play { hand: 0 }).expect("play");
+    let id = g.player(Seat::First).hand[0].id;
+    g.pending.as_mut().expect("choosing").slots[0].picked = vec![id];
+    g.step(&db, Action::Choose(cardsim_core::Pick::Hand(1)))
+        .expect("the second slot");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a sealed game moves only recorded picks")]
+fn a_sealed_game_refuses_to_fuse_materials_without_a_recorded_pick() {
+    use cardsim_core::{FusionFilter, Tribes};
+    const FUSE_CARD: u32 = 45;
+    let mut db = trace_db();
+    db.insert(def(
+        FUSE_CARD,
+        CardKind::Follower,
+        vec![
+            Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                9,
+            ),
+        ],
+    ));
+    let mut g = game(&db, &[FUSE_CARD, FOLLOWER]);
+    g.step(&db, Action::Fuse { hand: 0 }).expect("fuse");
+    let material = g.player(Seat::First).hand[1].id;
+    g.pending.as_mut().expect("choosing").slots[0].picked = vec![material];
+    g.step(&db, Action::Choose(cardsim_core::Pick::Done))
+        .expect("done");
 }
 
 /// 手札を `hand` にして `Phase::Main(Seat::First)` の、封をしたゲーム。
@@ -464,66 +749,6 @@ fn a_random_hand_pick_is_recorded_as_a_pick_by_the_random() {
 }
 
 #[test]
-fn the_random_classes_record_who_knows_the_result() {
-    let db = trace_db();
-    let mut g = game(&db, &[FOLLOWER]);
-    // 初手を引く値が混ざらないように、封を解いてから今の盤面で封をする。
-    g.detach_with_seed(1);
-    g.seal_setup(&db).expect("the setup seals");
-    let candidates = [
-        cardsim_core::RandomValue::Card(cardsim_core::CardId::new(FOLLOWER)),
-        cardsim_core::RandomValue::Card(cardsim_core::CardId::new(FOLLOWER + 1)),
-        cardsim_core::RandomValue::Card(cardsim_core::CardId::new(FOLLOWER + 2)),
-        cardsim_core::RandomValue::Card(cardsim_core::CardId::new(FOLLOWER + 3)),
-        cardsim_core::RandomValue::Card(cardsim_core::CardId::new(FOLLOWER + 4)),
-    ];
-    g.random_public(&candidates);
-    g.random_constrained(Seat::First, &candidates);
-    g.random_private(Seat::Second, &candidates);
-    let events = events(&g);
-    let random: Vec<_> = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Random {
-                class,
-                seat,
-                n,
-                value,
-                ..
-            } => Some((*class, *seat, n.truth, n.known_to, value.known_to)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        random,
-        vec![
-            (
-                RandomClass::Public,
-                Seat::First,
-                5,
-                SeatSet::ALL,
-                SeatSet::ALL
-            ),
-            (
-                RandomClass::Constrained,
-                Seat::First,
-                5,
-                SeatSet::NONE,
-                SeatSet::NONE
-            ),
-            (
-                RandomClass::Private,
-                Seat::Second,
-                5,
-                SeatSet::of(Seat::Second),
-                SeatSet::of(Seat::Second)
-            ),
-        ],
-        "the count is known to the same player as the value"
-    );
-}
-
-#[test]
 fn a_detached_board_is_not_sealed_even_after_playing() {
     let db = trace_db();
     let mut g = game(&db, &[DRAW_ONE, FOLLOWER]);
@@ -586,10 +811,7 @@ fn every_selector_points_into_a_group_recorded_before_it() {
         for selector in selectors {
             checked += 1;
             match selector {
-                Selector::Zone { .. }
-                | Selector::Choice { .. }
-                | Selector::FuseTarget { .. }
-                | Selector::DeckDuplicates { .. } => {}
+                Selector::Zone { .. } | Selector::Choice { .. } | Selector::FuseTarget { .. } => {}
                 Selector::Group(group) => assert!(
                     groups.contains(group),
                     "the selector points into a later group: {group:?}"

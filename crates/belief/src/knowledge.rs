@@ -108,9 +108,10 @@ pub enum KnowledgeEvent {
         by: Picker,
         out: GroupRef,
         picked: Reveal<Vec<InstanceId>>,
-        /// 選んだ枚数。`Picker::Effect` なら両者が知る [rule:visible.counts]。
-        /// それ以外は選んだ個体を知るプレイヤーだけが知る [rule:choose.hand-hidden]。
+        /// 選んだ枚数。公開範囲は選択を記録する処理が決める [rule:visible.counts] [rule:visible.hand-events]。
         count: Reveal<usize>,
+        /// 選んだ札がすべて直後の出来事で領域を出るか。
+        leaves: bool,
         required: bool,
     },
     Mutate {
@@ -288,17 +289,16 @@ impl HiddenIds {
                     .map(|inner| self.selector(inner, observer))
                     .collect(),
             },
-            Selector::Zone { .. }
-            | Selector::FuseTarget { .. }
-            | Selector::DeckDuplicates { .. } => selector.clone(),
+            Selector::Zone { .. } | Selector::FuseTarget { .. } => selector.clone(),
         }
     }
 
     fn selector_seat(selector: &Selector) -> Option<Seat> {
         match selector {
-            Selector::Zone { seat, .. } | Selector::Choice { seat, .. } => Some(*seat),
+            Selector::Zone { seat, .. }
+            | Selector::Choice { seat, .. }
+            | Selector::FuseTarget { seat, .. } => Some(*seat),
             Selector::Group(group) | Selector::Element { group, .. } => group.owner,
-            Selector::FuseTarget { seat, .. } | Selector::DeckDuplicates { seat } => Some(*seat),
         }
     }
 
@@ -504,18 +504,15 @@ fn project_event(event: &Event, seat: Seat, hidden: &mut HiddenIds) -> Knowledge
             by,
             out,
             picked,
+            leaves,
             required,
         } => KnowledgeEvent::Pick {
             from: hidden.selector(from, seat),
             by: *by,
             out: hidden.group(*out, seat),
             picked: hidden.reveal(picked, seat),
-            // 効果が選んだ枚数は手札やデッキの枚数の変化から両者に分かる。0枚でも同様 [rule:visible.counts]。
-            count: if picked.known_to.contains(seat) || matches!(by, Picker::Effect(_)) {
-                Reveal::Known(*count)
-            } else {
-                Reveal::Hidden
-            },
+            count: reveal(count, seat),
+            leaves: *leaves,
             required: *required,
         },
         Event::HiddenOptions {

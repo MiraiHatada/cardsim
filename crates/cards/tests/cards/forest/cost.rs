@@ -330,22 +330,28 @@ fn hien_returned_to_the_deck_lowers_its_cost_and_restores_it_at_turn_end() {
     {
         let mut g = setup_hand(&db, &[GREED_KELP_RUBY, HIEN, SERAPHIC_GOSPEL], 10);
         g.step(&db, Action::Play { hand: 0 }).unwrap();
-        g.give_values(vec![draw_value(&g, Seat::First, common::QUICKBLADER)]);
-        g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+        let values = vec![draw_value(&g, Seat::First, common::QUICKBLADER)];
+        common::deal(&mut g, &db, Action::Choose(Pick::Hand(0)), values);
         assert_eq!(
             deck_cost(&g, &db, HIEN),
             8,
             "the played card lowers the cost of Hien in the deck"
         );
 
-        g.give_values(vec![
+        let values = vec![
             draw_value(&g, Seat::First, common::QUICKBLADER),
             draw_value(&g, Seat::First, HIEN),
-        ]);
-        play(&mut g, &db, SERAPHIC_GOSPEL);
+        ];
+        let hand = g
+            .player(Seat::First)
+            .hand
+            .iter()
+            .position(|h| h.card() == CardId::new(SERAPHIC_GOSPEL))
+            .expect("the card is in the hand");
+        common::deal(&mut g, &db, Action::Play { hand }, values);
         assert_eq!(cost_of(&g, &db, HIEN), 8, "drawn Hien keeps cost 8");
-        g.give_values(vec![draw_value(&g, Seat::Second, common::QUICKBLADER)]);
-        end_turn(&mut g, &db);
+        let values = vec![draw_value(&g, Seat::Second, common::QUICKBLADER)];
+        common::deal(&mut g, &db, Action::EndTurn, values);
         assert_eq!(
             cost_of(&g, &db, HIEN),
             9,
@@ -357,11 +363,11 @@ fn hien_returned_to_the_deck_lowers_its_cost_and_restores_it_at_turn_end() {
     {
         let mut g = setup_hand(&db, &[GREED_KELP_RUBY, HIEN], 10);
         g.step(&db, Action::Play { hand: 0 }).unwrap();
-        g.give_values(vec![draw_value(&g, Seat::First, common::QUICKBLADER)]);
-        g.step(&db, Action::Choose(Pick::Hand(0))).unwrap();
+        let values = vec![draw_value(&g, Seat::First, common::QUICKBLADER)];
+        common::deal(&mut g, &db, Action::Choose(Pick::Hand(0)), values);
         assert_eq!(deck_cost(&g, &db, HIEN), 8);
-        g.give_values(vec![draw_value(&g, Seat::Second, common::QUICKBLADER)]);
-        end_turn(&mut g, &db);
+        let values = vec![draw_value(&g, Seat::Second, common::QUICKBLADER)];
+        common::deal(&mut g, &db, Action::EndTurn, values);
         assert_eq!(
             deck_cost(&g, &db, HIEN),
             9,

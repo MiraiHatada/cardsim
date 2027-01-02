@@ -408,8 +408,7 @@ impl<'a> Walk<'a> {
         match selector {
             Selector::Zone { seat, .. }
             | Selector::Choice { seat, .. }
-            | Selector::FuseTarget { seat, .. }
-            | Selector::DeckDuplicates { seat } => *seat == self.opp,
+            | Selector::FuseTarget { seat, .. } => *seat == self.opp,
             // ここでは観測者のまとまりを再現しない。
             Selector::Group(group) | Selector::Element { group, .. } => {
                 self.replay.groups.contains_key(group) || self.hidden_picks.contains_key(group)
@@ -423,10 +422,7 @@ impl<'a> Walk<'a> {
             Selector::Group(group) | Selector::Element { group, .. } => {
                 self.hidden_picks.get(group).copied()
             }
-            Selector::Zone { .. }
-            | Selector::Choice { .. }
-            | Selector::FuseTarget { .. }
-            | Selector::DeckDuplicates { .. } => None,
+            Selector::Zone { .. } | Selector::Choice { .. } | Selector::FuseTarget { .. } => None,
         }
     }
 
@@ -740,21 +736,30 @@ mod tests {
             .expect("the card is in the hand")
     }
 
-    /// 手番のプレイヤーが `card` をプレイして払ったコストを返す。
-    fn play(game: &mut Game, db: &CardDb, card: u32) -> u8 {
+    /// 手番のプレイヤーが `card` をプレイする指し手と、払うコスト。
+    fn playing(game: &Game, db: &CardDb, card: u32) -> (Action, u8) {
         let seat = game.deciding_seat().expect("a seat to move").index();
         let hand = position(game, seat, card);
         let cost = game.players[seat].hand[hand].cost(db.get(CardId::new(card)));
-        game.step(db, Action::Play { hand }).expect("play");
+        (Action::Play { hand }, cost)
+    }
+
+    /// 手番のプレイヤーが `card` をプレイして払ったコストを返す。
+    fn play(game: &mut Game, db: &CardDb, card: u32) -> u8 {
+        let (action, cost) = playing(game, db, card);
+        game.step(db, action).expect("play");
         cost
     }
 
-    fn next_draw(game: &mut Game, seat: Seat, card: u32) {
-        game.give_values(vec![RandomValue::DeckCard {
+    /// `seat` が山札の `card` を引く値を与えて `action` を指す。
+    fn drawing(game: &mut Game, db: &CardDb, action: Action, seat: Seat, card: u32) {
+        let value = RandomValue::DeckCard {
             seat,
             card: CardId::new(card),
             state: None,
-        }]);
+        };
+        let (values, result) = game.step_with_values(db, action, vec![value]);
+        result.unwrap_or_else(|error| panic!("{action:?}: {error:?} {values:?}"));
     }
 
     /// 先攻の手札にカードを引く手段とフォロワーを置き、山札の3枚を `order` の順に引かせる。
@@ -766,17 +771,15 @@ mod tests {
         let hand = [DRAW, FILLER, DRAW, FILLER, DRAW];
         let mut game = setup(db, &hand, &deck, &[BOOST, BOOSTED]);
         for (i, card) in order.into_iter().enumerate() {
-            next_draw(&mut game, Seat::First, card);
-            play(&mut game, db, DRAW);
+            let (action, _) = playing(&game, db, DRAW);
+            drawing(&mut game, db, action, Seat::First, card);
             if i < 2 {
                 play(&mut game, db, FILLER);
             }
         }
-        next_draw(&mut game, Seat::Second, FILLER);
-        game.step(db, Action::EndTurn).expect("end the turn");
+        drawing(&mut game, db, Action::EndTurn, Seat::Second, FILLER);
         play(&mut game, db, BOOST);
-        next_draw(&mut game, Seat::First, FILLER);
-        game.step(db, Action::EndTurn).expect("end the turn");
+        drawing(&mut game, db, Action::EndTurn, Seat::First, FILLER);
         let paid = [play(&mut game, db, PLAYED), play(&mut game, db, DRAWN)];
         let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
         (knowledge, paid)
@@ -852,11 +855,11 @@ mod tests {
         // 1枚引いて手札全体のコストを1下げ、残りを引いて手札の1枚のコストを1下げる。その後、`HEAVY` を元のコストより1安く使う。
         let hand = [DRAW, HAND_DOWN, DRAW, PICK];
         let mut game = setup(&db, &hand, &[HEAVY, PLAIN], &[]);
-        next_draw(&mut game, Seat::First, HEAVY);
-        play(&mut game, &db, DRAW);
+        let (action, _) = playing(&game, &db, DRAW);
+        drawing(&mut game, &db, action, Seat::First, HEAVY);
         play(&mut game, &db, HAND_DOWN);
-        next_draw(&mut game, Seat::First, PLAIN);
-        play(&mut game, &db, DRAW);
+        let (action, _) = playing(&game, &db, DRAW);
+        drawing(&mut game, &db, action, Seat::First, PLAIN);
         play(&mut game, &db, PICK);
         let chosen = position(&game, 0, PLAIN);
         game.step(&db, Action::Choose(Pick::Hand(chosen)))

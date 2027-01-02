@@ -23,6 +23,8 @@
 //! - 本当の経歴：候補を作る手順で本当の経歴をたどり、各選択で本当の値を選べるか確かめる（[`Follow`] で局面を選ぶ）。
 //! - 経過：能力の始まりと終わりが対になり、出来事の中身だけで手の前の値から手の後の値が作り直せる（`check_moments`・`check_sections`・`check_rebuild`）。
 //! - ゲームが `max_steps` 以内に終わる。
+//! - 打ち直し：同じ乱数の種で対局を再現し、盤面のハッシュが一致することと、両者の列と証拠が審判を通ることを確かめる。
+//!   片方だけが知る能力の処理中に公開の抽選が無いことを確かめ、席ごとに出来事の総数と能力の開始・終了の並びを照合する。
 //! - 同じ seed をもう一度プレイすると、同じ行動と同じ最終状態になる。
 //!   2回目も手数の上限は守るが、各手の検査は繰り返さない。
 
@@ -36,10 +38,12 @@ use cardsim_core::state::{LeaderArea, MAX_BOARD, MAX_HAND, MAX_PP, Unit};
 use cardsim_core::{
     ACTION_SPACE, AbilityHome, Action, Activation, CardDb, CardId, CardKind, Class, Game,
     InstanceId, KeywordChange, Keywords, LeaderMarkChange, LeaderMarks, Moment, Pending, Phase,
-    Rng, Seat, SigilKind, StatsChange, Timed,
+    Rng, Seat, SeatSet, SigilKind, StatsChange, Timed,
 };
 use cardsim_encode::Encoder;
 use cardsim_eumenides::{Agent, GreedyAgent, MctsAgent, MctsConfig, RandomAgent};
+
+use crate::dealing::check_dealt;
 
 pub const DECK_SIZE: usize = 40;
 pub const MAX_COPIES: usize = 3;
@@ -370,7 +374,7 @@ pub fn deal_games<T: Default + Send>(
     })
 }
 
-/// 候補の数値化を真の盤面の数値化と比べる道具。`Encoder` と出力先の `Vec` を使い回す。
+/// 候補と真の盤面の数値化を比べる `Encoder` と出力先の `Vec` を対局間で使い回す。
 pub struct ObservationCheck {
     encoder: Encoder,
     truth_floats: Vec<f32>,
@@ -455,6 +459,12 @@ fn run_with(
             });
         }
     }
+    check_dealt(db, &setup.decks, setup.seed, &actions, &game).map_err(|message| Failure {
+        seed: setup.seed,
+        step: actions.len(),
+        message,
+        recent: actions[actions.len().saturating_sub(10)..].to_vec(),
+    })?;
     Ok(Summary {
         steps: actions.len(),
         turns: game.turn,
@@ -554,6 +564,7 @@ fn play_checked(
         }
         let legal = game.legal_actions(db);
         check_legal(&legal).map_err(|m| fail(&actions, m))?;
+        check_is_legal(&legal, |a| game.is_legal(db, a)).map_err(|m| fail(&actions, m))?;
         if opts.check_illegal {
             check_illegal(db, &game, &legal).map_err(|m| fail(&actions, m))?;
         }
@@ -591,6 +602,8 @@ fn play_checked(
         checked += 1;
     }
     boundary.finish(db, &game).map_err(|m| fail(&actions, m))?;
+    let legal = game.legal_actions(db);
+    check_is_legal(&legal, |a| game.is_legal(db, a)).map_err(|m| fail(&actions, m))?;
     Ok((game, actions, checked, follow))
 }
 
@@ -936,12 +949,15 @@ fn play_candidate(
         if legal.is_empty() {
             return Err(format!("step {step}: no legal action"));
         }
+        check_is_legal(&legal, |a| game.is_legal(db, a))
+            .map_err(|m| format!("step {step}: {m}"))?;
         let action = legal[rng.below(legal.len())];
         game.step(db, action)
             .map_err(|e| format!("step {step}: {action:?} rejected: {e:?}"))?;
         check_state(db, &game, deck_sizes).map_err(|m| format!("step {step}: {m}"))?;
     }
-    Ok(())
+    check_is_legal(&game.legal_actions(db), |a| game.is_legal(db, a))
+        .map_err(|m| format!("the last board: {m}"))
 }
 
 /// 手札かデッキの違い。並び・ID・`CardId` が同じで状態だけが違うときは、その状態も出す。
@@ -981,6 +997,9 @@ fn describe_difference(
 /// - 手札の枚数の差は、手札を増減させる出来事の合計と等しい。
 /// - 墓場の数の差は、墓場へカードを送る出来事と「墓場を+n」・【ネクロマンス】の合計と等しい。
 ///   墓場へ送る出来事は、破壊・捨てる・スペルのプレイと、手札に戻す・引く・手札に加える・コピーでのあふれ。
+/// - 消滅した枚数は、場・手札・デッキから消滅したカード、【融合】の素材、場に現れてすぐ消滅したカードの合計と等しい。
+/// - 出来事ごとにデッキの枚数の変化がその出来事と矛盾しない。最後の出来事の後は枚数が変わらない。
+/// - 持ち主だけが知る経過は、能力の始まりと終わりだけ。
 /// - 進化していなかったユニットが `after` で進化していれば、`Evolved` がある。
 /// - 手の前後で同じIDのユニットの攻撃力・体力・キーワードか、カウントダウンが違えば、そのIDの出来事がある。
 ///   クレストの集まりが違えば、獲得か喪失の出来事がある。
@@ -997,8 +1016,26 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
     for (index, moment) in moments.iter().enumerate() {
         check_moment_board(previous, &moment.game, moment.event)
             .map_err(|message| format!("moment {index}: {message}"))?;
+        check_deck_count(previous, &moment.game, Some(moment.event))
+            .map_err(|message| format!("moment {index}: {message}"))?;
+        // 手札で働く能力の解決中に、両者に見えるはずの変化を隠していないか確かめる。
+        if moment.known_to != SeatSet::ALL
+            && !matches!(
+                moment.event,
+                ViewEvent::AbilityFired { .. }
+                    | ViewEvent::DirectAbilityStarted { .. }
+                    | ViewEvent::AbilityEnded { .. }
+            )
+        {
+            return Err(format!(
+                "moment {index}: {:?} is known to one seat alone",
+                moment.event
+            ));
+        }
         previous = &moment.game;
     }
+    check_deck_count(previous, after, None)
+        .map_err(|message| format!("after the last moment: {message}"))?;
 
     // 複数のユニットに違反があっても毎回同じユニットを報告するため、IDの昇順にたどる。
     let board_ids = |game: &Game| -> BTreeSet<InstanceId> {
@@ -1057,6 +1094,8 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
         i64::from(before.player(Seat::First).cemetery),
         i64::from(before.player(Seat::Second).cemetery),
     ];
+    // 出来事から数えた消滅枚数と、手の前後での `banished` の増加分を比べる。
+    let mut banished = [0usize, 0];
     for (at, moment) in moments.iter().enumerate() {
         // 能力の出来事が指す個体は、この手のどこかで場にあった公開の個体。
         if let ViewEvent::AbilityFired {
@@ -1097,9 +1136,22 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
             ViewEvent::HandReduced { seat, count } => {
                 hand_delta[seat.index()] -= count as i64;
             }
+            ViewEvent::Fused {
+                seat, materials, ..
+            } => {
+                hand_delta[seat.index()] -= materials as i64;
+                banished[seat.index()] += materials;
+            }
             // 手札からの消滅は、カードを公開せずに枚数だけを記録する [rule:leave.banish-hand-hidden]。
             ViewEvent::BanishedFromHand { seat, count } => {
                 hand_delta[seat.index()] -= count as i64;
+                banished[seat.index()] += count;
+            }
+            ViewEvent::Banished { seat, .. } | ViewEvent::Vanished { seat, .. } => {
+                banished[seat.index()] += 1;
+            }
+            ViewEvent::DeckCountChanged { seat, amount } if amount < 0 => {
+                banished[seat.index()] += amount.unsigned_abs() as usize;
             }
             ViewEvent::Destroyed { seat, .. } | ViewEvent::SentToCemetery { seat, .. } => {
                 cemetery[seat.index()] += 1;
@@ -1126,6 +1178,13 @@ pub fn check_moments(before: &Game, after: &Game, moments: &[Moment]) -> Result<
             return Err(format!(
                 "{seat:?}: {} cards in hand after the step, the moments say {expected}",
                 hand(after, seat)
+            ));
+        }
+        let grown = after.player(seat).banished.len() - before.player(seat).banished.len();
+        if grown != banished[seat.index()] {
+            return Err(format!(
+                "{seat:?}: {grown} cards were banished in the step, the moments say {}",
+                banished[seat.index()]
             ));
         }
         if i64::from(after.player(seat).cemetery) != cemetery[seat.index()] {
@@ -1603,6 +1662,43 @@ fn check_leader_mark_board(
     Ok(())
 }
 
+/// デッキの枚数の変化が `event` と矛盾しないこと。`event` が無ければ枚数は変わらない。
+fn check_deck_count(
+    previous: &Game,
+    current: &Game,
+    event: Option<cardsim_core::ViewEvent>,
+) -> Result<(), String> {
+    use cardsim_core::ViewEvent;
+    for seat in [Seat::First, Seat::Second] {
+        let delta =
+            current.player(seat).deck.len() as i64 - previous.player(seat).deck.len() as i64;
+        let fits = match event {
+            Some(ViewEvent::Drawn { seat: s, .. }) if s == seat => delta == -1,
+            Some(ViewEvent::Burned {
+                seat: s,
+                from_deck: true,
+                ..
+            }) if s == seat => delta == -1,
+            // `Entered` だけではデッキから出たかどうかを区別できない。
+            Some(ViewEvent::Entered { seat: s, .. }) if s == seat => delta == -1 || delta == 0,
+            // `HandReduced` だけでは手札からデッキに戻したか場に出したかを区別できない。
+            Some(ViewEvent::HandReduced { seat: s, count }) if s == seat => {
+                delta == count as i64 || delta == 0
+            }
+            Some(ViewEvent::DeckCountChanged { seat: s, amount }) if s == seat => {
+                delta == i64::from(amount)
+            }
+            _ => delta == 0,
+        };
+        if !fits {
+            return Err(format!(
+                "{seat:?}: the deck changed by {delta} at {event:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 1つの出来事の直後の盤面が、直前の盤面からその出来事の分だけ変わっていること。
 fn check_moment_board(
     previous: &Game,
@@ -1790,6 +1886,11 @@ fn check_moment_board(
         {
             return Err(format!("{seat:?}: the hand did not shrink by {count}"));
         }
+        ViewEvent::Fused {
+            seat, materials, ..
+        } if hand(current, seat) != hand(previous, seat) - materials as i64 => {
+            return Err(format!("{seat:?}: the hand did not shrink by {materials}"));
+        }
         _ => {}
     }
     Ok(())
@@ -1823,6 +1924,24 @@ fn check_legal(legal: &[Action]) -> Result<(), String> {
         seen[i] = true;
         if Action::from_index(i) != Some(a) {
             return Err(format!("{a:?} does not round-trip through index {i}"));
+        }
+    }
+    Ok(())
+}
+
+/// 行動空間の全番号について、`is_legal` の判定が合法手の一覧 `legal` と一致することを確かめる。
+pub fn check_is_legal(legal: &[Action], is_legal: impl Fn(Action) -> bool) -> Result<(), String> {
+    let mut listed = [false; ACTION_SPACE];
+    for a in legal {
+        listed[a.index()] = true;
+    }
+    for (i, listed) in listed.into_iter().enumerate() {
+        let action = Action::from_index(i).expect("index inside the action space");
+        if is_legal(action) != listed {
+            return Err(format!(
+                "is_legal says {} for {action:?}, the list says {listed}",
+                !listed
+            ));
         }
     }
     Ok(())

@@ -6,12 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use cardsim_core::{
-    Action, ActionError, CardDb, CardDef, CardId, CardKind, Effect, Game, HiddenGame, InstanceId,
-    Phase, Pick, RandomValue, ReserveCard, Rng, Seat,
+    Action, CardDb, CardDef, CardId, CardKind, Dealer, Effect, Game, HiddenGame, InstanceId, Phase,
+    Pick, Question, RandomValue, ReserveCard, Rng, Seat, StepError,
 };
 use cardsim_eumenides::{Agent, GreedyAgent, RandomAgent};
 
-use crate::fuzz::{Failure, Setup};
+use crate::dealing::check_dealt;
+use crate::fuzz::{Failure, Setup, check_is_legal};
 
 /// 通った手と止まった手の数を行動の種類ごとに集計する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -107,7 +108,6 @@ fn pick_hidden(game: &Game, rng: &mut Rng) -> Vec<InstanceId> {
 fn stuffed(game: &Game, hidden: &[InstanceId], pool: &[CardId], rng: &mut Rng) -> Game {
     let mut game = game.clone();
     game.detach_with_seed(0);
-    game.give_values(Vec::new());
     for player in &mut game.players {
         for card in player
             .hand
@@ -121,22 +121,68 @@ fn stuffed(game: &Game, hidden: &[InstanceId], pool: &[CardId], rng: &mut Rng) -
     game
 }
 
+/// 詰めた盤面の進行役。候補から乱数で選び、出た値を控える。
+struct Stuffing {
+    rng: Rng,
+    drawn: Vec<RandomValue>,
+}
+
+impl Dealer for Stuffing {
+    fn deal(&mut self, question: &Question<'_>) -> Option<usize> {
+        let chosen = self.rng.below(question.count());
+        self.drawn.push(question.value(chosen));
+        Some(chosen)
+    }
+}
+
 /// 詰めた盤面で `action` を指し、使った乱数の値を返す。
 fn step_stuffed(db: &CardDb, game: &mut Game, action: Action, rng: &mut Rng) -> Vec<RandomValue> {
-    let mut values: Vec<RandomValue> = Vec::new();
-    loop {
-        let mut trial = game.clone();
-        trial.give_values(values.clone());
-        match trial.step(db, action) {
-            Ok(()) => {
-                *game = trial;
-                return values;
+    let dealer = Stuffing {
+        rng: rng.clone(),
+        drawn: Vec::new(),
+    };
+    let (dealer, next) = game.clone().step_with(db, action, dealer);
+    *rng = dealer.rng;
+    *game =
+        next.unwrap_or_else(|error| panic!("{action:?} failed on the stuffed board: {error:?}"));
+    dealer.drawn
+}
+
+/// 中身を抜いた盤面の進行役。詰めた盤面で出た値に当たる候補を、前から順に答える。
+/// 選択にかかる手数が盤面によって異なることがあるので、使わなかった値は次の手に持ち越す。
+struct Following {
+    actual: VecDeque<RandomValue>,
+    used: usize,
+    /// 答えられずにやめた理由。
+    failure: Option<String>,
+}
+
+impl Dealer for Following {
+    fn deal(&mut self, question: &Question<'_>) -> Option<usize> {
+        let candidates = || {
+            (0..question.count())
+                .map(|i| question.value(i))
+                .collect::<Vec<_>>()
+        };
+        let Some(actual) = self.actual.get(self.used) else {
+            self.failure = Some(format!(
+                "needs a value the stuffed board never drew: {question:?} of {:?}",
+                candidates()
+            ));
+            return None;
+        };
+        // 中身の無い候補と実際の値を照合するには、候補の側で `matches` を呼ぶ。
+        let found = (0..question.count()).find(|&i| question.value(i).matches(actual));
+        match found {
+            Some(_) => self.used += 1,
+            None => {
+                self.failure = Some(format!(
+                    "no candidate matches {actual:?}: {:?}",
+                    candidates()
+                ));
             }
-            Err(ActionError::NeedsValue(request)) => {
-                values.push(request.candidates[rng.below(request.candidates.len())].clone());
-            }
-            Err(error) => panic!("{action:?} failed on the stuffed board: {error:?}"),
         }
+        found
     }
 }
 
@@ -148,30 +194,22 @@ fn step_hidden(
     action: Action,
     queue: &mut VecDeque<RandomValue>,
 ) -> Result<bool, String> {
-    let mut values: Vec<RandomValue> = Vec::new();
-    loop {
-        match game.step(db, action, values.clone()) {
-            Ok(()) => {
-                queue.drain(..values.len());
-                return Ok(true);
-            }
-            Err(ActionError::Unseen { .. }) => return Ok(false),
-            Err(ActionError::NeedsValue(request)) => {
-                let Some(actual) = queue.get(values.len()) else {
-                    return Err(format!(
-                        "needs a value the stuffed board never drew: {request:?}"
-                    ));
-                };
-                let Some(value) = request.candidates.iter().find(|c| c.matches(actual)) else {
-                    return Err(format!(
-                        "no candidate matches {actual:?}: {:?}",
-                        request.candidates
-                    ));
-                };
-                values.push(value.clone());
-            }
-            Err(error) => return Err(format!("failed on the hidden board: {error:?}")),
+    let dealer = Following {
+        actual: std::mem::take(queue),
+        used: 0,
+        failure: None,
+    };
+    let (dealer, next) = game.clone().step_with(db, action, dealer);
+    *queue = dealer.actual;
+    match next {
+        Ok(next) => {
+            queue.drain(..dealer.used);
+            *game = next;
+            Ok(true)
         }
+        Err(StepError::Unseen { .. }) => Ok(false),
+        Err(StepError::Stopped) => Err(dealer.failure.expect("the dealer stops only for a reason")),
+        Err(error) => Err(format!("failed on the hidden board: {error:?}")),
     }
 }
 
@@ -189,15 +227,16 @@ fn drive(
     let (mut next_full, mut next_hidden) = (Some(action), Some(action));
     loop {
         if let Some(action) = next_full {
-            if !full.legal_actions(db).contains(&action) {
+            if !full.is_legal(db, action) {
                 return Err(format!("{action:?} is not legal on the stuffed board"));
             }
             queue.extend(step_stuffed(db, full, action, rng));
         }
-        if let Some(action) = next_hidden
-            && !step_hidden(db, hidden, action, &mut queue)?
-        {
-            return Ok(false);
+        if let Some(action) = next_hidden {
+            if !step_hidden(db, hidden, action, &mut queue)? {
+                return Ok(false);
+            }
+            check_is_legal(&hidden.legal_actions(db), |a| hidden.is_legal(db, a))?;
         }
         match (full.phase, hidden.phase()) {
             (Phase::Choosing(a), Phase::Choosing(b)) if a == b => {
@@ -215,7 +254,7 @@ fn drive(
             }
             (_, Phase::Choosing(_)) => {
                 let done = Action::Choose(Pick::Done);
-                if !hidden.legal_actions(db).contains(&done) {
+                if !hidden.is_legal(db, done) {
                     return Err("only the hidden board is still choosing".into());
                 }
                 (next_full, next_hidden) = (None, Some(done));
@@ -299,7 +338,10 @@ pub fn compare_game(db: &CardDb, seed: u64, every: usize) -> Result<HiddenSummar
                 .hide(&ids)
                 .map_err(|e| fail(&actions, step, format!("hide: {e}")))?;
             let full = stuffed(&game, &ids, &pool, &mut rng);
-            for action in hidden.legal_actions(db) {
+            let hidden_legal = hidden.legal_actions(db);
+            check_is_legal(&hidden_legal, |a| hidden.is_legal(db, a))
+                .map_err(|e| fail(&actions, step, e))?;
+            for action in hidden_legal {
                 let (mut full, mut hidden) = (full.clone(), hidden.clone());
                 let mut line = vec![action];
                 loop {
@@ -339,6 +381,8 @@ pub fn compare_game(db: &CardDb, seed: u64, every: usize) -> Result<HiddenSummar
         actions.push(action);
         step += 1;
     }
+    check_dealt(db, &setup.decks, seed, &actions, &game)
+        .map_err(|message| fail(&actions, step, message))?;
     Ok(HiddenSummary {
         steps: step,
         turns: game.turn,
@@ -371,4 +415,117 @@ pub fn compare_game_catching(
             recent: Vec::new(),
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use cardsim_core::Crest;
+
+    use super::*;
+
+    const PLAIN: u32 = 10021110;
+    /// (card:10564122)。引いた札のコストを読む。
+    const COST_READER: u32 = 10564122;
+
+    /// 先攻がターンを終えると、後攻が中身の無い札だけの山札から1枚引く盤面。
+    fn before_an_unseen_draw(db: &CardDb, reads_the_draw: bool) -> HiddenGame {
+        let deck = vec![CardId::new(PLAIN); 40];
+        let mut game = Game::new(db, [deck.clone(), deck], 1).expect("a valid deck");
+        for _ in 0..2 {
+            game.step(db, Action::Mulligan { swap: 0 })
+                .expect("a mulligan");
+        }
+        if reads_the_draw {
+            let id = game.alloc_id();
+            game.players[Seat::Second.index()]
+                .leader_area
+                .crests
+                .push(Crest {
+                    id,
+                    card: CardId::new(COST_READER),
+                    countdown: None,
+                    once_used: false,
+                    options_used: 0,
+                    seq_step: 0,
+                });
+        }
+        let ids: Vec<InstanceId> = game
+            .player(Seat::Second)
+            .deck
+            .iter()
+            .map(|card| card.id)
+            .collect();
+        game.hide(&ids).expect("a whole deck")
+    }
+
+    /// 詰めた盤面が後攻の山札から引いた値。
+    fn drawn() -> RandomValue {
+        RandomValue::DeckCard {
+            seat: Seat::Second,
+            card: CardId::new(PLAIN),
+            state: None,
+        }
+    }
+
+    #[test]
+    fn a_mismatch_of_the_two_boards_is_an_error_and_not_an_unseen_stop() {
+        let db = cardsim_cards::card_db();
+        let start = before_an_unseen_draw(&db, false);
+        for (values, reason) in [
+            (vec![], "needs a value the stuffed board never drew"),
+            (vec![RandomValue::Choice(0)], "no candidate matches"),
+        ] {
+            let mut game = start.clone();
+            let mut queue: VecDeque<RandomValue> = values.into();
+            let error = step_hidden(&db, &mut game, Action::EndTurn, &mut queue)
+                .expect_err("the boards disagree");
+            assert!(error.starts_with(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn reading_an_unseen_card_is_a_stop_that_keeps_the_board_and_the_values() {
+        let db = cardsim_cards::card_db();
+        let mut game = before_an_unseen_draw(&db, true);
+        let before = game.state_hash();
+        let mut queue = VecDeque::from([drawn()]);
+        assert_eq!(
+            step_hidden(&db, &mut game, Action::EndTurn, &mut queue),
+            Ok(false)
+        );
+        assert_eq!(game.state_hash(), before);
+        assert_eq!(queue, [drawn()]);
+    }
+
+    #[test]
+    fn a_passed_action_takes_only_the_values_it_used() {
+        let db = cardsim_cards::card_db();
+        let mut game = before_an_unseen_draw(&db, false);
+        let rest = RandomValue::Choice(0);
+        let mut queue = VecDeque::from([drawn(), rest.clone()]);
+        assert_eq!(
+            step_hidden(&db, &mut game, Action::EndTurn, &mut queue),
+            Ok(true)
+        );
+        assert_eq!(game.turn(), 2);
+        assert_eq!(queue, [rest]);
+    }
+
+    /// 進行役に預けた乱数を戻し忘れると、後の選択が同じ乱数を使い回す。
+    #[test]
+    fn the_random_goes_on_after_the_draws_of_a_stuffed_board() {
+        let db = cardsim_cards::card_db();
+        let deck = vec![CardId::new(PLAIN); 40];
+        let mut game = Game::new(&db, [deck.clone(), deck], 1).expect("a valid deck");
+        for _ in 0..2 {
+            game.step(&db, Action::Mulligan { swap: 0 })
+                .expect("a mulligan");
+        }
+        let cards = game.player(Seat::Second).deck.len();
+        let (mut rng, mut expected) = (Rng::new(7), Rng::new(7));
+        let values = step_stuffed(&db, &mut game, Action::EndTurn, &mut rng);
+        assert_eq!(values, [drawn()]);
+        expected.below(cards);
+        assert_eq!(rng, expected);
+    }
 }

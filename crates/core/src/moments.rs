@@ -1,18 +1,24 @@
 //! 1手の中の経過：出来事と、その直後の盤面の組。
 //!
 //! 画面は行動と行動の間の盤面しか読めないので、ターン開始の処理や能力の連鎖の途中を、この記録で順に見せる。
-//! 記録するのは実際に値を変える関数で、前後の盤面の差から出来事を推測しない。
+//! 進行役も同じ出来事を受け取り、乱数の結果として何が起き、だれに見えたかを知る。
+//! 出来事を作るのは実際に値を変える関数で、前後の盤面の差から推測しない。
 //! 出来事の列は正ではない。能力の解決は一括で行い、その中の節目を写すだけ。
 //!
-//! 記録は既定で切ってある。`Game::step_recording` の間だけ入る。学習・探索・候補の複製は記録しない。
+//! 画面と進行役には同じ順に知らせる。
+//! - 画面：`Game::step_recording` か `Game::step_recording_with` の実行中だけ、出来事と盤面の写しを [`Moment`] に記録する。
+//! - 進行役：`Dealer::listens` が真なら、その手の出来事を [`Notice`] で知らせる。盤面は複製せずに参照を渡す。
+//!
+//! 聞き手がいなければ出来事を組み立てない。盤面を複製しても聞き手は引き継がない。
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use core::hash::{Hash, Hasher};
 
-use crate::action::{Action, ActionError};
+use crate::action::{Action, ActionError, StepError};
 use crate::card::{CardDb, CardId, Keywords};
+use crate::random::Dealer;
 use crate::state::{DeckBottom, Game, InstanceId, LeaderMarks, Seat};
 use crate::trace::{Latent, SeatSet};
 
@@ -110,7 +116,25 @@ pub enum ViewEvent {
         seat: Seat,
         card: CardId,
     },
+    /// 手札からプレイした。`card` は手札にあったカード。
+    /// 支払ったPP、【エンハンス】の値、プレイした別の形は [`crate::PublicPlay`] の対応する欄から取る。
     Played {
+        seat: Seat,
+        card: CardId,
+        paid: u8,
+        /// 適用した【エンハンス】の値（0 = 無し）。
+        enhance: u8,
+        /// プレイした別の形（【アクセラレート】／【結晶】）。
+        played_as: Option<CardId>,
+    },
+    /// 【融合】した。相手には融合したカードと素材の枚数が見えるが、どのカードを素材にしたかは見えない [rule:fusion.revealed]。
+    Fused {
+        seat: Seat,
+        card: CardId,
+        materials: usize,
+    },
+    /// 【融合】したカード自身が、その能力で変身した。変身後のカードは両者が知る [rule:fusion.revealed]。
+    FusedTransformed {
         seat: Seat,
         card: CardId,
     },
@@ -265,11 +289,33 @@ pub enum ViewEvent {
         seat: Seat,
         count: usize,
     },
-    /// 手札が減った。1枚ごとの出来事を積まない移動（デッキへ戻す、【融合】の素材など）の枚数。
+    /// 手札が減った。1枚ごとの出来事を積まない移動（デッキへ戻す、手札から場に出す）の枚数。
     HandReduced {
         seat: Seat,
         count: usize,
     },
+    /// 場が埋まっていて、出したカードが現れてすぐ消滅した [rule:zones.board-overflow-created]。
+    /// `stats` は現れたときの攻撃力と体力。フォロワーでなければ `None`。
+    /// キーワードと付与されたテキストは持たない。
+    /// 印が出ず、詳細も開けないので、相手には読めない [fact:screen.vanishing-card] [fact:screen.card-detail]。
+    Vanished {
+        seat: Seat,
+        card: CardId,
+        stats: Option<FollowerStats>,
+    },
+    /// ほかの出来事を伴わずにデッキの枚数が `amount` だけ変わった [rule:visible.counts]。
+    /// 引いたとき、燃えたとき、デッキから場に出たとき、手札からデッキに戻ったときは、それぞれの出来事で枚数の変化も表す。
+    DeckCountChanged {
+        seat: Seat,
+        amount: i32,
+    },
+}
+
+/// フォロワーの攻撃力と体力。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FollowerStats {
+    pub atk: i32,
+    pub life: i32,
 }
 
 /// ルール上、同時に起きた出来事をまとめる段の種類。
@@ -301,112 +347,144 @@ pub struct Moment {
     pub event: ViewEvent,
     /// 同時に起きたことのまとまり。段に入らない経過は `None`。
     pub stage: Option<Stage>,
-    /// この経過を知るプレイヤー。手札・デッキで働く能力を解決している間の経過は、持ち主だけが知る [rule:visible.hand-events]。
+    /// この経過を知るプレイヤー。手札・デッキで働く能力の解決中は `publish` で両者に知らせる経過を除き、持ち主だけが知る [rule:visible.hand-events]。
     pub known_to: SeatSet,
     /// 出来事の直後の盤面。記録を持たない（`history` と経過の記録を外す）。
     /// 盤面を変える出来事どうしが同じ盤面を持ってよいのは、ルールの上で同時に起きるときだけ。
     pub game: Game,
 }
 
-/// 記録した経過と記録中の状態（非公開の能力を解決中ならその持ち主、段を開いていればその段）。
+/// 進行役への知らせ。出来事、公開範囲、段は [`Moment`] と共通。
+///
+/// `known_to` にかかわらず、すべての出来事を知らせる。
+/// `game` は対局の盤面そのもので、相手の手札やデッキなどの隠れた札と、隠れた領域の記録も含む。
+/// 各プレイヤーに見えない情報は受け取った側で除く。
+#[derive(Clone, Copy, Debug)]
+pub struct Notice<'a> {
+    pub event: ViewEvent,
+    /// この出来事を知るプレイヤー（[`Moment::known_to`]）。
+    pub known_to: SeatSet,
+    /// 同時に起きたことのまとまり（[`Moment::stage`]）。
+    pub stage: Option<Stage>,
+    /// 出来事の直後に [`Moment::game`] が写す盤面への参照。
+    pub game: &'a Game,
+}
+
+/// 聞き手がいる間の状態。
 #[derive(Debug, Default)]
-struct Log {
-    moments: Vec<Moment>,
+struct Hearing {
+    /// 画面用の経過。取っていなければ `None`。
+    moments: Option<Vec<Moment>>,
+    /// 預かっている進行役にも知らせるか。
+    dealer: bool,
+    /// 手札で働く能力を解決中なら、そのカードの持ち主。
     private_to: Option<Seat>,
-    /// 次に積む経過が持つ印。段を開いていなければ `None`。
+    /// 次の出来事が持つ印。段を開いていなければ `None`。
     stage: Option<Stage>,
 }
 
-/// 経過の記録。ゲームの状態ではないので、等値比較とハッシュに入れない。
+impl Hearing {
+    /// 次の出来事の印を返し、同じ段の残りの出来事には `first: false` を使う。
+    fn next_stage(&mut self) -> Option<Stage> {
+        let stage = self.stage.as_mut()?;
+        let current = *stage;
+        stage.first = false;
+        Some(current)
+    }
+}
+
+/// 出来事の聞き手。だれかが聞いているときだけ中身がある。
+/// ゲームの状態ではないので、等値比較とハッシュに入れない。
 ///
-/// 記録を持っている間の `Game::clone` は、記録を写さない（`Moment::game` が記録を持たないため）。
-/// `Vec` を直接持たないのは、`Game` の大きさを1ワードに保つため。
+/// `Game::clone` は聞き手を写さない（[`Moment::game`] が記録を持たないため）。
 #[derive(Debug, Default)]
-pub struct MomentLog(
-    // `Vec` を直接持つと `Game` が2ワード増える（`sizes.rs` が見る）。
-    Option<Box<Log>>,
+pub(crate) struct Listeners(
+    // `Box` にしないと `Game` が大きくなる（`sizes.rs` が見る）。
+    Option<Box<Hearing>>,
 );
 
-impl Clone for MomentLog {
-    /// 記録は盤面の状態ではない。複製した盤面は記録を持たない。
+impl Clone for Listeners {
+    /// 聞き手は盤面の状態ではない。複製した盤面には聞き手がいない。
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl PartialEq for MomentLog {
+impl PartialEq for Listeners {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl Eq for MomentLog {}
+impl Eq for Listeners {}
 
-impl Hash for MomentLog {
+impl Hash for Listeners {
     fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
-impl MomentLog {
-    /// 記録を始める。前の記録は捨てる。
-    pub(crate) fn start(&mut self) {
-        self.0 = Some(Box::default());
+impl Listeners {
+    /// 既存の聞き手を外し、画面用の経過を記録し始める。
+    pub(crate) fn start_moments(&mut self) {
+        self.0 = Some(Box::new(Hearing {
+            moments: Some(Vec::new()),
+            ..Hearing::default()
+        }));
     }
 
-    /// 記録を終え、積んだ経過を返す。盤面に記録は残らない。
-    pub(crate) fn finish(&mut self) -> Vec<Moment> {
-        self.0.take().map(|log| log.moments).unwrap_or_default()
+    /// 聞き手を外し、画面用の経過を返す。
+    pub(crate) fn finish_moments(&mut self) -> Vec<Moment> {
+        self.0
+            .take()
+            .and_then(|hearing| hearing.moments)
+            .unwrap_or_default()
     }
 
-    pub(crate) fn is_recording(&self) -> bool {
+    /// 進行役にも知らせる。
+    pub(crate) fn add_dealer(&mut self) {
+        self.0.get_or_insert_default().dealer = true;
+    }
+
+    /// 進行役に知らせるのをやめる。画面用の経過も無ければ、聞き手はいなくなる。
+    pub(crate) fn remove_dealer(&mut self) {
+        if let Some(hearing) = &mut self.0 {
+            hearing.dealer = false;
+            if hearing.moments.is_none() {
+                self.0 = None;
+            }
+        }
+    }
+
+    /// だれかが聞いているか。出来事の値を求めるのに手間がかかるときに使う。
+    pub(crate) fn is_heard(&self) -> bool {
         self.0.is_some()
     }
 
-    /// 解決中の経過を知るプレイヤー。手札で働く能力を解決していなければ `None`。
-    fn private_to(&self) -> Option<Seat> {
-        self.0.as_deref()?.private_to
-    }
-
-    /// 積む経過を知るプレイヤー。
-    fn known_to(&self) -> SeatSet {
-        match self.private_to() {
-            Some(seat) => SeatSet::of(seat),
-            None => SeatSet::ALL,
-        }
+    /// 画面用の経過を取っているか。
+    pub(crate) fn is_recording_moments(&self) -> bool {
+        self.0
+            .as_deref()
+            .is_some_and(|hearing| hearing.moments.is_some())
     }
 
     /// 手札で働く能力を解決している間の持ち主を設定し、前の値を返す。
     pub(crate) fn set_private_to(&mut self, owner: Option<Seat>) -> Option<Seat> {
-        let Some(log) = &mut self.0 else {
+        let Some(hearing) = &mut self.0 else {
             return None;
         };
-        core::mem::replace(&mut log.private_to, owner)
+        core::mem::replace(&mut hearing.private_to, owner)
     }
 
     /// 段を開く。段は入れ子にしない。
     fn open_stage(&mut self, kind: StageKind) {
-        if let Some(log) = &mut self.0 {
-            debug_assert_eq!(log.stage, None, "stages do not nest");
-            log.stage = Some(Stage { kind, first: true });
+        if let Some(hearing) = &mut self.0 {
+            debug_assert_eq!(hearing.stage, None, "stages do not nest");
+            hearing.stage = Some(Stage { kind, first: true });
         }
     }
 
     fn close_stage(&mut self) {
-        if let Some(log) = &mut self.0 {
-            log.stage = None;
-        }
-    }
-
-    /// 次に積む経過の印を返し、同じ段の残りの経過には `first: false` を使う。
-    fn next_stage(&mut self) -> Option<Stage> {
-        let stage = self.0.as_deref_mut()?.stage.as_mut()?;
-        let current = *stage;
-        stage.first = false;
-        Some(current)
-    }
-
-    pub(crate) fn push(&mut self, moment: Moment) {
-        if let Some(log) = &mut self.0 {
-            log.moments.push(moment);
+        if let Some(hearing) = &mut self.0 {
+            hearing.stage = None;
         }
     }
 }
@@ -418,55 +496,92 @@ impl Game {
         db: &CardDb,
         action: Action,
     ) -> Result<Vec<Moment>, ActionError> {
-        self.moments.start();
+        self.listeners.start_moments();
         let result = self.step(db, action);
-        let moments = self.moments.finish();
+        let moments = self.listeners.finish_moments();
         result.map(|()| moments)
     }
 
-    /// 経過を記録しているか。記録していなければ `record` は何もしない。
-    pub fn is_recording_moments(&self) -> bool {
-        self.moments.is_recording()
+    /// [`Game::step_with`] と同じく進行役に尋ねながら1手進め、盤面と一緒にその手の経過を出来事の順に返す。
+    ///
+    /// # Errors
+    ///
+    /// 失敗したときは [`StepError`] を返し、途中までの経過は返さない。
+    pub fn step_recording_with<D: Dealer>(
+        mut self,
+        db: &CardDb,
+        action: Action,
+        dealer: D,
+    ) -> (D, Result<(Self, Vec<Moment>), StepError>) {
+        self.listeners.start_moments();
+        let (dealer, result) = self.step_with(db, action, dealer);
+        let result = result.map(|mut game| {
+            let moments = game.listeners.finish_moments();
+            (game, moments)
+        });
+        (dealer, result)
     }
 
-    /// 出来事と、その直後の盤面を1つ積む。
+    /// 画面用の経過を取っているか。進行役が聞いているだけなら偽。
+    pub fn is_recording_moments(&self) -> bool {
+        self.listeners.is_recording_moments()
+    }
+
+    /// 出来事を聞き手に知らせる。
     ///
-    /// 記録していなければ、出来事も作らずに何もしない。盤面を積む処理は別の関数に分ける。
+    /// 聞き手がいなければ、出来事も作らずに何もしない。知らせる処理は別の関数に分ける。
     #[inline]
     pub(crate) fn record(&mut self, event: impl FnOnce() -> ViewEvent) {
-        if self.moments.is_recording() {
-            self.push_moment(event());
+        if self.listeners.0.is_some() {
+            self.publish(event());
         }
     }
 
-    /// `f` が積む経過を `kind` の段にまとめる。`f` が何も積まなければ段は残らない。
+    /// `f` の出来事を `kind` の段にまとめる。`f` で何も起きなければ段は残らない。
     ///
-    /// 記録していなければ、段を開くときと閉じるときの分岐だけが増える。
+    /// 聞き手がいなければ、段を開くときと閉じるときの分岐だけが増える。
     #[inline]
     pub(crate) fn in_stage<T>(&mut self, kind: StageKind, f: impl FnOnce(&mut Self) -> T) -> T {
-        self.moments.open_stage(kind);
+        self.listeners.open_stage(kind);
         let result = f(self);
-        self.moments.close_stage();
+        self.listeners.close_stage();
         result
     }
 
+    /// 出来事の公開範囲と段を1回だけ決め、進行役と画面の両方に渡す。
     #[cold]
-    fn push_moment(&mut self, event: ViewEvent) {
-        let known_to = match event {
-            ViewEvent::FaithChanged { .. } | ViewEvent::DeckOut { .. } => SeatSet::ALL,
-            _ => self.moments.known_to(),
+    fn publish(&mut self, event: ViewEvent) {
+        let Some(hearing) = self.listeners.0.as_deref_mut() else {
+            return;
         };
-        let stage = self.moments.next_stage();
-        let game = self.snapshot();
-        self.moments.push(Moment {
-            event,
-            stage,
-            known_to,
-            game,
-        });
+        // 次に列挙する出来事は、手札で働く能力の解決中でも両者が知る。
+        let known_to = match event {
+            ViewEvent::FaithChanged { .. }
+            | ViewEvent::DeckOut { .. }
+            | ViewEvent::Fused { .. }
+            | ViewEvent::FusedTransformed { .. }
+            | ViewEvent::Vanished { .. }
+            | ViewEvent::DeckCountChanged { .. } => SeatSet::ALL,
+            _ => hearing.private_to.map_or(SeatSet::ALL, SeatSet::of),
+        };
+        let stage = hearing.next_stage();
+        if hearing.dealer {
+            self.tell_dealer(event, known_to, stage);
+        }
+        if self.listeners.is_recording_moments() {
+            let game = self.snapshot();
+            if let Some(moments) = self.listeners.0.as_mut().and_then(|h| h.moments.as_mut()) {
+                moments.push(Moment {
+                    event,
+                    stage,
+                    known_to,
+                    game,
+                });
+            }
+        }
     }
 
-    /// 記録を持たない盤面の写し。`history` を外し、経過の記録も写さない。
+    /// 記録を持たない盤面の写し。`history` を外し、聞き手も写さない。
     fn snapshot(&self) -> Self {
         let mut game = self.clone();
         game.history.unseal();
@@ -478,6 +593,7 @@ impl Game {
 mod tests {
     use super::*;
     use crate::card::{CardDef, CardId, CardKind};
+    use crate::random::{Question, Values};
 
     /// 1種類のフォロワーだけのデッキの対局。
     fn game() -> (CardDb, Game) {
@@ -509,12 +625,38 @@ mod tests {
     #[test]
     fn a_recording_game_equals_its_clone_and_hashes_the_same() {
         let (_, mut game) = game();
-        game.moments.start();
+        game.listeners.start_moments();
         game.record(|| ViewEvent::TurnStarted { seat: Seat::First });
         let clone = game.clone();
         assert!(!clone.is_recording_moments(), "the clone has no record");
         assert_eq!(game, clone, "the record is not part of the state");
         assert_eq!(game.state_hash(), clone.state_hash());
+    }
+
+    /// 知らせを受け取っても何もせず、問い合わせには常に0番を返す進行役。
+    struct Heeding;
+
+    impl Dealer for Heeding {
+        fn deal(&mut self, _: &Question<'_>) -> Option<usize> {
+            Some(0)
+        }
+
+        fn listens(&self) -> bool {
+            true
+        }
+    }
+
+    /// 進行役に知らせた手が終わると、画面用の経過を記録したかどうかにかかわらず盤面に聞き手は残らない。
+    #[test]
+    fn a_finished_step_leaves_no_listener_on_the_board() {
+        let (db, game) = game();
+        let swap_nothing = Action::Mulligan { swap: 0 };
+        let (_, result) = game.clone().step_with(&db, swap_nothing, Heeding);
+        let board = result.expect("the mulligan is legal");
+        assert!(board.listeners.0.is_none());
+        let (_, result) = game.step_recording_with(&db, swap_nothing, Heeding);
+        let (board, _) = result.expect("the mulligan is legal");
+        assert!(board.listeners.0.is_none());
     }
 
     /// 切っているときは、出来事を作るクロージャさえ呼ばない。
@@ -527,11 +669,36 @@ mod tests {
             ViewEvent::TurnStarted { seat: Seat::First }
         });
         assert!(!built, "the event is not built while off");
-        game.moments.start();
+        game.listeners.start_moments();
         game.record(|| {
             built = true;
             ViewEvent::TurnStarted { seat: Seat::First }
         });
         assert!(built, "the event is built while recording");
+        assert_eq!(game.listeners.finish_moments().len(), 1);
+
+        // 進行役だけが聞いていても作り、聞くのをやめれば作らない。
+        built = false;
+        game.listeners.add_dealer();
+        assert!(
+            !game.is_recording_moments(),
+            "a listening dealer does not record moments"
+        );
+        let (_, result) = game.with_dealer(Values::new(Vec::new()), |game| {
+            game.record(|| {
+                built = true;
+                ViewEvent::TurnStarted { seat: Seat::First }
+            });
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert!(built, "the event is built while the dealer listens");
+        built = false;
+        game.listeners.remove_dealer();
+        game.record(|| {
+            built = true;
+            ViewEvent::TurnStarted { seat: Seat::First }
+        });
+        assert!(!built, "the event is not built after the dealer is removed");
     }
 }

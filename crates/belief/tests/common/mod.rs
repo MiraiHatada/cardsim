@@ -9,8 +9,8 @@ use cardsim_belief::{Candidate, DeckPrior, GenerateError, Generator, PlayerKnowl
 use cardsim_core::effect::{Event, Target as EffectTarget};
 use cardsim_core::{
     Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, CostChange,
-    Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick, ReserveCard, Seat,
-    Tribes, Trigger, TurnSide, Value, Watch,
+    Effect, FusionFilter, Game, InstanceId, Keywords, OptionReveal, Phase, Pick, RandomValue,
+    ReserveCard, Seat, Tribes, Trigger, TurnSide, Value, Watch,
 };
 
 /// 何もしない1コストのフォロワー。番号 `1..=FOLLOWERS`。
@@ -220,6 +220,8 @@ pub(crate) const HAND_DOWN_SPELL: u32 = 115;
 pub(crate) const DRAW_ADD_DISCOUNT_SPELL: u32 = 122;
 /// コスト0のスペル：手札の左端の札をコピーして手札に加え、1枚引く。
 pub(crate) const COPY_LEFT_DRAW_SPELL: u32 = 124;
+/// コスト0のスペル：手札の左から2枚のコピーを手札に加える。
+pub(crate) const COPY_LEFT_TWO_SPELL: u32 = 125;
 /// 【ラストワード】を持つ4コストのフォロワー。
 pub(crate) const HEAVY_LAST_WORDS: u32 = 116;
 /// コスト0のスペル：自分の山札の、元のコストが3以下のカードをすべて消滅させる。
@@ -1097,6 +1099,11 @@ pub(crate) fn db() -> CardDb {
         )],
     ));
     db.insert(spell(
+        COPY_LEFT_TWO_SPELL,
+        0,
+        vec![Ability::new(Trigger::Spell, Effect::CopyHandLeft(2))],
+    ));
+    db.insert(spell(
         DRAW_ADD_DISCOUNT_SPELL,
         0,
         vec![
@@ -1402,24 +1409,20 @@ pub(crate) fn end_turn(game: &mut Game, db: &CardDb) {
     game.step(db, Action::EndTurn).expect("end the turn");
 }
 
-/// 次の指し手で使う乱数の値をすべて与える。`seat` が引くカードを順に並べ、続けて選択肢の番号を並べる。
-pub(crate) fn give(game: &mut Game, seat: Seat, draws: &[u32], choices: &[u8]) {
-    let draws = draws
-        .iter()
-        .map(|&card| cardsim_core::RandomValue::DeckCard {
-            seat,
-            card: CardId::new(card),
-            state: None,
-        });
-    let choices = choices
-        .iter()
-        .map(|&choice| cardsim_core::RandomValue::Choice(choice));
-    game.give_values(draws.chain(choices).collect());
+/// 指し手で使う乱数の値の列。`seat` が引くカードを順に並べ、続けて選択肢の番号を並べる。
+pub(crate) fn draw_values(seat: Seat, draws: &[u32], choices: &[u8]) -> Vec<RandomValue> {
+    let draws = draws.iter().map(|&card| RandomValue::DeckCard {
+        seat,
+        card: CardId::new(card),
+        state: None,
+    });
+    let choices = choices.iter().map(|&choice| RandomValue::Choice(choice));
+    draws.chain(choices).collect()
 }
 
-/// 次の指し手で `seat` の山札から `card` を引く値を与える。山札は順の無い集まりなので、特定のカードを引かせたいテストは値で選ぶ。
+/// `seat` の山札から `card` を引く値。山札は順の無い集まりなので、特定のカードを引かせたいテストは値で選ぶ。
 /// 値は、山札にあるそのカードの状態も持つ。
-pub(crate) fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
+pub(crate) fn next_draw_value(game: &Game, seat: Seat, card: u32) -> Vec<RandomValue> {
     let state = game
         .player(seat)
         .deck
@@ -1430,20 +1433,53 @@ pub(crate) fn next_draw_is(game: &mut Game, seat: Seat, card: u32) {
                 .then(|| Box::new(h.state().clone()))
         })
         .expect("the card is in the deck");
-    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+    vec![RandomValue::DeckCard {
         seat,
         card: CardId::new(card),
         state,
-    }]);
+    }]
 }
 
-/// 次の指し手の乱数に、先攻の手札の `position` 番のカード `card` を与える。
-pub(crate) fn give_hand_card(game: &mut Game, position: u8, card: u32) {
-    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+/// 先攻の手札の `position` 番のカード `card` を選ぶ値。
+pub(crate) fn first_hand_value(position: u8, card: u32) -> Vec<RandomValue> {
+    vec![RandomValue::HandCard {
         seat: Seat::First,
         position,
         card: CardId::new(card),
-    }]);
+    }]
+}
+
+/// 乱数の代わりに `values` を与えて `action` を指す。
+pub(crate) fn deal(game: &mut Game, db: &CardDb, action: Action, values: Vec<RandomValue>) {
+    let (values, result) = game.step_with_values(db, action, values);
+    result.unwrap_or_else(|error| panic!("{action:?}: {error:?} {values:?}"));
+}
+
+/// 乱数の値を指定してターンを終える。
+pub(crate) fn end_turn_with(game: &mut Game, db: &CardDb, values: Vec<RandomValue>) {
+    deal(game, db, Action::EndTurn, values);
+}
+
+/// 乱数の値を指定して `card` をプレイする。
+pub(crate) fn play_with(
+    game: &mut Game,
+    db: &CardDb,
+    seat: Seat,
+    card: u32,
+    values: Vec<RandomValue>,
+) {
+    let hand = hand_index(game, seat, card);
+    deal(game, db, Action::Play { hand }, values);
+}
+
+/// 乱数の値を指定して手札の `index` 番のカードを選ぶ。
+pub(crate) fn choose_hand_with(
+    game: &mut Game,
+    db: &CardDb,
+    index: usize,
+    values: Vec<RandomValue>,
+) {
+    deal(game, db, Action::Choose(Pick::Hand(index)), values);
 }
 
 /// 後攻の手札のカード `card` をプレイする。

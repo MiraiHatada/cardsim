@@ -8,8 +8,8 @@ mod common;
 use std::thread;
 
 use cardsim_core::{
-    Ability, Action, ActionError, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Game,
-    Keywords, Phase, Seat, Tribes, Trigger,
+    Ability, Action, CardDb, CardDef, CardId, CardKind, ChoiceFilter, Effect, Game, Keywords,
+    Phase, Seat, StepError, Tribes, Trigger, ValuesFailure,
 };
 use cardsim_solve::{Answer, STACK_BYTES, Solution, find, solve};
 
@@ -136,10 +136,15 @@ fn a_line_that_branches_on_a_random_value_on_every_move_is_cut_at_the_depth_limi
     set_board(&mut game, Seat::Second, &[enemy, enemy]);
 
     let mut hidden = game.hide(&[]).expect("nothing to hide");
-    let asked = hidden.step(&db, Action::Play { hand: 0 }, Vec::new());
+    let (answers, asked) = hidden.step_with_values(&db, Action::Play { hand: 0 }, Vec::new());
     assert!(
-        matches!(&asked, Err(ActionError::NeedsValue(request)) if request.candidates.len() == 2),
-        "the premise: a move has two random outcomes: {asked:?}"
+        matches!(
+            (&asked, answers.failure()),
+            (Err(StepError::Stopped), Some(ValuesFailure::Exhausted(request)))
+                if request.candidates.len() == 2
+        ),
+        "the premise: a move has two random outcomes: {asked:?} {:?}",
+        answers.failure()
     );
     assert_eq!(solve_on_a_default_thread(db, game).answer, CUT_AT_THE_LIMIT);
 }

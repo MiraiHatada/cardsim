@@ -15,7 +15,7 @@ use common::{
     BIG, BLANK_SPELL, BURN_COST_VALUE_SPELL, BURN_FOLLOWER_SPELL, BURN_HIGHEST_SPELL, CHEAP,
     COSTLY, CROSS_ZONE_SPELL, DECK_SET_SPELL, DEDUPE_SPELL, DRAW_TWO_DISCOUNT_SPELL, ENHANCED,
     FILL_SPELL, FREE_DRAW_SPELL, HEAVY, HIGHEST_DRAW_SPELL, RAISE_BACK_SPELL, TWO_FOLLOWERS_SPELL,
-    db, end_turn, give, next_draw_is, play, walked, world,
+    db, draw_values, end_turn_with, next_draw_value, play, play_with, walked, world,
 };
 
 /// 先攻の最初のターン。先攻の手札を `hand`、デッキを `deck` にし、ターン開始時のドローは行わない。
@@ -93,8 +93,8 @@ fn second_hand_near_the_limit(spell: u32) -> Game {
     let mut hand = vec![spell];
     hand.extend([BLANK_SPELL; 7]);
     let mut game = world(&db, &[], &[1; 6], &hand, &[1, 2, 3], 1);
-    next_draw_is(&mut game, Seat::Second, 3);
-    end_turn(&mut game, &db);
+    let values = next_draw_value(&game, Seat::Second, 3);
+    end_turn_with(&mut game, &db, values);
     game
 }
 
@@ -103,8 +103,14 @@ fn second_hand_near_the_limit(spell: u32) -> Game {
 fn a_card_drawn_before_a_burned_draw_is_still_named_by_the_group() {
     let db = db();
     let mut game = second_hand_near_the_limit(DRAW_TWO_DISCOUNT_SPELL);
-    give(&mut game, Seat::Second, &[1, 2], &[]);
-    play(&mut game, &db, Seat::Second, DRAW_TWO_DISCOUNT_SPELL);
+    let values = draw_values(Seat::Second, &[1, 2], &[]);
+    play_with(
+        &mut game,
+        &db,
+        Seat::Second,
+        DRAW_TWO_DISCOUNT_SPELL,
+        values,
+    );
     // コストが下がった1枚目をプレイすると、払ったPPが公開される。
     play(&mut game, &db, Seat::Second, 1);
     let knowledge = observed(&game, Seat::First);
@@ -297,14 +303,14 @@ fn a_cheap_card_can_be_drawn_after_higher_cards_burned() {
         &[BLANK_SPELL, CHEAP, COSTLY, ENHANCED],
     );
     play(&mut game, &db, Seat::First, FILL_SPELL);
-    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, COSTLY);
-    play(&mut game, &db, Seat::First, BURN_HIGHEST_SPELL);
-    next_draw_is(&mut game, Seat::First, ENHANCED);
-    play(&mut game, &db, Seat::First, BURN_HIGHEST_SPELL);
-    next_draw_is(&mut game, Seat::First, CHEAP);
-    play(&mut game, &db, Seat::First, HIGHEST_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, BLANK_SPELL);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, COSTLY);
+    play_with(&mut game, &db, Seat::First, BURN_HIGHEST_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, ENHANCED);
+    play_with(&mut game, &db, Seat::First, BURN_HIGHEST_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, CHEAP);
+    play_with(&mut game, &db, Seat::First, HIGHEST_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, CHEAP);
     play(&mut game, &db, Seat::First, BLANK_SPELL);
     let prior = list(&[
@@ -447,8 +453,8 @@ fn a_hypothesis_whose_burned_individual_is_not_of_the_kind_the_owner_saw_fails_t
     let mut game = first_turn(&[FILL_SPELL, BURN_FOLLOWER_SPELL], &[2, 3]);
     let other = deck_id(&game, Seat::First, 3);
     play(&mut game, &db, Seat::First, FILL_SPELL);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, BURN_FOLLOWER_SPELL);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, BURN_FOLLOWER_SPELL, values);
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("sealed");
     let knowledge = observed(&game, Seat::First);
     assert!(check(&db, &knowledge, &truth).passed());

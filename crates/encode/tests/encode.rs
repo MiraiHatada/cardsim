@@ -824,8 +824,13 @@ fn a_hidden_option_keyword_is_not_encoded_for_either_seat() {
     // 同じ盤面から、選ぶキーワードだけを変えた2つの対局。
     let picked = |choice: u8| {
         let mut game = base.clone();
-        game.give_values(vec![RandomValue::Choice(choice)]);
-        belief_common::play(&mut game, &db, Seat::Second, PRIVATE_OPTION_SPELL);
+        belief_common::play_with(
+            &mut game,
+            &db,
+            Seat::Second,
+            PRIVATE_OPTION_SPELL,
+            vec![RandomValue::Choice(choice)],
+        );
         game
     };
     let bane = picked(0);
@@ -1187,7 +1192,13 @@ mod unit_changes {
     /// 奪ったコピーの融合の種類の数は、元の持ち主の候補にも残る [rule:copy.steal-reveals]。
     #[test]
     fn a_stolen_copy_keeps_its_fused_kinds_in_the_candidates() {
-        let db = db();
+        let mut db = db();
+        // 場でも働く能力が数を読むカードだけが、奪われた後も数を残す。
+        let counts = Effect::Draw(Value::FusedKinds);
+        db.insert(CardDef {
+            abilities: vec![Ability::new(Trigger::SuperEvolve, counts)],
+            ..db.get(CardId::new(FAT)).clone()
+        });
         let mut game = world(
             &db,
             &[STEAL_SPELL, 2],

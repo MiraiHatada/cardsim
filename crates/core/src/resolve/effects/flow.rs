@@ -1,10 +1,10 @@
 //! ほかの効果を働かせる、選択肢を選ぶ、対象を覚える効果。
 
+use crate::random::Halt;
 use alloc::vec::Vec;
 
 use super::super::{CardDb, Ctx, Effect, Game, InstanceId, RandomValue, Seat, Trigger};
 use crate::effect::OptionReveal;
-use crate::state::Unseen;
 
 impl Game {
     /// `Game::exec_step` がこの関数へ送る `Effect` のケース。
@@ -13,7 +13,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         match effect {
             Effect::Seq(steps) => {
                 for step in steps {
@@ -155,8 +155,8 @@ impl Game {
                     let candidates: Vec<RandomValue> =
                         pool.iter().map(|&i| RandomValue::Choice(i as u8)).collect();
                     let position = match reveal {
-                        OptionReveal::Both => self.pick_public(&candidates),
-                        OptionReveal::Owner => self.pick_private(ctx.controller, &candidates),
+                        OptionReveal::Both => self.pick_public(&candidates)?,
+                        OptionReveal::Owner => self.pick_private(ctx.controller, &candidates)?,
                     };
                     picked.push(pool.remove(position));
                 }
@@ -179,7 +179,7 @@ impl Game {
                 }
                 let candidates: Vec<RandomValue> =
                     pool.iter().map(|&i| RandomValue::Choice(i as u8)).collect();
-                let pick = pool[self.pick_public(&candidates)];
+                let pick = pool[self.pick_public(&candidates)?];
                 // 働いた選択肢を覚える（次回以降は選ばれない）。
                 self.mark_option_used(ctx.controller, source, pick);
                 self.exec_turn(db, &options[pick], ctx)?;
@@ -244,7 +244,7 @@ impl Game {
         effect: &Effect,
         reveal: OptionReveal,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         if matches!(reveal, OptionReveal::Owner) {
             self.with_private_options(ctx.controller, |game| game.exec_turn(db, effect, ctx))
         } else {

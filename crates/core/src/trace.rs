@@ -109,11 +109,12 @@ pub struct HandPublic {
 /// 隠れたカードを `InstanceId` で名指ししない。秘密の選択は [`Event::Pick`] の `picked` を通し、その後の出来事は `Group`・`Element` で指す。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
-    /// その時点で `CardFilter` に適合する、`seat` の `zone` のすべてのカード。
+    /// `seat` の `zone` でその時点の `CardFilter` に適合するカードを `narrow` でさらに絞ったもの。
     Zone {
         seat: Seat,
         zone: ReserveZone,
         filter: Box<CardFilter>,
+        narrow: Narrow,
     },
     /// その時点で `ChoiceFilter` に適合する、`seat` の `zone` のすべてのカード。
     /// 手札の選択の候補と同じ判定（[`ChoiceFilter::matches_reserve_card`]）。
@@ -131,9 +132,27 @@ pub enum Selector {
     /// `seat` の手札のうち、カードが `card` で、`turn` にまだ融合していないカードのすべて。
     /// 【融合】できる個体の集合で、`card` は公開、どの個体かは見えない [rule:fusion.revealed]。
     FuseTarget { seat: Seat, card: CardId, turn: u32 },
-    /// `seat` のデッキに同名のカードが2枚以上あれば、そのすべてが候補になる。
-    /// [`Event::Pick`] では同名のカードを1枚ずつ残し、残りを消滅の対象に選ぶ [rule:deck.dedupe]。
-    DeckDuplicates { seat: Seat },
+}
+
+/// [`Selector::Zone`] で条件に適合した札をさらに絞る方法。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Narrow {
+    /// 絞らない。
+    All,
+    /// 現在のコストが最小の札すべて。
+    LowestCost,
+    /// 手札の左からn枚。足りなければある分だけ [rule:copy.hand-left]。デッキには使わない [rule:deck.hidden-order]。
+    Leftmost(u8),
+    /// 条件に適合する札のうち、同名のカードが2枚以上あるものすべて。
+    /// [`Event::Pick`] では同名のカードを1枚ずつ残し、残りを選ぶ [rule:deck.dedupe]。
+    Duplicates,
+}
+
+impl Narrow {
+    /// [`Picker::Effect`] で同名のカードを1枚ずつ残してほかを選ぶか。
+    pub const fn keeps_one_of_each(self) -> bool {
+        matches!(self, Narrow::Duplicates)
+    }
 }
 
 /// デッキからの引き方。引き方は両者に見え、引いたカードは持ち主だけに見える。
@@ -280,9 +299,58 @@ pub enum Picker {
     Player(Seat),
     /// 乱数で選んだ（本人だけ）。誰が知るかは `picked` の `known_to`。
     Random(Seat),
-    /// 効果が条件に従って選んだ。選んだ枚数は公開で、個体を誰が知るかは `picked` の `known_to` で決まる。
-    /// [`Selector::DeckDuplicates`] では残す個体を乱数で決めることがある [rule:deck.dedupe]。
+    /// 効果が条件に従って選んだ。個体を誰が知るかは `picked`、枚数を誰が知るかは `count` の `known_to` で決まる。
+    /// [`Narrow::Duplicates`] では残す個体を乱数で決めることがある [rule:deck.dedupe]。
     Effect(Seat),
+}
+
+/// `trace_pick` を呼んだ証拠。ほかの処理で作れないように欄を非公開にする。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Picked(Option<GroupRef>);
+
+impl Picked {
+    /// 記録した `Pick` のまとまり。封をしていなければ `None`。
+    pub(crate) fn group(self) -> Option<GroupRef> {
+        self.0
+    }
+}
+
+/// 手札・デッキから出る札をどう決めたか。
+/// 記録には入れない。札を動かす処理が選び方を渡し忘れると、コンパイルできないようにするためのもの。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Decided {
+    /// 札を選んだときに `trace_pick` が返した値。
+    Picked(Picked),
+    /// 合法手で選ばずに枠に直接書き込んだため `Pick` が無い。封をした対局では `debug_assert!` で検出する。
+    Unrecorded,
+    /// その領域の全部。
+    Whole,
+    /// どの個体か、またはどのカードかが両者に見える。
+    Public,
+}
+
+impl Decided {
+    /// 札の選び方が対局の封の有無や退出の記録の公開範囲と矛盾しないかを確かめる。
+    pub(crate) fn debug_check(self, sealed: bool, known_to: SeatSet, kinds_known_to: SeatSet) {
+        match self {
+            Decided::Picked(picked) => {
+                debug_assert!(
+                    !sealed || picked.group().is_some(),
+                    "a sealed game records the pick"
+                );
+            }
+            Decided::Unrecorded => {
+                debug_assert!(!sealed, "a sealed game moves only recorded picks");
+            }
+            Decided::Whole => {}
+            Decided::Public => {
+                debug_assert!(
+                    known_to == SeatSet::ALL || kinds_known_to == SeatSet::ALL,
+                    "a public move is visible to both players"
+                );
+            }
+        }
+    }
 }
 
 /// 乱数の結果を誰が知るかの区分。
@@ -342,10 +410,13 @@ pub enum Event {
     /// 隠れた領域のカードを選んだ。`picked` が真の値で、`out` のまとまりが後続の出来事の当て先になる。
     Pick {
         from: Selector,
-        count: usize,
+        /// 選んだ枚数。札がすぐに領域を出るかどうかに応じて呼び出し側が公開範囲を指定する [rule:visible.counts] [rule:visible.hand-events]。
+        count: Latent<usize>,
         by: Picker,
         out: GroupRef,
         picked: Latent<Vec<InstanceId>>,
+        /// 選んだ札がすべて直後の出来事で領域を出るか。
+        leaves: bool,
         /// 選べなければプレイできない選択か [rule:choose.not-enough]。プレイしたカードから決まるので公開。
         required: bool,
     },
@@ -819,30 +890,36 @@ impl Game {
         self.trace_gathered(cards, known_to)
     }
 
-    /// 隠れた領域のカードを選んだことを積み、後続の出来事が指すまとまりを返す。
+    /// 隠れた領域のカードを選んだことを積み、札を動かすときに渡す [`Picked`] を返す。
+    /// `known_to` は選んだ個体の公開範囲、`count_known_to` は枚数の公開範囲。`leaves` は選んだ札がすべて直後に領域を出るか。
     pub(crate) fn trace_pick(
         &mut self,
         from: Selector,
         by: Picker,
         picked: &[InstanceId],
         known_to: SeatSet,
+        count_known_to: SeatSet,
+        leaves: bool,
         out: Option<GroupRef>,
         candidates: &[InstanceId],
         required: bool,
-    ) -> Option<GroupRef> {
-        let trace = self.history.get_mut()?;
+    ) -> Picked {
+        let Some(trace) = self.history.get_mut() else {
+            return Picked(None);
+        };
         let index = trace.len();
         let group = out.unwrap_or_else(|| trace.alloc_event_group());
         trace.push(Event::Pick {
             from,
-            count: picked.len(),
+            count: Latent::new(picked.len(), count_known_to),
             by,
             out: group,
             picked: Latent::new(picked.to_vec(), known_to),
+            leaves,
             required,
         });
         trace.expect(index, candidates);
-        Some(group)
+        Picked(Some(group))
     }
 
     /// プレイで場に出た個体に、場で振られた新しいIDの対応を積む。プレイは公開なので、対応は両者が知る。
@@ -1084,6 +1161,7 @@ impl Game {
             seat,
             zone,
             filter: Box::new(filter),
+            narrow: Narrow::All,
         };
         self.commit(Occurrence::Mutate {
             at: Some(at),

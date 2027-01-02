@@ -1,5 +1,6 @@
 //! 選ぶ段階：候補を集め、能力を働かせ始め、選んだものを記録する。
 
+use crate::random::Halt;
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -7,9 +8,8 @@ use alloc::vec::Vec;
 use super::zones::PlayEntry;
 use super::{
     Activation, CardDb, CardFilter, CardId, CardKind, ChoiceFilter, Cond, Ctx, Evolution, Game,
-    GroupRef, InstanceId, Keywords, Pending, Phase, Pick, PlayFacts, Player, ReferentGroups,
-    ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, Unseen, WatchCommon,
-    activates,
+    InstanceId, Keywords, Pending, Phase, Pick, PlayFacts, Player, ReferentGroups, ReserveCard,
+    ReserveMutation, ReserveZone, Seat, Slot, Tribes, Trigger, Unseen, WatchCommon, activates,
 };
 use crate::reserve::try_any;
 
@@ -17,12 +17,12 @@ use crate::effect::EvolutionMethod;
 use crate::enact::{Enactment, PendingDraft, PendingPick};
 use crate::occurrence::Occurrence;
 use crate::state::PickClose;
-use crate::trace::{Picker, SeatSet, Selector};
+use crate::trace::{Decided, Picked, Picker, SeatSet, Selector};
 
 /// 確定の瞬間に積んだ成立の記録と、照合へ渡す共通の欄。
 struct CommittedActivation {
-    slot_groups: Vec<Option<GroupRef>>,
-    fuse_group: Option<GroupRef>,
+    slot_groups: Vec<Option<Picked>>,
+    fuse_group: Option<Picked>,
     played: Option<WatchCommon>,
     evolved: Option<WatchCommon>,
     engaged: Option<WatchCommon>,
@@ -451,7 +451,7 @@ impl Game {
         activation: Activation,
         trigger: Trigger,
         enactment: Enactment,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let (card, enhance, super_evolving) = match &activation {
             Activation::Play {
                 card,
@@ -555,7 +555,7 @@ impl Game {
         self.advance_choosing(db, seat)
     }
 
-    pub(crate) fn choose(&mut self, db: &CardDb, seat: Seat, pick: Pick) -> Result<(), Unseen> {
+    pub(crate) fn choose(&mut self, db: &CardDb, seat: Seat, pick: Pick) -> Result<(), Halt> {
         self.record_pick(seat, pick);
         self.advance_choosing(db, seat)
     }
@@ -607,7 +607,7 @@ impl Game {
     }
 
     /// 埋まった枠を飛ばし、候補の残っていない枠を閉じる。空いた枠が無くなれば解決する。
-    pub(super) fn advance_choosing(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
+    pub(super) fn advance_choosing(&mut self, db: &CardDb, seat: Seat) -> Result<(), Halt> {
         loop {
             let open = {
                 let p = self.pending.as_ref().expect("pending activation");
@@ -628,7 +628,7 @@ impl Game {
                     true
                 } else {
                     // 候補が残っているか判定できないので、選択枠を閉じずに失敗する。
-                    return Err(Unseen);
+                    return Err(Halt::Unseen);
                 }
             };
             if has_candidates {
@@ -675,7 +675,7 @@ impl Game {
         activation: &Activation,
         slots: &[Slot],
         draft: &PendingDraft,
-    ) -> Result<CommittedActivation, Unseen> {
+    ) -> Result<CommittedActivation, Halt> {
         let (played, evolved, engaged) = match activation {
             Activation::Play { .. } => {
                 let common = self
@@ -723,7 +723,7 @@ impl Game {
         activation: &Activation,
         slots: &[Slot],
         picks: &[PendingPick],
-    ) -> Result<(Vec<Option<GroupRef>>, Option<GroupRef>), Unseen> {
+    ) -> Result<(Vec<Option<Picked>>, Option<Picked>), Halt> {
         let source = match activation {
             Activation::Evolve { unit, .. } | Activation::Engage { unit } => Some(*unit),
             Activation::Fuse { card } => Some(*card),
@@ -751,7 +751,7 @@ impl Game {
                             }
                         }
                     }
-                    fuse_group = self.trace_pick(
+                    fuse_group = Some(self.trace_pick(
                         Selector::FuseTarget {
                             seat,
                             card: *card,
@@ -760,19 +760,21 @@ impl Game {
                         Picker::Player(seat),
                         &[*target],
                         SeatSet::of(seat),
+                        SeatSet::of(seat),
+                        false,
                         None,
                         &candidates,
                         true,
-                    );
+                    ));
                 }
                 PendingPick::Pick { slot, id } => {
                     let slot_spec = &slots[*slot];
                     let mut exclude: Vec<Selector> = Vec::new();
-                    if let Some(group) = slot_groups[*slot] {
+                    if let Some(group) = slot_groups[*slot].and_then(Picked::group) {
                         exclude.push(Selector::Group(group));
                     }
                     // 【融合】の素材からは、融合するカード自身を選べない。
-                    if let Some(group) = fuse_group {
+                    if let Some(group) = fuse_group.and_then(Picked::group) {
                         exclude.push(Selector::Group(group));
                     }
                     let from = Selector::Choice {
@@ -801,25 +803,27 @@ impl Game {
                     } else {
                         Vec::new()
                     };
-                    let group = self.trace_pick(
+                    let picked = self.trace_pick(
                         from,
                         Picker::Player(seat),
                         &[*id],
                         SeatSet::of(seat),
-                        slot_groups[*slot],
+                        SeatSet::of(seat),
+                        false,
+                        slot_groups[*slot].and_then(Picked::group),
                         &candidates,
                         required,
                     );
-                    slot_groups[*slot] = group;
+                    slot_groups[*slot] = Some(picked);
                     slot_seen[*slot].push(*id);
                 }
                 PendingPick::EmptyPick { slot, reason: _ } => {
                     let slot_spec = &slots[*slot];
                     let mut exclude: Vec<Selector> = Vec::new();
-                    if let Some(group) = slot_groups[*slot] {
+                    if let Some(group) = slot_groups[*slot].and_then(Picked::group) {
                         exclude.push(Selector::Group(group));
                     }
-                    if let Some(group) = fuse_group {
+                    if let Some(group) = fuse_group.and_then(Picked::group) {
                         exclude.push(Selector::Group(group));
                     }
                     let from = Selector::Choice {
@@ -828,22 +832,24 @@ impl Game {
                         filter: slot_spec.filter,
                         exclude,
                     };
-                    slot_groups[*slot] = self.trace_pick(
+                    slot_groups[*slot] = Some(self.trace_pick(
                         from,
                         Picker::Player(seat),
                         &[],
                         SeatSet::of(seat),
+                        SeatSet::of(seat),
+                        false,
                         None,
                         &[],
                         false,
-                    );
+                    ));
                 }
             }
         }
         Ok((slot_groups, fuse_group))
     }
 
-    pub(super) fn finish_activation(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
+    pub(super) fn finish_activation(&mut self, db: &CardDb, seat: Seat) -> Result<(), Halt> {
         let Pending {
             activation,
             slots,
@@ -982,15 +988,30 @@ impl Game {
                 let fused_cards: Vec<CardId> = gone_cards.iter().map(|&(_, card)| card).collect();
 
                 // 素材の個体も種類も、融合したプレイヤーだけが知る。消滅に加わる順（手札の並び）で積む [rule:fusion.revealed]。
+                // 合法手で選んだ素材の枠には必ず `Pick` がある。
+                let how = slots
+                    .iter()
+                    .position(|s| matches!(s.filter, ChoiceFilter::FusionMaterial(_)))
+                    .and_then(|slot| slot_groups[slot])
+                    .map_or(Decided::Unrecorded, Decided::Picked);
+                let (fusing, _) = self
+                    .player(seat)
+                    .hand
+                    .iter()
+                    .find(|h| h.id == target)
+                    .expect("fusing card is in the hand")
+                    .seen()?;
                 let occurrence = Occurrence::FuseMaterials {
                     seat,
+                    card: fusing,
                     cards: &gone_cards,
+                    how,
                 };
                 fused_common = Some(WatchCommon::from_occurrence(&occurrence));
                 self.commit(occurrence);
                 self.mutate_reserve(
                     db,
-                    fuse_group.map(Selector::Group),
+                    fuse_group.and_then(Picked::group).map(Selector::Group),
                     &[target],
                     ReserveMutation::Fuse {
                         materials: fused_cards,
@@ -1166,7 +1187,7 @@ impl Game {
                 continue;
             }
             let own: Vec<&Slot> = slots.iter().filter(|s| s.ability == ai).collect();
-            let chosen_groups: Vec<Option<GroupRef>> = slots
+            let chosen_groups: Vec<Option<Picked>> = slots
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| s.ability == ai)
@@ -1211,6 +1232,7 @@ impl Game {
                 rally,
                 fused_cost,
                 fused_kinds,
+                fused_ability: trigger == Trigger::Fused,
                 remembered: Vec::new(),
                 returned: 0,
                 gone: None,
@@ -1224,7 +1246,7 @@ impl Game {
                 activation_chosen,
                 activation_added: activation_added.clone(),
                 activation_added_at: None,
-                source_selector: fuse_group.map(Selector::Group),
+                source_selector: fuse_group.and_then(Picked::group).map(Selector::Group),
                 reserve_at: None,
                 chosen_groups,
                 added_group: None,

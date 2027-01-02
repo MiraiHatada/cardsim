@@ -30,7 +30,7 @@ pub mod trace;
 mod unordered;
 mod up_to_ids;
 
-pub use action::{ACTION_SPACE, Action, ActionError, Target};
+pub use action::{ACTION_SPACE, Action, ActionError, StepError, Target};
 pub use card::{
     CardCode, CardDb, CardDef, CardForm, CardId, CardKind, CardSet, CardSetSlot, Class, Keywords,
     PrintedKind, Rarity, SigilKind, Tribes,
@@ -46,9 +46,10 @@ pub use effect::{
 pub use enact::{Enactment, Ledger, LedgerUnit, PendingDraft};
 pub use hidden::{HiddenGame, HiddenSide, HideError};
 pub use moments::{
-    AttackTarget, KeywordChange, LeaderMarkChange, Moment, Stage, StageKind, StatsChange, ViewEvent,
+    AttackTarget, FollowerStats, KeywordChange, LeaderMarkChange, Moment, Notice, Stage, StageKind,
+    StatsChange, ViewEvent,
 };
-pub use random::{RandomRequest, RandomValue};
+pub use random::{Dealer, Question, RandomValue, Unanswered, Values, ValuesFailure};
 pub use resolve::OptionProgress;
 pub use rng::Rng;
 pub use rules::{EVOLVE_TURN, SUPER_EVOLVE_TURN};
@@ -61,7 +62,7 @@ pub use state::{
 pub use tally::Tally;
 pub use timed::{Timed, TimedValue};
 pub use trace::{
-    DrawMethod, EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo, Picker,
-    PublicPlay, RandomClass, SeatSet, Selector, Trace,
+    DrawMethod, EnterSource, EntryView, Event, GroupRef, HandPublic, Latent, LeaveTo, Narrow,
+    Picker, PublicPlay, RandomClass, SeatSet, Selector, Trace,
 };
 pub use unordered::{UnordMap, UnordSet};

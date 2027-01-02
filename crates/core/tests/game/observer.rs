@@ -337,8 +337,13 @@ fn render_choice_filter(filter: &ChoiceFilter, numbers: &mut Numbers) -> String 
 
 fn render_selector(selector: &Selector, numbers: &mut Numbers) -> String {
     match selector {
-        Selector::Zone { seat, zone, filter } => format!(
-            "Zone(seat={},zone={},{})",
+        Selector::Zone {
+            seat,
+            zone,
+            filter,
+            narrow,
+        } => format!(
+            "Zone(seat={},zone={},{},{narrow:?})",
             seat_name(*seat),
             zone_name(*zone),
             render_card_filter(filter, numbers)
@@ -372,7 +377,6 @@ fn render_selector(selector: &Selector, numbers: &mut Numbers) -> String {
                 seat_name(*seat)
             )
         }
-        Selector::DeckDuplicates { seat } => format!("DeckDuplicates(seat={})", seat_name(*seat)),
     }
 }
 
@@ -763,21 +767,17 @@ fn render_event(event: &Event, view: ViewMode, numbers: &mut Numbers) -> String 
             by,
             out,
             picked,
+            leaves,
             required,
         } => {
-            let count_text = match view {
-                ViewMode::Observer(observer) if !picked.known_to.contains(observer) => {
-                    "<hidden>".to_string()
-                }
-                ViewMode::Observer(_) => count.to_string(),
-            };
+            let count_text = reveal(count, view, numbers, |_, count| count.to_string());
             let by_text = match by {
                 Picker::Player(seat) => format!("Player({})", seat_name(*seat)),
                 Picker::Random(seat) => format!("Random({})", seat_name(*seat)),
                 Picker::Effect(seat) => format!("Effect({})", seat_name(*seat)),
             };
             format!(
-                "Pick(from={},count={count_text},by={by_text},out={},picked=[{}],required={required})",
+                "Pick(from={},count={count_text},by={by_text},out={},picked=[{}],leaves={leaves},required={required})",
                 render_selector(from, numbers),
                 numbers.group(*out),
                 reveal_ids(picked, view, numbers)
@@ -939,7 +939,7 @@ fn render_view_event(event: &ViewEvent, view: ViewMode, numbers: &mut Numbers) -
             seat_name(*seat),
             source.map_or_else(|| "none".to_string(), |id| numbers.id(id))
         ),
-        ViewEvent::Played { seat, card } => {
+        ViewEvent::Played { seat, card, .. } => {
             format!("Played(seat={},card={card})", seat_name(*seat))
         }
         ViewEvent::Attacked { attacker, target } => {
@@ -1082,6 +1082,26 @@ fn render_view_event(event: &ViewEvent, view: ViewMode, numbers: &mut Numbers) -
         }
         ViewEvent::HandReduced { seat, count } => {
             format!("HandReduced(seat={},count={count})", seat_name(*seat))
+        }
+        ViewEvent::Fused {
+            seat,
+            card,
+            materials,
+        } => format!(
+            "Fused(seat={},card={card},materials={materials})",
+            seat_name(*seat)
+        ),
+        ViewEvent::FusedTransformed { seat, card } => {
+            format!("FusedTransformed(seat={},card={card})", seat_name(*seat))
+        }
+        ViewEvent::Vanished { seat, card, stats } => {
+            format!("Vanished(seat={},card={card},{stats:?})", seat_name(*seat))
+        }
+        ViewEvent::DeckCountChanged { seat, amount } => {
+            format!(
+                "DeckCountChanged(seat={},amount={amount})",
+                seat_name(*seat)
+            )
         }
     }
 }

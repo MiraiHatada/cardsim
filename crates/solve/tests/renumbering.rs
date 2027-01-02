@@ -7,8 +7,8 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cardsim_core::{
-    Action, ActionError, CardDb, CardId, CardKind, Game, GameParts, InstanceId, Phase, RandomValue,
-    Rng, Seat,
+    Action, CardDb, CardId, CardKind, Game, GameParts, InstanceId, Phase, RandomValue, Rng, Seat,
+    StepError, ValuesFailure,
 };
 
 /// コピー元の参照（`copy_source`）、持ち主だけが知る番号、対象の選択を試しやすいカード。
@@ -126,23 +126,22 @@ fn rebuilt(game: &Game, renumber: Option<&mut Rng>) -> Game {
     })
 }
 
+/// 1手の結果と、`Values` が手を止めた場合の理由。
+type Done = (Result<(), StepError>, Option<ValuesFailure>);
+
 /// 値が尽きるたびに候補から1つ選んで足し、`action` を流し直す。与えた値と、値を尋ねられるたびの候補も返す。
 fn step_choosing_values(
     db: &CardDb,
     game: &mut Game,
     action: Action,
     rng: &mut Rng,
-) -> (
-    Result<(), ActionError>,
-    Vec<RandomValue>,
-    Vec<Vec<RandomValue>>,
-) {
+) -> (Done, Vec<RandomValue>, Vec<Vec<RandomValue>>) {
     let mut values = Vec::new();
     let mut asked = Vec::new();
     loop {
-        game.give_values(values.clone());
-        match game.step(db, action) {
-            Err(ActionError::NeedsValue(request)) => {
+        let (answers, result) = game.step_with_values(db, action, values.clone());
+        match (result, answers.into_failure()) {
+            (Err(StepError::Stopped), Some(ValuesFailure::Exhausted(request))) => {
                 values.push(request.candidates[rng.below(request.candidates.len())].clone());
                 asked.push(request.candidates);
             }
@@ -160,10 +159,12 @@ fn step_with_values(
     values: &[RandomValue],
     asked: &[Vec<RandomValue>],
     at: &str,
-) -> Result<(), ActionError> {
+) -> Done {
     for (given, expected) in asked.iter().enumerate() {
-        game.give_values(values[..given].to_vec());
-        let Err(ActionError::NeedsValue(request)) = game.step(db, action) else {
+        let (answers, result) = game.step_with_values(db, action, values[..given].to_vec());
+        let (Err(StepError::Stopped), Some(ValuesFailure::Exhausted(request))) =
+            (result, answers.into_failure())
+        else {
             panic!("{at}: no value was asked");
         };
         let count = |list: &[RandomValue], value: &RandomValue| {
@@ -179,8 +180,8 @@ fn step_with_values(
             request.candidates
         );
     }
-    game.give_values(values.to_vec());
-    game.step(db, action)
+    let (answers, result) = game.step_with_values(db, action, values.to_vec());
+    (result, answers.into_failure())
 }
 
 /// 検査対象の局面が一度も現れなければテストを失敗させるため、種類ごとに出現回数を数える。
@@ -268,7 +269,7 @@ fn play(db: &CardDb, pool: &[CardId], seed: u64, seen: &mut Seen) {
                 .flat_map(|player| &player.hand)
                 .any(|card| card.id.hidden_owner().is_some()),
         );
-        if done.is_err() {
+        if done.0.is_err() {
             break;
         }
     }

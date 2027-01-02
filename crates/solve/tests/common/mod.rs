@@ -8,10 +8,10 @@
 use cardsim_core::Timed;
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
-    Ability, Action, ActionError, BoardLoss, CardDb, CardDef, CardId, CardKind, Cond, Crest,
-    DeckBottom, Effect, Event, Evolution, Game, Held, HiddenGame, InstanceId, Keywords,
-    OptionReveal, Outcome, Phase, Pick, Player, RandomClass, RandomRequest, RandomValue,
-    ReserveCard, Rng, Seat, Tribes, Trigger, Unit,
+    Ability, Action, BoardLoss, CardDb, CardDef, CardId, CardKind, Cond, Crest, DeckBottom, Effect,
+    Event, Evolution, Game, Held, HiddenGame, InstanceId, Keywords, OptionReveal, Outcome, Phase,
+    Pick, Player, RandomClass, RandomValue, ReserveCard, Rng, Seat, StepError, Tribes, Trigger,
+    Unanswered, Unit, ValuesFailure,
 };
 use cardsim_solve::{Answer, Goal, Next, NodeId, Plan, Question, Solution, find, solve};
 use std::collections::BTreeSet;
@@ -760,12 +760,20 @@ pub(crate) fn every_value(
     leaves: &mut Vec<(Vec<RandomValue>, HiddenGame)>,
 ) -> Result<(), Stop> {
     let mut trial = game.clone();
-    match trial.step(db, action, values.clone()) {
+    let (answers, result) = trial.step_with_values(db, action, values.clone());
+    match result {
         Ok(()) => {
             leaves.push((values.clone(), trial));
             Ok(())
         }
-        Err(ActionError::NeedsValue(request)) => {
+        Err(StepError::Stopped) => {
+            let request = match answers.into_failure() {
+                Some(ValuesFailure::Exhausted(request)) => request,
+                Some(ValuesFailure::Mismatch | ValuesFailure::Leftover) => {
+                    panic!("the values do not follow the request")
+                }
+                None => unreachable!("values stop only for a reason"),
+            };
             let secret = is_opponents_secret(&request, asker.seat);
             // 相手のターンに入った後は、相手だけが知る乱数の値を試さない。
             if secret && request.turn != asker.turn {
@@ -787,18 +795,18 @@ pub(crate) fn every_value(
             }
             Ok(())
         }
-        Err(ActionError::Unseen { turn }) => Err(if turn == asker.turn {
+        Err(StepError::Unseen { turn }) => Err(if turn == asker.turn {
             Stop::Hidden
         } else {
             Stop::Never
         }),
-        Err(ActionError::Illegal) => panic!("{action:?} was legal but rejected"),
-        Err(ActionError::RandomValue) => panic!("the values do not follow the request"),
+        Err(StepError::Illegal) => panic!("{action:?} was legal but rejected"),
+        Err(StepError::OutOfRange) => unreachable!("values answer with a candidate"),
     }
 }
 
 /// 相手だけが知る乱数か。山札切れは除く。
-fn is_opponents_secret(request: &RandomRequest, seat: Seat) -> bool {
+fn is_opponents_secret(request: &Unanswered, seat: Seat) -> bool {
     request.class != RandomClass::Public
         && request.seat != seat
         && !request

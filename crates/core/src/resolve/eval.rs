@@ -56,6 +56,7 @@ impl Game {
             rally: None,
             fused_cost: 0,
             fused_kinds: 0,
+            fused_ability: false,
             remembered: Vec::new(),
             returned: 0,
             gone: None,

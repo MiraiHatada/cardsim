@@ -1,7 +1,7 @@
 //! 盤面の文字列とその FNV-1a 64。
 //!
 //! 記録の `opening`・`end`・`result` の `hash` は、この文字列の FNV-1a 64 [kamo:hash]。
-//! 内部の連番（`InstanceId`）・乱数の状態・与えた値の列・記録と経過を入れないので、エンジンが番号の振り方を変えても値が変わらない。
+//! 内部の連番（`InstanceId`）・乱数の状態・記録と経過を入れないので、エンジンが番号の振り方を変えても値が変わらない。
 //! 人が読める形なので、食い違ったときは2つの版の文字列を差分で比べられる。
 
 use alloc::collections::BTreeMap;
@@ -41,7 +41,7 @@ pub fn board_text(game: &Game) -> String {
         .always("phase", phase_word(game.phase))
         .write(&mut out);
     // `Game` の `players`・`phase`・`turn`・`pending` だけを読む。
-    // 入れない欄は、個体の番号そのもの、内部の連番（`next_id`・`next_hidden_id`）、乱数の状態・与えた値の列・記録と経過（`rng`・`given`・`history`・`moments`）、処理待ちの `queue`。
+    // 入れない欄は、個体の番号そのもの、内部の連番（`next_id`・`next_hidden_id`）、乱数の状態と進行役・記録と経過（`rng`・`dealer`・`seeded`・`history`・`moments`）、処理待ちの `queue`。
     // `queue` は空を `Game::is_resolving` で確かめる。
     // これらは private で、この crate からは名前を書けない。
     // 欄が増えたときは、core の `Game` と `Deck` のハッシュの分解が止める。

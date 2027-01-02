@@ -881,9 +881,10 @@ impl Game {
             next_id: _,
             next_hidden_id: _,
             rng: _,
-            given: _,
+            dealer: _,
+            seeded: _,
             history: _,
-            moments: _,
+            listeners: _,
         } = self;
         let mut h = IdHasher::new();
         phase.hash_up_to_ids(&mut h);

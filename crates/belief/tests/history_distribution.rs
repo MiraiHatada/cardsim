@@ -20,8 +20,8 @@ use cardsim_belief::{
     Replay, Reveal, check,
 };
 use cardsim_core::{
-    Action, CardDb, CardId, DrawMethod, EnterSource, Event, Game, InstanceId, Latent, LeaveTo,
-    Picker, ReserveZone, Seat, SeatSet, Selector, Trace,
+    Action, CardDb, CardFilter, CardId, DrawMethod, EnterSource, Event, Game, InstanceId, Latent,
+    LeaveTo, Narrow, Picker, ReserveZone, Seat, SeatSet, Selector, Trace,
 };
 
 mod common;
@@ -31,8 +31,9 @@ use common::{
     DRAW_ADD_DISCOUNT_SPELL, DRAW_FOLLOWER_SPELL, FREE_DRAW_SPELL, FUSE_SPELL, GROWING_SPELL,
     GROWN_TOKEN, HAND_DOWN_SPELL, HEAVY, HEAVY_LAST_WORDS, KIND_TRANSFORM_SPELL, PICK_SPELL,
     PROOF_FOLLOWER, RANDOM_DISCARD_SPELL, RANDOM_PICK_SPELL, SPELL_TRANSFORM_FOLLOWER,
-    SPELLS_TRANSFORM_SPELL, TWO_FOLLOWERS_SPELL, TWO_HAND_TO_DECK_SPELL, choose_hand, db, end_turn,
-    give, give_hand_card, next_draw_is, play, walked, world,
+    SPELLS_TRANSFORM_SPELL, TWO_FOLLOWERS_SPELL, TWO_HAND_TO_DECK_SPELL, choose_hand,
+    choose_hand_with, db, draw_values, end_turn, end_turn_with, first_hand_value, next_draw_value,
+    play, play_with, walked, world,
 };
 
 /// 選択肢の番号の並びを辞書順にすべてたどる。
@@ -121,6 +122,39 @@ impl Attempt<'_> {
             .collect()
     }
 
+    /// 選択の候補。コストや位置で手札を絞るときは `resolve_selector` を使わずに手札から直接求める。
+    fn selected(&self, from: &Selector) -> Vec<InstanceId> {
+        let Selector::Zone {
+            seat,
+            zone: ReserveZone::Hand,
+            filter,
+            narrow: narrow @ (Narrow::LowestCost | Narrow::Leftmost(_)),
+        } = from
+        else {
+            return self.ids(from);
+        };
+        assert_eq!(
+            **filter,
+            CardFilter::ANY,
+            "these boards narrow the whole hand"
+        );
+        let hand = &self.replay.reserves()[seat.index()].hand;
+        match narrow {
+            // コストが最小の札だけが候補 [rule:leave.banish-hand]。
+            Narrow::LowestCost => {
+                let cost = |c: &cardsim_core::ReserveCard| c.cost(self.db.get(c.card()));
+                let min = hand.iter().map(cost).min();
+                hand.iter()
+                    .filter(|&c| Some(cost(c)) == min)
+                    .map(|c| c.id)
+                    .collect()
+            }
+            // 手札の左から数える [rule:copy.hand-left]。
+            Narrow::Leftmost(n) => hand.iter().take(usize::from(*n)).map(|c| c.id).collect(),
+            Narrow::All | Narrow::Duplicates => unreachable!("matched above"),
+        }
+    }
+
     fn lot(&mut self, candidates: &[InstanceId]) -> Option<InstanceId> {
         if candidates.is_empty() {
             return None;
@@ -149,27 +183,6 @@ impl Attempt<'_> {
         let deck = self.zone(seat, ReserveZone::Deck);
         ids.sort_by_key(|id| deck.iter().find(|c| c.0 == *id).map(|c| c.1));
         ids
-    }
-
-    /// すぐ次の出来事が、`from` の席と領域から隠れて出る移動なら、その枚数。
-    fn moved_next(&self, at: usize, from: (Seat, ReserveZone)) -> Option<usize> {
-        match self.knowledge.events().get(at + 1)? {
-            KnowledgeEvent::Leave {
-                seat,
-                from: zone,
-                cards: Reveal::Hidden,
-                len,
-                ..
-            } => ((*seat, *zone) == from).then_some(*len),
-            KnowledgeEvent::Enter {
-                seat,
-                source: KnowledgeSource::Moved { from: zone },
-                cards: Reveal::Hidden,
-                len,
-                ..
-            } => ((*seat, *zone) == from).then_some(*len),
-            _ => None,
-        }
     }
 
     /// 知識の中の名前を `candidates` のうち名前の無い個体に結ぶ。
@@ -414,12 +427,13 @@ impl Attempt<'_> {
                 by,
                 out,
                 picked,
+                count,
+                leaves,
                 required,
-                ..
             } => {
                 let (ids, known) = match picked {
                     Reveal::Known(names) => {
-                        let candidates = self.ids(from);
+                        let candidates = self.selected(from);
                         let mut ids = Vec::new();
                         for &name in names {
                             ids.push(self.name(name, &candidates, None)?);
@@ -427,28 +441,36 @@ impl Attempt<'_> {
                         (ids, true)
                     }
                     Reveal::Hidden => {
-                        let mut candidates = self.ids(from);
+                        let mut candidates = self.selected(from);
                         let zone = match from {
                             Selector::Zone { seat, zone, .. }
                             | Selector::Choice { seat, zone, .. } => Some((*seat, *zone)),
-                            Selector::DeckDuplicates { seat } => Some((*seat, ReserveZone::Deck)),
                             _ => None,
                         };
                         let ids = match by {
                             Picker::Effect(_) => match (from, zone) {
-                                (Selector::DeckDuplicates { seat }, _) => {
-                                    self.all_but_one_of_each(*seat, &candidates)
-                                }
+                                (
+                                    Selector::Zone {
+                                        seat,
+                                        narrow: Narrow::Duplicates,
+                                        ..
+                                    },
+                                    _,
+                                ) => self.all_but_one_of_each(*seat, &candidates),
                                 (_, Some((seat, ReserveZone::Deck))) => {
                                     self.by_kind(seat, candidates)
                                 }
                                 _ => candidates,
                             },
                             _ => {
-                                let n = zone
-                                    .and_then(|zone| self.moved_next(at, zone))
-                                    .unwrap_or(1)
-                                    .min(candidates.len());
+                                // 選ぶ枚数が非公開なら、候補がある限り1枚選ぶ。
+                                let n = match count {
+                                    Reveal::Known(n) => *n,
+                                    Reveal::Hidden => candidates.len().min(1),
+                                };
+                                if n > candidates.len() || (n == 0 && !candidates.is_empty()) {
+                                    return None;
+                                }
                                 (0..n)
                                     .map(|_| {
                                         let i = self.chooser.choose(candidates.len(), true);
@@ -463,13 +485,15 @@ impl Attempt<'_> {
                         (ids, false)
                     }
                 };
-                let picked = self.lat(ids.clone(), known);
+                let shown = self.lat(ids.len(), count.known().is_some());
+                let picked = self.lat(ids, known);
                 self.apply(Event::Pick {
                     from: from.clone(),
-                    count: ids.len(),
+                    count: shown,
                     by: *by,
                     out: *out,
                     picked,
+                    leaves: *leaves,
                     required: *required,
                 })
             }
@@ -986,10 +1010,10 @@ fn two_cards_used_later_come_from_the_draws() {
     let db = db();
     let (hand, deck) = ([FREE_DRAW_SPELL, FREE_DRAW_SPELL], [1, 2, 3, BLANK_SPELL]);
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, 1);
     play(&mut game, &db, Seat::First, 2);
     assert_matches_enumeration("two later cards", &db, &game, &whole(&hand, &deck));
@@ -1003,8 +1027,8 @@ fn a_discounted_card_was_drawn_before_the_discount() {
         [DISCOUNT_FOLLOWER, 1, 2, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, DISCOUNT_FOLLOWER);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, DISCOUNT_FOLLOWER);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, BOOST_SPELL);
     play(&mut game, &db, Seat::First, DISCOUNT_FOLLOWER);
     assert_matches_enumeration("discounted card", &db, &game, &whole(&hand, &deck));
@@ -1018,10 +1042,10 @@ fn a_hidden_discard_takes_any_card_that_is_not_needed_later() {
         [1, 3, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give_hand_card(&mut game, 0, 2);
-    play(&mut game, &db, Seat::First, RANDOM_DISCARD_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = first_hand_value(0, 2);
+    play_with(&mut game, &db, Seat::First, RANDOM_DISCARD_SPELL, values);
     play(&mut game, &db, Seat::First, 1);
     assert_matches_enumeration("hidden discard", &db, &game, &whole(&hand, &deck));
 }
@@ -1034,12 +1058,27 @@ fn a_hidden_banish_takes_the_cheapest_card() {
         [1, COSTLY, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give_hand_card(&mut game, 1, 1);
-    play(&mut game, &db, Seat::First, BANISH_HAND_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = first_hand_value(1, 1);
+    play_with(&mut game, &db, Seat::First, BANISH_HAND_SPELL, values);
     play(&mut game, &db, Seat::First, HEAVY);
     assert_matches_enumeration("hidden banish", &db, &game, &whole(&hand, &deck));
+}
+
+/// 同じカードを2回使えるのは、コピーする時点でそのカードが手札の左から2枚以内にある場合だけ。
+#[test]
+fn a_copy_of_the_left_of_the_hand_takes_the_cards_that_are_left_of_it() {
+    let db = db();
+    let (hand, deck) = ([common::COPY_LEFT_TWO_SPELL, 1, 2, 3], [BLANK_SPELL]);
+    let mut game = first_turn(&db, &hand, &deck);
+    play(&mut game, &db, Seat::First, common::COPY_LEFT_TWO_SPELL);
+    play(&mut game, &db, Seat::First, 1);
+    play(&mut game, &db, Seat::First, 1);
+    play(&mut game, &db, Seat::First, 3);
+    let name = "a copy of the left of the hand";
+    let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
+    assert_within_double(name, &rows);
 }
 
 #[test]
@@ -1050,10 +1089,10 @@ fn a_filtered_draw_takes_a_card_that_matches() {
         [1, HEAVY, COSTLY, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, CHEAP_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, HEAVY);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, CHEAP_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, HEAVY);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, HEAVY);
     assert_matches_enumeration("filtered draw", &db, &game, &whole(&hand, &deck));
 }
@@ -1066,8 +1105,8 @@ fn a_card_that_transformed_in_hand_was_held_before_the_boost() {
         [GROWING_SPELL, 1, 2, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, GROWING_SPELL);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, GROWING_SPELL);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, BOOST_SPELL);
     play(&mut game, &db, Seat::First, GROWN_TOKEN);
     assert_matches_enumeration("hand transform", &db, &game, &whole(&hand, &deck));
@@ -1081,8 +1120,8 @@ fn a_card_of_a_changed_kind_may_have_been_either_kind_when_drawn() {
         [2, 3, 1, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, KIND_TRANSFORM_SPELL);
     play(&mut game, &db, Seat::First, 3);
     assert_matches_enumeration("kind transform", &db, &game, &whole(&hand, &deck));
@@ -1093,12 +1132,12 @@ fn a_copy_of_a_hidden_card_needs_its_source_in_hand() {
     let db = db();
     let (hand, deck) = ([FREE_DRAW_SPELL, 2], [1, 3, COSTLY, BLANK_SPELL]);
     let mut game = world(&db, &hand, &deck, &[COPY_HAND_SPELL], &[1; 6], 1);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give(&mut game, Seat::Second, &[1], &[]);
-    end_turn(&mut game, &db);
-    give_hand_card(&mut game, 0, 2);
-    play(&mut game, &db, Seat::Second, COPY_HAND_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = draw_values(Seat::Second, &[1], &[]);
+    end_turn_with(&mut game, &db, values);
+    let values = first_hand_value(0, 2);
+    play_with(&mut game, &db, Seat::Second, COPY_HAND_SPELL, values);
     assert_matches_enumeration("copy", &db, &game, &whole(&hand, &deck));
 }
 
@@ -1193,11 +1232,11 @@ fn a_hidden_discount_on_one_card_leaves_both_arrivals_of_the_card_likely() {
         [HEAVY_LAST_WORDS, COSTLY],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, HEAVY_LAST_WORDS);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, HEAVY_LAST_WORDS);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, HAND_DOWN_SPELL);
-    next_draw_is(&mut game, Seat::First, COSTLY);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, COSTLY);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, PICK_SPELL);
     let pick = common::hand_index(&game, Seat::First, COSTLY);
     choose_hand(&mut game, &db, pick);
@@ -1223,13 +1262,13 @@ fn a_hidden_discount_on_one_card_leaves_both_arrivals_of_the_card_likely() {
     assert!(rare * 10 <= rows.len(), "{rare} of {}", rows.len());
 }
 
-/// 次の指し手で観測者の手札の0番にある `card` が選ばれるように乱数を指定する。
-fn give_observer_card(game: &mut Game, card: u32) {
-    game.give_values(vec![cardsim_core::RandomValue::HandCard {
+/// 観測者の手札の0番にある `card` を選ぶ値。
+fn observer_card_value(card: u32) -> Vec<cardsim_core::RandomValue> {
+    vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::Second,
         position: 0,
         card: CardId::new(card),
-    }]);
+    }]
 }
 
 /// どの経歴も、総当たりの割合の半分から2倍で出る。
@@ -1249,10 +1288,10 @@ fn a_demand_that_no_choice_can_place_leaves_the_other_demands_weighed() {
     let db = db();
     let (hand, deck) = ([FREE_DRAW_SPELL, COPY_HAND_SPELL], [2, 1, 3, BLANK_SPELL]);
     let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give_observer_card(&mut game, 2);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = observer_card_value(2);
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     play(&mut game, &db, Seat::First, 2);
     play(&mut game, &db, Seat::First, 1);
     let name = "a demand nothing can place";
@@ -1265,11 +1304,11 @@ fn demands_that_different_choices_cannot_place_are_dropped_from_all_of_them() {
     let db = db();
     let (hand, deck) = ([COPY_HAND_SPELL, FREE_DRAW_SPELL], [2, 1, 3, BLANK_SPELL]);
     let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
-    give_observer_card(&mut game, 2);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = observer_card_value(2);
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     play(&mut game, &db, Seat::First, 2);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, 1);
     let name = "demands that differ by choice";
     let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
@@ -1286,11 +1325,11 @@ fn a_copy_taken_by_a_card_the_deck_can_bring_leaves_another_card_without_a_sourc
     );
     let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
     for card in [1, 2] {
-        next_draw_is(&mut game, Seat::First, card);
-        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+        let values = next_draw_value(&game, Seat::First, card);
+        play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     }
-    give_observer_card(&mut game, 2);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = observer_card_value(2);
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     for card in [1, 2, 2] {
         play(&mut game, &db, Seat::First, card);
     }
@@ -1316,10 +1355,10 @@ fn a_card_that_a_made_card_turns_into_does_not_redraw_the_origins() {
     let mut game = world(&db, &hand, &deck, &[2, GROWN_TOKEN], &[1; 6], 1);
     play(&mut game, &db, Seat::First, ADD_GROWING_SPELL);
     play(&mut game, &db, Seat::First, BOOST_SPELL);
-    next_draw_is(&mut game, Seat::First, GROWN_TOKEN);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give_observer_card(&mut game, 2);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = next_draw_value(&game, Seat::First, GROWN_TOKEN);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = observer_card_value(2);
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     for card in [2, GROWN_TOKEN, GROWN_TOKEN] {
         play(&mut game, &db, Seat::First, card);
     }
@@ -1342,11 +1381,11 @@ fn a_card_of_the_deck_taken_as_a_transform_source_does_not_strand_the_card_that_
         [GROWING_SPELL, 2],
     );
     let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
-    give_observer_card(&mut game, 2);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = observer_card_value(2);
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     play(&mut game, &db, Seat::First, 2);
-    next_draw_is(&mut game, Seat::First, GROWING_SPELL);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, GROWING_SPELL);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, GROWING_SPELL);
     play(&mut game, &db, Seat::First, ADD_GROWING_SPELL);
     play(&mut game, &db, Seat::First, BOOST_SPELL);
@@ -1365,20 +1404,18 @@ fn a_hidden_discard_from_a_hand_of_needed_cards_takes_a_card_drawn_beside_them()
         [1, 2, 3, 4],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    game.give_values(
-        [1, 3]
-            .map(|card| cardsim_core::RandomValue::DeckCard {
-                seat: Seat::First,
-                card: CardId::new(card),
-                state: None,
-            })
-            .into(),
-    );
-    play(&mut game, &db, Seat::First, TWO_FOLLOWERS_SPELL);
-    give_hand_card(&mut game, 2, 3);
-    play(&mut game, &db, Seat::First, RANDOM_DISCARD_SPELL);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = [1, 3]
+        .map(|card| cardsim_core::RandomValue::DeckCard {
+            seat: Seat::First,
+            card: CardId::new(card),
+            state: None,
+        })
+        .into();
+    play_with(&mut game, &db, Seat::First, TWO_FOLLOWERS_SPELL, values);
+    let values = first_hand_value(2, 3);
+    play_with(&mut game, &db, Seat::First, RANDOM_DISCARD_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, 1);
     play(&mut game, &db, Seat::First, 2);
     let name = "a card lost beside the needed ones";
@@ -1396,11 +1433,11 @@ fn a_card_made_by_an_unseen_transform_needs_a_spell_in_hand() {
     );
     let mut game = first_turn(&db, &hand, &deck);
     for card in [BLANK_SPELL, 1] {
-        next_draw_is(&mut game, Seat::First, card);
-        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+        let values = next_draw_value(&game, Seat::First, card);
+        play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     }
-    give_hand_card(&mut game, 0, BLANK_SPELL);
-    play(&mut game, &db, Seat::First, PROOF_FOLLOWER);
+    let values = first_hand_value(0, BLANK_SPELL);
+    play_with(&mut game, &db, Seat::First, PROOF_FOLLOWER, values);
     play(&mut game, &db, Seat::First, GROWN_TOKEN);
     play(&mut game, &db, Seat::First, 1);
     let name = "a spell turned into a card used later";
@@ -1418,10 +1455,10 @@ fn a_card_used_later_may_come_from_a_transform_of_a_made_spell() {
     );
     let mut game = first_turn(&db, &hand, &deck);
     play(&mut game, &db, Seat::First, ADD_FUSE_SPELL);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give_hand_card(&mut game, 0, FUSE_SPELL);
-    play(&mut game, &db, Seat::First, PROOF_FOLLOWER);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = first_hand_value(0, FUSE_SPELL);
+    play_with(&mut game, &db, Seat::First, PROOF_FOLLOWER, values);
     play(&mut game, &db, Seat::First, GROWN_TOKEN);
     play(&mut game, &db, Seat::First, 2);
     let name = "a made spell turned into a card used later";
@@ -1439,8 +1476,8 @@ fn a_chosen_card_that_is_transformed_needs_a_spell_in_hand() {
     );
     let mut game = first_turn(&db, &hand, &deck);
     for card in [BLANK_SPELL, 1] {
-        next_draw_is(&mut game, Seat::First, card);
-        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+        let values = next_draw_value(&game, Seat::First, card);
+        play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     }
     play(&mut game, &db, Seat::First, SPELL_TRANSFORM_FOLLOWER);
     choose_hand(&mut game, &db, 0);
@@ -1461,8 +1498,8 @@ fn every_spell_that_a_hand_wide_transform_turned_is_needed() {
     );
     let mut game = first_turn(&db, &hand, &deck);
     for card in [BLANK_SPELL, BOOST_SPELL] {
-        next_draw_is(&mut game, Seat::First, card);
-        play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+        let values = next_draw_value(&game, Seat::First, card);
+        play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     }
     play(&mut game, &db, Seat::First, SPELLS_TRANSFORM_SPELL);
     play(&mut game, &db, Seat::First, GROWN_TOKEN);
@@ -1477,10 +1514,10 @@ fn several_demands_of_the_same_card_are_weighed_after_one_cannot_be_placed() {
     let db = db();
     let (hand, deck) = ([FREE_DRAW_SPELL, COPY_HAND_SPELL], [2, 2, 3, BLANK_SPELL]);
     let mut game = world(&db, &hand, &deck, &[2], &[1; 6], 1);
-    next_draw_is(&mut game, Seat::First, 2);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    give_observer_card(&mut game, 2);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = next_draw_value(&game, Seat::First, 2);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = observer_card_value(2);
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     play(&mut game, &db, Seat::First, 2);
     play(&mut game, &db, Seat::First, 2);
     let name = "several demands of one card";
@@ -1497,10 +1534,10 @@ fn a_discount_on_an_added_card_leaves_the_card_drawn_just_before_it_alone() {
         [HEAVY_LAST_WORDS, 1, 2, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, HEAVY_LAST_WORDS);
-    play(&mut game, &db, Seat::First, DRAW_ADD_DISCOUNT_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, HEAVY_LAST_WORDS);
+    play_with(&mut game, &db, Seat::First, DRAW_ADD_DISCOUNT_SPELL, values);
     play(&mut game, &db, Seat::First, HEAVY_LAST_WORDS);
     let name = "an added card discounted after a draw";
     let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
@@ -1526,11 +1563,11 @@ fn a_card_made_into_the_deck_is_not_needed_before_it_exists() {
         [ADDED_TOKEN, BLANK_SPELL, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, BLANK_SPELL);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, ADD_TO_DECK_SPELL);
-    next_draw_is(&mut game, Seat::First, ADDED_TOKEN);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, ADDED_TOKEN);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, ADDED_TOKEN);
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
     let prior = KnownList::new(
@@ -1583,8 +1620,8 @@ fn a_card_banished_unseen_from_the_deck_need_not_have_been_drawn() {
         [1, BLANK_SPELL, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, BLANK_SPELL);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, common::BANISH_CHEAP_DECK_SPELL);
     play(&mut game, &db, Seat::First, DRAW_FOLLOWER_SPELL);
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
@@ -1626,8 +1663,8 @@ fn a_card_transformed_unseen_in_the_deck_need_not_have_been_drawn() {
         [1, BLANK_SPELL, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, BLANK_SPELL);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(
         &mut game,
         &db,
@@ -1688,11 +1725,11 @@ fn a_deck_banish_leaves_only_the_cards_outside_its_condition() {
         [1, 1, common::CHEAP, HEAVY, COSTLY],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, common::BANISH_CHEAP_DECK_SPELL);
-    next_draw_is(&mut game, Seat::First, HEAVY);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, HEAVY);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     let name = "a deck banish";
     let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
     assert_within_double(name, &rows);
@@ -1710,11 +1747,11 @@ fn a_dedupe_leaves_one_card_of_each_kind() {
         [1, 1, 1, common::CHEAP, common::CHEAP, HEAVY],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, common::DEDUPE_SPELL);
-    next_draw_is(&mut game, Seat::First, HEAVY);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, HEAVY);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     let name = "a dedupe";
     let rows = assert_matches_enumeration(name, &db, &game, &whole(&hand, &deck));
     assert_within_double(name, &merge_hand_order(&rows));
@@ -1751,10 +1788,16 @@ fn a_copied_card_and_its_original_are_one_card_of_the_deck() {
         [1, 2, BLANK_SPELL, BLANK_SPELL],
     );
     let mut game = first_turn(&db, &hand, &deck);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
-    next_draw_is(&mut game, Seat::First, BLANK_SPELL);
-    play(&mut game, &db, Seat::First, common::COPY_LEFT_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
+    let values = next_draw_value(&game, Seat::First, BLANK_SPELL);
+    play_with(
+        &mut game,
+        &db,
+        Seat::First,
+        common::COPY_LEFT_DRAW_SPELL,
+        values,
+    );
     // 手札は元、コピー、引いた札の順。コピーを先に使う。
     game.step(&db, Action::Play { hand: 1 })
         .expect("play the copy");
@@ -1833,8 +1876,8 @@ fn a_transformed_choice_weighs_hands_by_their_chance_to_keep_a_card_for_later() 
     );
     let chosen = common::hand_index(&game, Seat::First, 3);
     choose_hand(&mut game, &db, chosen);
-    next_draw_is(&mut game, Seat::First, 1);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, 1);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, GROWN_TOKEN);
     play(&mut game, &db, Seat::First, 1);
     let share = share_of_first_draw(&db, &game, &whole(&hand, &deck), 1, 4000);
@@ -1934,9 +1977,9 @@ fn the_first_of_two_materials_does_not_skew_which_hand_is_likely() {
     game.step(&db, Action::Fuse { hand: fused }).expect("fuse");
     let material = common::hand_index(&game, Seat::First, 3);
     choose_hand(&mut game, &db, material);
-    next_draw_is(&mut game, Seat::First, 5);
     let material = common::hand_index(&game, Seat::First, 4);
-    choose_hand(&mut game, &db, material);
+    let values = next_draw_value(&game, Seat::First, 5);
+    choose_hand_with(&mut game, &db, material, values);
     play(&mut game, &db, Seat::First, 1);
     let share = share_of_first_draw(&db, &game, &whole(&hand, &deck), 1, 4000);
     println!("drew the card used later: {share:.4}");
@@ -1957,8 +2000,14 @@ fn the_card_left_in_the_observer_s_deck_is_not_the_one_that_burned() {
     let mut game = first_turn(&db, &hand, &[HEAVY, HEAVY, 1]);
     play(&mut game, &db, Seat::First, common::BANISH_CHEAP_DECK_SPELL);
     play(&mut game, &db, Seat::First, common::FILL_SPELL);
-    next_draw_is(&mut game, Seat::First, HEAVY);
-    play(&mut game, &db, Seat::First, common::BURN_FOLLOWER_SPELL);
+    let values = next_draw_value(&game, Seat::First, HEAVY);
+    play_with(
+        &mut game,
+        &db,
+        Seat::First,
+        common::BURN_FOLLOWER_SPELL,
+        values,
+    );
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("truth");
     let prior = KnownList::new(truth.opponent_deck.clone());
@@ -1996,8 +2045,14 @@ fn a_burned_card_added_after_the_unseen_exit_does_not_rule_the_exit_out() {
     ] {
         play(&mut game, &db, Seat::First, spell);
     }
-    next_draw_is(&mut game, Seat::First, common::ADDED_TOKEN);
-    play(&mut game, &db, Seat::First, common::BURN_FOLLOWER_SPELL);
+    let values = next_draw_value(&game, Seat::First, common::ADDED_TOKEN);
+    play_with(
+        &mut game,
+        &db,
+        Seat::First,
+        common::BURN_FOLLOWER_SPELL,
+        values,
+    );
     let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::First).expect("truth");
     let followed = Generator::new(&db, &knowledge).follow(&truth);
@@ -2022,11 +2077,11 @@ fn a_card_made_into_the_deck_can_stand_in_for_one_needed_later() {
         [ADDED_TOKEN, BLANK_SPELL, BLANK_SPELL],
     );
     let mut game = world(&db, &hand, &deck, &[], &[1; 6], 3);
-    next_draw_is(&mut game, Seat::First, ADDED_TOKEN);
-    play(&mut game, &db, Seat::First, FREE_DRAW_SPELL);
+    let values = next_draw_value(&game, Seat::First, ADDED_TOKEN);
+    play_with(&mut game, &db, Seat::First, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::First, ADD_TO_DECK_SPELL);
-    next_draw_is(&mut game, Seat::First, ADDED_TOKEN);
-    play(&mut game, &db, Seat::First, common::SUMMON_SPELL);
+    let values = next_draw_value(&game, Seat::First, ADDED_TOKEN);
+    play_with(&mut game, &db, Seat::First, common::SUMMON_SPELL, values);
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::Second).expect("truth");
     let prior = KnownList::new(

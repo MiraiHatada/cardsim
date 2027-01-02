@@ -1,23 +1,39 @@
 //! カードを動かす・作る・コピーする・変身させる効果。
 
+use crate::random::Halt;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::super::targets::UnseenTargets;
+use super::super::zones::Appearing;
 use super::super::{
     CardDb, CardFilter, CardId, CardKind, Ctx, Effect, Game, InstanceId, Latent, MAX_BOARD,
-    RandomValue, ReserveCard, ReserveMutation, ReserveZone, Seat, SigilKind, Tribes, Unit, Unseen,
+    RandomValue, ReserveCard, ReserveMutation, ReserveZone, Seat, SigilKind, Tribes, Unit,
     step_count,
 };
 use crate::reserve::{try_card_ids, try_filter};
 
-use crate::moments::StageKind;
+use crate::moments::{StageKind, ViewEvent};
 use crate::occurrence::{BoardLeave, EnterSpec, Occurrence};
-use crate::trace::{DrawMethod, Picker, SeatSet, Selector};
+use crate::trace::{Decided, DrawMethod, Narrow, Picked, Picker, RandomClass, SeatSet, Selector};
+
+/// 枠 `slot` の札をどう決めたか。合法手で選んだ枠には `Pick` がある。
+fn slot_decided(ctx: &Ctx, slot: usize) -> Decided {
+    ctx.chosen_groups
+        .get(slot)
+        .copied()
+        .flatten()
+        .map_or(Decided::Unrecorded, Decided::Picked)
+}
 
 impl Game {
-    /// `ids` の順にデッキから消滅させ、退出をまとめて記録する。消滅した個体は両者に非公開。
-    fn banish_from_deck(&mut self, seat: Seat, ids: &[InstanceId]) -> Result<(), Unseen> {
+    /// `ids` の順にデッキから消滅させ、退出をまとめて記録する。消滅した個体は両者に非公開で、減った枚数だけを知らせる。
+    fn banish_from_deck(
+        &mut self,
+        seat: Seat,
+        ids: &[InstanceId],
+        how: Decided,
+    ) -> Result<(), Halt> {
         let mut removed = Vec::with_capacity(ids.len());
         for &id in ids {
             let index = self
@@ -39,8 +55,10 @@ impl Game {
                 cards: &removed,
                 known_to: SeatSet::NONE,
                 kinds_known_to: SeatSet::NONE,
+                how,
             });
         }
+        self.record_deck_count(seat, -(removed.len() as i32));
         Ok(())
     }
 
@@ -69,7 +87,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         match effect {
             Effect::Summon(card, n) => {
                 for _ in 0..step_count(self.eval_value(db, n, ctx)?) {
@@ -137,8 +155,8 @@ impl Game {
                 for _ in 0..step_count(self.eval_value(db, n, ctx)?) {
                     let seat = ctx.controller;
                     // 山札は順の無い集まりなので、中から乱数で1枚選ぶ [fact:deck.draw-random]。
-                    let Some(card) = self.take_deck_card_any(seat) else {
-                        self.deck_out(seat);
+                    let Some(card) = self.take_deck_card_any(seat)? else {
+                        self.deck_out(seat)?;
                         break;
                     };
                     self.draw_into(db, ctx, card, DrawMethod::Any)?;
@@ -158,7 +176,7 @@ impl Game {
                     }
                     // 条件に合うカードの中からランダムに1枚引く [fact:deck.draw-random]。
                     let card = self
-                        .take_deck_card(ctx.controller, &candidates, true)
+                        .take_deck_card(ctx.controller, &candidates, true)?
                         .expect("a candidate exists");
                     self.draw_into(db, ctx, card, DrawMethod::Matching(filter))?;
                 }
@@ -185,7 +203,7 @@ impl Game {
                     .filter_map(|(i, cost)| (cost == highest).then_some(i))
                     .collect();
                 let card = self
-                    .take_deck_card(seat, &top, true)
+                    .take_deck_card(seat, &top, true)?
                     .expect("a candidate exists");
                 self.draw_into(db, ctx, card, DrawMethod::HighestCost(filter))?;
             }
@@ -200,6 +218,13 @@ impl Game {
                     let at = ctx.source_selector.clone();
                     let into = Latent::new(*new, SeatSet::of(ctx.controller));
                     self.transform_reserve_cards(db, ctx, at, &[id], into)?;
+                    // 【融合】による変身は両者に見える [rule:fusion.revealed]。
+                    // それ以外の手札での変身は持ち主だけが知るので知らせない [rule:visible.hand-events]。
+                    // 封を解いた対局でも判定できるように、記録ではなく解決中の能力で区別する。
+                    if ctx.fused_ability {
+                        let seat = ctx.controller;
+                        self.record(|| ViewEvent::FusedTransformed { seat, card: *new });
+                    }
                 }
             }
             Effect::AddGaugeToHand(n) => {
@@ -230,7 +255,7 @@ impl Game {
                     }
                     let candidates: Vec<RandomValue> =
                         pool.iter().map(|&card| RandomValue::Card(card)).collect();
-                    let position = self.pick_private(ctx.controller, &candidates);
+                    let position = self.pick_private(ctx.controller, &candidates)?;
                     let card = pool.remove(position);
                     if *distinct {
                         pool.retain(|&c| c != card);
@@ -261,6 +286,7 @@ impl Game {
                     .collect();
                 // 山札は順の無い集まりなので、消滅させる順は中身で決める。
                 gone.sort_by(ReserveCard::deck_order);
+                let banished = gone.len() as i32;
                 for card in gone {
                     let (kind, _) = card.seen()?;
                     self.player_mut(seat).banished.push(kind);
@@ -272,8 +298,11 @@ impl Game {
                         cards: &removed,
                         known_to: SeatSet::NONE,
                         kinds_known_to: SeatSet::NONE,
+                        how: Decided::Whole,
                     });
                 }
+                // 減った分と増えた分は別の出来事にする。
+                self.record_deck_count(seat, -banished);
                 for &card in cards {
                     let id = self.alloc_id();
                     let p = self.player_mut(seat);
@@ -290,6 +319,7 @@ impl Game {
                         known_to: SeatSet::ALL,
                     });
                 }
+                self.record_deck_count(seat, cards.len() as i32);
                 self.settle_deck(db, seat)?;
             }
             Effect::TransformDeckBottomToVictory => {
@@ -311,20 +341,23 @@ impl Game {
                 let ids: Vec<InstanceId> = gone.iter().map(|c| c.id).collect();
                 // 条件は文面から、消滅した枚数はデッキの枚数の変化から両者に分かる [rule:visible.counts]。
                 // 条件に合う札が無かったことも分かるので、0枚でも選択を記録する。
-                self.trace_pick(
+                let picked = self.trace_pick(
                     Selector::Zone {
                         seat,
                         zone: ReserveZone::Deck,
                         filter: Box::new(filter.clone()),
+                        narrow: Narrow::All,
                     },
                     Picker::Effect(seat),
                     &ids,
                     SeatSet::NONE,
+                    SeatSet::ALL,
+                    true,
                     None,
                     &ids,
                     false,
                 );
-                self.banish_from_deck(seat, &ids)?;
+                self.banish_from_deck(seat, &ids, Decided::Picked(picked))?;
             }
             Effect::SummonDestroyedFollowers { count, distinct } => {
                 let mut pool: Vec<CardId> = self
@@ -338,7 +371,7 @@ impl Game {
                     }
                     let candidates: Vec<RandomValue> =
                         pool.iter().map(|&card| RandomValue::Card(card)).collect();
-                    let card = pool.remove(self.pick_public(&candidates));
+                    let card = pool.remove(self.pick_public(&candidates)?);
                     if *distinct {
                         pool.retain(|&c| c != card);
                     }
@@ -359,7 +392,7 @@ impl Game {
                 if !pool.is_empty() {
                     let candidates: Vec<RandomValue> =
                         pool.iter().map(|&card| RandomValue::Card(card)).collect();
-                    let card = pool[self.pick_private(seat, &candidates)];
+                    let card = pool[self.pick_private(seat, &candidates)?];
                     let id = self.alloc_id();
                     let p = self.player_mut(seat);
                     p.cards_created += 1;
@@ -373,6 +406,7 @@ impl Game {
                         ids: &[id],
                         known_to: SeatSet::of(seat),
                     });
+                    self.record_deck_count(seat, 1);
                     self.settle_deck(db, seat)?;
                 }
             }
@@ -412,7 +446,12 @@ impl Game {
             }
             Effect::TransformChosenToEnemyDeckCopy(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
-                let group = ctx.chosen_groups.get(*slot).copied().flatten();
+                let group = ctx
+                    .chosen_groups
+                    .get(*slot)
+                    .copied()
+                    .flatten()
+                    .and_then(Picked::group);
                 let enemy = ctx.controller.other();
                 for (index, id) in ids.into_iter().enumerate() {
                     // 山札の中から種類だけを選ぶ（個体と状態は要らない）。
@@ -422,7 +461,7 @@ impl Game {
                     }
                     let candidates: Vec<RandomValue> =
                         deck.iter().map(|&card| RandomValue::Card(card)).collect();
-                    let card = deck[self.pick_constrained(enemy, &candidates)];
+                    let card = deck[self.pick_constrained(enemy, &candidates)?];
                     let at = group.map(|group| Selector::Element { group, index });
                     // 変身先は相手のデッキのカードで、持ち主だけが知る。
                     let into = Latent::new(card, SeatSet::of(ctx.controller));
@@ -468,8 +507,12 @@ impl Game {
                             .min()
                             .expect("the group is not empty")
                     } else {
-                        let candidates = self.deck_values(seat, &positions);
-                        let position = self.pick_constrained(seat, &candidates);
+                        let position = self.pick_deck(
+                            RandomClass::Constrained,
+                            seat,
+                            Some(&positions),
+                            false,
+                        )?;
                         self.player(seat).deck[positions[position]].id
                     };
                     for &i in &positions {
@@ -481,27 +524,43 @@ impl Game {
                     }
                 }
                 // デッキの枚数が変わらなければ重複が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
-                self.trace_pick(
-                    Selector::DeckDuplicates { seat },
+                let picked = self.trace_pick(
+                    Selector::Zone {
+                        seat,
+                        zone: ReserveZone::Deck,
+                        filter: Box::new(CardFilter::ANY),
+                        narrow: Narrow::Duplicates,
+                    },
                     Picker::Effect(seat),
                     &gone,
                     SeatSet::NONE,
+                    SeatSet::ALL,
+                    true,
                     None,
                     &duplicates,
                     false,
                 );
-                self.banish_from_deck(seat, &gone)?;
+                self.banish_from_deck(seat, &gone, Decided::Picked(picked))?;
             }
             Effect::Discard(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
-                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::ALL)?;
+                let how = slot_decided(ctx, *slot);
+                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::ALL, how)?;
             }
             Effect::DiscardHandExcept(keep) => {
                 let ids =
                     self.hand_ids_where(ctx.controller, UnseenTargets::Fail, |c| c != *keep)?;
-                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::ALL)?;
+                self.discard(
+                    db,
+                    ctx,
+                    |h| ids.contains(&h.id),
+                    SeatSet::ALL,
+                    Decided::Public,
+                )?;
             }
-            Effect::DiscardHand => self.discard(db, ctx, |_| true, SeatSet::ALL)?,
+            Effect::DiscardHand => {
+                self.discard(db, ctx, |_| true, SeatSet::ALL, Decided::Whole)?;
+            }
             Effect::DiscardHandMatching(filter) => {
                 let seat = ctx.controller;
                 let ids: Vec<InstanceId> = self
@@ -511,53 +570,64 @@ impl Game {
                     .collect();
                 // 何を捨てたかは持ち主だけが知る [rule:discard.hand-clue]。
                 // 捨てる手札の条件は文面で公開なので、条件と選んだ個体を積む（個体は持ち主だけが知る）。
-                if !ids.is_empty() {
-                    self.trace_pick(
-                        Selector::Zone {
-                            seat,
-                            zone: ReserveZone::Hand,
-                            filter: Box::new(filter.clone()),
-                        },
-                        Picker::Effect(seat),
-                        &ids,
-                        SeatSet::of(seat),
-                        None,
-                        &ids,
-                        false,
-                    );
-                }
-                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::of(seat))?;
+                // 手札が減らなければ合う札が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
+                let picked = self.trace_pick(
+                    Selector::Zone {
+                        seat,
+                        zone: ReserveZone::Hand,
+                        filter: Box::new(filter.clone()),
+                        narrow: Narrow::All,
+                    },
+                    Picker::Effect(seat),
+                    &ids,
+                    SeatSet::of(seat),
+                    SeatSet::ALL,
+                    true,
+                    None,
+                    &ids,
+                    false,
+                );
+                let how = Decided::Picked(picked);
+                self.discard(db, ctx, |h| ids.contains(&h.id), SeatSet::of(seat), how)?;
             }
             Effect::DiscardRandomHandMatching { filter, then } => {
                 // 手札の候補から1枚だけ捨てる：候補と選んだ番号も、捨てたカードも持ち主だけが知る [rule:discard.hand-clue]。
                 // 候補が無ければ捨てず、続きも働かない。
                 let seat = ctx.controller;
                 let matching = self.hand_matches(db, seat, filter, ctx, |_| true)?;
-                if matching.is_empty() {
-                    return Ok(());
-                }
-                let candidates: Vec<RandomValue> = matching
-                    .iter()
-                    .map(|&(i, _)| self.hand_value(seat, i))
-                    .collect();
-                let id = matching[self.pick_private(seat, &candidates)].1;
+                let chosen = if matching.is_empty() {
+                    None
+                } else {
+                    let candidates: Vec<RandomValue> = matching
+                        .iter()
+                        .map(|&(i, _)| self.hand_value(seat, i))
+                        .collect();
+                    Some(matching[self.pick_private(seat, &candidates)?].1)
+                };
                 let ids: Vec<InstanceId> = matching.iter().map(|&(_, id)| id).collect();
                 // 候補の条件は文面で公開、選んだ個体は持ち主だけが知る。
-                self.trace_pick(
+                // 手札が減らなければ合う札が無かったと両者に分かるので、0枚でも選択を記録する [rule:visible.counts]。
+                let picked = self.trace_pick(
                     Selector::Zone {
                         seat,
                         zone: ReserveZone::Hand,
                         filter: Box::new(filter.clone()),
+                        narrow: Narrow::All,
                     },
                     Picker::Random(seat),
-                    &[id],
+                    chosen.as_slice(),
                     SeatSet::of(seat),
+                    SeatSet::ALL,
+                    true,
                     None,
                     &ids,
                     false,
                 );
-                self.discard(db, ctx, |h| h.id == id, SeatSet::of(seat))?;
-                self.exec(db, then, ctx)?;
+                if let Some(id) = chosen {
+                    let how = Decided::Picked(picked);
+                    self.discard(db, ctx, |h| h.id == id, SeatSet::of(seat), how)?;
+                    self.exec(db, then, ctx)?;
+                }
             }
             Effect::ReturnToHand(t) => {
                 let targets = self.target_units(db, t, ctx)?;
@@ -598,25 +668,53 @@ impl Game {
             }
             Effect::HandToDeck(slot) => {
                 let ids = ctx.chosen.get(*slot).cloned().unwrap_or_default();
+                let seat = ctx.controller;
                 // 手札の順は左から。山札は順の無い集まりなので位置は関係ない。カードは手札での変化を保つ [rule:hand-to-deck.keeps]。
-                self.hand_to_deck(db, ctx.controller, |h| ids.contains(&h.id))?;
+                let how = slot_decided(ctx, *slot);
+                self.hand_to_deck(db, seat, |h| ids.contains(&h.id), how)?;
             }
             Effect::CopyHandLeft(n) => {
                 // コピーはコスト変更を含む手札での変化を引き継ぐ [rule:copy.hand-left]。
+                let seat = ctx.controller;
                 let originals: Vec<ReserveCard> = self
-                    .player(ctx.controller)
+                    .player(seat)
                     .hand
                     .iter()
                     .take(usize::from(*n))
                     .cloned()
                     .collect();
-                let from = Selector::Zone {
-                    seat: ctx.controller,
+                let ids: Vec<InstanceId> = originals.iter().map(|card| card.id).collect();
+                // 手札がn枚未満だと右に加えたコピーも左からn枚に含まれるので、コピー元は最初に1度だけ選ぶ。
+                // コピーする枚数は効果とコピー前の手札の枚数から両者に分かる [rule:visible.counts]。
+                let picked = self.trace_pick(
+                    Selector::Zone {
+                        seat,
+                        zone: ReserveZone::Hand,
+                        filter: Box::new(CardFilter::ANY),
+                        narrow: Narrow::Leftmost(*n),
+                    },
+                    Picker::Effect(seat),
+                    &ids,
+                    SeatSet::of(seat),
+                    SeatSet::ALL,
+                    false,
+                    None,
+                    &ids,
+                    false,
+                );
+                // 封をしていない対局では `Pick` のまとまりが無い。代わりに渡す手札全体の選択条件は記録に残らない。
+                let unrecorded = Selector::Zone {
+                    seat,
                     zone: ReserveZone::Hand,
                     filter: Box::new(CardFilter::ANY),
+                    narrow: Narrow::All,
                 };
-                for original in originals {
-                    self.add_copy(db, ctx, &from, original)?;
+                for (index, original) in originals.into_iter().enumerate() {
+                    let element = picked
+                        .group()
+                        .map(|group| Selector::Element { group, index });
+                    let from = element.as_ref().unwrap_or(&unrecorded);
+                    self.add_copy(db, ctx, from, SeatSet::of(seat), original)?;
                 }
             }
             Effect::CopyEnemyHand(n) => {
@@ -639,7 +737,7 @@ impl Game {
                         .iter()
                         .map(|&(i, _)| self.hand_value(enemy, i))
                         .collect();
-                    let position = self.pick_constrained(enemy, &candidates);
+                    let position = self.pick_constrained(enemy, &candidates)?;
                     let (_, original) = pool.remove(position);
                     self.add_copy(
                         db,
@@ -648,7 +746,9 @@ impl Game {
                             seat: ctx.controller.other(),
                             zone: ReserveZone::Hand,
                             filter: Box::new(CardFilter::ANY),
+                            narrow: Narrow::All,
                         },
+                        SeatSet::NONE,
                         original,
                     )?;
                 }
@@ -673,8 +773,8 @@ impl Game {
                     }
                     // 候補は相手のデッキの残りのカード。コピーした側が知るのは、コピーしたカードだけ。
                     let indices: Vec<usize> = pool.iter().map(|&(i, _)| i).collect();
-                    let candidates = self.deck_values(enemy, &indices);
-                    let position = self.pick_constrained(enemy, &candidates);
+                    let position =
+                        self.pick_deck(RandomClass::Constrained, enemy, Some(&indices), false)?;
                     let (_, mut original) = pool.remove(position);
                     original.try_apply_mutation(
                         db,
@@ -688,7 +788,9 @@ impl Game {
                             seat: ctx.controller.other(),
                             zone: ReserveZone::Deck,
                             filter: Box::new(CardFilter::ANY),
+                            narrow: Narrow::All,
                         },
+                        SeatSet::NONE,
                         original,
                     )?;
                 }
@@ -717,7 +819,7 @@ impl Game {
                         break;
                     }
                     // カードはデッキにある姿で出る。手札で受けたステータスとキーワードの変化も一緒に来る [rule:hand-to-deck.keeps]。
-                    let Some(mut card) = self.take_deck_card(seat, &candidates, false) else {
+                    let Some(mut card) = self.take_deck_card(seat, &candidates, false)? else {
                         unreachable!("the candidates are not empty")
                     };
                     cards.push(card.seen()?.0);
@@ -757,29 +859,33 @@ impl Game {
                         .iter()
                         .map(|&(i, _)| self.hand_value(seat, i))
                         .collect();
-                    let position = self.pick_private(seat, &values);
+                    let position = self.pick_private(seat, &values)?;
                     gone.push(pool.remove(position).1);
                 }
                 // 戻す手札は乱数で選んだので、選んだ個体を積む（持ち主だけが知る）。
-                self.trace_pick(
+                let picked = self.trace_pick(
                     Selector::Zone {
                         seat,
                         zone: ReserveZone::Hand,
                         filter: Box::new(CardFilter::ANY),
+                        narrow: Narrow::All,
                     },
                     Picker::Random(seat),
                     &gone,
                     SeatSet::of(seat),
+                    SeatSet::ALL,
+                    true,
                     None,
                     &candidates,
                     false,
                 );
-                self.hand_to_deck(db, seat, |h| gone.contains(&h.id))?;
+                let how = Decided::Picked(picked);
+                self.hand_to_deck(db, seat, |h| gone.contains(&h.id), how)?;
             }
             Effect::HandAllToDeck => {
                 // この段だけを数える（「…を2回行う」は毎回数え直す）。
                 ctx.returned = self.player(ctx.controller).hand.len();
-                self.hand_to_deck(db, ctx.controller, |_| true)?;
+                self.hand_to_deck(db, ctx.controller, |_| true, Decided::Whole)?;
             }
             Effect::AddToDeck(card, n) => {
                 let seat = ctx.controller;
@@ -798,6 +904,7 @@ impl Game {
                         known_to: SeatSet::of(seat),
                     });
                 }
+                self.record_deck_count(seat, i32::from(*n));
                 self.settle_deck(db, seat)?;
             }
             Effect::SummonOneOf { cards, enemy } => {
@@ -808,7 +915,7 @@ impl Game {
                 };
                 let candidates: Vec<RandomValue> =
                     cards.iter().map(|&card| RandomValue::Card(card)).collect();
-                let card = cards[self.pick_public(&candidates)];
+                let card = cards[self.pick_public(&candidates)?];
                 if let Some(id) = self.summon(db, seat, card)? {
                     ctx.referents.push_summoned(id);
                 }
@@ -845,7 +952,7 @@ impl Game {
                     }
                     let candidates: Vec<RandomValue> =
                         pool.iter().map(|&card| RandomValue::Card(card)).collect();
-                    let card = pool.remove(self.pick_public(&candidates));
+                    let card = pool.remove(self.pick_public(&candidates)?);
                     if *distinct {
                         pool.retain(|&c| c != card);
                     }
@@ -857,9 +964,9 @@ impl Game {
             Effect::DrawForOpponent(n) => {
                 let opp = ctx.controller.other();
                 for _ in 0..*n {
-                    let Some(card) = self.take_deck_card_any(opp) else {
+                    let Some(card) = self.take_deck_card_any(opp)? else {
                         // デッキが0枚で引く [rule:zones.deck-out]。
-                        self.deck_out(opp);
+                        self.deck_out(opp)?;
                         break;
                     };
                     // ふつうのドローと同じく、これを引いたとき・カードを引いたときの能力が働き、手札が上限なら燃える [rule:draw.when-drawn-by-opponent] [rule:zones.hand-limit]。
@@ -882,7 +989,7 @@ impl Game {
                     pool.iter().map(|&card| RandomValue::Card(card)).collect();
                 for id in ids {
                     // 1体ずつ別々に引く。変身なので「場に出たとき」は働かない [rule:transform.no-enter]。
-                    let card = pool[self.pick_constrained(ctx.controller, &candidates)];
+                    let card = pool[self.pick_constrained(ctx.controller, &candidates)?];
                     self.transform_unit(db, id, card)?;
                 }
             }
@@ -901,7 +1008,7 @@ impl Game {
                         break;
                     }
                     let card = self
-                        .take_deck_card(seat, &candidates, true)
+                        .take_deck_card(seat, &candidates, true)?
                         .expect("a candidate exists");
                     cards.push(card.seen()?.0);
                     self.draw_into(db, ctx, card, DrawMethod::Matching(filter))?;
@@ -918,18 +1025,17 @@ impl Game {
                     };
                     // コピーは手札での変更（攻撃力・体力・キーワード・融合）を引き継ぐ [rule:hand-to-board.copy]。
                     self.player_mut(seat).cards_created += 1;
+                    let mut copy = self.player(seat).hand[i].clone();
                     if self.player(seat).board.len() >= MAX_BOARD {
-                        let (card, _) = self.player(seat).hand[i].seen()?;
-                        self.player_mut(seat).banished.push(card);
+                        self.vanish_on_arrival(db, seat, Appearing::Card(&copy))?;
                         continue;
                     }
-                    let mut copy = self.player(seat).hand[i].clone();
                     copy.id = self.alloc_id();
                     let id = copy.id;
-                    self.enter_board(db, seat, &copy)?;
-                    if let Some(unit) = self.unit_mut(id) {
-                        unit.copy_source = InstanceId::HAND_COPY;
-                    }
+                    // 登場を知らせる時点でコピーと分かるように、場に置く前に印を付ける。
+                    let mut unit = self.fresh_unit(db, &copy)?;
+                    unit.copy_source = InstanceId::HAND_COPY;
+                    self.place_unit(db, seat, unit);
                     // 相手のターン終了時にこれを破壊する、というテキストを「それ」が持つ（(card:10172320)）。
                     // 「それ」は出したコピー [rule:text.works-as-holder]。
                     ctx.referents.push_summoned(id);
@@ -968,12 +1074,12 @@ impl Game {
                     .collect();
                 let candidates: Vec<RandomValue> =
                     pool.iter().map(|&card| RandomValue::Card(card)).collect();
-                let card = pool[self.pick_public(&candidates)];
+                let card = pool[self.pick_public(&candidates)?];
                 self.player_mut(seat).cards_created += 1;
                 // 場が埋まっていれば、選んだフォロワーは一度現れてすぐ消滅する [rule:zones.board-overflow-created]。
                 // 場に出ていないので「それ」は積まず、「場で消滅したとき」も働かない [rule:zones.board-overflow-created]。
                 if self.player(seat).board.len() >= MAX_BOARD {
-                    self.player_mut(seat).banished.push(card);
+                    self.vanish_on_arrival(db, seat, Appearing::New(card))?;
                     return Ok(());
                 }
                 let id = self.alloc_id();
@@ -993,7 +1099,7 @@ impl Game {
                     // コピーの作り方は `copy_unit_to_board` に揃える（破壊の印を写さない・手札の分を公開する）[rule:copy.banished]。
                     let gone =
                         self.in_stage(StageKind::Leave, |game| game.banish_unit(db, seat, i));
-                    self.copy_unit_to_board(db, ctx.controller, seat, &gone, ctx);
+                    self.copy_unit_to_board(db, ctx.controller, seat, &gone, ctx)?;
                 }
             }
             Effect::CopyToBoard(t, count) => {
@@ -1012,7 +1118,7 @@ impl Game {
                             continue;
                         }
                         let original = self.player(seat).board[i].clone();
-                        self.copy_unit_to_board(db, ctx.controller, seat, &original, ctx);
+                        self.copy_unit_to_board(db, ctx.controller, seat, &original, ctx)?;
                     }
                 }
             }
@@ -1032,7 +1138,7 @@ impl Game {
                     return Ok(());
                 };
                 let seat = ctx.controller;
-                self.copy_unit_to_board(db, seat, gone.form.seat, unit, ctx);
+                self.copy_unit_to_board(db, seat, gone.form.seat, unit, ctx)?;
             }
             Effect::SummonDeadCard => {
                 // 死んだユニットのカード。与えられたラストワードは `ctx.gone` から読む（自分のカードはテキストを与えたカード）。
@@ -1062,11 +1168,11 @@ impl Game {
         source: Seat,
         original: &Unit,
         ctx: &mut Ctx,
-    ) {
+    ) -> Result<(), Halt> {
         self.player_mut(seat).cards_created += 1;
         if self.player(seat).board.len() >= MAX_BOARD {
-            self.player_mut(seat).banished.push(original.card);
-            return;
+            self.vanish_on_arrival(db, seat, Appearing::Copy(original))?;
+            return Ok(());
         }
         let nid = self.alloc_id();
         let mut copy = Unit {
@@ -1086,5 +1192,6 @@ impl Game {
         }
         self.place_unit(db, seat, copy);
         ctx.referents.push_summoned(nid);
+        Ok(())
     }
 }

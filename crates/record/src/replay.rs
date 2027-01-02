@@ -1,6 +1,7 @@
 //! 記録を渡されたカードデータで再生する。
 //!
-//! `opening` の下の値で `Game::new_with_values` を作り、指し手ごとに、その行の下と続く `turn` の行の下の値を `Game::give_values` で渡して `Game::step` で流す [kamo:values]。
+//! `opening` の下の値を [`Values`] にまとめ、`Game::new_with` に渡して対局を始める [kamo:values]。
+//! 各手では、指し手の行とそれに続く `turn` の行の下にある値を [`Values`] にまとめ、`Game::step_with` に渡す [kamo:values]。
 //! `opening`・`end`・`result` のハッシュを照らし、行の `id` と席の印がその時点の盤面と違えば最初の食い違いとして報告する。
 //! `hash` の無い区切りは照らさない。
 //! 値と合法手の食い違いでは、そこで止まる。
@@ -8,7 +9,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use cardsim_core::{ActionError, CardDb, CardId, Event, Game, RandomValue, ReserveCard, Seat};
+use cardsim_core::{
+    CardDb, CardId, Event, Game, RandomValue, ReserveCard, Seat, StepError, Values,
+};
 use cardsim_kamo::{
     ActionCard, AttackTarget, BodyLine, CardValue, ChoosePick, Position, Record, Row, board_hash,
     row_to_action,
@@ -28,7 +31,7 @@ pub enum Stop {
 
 /// 対局記録の再生結果と照合結果。
 pub struct Replay {
-    /// `games[0]` は `Game::new_with_values` の直後の状態、`games[i + 1]` は指し手 `i` の後の状態。
+    /// `games[0]` は `Game::new_with` の直後の状態、`games[i + 1]` は指し手 `i` の後の状態。
     /// 再生が止まったときは、止まった手より前までの盤面。
     pub games: Vec<Game>,
     /// 記録の `opening` のハッシュが再生した盤面と一致するか。`hash` の無い `opening` は照らさないので真。
@@ -110,8 +113,9 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
     for deck in &mut decks {
         deck.sort_unstable();
     }
-    let opening_values = opening_values(record);
-    let mut game = Game::new_with_values(db, decks, opening_values).map_err(ReplayError::Setup)?;
+    let opening_values = Values::new(opening_values(record));
+    let (_, game) = Game::new_with(db, decks, opening_values);
+    let mut game = game.map_err(ReplayError::Setup)?;
 
     // `hash` の無い区切りは照らさない（食い違いにも一致にも数えない）[kamo:hash]。
     let initial_hash_matches = record
@@ -138,7 +142,7 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
         let line = &record.body[index];
         let Some(action) = row_to_action(line) else {
             if matches!(line.row, Row::Opening(_)) && !opening_seen {
-                // 初手の値は `new_with_values` が使う。
+                // 初手の値は `new_with` が使う。
                 opening_seen = true;
                 index += 1;
                 continue;
@@ -166,23 +170,23 @@ pub fn replay(db: &CardDb, record: &Record) -> Result<Replay, ReplayError> {
         {
             first_mark_mismatch = Some(step);
         }
-        let mut next = game.clone();
-        next.give_values(values.iter().map(|(value, _)| value.clone()).collect());
-        match next.step(db, action) {
-            Ok(()) => {}
-            // 記録の値が尽きたのも候補に無いのも、記録の誤りとして同じに止める。
-            Err(ActionError::RandomValue | ActionError::NeedsValue(_)) => {
+        let given = Values::new(values.iter().map(|(value, _)| value.clone()).collect());
+        let next = match game.clone().step_with(db, action, given).1 {
+            Ok(next) => next,
+            // 記録の値が足りない場合も、候補に無い場合も、余る場合も、値の食い違いとして再生を止める。
+            Err(StepError::Stopped) => {
                 first_value_mismatch = Some(step);
                 stop_line = Some(index);
                 break;
             }
-            Err(ActionError::Unseen { .. }) => unreachable!("a replayed game has no unseen card"),
-            Err(ActionError::Illegal) => {
+            Err(StepError::Unseen { .. }) => unreachable!("a replayed game has no unseen card"),
+            Err(StepError::OutOfRange) => unreachable!("values answer with a candidate"),
+            Err(StepError::Illegal) => {
                 first_illegal = Some(step);
                 stop_line = Some(index);
                 break;
             }
-        }
+        };
         // 引いたかの語が core の印に適合するか。適合しなければ値の食い違いとして止める。
         let trace = next.trace().expect("a replayed game keeps the record");
         let random: Vec<&Event> = trace

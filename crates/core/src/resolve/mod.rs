@@ -19,6 +19,7 @@
 //! - `filters` は `FusionFilter`・`CardFilter` への適合を扱う。
 //! - `effects` は `Game::exec_step` のケースを、効果の種類でまとめたもの。
 
+use crate::random::Halt;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -34,7 +35,7 @@ use crate::state::{
     MAX_BOARD, MAX_HAND, MAX_PP, Pending, Phase, Pick, Player, QueueEntry, QueueItem, Queued,
     ReserveCard, ReserveMutation, ReserveZone, Seat, Slot, Unit, Unseen,
 };
-use crate::trace::{GroupRef, HandPublic, Latent, SeatSet, Selector};
+use crate::trace::{GroupRef, HandPublic, Latent, Picked, SeatSet, Selector};
 
 use referent::ReferentGroups;
 
@@ -111,6 +112,8 @@ pub(crate) struct Ctx {
     pub fused_cost: i32,
     /// 解決中のカードの「これに【融合】した種類」（`Value::FusedKinds`）。
     pub fused_kinds: usize,
+    /// 解決中の能力のトリガーが `Trigger::Fused` か。
+    pub fused_ability: bool,
     /// `Effect::Remember` が覚えたユニット（`Target::Remembered`）。
     pub remembered: Vec<InstanceId>,
     /// `Effect::HandAllToDeck` がデッキに戻したカード（`Value::ReturnedCount`）。
@@ -154,7 +157,7 @@ pub(crate) struct Ctx {
     /// 直前の `target_units` が手札・デッキの個体を選んだときの、記録の当て先（[`crate::trace::Selector`]）。
     pub reserve_at: Option<Selector>,
     /// この能力で選んだ手札のカードの、記録のまとまり（選択の枠ごと）。
-    pub chosen_groups: Vec<Option<GroupRef>>,
+    pub chosen_groups: Vec<Option<Picked>>,
     /// この能力で加えたカードの、記録のまとまり（最初の1枚の [`crate::trace::Event::Enter`]）。
     pub added_group: Option<GroupRef>,
     /// `Effect::Remember` が覚えた集まりの、記録の当て先。
@@ -230,12 +233,7 @@ impl Game {
         self.mutate_targets(db, ctx, ids, ReserveMutation::Buff { atk, life });
     }
 
-    pub(crate) fn exec(
-        &mut self,
-        db: &CardDb,
-        effect: &Effect,
-        ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    pub(crate) fn exec(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) -> Result<(), Halt> {
         if self.is_over() {
             return Ok(());
         }
@@ -250,7 +248,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let unpayable = self.unpayable_steps(db, effect, ctx);
         let outer = core::mem::replace(&mut ctx.unpayable, unpayable);
         let result = self.exec(db, effect, ctx);
@@ -259,7 +257,7 @@ impl Game {
     }
 
     /// リーダーを参照せずに `effect` を働かせる。`exec` がこれを包む。
-    fn exec_step(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) -> Result<(), Unseen> {
+    fn exec_step(&mut self, db: &CardDb, effect: &Effect, ctx: &mut Ctx) -> Result<(), Halt> {
         match effect {
             Effect::Seq(..)
             | Effect::If(..)

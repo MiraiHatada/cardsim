@@ -2,7 +2,8 @@
 //! 長く回すのは `cargo run -p cardsim-probe --release --example fuzz`。
 
 use cardsim_core::{
-    Action, CardDb, Game, Moment, Phase, Rng, Seat, Stage, StageKind, StatsChange, ViewEvent,
+    Action, CardDb, Game, Moment, Phase, Rng, Seat, SeatSet, Stage, StageKind, StatsChange, Values,
+    ViewEvent,
 };
 use cardsim_probe::fuzz::{self, Follow, FuzzOptions, Policy, Setup};
 
@@ -74,8 +75,8 @@ fn a_full_game_replays_with_its_random_values() {
     };
     let mut actual = Game::new(&db, setup.decks.clone(), setup.seed).expect("valid decks");
     let opening = values(&actual);
-    let mut replay = Game::new_with_values(&db, setup.decks.clone(), opening)
-        .expect("the opening values replay");
+    let (_, replay) = Game::new_with(&db, setup.decks.clone(), Values::new(opening));
+    let mut replay = replay.expect("the opening values replay");
     assert_eq!(replay.state_hash(), actual.state_hash(), "the opening");
     let mut rng = Rng::new(setup.seed ^ 0x5EED);
     let mut steps = 0;
@@ -93,10 +94,13 @@ fn a_full_game_replays_with_its_random_values() {
             random_steps += 1;
         }
         steps += 1;
-        replay.give_values(step_values);
-        replay
-            .step(&db, action)
-            .expect("the values replay the step");
+        let (answers, result) = replay.step_with_values(&db, action, step_values);
+        result.unwrap_or_else(|error| {
+            panic!(
+                "the values replay the step: {error:?} {:?}",
+                answers.failure()
+            )
+        });
         assert_eq!(
             replay.state_hash(),
             actual.state_hash(),
@@ -842,7 +846,7 @@ fn a_boundary_that_ends_the_game_on_its_confirming_choose_is_checked() {
         step_moments
             .iter()
             .map(|moment| match &moment.event {
-                ViewEvent::Played { seat, card } => format!("played {seat:?} {}", card.raw()),
+                ViewEvent::Played { seat, card, .. } => format!("played {seat:?} {}", card.raw()),
                 ViewEvent::LeaderDamaged { seat, amount } => {
                     format!("leader damaged {seat:?} {amount}")
                 }
@@ -1057,4 +1061,156 @@ fn check_moments_catches_wrong_leader_mark_events() {
     };
     let message = reported(&expired, &broken);
     assert!(message.contains("does not match"), "{message}");
+}
+
+/// スペルのプレイと素材1枚の【融合】について、それぞれ前後の盤面と途中の経過を返す。
+/// スペルは場を埋めて1枚あふれさせてから、デッキのカードをすべて消滅させる。
+fn banishing_steps() -> (CardDb, [(Game, Game, Vec<Moment>); 2]) {
+    use cardsim_core::{
+        Ability, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Effect, FusionFilter, Pick,
+        ReserveCard, Tribes, Trigger,
+    };
+
+    const SPELL: u32 = 1;
+    const FOLLOWER: u32 = 2;
+    const FUSER: u32 = 3;
+    let mut db = CardDb::new();
+    db.insert(CardDef {
+        id: CardId::new(SPELL),
+        name: "fill the board and banish the deck".to_string(),
+        kind: CardKind::Spell,
+        cost: 1,
+        abilities: vec![Ability::new(
+            Trigger::Spell,
+            Effect::Seq(vec![
+                Effect::Summon(CardId::new(FOLLOWER), 6.into()),
+                Effect::BanishDeck(CardFilter::ANY),
+            ]),
+        )],
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(FOLLOWER),
+        name: "follower".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        ..Default::default()
+    });
+    db.insert(CardDef {
+        id: CardId::new(FUSER),
+        name: "fuser".to_string(),
+        kind: CardKind::Follower,
+        cost: 1,
+        atk: 1,
+        life: 1,
+        abilities: vec![
+            Ability::new(Trigger::Fused, Effect::Seq(Vec::new())).choose(
+                ChoiceFilter::FusionMaterial(FusionFilter::Kind {
+                    kind: None,
+                    class: None,
+                    tribe: Tribes::NONE,
+                }),
+                9,
+            ),
+        ],
+        ..Default::default()
+    });
+    let decks = [
+        vec![CardId::new(FOLLOWER); 40],
+        vec![CardId::new(FOLLOWER); 40],
+    ];
+    let step = |hand: &[u32], actions: &[Action]| {
+        let mut game = Game::new(&db, decks.clone(), 5).expect("the decks are valid");
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("mulligan");
+        game.step(&db, Action::Mulligan { swap: 0 })
+            .expect("mulligan");
+        let hand = hand
+            .iter()
+            .map(|&card| ReserveCard::new(game.alloc_id(), CardId::new(card)))
+            .collect();
+        let me = &mut game.players[Seat::First.index()];
+        me.hand = hand;
+        me.max_pp = 10;
+        me.pp = 10;
+        let before = game.clone();
+        let moments = actions
+            .iter()
+            .flat_map(|&action| game.step_recording(&db, action).expect("a legal action"))
+            .collect();
+        (before, game, moments)
+    };
+    let spell = step(&[SPELL], &[Action::Play { hand: 0 }]);
+    let fusion = step(
+        &[FUSER, FOLLOWER],
+        &[Action::Fuse { hand: 0 }, Action::Choose(Pick::Hand(1))],
+    );
+    (db, [spell, fusion])
+}
+
+/// 消滅枚数、デッキの枚数、出来事の公開範囲の誤りを検出する。
+#[test]
+fn check_moments_catches_unaccounted_banishes_deck_changes_and_private_events() {
+    let (_, [spell, fusion]) = banishing_steps();
+    for (before, after, moments) in [&spell, &fusion] {
+        fuzz::check_moments(before, after, moments).expect("the recorded moments are right");
+    }
+    let without = |moments: &[Moment], wanted: fn(&ViewEvent) -> bool| {
+        let mut broken = moments.to_vec();
+        let at = broken
+            .iter()
+            .position(|moment| wanted(&moment.event))
+            .expect("the event is recorded");
+        broken.remove(at);
+        broken
+    };
+    let error = |(before, after, _): &(Game, Game, Vec<Moment>), broken: &[Moment]| {
+        fuzz::check_moments(before, after, broken).expect_err("the broken moments are reported")
+    };
+
+    let broken = without(&spell.2, |e| matches!(e, ViewEvent::Vanished { .. }));
+    let found = error(&spell, &broken);
+    assert!(found.contains("banished in the step"), "{found}");
+
+    let broken = without(&spell.2, |e| {
+        matches!(e, ViewEvent::DeckCountChanged { .. })
+    });
+    let found = error(&spell, &broken);
+    assert!(found.contains("the deck changed by"), "{found}");
+
+    error(
+        &fusion,
+        &without(&fusion.2, |e| matches!(e, ViewEvent::Fused { .. })),
+    );
+
+    // 最後の出来事の後でデッキを1枚減らす。
+    let (before, after, moments) = &fusion;
+    let mut shorter = after.clone();
+    shorter.players[Seat::Second.index()].deck.remove(0);
+    let found = fuzz::check_moments(before, &shorter, moments).expect_err("the deck shrank");
+    assert!(found.contains("the deck changed by -1"), "{found}");
+
+    // すぐ消滅したカードの公開範囲を持ち主だけに変える。
+    let mut broken = spell.2.clone();
+    let at = broken
+        .iter()
+        .position(|m| matches!(m.event, ViewEvent::Vanished { .. }))
+        .expect("the vanished card");
+    broken[at].known_to = SeatSet::of(Seat::First);
+    let found = error(&spell, &broken);
+    assert!(found.contains("known to one seat alone"), "{found}");
+}
+
+#[test]
+fn check_is_legal_catches_a_disagreement() {
+    let listed = [Action::EndTurn];
+    let agrees = |action| action == Action::EndTurn;
+    assert_eq!(fuzz::check_is_legal(&listed, agrees), Ok(()));
+    for lie in [Action::Play { hand: 0 }, Action::EndTurn] {
+        let error = fuzz::check_is_legal(&listed, |action| agrees(action) != (action == lie))
+            .expect_err("one action disagrees");
+        assert!(error.contains(&format!("{lie:?}")), "{error}");
+    }
 }

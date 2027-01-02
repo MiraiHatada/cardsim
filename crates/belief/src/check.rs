@@ -100,9 +100,13 @@ pub enum CheckKind {
     UnexpectedPrivate,
     /// 手札の選択が、仮説の手札の候補と矛盾する。候補があるのに選んでいない、候補に無い個体を選んだ、選べなければプレイできない選択が空。
     HandChoice,
-    /// 効果が選んだ個体の数が公開の枚数と違うか、条件に合う個体と一致しないか、直後に退出した個体と一致しない。
+    /// 効果で選んだ個体が選択条件に合わないか、枚数が記録と違うか、直後に退出した個体やコピー元と一致しない。
+    /// 手札から選んだ場合は個体の順も手札の並びと照合する。
     /// 重複を消滅させる効果では、選んだ個体を除くと同名のカードが1枚ずつ残るかを確かめる。
     EffectPick,
+    /// 乱数で選んだ個体に候補外のものか重複があるか、直後に退出した個体と一致しない。
+    /// 枚数が記録と違う場合や、候補があるのに1枚も選ばなかった場合も含む。
+    RandomPick,
     /// 仮説の記録をたどり直せない。
     Replay,
 }
@@ -215,8 +219,8 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
     let mut gathered_known_empty: UnordMap<GroupRef, bool> = UnordMap::new();
     // 加えた・引いた・コピーした出どころで手札に入った個体。結果を隠す選択肢の当て先にできるかを決める。
     let mut added_by_push: Vec<InstanceId> = Vec::new();
-    // 効果が選んだ個体。直後に退出する個体と照合する。
-    let mut effect_picked: Option<Vec<InstanceId>> = None;
+    // 直後に領域を出る個体と、退出の記録と食い違ったときに報告する検査の種類。
+    let mut leaving: Option<(CheckKind, Vec<InstanceId>)> = None;
     for event in &completed {
         // まとまりは、手札に加えた・引いたカードの当て先 [rule:referent.same-sentence]。
         let unwrapped = match event {
@@ -390,24 +394,28 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
                 at,
             });
         }
-        if let Some(picked) = effect_picked.take()
-            && !matches!(event, Event::Leave { cards, .. } if same_ids(&cards.truth, &picked))
+        if let Some((kind, picked)) = leaving.take()
+            && !moves_out(event, &picked)
         {
-            report.failures.push(Finding {
-                kind: CheckKind::EffectPick,
-                at,
-            });
+            report.failures.push(Finding { kind, at });
         }
+        // 観測者だけが知る `Private` 内の選択も検査する。
         if let Event::Pick {
-            by: cardsim_core::Picker::Effect(_),
+            by,
             picked,
+            leaves: true,
             ..
-        } = event
+        } = unwrapped
             && !picked.truth.is_empty()
         {
-            effect_picked = Some(picked.truth.clone());
+            let kind = match by {
+                cardsim_core::Picker::Effect(_) => Some(CheckKind::EffectPick),
+                cardsim_core::Picker::Random(_) => Some(CheckKind::RandomPick),
+                cardsim_core::Picker::Player(_) => None,
+            };
+            leaving = kind.map(|kind| (kind, picked.truth.clone()));
         }
-        check_before(db, &replay, event, known, at, &mut report);
+        check_before(db, &replay, unwrapped, known, at, &mut report);
         if replay.apply(event).is_err() {
             report.failures.push(Finding {
                 kind: CheckKind::Replay,
@@ -577,18 +585,56 @@ fn leaves_one_of_each(deck: &[cardsim_core::ReserveCard], picked: &[InstanceId])
     left == kinds
 }
 
-/// 仮説で効果が選んだ個体が、その時点の選択条件を満たすか。
-fn effect_pick_matches(replay: &Replay<'_>, selector: &Selector, picked: &[InstanceId]) -> bool {
-    match selector {
-        Selector::DeckDuplicates { seat } => {
-            leaves_one_of_each(&replay.reserves()[seat.index()].deck, picked)
-        }
-        Selector::Zone { .. }
-        | Selector::Choice { .. }
-        | Selector::Group(_)
-        | Selector::Element { .. }
-        | Selector::FuseTarget { .. } => resolves_to(replay, selector, picked),
+/// 手札・デッキを出た個体が `picked` と一致するか。手札からデッキへの移動はデッキへの `Enter` で記録する。
+fn moves_out(event: &Event, picked: &[InstanceId]) -> bool {
+    match event {
+        Event::Leave { cards, .. }
+        | Event::Enter {
+            source: EnterSource::Moved { .. },
+            cards,
+            ..
+        } => same_ids(&cards.truth, picked),
+        _ => false,
     }
+}
+
+/// 仮説で効果が選んだ個体がその時点の選択条件に合うか。
+fn effect_pick_matches(replay: &Replay<'_>, selector: &Selector, picked: &[InstanceId]) -> bool {
+    let Selector::Zone {
+        seat, zone, narrow, ..
+    } = selector
+    else {
+        return resolves_to(replay, selector, picked);
+    };
+    let reserve = &replay.reserves()[seat.index()];
+    if narrow.keeps_one_of_each() {
+        let cards = match zone {
+            cardsim_core::ReserveZone::Hand => &reserve.hand,
+            cardsim_core::ReserveZone::Deck => &reserve.deck,
+        };
+        return leaves_one_of_each(cards, picked);
+    }
+    match zone {
+        // 手札は並びに意味があるので、選んだ順も手札の並びに合わせる。
+        cardsim_core::ReserveZone::Hand => {
+            resolved_ids(replay, selector).is_some_and(|resolved| resolved == picked)
+        }
+        cardsim_core::ReserveZone::Deck => resolves_to(replay, selector, picked),
+    }
+}
+
+/// 乱数で選んだ個体がすべて候補に含まれ、重複が無いか。候補があれば1枚以上選ぶ。
+fn random_pick_matches(replay: &Replay<'_>, selector: &Selector, picked: &[InstanceId]) -> bool {
+    let Some(candidates) = resolved_ids(replay, selector) else {
+        return false;
+    };
+    if picked.is_empty() {
+        return candidates.is_empty();
+    }
+    picked
+        .iter()
+        .enumerate()
+        .all(|(i, id)| candidates.contains(id) && !picked[..i].contains(id))
 }
 
 /// 仮説の手札の選択が、その時点の候補と矛盾しないか。
@@ -661,8 +707,41 @@ fn check_before(
             },
             _,
         ) => {
-            // 枚数は公開なので、個体の数と違えば直後の退出を照合できない。
-            if *count != picked.truth.len() || !effect_pick_matches(replay, from, &picked.truth) {
+            if count.truth != picked.truth.len()
+                || !effect_pick_matches(replay, from, &picked.truth)
+            {
+                fail(report, CheckKind::EffectPick);
+            }
+        }
+        (
+            Event::Pick {
+                from,
+                count,
+                by: cardsim_core::Picker::Random(_),
+                picked,
+                ..
+            },
+            _,
+        ) => {
+            if count.truth != picked.truth.len()
+                || !random_pick_matches(replay, from, &picked.truth)
+            {
+                fail(report, CheckKind::RandomPick);
+            }
+        }
+        // コピー元が `Element` の指す個体と一致するかを確かめる。
+        (
+            Event::Enter {
+                source:
+                    EnterSource::CopyOf {
+                        from: from @ Selector::Element { .. },
+                        of,
+                    },
+                ..
+            },
+            _,
+        ) => {
+            if !resolves_to(replay, from, &of.truth) {
                 fail(report, CheckKind::EffectPick);
             }
         }
@@ -956,9 +1035,13 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                     KnowledgeSource::Generated {
                         card: Reveal::Hidden,
                     } => add(UncheckedKind::GeneratedKind, at),
+                    // `Element` が指すコピー元は検査済み。
                     KnowledgeSource::CopyOf {
-                        of: Reveal::Hidden, ..
-                    } => add(UncheckedKind::CopySource, at),
+                        from,
+                        of: Reveal::Hidden,
+                    } if !matches!(from, Selector::Element { .. }) => {
+                        add(UncheckedKind::CopySource, at);
+                    }
                     KnowledgeSource::Drawn { method }
                         if matches!(cards, Reveal::Hidden)
                             && method.filter().is_some_and(|f| f.cost.is_some()) =>
@@ -984,13 +1067,14 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                 len,
                 ..
             } => {
-                // 効果が選んだ個体と直後に退出した個体は照合済み。
-                let picked_by_effect = at.checked_sub(1).is_some_and(|before| {
+                // 効果や乱数で選んだ個体と直後に退出した個体は照合済み。
+                let picked_to_leave = at.checked_sub(1).is_some_and(|before| {
                     matches!(
                         &events[before],
                         KnowledgeEvent::Pick {
-                            by: cardsim_core::Picker::Effect(_),
+                            by: cardsim_core::Picker::Effect(_) | cardsim_core::Picker::Random(_),
                             count: Reveal::Known(count),
+                            leaves: true,
                             ..
                         } if count == len
                     )
@@ -998,7 +1082,7 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
                 if matches!(cards, Reveal::Hidden)
                     && matches!(kinds, Reveal::Hidden)
                     && !matches!(to, LeaveTo::Played)
-                    && !picked_by_effect
+                    && !picked_to_leave
                 {
                     add(UncheckedKind::HiddenLeave, at);
                 }
@@ -1015,10 +1099,10 @@ fn mark_unchecked(events: &[KnowledgeEvent], report: &mut CheckReport) {
             KnowledgeEvent::DrawMissed {
                 filter, distinct, ..
             } if *distinct || filter.cost.is_some() => add(UncheckedKind::MissContext, at),
-            // 効果が選んだ個体は検査済み。
+            // 効果や乱数で選んだ個体は検査済み。
             KnowledgeEvent::Pick {
                 picked: Reveal::Hidden,
-                by: cardsim_core::Picker::Player(_) | cardsim_core::Picker::Random(_),
+                by: cardsim_core::Picker::Player(_),
                 ..
             } => add(UncheckedKind::HiddenPick, at),
             KnowledgeEvent::Mutate {

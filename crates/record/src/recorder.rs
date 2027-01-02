@@ -76,7 +76,7 @@ struct PendingTurn {
 
 impl Recorder {
     /// 対局記録を開始する。
-    /// `game` は `Game::new`（または値で始めた `Game::new_with_values`）の直後の盤面で、封をしていること。
+    /// `game` は `Game::new`（または値で始めた `Game::new_with`）の直後の盤面で、封をしていること。
     ///
     /// `seats` のデッキは `Game::new` に渡した並び（カードIDの昇順）。
     pub fn new(game: &Game, seats: [SeatInput; 2], format: Format) -> Result<Self, RecorderError> {

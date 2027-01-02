@@ -4,10 +4,10 @@
 
 use alloc::vec::Vec;
 
-use crate::action::{Action, ActionError};
+use crate::action::{Action, StepError};
 use crate::card::{CardDb, CardId};
-use crate::moments::MomentLog;
-use crate::random::{GivenValues, RandomValue};
+use crate::moments::Listeners;
+use crate::random::{Dealer, RandomValue, Values};
 use crate::state::{
     Activation, Game, InstanceId, LeaderArea, LeaderMarks, Phase, ReserveState, Seat, Unit,
 };
@@ -63,13 +63,15 @@ pub struct HiddenSide<'a> {
     pub leader_marks: &'a Timed<LeaderMarks>,
 }
 
-/// 中身の無い札を持つ盤面。手を指すたびに乱数の結果の並びを渡す。
+/// 中身の無い札を持つ盤面。
+///
+/// 隠した盤面では乱数の種を使わず、[`HiddenGame::step_with`] で進行役に結果を尋ねる。
 #[derive(Clone, Debug)]
 pub struct HiddenGame(Game);
 
 impl Game {
     /// 盤面を複製し、`cards` で指定した手札・山札の個体から中身を抜く。
-    /// 複製から経過の記録を外し、乱数の結果を外から渡す方式に切り替える。
+    /// 複製からは、対局の記録と経過の記録を外す。
     ///
     /// # Errors
     ///
@@ -121,8 +123,7 @@ impl Game {
             }
         }
         game.history.unseal();
-        game.moments = MomentLog::default();
-        game.given = GivenValues::new(Vec::new());
+        game.listeners = Listeners::default();
         Ok(HiddenGame(game))
     }
 }
@@ -196,37 +197,66 @@ impl HiddenGame {
         self.0.legal_actions(db)
     }
 
+    /// [`Game::is_legal`] と同じ判定。中身の無い札を参照するため合法手の一覧から除いた手には偽を返す。
+    pub fn is_legal(&self, db: &CardDb, action: Action) -> bool {
+        self.0.is_legal(db, action)
+    }
+
     /// 合法手の並びと、中身の無い札を参照したため除外した候補の有無。
     pub fn legal_actions_with_dropped(&self, db: &CardDb) -> (Vec<Action>, bool) {
         self.0.legal_actions_with_dropped(db)
     }
 
-    /// `values` を乱数の結果として `action` を実行する。失敗しても盤面は変わらない。
+    /// [`Game::step_with`] と同じく、進行役に尋ねながら1手進める。失敗したら盤面は返さない。
+    ///
+    /// 進行役には出来事を知らせず、[`Dealer::listens`] も呼ばない。
+    /// 中身の無い札を引いたことを [`crate::ViewEvent`] で表せないため。
     ///
     /// # Errors
     ///
-    /// [`Game::step`] が返すエラー。
+    /// 手が失敗した理由を [`StepError`] で返す。
     ///
     /// # Panics
     ///
     /// 見える札と中身の無い札が混ざった山札が残ったとき。山札に入れる処理が `Game::settle_deck` を通っていない。
     /// 誤った答えを返さないよう、release のビルドでも確かめる。
-    pub fn step(
+    pub fn step_with<D: Dealer>(
+        self,
+        db: &CardDb,
+        action: Action,
+        dealer: D,
+    ) -> (D, Result<Self, StepError>) {
+        let (dealer, result) = self.0.step_dealt(db, action, dealer, false);
+        let result = result.map(|game| {
+            assert_no_mixed_deck(&game);
+            Self(game)
+        });
+        (dealer, result)
+    }
+
+    /// [`Game::step_with_values`] と同じく、指定した値で1手進める。失敗しても盤面は変わらない。
+    ///
+    /// # Panics
+    ///
+    /// [`HiddenGame::step_with`] と同じく、見える札と中身の無い札が混ざった山札が残ったとき。
+    pub fn step_with_values(
         &mut self,
         db: &CardDb,
         action: Action,
         values: Vec<RandomValue>,
-    ) -> Result<(), ActionError> {
-        self.0.give_values(values);
-        self.0.step(db, action)?;
-        let mixed = self.0.players.iter().any(|p| {
-            let cards = p.deck.cards();
-            let unseen = cards.iter().filter(|card| card.is_unseen()).count();
-            unseen > 0 && unseen < cards.len()
-        });
-        assert!(!mixed, "a deck mixes seen and unseen cards");
-        Ok(())
+    ) -> (Values, Result<(), StepError>) {
+        let (values, next) = self.clone().step_with(db, action, Values::new(values));
+        (values, next.map(|next| *self = next))
     }
+}
+
+fn assert_no_mixed_deck(game: &Game) {
+    let mixed = game.players.iter().any(|p| {
+        let cards = p.deck.cards();
+        let unseen = cards.iter().filter(|card| card.is_unseen()).count();
+        unseen > 0 && unseen < cards.len()
+    });
+    assert!(!mixed, "a deck mixes seen and unseen cards");
 }
 
 #[cfg(test)]
@@ -413,12 +443,13 @@ mod tests {
         game.hide(&deck_ids_of(game, seat)).expect("a whole deck")
     }
 
-    fn play_first(db: &CardDb, game: &mut HiddenGame) -> Result<(), ActionError> {
-        game.step(db, Action::Play { hand: 0 }, Vec::new())
+    fn play_first(db: &CardDb, game: &mut HiddenGame) -> Result<(), StepError> {
+        game.step_with_values(db, Action::Play { hand: 0 }, Vec::new())
+            .1
     }
 
-    fn is_unseen_stop(result: &Result<(), ActionError>) -> bool {
-        matches!(result, Err(ActionError::Unseen { .. }))
+    fn is_unseen_stop(result: &Result<(), StepError>) -> bool {
+        matches!(result, Err(StepError::Unseen { .. }))
     }
 
     fn whole_deck_is_unseen(game: &HiddenGame, seat: Seat) -> bool {
@@ -473,7 +504,8 @@ mod tests {
         let life = hidden.side(seat.other()).life;
         let value = RandomValue::UnseenDeckCard { seat };
         hidden
-            .step(&db, Action::Play { hand: 0 }, vec![value])
+            .step_with_values(&db, Action::Play { hand: 0 }, vec![value])
+            .1
             .expect("nothing about the drawn card is asked");
         assert_eq!(hidden.side(seat.other()).life, life - 1);
     }
@@ -484,18 +516,19 @@ mod tests {
         let (game, seat) = table(&db, &[DISCARD_RANDOM, PLAIN, SPELL]);
         let mut hidden = game.hide(&[hand_id(&game, seat, 2)]).expect("a hand card");
         let picked_unseen = RandomValue::UnseenHandCard { seat, position: 1 };
-        assert!(is_unseen_stop(&hidden.step(
-            &db,
-            Action::Play { hand: 0 },
-            vec![picked_unseen]
-        )));
+        assert!(is_unseen_stop(
+            &hidden
+                .step_with_values(&db, Action::Play { hand: 0 }, vec![picked_unseen])
+                .1
+        ));
         let picked_seen = RandomValue::HandCard {
             seat,
             position: 0,
             card: CardId::new(PLAIN),
         };
         hidden
-            .step(&db, Action::Play { hand: 0 }, vec![picked_seen])
+            .step_with_values(&db, Action::Play { hand: 0 }, vec![picked_seen])
+            .1
             .expect("the unseen card is not asked about");
         let left: Vec<Option<CardId>> = hidden
             .hand(seat)
@@ -558,7 +591,8 @@ mod tests {
         let mut hidden = with_hidden_deck(&game, seat);
         play_first(&db, &mut hidden).expect("the spell starts the choice");
         hidden
-            .step(&db, Action::Choose(Pick::Hand(0)), Vec::new())
+            .step_with_values(&db, Action::Choose(Pick::Hand(0)), Vec::new())
+            .1
             .expect("a plain card returns");
         assert_eq!(hidden.side(seat).deck_len, game.player(seat).deck.len() + 1);
         assert!(whole_deck_is_unseen(&hidden, seat));
@@ -594,11 +628,12 @@ mod tests {
             .push(CardId::new(PLAIN));
         let mut hidden = with_hidden_deck(&game, seat);
         hidden
-            .step(
+            .step_with_values(
                 &db,
                 Action::Play { hand: 0 },
                 vec![RandomValue::Card(CardId::new(PLAIN))],
             )
+            .1
             .expect("the card is added");
         assert_eq!(hidden.side(seat).deck_len, game.player(seat).deck.len() + 1);
         assert!(whole_deck_is_unseen(&hidden, seat));
@@ -615,7 +650,8 @@ mod tests {
         let mut hidden = with_hidden_deck(&game, seat);
         let values = vec![RandomValue::UnseenDeckCard { seat }];
         hidden
-            .step(&db, Action::Mulligan { swap: 1 }, values)
+            .step_with_values(&db, Action::Mulligan { swap: 1 }, values)
+            .1
             .expect("one card is swapped");
         assert!(whole_deck_is_unseen(&hidden, seat));
     }
@@ -627,13 +663,14 @@ mod tests {
         let mut hidden = with_hidden_deck(&game, seat);
         play_first(&db, &mut hidden).expect("the spell starts the choice");
         let mut other = hidden.clone();
-        assert!(is_unseen_stop(&hidden.step(
-            &db,
-            Action::Choose(Pick::Hand(0)),
-            Vec::new()
-        )));
+        assert!(is_unseen_stop(
+            &hidden
+                .step_with_values(&db, Action::Choose(Pick::Hand(0)), Vec::new())
+                .1
+        ));
         other
-            .step(&db, Action::Choose(Pick::Hand(1)), Vec::new())
+            .step_with_values(&db, Action::Choose(Pick::Hand(1)), Vec::new())
+            .1
             .expect("a card without direct summon returns");
     }
 
@@ -678,6 +715,24 @@ mod tests {
             game.hide(&[card.id]).err(),
             Some(HideError::Pending(card.id))
         );
+    }
+
+    #[test]
+    fn a_hidden_board_leaves_the_trace_behind() {
+        let db = db();
+        let (game, seat) = table(&db, &[PLAIN]);
+        assert!(game.trace().is_some());
+        assert!(with_hidden_deck(&game, seat).0.trace().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "a deck mixes seen and unseen cards")]
+    fn a_step_that_leaves_a_mixed_deck_panics() {
+        let db = db();
+        let (mut game, seat) = table(&db, &[PLAIN]);
+        let card = game.player_mut(seat).deck.iter_mut().next();
+        card.expect("a deck card").blank();
+        let _ = play_first(&db, &mut HiddenGame(game));
     }
 
     #[test]

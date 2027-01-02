@@ -70,6 +70,28 @@ fn legal_actions_have_distinct_indices_in_random_games() {
     }
 }
 
+/// 引き直すカードは戻す前に山札から引くので、山札の枚数までしか引き直せない。
+#[test]
+fn a_redraw_never_takes_more_cards_than_the_deck_has() {
+    let db = db();
+    for (size, choices) in [(4, 1), (5, 5), (6, 11), (7, 15), (8, 16)] {
+        let game = Game::new(&db, [deck(1, size), deck(1, 40)], 1).expect("a game");
+        let legal = game.legal_actions(&db);
+        assert_eq!(legal.len(), choices, "a deck of {size}");
+        for swap in 0..=u8::MAX {
+            let action = Action::Mulligan { swap };
+            assert_eq!(
+                game.is_legal(&db, action),
+                legal.contains(&action),
+                "{swap}"
+            );
+        }
+        for action in legal {
+            game.clone().step(&db, action).expect("a legal redraw");
+        }
+    }
+}
+
 /// 手札が `OPENING_HAND` より多いマリガンでは、`legal_actions` の `debug_assert` が止める。
 /// 手札を直接書いて `OPENING_HAND` 枚より多くする。
 ///

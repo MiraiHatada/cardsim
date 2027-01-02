@@ -358,8 +358,8 @@ fn a_drawn_hand_fact_hides_the_card_and_cost_from_the_opponent() {
         &[PLAIN; 10],
         1,
     );
-    common::next_draw_is(&mut game, Seat::First, DRAWN_WATCHER);
-    common::play(&mut game, &db, Seat::First, common::DRAW_SPELL);
+    let values = common::next_draw_value(&game, Seat::First, DRAWN_WATCHER);
+    common::play_with(&mut game, &db, Seat::First, common::DRAW_SPELL, values);
     let watcher = game
         .player(Seat::First)
         .hand
@@ -432,8 +432,8 @@ fn a_drawn_hand_fact_hides_the_keyword_from_the_opponent() {
         &[PLAIN; 10],
         1,
     );
-    common::next_draw_is(&mut game, Seat::First, KEYWORD_CARD);
-    common::play(&mut game, &db, Seat::First, common::DRAW_SPELL);
+    let values = common::next_draw_value(&game, Seat::First, KEYWORD_CARD);
+    common::play_with(&mut game, &db, Seat::First, common::DRAW_SPELL, values);
     for seat in [Seat::First, Seat::Second] {
         let knowledge = PlayerKnowledge::observe(&game, seat).expect("knowledge");
         let mut seen = Vec::new();
@@ -474,8 +474,8 @@ fn a_candidate_fills_the_drawn_cost_for_the_opponent_hand_watch() {
         &[PLAIN; 10],
         1,
     );
-    common::next_draw_is(&mut game, Seat::First, DRAWN_WATCHER);
-    common::play(&mut game, &db, Seat::First, common::DRAW_SPELL);
+    let values = common::next_draw_value(&game, Seat::First, DRAWN_WATCHER);
+    common::play_with(&mut game, &db, Seat::First, common::DRAW_SPELL, values);
     let drawn = game
         .player(Seat::First)
         .hand
@@ -559,8 +559,8 @@ fn a_candidate_fills_a_changed_cost_from_the_drawn_discount() {
         me.max_pp = 10;
         me.pp = 10;
     }
-    common::next_draw_is(&mut game, Seat::First, DRAWN_WATCHER);
-    common::play(&mut game, &db, Seat::First, common::DRAW_SPELL);
+    let values = common::next_draw_value(&game, Seat::First, DRAWN_WATCHER);
+    common::play_with(&mut game, &db, Seat::First, common::DRAW_SPELL, values);
     common::play(&mut game, &db, Seat::First, DRAWN_WATCHER);
     let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
     let truth = Hypothesis::from_truth(&game, Seat::Second).expect("sealed");

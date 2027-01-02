@@ -1,4 +1,5 @@
-//! ゲームの状態。このモジュールの型はすべて単なるデータなので `Game::clone` は安く、同じ seed と行動の列から作ったゲームは等しい。
+//! ゲームの状態。このモジュールの型はすべて単なるデータなので `Game::clone` は安い。
+//! 進行役を使わない対局では、デッキと乱数の種と行動の並びが同じなら同じ盤面になる。
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -9,13 +10,13 @@ use core::ops::BitOr;
 use crate::card::{CardDb, CardDef, CardId, CardKind, Keywords, Tribes};
 use crate::deck::Deck;
 use crate::effect::{
-    AbilityHome, ChoiceFilter, Event, EvolutionKind, EvolutionMethod, PlayFacts, Rewrite, Trigger,
-    TurnSide, WatchEvent, Zone,
+    Ability, AbilityHome, AbilityRead, ChoiceFilter, Cond, Effect, Event, EvolutionKind,
+    EvolutionMethod, PlayFacts, Rewrite, Trigger, TurnSide, Value, WatchEvent, Zone,
 };
 use crate::enact::{Enactment, PendingDraft};
-use crate::moments::MomentLog;
+use crate::moments::Listeners;
 use crate::occurrence::{EnterSpec, Occurrence};
-use crate::random::{GameRng, GivenValues, RandomValue};
+use crate::random::{Dealer, DealerSlot, GameRng, Halt};
 use crate::tally::Tally;
 use crate::timed::Timed;
 use crate::trace::{DrawMethod, GroupRef, History, SeatSet};
@@ -279,7 +280,7 @@ pub struct Unit {
     /// このユニットが場のユニットのコピーなら、手札の分を受け継いだ元の個体。
     /// コピーでなければ [`InstanceId::NONE`]、手札のカードのコピーなら [`InstanceId::HAND_COPY`]。コピーしたことは相手に見える。
     pub copy_source: InstanceId,
-    /// `fused_kinds` が両プレイヤーに見える [rule:copy.steal-reveals]。
+    /// `fused_kinds` が両プレイヤーに見える [rule:copy.steal-reveals]。奪ったコピーの `fused_kinds` は、詳細に出る分だけに減らしてある。
     pub fused_public: bool,
     /// 印刷されたタイプと【リアニメイト】で得る死者など、付与されたタイプの和。
     pub tribes: Tribes,
@@ -455,7 +456,42 @@ impl Unit {
         }
         self.hand_granted = 0;
         self.copy_source = InstanceId::NONE;
+        self.fused_kinds = self.told_fused_kinds(db);
         self.fused_public = true;
+    }
+
+    /// 融合した種類の数のうち、持ち主が開いた詳細に出る分 [fact:screen.card-detail]。
+    /// 場でまだ働く能力が読まなければ0、融合したかどうかだけを読むなら1まで。
+    fn told_fused_kinds(&self, db: &CardDb) -> u8 {
+        let abilities: Vec<&Ability> = self
+            .abilities(db)
+            .map(|(card, index, _)| &db.get(card).abilities[usize::from(index)])
+            .collect();
+        let mut live: Vec<AbilityRead<'_>> = abilities
+            .iter()
+            .filter(|ability| ability.works_on_board())
+            .flat_map(|ability| ability.reads())
+            .collect();
+        // 自身の【ファンファーレ】を場で働かせ直すカードでは、【ファンファーレ】もまだ働く [rule:enter.activate-again]。
+        if live
+            .iter()
+            .any(|read| matches!(read, AbilityRead::Step(Effect::ActivateOwnFanfare)))
+        {
+            live.extend(
+                db.get(self.card)
+                    .abilities(Trigger::Fanfare)
+                    .flat_map(Ability::reads),
+            );
+        }
+        live.iter()
+            .map(|read| match read {
+                AbilityRead::Cond(Cond::FusedKindsAtLeast(1)) => self.fused_kinds.min(1),
+                AbilityRead::Cond(Cond::FusedKindsAtLeast(_))
+                | AbilityRead::Value(Value::FusedKinds) => self.fused_kinds,
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// 場で与えられたテキスト（与えた順）。相手に見える。
@@ -1258,8 +1294,10 @@ pub enum SetupError {
         seat: Seat,
         zone: ReserveZone,
     },
-    /// 与えた値が初手の候補に無い・種類が違う・尽きた、または余った。
-    RandomValue,
+    /// [`Game::new_with`] の進行役がやめた。[`Dealer::finish`] が断ったときも含む。
+    Stopped,
+    /// [`Game::new_with`] の進行役の答えた番号が候補の外。
+    OutOfRange,
 }
 
 /// [`Game::from_parts`] に渡す、候補の盤面の部品。
@@ -1277,6 +1315,18 @@ pub struct GameParts {
     pub seed: u64,
 }
 
+/// 乱数の種を持つか。盤面ではないので、等値比較に入らない。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seeded(pub(crate) bool);
+
+impl PartialEq for Seeded {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Seeded {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
     pub players: [Player; 2],
@@ -1289,19 +1339,21 @@ pub struct Game {
     pub(crate) next_id: u32,
     /// 席ごとの、持ち主だけが知る変身に次に振る個体のID。
     pub(crate) next_hidden_id: [u32; 2],
-    /// 対局の乱数。引くのは `random.rs` の区分つきのメソッドだけ。
+    /// 対局の乱数。引くのは `random` モジュールの区分つきのメソッドだけ。
     pub(crate) rng: GameRng,
-    /// 外から与えた値の列。空なら乱数を引く。`Game::new_with_values` か `Game::give_values` で置くと、乱数の代わりに前から使う。
-    /// 一度置いたら、以後の指し手はどれも値を置いてから指す（値の要らない手は空の列）。盤面ではなく入力なので、等値比較とハッシュに入らない。
-    pub(crate) given: GivenValues,
+    /// [`Game::step_with`] などの間だけ預かる進行役。空なら種から引く。行動と行動の間ではいつも空。
+    /// 盤面ではなく入力なので、複製には写らず、等値比較とハッシュに入らない。
+    pub(crate) dealer: DealerSlot,
+    /// `rng` から乱数を引けるか。[`Game::new_with`] で始めた対局は偽で、ふつうの [`Game::step`] を断る。
+    pub(crate) seeded: Seeded,
     /// 隠れた領域の出来事の記録。状態ではないので、等値比較とハッシュに入らない。
     pub(crate) history: History,
-    /// 1手の中の経過の記録。`Game::step_recording` の間だけ入る。状態ではないので、等値比較とハッシュに入らない。
-    pub(crate) moments: MomentLog,
+    /// 手を進める間の聞き手（画面と進行役）。等値比較とハッシュには含めない。
+    pub(crate) listeners: Listeners,
 }
 
-/// 盤面のハッシュ。盤面だけを入れ、記録に再生で作れないものは入れない。内部の連番と乱数の状態、与えた値の列、記録と経過がそれにあたる。
-/// 乱数で流した対局と、その値の列で流した対局が同じ盤面なら、同じハッシュになる。
+/// 盤面のハッシュ。内部の連番、乱数の状態、記録と経過は含めない。
+/// 乱数で進めた対局と、その結果を順に与えて再生した対局では、盤面が同じならハッシュも等しい。
 impl core::hash::Hash for Game {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         // `..` を使わずに分解し、欄が増えたらここで止める。足した欄は、このハッシュと記録の盤面の文字列 [kamo:hash] の両方で、入れるかを決める。
@@ -1315,9 +1367,10 @@ impl core::hash::Hash for Game {
             next_id: _,
             next_hidden_id: _,
             rng: _,
-            given: _,
+            dealer: _,
+            seeded: _,
             history: _,
-            moments: _,
+            listeners: _,
         } = self;
         players.hash(state);
         phase.hash(state);
@@ -1415,34 +1468,46 @@ impl Game {
     /// 初期リストの個体のIDは、カードIDの昇順（同じカードIDどうしは入力の並びの順）に振ってある。
     /// 初期リストの並びは意味を持たないので、初手はその中から乱数で選ぶ [fact:deck.draw-random]。
     pub fn new(db: &CardDb, decks: [Vec<CardId>; 2], seed: u64) -> Result<Self, SetupError> {
-        Self::setup(db, decks, GameRng::new(seed), GivenValues::default())
-    }
-
-    /// 値の出どころを外から与えて始める。初手を引く値も `values` から使い、エンジンの乱数は引かない。
-    pub fn new_with_values(
-        db: &CardDb,
-        decks: [Vec<CardId>; 2],
-        values: Vec<RandomValue>,
-    ) -> Result<Self, SetupError> {
-        let rng = GameRng::new(0);
-        let game = Self::setup(db, decks, rng, GivenValues::new(values))?;
-        if game.given.failed() {
-            return Err(SetupError::RandomValue);
-        }
+        let mut game = Self::build(db, decks, GameRng::new(seed), Seeded(true))?;
+        game.draw_opening(db).expect("the seed never stops");
         Ok(game)
     }
 
-    /// 次の指し手で使う値の列を置く。置いた指し手の後に値が余ったら、その指し手は失敗する。
-    /// 列が尽きた所で乱数が引かれたら、指し手は `ActionError::NeedsValue` でその引きの候補を返す。
-    pub fn give_values(&mut self, values: Vec<RandomValue>) {
-        self.given.give(values);
+    /// 乱数の種を持たずに始め、初手を `dealer` に尋ねて引く。進行役は、どう終わっても返す。
+    ///
+    /// この対局は [`Game::step_with`] で進める。ふつうの [`Game::step`] は、種を入れ直すまで断る。
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError`]。デッキの検査で落ちたら、進行役に何も尋ねない。
+    pub fn new_with<D: Dealer>(
+        db: &CardDb,
+        decks: [Vec<CardId>; 2],
+        dealer: D,
+    ) -> (D, Result<Self, SetupError>) {
+        // 種を持たないので、この状態からは引かない。
+        let rng = GameRng::new(0);
+        let built = Self::build(db, decks, rng, Seeded(false));
+        let mut game = match built {
+            Ok(game) => game,
+            Err(error) => return (dealer, Err(error)),
+        };
+        let (dealer, result) = game.with_dealer(dealer, |game| game.draw_opening(db));
+        let result = match result {
+            Ok(()) => Ok(game),
+            Err(Halt::Stopped) => Err(SetupError::Stopped),
+            Err(Halt::OutOfRange) => Err(SetupError::OutOfRange),
+            Err(Halt::Unseen) => unreachable!("a new deck has no unseen card"),
+        };
+        (dealer, result)
     }
 
-    fn setup(
+    /// デッキを検査して、初手を引く前の盤面を作る。
+    fn build(
         db: &CardDb,
         decks: [Vec<CardId>; 2],
         rng: GameRng,
-        given: GivenValues,
+        seeded: Seeded,
     ) -> Result<Self, SetupError> {
         for (deck, seat) in decks.iter().zip([Seat::First, Seat::Second]) {
             if let Some(&missing) = deck.iter().find(|&&c| !db.contains(c)) {
@@ -1477,9 +1542,10 @@ impl Game {
                 InstanceId::hidden_base(Seat::Second),
             ],
             rng,
-            given,
+            dealer: DealerSlot::default(),
+            seeded,
             history: History::default(),
-            moments: MomentLog::default(),
+            listeners: Listeners::default(),
         };
         game.history.seal();
         for seat in [Seat::First, Seat::Second] {
@@ -1509,14 +1575,19 @@ impl Game {
                 });
             }
         }
+        Ok(game)
+    }
+
+    /// 【信仰】を置き、両者の初手を引く。
+    fn draw_opening(&mut self, db: &CardDb) -> Result<(), Halt> {
         for seat in [Seat::First, Seat::Second] {
             // 【信仰】：信仰を持つカードが指す、信仰の持ち主ごとに1つ、始めの値で [rule:faith.placed]。
-            let cards = try_card_ids(game.player(seat).deck.iter())
+            let cards = try_card_ids(self.player(seat).deck.iter())
                 .expect("the initial deck has no unseen card");
             let sources = faith_sources(db, cards);
             for source in sources {
                 let value = db.get(source).faith.expect("a faith source").start;
-                game.player_mut(seat).leader_area.faiths.push(Faith {
+                self.player_mut(seat).leader_area.faiths.push(Faith {
                     source,
                     value,
                     granted: Vec::new(),
@@ -1525,12 +1596,12 @@ impl Game {
             // 初手は山札の集まりから乱数で選ぶだけ [fact:deck.draw-random]。番号は初期リストに振ってある。
             // 手札のカードは持ち主だけが知る [rule:visible.counts]。
             for at in 0..OPENING_HAND {
-                let card = game
-                    .take_deck_card_any(seat)
+                let card = self
+                    .take_deck_card_any(seat)?
                     .expect("deck size checked above");
                 let id = card.id;
-                game.player_mut(seat).hand.push(card);
-                game.commit(Occurrence::EnterReserve {
+                self.player_mut(seat).hand.push(card);
+                self.commit(Occurrence::EnterReserve {
                     seat,
                     zone: ReserveZone::Hand,
                     at,
@@ -1542,7 +1613,7 @@ impl Game {
                 });
             }
         }
-        Ok(game)
+        Ok(())
     }
 
     /// テストが公開欄を直接書いて作った盤面で、その時点の手札・デッキを初期状態として宣言し、封をする。
@@ -1730,19 +1801,19 @@ impl Game {
     /// 封を解き、経過を捨てる。
     pub fn detach_with_seed(&mut self, seed: u64) {
         self.rng = GameRng::new(seed);
-        self.given = GivenValues::default();
+        self.seeded = Seeded(true);
         self.history.unseal();
-        self.moments = MomentLog::default();
+        self.listeners = Listeners::default();
     }
 
     /// 対局の途中で乱数を作り直して新しい `seed` から引く。
     /// 分岐のためのAPIで、記録（封）と経過はそのまま残す。
     ///
-    /// 外から与えた値の列も空にし、以後は乱数から引く。山札は順の無い集まりなので、乱数を替えても山札の扱いは変わらない。
-    /// 新しい seed は観測者に見えない。
+    /// 種を持たない対局（[`Game::new_with`]）も、以後はふつうの [`Game::step`] で進められる。
+    /// 山札には順序が無いので、乱数の種を替えても山札の扱いは変わらない。新しい種は観測者に見えない。
     pub fn renew_random(&mut self, seed: u64) {
         self.rng = GameRng::new(seed);
-        self.given = GivenValues::default();
+        self.seeded = Seeded(true);
     }
 
     /// 部品から候補の盤面を組み立てる。処理待ちは空、記録は持たない（封をしていない）。
@@ -1756,9 +1827,10 @@ impl Game {
             next_id: parts.next_id,
             next_hidden_id: parts.next_hidden_id,
             rng: GameRng::new(parts.seed),
-            given: GivenValues::default(),
+            dealer: DealerSlot::default(),
+            seeded: Seeded(true),
             history: History::default(),
-            moments: MomentLog::default(),
+            listeners: Listeners::default(),
         }
     }
 
@@ -1807,7 +1879,7 @@ impl Game {
 )]
 mod tests {
     use super::*;
-    use crate::moments::{Moment, ViewEvent};
+    use crate::moments::ViewEvent;
 
     /// 対局の記録と1手の中の経過は、分岐の乱数の作り直しでは消えない（`detach_with_seed` との違い）。
     #[test]
@@ -1821,18 +1893,13 @@ mod tests {
         });
         let deck = alloc::vec![CardId::new(1); 8];
         let mut game = Game::new(&db, [deck.clone(), deck], 4).expect("a valid deck");
-        game.moments.start();
-        game.moments.push(Moment {
-            event: ViewEvent::TurnStarted { seat: Seat::First },
-            stage: None,
-            known_to: SeatSet::ALL,
-            game: game.clone(),
-        });
+        game.listeners.start_moments();
+        game.record(|| ViewEvent::TurnStarted { seat: Seat::First });
 
         game.renew_random(5);
         assert!(game.is_sealed(), "the record stays");
         assert!(game.is_recording_moments(), "the moment log stays");
-        assert_eq!(game.moments.finish().len(), 1, "the moments stay");
+        assert_eq!(game.listeners.finish_moments().len(), 1, "the moments stay");
     }
 
     /// 1種類のフォロワーだけの、マリガンをしていない対局。

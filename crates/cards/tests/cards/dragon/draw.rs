@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::common;
-use cardsim_core::ReserveCard;
+use cardsim_core::{ReserveCard, ViewEvent};
 
 // (card:10241120) は【覚醒】なら【ファンファーレ】で1枚引き、【突進】を持つ。
 #[test]
@@ -372,4 +372,40 @@ fn zell_mistralreader_draws_only_in_overflow() {
         play(&db, &mut g, Seat::First, ZELL_MISTRAL, pp);
         assert_eq!(g.player(Seat::First).hand.len(), drawn, "max PP {pp}");
     }
+}
+
+/// 《文面:10843310》
+///
+/// デッキに加えて引くので枚数は戻るが、増えたことは出来事として残る [rule:visible.counts]。
+#[test]
+fn foxfire_tells_the_deck_grew_before_it_draws() {
+    let db = card_db();
+    let mut game = setup(&db, &[FOXFIRE], 7);
+    let deck_len = game.player(Seat::First).deck.len();
+
+    let mut moments = game
+        .step_recording(&db, Action::Play { hand: 0 })
+        .expect("the spell is playable");
+    moments.extend(
+        game.step_recording(&db, Action::Choose(Pick::EnemyLeader))
+            .expect("the enemy leader is a target"),
+    );
+
+    let deck: Vec<(Option<i32>, usize)> = moments
+        .iter()
+        .filter_map(|m| {
+            let amount = match m.event {
+                ViewEvent::DeckCountChanged {
+                    seat: Seat::First,
+                    amount,
+                } => Some(amount),
+                ViewEvent::Drawn {
+                    seat: Seat::First, ..
+                } => None,
+                _ => return None,
+            };
+            Some((amount, m.game.player(Seat::First).deck.len()))
+        })
+        .collect();
+    assert_eq!(deck, [(Some(1), deck_len + 1), (None, deck_len)]);
 }

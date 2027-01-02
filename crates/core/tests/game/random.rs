@@ -159,7 +159,7 @@ mod values {
     use cardsim_core::effect::{FaithDef, FaithGain, RandomDamagePool};
     use cardsim_core::{
         Ability, Action, CardDb, CardDef, CardFilter, CardId, CardKind, Effect, Game, OptionReveal,
-        RandomValue, ReserveState, Seat, Trigger,
+        RandomValue, ReserveState, Seat, StepError, Trigger, Values, ValuesFailure,
     };
 
     /// 記録に積まれた乱数の値。
@@ -172,66 +172,6 @@ mod values {
                 _ => None,
             })
             .collect()
-    }
-
-    /// 乱数の列は区分によらず1本で、区分と席は選ぶ値を変えない。
-    /// 区分を混ぜて続けて引いた値の並びが、同じ盤面から区分を固定して同じ回数引いた値の並びと等しいことを確かめる。
-    #[test]
-    fn the_seat_and_the_class_do_not_change_the_random_stream() {
-        let db = spell_db(Effect::Draw(1.into()), None);
-        let game = castable(&db, &[1, 2, 3], 7);
-        let start = super::random_classes(&game).len();
-        let candidates: Vec<RandomValue> = [1, 2, 3, 4]
-            .iter()
-            .map(|&card| RandomValue::Card(CardId::new(card)))
-            .collect();
-        const DRAWS: usize = 5;
-        // 区分と席を混ぜて引く。
-        let mut mixed = game.clone();
-        let mixed_values: Vec<RandomValue> = (0..DRAWS)
-            .map(|index| match index % 4 {
-                0 => mixed.random_public(&candidates),
-                1 => mixed.random_constrained(Seat::First, &candidates),
-                2 => mixed.random_constrained(Seat::Second, &candidates),
-                _ => mixed.random_private(Seat::Second, &candidates),
-            })
-            .collect();
-        // 同じ盤面から、区分を固定して同じ回数引く。
-        let mut public = game.clone();
-        let public_values: Vec<RandomValue> = (0..DRAWS)
-            .map(|_| public.random_public(&candidates))
-            .collect();
-        let mut constrained = game.clone();
-        let constrained_values: Vec<RandomValue> = (0..DRAWS)
-            .map(|_| constrained.random_constrained(Seat::Second, &candidates))
-            .collect();
-        let mut private = game.clone();
-        let private_values: Vec<RandomValue> = (0..DRAWS)
-            .map(|_| private.random_private(Seat::Second, &candidates))
-            .collect();
-        assert_eq!(
-            mixed_values, public_values,
-            "the class does not change the stream"
-        );
-        assert_eq!(
-            mixed_values, constrained_values,
-            "the class does not change the stream"
-        );
-        assert_eq!(
-            mixed_values, private_values,
-            "the class does not change the stream"
-        );
-        let expected_classes: Vec<cardsim_core::RandomClass> = (0..DRAWS)
-            .map(|index| match index % 4 {
-                0 => cardsim_core::RandomClass::Public,
-                1 | 2 => cardsim_core::RandomClass::Constrained,
-                _ => cardsim_core::RandomClass::Private,
-            })
-            .collect();
-        assert_eq!(
-            &super::random_classes(&mixed)[start..],
-            &expected_classes[..]
-        );
     }
 
     /// 既定から `change` だけを変えた状態の値。
@@ -283,6 +223,20 @@ mod values {
         );
     }
 
+    /// `values` を与えて `action` を指し、`Values` が手を止めたことを確かめて理由を返す。
+    fn refusal(
+        game: &mut Game,
+        db: &CardDb,
+        action: Action,
+        values: Vec<RandomValue>,
+    ) -> ValuesFailure {
+        let (answers, result) = game.step_with_values(db, action, values);
+        assert_eq!(result, Err(StepError::Stopped), "the values stop the move");
+        answers
+            .into_failure()
+            .expect("values stop only for a reason")
+    }
+
     /// `action` を働かせたときに積まれた値を、その前の盤面に与え直して同じ盤面になることを確かめる。
     fn replay_with_values(
         before: &Game,
@@ -295,9 +249,9 @@ mod values {
         actual.step(db, action).expect("the action succeeds");
         let values: Vec<RandomValue> = random_values(&actual)[start..].to_vec();
         let mut replay = before.clone();
-        replay.give_values(values.clone());
         replay
-            .step(db, action)
+            .step_with_values(db, action, values.clone())
+            .1
             .expect("the given values replay the action");
         assert_eq!(
             replay.state_hash(),
@@ -346,11 +300,15 @@ mod values {
             card: CardId::new(2),
             state: None,
         };
-        game.give_values(vec![first.clone(), second.clone()]);
         let class_start = super::random_classes(&game).len();
         let start = random_values(&game).len();
-        game.step(&db, Action::Play { hand: 0 })
-            .expect("the given values draw the cards");
+        game.step_with_values(
+            &db,
+            Action::Play { hand: 0 },
+            vec![first.clone(), second.clone()],
+        )
+        .1
+        .expect("the given values draw the cards");
         assert_eq!(
             &super::random_classes(&game)[class_start..],
             &[cardsim_core::RandomClass::Constrained; 2],
@@ -461,12 +419,17 @@ mod values {
             state.spellboosts = 1;
         });
         let start = random_values(&game).len();
-        game.give_values(vec![RandomValue::DeckCard {
-            seat: Seat::First,
-            card: CardId::new(1),
-            state: returned,
-        }]);
-        game.step(&db, Action::Play { hand: 0 }).unwrap();
+        game.step_with_values(
+            &db,
+            Action::Play { hand: 0 },
+            vec![RandomValue::DeckCard {
+                seat: Seat::First,
+                card: CardId::new(1),
+                state: returned,
+            }],
+        )
+        .1
+        .unwrap();
         let values = &random_values(&game)[start..];
         assert_eq!(values.len(), 1);
         assert!(
@@ -500,20 +463,26 @@ mod values {
         let (plain_id, changed_id) = (plain.id, changed.id);
         player_mut(&mut game, Seat::First).deck = vec![plain, changed].into();
         let mut first = game.clone();
-        first.give_values(vec![RandomValue::DeckCard {
+        let plain_value = RandomValue::DeckCard {
             seat: Seat::First,
             card: CardId::new(1),
             state: None,
-        }]);
-        first.step(&db, Action::Play { hand: 0 }).unwrap();
+        };
+        first
+            .step_with_values(&db, Action::Play { hand: 0 }, vec![plain_value])
+            .1
+            .unwrap();
         assert_eq!(first.player(Seat::First).hand[0].id, plain_id);
         let mut second = game.clone();
-        second.give_values(vec![RandomValue::DeckCard {
+        let changed_value = RandomValue::DeckCard {
             seat: Seat::First,
             card: CardId::new(1),
             state: state(|state| state.cost = cardsim_core::Timed::settled(3)),
-        }]);
-        second.step(&db, Action::Play { hand: 0 }).unwrap();
+        };
+        second
+            .step_with_values(&db, Action::Play { hand: 0 }, vec![changed_value])
+            .1
+            .unwrap();
         assert_eq!(second.player(Seat::First).hand[0].id, changed_id);
     }
 
@@ -525,12 +494,15 @@ mod values {
         let two = deck_card(&mut game, 1);
         player_mut(&mut game, Seat::First).deck = vec![one, two].into();
         let mut replay = game.clone();
-        replay.give_values(vec![RandomValue::DeckCard {
+        let value = RandomValue::DeckCard {
             seat: Seat::First,
             card: CardId::new(1),
             state: None,
-        }]);
-        replay.step(&db, Action::Play { hand: 0 }).unwrap();
+        };
+        replay
+            .step_with_values(&db, Action::Play { hand: 0 }, vec![value])
+            .1
+            .unwrap();
         assert_eq!(replay.player(Seat::First).hand.len(), 1);
         assert!(
             random_values(&replay)
@@ -571,10 +543,9 @@ mod values {
             },
         ] {
             let mut game = game.clone();
-            game.give_values(vec![value]);
             assert_eq!(
-                game.step(&db, Action::Play { hand: 0 }),
-                Err(cardsim_core::ActionError::RandomValue)
+                refusal(&mut game, &db, Action::Play { hand: 0 }, vec![value]),
+                ValuesFailure::Mismatch
             );
             assert_eq!(game.state_hash(), before, "the board does not change");
         }
@@ -586,7 +557,7 @@ mod values {
         let mut game = castable(&db, &[1, 2, 3], 6);
         let before = game.state_hash();
         // 1枚しか引かない指し手に2つの値を与える。
-        game.give_values(vec![
+        let values = vec![
             RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(1),
@@ -597,10 +568,10 @@ mod values {
                 card: CardId::new(2),
                 state: None,
             },
-        ]);
+        ];
         assert_eq!(
-            game.step(&db, Action::Play { hand: 0 }),
-            Err(cardsim_core::ActionError::RandomValue)
+            refusal(&mut game, &db, Action::Play { hand: 0 }, values),
+            ValuesFailure::Leftover
         );
         assert_eq!(game.state_hash(), before);
     }
@@ -610,8 +581,8 @@ mod values {
         let db = db();
         let mut game = build_game(&db, [deck(1, 30), deck(1, 30)], 1);
         player_mut(&mut game, Seat::First).hand = vec![make_hand_card(900, 1)];
-        game.give_values(Vec::new());
-        game.step(&db, Action::Play { hand: 0 })
+        game.step_with_values(&db, Action::Play { hand: 0 }, Vec::new())
+            .1
             .expect("playing a follower draws no value");
         assert_eq!(game.player(Seat::First).board.len(), 1);
     }
@@ -629,9 +600,8 @@ mod values {
             ],
         );
         let before = game.state_hash();
-        game.give_values(Vec::new());
-        let request = match game.step(&db, Action::Play { hand: 0 }) {
-            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+        let request = match refusal(&mut game, &db, Action::Play { hand: 0 }, Vec::new()) {
+            ValuesFailure::Exhausted(request) => request,
             other => panic!("the pick asks for a value: {other:?}"),
         };
         assert_eq!(request.class, cardsim_core::RandomClass::Public);
@@ -656,9 +626,9 @@ mod values {
         // 候補をそれぞれ1つ与えると、その位置のユニットが破壊される。
         for (position, candidate) in expected.iter().enumerate() {
             let mut applied = game.clone();
-            applied.give_values(vec![candidate.clone()]);
             applied
-                .step(&db, Action::Play { hand: 0 })
+                .step_with_values(&db, Action::Play { hand: 0 }, vec![candidate.clone()])
+                .1
                 .expect("the candidate resolves the pick");
             let board = &applied.player(Seat::Second).board;
             assert_eq!(board.len(), 1, "one follower is destroyed");
@@ -676,13 +646,13 @@ mod values {
         let db = spell_db(Effect::Draw(2.into()), None);
         let mut game = castable(&db, &[1, 2], 5);
         let before = game.state_hash();
-        game.give_values(vec![RandomValue::DeckCard {
+        let first = RandomValue::DeckCard {
             seat: Seat::First,
             card: CardId::new(1),
             state: None,
-        }]);
-        let request = match game.step(&db, Action::Play { hand: 0 }) {
-            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+        };
+        let request = match refusal(&mut game, &db, Action::Play { hand: 0 }, vec![first]) {
+            ValuesFailure::Exhausted(request) => request,
             other => panic!("the second draw asks for a value: {other:?}"),
         };
         assert_eq!(request.class, cardsim_core::RandomClass::Constrained);
@@ -699,15 +669,17 @@ mod values {
         assert_eq!(game.state_hash(), before, "the board does not change");
     }
 
-    /// 引きの要求は、起きた通しのターン番号と、山札の全部から引くだけの引きかを持つ。
+    /// 問い合わせの控えには、乱数を引く時点の通算ターン番号と引く側の席が残る。
     #[test]
-    fn a_request_says_its_turn_and_whether_it_takes_the_whole_deck() {
-        let request_of = |db: &CardDb, game: &mut Game, action: Action| {
-            game.give_values(Vec::new());
-            match game.step(db, action) {
-                Err(cardsim_core::ActionError::NeedsValue(request)) => *request,
-                other => panic!("the action asks for a value: {other:?}"),
-            }
+    fn a_request_says_its_turn_and_seat() {
+        let request_of = |db: &CardDb, game: &mut Game, action: Action| match refusal(
+            game,
+            db,
+            action,
+            Vec::new(),
+        ) {
+            ValuesFailure::Exhausted(request) => *request,
+            other => panic!("the action asks for a value: {other:?}"),
         };
 
         // 自分のターンの引き。山札の全部から1枚選ぶだけの引き。
@@ -717,19 +689,14 @@ mod values {
         let request = request_of(&db, &mut game, Action::Play { hand: 0 });
         assert_eq!(request.turn, turn, "the draw happens in the current turn");
         assert_eq!(request.seat, Seat::First);
-        assert!(request.any_deck_card, "a plain draw takes the whole deck");
 
-        // 条件つきの引き。山札の全部から引く引きではない。
+        // 条件つきの引き。
         let db = spell_db(Effect::DrawFiltered(CardFilter::ANY, 1), None);
         let mut game = castable(&db, &[1, 2, 3], 1);
         let turn = game.turn;
         let request = request_of(&db, &mut game, Action::Play { hand: 0 });
         assert_eq!(request.turn, turn);
         assert_eq!(request.seat, Seat::First);
-        assert!(
-            !request.any_deck_card,
-            "a filtered draw does not take the whole deck"
-        );
 
         // ターンを渡した後の相手の引き。相手のターンの番号になる。
         let db = spell_db(Effect::Draw(1.into()), None);
@@ -742,10 +709,9 @@ mod values {
             "the enemy's turn start draw happens in the next turn"
         );
         assert_eq!(request.seat, Seat::Second);
-        assert!(request.any_deck_card);
     }
 
-    /// 先の引きで値が候補に無く、その値が後の引きで使われ、さらに後の引きで列が尽きたら、先に起きた失敗を返す。
+    /// 指定した値が候補に無ければ、その時点で手が止まる。後で値が足りなくなる場合も、失敗の理由は値の不一致。
     #[test]
     fn a_value_missing_from_the_first_pick_fails_before_a_later_draw_runs_out() {
         use cardsim_core::effect::Target;
@@ -791,24 +757,27 @@ mod values {
         ];
 
         // 1回目の引きの候補は `Choice(0)`・`Choice(1)` だけ。
-        // `Choice(2)` は候補に無いので1回目で失敗し、列に残ったまま2回目の引きに使われ、3回目の引き（山札）で列が尽きる。
-        // 返るのは、流れの中で先に起きた「候補に無い」の方。
+        // `Choice(2)` は候補に無いので1回目で失敗し、3回目の引き（山札）で列が尽きる前に止まる。
         let mut missing = castable(&db, &[1, 2, 3], 1);
         let before = missing.state_hash();
-        missing.give_values(vec![RandomValue::Choice(2)]);
         assert_eq!(
-            missing.step(&db, Action::Play { hand: 0 }),
-            Err(cardsim_core::ActionError::RandomValue),
+            refusal(
+                &mut missing,
+                &db,
+                Action::Play { hand: 0 },
+                vec![RandomValue::Choice(2)]
+            ),
+            ValuesFailure::Mismatch,
             "the value missing from the first pick fails before the last draw runs out"
         );
         assert_eq!(missing.state_hash(), before, "the board does not change");
 
         // 1回目と2回目にそれぞれ候補の値を与えると、3回目の引き（山札）で列が尽きる。
-        // この形で、上の指し手が3回目の引きまで進んでいることを確かめる。
+        // 値が候補にあれば、指し手が3回目の引きまで進むことを確かめる。
         let mut control = castable(&db, &[1, 2, 3], 1);
-        control.give_values(vec![RandomValue::Choice(0), RandomValue::Choice(2)]);
-        let request = match control.step(&db, Action::Play { hand: 0 }) {
-            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+        let values = vec![RandomValue::Choice(0), RandomValue::Choice(2)];
+        let request = match refusal(&mut control, &db, Action::Play { hand: 0 }, values) {
+            ValuesFailure::Exhausted(request) => request,
             other => panic!("the last draw asks for a value: {other:?}"),
         };
         assert_eq!(request.class, cardsim_core::RandomClass::Constrained);
@@ -825,9 +794,8 @@ mod values {
     fn the_draw_candidates_repeat_the_same_card() {
         let db = spell_db(Effect::Draw(1.into()), None);
         let mut game = castable(&db, &[1, 1, 2], 6);
-        game.give_values(Vec::new());
-        let request = match game.step(&db, Action::Play { hand: 0 }) {
-            Err(cardsim_core::ActionError::NeedsValue(request)) => request,
+        let request = match refusal(&mut game, &db, Action::Play { hand: 0 }, Vec::new()) {
+            ValuesFailure::Exhausted(request) => request,
             other => panic!("the draw asks for a value: {other:?}"),
         };
         let one = RandomValue::DeckCard {
@@ -881,15 +849,16 @@ mod values {
             position: 0,
             card: CardId::new(2),
         };
-        dying.give_values(vec![
+        let hits = vec![
             unit,
             RandomValue::Leader(Seat::Second),
             RandomValue::Leader(Seat::Second),
             RandomValue::Leader(Seat::Second),
             RandomValue::Leader(Seat::Second),
-        ]);
+        ];
         dying
-            .step(&db, Action::Play { hand: 0 })
+            .step_with_values(&db, Action::Play { hand: 0 }, hits)
+            .1
             .expect("the values replay the five hits");
         let values = &random_values(&dying)[start..];
         assert_eq!(values.len(), 5, "one value for each of the five hits");
@@ -1024,13 +993,14 @@ mod values {
             "the board order and the card ID order are opposite"
         );
         // 場の位置1（card 2）を指す値。候補をカードID順に数えるとこの値は候補に無くなる。
-        game.give_values(vec![RandomValue::Unit {
+        let value = RandomValue::Unit {
             seat: Seat::Second,
             position: 1,
             card: CardId::new(2),
-        }]);
+        };
         let start = random_values(&game).len();
-        game.step(&db, Action::Play { hand: 0 })
+        game.step_with_values(&db, Action::Play { hand: 0 }, vec![value])
+            .1
             .expect("the value names the unit at board position 1");
         let values = &random_values(&game)[start..];
         assert_eq!(values.len(), 1);
@@ -1088,14 +1058,15 @@ mod values {
         let (none, game) = replay_with_values(&game, &db, Action::Play { hand: 0 }, 3);
         assert!(none.is_empty(), "the play only starts the choice");
         let mut wrong = game.clone();
-        wrong.give_values(vec![RandomValue::DeckCard {
+        let deck_card = RandomValue::DeckCard {
             seat: Seat::Second,
             card: CardId::new(1),
             state: None,
-        }]);
+        };
+        let pick = Action::Choose(cardsim_core::Pick::Hand(0));
         assert_eq!(
-            wrong.step(&db, Action::Choose(cardsim_core::Pick::Hand(0))),
-            Err(cardsim_core::ActionError::RandomValue),
+            refusal(&mut wrong, &db, pick, vec![deck_card]),
+            ValuesFailure::Mismatch,
             "the effect takes a card kind, not a deck card"
         );
         let (values, game) =
@@ -1471,13 +1442,13 @@ mod values {
             me.deck.clear();
             me.deck_bottom = bottom;
             let before = game.state_hash();
-            game.give_values(vec![RandomValue::DeckOut {
+            let value = RandomValue::DeckOut {
                 seat: Seat::First,
                 bottom: given,
-            }]);
+            };
             assert_eq!(
-                game.step(&db, Action::Play { hand: 0 }),
-                Err(cardsim_core::ActionError::RandomValue),
+                refusal(&mut game, &db, Action::Play { hand: 0 }, vec![value]),
+                ValuesFailure::Mismatch,
                 "the recorded deck-out kind does not match the deck bottom"
             );
             assert_eq!(game.state_hash(), before);
@@ -1492,8 +1463,8 @@ mod values {
         let decks = [deck(1, 40), deck(1, 40)];
         let mut actual = Game::new(&db, decks.clone(), 7).expect("valid decks");
         let opening = random_values(&actual);
-        let mut replay =
-            Game::new_with_values(&db, decks.clone(), opening).expect("the opening values");
+        let (_, replay) = Game::new_with(&db, decks.clone(), Values::new(opening));
+        let mut replay = replay.expect("the opening values");
         assert_eq!(
             replay.state_hash(),
             actual.state_hash(),
@@ -1508,9 +1479,9 @@ mod values {
             let start = random_values(actual).len();
             actual.step(db, action).expect("the action succeeds");
             let values = random_values(actual)[start..].to_vec();
-            replay.give_values(values);
             replay
-                .step(db, action)
+                .step_with_values(db, action, values)
+                .1
                 .expect("the values replay the action");
             assert_eq!(
                 replay.state_hash(),
@@ -1698,24 +1669,30 @@ mod values {
             );
             // 与えた値でどちらを残すかを選べる。
             let mut keep_plain = game.clone();
-            keep_plain.give_values(vec![RandomValue::DeckCard {
+            let plain_value = RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(230),
                 state: None,
-            }]);
-            keep_plain.step(&db, Action::Play { hand: 0 }).unwrap();
+            };
+            keep_plain
+                .step_with_values(&db, Action::Play { hand: 0 }, vec![plain_value])
+                .1
+                .unwrap();
             assert_eq!(
                 keep_plain.player(Seat::First).deck[0].id,
                 plain_id,
                 "the plain card is kept"
             );
             let mut keep_changed = game.clone();
-            keep_changed.give_values(vec![RandomValue::DeckCard {
+            let changed_value = RandomValue::DeckCard {
                 seat: Seat::First,
                 card: CardId::new(230),
                 state: state(|state| state.cost = cardsim_core::Timed::settled(2)),
-            }]);
-            keep_changed.step(&db, Action::Play { hand: 0 }).unwrap();
+            };
+            keep_changed
+                .step_with_values(&db, Action::Play { hand: 0 }, vec![changed_value])
+                .1
+                .unwrap();
             assert_eq!(
                 keep_changed.player(Seat::First).deck[0].id,
                 changed_id,
@@ -1867,8 +1844,9 @@ mod values {
                         .collect();
                     player_mut(&mut g, Seat::First).deck = cards.into();
                 }
-                g.give_values(vec![value.clone()]);
-                g.step(&db, Action::Play { hand: 0 }).unwrap();
+                g.step_with_values(&db, Action::Play { hand: 0 }, vec![value.clone()])
+                    .1
+                    .unwrap();
                 g
             };
             let a = keep(false);

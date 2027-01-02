@@ -477,7 +477,8 @@ mod tests {
         db
     }
 
-    fn play(game: &mut Game, db: &CardDb, card: CardId) {
+    /// 手番のプレイヤーが手札の `card` をプレイする指し手。
+    fn playing(game: &Game, card: CardId) -> Action {
         let seat = game.deciding_seat().expect("a seat to move");
         let hand = game
             .player(seat)
@@ -485,15 +486,36 @@ mod tests {
             .iter()
             .position(|c| c.card() == card)
             .expect("the card is in the hand");
-        game.step(db, Action::Play { hand }).expect("play");
+        Action::Play { hand }
     }
 
-    fn draws(game: &mut Game, seat: Seat, card: CardId) {
-        game.give_values(vec![RandomValue::DeckCard {
+    fn play(game: &mut Game, db: &CardDb, card: CardId) {
+        let action = playing(game, card);
+        game.step(db, action).expect("play");
+    }
+
+    /// 乱数の代わりに `value` を与えて `action` を指す。
+    fn dealt(game: &mut Game, db: &CardDb, action: Action, value: RandomValue) {
+        let (values, result) = game.step_with_values(db, action, vec![value]);
+        result.unwrap_or_else(|error| panic!("{action:?}: {error:?} {values:?}"));
+    }
+
+    /// `seat` が山札の `card` を引く値。
+    fn drawn(seat: Seat, card: CardId) -> RandomValue {
+        RandomValue::DeckCard {
             seat,
             card,
             state: None,
-        }]);
+        }
+    }
+
+    /// 後攻の手札の `position` 番目の `card` を選ぶ値。
+    fn second_hand(position: u8, card: CardId) -> RandomValue {
+        RandomValue::HandCard {
+            seat: Seat::Second,
+            position,
+            card,
+        }
     }
 
     #[test]
@@ -503,15 +525,12 @@ mod tests {
         // その後 `FIRST` を1回、`SECOND` を2回使う。
         let mut game = table(&db, &[DRAW, DRAW, COPY], &[FIRST, SECOND], &[SECOND]);
         for card in [FIRST, SECOND] {
-            draws(&mut game, Seat::First, card);
-            play(&mut game, &db, DRAW);
+            let action = playing(&game, DRAW);
+            dealt(&mut game, &db, action, drawn(Seat::First, card));
         }
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 0,
-            card: SECOND,
-        }]);
-        for card in [COPY, FIRST, SECOND, SECOND] {
+        let action = playing(&game, COPY);
+        dealt(&mut game, &db, action, second_hand(0, SECOND));
+        for card in [FIRST, SECOND, SECOND] {
             play(&mut game, &db, card);
         }
         let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
@@ -831,17 +850,12 @@ mod tests {
     fn guessed_at_a_discard(second: &[CardId], before: &[CardId], discarded: CardId) -> f64 {
         let db = losing();
         let mut game = table(&db, &[], &[FIRST], second);
-        draws(&mut game, Seat::Second, FIRST);
-        game.step(&db, Action::EndTurn).expect("end the turn");
+        dealt(&mut game, &db, Action::EndTurn, drawn(Seat::Second, FIRST));
         for &card in before {
             play(&mut game, &db, card);
         }
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 0,
-            card: discarded,
-        }]);
-        play(&mut game, &db, DISCARD);
+        let action = playing(&game, DISCARD);
+        dealt(&mut game, &db, action, second_hand(0, discarded));
         let deck: Vec<CardId> = second.iter().copied().chain([FIRST; 3]).collect();
         let found = guesses(&db, &game, &deck, 1000);
         found.iter().sum::<usize>() as f64 / found.len() as f64
@@ -866,20 +880,11 @@ mod tests {
     fn a_discarded_card_may_be_the_card_that_was_copied_from_the_hand() {
         let db = losing();
         let mut game = table(&db, &[COPY], &[FIRST], &[SECOND, DISCARD]);
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 0,
-            card: SECOND,
-        }]);
-        play(&mut game, &db, COPY);
-        draws(&mut game, Seat::Second, FIRST);
-        game.step(&db, Action::EndTurn).expect("end the turn");
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 0,
-            card: SECOND,
-        }]);
-        play(&mut game, &db, DISCARD);
+        let action = playing(&game, COPY);
+        dealt(&mut game, &db, action, second_hand(0, SECOND));
+        dealt(&mut game, &db, Action::EndTurn, drawn(Seat::Second, FIRST));
+        let action = playing(&game, DISCARD);
+        dealt(&mut game, &db, action, second_hand(0, SECOND));
         // 手札はコピー元の札と引いた札の2枚。コピー元は既に需要に数えたので、需要を足す確率は半分。
         let deck = [SECOND, DISCARD, FIRST, FIRST, FIRST];
         let found = guesses(&db, &game, &deck, 1000);
@@ -891,20 +896,11 @@ mod tests {
     fn a_copied_card_that_is_played_later_is_not_the_discarded_card() {
         let db = losing();
         let mut game = table(&db, &[COPY], &[FIRST], &[SECOND, BOOST, DISCARD]);
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 0,
-            card: SECOND,
-        }]);
-        play(&mut game, &db, COPY);
-        draws(&mut game, Seat::Second, FIRST);
-        game.step(&db, Action::EndTurn).expect("end the turn");
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 1,
-            card: BOOST,
-        }]);
-        play(&mut game, &db, DISCARD);
+        let action = playing(&game, COPY);
+        dealt(&mut game, &db, action, second_hand(0, SECOND));
+        dealt(&mut game, &db, Action::EndTurn, drawn(Seat::Second, FIRST));
+        let action = playing(&game, DISCARD);
+        dealt(&mut game, &db, action, second_hand(1, BOOST));
         play(&mut game, &db, SECOND);
         // コピー元の札は後で使うまで手札に残るので、捨てたのは別の札。
         let deck = [SECOND, BOOST, DISCARD, FIRST, FIRST, FIRST];
@@ -978,14 +974,9 @@ mod tests {
         let db = spells();
         // 先攻が、後攻の手札のカードをコピーする。後攻は、その後そのカードをプレイする。
         let mut game = table(&db, &[COPY], &[FIRST], &[SECOND]);
-        game.give_values(vec![RandomValue::HandCard {
-            seat: Seat::Second,
-            position: 0,
-            card: SECOND,
-        }]);
-        play(&mut game, &db, COPY);
-        draws(&mut game, Seat::Second, FIRST);
-        game.step(&db, Action::EndTurn).expect("end the turn");
+        let action = playing(&game, COPY);
+        dealt(&mut game, &db, action, second_hand(0, SECOND));
+        dealt(&mut game, &db, Action::EndTurn, drawn(Seat::Second, FIRST));
         play(&mut game, &db, SECOND);
         let knowledge = PlayerKnowledge::observe(&game, Seat::First).expect("knowledge");
         let analysis = Analysis::new(&db, &knowledge);
@@ -1076,11 +1067,11 @@ mod tests {
         let db = spells();
         // 安くなるカードは1回目の引きで来て、2コストで使われる。2回目の引きで来たら3コストになる。
         let mut game = table(&db, &[DRAW, BOOST, DRAW], &[DISCOUNTED, SECOND], &[]);
-        draws(&mut game, Seat::First, DISCOUNTED);
-        play(&mut game, &db, DRAW);
+        let action = playing(&game, DRAW);
+        dealt(&mut game, &db, action, drawn(Seat::First, DISCOUNTED));
         play(&mut game, &db, BOOST);
-        draws(&mut game, Seat::First, SECOND);
-        play(&mut game, &db, DRAW);
+        let action = playing(&game, DRAW);
+        dealt(&mut game, &db, action, drawn(Seat::First, SECOND));
         play(&mut game, &db, DISCOUNTED);
         let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
         let mut generator = Generator::new(&db, &knowledge);

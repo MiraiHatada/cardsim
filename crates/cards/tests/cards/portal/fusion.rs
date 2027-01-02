@@ -449,7 +449,7 @@ fn fusing_an_amulet_queues_the_evidence_merge_after_the_fusion_stage() {
     assert_eq!(
         common::event_trace(&moments),
         vec![
-            "hand reduced First 1".to_string(),
+            format!("fused First {DESTRUCTION_ARM} 1"),
             format!("entered First {CLUE}"),
             format!("fired First {OBLIVIATION_CAPITALIST}"),
             format!("damaged {} 1", common::QUICKBLADER),

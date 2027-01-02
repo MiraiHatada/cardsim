@@ -13,8 +13,8 @@ use core::cell::RefCell;
 
 use cardsim_core::{
     CardDb, CardFilter, CardId, DrawMethod, EnterSource, Event, GroupRef, HandOrigin, HandPublic,
-    InstanceId, Latent, LeaveTo, Picker, PublicPlay, ReserveCard, ReserveMutation, ReserveZone,
-    Seat, SeatSet, Selector,
+    InstanceId, Latent, LeaveTo, Narrow, Picker, PublicPlay, ReserveCard, ReserveMutation,
+    ReserveZone, Seat, SeatSet, Selector,
 };
 
 use super::assign::Slots;
@@ -563,8 +563,9 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                 out,
                 picked,
                 count,
+                leaves,
                 required,
-            } => self.pick(at, from, *by, *out, picked, count, *required)?,
+            } => self.pick(at, from, *by, *out, picked, count, *leaves, *required)?,
             KnowledgeEvent::Mutate { at: selector, op } => {
                 let op = match op {
                     ReserveMutation::Fuse { turn, .. } => {
@@ -1149,6 +1150,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
         out: GroupRef,
         picked: &Reveal<Vec<InstanceId>>,
         count: &Reveal<usize>,
+        leaves: bool,
         required: bool,
     ) -> Result<Event, Dead> {
         let (ids, known) = match picked {
@@ -1168,31 +1170,49 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     Picker::Player(_) => self.selection_end(at, out),
                     _ => at,
                 };
-                let goes = self.moved_next(last, from);
+                // 効果や乱数で選んだ札が領域に残る場合は、直後の移動から選択を推定しない。
+                let moves =
+                    (leaves && *count != Reveal::Known(0)) || matches!(by, Picker::Player(_));
+                let goes = if moves {
+                    self.moved_next(last, from)
+                } else {
+                    None
+                };
                 let zone = selector_zone(from);
                 // 重複を消滅させるときは同名のカードを1枚ずつ残す。
-                let mut quota = matches!(from, Selector::DeckDuplicates { .. })
-                    .then(|| self.duplicate_quota(&candidates));
+                let mut quota = matches!(
+                    from,
+                    Selector::Zone { narrow, .. } if narrow.keeps_one_of_each()
+                )
+                .then(|| self.duplicate_quota(&candidates));
                 let public = match (by, count) {
-                    (Picker::Effect(_), Reveal::Known(n)) => Some(*n),
+                    (Picker::Effect(_) | Picker::Random(_), Reveal::Known(n)) => Some(*n),
                     _ => None,
                 };
-                // 効果が選ぶ枚数と公開の枚数が違えば経歴が食い違う。
+                // 公開された枚数と候補数が矛盾する経歴は除く。
+                // 効果では選ぶべき枚数が決まる。乱数では候補があれば1枚以上、候補数以下の範囲で選ぶ。
                 if let Some(public) = public {
                     let matching = quota
                         .as_ref()
                         .map_or(candidates.len(), |quota| quota.values().sum());
-                    if matching != public {
+                    let agrees = match by {
+                        Picker::Random(_) => matching >= public && (public > 0 || matching == 0),
+                        Picker::Effect(_) | Picker::Player(_) => matching == public,
+                    };
+                    if !agrees {
                         return Err(match from {
-                            Selector::Zone { filter, .. } if matching < public => Dead::Missing {
+                            Selector::Zone {
+                                filter,
+                                narrow: Narrow::All,
+                                ..
+                            } if matching < public => Dead::Missing {
                                 kinds: self.listed(filter),
                             },
                             Selector::Zone { .. }
                             | Selector::Choice { .. }
                             | Selector::Group(_)
                             | Selector::Element { .. }
-                            | Selector::FuseTarget { .. }
-                            | Selector::DeckDuplicates { .. } => Dead::Other,
+                            | Selector::FuseTarget { .. } => Dead::Other,
                         });
                     }
                 }
@@ -1207,25 +1227,15 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                 {
                     return Err(Dead::Other);
                 }
-                // 乱数で選んだ札がすぐ後に出るなら、その枚数だけ条件に合うものがあった。
-                if let (Selector::Zone { filter, .. }, Picker::Random(_), Some((len, _))) =
-                    (from, by, goes)
-                    && candidates.len() < len
-                {
-                    return Err(Dead::Missing {
-                        kinds: self.listed(filter),
-                    });
-                }
                 let n = match (count, by) {
                     (Reveal::Known(n), _) => *n,
                     // プレイヤーの選択は1枚ずつ積む。
                     (Reveal::Hidden, Picker::Player(_)) => 1,
                     (Reveal::Hidden, Picker::Random(_)) => {
-                        self.random_pick_count(at, from, candidates.len())
+                        self.random_pick_count(at, candidates.len())
                     }
-                    (Reveal::Hidden, Picker::Effect(_)) => {
-                        unreachable!("the projection keeps the count of an effect pick")
-                    }
+                    // 枚数が非公開の効果では候補をすべて選ぶ。
+                    (Reveal::Hidden, Picker::Effect(_)) => candidates.len(),
                 };
                 let deck_effect = matches!(by, Picker::Effect(_))
                     && zone.is_some_and(|(_, zone)| zone == ReserveZone::Deck);
@@ -1280,19 +1290,26 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     // `core` と同じくカードIDと状態の順に消滅を記録する。
                     ids = self.in_deck_order(seat, &ids);
                 }
+                // `Element` がまとまりの中の位置で個体を指すので、効果で選んだ札を手札の順に並べ直す。
+                if let Some((seat, ReserveZone::Hand)) = zone
+                    && matches!(by, Picker::Effect(_))
+                {
+                    ids = self.recorded_order(seat, ReserveZone::Hand, ids);
+                }
                 if required && ids.is_empty() {
                     let wanted = match from {
                         Selector::FuseTarget { card, .. } => Some(*card),
                         Selector::Zone { .. }
                         | Selector::Choice { .. }
                         | Selector::Group(_)
-                        | Selector::Element { .. }
-                        | Selector::DeckDuplicates { .. } => None,
+                        | Selector::Element { .. } => None,
                     };
                     return Err(Self::missing(wanted));
                 }
                 self.trail.picks.push(at);
-                if let Some(zone) = zone {
+                if let Some(zone) = zone
+                    && moves
+                {
                     self.last_pick = Some(LastPick {
                         at,
                         group: out,
@@ -1304,10 +1321,11 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
         };
         Ok(Event::Pick {
             from: from.clone(),
-            count: ids.len(),
+            count: self.lat(ids.len(), count.known().is_some()),
             by,
             out,
             picked: self.lat(ids, known),
+            leaves,
             required,
         })
     }
@@ -1386,8 +1404,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     } => *of == group && *i == index,
                     Selector::Zone { .. }
                     | Selector::Choice { .. }
-                    | Selector::FuseTarget { .. }
-                    | Selector::DeckDuplicates { .. } => false,
+                    | Selector::FuseTarget { .. } => false,
                 },
                 _ => false,
             })
@@ -1402,11 +1419,8 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             .count()
     }
 
-    /// 乱数で選んだ枚数。すぐ次に同じ領域から隠れて出る移動があれば、その枚数。無ければ1枚。
-    fn random_pick_count(&mut self, at: usize, from: &Selector, candidates: usize) -> usize {
-        if let Some((len, _)) = self.moved_next(at, from) {
-            return len;
-        }
+    /// 手札内で乱数で選んだ枚数は移動から推定できないので、候補があれば1枚とする。
+    fn random_pick_count(&mut self, at: usize, candidates: usize) -> usize {
         if candidates > 1 {
             self.note(ApproxKind::PickCount, at);
         }

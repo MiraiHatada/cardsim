@@ -183,8 +183,8 @@ fn a_drawn_self_cost_set_uses_the_current_turn_seat_in_the_candidate() {
         &[PLAIN; 10],
         1,
     );
-    common::next_draw_is(&mut game, Seat::First, SWIFT);
-    common::play(&mut game, &db, Seat::First, common::DRAW_SPELL);
+    let values = common::next_draw_value(&game, Seat::First, SWIFT);
+    common::play_with(&mut game, &db, Seat::First, common::DRAW_SPELL, values);
     let actual = game
         .player(Seat::First)
         .hand

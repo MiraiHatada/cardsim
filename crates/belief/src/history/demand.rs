@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 
 use cardsim_core::{
     Activation, CardDb, CardDef, CardFilter, CardId, ChoiceFilter, DrawMethod, FusionFilter,
-    GroupRef, HandOrigin, InstanceId, LeaveTo, Picker, PublicPlay, ReserveCard, ReserveMutation,
-    ReserveZone, Seat, Selector, Tribes, Zone, state::deck_card_cost,
+    GroupRef, HandOrigin, InstanceId, LeaveTo, Narrow, Picker, PublicPlay, ReserveCard,
+    ReserveMutation, ReserveZone, Seat, Selector, Tribes, Zone, state::deck_card_cost,
 };
 
 use super::assign::Slots;
@@ -491,6 +491,7 @@ impl Analysis {
                             seat,
                             zone: ReserveZone::Deck,
                             filter,
+                            narrow: Narrow::All,
                         },
                     op,
                 } if *seat == opp => out.deck_changes.push((at, (**filter).clone(), op.clone())),
@@ -693,11 +694,13 @@ impl Analysis {
                             seat,
                             zone: ReserveZone::Deck,
                             filter,
+                            narrow: Narrow::All,
                         },
                     by: Picker::Effect(_),
                     count: Reveal::Known(count),
+                    leaves,
                     ..
-                } if *seat == opp && filter.cost.is_none() => {
+                } if *seat == opp && filter.cost.is_none() && (*leaves || *count == 0) => {
                     out.misses
                         .push((at + 1 + usize::from(*count > 0), (**filter).clone()));
                 }
@@ -945,8 +948,10 @@ impl Analysis {
         len: usize,
         hand: &HandCount,
     ) {
+        // 手札に残る札の選択を直後の退出に結び付けない。
         let picked = at
             .checked_sub(1)
+            .filter(|&before| moves_picked(&events[before]))
             .and_then(|before| hand_pick(events, before, opp).map(|(_, filter)| (before, filter)));
         self.losses.push(Loss {
             at: picked.map_or(at, |(before, _)| before),
@@ -1229,6 +1234,16 @@ fn hand_pick(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<(GroupR
     }
 }
 
+/// 選択と直後の退出を結び付けてよいか。プレイヤーの選択は `leaves` によらず候補に含める。
+fn moves_picked(event: &KnowledgeEvent) -> bool {
+    match event {
+        KnowledgeEvent::Pick {
+            by, leaves, count, ..
+        } => matches!(by, Picker::Player(_)) || (*leaves && *count != Reveal::Known(0)),
+        _ => false,
+    }
+}
+
 /// 相手の手札で変身元の札が必要になる出来事の番号、枚数の上限、選択条件を返す。
 ///
 /// 選択と変身の間に別の出来事が入るので、まとまりのIDで選択をたどる。
@@ -1256,12 +1271,13 @@ fn turned_from<'a>(
             };
             Some((first, len, from))
         }
-        Selector::Zone { .. }
-        | Selector::Choice { .. }
-        | Selector::FuseTarget { .. }
-        | Selector::DeckDuplicates { .. } => (selector_zone(selector)
-            == Some((seat, ReserveZone::Hand)))
-        .then_some((at, usize::MAX, selector)),
+        Selector::Zone { .. } | Selector::Choice { .. } | Selector::FuseTarget { .. } => {
+            (selector_zone(selector) == Some((seat, ReserveZone::Hand))).then_some((
+                at,
+                usize::MAX,
+                selector,
+            ))
+        }
     }
 }
 
@@ -1282,8 +1298,7 @@ fn fusing_kind(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<CardI
             | Selector::Choice { .. }
             | Selector::Group(_)
             | Selector::Element { .. }
-            | Selector::FuseTarget { .. }
-            | Selector::DeckDuplicates { .. } => None,
+            | Selector::FuseTarget { .. } => None,
         })
 }
 
@@ -1308,7 +1323,9 @@ fn any_material(event: &KnowledgeEvent) -> bool {
 /// 手札のどの札でも選べるか。
 fn from_whole_hand(from: &Selector) -> bool {
     match from {
-        Selector::Zone { filter, .. } => **filter == CardFilter::ANY,
+        Selector::Zone { filter, narrow, .. } => {
+            **filter == CardFilter::ANY && *narrow == Narrow::All
+        }
         Selector::Choice {
             filter: ChoiceFilter::AllyHandCard,
             exclude,
@@ -1317,12 +1334,11 @@ fn from_whole_hand(from: &Selector) -> bool {
         Selector::Choice { .. }
         | Selector::Group(_)
         | Selector::Element { .. }
-        | Selector::FuseTarget { .. }
-        | Selector::DeckDuplicates { .. } => false,
+        | Selector::FuseTarget { .. } => false,
     }
 }
 
-/// 選択条件に合う種類。コストは印刷された値で判定する。条件が無ければ `None`。
+/// 選択条件に合う種類。コストは印刷された値で判定する。条件が無い場合や、種類だけでは候補を絞れない場合は `None`。
 fn matching_kinds(db: &CardDb, from: &Selector) -> Option<BTreeSet<CardId>> {
     let kinds = |fits: &dyn Fn(&CardDef) -> bool| {
         db.iter()
@@ -1331,9 +1347,11 @@ fn matching_kinds(db: &CardDb, from: &Selector) -> Option<BTreeSet<CardId>> {
             .collect()
     };
     match from {
-        Selector::Zone { filter, .. } if **filter != CardFilter::ANY => {
-            Some(kinds(&|def| filter.matches_at(def, def.cost)))
-        }
+        Selector::Zone {
+            filter,
+            narrow: Narrow::All,
+            ..
+        } if **filter != CardFilter::ANY => Some(kinds(&|def| filter.matches_at(def, def.cost))),
         Selector::Choice { filter, .. } if *filter != ChoiceFilter::AllyHandCard => {
             Some(kinds(&|def| {
                 filter.matches_reserve_card(db, &ReserveCard::new(InstanceId(0), def.id))
@@ -1343,8 +1361,7 @@ fn matching_kinds(db: &CardDb, from: &Selector) -> Option<BTreeSet<CardId>> {
         | Selector::Choice { .. }
         | Selector::Group(_)
         | Selector::Element { .. }
-        | Selector::FuseTarget { .. }
-        | Selector::DeckDuplicates { .. } => None,
+        | Selector::FuseTarget { .. } => None,
     }
 }
 
@@ -1354,7 +1371,6 @@ pub(super) fn selector_zone(selector: &Selector) -> Option<(Seat, ReserveZone)> 
         Selector::Zone { seat, zone, .. } | Selector::Choice { seat, zone, .. } => {
             Some((*seat, *zone))
         }
-        Selector::DeckDuplicates { seat } => Some((*seat, ReserveZone::Deck)),
         Selector::Group(_) | Selector::Element { .. } | Selector::FuseTarget { .. } => None,
     }
 }
@@ -1613,4 +1629,103 @@ fn known_kinds(knowledge: &PlayerKnowledge) -> BTreeMap<InstanceId, CardId> {
         }
     }
     kinds
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::boxed::Box;
+    use alloc::vec;
+
+    use cardsim_core::CardKind;
+
+    use super::*;
+
+    const CHEAP: CardId = CardId::new(1);
+    const EXPENSIVE: CardId = CardId::new(2);
+
+    fn db() -> CardDb {
+        let mut db = CardDb::new();
+        for (id, cost) in [(CHEAP, 1), (EXPENSIVE, 3)] {
+            db.insert(CardDef {
+                id,
+                name: "demand test".into(),
+                kind: CardKind::Follower,
+                cost,
+                ..Default::default()
+            });
+        }
+        db
+    }
+
+    fn hand(filter: CardFilter, narrow: Narrow) -> Selector {
+        Selector::Zone {
+            seat: Seat::Second,
+            zone: ReserveZone::Hand,
+            filter: Box::new(filter),
+            narrow,
+        }
+    }
+
+    fn pick(by: Picker, count: Reveal<usize>, leaves: bool) -> KnowledgeEvent {
+        KnowledgeEvent::Pick {
+            from: hand(CardFilter::ANY, Narrow::All),
+            by,
+            out: GroupRef::public(0),
+            picked: Reveal::Hidden,
+            count,
+            leaves,
+            required: false,
+        }
+    }
+
+    #[test]
+    fn a_narrowed_pick_is_not_a_pick_from_the_whole_hand() {
+        assert!(from_whole_hand(&hand(CardFilter::ANY, Narrow::All)));
+        for narrow in [Narrow::LowestCost, Narrow::Leftmost(2)] {
+            assert!(
+                !from_whole_hand(&hand(CardFilter::ANY, narrow)),
+                "{narrow:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrowed_pick_does_not_name_the_matching_kinds() {
+        let db = db();
+        let cheap = CardFilter {
+            max_original_cost: Some(2),
+            ..CardFilter::ANY
+        };
+        assert_eq!(
+            matching_kinds(&db, &hand(cheap.clone(), Narrow::All)),
+            Some(BTreeSet::from([CHEAP]))
+        );
+        for narrow in [Narrow::LowestCost, Narrow::Leftmost(2)] {
+            assert_eq!(
+                matching_kinds(&db, &hand(cheap.clone(), narrow)),
+                None,
+                "{narrow:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_pick_whose_cards_move_is_tied_to_the_next_leave() {
+        let own = Picker::Effect(Seat::Second);
+        let random = Picker::Random(Seat::Second);
+        let cases = vec![
+            (
+                pick(Picker::Player(Seat::Second), Reveal::Known(1), false),
+                true,
+            ),
+            (pick(own, Reveal::Known(2), true), true),
+            (pick(random, Reveal::Known(1), true), true),
+            (pick(own, Reveal::Known(2), false), false),
+            (pick(random, Reveal::Hidden, false), false),
+            (pick(own, Reveal::Known(0), true), false),
+        ];
+        for (event, moves) in cases {
+            assert_eq!(moves_picked(&event), moves, "{event:?}");
+        }
+    }
 }

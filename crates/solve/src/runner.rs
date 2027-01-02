@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use cardsim_core::{Action, HiddenGame, RandomClass, RandomRequest, RandomValue};
+use cardsim_core::{Action, HiddenGame, RandomClass, RandomValue, Unanswered};
 
 use crate::rules::{Refusal, Rules, Stepped};
 use crate::{Answer, Solution};
@@ -157,7 +157,7 @@ impl<'a> Runner<'a> {
         Ran::Refused
     }
 
-    fn count_deck_request(&mut self, request: &RandomRequest) {
+    fn count_deck_request(&mut self, request: &Unanswered) {
         if request.class == RandomClass::Constrained
             && request.candidates.iter().any(|value| {
                 matches!(

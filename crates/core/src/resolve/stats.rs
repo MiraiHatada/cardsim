@@ -2,10 +2,11 @@
 
 use super::{
     CardDb, CardFilter, CardKind, Ctx, Evolution, EvolveKind, Game, InstanceId, ReserveMutation,
-    ReserveZone, Seat, Unseen, WatchCommon,
+    ReserveZone, Seat, WatchCommon,
 };
 use crate::effect::{Event, EvolutionKind, EvolutionMethod};
 use crate::moments::StatsChange;
+use crate::random::Halt;
 
 impl Game {
     pub(super) fn evolve_by_effect(
@@ -13,7 +14,7 @@ impl Game {
         db: &CardDb,
         id: InstanceId,
         kind: EvolveKind,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let Some((seat, i)) = self.find_unit(id) else {
             return Ok(());
         };

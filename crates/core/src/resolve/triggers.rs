@@ -1,5 +1,6 @@
 //! トリガーの処理待ち：反応する能力を集め、処理待ちに入れ、順に流す。
 
+use crate::random::Halt;
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec;
@@ -19,6 +20,7 @@ use crate::moments::{KeywordChange, LeaderMarkChange, StatsChange, ViewEvent};
 use crate::occurrence::{BoardLeave, Occurrence};
 use crate::reserve::try_any;
 use crate::state::{Evolution, Faith, LeaderMarks};
+use crate::trace::Narrow;
 
 /// 同じ契機の段の片側。手札 → 信仰 → クレスト → 場のカードの順に積む [rule:resolve.same-trigger-order]。
 struct Side<'a> {
@@ -705,7 +707,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         common: WatchCommon,
-    ) -> Result<HandGroup, Unseen> {
+    ) -> Result<HandGroup, Halt> {
         let snapshot: Vec<(InstanceId, CardId)> = self
             .player(seat)
             .hand
@@ -748,7 +750,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         common: WatchCommon,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let group = self.hand_turn_end_group(db, seat, common)?;
         let entries = self.turn_end_entries(db, seat, seat, common)?;
         let mut stage = Stage::of(seat);
@@ -764,7 +766,7 @@ impl Game {
         db: &CardDb,
         opponent: Seat,
         common: WatchCommon,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let entries = self.turn_end_entries(db, opponent, opponent.other(), common)?;
         let mut stage = Stage::of(opponent);
         stage.side(opponent).watchers = WatchStage::TurnEnd(entries);
@@ -794,6 +796,7 @@ impl Game {
             seat,
             zone: ReserveZone::Hand,
             filter: Box::new(CardFilter::ANY),
+            narrow: Narrow::All,
         };
         let boosted = self.mutate_reserve(db, Some(at), ids, ReserveMutation::AddSpellboosts(1));
         self.queue_spellboosted(db, seat, &boosted);
@@ -966,7 +969,7 @@ impl Game {
         &mut self,
         db: &CardDb,
         common: WatchCommon,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let seat = common.seat;
         let id = common.actor().expect("a drawn event has an actor");
         // クレストと場のカードが持つ、カードを引いたときに働く能力。「これを引いたとき」の後 [rule:draw.ally-drew]。
@@ -985,7 +988,7 @@ impl Game {
             )),
             None => {
                 if self.watch_asks_about_drawn_card(db, seat, &event) {
-                    return Err(Unseen);
+                    return Err(Halt::Unseen);
                 }
                 None
             }
@@ -1056,7 +1059,7 @@ impl Game {
         self.queue_stage(db, stage);
     }
     /// 処理待ちの項目を順に解決する。解決の途中で積まれたものも含む。
-    pub(crate) fn drain_queue(&mut self, db: &CardDb) -> Result<(), Unseen> {
+    pub(crate) fn drain_queue(&mut self, db: &CardDb) -> Result<(), Halt> {
         self.drain_queue_until_knockback(db, None)
     }
 
@@ -1069,7 +1072,7 @@ impl Game {
         attacker: InstanceId,
         target: Option<InstanceId>,
         opponent: Seat,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let mut knockout = AttackKnockback {
             attacker,
             target,
@@ -1083,7 +1086,7 @@ impl Game {
         &mut self,
         db: &CardDb,
         mut knockout: Option<&mut AttackKnockback>,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         while let Some(item) = self.queue.pop_front() {
             if self.is_over() {
                 self.queue.clear();
@@ -1201,7 +1204,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         kind: DirectSummonKind,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let ctx = self.eval_ctx(seat, 0, false);
         self.direct_summon_with(db, seat, kind, &ctx, None)
     }
@@ -1213,7 +1216,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         candidates: &[(InstanceId, CardId)],
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let ctx = self.eval_ctx(seat, 0, false);
         self.direct_summon_with(db, seat, DirectSummonKind::TurnEnd, &ctx, Some(candidates))
     }
@@ -1225,7 +1228,7 @@ impl Game {
         kind: DirectSummonKind,
         ctx: &Ctx,
         settled: Option<&[(InstanceId, CardId)]>,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let mut cards: Vec<CardId> = Vec::new();
         loop {
             if self.player(seat).board.len() >= MAX_BOARD {
@@ -1251,7 +1254,7 @@ impl Game {
                 return Ok(());
             }
             // 【直接召喚】の候補は山札の集まり。中から乱数で1枚選ぶ [fact:deck.draw-random]。
-            let Some(mut card) = self.take_deck_card(seat, &pool, false) else {
+            let Some(mut card) = self.take_deck_card(seat, &pool, false)? else {
                 return Ok(());
             };
             let (entered_card, _) = card.seen()?;
@@ -1290,7 +1293,7 @@ impl Game {
     }
 
     /// 処理待ちの能力の項目を1つ解決する。
-    fn resolve_queued(&mut self, db: &CardDb, entry: QueueEntry) -> Result<(), Unseen> {
+    fn resolve_queued(&mut self, db: &CardDb, entry: QueueEntry) -> Result<(), Halt> {
         let QueueEntry {
             mut q,
             on_field,
@@ -1317,8 +1320,10 @@ impl Game {
             }
         }
         // 働いた能力は対象を聞かない。選択の枠は空のまま。
-        // 手札・デッキで働く能力の解決中に積む経過は、種類を問わず持ち主だけが知る [rule:visible.hand-events]。
-        let previous = self.moments.set_private_to(in_hand.then_some(q.controller));
+        // 手札・デッキで働く能力の解決中は、`publish` で両者に知らせる出来事を除き、持ち主だけに知らせる [rule:visible.hand-events]。
+        let previous = self
+            .listeners
+            .set_private_to(in_hand.then_some(q.controller));
         let public_source = self.on_field(q.source) || q.gone.is_some();
         self.commit(Occurrence::AbilityFired {
             seat: q.controller,
@@ -1343,7 +1348,7 @@ impl Game {
             seat: q.controller,
             card: q.card,
         });
-        self.moments.set_private_to(previous);
+        self.listeners.set_private_to(previous);
         Ok(())
     }
 
@@ -1879,7 +1884,7 @@ mod tests {
         use crate::action::Action;
         use crate::effect::{Ability, Cond, Effect, Watch};
         use crate::state::ReserveCard;
-        use crate::trace::SeatSet;
+        use crate::trace::{Decided, SeatSet};
 
         let mut db = CardDb::new();
         db.insert(CardDef {
@@ -2029,7 +2034,7 @@ mod tests {
         game.queue_drawn_triggers(&db, stored(seat, Some(hand_id), CardId::new(1)))
             .expect("a seen card");
         let mut ctx = game.eval_ctx(seat, 0, false);
-        game.discard(&db, &mut ctx, |_| true, SeatSet::ALL)
+        game.discard(&db, &mut ctx, |_| true, SeatSet::ALL, Decided::Whole)
             .expect("a seen card");
         game.queue_amulet_engaged(&db, stored(seat, None, CardId::new(2)));
         game.queue_ally_fused(
@@ -2234,7 +2239,7 @@ mod tests {
         .into();
         enter(&db, &mut game);
         assert_eq!(waiting_entry(&mut game).settled, [None]);
-        assert_eq!(game.drain_queue(&db), Err(Unseen));
+        assert_eq!(game.drain_queue(&db), Err(Halt::Unseen));
     }
 
     /// 「これを引いたとき」の手札グループの `actor` は引いた個体。

@@ -1,5 +1,6 @@
 //! コストを変える、または資源（PP・EP・信仰・ネクロマンス）を払う効果。
 
+use crate::random::Halt;
 use alloc::vec::Vec;
 
 use super::super::{
@@ -9,7 +10,6 @@ use super::super::{
 use crate::effect::CostChange;
 use crate::effect::Until;
 use crate::occurrence::Occurrence;
-use crate::state::Unseen;
 
 /// 効果の木構造の中で支払いの段を識別する番地。
 fn step_address(step: &Effect) -> usize {
@@ -23,7 +23,7 @@ impl Game {
         db: &CardDb,
         effect: &Effect,
         ctx: &mut Ctx,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         // 番の始めに払えないと決まった段は、何も減らさず続きも働かない [rule:resolve.payment-at-start]。
         if ctx.unpayable.contains(&step_address(effect)) {
             return Ok(());

@@ -1,21 +1,33 @@
 //! カードを動かすことと作ること（場、手札、デッキ、墓場）。
 
+use crate::random::Halt;
 use alloc::vec::Vec;
 
 use super::triggers::has_direct_summon;
 use super::{
-    CardDb, CardFilter, CardId, Ctx, Evolution, Game, Held, InstanceId, MAX_BOARD, MAX_HAND,
-    PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes, Unit, WatchCommon,
-    WatchEvent,
+    CardDb, CardFilter, CardId, CardKind, Ctx, Evolution, Game, Held, InstanceId, MAX_BOARD,
+    MAX_HAND, PlayFacts, QueueItem, Queued, ReserveCard, ReserveZone, Seat, Tribes, Unit,
+    WatchCommon, WatchEvent,
 };
 use crate::Timed;
 use crate::state::Unseen;
 
 use crate::effect::{Event, Zone};
-use crate::moments::StageKind;
+use crate::moments::{FollowerStats, StageKind, ViewEvent};
 use crate::occurrence::{AddedSource, BoardLeave, Occurrence};
 use crate::state::BoardLoss;
-use crate::trace::{DrawMethod, Latent, LeaveTo, SeatSet, Selector};
+use crate::trace::{Decided, DrawMethod, Latent, LeaveTo, SeatSet, Selector};
+
+/// 場が埋まっていてすぐ消滅するカードの攻撃力と体力を求めるための情報。
+#[derive(Clone, Copy)]
+pub(super) enum Appearing<'a> {
+    /// 効果で作るカード。印刷された値を使う。
+    New(CardId),
+    /// 手札のカードのコピー。手札で受けた変化を含める。
+    Card(&'a ReserveCard),
+    /// 場のユニットのコピー。コピー元の現在の値を使う。
+    Copy(&'a Unit),
+}
 
 /// プレイしたカードが場に出るときに渡す、プレイの情報と手札のスナップショット。
 pub(super) struct PlayEntry {
@@ -39,7 +51,7 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         card: &ReserveCard,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         self.enter_board_as(db, seat, card, Tribes::NONE)
     }
 
@@ -50,7 +62,7 @@ impl Game {
         seat: Seat,
         card: &ReserveCard,
         extra: Tribes,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let mut unit = self.fresh_unit(db, card)?;
         unit.tribes = unit.tribes.union(extra);
         self.place_unit(db, seat, unit);
@@ -64,7 +76,7 @@ impl Game {
         seat: Seat,
         card: &ReserveCard,
         leave: BoardLeave,
-    ) -> Result<WatchCommon, Unseen> {
+    ) -> Result<WatchCommon, Halt> {
         let unit = self.fresh_unit(db, card)?;
         Ok(self.arrive_with(db, seat, unit, None, Some(leave)))
     }
@@ -80,7 +92,7 @@ impl Game {
         seat: Seat,
         mut card: ReserveCard,
         entry: PlayEntry,
-    ) -> Result<InstanceId, Unseen> {
+    ) -> Result<InstanceId, Halt> {
         let PlayEntry {
             common,
             hand,
@@ -320,7 +332,7 @@ impl Game {
         db: &CardDb,
         id: InstanceId,
         card: CardId,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let Some((seat, i)) = self.find_unit(id) else {
             return Ok(());
         };
@@ -354,7 +366,7 @@ impl Game {
         at: Option<Selector>,
         ids: &[InstanceId],
         into: Latent<CardId>,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let owner = ctx.controller;
         let remembered_target = at.is_some() && at == ctx.remembered_at;
         let mut from = Vec::with_capacity(ids.len());
@@ -478,17 +490,56 @@ impl Game {
         db: &CardDb,
         seat: Seat,
         card: CardId,
-    ) -> Result<Option<InstanceId>, Unseen> {
+    ) -> Result<Option<InstanceId>, Halt> {
         self.player_mut(seat).cards_created += 1;
         if self.player(seat).board.len() >= MAX_BOARD {
-            // 場の上限を超えると、カードは現れてすぐ消滅する [rule:zones.board-overflow-created]。
-            // 場に出ていないので「場に出たとき」のトリガーは無く、「場で消滅したとき」の能力も働かない [rule:zones.board-overflow-created]。
-            self.player_mut(seat).banished.push(card);
+            self.vanish_on_arrival(db, seat, Appearing::New(card))?;
             return Ok(None);
         }
         let id = self.alloc_id();
         self.enter_board(db, seat, &ReserveCard::new(id, card))?;
         Ok(Some(id))
+    }
+
+    /// 場の上限を超えるので、`appearing` は `seat` の場に現れてすぐ消滅する [rule:zones.board-overflow-created]。
+    /// 場に出ていないので「場に出たとき」のトリガーは無く、「場で消滅したとき」の能力も働かない [rule:zones.board-overflow-created]。
+    pub(super) fn vanish_on_arrival(
+        &mut self,
+        db: &CardDb,
+        seat: Seat,
+        appearing: Appearing<'_>,
+    ) -> Result<(), Unseen> {
+        let card = match appearing {
+            Appearing::New(card) => card,
+            Appearing::Card(card) => card.seen()?.0,
+            Appearing::Copy(unit) => unit.card,
+        };
+        self.player_mut(seat).banished.push(card);
+        // 攻撃力と体力は聞き手がいるときだけ求める。場に置かないので個体IDは振らない。
+        if !self.listeners.is_heard() {
+            return Ok(());
+        }
+        let (kind, atk, life) = match appearing {
+            Appearing::New(card) => {
+                let unit = self.fresh_unit(db, &ReserveCard::new(InstanceId::NONE, card))?;
+                (unit.kind, unit.atk, unit.life)
+            }
+            Appearing::Card(card) => {
+                let unit = self.fresh_unit(db, card)?;
+                (unit.kind, unit.atk, unit.life)
+            }
+            Appearing::Copy(unit) => (unit.kind, unit.atk, unit.life),
+        };
+        let stats = (kind == CardKind::Follower).then_some(FollowerStats { atk, life });
+        self.record(|| ViewEvent::Vanished { seat, card, stats });
+        Ok(())
+    }
+
+    /// デッキの枚数が、ほかの出来事を伴わずに `amount` だけ変わったことを知らせる。0なら何も知らせない。
+    pub(super) fn record_deck_count(&mut self, seat: Seat, amount: i32) {
+        if amount != 0 {
+            self.record(|| ViewEvent::DeckCountChanged { seat, amount });
+        }
     }
 
     /// 手札のカード `id` を自分の場に出す（プレイではない [rule:enter.fanfare-play-only]）。
@@ -499,7 +550,7 @@ impl Game {
         db: &CardDb,
         ctx: &mut Ctx,
         id: InstanceId,
-    ) -> Result<bool, Unseen> {
+    ) -> Result<bool, Halt> {
         let seat = ctx.controller;
         if self.player(seat).board.len() >= MAX_BOARD {
             return Ok(false);
@@ -588,13 +639,15 @@ impl Game {
     /// `original` のコピー（手札での変化を持ち、同一性は新しい）を持ち主の手札に加え、`ctx` に記録する。
     /// 手札が埋まっていれば手札に加わらず墓場を増やす [rule:zones.hand-limit]。
     /// `from` はコピー元の集まり（デッキからのコピーは、呼んだ側が `EnterHandFromDeck` を当ててから渡す）。
+    /// `source_known_to` はコピー元の個体を知る席。
     pub(super) fn add_copy(
         &mut self,
         db: &CardDb,
         ctx: &mut Ctx,
         from: &Selector,
+        source_known_to: SeatSet,
         original: ReserveCard,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let seat = ctx.controller;
         let source = original.id;
         self.player_mut(seat).cards_created += 1;
@@ -615,15 +668,6 @@ impl Game {
         self.player_mut(seat).hand.push(original.with_id(id));
         // コピーはコピーした側だけが知る（相手には見えない）。コピー元の個体を知るのは、自分のカードをコピーしたときだけ [rule:copy.source-hidden]。
         let at = self.player(seat).hand.len() - 1;
-        let source_known_to = match from {
-            Selector::Zone { seat: owner, .. } if *owner == seat => SeatSet::of(seat),
-            Selector::Zone { .. }
-            | Selector::Choice { .. }
-            | Selector::Group(_)
-            | Selector::Element { .. }
-            | Selector::FuseTarget { .. }
-            | Selector::DeckDuplicates { .. } => SeatSet::NONE,
-        };
         self.commit(Occurrence::AddedToHand {
             seat,
             id,
@@ -647,7 +691,7 @@ impl Game {
         ctx: &mut Ctx,
         card: ReserveCard,
         method: DrawMethod<&CardFilter>,
-    ) -> Result<(), Unseen> {
+    ) -> Result<(), Halt> {
         let seat = ctx.controller;
         // 手札が上限に達して燃えるときだけ、デッキでのコストを参照する。
         let burned_cost = if self.player(seat).hand.len() >= MAX_HAND {
@@ -665,14 +709,15 @@ impl Game {
         Ok(())
     }
 
-    /// 適合する手札のカードをデッキの集まりに加える。
+    /// 条件に適合する手札のカードをデッキに戻す。`how` は戻すカードの選び方。
     /// カードは手札で受けた変化すべて [rule:hand-to-deck.keeps] と `InstanceId` を保つので、もう処理待ちにある【スペルブースト時】がそこでも見つけられる。
     pub(super) fn hand_to_deck(
         &mut self,
         db: &CardDb,
         seat: Seat,
         pick: impl Fn(&ReserveCard) -> bool,
-    ) -> Result<(), Unseen> {
+        how: Decided,
+    ) -> Result<(), Halt> {
         let p = self.player_mut(seat);
         let (gone, kept): (Vec<ReserveCard>, Vec<ReserveCard>) = core::mem::take(&mut p.hand)
             .into_iter()
@@ -687,6 +732,7 @@ impl Game {
                 seat,
                 at,
                 ids: &ids,
+                how,
             });
         }
         self.settle_deck(db, seat)
@@ -698,7 +744,7 @@ impl Game {
     ///
     /// 抜く札が【直接召喚】を持つなら、抜かずに失敗する。
     /// 存在が確定しているカードの能力を省略しないため。
-    pub(crate) fn settle_deck(&mut self, db: &CardDb, seat: Seat) -> Result<(), Unseen> {
+    pub(crate) fn settle_deck(&mut self, db: &CardDb, seat: Seat) -> Result<(), Halt> {
         let cards = self.player(seat).deck.cards();
         if !cards.iter().any(ReserveCard::is_unseen) {
             return Ok(());
@@ -708,7 +754,7 @@ impl Game {
             .filter_map(ReserveCard::as_hidden_source)
             .any(|(_, card)| has_direct_summon(db.get(card)));
         if direct {
-            return Err(Unseen);
+            return Err(Halt::Unseen);
         }
         for card in &mut self.player_mut(seat).deck {
             card.blank();
@@ -717,14 +763,15 @@ impl Game {
     }
 
     /// 適合する手札のカードを左から墓場に動かし、その「これが捨てられたとき」を処理待ちに積む [rule:discard.left-order] [rule:resolve.queue-order]。
-    /// `known_to` はどのカードを捨てたかを知る席。捨てたことと枚数は、墓場と手札の数で両者に見える。
+    /// `how` は捨てるカードの選び方。`known_to` はどのカードを捨てたかを知る席。捨てた枚数は墓場と手札の枚数の変化から両者に分かる。
     pub(super) fn discard(
         &mut self,
         db: &CardDb,
         ctx: &mut Ctx,
         pick: impl Fn(&ReserveCard) -> bool,
         known_to: SeatSet,
-    ) -> Result<(), Unseen> {
+        how: Decided,
+    ) -> Result<(), Halt> {
         let seat = ctx.controller;
         let hand = core::mem::take(&mut self.player_mut(seat).hand);
         let (gone, kept): (Vec<ReserveCard>, Vec<ReserveCard>) =
@@ -743,6 +790,7 @@ impl Game {
                 cards: &ids,
                 known_to,
                 kinds_known_to: known_to,
+                how,
             });
         }
         for h in gone {

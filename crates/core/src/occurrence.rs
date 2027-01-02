@@ -1,6 +1,6 @@
 //! 実機で起きたこと（`Occurrence`）と、それを書き込む `Game::commit`。
 //!
-//! 起きた順に履歴の数を更新し、封をしていれば知識（`trace`）へ、経過を記録していれば再生（`moments`）へ書き込む。
+//! 出来事が起きた順に履歴の数を更新し、封をしていれば知識（`trace`）に記録する。画面や進行役が聞いていれば `moments` を通じて知らせる。
 //! `cards_created`・`cards_sent_to_cemetery` は保存則の検査に使うため、履歴の数には含めない。
 
 use alloc::boxed::Box;
@@ -14,7 +14,8 @@ use crate::moments::{AttackTarget, KeywordChange, StatsChange, ViewEvent};
 use crate::random::RandomValue;
 use crate::state::{Evolution, Game, InstanceId, ReserveMutation, ReserveZone, Seat};
 use crate::trace::{
-    DrawMethod, EnterSource, GroupRef, Latent, LeaveTo, PublicPlay, RandomClass, SeatSet, Selector,
+    Decided, DrawMethod, EnterSource, GroupRef, Latent, LeaveTo, Narrow, PublicPlay, RandomClass,
+    SeatSet, Selector,
 };
 
 /// 場に出たカードが手札・デッキを離れたときの記録に使う値。
@@ -231,11 +232,6 @@ pub(crate) enum Occurrence<'a> {
         keywords: Keywords,
         known_to: SeatSet,
     },
-    BanishedFromHand {
-        seat: Seat,
-        id: InstanceId,
-        card: CardId,
-    },
     Transformed {
         from: InstanceId,
         to: InstanceId,
@@ -254,10 +250,12 @@ pub(crate) enum Occurrence<'a> {
         into: CardId,
         ids: Vec<(InstanceId, InstanceId)>,
     },
-    /// 融合の素材が手札を離れ、手札が減った。
+    /// 融合の素材が手札を離れ、手札が減った。`card` は融合したカード。
     FuseMaterials {
         seat: Seat,
+        card: CardId,
         cards: &'a [(InstanceId, CardId)],
+        how: Decided,
     },
     HandReduced {
         seat: Seat,
@@ -267,6 +265,7 @@ pub(crate) enum Occurrence<'a> {
         seat: Seat,
         at: usize,
         ids: &'a [InstanceId],
+        how: Decided,
     },
     /// アミュレットを【アクト】した。宣言時のタイプを履歴に加える。
     Engaged {
@@ -343,6 +342,7 @@ pub(crate) enum Occurrence<'a> {
         cards: &'a [(InstanceId, CardId)],
         known_to: SeatSet,
         kinds_known_to: SeatSet,
+        how: Decided,
     },
     Random {
         class: RandomClass,
@@ -538,7 +538,7 @@ impl Game {
         Some(common)
     }
 
-    /// 起きたこと1つを書き込む。数を畳み、封をしていれば知識へ、経過を記録していれば再生へ書く。
+    /// 出来事を集計し、封をしていれば知識に記録する。聞き手がいれば出来事を知らせる。
     /// 知識の出来事に割り振ったまとまりの番号を返す。封をしていなければ `None`。
     pub(crate) fn commit(&mut self, occurrence: Occurrence<'_>) -> Option<GroupRef> {
         for seat in [Seat::First, Seat::Second] {
@@ -555,10 +555,17 @@ impl Game {
                 class: _,
                 tribes: _,
             } => {
+                let (paid, enhance, played_as) = (played.paid, played.enhance, played.played_as);
                 if self.is_sealed() {
                     self.trace_played(seat, id, card, played);
                 }
-                self.record(|| ViewEvent::Played { seat, card });
+                self.record(|| ViewEvent::Played {
+                    seat,
+                    card,
+                    paid,
+                    enhance,
+                    played_as,
+                });
                 None
             }
             Occurrence::Evolved {
@@ -577,6 +584,7 @@ impl Game {
                         seat,
                         zone: ReserveZone::Hand,
                         filter: Box::new(CardFilter::ANY),
+                        narrow: Narrow::All,
                     };
                     self.trace_mutate(at, ReserveMutation::AddEvolutions(1), hand_mutated);
                 }
@@ -767,7 +775,7 @@ impl Game {
                         SeatSet::of(seat),
                     );
                 }
-                // 中身の無い札を持つ盤面は経過を記録しない。
+                // 中身の無い札を引いたことは `ViewEvent` で表せないため、`HiddenGame` には聞き手を付けない。
                 if let DrawnCard::Seen { card, .. } = drawn {
                     self.record(|| ViewEvent::Drawn {
                         seat,
@@ -840,20 +848,6 @@ impl Game {
                 });
                 None
             }
-            Occurrence::BanishedFromHand { seat, id, card } => {
-                if self.is_sealed() {
-                    self.trace_leave(
-                        seat,
-                        LeaveTo::Banished,
-                        ReserveZone::Hand,
-                        &[(id, card)],
-                        SeatSet::of(seat),
-                        SeatSet::of(seat),
-                    );
-                }
-                self.record(|| ViewEvent::BanishedFromHand { seat, count: 1 });
-                None
-            }
             Occurrence::Transformed { from, to, card } => {
                 self.record(|| ViewEvent::Transformed { from, to, card });
                 None
@@ -881,7 +875,13 @@ impl Game {
                 }
                 None
             }
-            Occurrence::FuseMaterials { seat, cards } => {
+            Occurrence::FuseMaterials {
+                seat,
+                card,
+                cards,
+                how,
+            } => {
+                how.debug_check(self.is_sealed(), SeatSet::of(seat), SeatSet::of(seat));
                 if self.is_sealed() {
                     self.trace_leave(
                         seat,
@@ -893,9 +893,10 @@ impl Game {
                     );
                 }
                 if !cards.is_empty() {
-                    self.record(|| ViewEvent::HandReduced {
+                    self.record(|| ViewEvent::Fused {
                         seat,
-                        count: cards.len(),
+                        card,
+                        materials: cards.len(),
                     });
                 }
                 None
@@ -904,7 +905,8 @@ impl Game {
                 self.record(|| ViewEvent::HandReduced { seat, count });
                 None
             }
-            Occurrence::HandToDeck { seat, at, ids } => {
+            Occurrence::HandToDeck { seat, at, ids, how } => {
+                how.debug_check(self.is_sealed(), SeatSet::of(seat), SeatSet::of(seat));
                 let mut out = None;
                 if self.is_sealed() {
                     out = self.trace_enter(
@@ -1024,9 +1026,16 @@ impl Game {
                 cards,
                 known_to,
                 kinds_known_to,
+                how,
             } => {
+                how.debug_check(self.is_sealed(), known_to, kinds_known_to);
                 if self.is_sealed() {
                     self.trace_leave(seat, to, from, cards, known_to, kinds_known_to);
+                }
+                // 手札からの消滅は枚数だけが見える [rule:leave.banish-hand-hidden]。
+                if from == ReserveZone::Hand && to == LeaveTo::Banished {
+                    let count = cards.len();
+                    self.record(|| ViewEvent::BanishedFromHand { seat, count });
                 }
                 None
             }

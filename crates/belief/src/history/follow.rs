@@ -764,6 +764,7 @@ impl<'r, 't, 'a> Truth<'r, 't, 'a> {
                     count,
                     by,
                     picked,
+                    leaves,
                     required,
                     ..
                 },
@@ -771,12 +772,14 @@ impl<'r, 't, 'a> Truth<'r, 't, 'a> {
                     count: true_count,
                     by: true_by,
                     picked: true_picked,
+                    leaves: true_leaves,
                     required: true_required,
                     ..
                 },
             ) => {
-                count == true_count
+                count.truth == true_count.truth
                     && by == true_by
+                    && leaves == true_leaves
                     && required == true_required
                     && self.bind_all(&picked.truth, &true_picked.truth)
             }
@@ -1289,9 +1292,10 @@ impl Chooser for Truth<'_, '_, '_> {
     }
 
     fn count(&mut self, guess: usize) -> usize {
-        let Some(&Event::Pick { count, .. }) = self.truth_event() else {
+        let Some(Event::Pick { count, .. }) = self.truth_event() else {
             return guess;
         };
+        let count = count.truth;
         if count != guess {
             self.approximated.push(Approximation {
                 kind: ApproxKind::PickCount,

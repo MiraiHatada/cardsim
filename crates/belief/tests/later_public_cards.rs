@@ -12,7 +12,8 @@ use common::{
     ADD_DESTROYED_TO_DECK_SPELL, ADD_TO_DECK_SPELL, ADD_TOKEN_SPELL, ADDED_TOKEN, BLANK_SPELL,
     BOOST_SPELL, BOUNCE_SPELL, COPY_HAND_SPELL, COSTLY, DESTROY_SPELL, DISCOUNT_FOLLOWER,
     DOUBLE_FUSE_SPELL, FREE_DRAW_SPELL, HAND_TO_DECK_SPELL, PUT_HAND_SPELL, REPLACE_DECK_SPELL,
-    choose_hand, db, end_turn, give, hand_index, next_draw_is, play, walked, world,
+    choose_hand, choose_hand_with, db, draw_values, end_turn_with, hand_index, next_draw_value,
+    play, play_with, walked, world,
 };
 
 /// 真の仮説が検査を通り、シードごとの候補も観測者の知識と矛盾しないことを確かめる。
@@ -60,11 +61,10 @@ fn assert_leaves_from_their_zone(db: &CardDb, hypothesis: &Hypothesis, seed: u64
 }
 
 /// ターンを終え、次のターンの開始時に `seat` が `card` を引く。
-/// 値を与えた後は、以降の乱数もすべて値で与える。
 fn turn_to(game: &mut Game, seat: Seat, card: u32) {
     let db = db();
-    next_draw_is(game, seat, card);
-    end_turn(game, &db);
+    let values = next_draw_value(game, seat, card);
+    end_turn_with(game, &db, values);
 }
 
 /// 後攻の手札の `position` 番にあるカード `card` を、乱数の選択の値として与える。
@@ -101,8 +101,8 @@ fn a_draw_after_a_card_returned_to_the_deck_is_not_taken_for_a_redraw() {
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
     turn_to(&mut game, Seat::First, 1);
     turn_to(&mut game, Seat::Second, HAND_TO_DECK_SPELL);
-    game.give_values(vec![second_hand_card(0, BLANK_SPELL)]);
-    play(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL);
+    let values = vec![second_hand_card(0, BLANK_SPELL)];
+    play_with(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL, values);
     turn_to(&mut game, Seat::First, 1);
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
     candidates_agree(
@@ -130,8 +130,8 @@ fn a_played_card_is_not_the_card_of_the_same_kind_copied_later() {
     turn_to(&mut game, Seat::First, 1);
     turn_to(&mut game, Seat::Second, 2);
     turn_to(&mut game, Seat::First, 1);
-    game.give_values(vec![second_hand_card(0, 2)]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = vec![second_hand_card(0, 2)];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     candidates_agree(&game, &deck);
 }
 
@@ -153,8 +153,8 @@ fn a_hidden_return_to_the_deck_keeps_the_card_that_is_played_later() {
     // デッキに戻すスペルは解決の前に手札を出るので、位置はその後の手札で数える。
     let position =
         bounced - u8::from(bounced > hand_index(&game, Seat::Second, HAND_TO_DECK_SPELL) as u8);
-    game.give_values(vec![second_hand_card(position, 1)]);
-    play(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL);
+    let values = vec![second_hand_card(position, 1)];
+    play_with(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL, values);
     play(&mut game, &db, Seat::Second, ADDED_TOKEN);
     candidates_agree(
         &game,
@@ -193,10 +193,10 @@ fn a_hidden_return_to_the_deck_may_take_a_card_that_can_be_drawn_again() {
     // デッキに戻すスペルは解決の前に手札を出るので、位置はその後の手札で数える。
     let position =
         bounced - u8::from(bounced > hand_index(&game, Seat::Second, HAND_TO_DECK_SPELL) as u8);
-    game.give_values(vec![second_hand_card(position, 1)]);
-    play(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL);
-    give(&mut game, Seat::Second, &[BLANK_SPELL], &[]);
-    play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
+    let values = vec![second_hand_card(position, 1)];
+    play_with(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL, values);
+    let values = draw_values(Seat::Second, &[BLANK_SPELL], &[]);
+    play_with(&mut game, &db, Seat::Second, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::Second, ADDED_TOKEN);
     let mut prior = hand.to_vec();
     prior.extend([BLANK_SPELL; 3]);
@@ -301,8 +301,8 @@ fn a_guessed_card_is_fused_before_an_added_card_that_is_played_later() {
     play(&mut game, &db, Seat::Second, ADD_TOKEN_SPELL);
     turn_to(&mut game, Seat::First, 1);
     let copied = hand_index(&game, Seat::Second, 1) as u8;
-    game.give_values(vec![second_hand_card(copied, 1)]);
-    play(&mut game, &db, Seat::First, COPY_HAND_SPELL);
+    let values = vec![second_hand_card(copied, 1)];
+    play_with(&mut game, &db, Seat::First, COPY_HAND_SPELL, values);
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
     let target = hand_index(&game, Seat::Second, DOUBLE_FUSE_SPELL);
     game.step(&db, Action::Fuse { hand: target }).expect("fuse");
@@ -310,8 +310,8 @@ fn a_guessed_card_is_fused_before_an_added_card_that_is_played_later() {
     let material = hand_index(&game, Seat::Second, 1);
     choose_hand(&mut game, &db, material);
     let material = hand_index(&game, Seat::Second, BLANK_SPELL);
-    next_draw_is(&mut game, Seat::Second, BLANK_SPELL);
-    choose_hand(&mut game, &db, material);
+    let values = next_draw_value(&game, Seat::Second, BLANK_SPELL);
+    choose_hand_with(&mut game, &db, material, values);
     play(&mut game, &db, Seat::Second, ADDED_TOKEN);
     candidates_agree(
         &game,
@@ -333,8 +333,8 @@ fn a_card_returned_to_the_deck_is_drawn_again_before_it_is_played() {
     let mut game = world(&db, &[], &[1; 8], &hand, &[BLANK_SPELL; 6], 1);
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
     play(&mut game, &db, Seat::Second, BLANK_SPELL);
-    game.give_values(vec![second_hand_card(0, 1)]);
-    play(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL);
+    let values = vec![second_hand_card(0, 1)];
+    play_with(&mut game, &db, Seat::Second, HAND_TO_DECK_SPELL, values);
     turn_to(&mut game, Seat::First, 1);
     turn_to(&mut game, Seat::Second, 1);
     play(&mut game, &db, Seat::Second, 1);
@@ -350,12 +350,12 @@ fn a_card_discounted_before_it_returned_is_drawn_again_at_any_later_draw() {
     let hand = [DISCOUNT_FOLLOWER, HAND_TO_DECK_SPELL];
     let mut game = world(&db, &hand, &[BLANK_SPELL; 6], &[], &[1; 8], 1);
     // デッキに戻すスペルをプレイすると、手札のフォロワーはデッキに戻る前にスペルブーストでコストが下がる [rule:spellboost.each-spell]。
-    game.give_values(vec![RandomValue::HandCard {
+    let values = vec![RandomValue::HandCard {
         seat: Seat::First,
         position: 0,
         card: CardId::new(DISCOUNT_FOLLOWER),
-    }]);
-    play(&mut game, &db, Seat::First, HAND_TO_DECK_SPELL);
+    }];
+    play_with(&mut game, &db, Seat::First, HAND_TO_DECK_SPELL, values);
     turn_to(&mut game, Seat::Second, 1);
     turn_to(&mut game, Seat::First, BLANK_SPELL);
     turn_to(&mut game, Seat::Second, 1);
@@ -414,8 +414,14 @@ fn a_card_added_to_the_deck_is_drawn_before_its_discount() {
     game.step(&db, Action::Choose(Pick::Enemy(0)))
         .expect("destroy the follower");
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
-    game.give_values(vec![RandomValue::Card(CardId::new(DISCOUNT_FOLLOWER))]);
-    play(&mut game, &db, Seat::Second, ADD_DESTROYED_TO_DECK_SPELL);
+    let values = vec![RandomValue::Card(CardId::new(DISCOUNT_FOLLOWER))];
+    play_with(
+        &mut game,
+        &db,
+        Seat::Second,
+        ADD_DESTROYED_TO_DECK_SPELL,
+        values,
+    );
     turn_to(&mut game, Seat::First, 1);
     turn_to(&mut game, Seat::Second, DISCOUNT_FOLLOWER);
     play(&mut game, &db, Seat::Second, BOOST_SPELL);
@@ -435,8 +441,8 @@ fn a_card_of_a_replaced_deck_is_drawn_before_it_is_played() {
     let mut game = world(&db, &[], &[1; 8], &hand, &[BLANK_SPELL; 6], 1);
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
     play(&mut game, &db, Seat::Second, REPLACE_DECK_SPELL);
-    give(&mut game, Seat::Second, &[ADDED_TOKEN], &[]);
-    play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
+    let values = draw_values(Seat::Second, &[ADDED_TOKEN], &[]);
+    play_with(&mut game, &db, Seat::Second, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::Second, ADDED_TOKEN);
     let mut prior = vec![REPLACE_DECK_SPELL, FREE_DRAW_SPELL];
     prior.extend([BLANK_SPELL; 6]);
@@ -451,8 +457,8 @@ fn a_card_added_to_the_deck_is_drawn_before_it_is_played() {
     let mut game = world(&db, &[], &[1; 8], &hand, &[BLANK_SPELL; 6], 1);
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
     play(&mut game, &db, Seat::Second, ADD_TO_DECK_SPELL);
-    give(&mut game, Seat::Second, &[ADDED_TOKEN], &[]);
-    play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
+    let values = draw_values(Seat::Second, &[ADDED_TOKEN], &[]);
+    play_with(&mut game, &db, Seat::Second, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::Second, ADDED_TOKEN);
     let mut prior = vec![ADD_TO_DECK_SPELL, FREE_DRAW_SPELL];
     prior.extend([BLANK_SPELL; 6]);
@@ -472,10 +478,16 @@ fn a_hidden_card_added_to_the_deck_is_drawn_before_it_is_played() {
     game.step(&db, Action::Choose(Pick::Enemy(0)))
         .expect("destroy the follower");
     turn_to(&mut game, Seat::Second, BLANK_SPELL);
-    game.give_values(vec![RandomValue::Card(CardId::new(1))]);
-    play(&mut game, &db, Seat::Second, ADD_DESTROYED_TO_DECK_SPELL);
-    give(&mut game, Seat::Second, &[1], &[]);
-    play(&mut game, &db, Seat::Second, FREE_DRAW_SPELL);
+    let values = vec![RandomValue::Card(CardId::new(1))];
+    play_with(
+        &mut game,
+        &db,
+        Seat::Second,
+        ADD_DESTROYED_TO_DECK_SPELL,
+        values,
+    );
+    let values = draw_values(Seat::Second, &[1], &[]);
+    play_with(&mut game, &db, Seat::Second, FREE_DRAW_SPELL, values);
     play(&mut game, &db, Seat::Second, 1);
     let mut prior = vec![1, ADD_DESTROYED_TO_DECK_SPELL, FREE_DRAW_SPELL];
     prior.extend([BLANK_SPELL; 6]);

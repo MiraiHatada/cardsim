@@ -7,9 +7,9 @@ use cardsim_belief::{
 use cardsim_core::{
     Ability, Action, BoardLoss, CardDb, CardDef, CardFilter, CardId, CardKind, ChoiceFilter, Cond,
     Effect, Event, Evolution, EvolutionKind, EvolutionMethod, FusionFilter, Game, GroupRef,
-    HandOrigin, HandPublic, Held, InstanceId, Keywords, Latent, LeaveTo, Phase, Pick, RandomClass,
-    ReserveCard, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Timed, Trace, Tribes,
-    Trigger, TurnSide, Unit, Watch, Zone,
+    HandOrigin, HandPublic, Held, InstanceId, Keywords, Latent, LeaveTo, Narrow, Phase, Pick,
+    RandomClass, ReserveCard, ReserveMutation, ReserveZone, Seat, SeatSet, Selector, Timed, Trace,
+    Tribes, Trigger, TurnSide, Unit, Watch, Zone,
 };
 
 mod common;
@@ -20,7 +20,8 @@ use common::{
     GROWING_SPELL, GROWN_TOKEN, HAND_GRANT_SPELL, HAND_KEYWORD_SPELL, HAND_LOSE_WORDS_SPELL,
     HAND_OTHER_GRANT_SPELL, HEAVY, KIND_TRANSFORM_SPELL, LAST_WORDS_FOLLOWER, PICK_SPELL,
     PRIVATE_OPTION_SPELL, PUBLIC_OPTION_SPELL, RANDOM_FOLLOWERS_SPELL, RANDOM_PICK_SPELL,
-    SUMMON_SPELL, ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, fuse, hand_index, play, world,
+    SUMMON_SPELL, ZONE_TRANSFORM_SPELL, choose_hand, db, end_turn, end_turn_with, fuse, hand_index,
+    play, play_with, world,
 };
 
 /// 後攻が `first`・`second` の順に手札のフォロワーへテキストを付与してから場に出す。
@@ -456,12 +457,12 @@ fn second_draws_and_plays(game: &mut Game, db: &CardDb, card: u32, play_drawn: b
         .iter()
         .map(|h| h.id)
         .collect();
-    game.give_values(vec![cardsim_core::RandomValue::DeckCard {
+    let values = vec![cardsim_core::RandomValue::DeckCard {
         seat: Seat::Second,
         card: CardId::new(card),
         state,
-    }]);
-    end_turn(game, db);
+    }];
+    end_turn_with(game, db, values);
     let index = if play_drawn {
         game.player(Seat::Second)
             .hand
@@ -811,6 +812,7 @@ fn a_hidden_option_on_another_card_is_rejected() {
             card: Some(CardId::new(1)),
             ..CardFilter::ANY
         }),
+        narrow: Narrow::All,
     };
     let mut completed = Trace::new();
     for event in truth.completed.events() {
@@ -866,6 +868,7 @@ fn a_hypothesis_with_a_different_own_hand_state_is_rejected() {
                 seat: Seat::First,
                 zone: ReserveZone::Hand,
                 filter: Box::new(CardFilter::ANY),
+                narrow: Narrow::All,
             },
             op: ReserveMutation::GrantKeywords(Keywords::BANE),
         }),
@@ -1991,8 +1994,8 @@ fn a_drawn_hand_origin_hides_with_the_drawn_enter() {
         ..Default::default()
     });
     let mut game = world(&db, &[DRAW_SPELL], &[200, 1, 1], &[], &[1; 6], 1);
-    common::next_draw_is(&mut game, Seat::First, 200);
-    play(&mut game, &db, Seat::First, DRAW_SPELL);
+    let values = common::next_draw_value(&game, Seat::First, 200);
+    play_with(&mut game, &db, Seat::First, DRAW_SPELL, values);
     let drawn_id = game
         .player(Seat::First)
         .hand

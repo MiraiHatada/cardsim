@@ -11,7 +11,8 @@ use cardsim_eumenides::{Agent, DeckBelief, GreedyAgent, GreedyConfig, MctsAgent,
 #[path = "../../belief/tests/common/mod.rs"]
 mod common;
 use common::{
-    FAT, HEAVY, PICK_SPELL, RANDOM_PICK_SPELL, SUMMON_SPELL, choose_hand, db, end_turn, play, world,
+    FAT, HEAVY, PICK_SPELL, RANDOM_PICK_SPELL, SUMMON_SPELL, choose_hand, db, end_turn,
+    end_turn_with, play, play_with, world,
 };
 
 fn config() -> MctsConfig {
@@ -123,24 +124,22 @@ fn a_random_result_of_the_opponent_does_not_change_the_choice() {
     };
     for game in [&mut a, &mut b] {
         limit_second_pp(game);
-        game.give_values(vec![draw(Seat::Second, 3)]);
-        end_turn(game, &db);
+        end_turn_with(game, &db, vec![draw(Seat::Second, 3)]);
     }
-    a.give_values(vec![cardsim_core::RandomValue::HandCard {
+    let values = vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::Second,
         position: 0,
         card: cardsim_core::CardId::new(FAT),
-    }]);
-    play(&mut a, &db, Seat::Second, RANDOM_PICK_SPELL);
-    b.give_values(vec![cardsim_core::RandomValue::HandCard {
+    }];
+    play_with(&mut a, &db, Seat::Second, RANDOM_PICK_SPELL, values);
+    let values = vec![cardsim_core::RandomValue::HandCard {
         seat: Seat::Second,
         position: 1,
         card: cardsim_core::CardId::new(HEAVY),
-    }]);
-    play(&mut b, &db, Seat::Second, RANDOM_PICK_SPELL);
+    }];
+    play_with(&mut b, &db, Seat::Second, RANDOM_PICK_SPELL, values);
     for game in [&mut a, &mut b] {
-        game.give_values(vec![draw(Seat::First, 1)]);
-        end_turn(game, &db);
+        end_turn_with(game, &db, vec![draw(Seat::First, 1)]);
     }
     let costs = |g: &Game| -> Vec<u8> {
         g.player(Seat::Second)
