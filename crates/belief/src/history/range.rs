@@ -465,8 +465,8 @@ impl<'a> Walk<'a> {
     }
 
     fn transform(&mut self, selector: &Selector, into: Option<CardId>) {
-        if let Some(zone) = self.hidden_target(selector) {
-            self.blur(zone);
+        // 見えない選択で変身した札は種類が変わる。同じ種類のまま使われた札は選ばれていないので、値も変わらない。
+        if self.hidden_target(selector).is_some() {
             return;
         }
         let Ok(positions) = self.replay.resolve(selector) else {
@@ -628,6 +628,8 @@ mod tests {
     const HEAVY: u32 = 9;
     /// 能力を持たない、コスト5のフォロワー。
     const PLAIN: u32 = 10;
+    /// 自分の手札を1枚選んで `PLAIN` に変身させる。
+    const TURN: u32 = 11;
 
     fn db() -> CardDb {
         let card = |id: u32, kind: CardKind, cost: u8, abilities: Vec<Ability>| CardDef {
@@ -669,6 +671,9 @@ mod tests {
         let last_words = Ability::new(Trigger::last_words(), Effect::Draw(Value::Const(1)));
         db.insert(card(HEAVY, CardKind::Follower, 4, vec![last_words]));
         db.insert(card(PLAIN, CardKind::Follower, 5, vec![]));
+        let turn = Effect::Transform(Target::Chosen(0), CardId::new(PLAIN));
+        let ability = Ability::new(Trigger::Spell, turn).choose(ChoiceFilter::AllyHandCard, 1);
+        db.insert(card(TURN, CardKind::Spell, 0, vec![ability]));
         db
     }
 
@@ -861,5 +866,32 @@ mod tests {
         );
         let fit = analysis.demands[pick].fit.as_ref().expect("a range");
         assert!(fit.contains(first) && !fit.contains(second));
+    }
+
+    #[test]
+    fn a_hidden_transform_of_one_card_leaves_the_arrivals_of_another_judged() {
+        let db = db();
+        // 1枚引いて手札全体のコストを1下げ、残りを引いて手札の1枚を変身させる。その後、`HEAVY` を元のコストより1安く使う。
+        let hand = [DRAW, HAND_DOWN, DRAW, TURN];
+        let mut game = setup(&db, &hand, &[HEAVY, FILLER], &[]);
+        let (action, _) = playing(&game, &db, DRAW);
+        drawing(&mut game, &db, action, Seat::First, HEAVY);
+        play(&mut game, &db, HAND_DOWN);
+        let (action, _) = playing(&game, &db, DRAW);
+        drawing(&mut game, &db, action, Seat::First, FILLER);
+        play(&mut game, &db, TURN);
+        let chosen = position(&game, 0, FILLER);
+        game.step(&db, Action::Choose(Pick::Hand(chosen)))
+            .expect("choose");
+        assert_eq!(play(&mut game, &db, HEAVY), 3);
+        let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+
+        let analysis = Analysis::new(&db, &knowledge);
+        let judged = judge(&db, &knowledge, &analysis);
+        let first = analysis.hidden_initial_hand.len();
+        // 変身した札は種類が変わるので、`HEAVY` は選ばれていない。
+        let (_, slots) = judged_of(&analysis, &judged, HEAVY);
+        let late: Vec<Verdict> = slots[first..].iter().map(|j| j.verdict).collect();
+        assert_eq!(late, [Verdict::Fit, Verdict::Unfit]);
     }
 }

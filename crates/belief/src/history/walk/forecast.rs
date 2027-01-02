@@ -657,6 +657,10 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 target.deadline
             };
             let born = target.name.and_then(|name| analysis.births.get(&name));
+            // 手札に作る札は、作った時に満たされる。作った後は、使うまで手札に残す。
+            if matches!(target.after, Some((made, ReserveZone::Hand)) if at < made) {
+                continue;
+            }
             let mut after = None;
             let key = match target.name.and_then(|name| self.names.get(&name)) {
                 // 名前を結んだ個体は、山札にある場合だけ引く必要がある。
@@ -668,7 +672,7 @@ impl<C: Chooser> Walk<'_, '_, C> {
                 None => {
                     after = born
                         .map(|&(born, _)| born)
-                        .or_else(|| target.after.filter(|&made| at < made));
+                        .or_else(|| target.after.map(|(made, _)| made).filter(|&made| at < made));
                     after.map_or(Key::Kind(target.kind), |_| Key::Made(i))
                 }
             };

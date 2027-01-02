@@ -941,7 +941,8 @@ fn assert_matches_enumeration(
         "{name}: the enumeration misses the truth"
     );
     let rarest = expected.values().copied().fold(1.0, f64::min);
-    let seeds = (20.0 / rarest).ceil() as u64;
+    // 半分から2倍の幅を揺れで外れないように、最も珍しい経歴も平均40回は出す。
+    let seeds = (40.0 / rarest).ceil() as u64;
     assert!(
         seeds <= 200_000,
         "{name}: a history of {rarest} is too rare"

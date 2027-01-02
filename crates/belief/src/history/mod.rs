@@ -291,7 +291,7 @@ mod tests {
     };
 
     use super::assign::Slots;
-    use super::demand::{Creation, CreationSource, Demand, DrawSlot, SlotKind};
+    use super::demand::{Creation, CreationSource, Demand, DrawSlot, Loss, SlotKind};
     use super::origin::{self, Plan};
     use super::select::Dead;
     use super::*;
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_set_of_origins_that_strands_a_demand_is_redrawn() {
+    fn a_card_with_another_source_leaves_the_only_slot_of_the_next_one() {
         let db = spells();
         // 先攻は `FIRST` と `SECOND` を1枚ずつ引き、後攻の手札の `SECOND` をコピーする。
         // その後 `FIRST` を1回、`SECOND` を2回使う。
@@ -537,8 +537,49 @@ mod tests {
         let analysis = Analysis::new(&db, &knowledge);
         let transforms = HandTransforms::new(&db, &knowledge, &analysis);
         let deck = count_cards([DRAW, DRAW, COPY, FIRST, SECOND]);
-        let stranded = |redraw: bool, seeds: u64| {
-            (0..seeds)
+        let stranded = (0..20_000)
+            .filter(|&seed| {
+                origin::choose(
+                    &analysis,
+                    &transforms,
+                    &deck,
+                    &Memory::default(),
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                )
+                .unplaced
+                .is_some()
+            })
+            .count();
+        // `FIRST` がコピーの枠を取ると `SECOND` の片方が余る。数え漏れに備えて下限の重みで残すので、まれに起きる。
+        assert!((1..80).contains(&stranded), "{stranded}");
+    }
+
+    #[test]
+    fn a_set_of_origins_that_strands_a_demand_is_redrawn() {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        // 1種類を2枚まで作る所と、1枚作る所。枚数は足りるが、`FIRST` が前者を取ると `SECOND` の片方が余る。
+        analysis.demands = [FIRST, SECOND, SECOND]
+            .map(|kind| Demand::new(kind, 100, None))
+            .into();
+        analysis.creations = [2, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(at, capacity)| Creation {
+                at,
+                capacity,
+                kind: None,
+                one_kind: true,
+                zone: ReserveZone::Hand,
+                source: CreationSource::None,
+                of_observer: false,
+            })
+            .collect();
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        let deck = crate::prior::CardCounts::new();
+        let stranded = |redraw: bool| {
+            (0..200)
                 .filter(|&seed| {
                     let mut rng = Rng::new(seed);
                     let mut sampling = Sampling(&mut rng);
@@ -567,15 +608,219 @@ mod tests {
                 })
                 .count()
         };
-        // `FIRST` の出どころは山札、コピー、どちらでもない（重みは下限）の3通り。
-        // 約半数の抽選でコピーが選ばれ、`SECOND` の片方に出どころを割り当てられなくなる。
-        let drawn = stranded(false, 200);
-        assert!((70..130).contains(&drawn), "{drawn}");
-        // 出どころの漏れに備えて下限の確率で引き直さずに残すので、行き先の無い組もまれに返る。
-        let walked = stranded(true, 20_000);
-        assert!((1..80).contains(&walked), "{walked}");
+        let once = stranded(false);
+        assert!(once > 50, "{once}");
+        let redrawn = stranded(true);
+        assert!(redrawn < 5, "{redrawn}");
     }
 
+    /// デッキの `SECOND` 1枚を、プレイした札と山札に要る別の札の2件が求める盤面の出どころ。
+    /// ほかに種類の見えない札を1枚作る。手札の1枚は見えないまま失う。
+    fn plans_with_one_of_two_in_the_deck() -> Vec<Plan> {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        let name = |n: u32| Some(InstanceId(InstanceId::hidden_base(Seat::Second) + n));
+        analysis.demands = vec![Demand::new(SECOND, 100, name(0))];
+        analysis.unheld = vec![Demand::new(SECOND, 100, name(1))];
+        analysis.creations = vec![Creation {
+            at: 0,
+            capacity: 1,
+            kind: None,
+            one_kind: true,
+            zone: ReserveZone::Deck,
+            source: CreationSource::None,
+            of_observer: false,
+        }];
+        analysis.losses = vec![Loss {
+            at: 50,
+            len: 1,
+            kinds: None,
+            held: 1,
+            made: 0,
+            turned: 0,
+            known: 0,
+            creation: None,
+        }];
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        (0..200)
+            .map(|seed| {
+                origin::choose(
+                    &analysis,
+                    &transforms,
+                    &crate::prior::CardCounts::from([(SECOND, 1)]),
+                    &Memory::default(),
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_card_the_deck_list_lacks_for_the_deck_is_made() {
+        let plans = plans_with_one_of_two_in_the_deck();
+        let made = plans.iter().filter(|plan| !plan.created.is_empty()).count();
+        assert!(made >= 195, "{made}");
+    }
+
+    #[test]
+    fn a_card_kept_for_the_deck_is_not_guessed_to_be_lost() {
+        let plans = plans_with_one_of_two_in_the_deck();
+        let lost = plans
+            .iter()
+            .filter(|plan| plan.targets.iter().any(|t| t.guess))
+            .count();
+        assert!(lost < 5, "{lost}");
+    }
+
+    /// `FIRST` を `SECOND` に変える種類ごとの変身の後に `SECOND` を使い、間の手札の入れ替わりを `exits` とする盤面の需要。
+    fn targets_after_a_kind_transform(exits: Vec<(usize, Option<CardId>)>) -> Vec<origin::Target> {
+        let (db, knowledge) = opening();
+        let mut analysis = Analysis::new(&db, &knowledge);
+        analysis.demands = vec![Demand::new(SECOND, 100, None)];
+        analysis.creations = vec![Creation {
+            at: 10,
+            capacity: usize::MAX,
+            kind: Some(SECOND),
+            one_kind: true,
+            zone: ReserveZone::Hand,
+            source: CreationSource::Kind(FIRST),
+            of_observer: false,
+        }];
+        analysis.whole_exits = exits;
+        let transforms = HandTransforms::new(&db, &knowledge, &analysis);
+        origin::choose(
+            &analysis,
+            &transforms,
+            &crate::prior::CardCounts::from([(FIRST, 1)]),
+            &Memory::default(),
+            &mut Sampling(&mut Rng::new(1)),
+            &mut Trail::default(),
+        )
+        .targets
+    }
+
+    #[test]
+    fn a_card_used_after_the_hand_emptied_was_transformed_in_the_deck() {
+        let found = |exits| {
+            targets_after_a_kind_transform(exits)
+                .iter()
+                .map(|t| (t.kind, t.deadline, t.after))
+                .collect::<Vec<_>>()
+        };
+        // 変身する前に引き、使うまで手札に残す。
+        let held = [
+            (FIRST, 10, None),
+            (SECOND, 100, Some((10, ReserveZone::Hand))),
+        ];
+        let in_deck = [(SECOND, 100, Some((10, ReserveZone::Deck)))];
+        assert_eq!(found(vec![]), held);
+        assert_eq!(found(vec![(50, None)]), in_deck);
+        // 変身する前に空になった手札と、`SECOND` を残した手札は関係しない。
+        assert_eq!(found(vec![(5, None), (50, Some(SECOND))]), held);
+    }
+
+    /// `game` の候補を `seeds` 個作り、やり直した回数を平均する。
+    fn mean_restarts(db: &CardDb, game: &Game, observer: Seat, deck: &[CardId]) -> f64 {
+        let knowledge = PlayerKnowledge::observe(game, observer).expect("knowledge");
+        let generator = Generator::new(db, &knowledge);
+        let prior = crate::prior::KnownList::new(deck.to_vec());
+        let seeds = 200;
+        let total: usize = (0..seeds)
+            .map(|seed| {
+                let candidate = generator.generate(&prior, seed).expect("a candidate");
+                candidate.restarts
+            })
+            .sum();
+        total as f64 / seeds as f64
+    }
+
+    const COPY_LEFT: CardId = CardId::new(20);
+
+    /// 先攻が手札の左から2枚をコピーし、元とコピーを全部使った盤面。
+    fn copied_left() -> (CardDb, Game) {
+        let mut db = spells();
+        db.insert(CardDef {
+            id: COPY_LEFT,
+            kind: CardKind::Spell,
+            abilities: vec![Ability::new(Trigger::Spell, Effect::CopyHandLeft(2))],
+            ..Default::default()
+        });
+        let mut game = table(&db, &[COPY_LEFT, FIRST, SECOND], &[DRAW], &[FIRST]);
+        for card in [COPY_LEFT, FIRST, SECOND, FIRST, SECOND] {
+            play(&mut game, &db, card);
+        }
+        (db, game)
+    }
+
+    #[test]
+    fn a_copy_of_picked_cards_is_a_copy_from_the_zone_of_the_pick() {
+        let (db, game) = copied_left();
+        let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+        let analysis = Analysis::new(&db, &knowledge);
+        let found: Vec<(CreationSource, bool)> = analysis
+            .creations
+            .iter()
+            .map(|c| (c.source, c.of_observer))
+            .collect();
+        assert_eq!(found, [(CreationSource::SameKind, false); 2]);
+    }
+
+    #[test]
+    fn the_kinds_given_to_copies_of_one_group_follow_the_order_of_the_group() {
+        let (db, game) = copied_left();
+        // どちらの番目に `FIRST` を割り当てても、手札の並びに合わせて入れ替えられる。
+        let mean = mean_restarts(&db, &game, Seat::Second, &[COPY_LEFT, FIRST, SECOND, DRAW]);
+        assert!(mean < 0.1, "{mean}");
+    }
+
+    #[test]
+    fn a_copy_with_another_value_blames_the_arrival_of_its_original() {
+        let db = spells();
+        // 先攻の `DISCOUNTED` は1回目の引きで来てスペルブーストされ、後攻がそれをコピーする。
+        let mut game = table(&db, &[DRAW, BOOST, DRAW], &[DISCOUNTED, FIRST], &[COPY]);
+        let action = playing(&game, DRAW);
+        dealt(&mut game, &db, action, drawn(Seat::First, DISCOUNTED));
+        play(&mut game, &db, BOOST);
+        let action = playing(&game, DRAW);
+        dealt(&mut game, &db, action, drawn(Seat::First, FIRST));
+        dealt(&mut game, &db, Action::EndTurn, drawn(Seat::Second, FIRST));
+        let action = playing(&game, COPY);
+        let value = RandomValue::HandCard {
+            seat: Seat::First,
+            position: 0,
+            card: DISCOUNTED,
+        };
+        dealt(&mut game, &db, action, value);
+        let knowledge = PlayerKnowledge::observe(&game, Seat::Second).expect("knowledge");
+        let analysis = Analysis::new(&db, &knowledge);
+        let late = analysis.slots[1].at;
+        let deck = [DRAW, BOOST, DRAW, DISCOUNTED, FIRST];
+        let blamed = (0..200)
+            .filter_map(|seed| {
+                let memory = Memory::default();
+                Walk::new(
+                    &db,
+                    &knowledge,
+                    &analysis,
+                    &deck,
+                    Plan::default(),
+                    &memory,
+                    &mut Sampling(&mut Rng::new(seed)),
+                    &mut Trail::default(),
+                )
+                .and_then(Walk::run)
+                .err()
+            })
+            .filter(|dead| {
+                *dead
+                    == Dead::Mismatch {
+                        cards: vec![(DISCOUNTED, late)],
+                    }
+            })
+            .count();
+        assert!(blamed > 20, "{blamed}");
+    }
     #[test]
     fn a_card_that_can_come_by_an_unlisted_route_does_not_strand_the_origins() {
         let (db, knowledge) = opening();

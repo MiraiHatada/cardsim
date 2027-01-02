@@ -11,7 +11,8 @@ use alloc::vec::Vec;
 use cardsim_core::effect::Target as EffectTarget;
 use cardsim_core::{
     CardDb, CardId, DrawFilter, DrawMethod, EnterSource, EntryView, Event, Game, GroupRef,
-    InstanceId, LeaveTo, ReserveMutation, ReserveZone, Seat, Selector, Trace, UnordMap,
+    InstanceId, LeaveTo, ReserveCard, ReserveMutation, ReserveZone, Seat, Selector, Trace,
+    UnordMap,
 };
 
 use crate::hand::option_changes;
@@ -188,6 +189,18 @@ impl CheckReport {
     pub fn passed(&self) -> bool {
         self.failures.is_empty()
     }
+}
+
+/// たどり直した観測者の手札。本人の知識と比べられる形にする。
+///
+/// 観測者が選んでいる間は、確定した記録から復元した手札に仮の成立を適用する。
+/// 候補の生成では仮の `Game` を参照するので、適用し直さない。
+pub(crate) fn own_hand(knowledge: &PlayerKnowledge, replay: &Replay<'_>) -> Vec<ReserveCard> {
+    let mut hand = replay.reserves()[knowledge.seat().index()].hand.clone();
+    if let Some(pending) = &knowledge.board().pending {
+        pending.enactment().apply_to_hand(&mut hand);
+    }
+    hand
 }
 
 /// `hypothesis` が `knowledge` と矛盾しないかを調べる。
@@ -541,14 +554,8 @@ pub fn check(db: &CardDb, knowledge: &PlayerKnowledge, hypothesis: &Hypothesis) 
     let end = events.len();
     let board = knowledge.board();
     let own = knowledge.own();
-    // 観測者が選んでいる間は、確定した記録から復元した手札に仮の成立を適用してから比べる。
-    // 候補の生成では仮の `Game` を参照するので、適用し直さない。
     let mut forward = replay.reserves().clone();
-    if let Some(pending) = &board.pending {
-        pending
-            .enactment()
-            .apply_to_hand(&mut forward[knowledge.seat().index()].hand);
-    }
+    forward[knowledge.seat().index()].hand = own_hand(knowledge, &replay);
     let reserve = &forward[knowledge.seat().index()];
     // 手札だけを比べる。候補の `Game` のデッキは本人の知識から作り、仮説のデッキは隠れて消滅したカードの分だけずれることがある。
     // 本人は自分の手札の状態（コスト・攻撃力と体力・キーワード）も知っているので、`ReserveCard` の等しさで比べる。

@@ -28,8 +28,8 @@ pub(super) struct Target {
     pub name: Option<InstanceId>,
     /// 使った時の値が合う枠。
     pub fit: Option<Slots>,
-    /// 対局中に山札に加わる札なら、加わる出来事の番号。
-    pub after: Option<usize>,
+    /// 対局中に加わる札なら、加わる出来事の番号と領域。
+    pub after: Option<(usize, ReserveZone)>,
     /// 失う札の推測。全部は置けないときに、ほかの需要より先に外す。
     pub guess: bool,
 }
@@ -141,6 +141,124 @@ impl Used {
     }
 }
 
+/// 札の出どころになる1つの枠。デッキリストの種類か、作る所の番号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Supply {
+    Deck(CardId),
+    Created(usize),
+}
+
+/// 必ず1枚ずつ要る需要に、出どころを1つずつ取り置いた組。
+///
+/// 需要を順に決めると、ほかに行き先のある札が、ほかに行き先の無い札の枠を取ってしまう。
+/// 取り置きを動かしても場所を作れない出どころを見分けるために持つ。
+struct Reserved<'a> {
+    analysis: &'a Analysis,
+    /// 枠ごとの残り。決めた分は引く。
+    used: Used,
+    /// 需要の番号ごとの、種類と期限と取り置いた枠。決めた需要は外す。
+    held: BTreeMap<usize, (CardId, usize, Supply)>,
+}
+
+impl<'a> Reserved<'a> {
+    fn new(
+        analysis: &'a Analysis,
+        deck: &CardCounts,
+        demands: impl Iterator<Item = (usize, &'a Demand)>,
+    ) -> Self {
+        let mut reserved = Self {
+            analysis,
+            used: Used::new(analysis, deck),
+            held: BTreeMap::new(),
+        };
+        for (index, demand) in demands {
+            reserved.hold(index, demand.kind, demand.deadline);
+        }
+        reserved
+    }
+
+    fn left(&self, supply: Supply) -> usize {
+        let total = match supply {
+            Supply::Deck(kind) => self.used.remaining.get(&kind).copied().unwrap_or(0),
+            Supply::Created(i) => self.used.capacity[i],
+        };
+        let held = self.held.values().filter(|held| held.2 == supply).count();
+        total.saturating_sub(held)
+    }
+
+    fn supplies(&self, kind: CardId, deadline: usize) -> Vec<Supply> {
+        let created = self.analysis.creations.iter().enumerate();
+        core::iter::once(Supply::Deck(kind))
+            .chain(
+                created
+                    .filter(|(_, c)| {
+                        c.at < deadline
+                            && c.kind.is_none_or(|made| made == kind)
+                            && (!c.of_observer || self.analysis.observer_may_hold(kind))
+                    })
+                    .map(|(i, _)| Supply::Created(i)),
+            )
+            .collect()
+    }
+
+    /// 取り置きを動かして `supply` に1枚分の空きを作る。作れなければ何も変えない。
+    fn make_room(&mut self, supply: Supply, seen: &mut Vec<Supply>) -> bool {
+        if self.left(supply) > 0 {
+            return true;
+        }
+        seen.push(supply);
+        let holders: Vec<(usize, CardId, usize)> = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.2 == supply)
+            .map(|(&index, &(kind, deadline, _))| (index, kind, deadline))
+            .collect();
+        for (index, kind, deadline) in holders {
+            for other in self.supplies(kind, deadline) {
+                if !seen.contains(&other) && self.make_room(other, seen) {
+                    self.held.insert(index, (kind, deadline, other));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 需要に枠を1つ取り置く。どこにも空きを作れなければ取り置かない。
+    fn hold(&mut self, index: usize, kind: CardId, deadline: usize) {
+        let mut seen = Vec::new();
+        for supply in self.supplies(kind, deadline) {
+            if !seen.contains(&supply) && self.make_room(supply, &mut seen) {
+                self.held.insert(index, (kind, deadline, supply));
+                return;
+            }
+        }
+    }
+
+    /// `origin` を選んでも、取り置いたほかの需要の行き先が残るか。
+    fn allows(&mut self, kind: CardId, origin: Origin) -> bool {
+        supply(kind, origin).is_none_or(|supply| self.make_room(supply, &mut Vec::new()))
+    }
+
+    /// 決めた出どころを枠から引く。空きを作れなかった分の取り置きは諦める。
+    fn consume(&mut self, kind: CardId, origin: Origin) {
+        if let Some(supply) = supply(kind, origin)
+            && !self.make_room(supply, &mut Vec::new())
+        {
+            self.held.retain(|_, held| held.2 != supply);
+        }
+        self.used.consume(self.analysis, kind, origin);
+    }
+}
+
+fn supply(kind: CardId, origin: Origin) -> Option<Supply> {
+    match origin {
+        Origin::Deck => Some(Supply::Deck(kind)),
+        Origin::Created(i) => Some(Supply::Created(i)),
+        Origin::HandTransform { .. } | Origin::Unplanned { .. } => None,
+    }
+}
+
 /// 需要の出どころ。
 #[derive(Clone, Copy)]
 pub(super) enum Origin {
@@ -236,18 +354,38 @@ pub(super) fn choose(
     };
     let mut order: Vec<usize> = (0..demands + analysis.unheld.len()).collect();
     order.sort_by_key(|&i| has(deck, at(i).kind));
+    // 名前が違えば別の札なので、山札に要る札も名前があれば1枚ずつ数える。
+    let transforms_of = |i: usize| transforms.sources.get(i).map_or(&[][..], Vec::as_slice);
+    let firm = |i: usize| {
+        let demand = at(i);
+        !analysis.is_born(demand)
+            && !analysis.may_come_unlisted(demand)
+            && transforms_of(i).is_empty()
+            && (demand.name.is_some() || (i < demands && !demand.presence))
+    };
+    let mut reserved = Reserved::new(
+        analysis,
+        deck,
+        (0..demands + analysis.unheld.len())
+            .filter(|&i| firm(i))
+            .map(|i| (i, at(i))),
+    );
     for index in order {
         let demand = at(index);
         // 手札の需要に含めなかった札は、デッキリストからの抽選で選べない種類だけ出どころを決める。
         let unheld = index >= demands;
-        if unheld && has(deck, demand.kind) {
+        // ただし、作った札でしか足りない分は、どこで作ったかを決める。
+        if unheld
+            && has(deck, demand.kind)
+            && !matches!(reserved.held.get(&index), Some((_, _, Supply::Created(_))))
+        {
             continue;
         }
         if analysis.is_born(demand) {
             plan.targets.push(target(demand));
             continue;
         }
-        let hand_transforms = transforms.sources.get(index).map_or(&[][..], Vec::as_slice);
+        let hand_transforms = transforms_of(index);
         let mut options = used.options(analysis, demand, hand_transforms);
         if options.is_empty() {
             if !unheld {
@@ -260,8 +398,8 @@ pub(super) fn choose(
                 }
                 // デッキに生まれた個体が満たすなら、生まれる前の山札には要らない。
                 let mut drawn = target(demand);
-                if let Some((at, ReserveZone::Deck)) = analysis.born_source(demand) {
-                    drawn.after = Some(at);
+                if let Some(born @ (_, ReserveZone::Deck)) = analysis.born_source(demand) {
+                    drawn.after = Some(born);
                 }
                 plan.targets.push(drawn);
             }
@@ -279,10 +417,18 @@ pub(super) fn choose(
         } else if unheld {
             continue;
         }
+        // この需要の取り置きは、これから決めるので外す。
+        reserved.held.remove(&index);
         let weights: Vec<f64> = options
             .iter()
             .map(|&(number, origin)| {
                 let weight = memory.origin_weight(index, number);
+                // ほかの需要の行き先を無くす出どころは、数え漏れに備えて選択肢に残し、重みだけ下げる。
+                let weight = if reserved.allows(demand.kind, origin) {
+                    weight
+                } else {
+                    weight * FLOOR
+                };
                 // 観測者の札に無さそうな種類のコピーは、まず起きない。選択肢からは消さない。
                 match origin {
                     Origin::Created(i)
@@ -300,27 +446,40 @@ pub(super) fn choose(
         let (number, origin) = options[chooser.origin(demand, &options, &weights)];
         trail.origins.push((index, number, demand.kind));
         used.consume(analysis, demand.kind, origin);
+        reserved.consume(demand.kind, origin);
         if !unheld && !analysis.may_come_unlisted(demand) {
             certain.consume(analysis, demand.kind, origin);
         }
         match origin {
-            // `unheld` はデッキに無い種類だけなので、デッキの出どころは挙がらない。
+            // 山札に要る札は、引かなくてよい。
+            Origin::Deck if unheld => {}
             Origin::Deck => plan.targets.push(target(demand)),
             Origin::Created(i) => {
                 let creation = &analysis.creations[i];
+                let mut zone = creation.zone;
                 match creation.source {
                     CreationSource::None => {}
                     CreationSource::SameKind => copies.push((demand.kind, creation.at)),
                     CreationSource::Kind(source) if has(&used.remaining, source) => {
                         take(&mut used.remaining, source);
-                        plan.targets.push(Target::source(source, creation.at));
+                        // 種類ごとの変身は、手札とデッキの両方の札に及ぶ。
+                        // 使う前に手札が空になるなら、変身した札はその時デッキにあった。
+                        let emptied = analysis.whole_exits.iter().any(|&(exit, kept)| {
+                            (creation.at..demand.deadline).contains(&exit)
+                                && kept != Some(demand.kind)
+                        });
+                        if emptied {
+                            zone = ReserveZone::Deck;
+                        } else {
+                            plan.targets.push(Target::source(source, creation.at));
+                        }
                     }
                     CreationSource::Kind(_) => {}
                 }
-                // デッキに作ったカードは、引くまで手札に来ない。
-                if creation.zone == ReserveZone::Deck && !unheld {
+                // デッキに作ったカードは引くまで手札に来ない。手札に作ったカードは、使うまで手札に残す。
+                if !unheld {
                     let mut made = target(demand);
-                    made.after = Some(creation.at);
+                    made.after = Some((creation.at, zone));
                     plan.targets.push(made);
                 }
             }
@@ -330,17 +489,23 @@ pub(super) fn choose(
             }
             // デッキに生まれた個体は、後の引きで手札に来る。
             Origin::Unplanned { born } => {
-                if let Some((at, ReserveZone::Deck)) = born
+                if let Some(born @ (_, ReserveZone::Deck)) = born
                     && !unheld
                 {
                     let mut drawn = target(demand);
-                    drawn.after = Some(at);
+                    drawn.after = Some(born);
                     plan.targets.push(drawn);
                 }
             }
         }
     }
     keep_copy_sources(analysis, &mut plan.targets, &mut used.remaining, copies);
+    // デッキに取り置いたままの札は、山札に要る札の分。失う札には選ばない。
+    for &(_, _, supply) in reserved.held.values() {
+        if let Supply::Deck(kind) = supply {
+            take(&mut used.remaining, kind);
+        }
+    }
     // 失う札は推測なので、要る札の分を取った後で決め、印の判定にも使わない。
     for loss in &analysis.losses {
         let len = loss.creation.map_or(loss.len, |i| {
@@ -383,7 +548,7 @@ fn keep_copy_sources(
             .filter(|&(i, t)| {
                 t.kind == kind
                     && (t.presence || t.deadline > at)
-                    && t.after.is_none_or(|made| made < at)
+                    && t.after.is_none_or(|(made, _)| made < at)
                     && !t.name.is_some_and(|name| analysis.born.contains(&name))
                     && !taken.contains(&(at, i))
             })

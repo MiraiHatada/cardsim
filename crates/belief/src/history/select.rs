@@ -65,7 +65,12 @@ impl Memory {
                 for &(kind, arrived) in cards {
                     bump(&mut self.draw, (kind, arrived));
                     for &at in trail.picks.iter().filter(|&&at| at > arrived) {
-                        bump(&mut self.favor, (at, kind));
+                        // 選ばれて値が変わったせいなら避け、選ばれなかったせいなら選びやすくする。
+                        if trail.consumed.contains(&(kind, at)) {
+                            bump(&mut self.consume, (kind, at));
+                        } else {
+                            bump(&mut self.favor, (at, kind));
+                        }
                     }
                 }
             }
@@ -165,5 +170,30 @@ pub(super) fn floored(mut weights: Vec<f64>) -> Estimate {
         weights,
         raised,
         unplaceable: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mismatched_card_is_kept_from_a_choice_that_took_it() {
+        let (taken, missed) = (CardId::new(1), CardId::new(2));
+        let trail = Trail {
+            consumed: vec![(taken, 10)],
+            picks: vec![10],
+            ..Trail::default()
+        };
+        let mut memory = Memory::default();
+        memory.learn(
+            &Dead::Mismatch {
+                cards: vec![(taken, 5), (missed, 5)],
+            },
+            &trail,
+        );
+        // 選ばれて値が変わった種類は避け、選ばれずに値が変わらなかった種類は選びやすくする。
+        assert!(memory.pick_weight(taken, 10) < 1.0);
+        assert!(memory.pick_weight(missed, 10) > 1.0);
     }
 }

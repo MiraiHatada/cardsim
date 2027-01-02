@@ -592,7 +592,7 @@ impl Analysis {
                             out.note_born(&mut names, &mut born, ids, opp, *zone, at);
                         }
                         KnowledgeSource::CopyOf { from, of } => {
-                            let source_at = selector_zone(from);
+                            let source_at = source_zone(events, at, from);
                             if *seat == opp {
                                 let own = source_at.is_some_and(|(owner, _)| owner == opp);
                                 out.copies_observer |= !own;
@@ -1302,6 +1302,29 @@ fn only_kept(events: &[KnowledgeEvent], at: usize, seat: Seat) -> Option<CardId>
         } if **filter == CardFilter::ANY => Some(*kept),
         _ => None,
     }
+}
+
+/// `at` の出来事の `selector` が指す札の席と領域。まとまりは、それを作った選択か、札を加えた出来事までたどる。
+fn source_zone(
+    events: &[KnowledgeEvent],
+    at: usize,
+    selector: &Selector,
+) -> Option<(Seat, ReserveZone)> {
+    let (Selector::Group(group) | Selector::Element { group, .. }) = selector else {
+        return selector_zone(selector);
+    };
+    (0..at).rev().find_map(|i| match &events[i] {
+        KnowledgeEvent::Pick { from, out, .. } if out == group => {
+            Some(source_zone(events, i, from))
+        }
+        KnowledgeEvent::Enter {
+            group: made,
+            seat,
+            zone,
+            ..
+        } if made == group => Some(Some((*seat, *zone))),
+        _ => None,
+    })?
 }
 
 /// 選択と直後の退出を結び付けてよいか。プレイヤーの選択は `leaves` によらず候補に含める。

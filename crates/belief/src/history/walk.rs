@@ -23,7 +23,7 @@ use super::demand::{Analysis, hand_origin_actor, selector_zone};
 use super::origin::Plan;
 use super::select::{Dead, Estimate, FLOOR, Memory, Trail, floored};
 use crate::assemble::private_of;
-use crate::check::{CheckReport, check_play};
+use crate::check::{CheckReport, check_play, own_hand};
 use crate::hand::option_changes;
 use crate::knowledge::{KnowledgeEvent, KnowledgeSource, PlayerKnowledge, Reveal};
 use crate::public::UnitPrivate;
@@ -75,6 +75,8 @@ pub(super) struct Walk<'a, 'r, C> {
     next_synth: u32,
     /// 個体が手札に来た出来事。
     arrived: BTreeMap<InstanceId, usize>,
+    /// 観測者が相手の札をコピーして得た個体と、元の札の種類と手札に来た出来事。
+    copied: BTreeMap<InstanceId, (CardId, usize)>,
     /// 初期の手札と初期のデッキに、まだ割り当てていない種類。
     pub(super) initial_hand: Vec<CardId>,
     initial_deck: Vec<CardId>,
@@ -145,6 +147,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             bound: BTreeSet::new(),
             next_synth: analysis.next_synth,
             arrived: BTreeMap::new(),
+            copied: BTreeMap::new(),
             initial_hand: Vec::new(),
             initial_deck: Vec::new(),
             deck_kinds: deck.to_vec(),
@@ -369,6 +372,70 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
 
     fn planned(&mut self, at: usize) -> Option<CardId> {
         self.plan.created.get_mut(&at).and_then(Vec::pop)
+    }
+
+    /// `at` で作るコピーの種類。
+    ///
+    /// まとまりの札を1枚ずつコピーするときは、どの番目がどの種類かを出どころでは決められない。
+    /// 続くコピーに割り当てた種類も合わせ、元の札と同じ種類のものを充てる。
+    fn planned_copy(&mut self, at: usize, from: &Selector) -> Result<Option<CardId>, Dead> {
+        let Selector::Element { group, .. } = from else {
+            return Ok(self.planned(at));
+        };
+        let siblings: Vec<usize> = self.knowledge.events()[at..]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, event)| match event {
+                KnowledgeEvent::Enter {
+                    source:
+                        KnowledgeSource::CopyOf {
+                            from: Selector::Element { group: of, .. },
+                            ..
+                        },
+                    ..
+                } if of == group => Some(at + i),
+                _ => None,
+            })
+            .collect();
+        let actual = self
+            .selector_ids(from)?
+            .first()
+            .and_then(|&id| self.kind_of(id));
+        let own = self.planned(at);
+        if own.is_none() || own == actual {
+            // この番目に割り当てが無くても、後の番目に割り当てた種類ならここで使う。
+            if own.is_none() {
+                self.take_planned(&siblings[1..], actual);
+            }
+            return Ok(own);
+        }
+        if let Some(later) = self.take_planned(&siblings[1..], actual) {
+            self.plan.created.entry(later).or_default().extend(own);
+            return Ok(actual);
+        }
+        // 割り当ての無い番目が後にあれば、そこへ回す。
+        let free = siblings[1..]
+            .iter()
+            .copied()
+            .find(|at| self.plan.created.get(at).is_none_or(Vec::is_empty));
+        match free {
+            Some(later) => {
+                self.plan.created.entry(later).or_default().extend(own);
+                Ok(None)
+            }
+            None => Ok(own),
+        }
+    }
+
+    /// 出来事 `ats` のどれかに割り当てた `kind` を1つ外し、外した出来事の番号を返す。
+    fn take_planned(&mut self, ats: &[usize], kind: Option<CardId>) -> Option<usize> {
+        let kind = kind?;
+        ats.iter().copied().find(|at| {
+            self.plan.created.get_mut(at).is_some_and(|kinds| {
+                let found = kinds.iter().position(|&planned| planned == kind);
+                found.map(|i| kinds.remove(i)).is_some()
+            })
+        })
     }
 
     /// 見えない所で作る札の種類。出どころが決めていなければ選ぶ。
@@ -900,7 +967,7 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
                     .and_then(|ids| ids.get(i))
                     .and_then(|id| self.analysis.kinds.get(id).copied())
             } else {
-                self.planned(at)
+                self.planned_copy(at, from)?
             };
             let candidates: Vec<InstanceId> = self
                 .selector_ids(from)?
@@ -928,6 +995,12 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
             let id = candidates[pick];
             if let Some(kind) = self.kind_of(id) {
                 self.trail.consumed.push((kind, at));
+                if seat == self.observer
+                    && let Some(&copy) = copies.known().and_then(|ids| ids.get(i))
+                {
+                    let arrived = self.arrived.get(&id).copied().unwrap_or(0);
+                    self.copied.insert(copy, (kind, arrived));
+                }
             }
             chosen.push(id);
             originals.push(id);
@@ -1697,12 +1770,33 @@ impl<'a, 'r, C: Chooser> Walk<'a, 'r, C> {
 
     // ----- 仕上げ -----------------------------------------------------------
 
+    /// 観測者が持つコピーの値が、本人の知識と合うか。
+    ///
+    /// コピーは元の札の値を引き継ぐ [rule:copy.inherits]。合わなければ、元の札が手札に来た時期が違う。
+    fn check_copies(&self) -> Result<(), Dead> {
+        let replayed = own_hand(self.knowledge, &self.replay);
+        let cards: Vec<(CardId, usize)> = self
+            .knowledge
+            .own()
+            .hand
+            .iter()
+            .filter(|known| replayed.iter().any(|c| c.id == known.id && c != *known))
+            .filter_map(|known| self.copied.get(&known.id).copied())
+            .collect();
+        if cards.is_empty() {
+            Ok(())
+        } else {
+            Err(Dead::Mismatch { cards })
+        }
+    }
+
     fn finish(self) -> Result<Walked, Dead> {
         let reserve = &self.replay.reserves()[self.opp.index()];
         let public = &self.knowledge.board().players[self.opp.index()];
         if reserve.hand.len() != public.hand_len || reserve.deck.len() != public.deck_len {
             return Err(Dead::Other);
         }
+        self.check_copies()?;
         let renames: BTreeMap<InstanceId, InstanceId> = self
             .names
             .iter()
